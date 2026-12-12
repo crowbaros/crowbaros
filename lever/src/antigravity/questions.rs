@@ -9,8 +9,9 @@ use serde_json::Value;
 use std::collections::{BTreeMap, HashSet};
 
 impl QuestionForms for AntigravityDialect {
-    fn is_question_tool(&self, update: &Value) -> bool {
-        update["name"] == "ask_question" && update["kind"] == "other" && update["status"] == "pending"
+    fn is_question_tool(&self, update: &Value, known: bool) -> bool {
+        update.get("name").map_or(known, |name| name == "ask_question")
+            && update.get("kind").map_or(known, |kind| kind == "other")
     }
 
     fn questions(&self, schema: &ElicitationSchema) -> Option<Vec<RequestQuestion>> {
@@ -48,16 +49,14 @@ impl QuestionForms for AntigravityDialect {
             let Some(text) = responses.get(&q.id).map(|s| s.trim()).filter(|s| !s.is_empty()) else {
                 return ElicitationAction::Cancel;
             };
-            let option = |part: &str| {
-                q.options
-                    .iter()
-                    .find(|o| o.id == part || o.label == part)
-                    .map(|o| o.id.clone())
-            };
+            let option = |part: &str| q.options.iter().find(|o| o.label == part).map(|o| o.id.clone());
             let value = if q.multi_select {
                 text.split(',')
-                    .map(|s| option(s.trim()))
+                    .map(str::trim)
+                    .filter(|s| !s.is_empty())
+                    .map(option)
                     .collect::<Option<Vec<_>>>()
+                    .filter(|choices| !choices.is_empty())
                     .map(Content::StringArray)
             } else {
                 option(text).map(Content::String)
@@ -163,7 +162,7 @@ mod tests {
         assert_eq!(questions[0].id, "q2");
         assert_eq!(questions[1].id, "q10");
         assert_eq!(questions[1].options[0].description.as_deref(), Some("At the beginning"));
-        let responses = BTreeMap::from([("q10".into(), "start".into()), ("q2".into(), "b, r".into())]);
+        let responses = BTreeMap::from([("q10".into(), "First".into()), ("q2".into(), "Blue, Red".into())]);
         let action = dialect.answer(&questions, &responses);
         assert_eq!(
             serde_json::to_value(action).unwrap(),

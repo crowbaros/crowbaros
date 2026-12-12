@@ -24,8 +24,8 @@ impl AcpHarness {
         };
 
         if let PendingRpc::Prompt { question_calls, .. } = &pending {
-            for handle in question_calls.values().flatten() {
-                self.withdraw_permission(*handle, events);
+            for handle in question_calls.values().filter_map(|call| call.handle) {
+                self.withdraw_permission(handle, events);
             }
         }
         if let PendingRpc::SetModel { session_id, .. }

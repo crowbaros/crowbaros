@@ -6,7 +6,7 @@ use super::format::{
     content_block_text, extract_model_catalog, harness_commands, map_tool_kind, map_tool_status, request_detail,
     tool_detail,
 };
-use super::{AcpHarness, PendingRequest, PendingRpc, PendingSubagentCall, Permission, PromptFrom};
+use super::{AcpHarness, PendingRequest, PendingRpc, PendingSubagentCall, Permission, PromptFrom, QuestionCall};
 use crate::format::redact_ids;
 use crate::harness::HarnessEvent;
 use agent_client_protocol_schema::MaybeUndefined;
@@ -17,6 +17,7 @@ use agent_client_protocol_schema::v1::{
     SessionId, SessionUpdate, StateUpdate, ToolCall, ToolCallStatus, ToolCallUpdate,
 };
 use serde_json::Value;
+use std::collections::HashMap;
 
 impl AcpHarness {
     pub(super) fn handle_permission_request(
@@ -150,8 +151,11 @@ impl AcpHarness {
         });
     }
 
-    fn question_calls(&mut self, thread: &str) -> Option<&mut std::collections::HashMap<String, Option<u64>>> {
-        self.pending.values_mut().find_map(|rpc| match rpc {
+    fn question_calls<'a>(
+        pending: &'a mut HashMap<i64, PendingRpc>,
+        thread: &str,
+    ) -> Option<&'a mut HashMap<String, QuestionCall>> {
+        pending.values_mut().find_map(|rpc| match rpc {
             PendingRpc::Prompt {
                 thread_id,
                 question_calls,
@@ -178,13 +182,13 @@ impl AcpHarness {
         if self.thread_to_session.get(&thread_id)? != session || self.thread_loading(&thread_id) {
             return None;
         }
-        let questions = self.dialect.question_forms()?.questions(&form.requested_schema)?;
+        let mut questions = self.dialect.question_forms()?.questions(&form.requested_schema)?;
         let handle = self.next_permission;
-        let asked = self.question_calls(&thread_id)?.get_mut(&call)?;
-        if asked.is_some() {
+        let call = Self::question_calls(&mut self.pending, &thread_id)?.get_mut(&call)?;
+        if !call.pending || call.handle.is_some() {
             return None;
         }
-        *asked = Some(handle);
+        call.handle = Some(handle);
         self.next_permission += 1;
         self.permissions.insert(
             handle,
@@ -193,6 +197,9 @@ impl AcpHarness {
                 request: PendingRequest::Questions(questions.clone()),
             },
         );
+        for option in questions.iter_mut().flat_map(|q| &mut q.options) {
+            option.id.clone_from(&option.label);
+        }
         Some(HarnessEvent::PermissionRequested {
             thread_id,
             harness_subagent_id: None,
@@ -200,7 +207,11 @@ impl AcpHarness {
             handle,
             harness_call_id: String::new(),
             kind: Some("question".into()),
-            title: request.message,
+            title: if request.message.trim().is_empty() {
+                "Question".into()
+            } else {
+                request.message
+            },
             detail: None,
             path: None,
             answers: vec![("no".into(), "Skip".into())],
@@ -758,16 +769,18 @@ impl AcpHarness {
                 Some("tool_call" | "tool_call_update")
             )
             && let Some(id) = raw_update["toolCallId"].as_str().filter(|id| !id.is_empty())
+            && let Some(calls) = Self::question_calls(&mut self.pending, &thread_id)
         {
-            let waiting = forms.is_question_tool(raw_update);
-            if let Some(calls) = self.question_calls(&thread_id) {
-                if waiting {
-                    calls.entry(id.to_owned()).or_default();
-                } else if (raw_update["sessionUpdate"] == "tool_call" || raw_update["status"].is_string())
-                    && let Some(Some(handle)) = calls.remove(id)
-                {
-                    self.withdraw_permission(handle, events);
+            let known = raw_update["sessionUpdate"] == "tool_call_update" && calls.contains_key(id);
+            let status = raw_update.get("status");
+            if forms.is_question_tool(raw_update, known) && status.is_none_or(|s| s == "pending" || s == "in_progress")
+            {
+                let call = calls.entry(id.to_owned()).or_default();
+                if let Some(status) = status {
+                    call.pending = status == "pending";
                 }
+            } else if let Some(handle) = calls.remove(id).and_then(|call| call.handle) {
+                self.withdraw_permission(handle, events);
             }
         }
 

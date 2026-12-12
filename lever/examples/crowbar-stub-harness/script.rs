@@ -389,13 +389,7 @@ pub(super) enum Step {
     /// An act that asks first when the session's agent asks for its
     /// permission, and is carried out at once otherwise.
     Ask(AskStep),
-    Elicit {
-        params: Value,
-        #[serde(default)]
-        withdraw: bool,
-        #[serde(default)]
-        finish: bool,
-    },
+    Elicit(ElicitStep),
     /// Starts `sleep 600` (or `command` via `sh -c` when set) as a child of the
     /// stub and writes its process ID to `pid_file`. With `detach`, a shell
     /// starts it and ends at once, so it is a child of no process of the
@@ -536,6 +530,17 @@ fn default_subagent_protocol() -> String {
 
 fn default_subagent_end() -> String {
     "completed".to_string()
+}
+
+#[derive(Debug, Clone, Deserialize)]
+pub(super) struct ElicitStep {
+    pub(super) params: Value,
+    #[serde(default)]
+    pub(super) updates: Vec<Value>,
+    #[serde(default)]
+    pub(super) withdraw: bool,
+    #[serde(default)]
+    pub(super) finish: bool,
 }
 
 #[derive(Debug, Clone, Deserialize)]

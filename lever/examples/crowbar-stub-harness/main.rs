@@ -1136,13 +1136,7 @@ fn run(options: Options) -> Result<(), String> {
                         break;
                     }
                     match step {
-                        Step::Elicit {
-                            params,
-                            withdraw,
-                            finish,
-                        } => {
-                            steps::elicit(&writer, &session_id, &asking, params, *withdraw, *finish);
-                        }
+                        Step::Elicit(step) => steps::elicit(&writer, &session_id, &asking, step),
                         Step::Ask(step) => {
                             let asked = ask(&writer, &session_id, &asking, Some(heard), step);
                             if asked == Asked::Ended {
@@ -1286,13 +1280,7 @@ fn run(options: Options) -> Result<(), String> {
                 // Run post-turn steps to simulate background subagent work continuing after PromptResponse.
                 for step in &turn_script.after {
                     match step {
-                        Step::Elicit {
-                            params,
-                            withdraw,
-                            finish,
-                        } => {
-                            steps::elicit(&writer, &session_id, &asking, params, *withdraw, *finish);
-                        }
+                        Step::Elicit(step) => steps::elicit(&writer, &session_id, &asking, step),
                         Step::Ask(step) => {
                             let _ = ask(&writer, &session_id, &asking, None, step);
                         }

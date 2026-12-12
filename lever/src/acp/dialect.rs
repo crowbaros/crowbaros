@@ -44,7 +44,7 @@ pub(crate) struct ChildUpdateEnvelope<'a> {
 }
 
 pub(crate) trait QuestionForms {
-    fn is_question_tool(&self, update: &Value) -> bool;
+    fn is_question_tool(&self, update: &Value, known: bool) -> bool;
     fn questions(&self, schema: &ElicitationSchema) -> Option<Vec<RequestQuestion>>;
     fn answer(&self, questions: &[RequestQuestion], responses: &BTreeMap<String, String>) -> ElicitationAction;
 }

@@ -215,7 +215,7 @@ pub(super) enum PendingRpc {
     Prompt {
         thread_id: String,
         turn: u64,
-        question_calls: HashMap<String, Option<u64>>,
+        question_calls: HashMap<String, QuestionCall>,
     },
     Steer {
         thread_id: String,
@@ -236,6 +236,12 @@ pub(super) struct PendingSubagentCall {
 pub(super) enum PromptFrom {
     Launcher,
     Stream,
+}
+
+#[derive(Default)]
+pub(super) struct QuestionCall {
+    pending: bool,
+    handle: Option<u64>,
 }
 
 struct Permission {

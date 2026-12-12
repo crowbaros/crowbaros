@@ -1645,13 +1645,23 @@ fn antigravity_asks_each_question_once_and_receives_choices_or_custom_text() {
             json!({"q1_other":"Peach","q2_other":"Teal, Gold"}),
             "Pick a fruit: Peach; Choose colors: Teal, Gold",
         ),
+        (
+            json!({"q1":"2","q2":"1, 3"}),
+            json!({"q1_other":"2","q2_other":"1, 3"}),
+            "Pick a fruit: 2; Choose colors: 1, 3",
+        ),
+        (
+            json!({"q1":"Pear","q2":"Red, "}),
+            json!({"q1":"2","q2":["1"]}),
+            "Pick a fruit: Pear; Choose colors: Red",
+        ),
     ] {
         let dir = TempDir::new();
         let script = write_script(
             &dir.0,
             &json!({
                 "modes":true,"mode_values":["default"],
-                "turns":[{"steps":[question_call(),question_form()]}]
+                "turns":[{"steps":[question_call(),question_form(),question_form()]}]
             }),
         );
         let mut lever = start_antigravity_stub(&dir, &script);
@@ -1671,6 +1681,7 @@ fn antigravity_asks_each_question_once_and_receives_choices_or_custom_text() {
         assert_eq!(questions.len(), 2);
         assert_eq!(questions[0]["prompt"], "Pick a fruit");
         assert_eq!(questions[0]["options"][1]["label"], "Pear");
+        assert_eq!(questions[0]["options"][1]["id"], "Pear");
         assert_eq!(questions[1]["multi_select"], true);
         assert_eq!(questions[1]["options"][2]["label"], "Blue");
         let mut answer = json!({"op":"answer","thread":thread,"request":ask["request"],"answer":"once"});
@@ -1684,10 +1695,13 @@ fn antigravity_asks_each_question_once_and_receives_choices_or_custom_text() {
         let frames = question_frames(&dir);
         let init = frames.iter().find(|f| f["method"] == "initialize").unwrap();
         assert_eq!(init["params"]["clientCapabilities"]["elicitation"], json!({"form":{}}));
-        assert!(
-            frames
-                .iter()
-                .any(|f| f["result"] == json!({"action":"accept","content":content}))
+        let results: Vec<_> = frames.iter().filter_map(|f| f.get("result")).collect();
+        assert_eq!(
+            results,
+            [
+                &json!({"action":"accept","content":content}),
+                &json!({"action":"cancel"})
+            ]
         );
         let saved = ask_lever(&mut peer, json!({"op":"resume","thread":thread}));
         let requests = saved["turns"][0]["requests"].as_array().unwrap();
@@ -1700,12 +1714,82 @@ fn antigravity_asks_each_question_once_and_receives_choices_or_custom_text() {
 }
 
 #[test]
-fn antigravity_questions_cancel_on_skip_stop_withdrawal_or_an_ended_prompt() {
-    for how in ["skip", "stop", "withdraw", "finish"] {
+fn antigravity_questions_stay_open_across_partial_updates_to_the_same_call() {
+    for initially_pending in [true, false] {
+        let dir = TempDir::new();
+        let mut call = question_call();
+        let mut steps = Vec::new();
+        if !initially_pending {
+            call["update"]["status"] = json!("in_progress");
+        }
+        steps.push(call);
+        let pending = json!({"sessionUpdate":"tool_call_update","toolCallId":"ask","status":"pending"});
+        if !initially_pending {
+            steps.push(json!({"kind":"unknown","update":pending}));
+        }
+        let mut form = question_form();
+        form["updates"] = json!([
+            pending,
+            {"sessionUpdate":"tool_call_update","toolCallId":"ask","kind":"other","status":"in_progress"},
+            {"sessionUpdate":"tool_call_update","toolCallId":"ask","title":"Still waiting"}
+        ]);
+        steps.push(form);
+        let script = write_script(
+            &dir.0,
+            &json!({"modes":true,"mode_values":["default"],"turns":[{"steps":steps}]}),
+        );
+        let mut lever = start_antigravity_stub(&dir, &script);
+        let mut peer = handshake(&lever.person);
+        let sent = ask_lever(
+            &mut peer,
+            json!({"op":"send","instance":"work","text":"ask","mode":"ask-first"}),
+        );
+        let thread = sent["thread"].as_str().unwrap();
+        let id = wait_for_request(&mut peer, thread);
+        let update = read_until(&mut peer, |f| f["title"] == "Still waiting" || f["event"] == "request");
+        assert_eq!(update["title"], "Still waiting", "{update}");
+        let reply = ask_lever(
+            &mut peer,
+            json!({
+                "op":"answer","thread":thread,"request":id,"answer":"reply","responses":{"q1":"Pear","q2":"Blue"}
+            }),
+        );
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        assert_eq!(turn_events(&mut peer, thread, 1).last().unwrap()["event"], "done");
+        assert!(question_frames(&dir).iter().any(|f| f["result"]
+            == json!({
+                "action":"accept","content":{"q1":"2","q2":["3"]}
+            })));
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn antigravity_questions_cancel_on_skip_stop_withdrawal_or_an_ended_prompt_or_call() {
+    for how in [
+        "skip",
+        "stop",
+        "withdraw",
+        "finish",
+        "completed",
+        "failed",
+        "name",
+        "kind",
+    ] {
         let dir = TempDir::new();
         let mut form = question_form();
         form["withdraw"] = json!(how == "withdraw");
         form["finish"] = json!(how == "finish");
+        let change = match how {
+            "completed" | "failed" => Some(("status", how)),
+            "name" => Some(("name", "other_tool")),
+            "kind" => Some(("kind", "execute")),
+            _ => None,
+        };
+        if let Some((key, value)) = change {
+            form["updates"] = json!([{"sessionUpdate":"tool_call_update","toolCallId":"ask",key:value}]);
+        }
         let script = write_script(
             &dir.0,
             &json!({
