@@ -125,6 +125,12 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   other that waits outside that turn, and brings the prompt back, after a
   turn being followed ends. Otherwise the prompt comes back once nothing
   waits.
+- **Questions.** On a terminal, enter the number of a choice, a list of
+  numbers such as `1,3` when several are allowed, or a custom answer.
+  Enter `no` to skip all the questions in a request that offers Skip.
+  Lever saves the answers in the thread. For Antigravity, an unanswered
+  form closes with its tool or turn. With piped input, use the drawer or
+  resume the thread in a terminal to answer the questions interactively.
 - **Modes.** Run `crowbar-agent modes --harness ID` in the working folder to
   see which modes the instance offers. Use an ID from that list with
   `--mode MODE` to start a thread or `--resume ID --mode MODE` to change

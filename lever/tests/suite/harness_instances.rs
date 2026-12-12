@@ -1700,6 +1700,141 @@ fn antigravity_asks_each_question_once_and_receives_choices_or_custom_text() {
 }
 
 #[test]
+fn antigravity_questions_cancel_on_skip_stop_withdrawal_or_an_ended_prompt() {
+    for how in ["skip", "stop", "withdraw", "finish"] {
+        let dir = TempDir::new();
+        let mut form = question_form();
+        form["withdraw"] = json!(how == "withdraw");
+        form["finish"] = json!(how == "finish");
+        let script = write_script(
+            &dir.0,
+            &json!({
+                "modes": true, "mode_values":["default"],
+                "turns":[{"match":"ask","steps":[question_call(),form],"stall":how=="stop"},
+                         {"steps":[{"kind":"text","text":"Ready"}]}]
+            }),
+        );
+        let mut lever = start_antigravity_stub(&dir, &script);
+        let mut peer = handshake(&lever.person);
+        let sent = ask_lever(
+            &mut peer,
+            json!({"op":"send","instance":"work","text":"ask","mode":"ask-first"}),
+        );
+        let thread = sent["thread"].as_str().unwrap();
+        let id = wait_for_request(&mut peer, thread);
+        let skip = json!({"op":"answer","thread":thread,"request":id,"answer":"no"});
+        match how {
+            "skip" => assert_eq!(ask_lever(&mut peer, skip.clone())["reply"], "ok"),
+            "stop" => assert_eq!(
+                ask_lever(&mut peer, json!({"op":"stop","thread":thread}))["reply"],
+                "ok"
+            ),
+            _ => {}
+        }
+        let events = turn_events(&mut peer, thread, 1);
+        let state = if how == "skip" { "answered" } else { "withdrawn" };
+        assert!(
+            events
+                .iter()
+                .any(|f| f["event"] == "request" && f["request"] == id && f["state"] == state),
+            "{how}: {events:?}"
+        );
+        assert_eq!(
+            events.last().unwrap()["event"],
+            if how == "stop" { "stopped" } else { "done" }
+        );
+        assert_eq!(ask_lever(&mut peer, skip)["code"], "no-request");
+        let (_, turn) = send(&mut peer, Some(thread), "again");
+        assert_eq!(text_of(&turn_events(&mut peer, thread, turn)), "Ready");
+        let frames = question_frames(&dir);
+        let results: Vec<_> = frames.iter().filter_map(|f| f.get("result")).collect();
+        assert_eq!(results, [&json!({"action":"cancel"})], "{how}");
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn antigravity_declines_unrelated_private_or_unsupported_forms_without_recording_an_answer() {
+    let dir = TempDir::new();
+    let mut unrecognized = question_call();
+    unrecognized["update"]["name"] = json!("another_tool");
+    let mut private = question_form();
+    private["params"]["requestedSchema"]["properties"]["q2_other"]["writeOnly"] = json!(true);
+    let mut other_session = question_form();
+    other_session["params"]["sessionId"] = json!("unrelated");
+    let mut other_call = question_form();
+    other_call["params"]["toolCallId"] = json!("unrelated");
+    let mut auth = question_form();
+    auth["params"]["requestId"] = json!(1);
+    let url = json!({"kind":"elicit","params":{
+        "mode":"url","url":"https://example.org/","message":"Use the browser","elicitationId":"one","toolCallId":"ask"
+    }});
+    let mut completed = question_call();
+    completed["update"]["sessionUpdate"] = json!("tool_call_update");
+    completed["update"]["status"] = json!("completed");
+    let steps = [
+        unrecognized,
+        question_form(),
+        question_call(),
+        private,
+        question_call(),
+        other_session,
+        other_call,
+        auth,
+        url,
+        completed,
+        question_form(),
+    ];
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes":true,"mode_values":["default"],
+            "turns":[{"steps":steps},{"steps":[question_form()]}]
+        }),
+    );
+    let mut lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","text":"ask","mode":"ask-first"}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    for turn in 1..=2 {
+        if turn == 2 {
+            send(&mut peer, Some(thread), "again");
+        }
+        let events = turn_events(&mut peer, thread, turn);
+        assert_eq!(events.last().unwrap()["event"], "done");
+        assert!(events.iter().all(|f| f["event"] != "request"));
+    }
+    let frames = question_frames(&dir);
+    let results: Vec<_> = frames.iter().filter_map(|f| f.get("result")).collect();
+    assert_eq!(results, vec![&json!({"action":"cancel"}); 8]);
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn other_acp_harnesses_do_not_advertise_or_answer_question_forms() {
+    let dir = TempDir::new();
+    let log = dir.0.join("stub.log");
+    let script = write_script(&dir.0, &json!({"turns":[{"steps":[question_call(),question_form()]}]}));
+    let mut lever = RunningLever::start_with_stub(&dir.0, my_uid(), &script, Some(&log), None);
+    let mut peer = handshake(&lever.person);
+    let (thread, turn) = send(&mut peer, None, "ask");
+    let events = turn_events(&mut peer, &thread, turn);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    assert!(events.iter().all(|f| f["event"] != "request"));
+    let frames = question_frames(&dir);
+    let init = frames.iter().find(|f| f["method"] == "initialize").unwrap();
+    assert!(init["params"]["clientCapabilities"].get("elicitation").is_none());
+    assert!(frames.iter().any(|f| f["error"]["code"] == -32601));
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn antigravity_shows_the_command_and_the_warning_on_the_choice_that_carries_it() {
     for (name, choice, option_id, end) in [
         (" Always allow\n", "no", "reject", "stopped"),

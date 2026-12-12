@@ -6,12 +6,13 @@ use super::format::{
     content_block_text, extract_model_catalog, harness_commands, map_tool_kind, map_tool_status, request_detail,
     tool_detail,
 };
-use super::{AcpHarness, PendingRpc, PendingSubagentCall, Permission, PromptFrom};
+use super::{AcpHarness, PendingRequest, PendingRpc, PendingSubagentCall, Permission, PromptFrom};
 use crate::format::redact_ids;
 use crate::harness::HarnessEvent;
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{
-    AGENT_METHOD_NAMES, CLIENT_METHOD_NAMES, CancelNotification, CancelRequestNotification, IdleStopReason,
+    AGENT_METHOD_NAMES, CLIENT_METHOD_NAMES, CancelNotification, CancelRequestNotification, CreateElicitationRequest,
+    CreateElicitationResponse, ElicitationAction, ElicitationMode, ElicitationScope, IdleStopReason,
     PermissionOptionKind, RequestId, RequestPermissionOutcome, RequestPermissionRequest, RequestPermissionResponse,
     SessionId, SessionUpdate, StateUpdate, ToolCall, ToolCallStatus, ToolCallUpdate,
 };
@@ -127,7 +128,13 @@ impl AcpHarness {
         };
         let handle = self.next_permission;
         self.next_permission += 1;
-        self.permissions.insert(handle, Permission { rpc_id, options });
+        self.permissions.insert(
+            handle,
+            Permission {
+                rpc_id,
+                request: PendingRequest::Tool(options),
+            },
+        );
         events.push(HarnessEvent::PermissionRequested {
             thread_id,
             harness_subagent_id,
@@ -143,6 +150,78 @@ impl AcpHarness {
         });
     }
 
+    fn question_calls(&mut self, thread: &str) -> Option<&mut std::collections::HashMap<String, Option<u64>>> {
+        self.pending.values_mut().find_map(|rpc| match rpc {
+            PendingRpc::Prompt {
+                thread_id,
+                question_calls,
+                ..
+            } if thread_id == thread => Some(question_calls),
+            _ => None,
+        })
+    }
+
+    fn question_request(&mut self, rpc_id: &RequestId, params: &Value) -> Option<HarnessEvent> {
+        let request = serde_json::from_value::<CreateElicitationRequest>(params.clone()).ok()?;
+        if serde_json::to_value(&request).ok()? != *params || request.meta.is_some() {
+            return None;
+        }
+        let ElicitationMode::Form(form) = request.mode else {
+            return None;
+        };
+        let ElicitationScope::Session(scope) = form.scope else {
+            return None;
+        };
+        let session = scope.session_id.0.as_ref();
+        let thread_id = self.session_to_thread.get(session)?.clone();
+        let call = scope.tool_call_id?.0.to_string();
+        if self.thread_to_session.get(&thread_id)? != session || self.thread_loading(&thread_id) {
+            return None;
+        }
+        let questions = self.dialect.question_forms()?.questions(&form.requested_schema)?;
+        let handle = self.next_permission;
+        let asked = self.question_calls(&thread_id)?.get_mut(&call)?;
+        if asked.is_some() {
+            return None;
+        }
+        *asked = Some(handle);
+        self.next_permission += 1;
+        self.permissions.insert(
+            handle,
+            Permission {
+                rpc_id: rpc_id.clone(),
+                request: PendingRequest::Questions(questions.clone()),
+            },
+        );
+        Some(HarnessEvent::PermissionRequested {
+            thread_id,
+            harness_subagent_id: None,
+            subagent_title: None,
+            handle,
+            harness_call_id: String::new(),
+            kind: Some("question".into()),
+            title: request.message,
+            detail: None,
+            path: None,
+            answers: vec![("no".into(), "Skip".into())],
+            questions,
+        })
+    }
+
+    pub(super) fn handle_question_form(
+        &mut self,
+        rpc_id: RequestId,
+        params: Option<&Value>,
+        events: &mut Vec<HarnessEvent>,
+    ) {
+        if let Some(event) = params.and_then(|p| self.question_request(&rpc_id, p)) {
+            events.push(event);
+        } else {
+            self.transport
+                .send_result_response(rpc_id, CreateElicitationResponse::new(ElicitationAction::Cancel));
+        }
+    }
+
     pub(super) fn handle_cancel_request(&mut self, params: Option<&Value>, events: &mut Vec<HarnessEvent>) {
         let Some(cancel) = params.and_then(|p| serde_json::from_value::<CancelRequestNotification>(p.clone()).ok())
         else {
@@ -153,13 +232,14 @@ impl AcpHarness {
             .iter()
             .find(|(_, permission)| permission.rpc_id == cancel.request_id)
             .map(|(handle, _)| *handle);
-        if let Some(handle) = handle
-            && let Some(permission) = self.permissions.remove(&handle)
-        {
-            self.transport.send_result_response(
-                permission.rpc_id,
-                RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
-            );
+        if let Some(handle) = handle {
+            self.withdraw_permission(handle, events);
+        }
+    }
+
+    pub(super) fn withdraw_permission(&mut self, handle: u64, events: &mut Vec<HarnessEvent>) {
+        if let Some(permission) = self.permissions.remove(&handle) {
+            permission.cancel(&mut self.transport);
             let _ = self.transport.process.on_writable();
             events.push(HarnessEvent::PermissionWithdrawn { handle });
         }
@@ -670,6 +750,25 @@ impl AcpHarness {
         if let Some((child_sid, child_title)) = self.dialect.extract_child_meta(raw_update) {
             self.handle_child_session_update(&thread_id, &child_sid, child_title.as_deref(), raw_update, events);
             return;
+        }
+
+        if let Some(forms) = self.dialect.question_forms()
+            && matches!(
+                raw_update["sessionUpdate"].as_str(),
+                Some("tool_call" | "tool_call_update")
+            )
+            && let Some(id) = raw_update["toolCallId"].as_str().filter(|id| !id.is_empty())
+        {
+            let waiting = forms.is_question_tool(raw_update);
+            if let Some(calls) = self.question_calls(&thread_id) {
+                if waiting {
+                    calls.entry(id.to_owned()).or_default();
+                } else if (raw_update["sessionUpdate"] == "tool_call" || raw_update["status"].is_string())
+                    && let Some(Some(handle)) = calls.remove(id)
+                {
+                    self.withdraw_permission(handle, events);
+                }
+            }
         }
 
         match serde_json::from_value::<SessionUpdate>(raw_update.clone()) {

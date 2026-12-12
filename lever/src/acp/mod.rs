@@ -26,7 +26,7 @@ mod updates;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use dialect::{AcpDialect, ChildUpdateBody, ChildUpdateEnvelope, GenericAcpDialect};
+pub(crate) use dialect::{AcpDialect, ChildUpdateBody, ChildUpdateEnvelope, GenericAcpDialect, QuestionForms};
 pub(crate) use discovery::AcpSessionDiscoverer;
 
 #[cfg(test)]
@@ -47,17 +47,18 @@ use crate::version::LEVER_VERSION;
 use agent_client_protocol_schema::ProtocolVersion;
 use agent_client_protocol_schema::v1::{
     AGENT_METHOD_NAMES, CLIENT_METHOD_NAMES, CancelNotification, ClientCapabilities, CloseSessionRequest,
-    DeleteSessionRequest, Error as AcpError, Implementation, InitializeRequest, ListSessionsRequest,
+    CreateElicitationResponse, DeleteSessionRequest, ElicitationAction, ElicitationCapabilities,
+    ElicitationFormCapabilities, Error as AcpError, Implementation, InitializeRequest, ListSessionsRequest,
     LoadSessionRequest, NewSessionRequest, PROTOCOL_LEVEL_METHOD_NAMES, PromptRequest, RequestId,
     RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigId, SessionId,
     SetSessionConfigOptionRequest, SubagentCapabilities,
 };
 use crowbar_fs::dir_watcher::Target;
-use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind};
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, RequestQuestion};
 use format::{prompt_blocks, to_acp_mcp_servers};
 use history::HistoryBuilder;
 use serde_json::{Value, json};
-use std::collections::{HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -214,6 +215,7 @@ pub(super) enum PendingRpc {
     Prompt {
         thread_id: String,
         turn: u64,
+        question_calls: HashMap<String, Option<u64>>,
     },
     Steer {
         thread_id: String,
@@ -238,7 +240,26 @@ pub(super) enum PromptFrom {
 
 struct Permission {
     rpc_id: RequestId,
-    options: Vec<(String, String)>,
+    request: PendingRequest,
+}
+
+enum PendingRequest {
+    Tool(Vec<(String, String)>),
+    Questions(Vec<RequestQuestion>),
+}
+
+impl Permission {
+    fn cancel(self, transport: &mut AcpTransport) {
+        match self.request {
+            PendingRequest::Tool(_) => transport.send_result_response(
+                self.rpc_id,
+                RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
+            ),
+            PendingRequest::Questions(_) => {
+                transport.send_result_response(self.rpc_id, CreateElicitationResponse::new(ElicitationAction::Cancel));
+            }
+        }
+    }
 }
 
 #[derive(Clone, Copy, Default)]
@@ -391,6 +412,10 @@ impl AcpHarness {
         let cmd = config.command(&config.args, &env_set, &env_remove);
         let transport = AcpTransport::new(HarnessProcess::launch(&config.name, cmd, cgroup_dir.as_deref())?);
         let mut capabilities = ClientCapabilities::new().subagents(SubagentCapabilities::new());
+        if dialect.question_forms().is_some() {
+            capabilities =
+                capabilities.elicitation(ElicitationCapabilities::new().form(ElicitationFormCapabilities::new()));
+        }
         if let Some(meta) = dialect.initialize_client_meta() {
             capabilities = capabilities.meta(meta);
         }
@@ -456,6 +481,8 @@ impl AcpHarness {
                 let method = value.get("method").and_then(Value::as_str).unwrap_or("");
                 if method == CLIENT_METHOD_NAMES.session_request_permission {
                     self.handle_permission_request(id, value.get("params"), events);
+                } else if method == CLIENT_METHOD_NAMES.elicitation_create && self.dialect.question_forms().is_some() {
+                    self.handle_question_form(id, value.get("params"), events);
                 } else {
                     self.transport.send_error_response(id, AcpError::method_not_found());
                 }
@@ -807,6 +834,7 @@ impl Harness for AcpHarness {
             PendingRpc::Prompt {
                 thread_id: thread_id.to_string(),
                 turn,
+                question_calls: HashMap::new(),
             },
         );
         let _ = self.transport.process.on_writable();
@@ -862,20 +890,48 @@ impl Harness for AcpHarness {
         let Some(permission) = self.permissions.get(&handle) else {
             return false;
         };
-        let outcome = match answer {
-            None => RequestPermissionOutcome::Cancelled,
-            Some(answer) => match permission.options.iter().find(|(ours, _)| ours == answer) {
-                Some((_, option_id)) => {
-                    RequestPermissionOutcome::Selected(SelectedPermissionOutcome::new(option_id.clone()))
-                }
-                None => return false,
-            },
+        let selection = match (&permission.request, answer) {
+            (_, None) | (PendingRequest::Questions(_), Some("no")) => None,
+            (PendingRequest::Questions(_), Some(_)) => return false,
+            (PendingRequest::Tool(options), Some(answer)) => {
+                let Some((_, id)) = options.iter().find(|(ours, _)| ours == answer) else {
+                    return false;
+                };
+                Some(SelectedPermissionOutcome::new(id.clone()))
+            }
         };
         let Some(permission) = self.permissions.remove(&handle) else {
             return false;
         };
+        if let Some(selected) = selection {
+            self.transport.send_result_response(
+                permission.rpc_id,
+                RequestPermissionResponse::new(RequestPermissionOutcome::Selected(selected)),
+            );
+        } else {
+            permission.cancel(&mut self.transport);
+        }
+        let _ = self.transport.process.on_writable();
+        true
+    }
+
+    fn answer_question(&mut self, handle: u64, responses: &BTreeMap<String, String>) -> bool {
+        let Some(forms) = self.dialect.question_forms() else {
+            return false;
+        };
+        let Some(Permission {
+            request: PendingRequest::Questions(questions),
+            ..
+        }) = self.permissions.get(&handle)
+        else {
+            return false;
+        };
+        let action = forms.answer(questions, responses);
+        let Some(permission) = self.permissions.remove(&handle) else {
+            return false;
+        };
         self.transport
-            .send_result_response(permission.rpc_id, RequestPermissionResponse::new(outcome));
+            .send_result_response(permission.rpc_id, CreateElicitationResponse::new(action));
         let _ = self.transport.process.on_writable();
         true
     }

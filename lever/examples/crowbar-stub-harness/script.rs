@@ -393,6 +393,8 @@ pub(super) enum Step {
         params: Value,
         #[serde(default)]
         withdraw: bool,
+        #[serde(default)]
+        finish: bool,
     },
     /// Starts `sleep 600` (or `command` via `sh -c` when set) as a child of the
     /// stub and writes its process ID to `pid_file`. With `detach`, a shell

@@ -1,3 +1,5 @@
+mod questions;
+
 use crate::acp::{self, AcpDialect, AcpHarness};
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
@@ -117,6 +119,10 @@ impl AcpDialect for AntigravityDialect {
 
     fn requires_mode_confirmation(&self) -> bool {
         true
+    }
+
+    fn question_forms(&self) -> Option<&dyn acp::QuestionForms> {
+        Some(self)
     }
 
     fn permission_command(&self, fields: &ToolCallUpdateFields) -> Option<String> {

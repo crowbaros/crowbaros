@@ -189,7 +189,14 @@ pub(super) fn ask(
     Asked::Went
 }
 
-pub(super) fn elicit(writer: &Writer, session_id: &SessionId, asking: &Asking<'_>, params: &Value, withdraw: bool) {
+pub(super) fn elicit(
+    writer: &Writer,
+    session_id: &SessionId,
+    asking: &Asking<'_>,
+    params: &Value,
+    withdraw: bool,
+    finish: bool,
+) {
     let n = asking.next_request.fetch_add(1, Ordering::Relaxed);
     let (tx, rx) = std::sync::mpsc::channel();
     asking.replies.lock().unwrap().insert(n.to_string(), tx);
@@ -205,7 +212,9 @@ pub(super) fn elicit(writer: &Writer, session_id: &SessionId, asking: &Asking<'_
             "jsonrpc": "2.0", "method": PROTOCOL_LEVEL_METHOD_NAMES.cancel_request, "params": {"requestId": n}
         }));
     }
-    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    if !finish {
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
 }
 
 pub(super) fn emit_step(

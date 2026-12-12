@@ -180,6 +180,14 @@ Harness instances are never passed on Lever's command line.
   is Full access. Plan alone gives no OS guarantee of read-only access. See the
   [ACP compatibility checks](../docs/development/antigravity-acp-2026-12-11.md)
   and [signed-in checks](../docs/development/antigravity-authenticated-2026-12-12.md).
+- **Antigravity questions.** The drawer and terminal can answer the CLI's
+  ordinary `ask_question` forms. Pick one or more choices as offered, type
+  a different answer or skip the whole request. Stop withdraws the question.
+  Lever saves the answer in the thread. Keep private information out of it.
+  Lever only accepts a form from a pending question tool on the live turn.
+  It cancels URL requests, unsupported forms and ambiguous choices, including
+  multi-select labels containing commas. See the
+  [question checks](../docs/development/antigravity-questions-2026-12-12.md).
 - **Codex.** Use Codex CLI 0.177.x. The protocol and experimental features
   were checked against 0.177.1 and 0.177.3 using the generated app-server
   schemas. The install recipe selects 0.177.3. Update
