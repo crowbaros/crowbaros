@@ -302,9 +302,24 @@ echo '{"id":3,"result":{"nextCursor":null,"data":[{"source":"cli","id":"first","
         }
         instance.env.insert("VERSION".into(), "0.177.1".into());
         assert_eq!(prober.probe(&instance).state, InstanceState::NotSignedIn);
-        instance.env.insert("REQUIRES_AUTH".into(), "false".into());
+        let keyring = crate::keyring::MemoryKeyring::unlocked();
+        let prober = SystemInstanceProber::new(keyring.clone());
+        instance.sensitive_env = vec!["REQUIRES_AUTH".into()];
+        instance.env.remove("REQUIRES_AUTH");
+        keyring.seed("another", "REQUIRES_AUTH", "false");
+        keyring.seed(&instance.id, "REQUIRES_AUTH", "true");
+        assert_eq!(prober.probe(&instance).state, InstanceState::NotSignedIn);
+        keyring.seed(&instance.id, "REQUIRES_AUTH", "false");
         assert_eq!(prober.probe(&instance).state, InstanceState::SignedIn);
-        let discoverer = super::super::discoverer(&settings::to_harness_config(&instance), None, vec![]).unwrap();
+        keyring.set_locked(true);
+        assert_eq!(prober.probe(&instance).state, InstanceState::Locked);
+        keyring.set_locked(false);
+        let discoverer = super::super::discoverer(
+            &settings::to_harness_config(&instance),
+            Some(keyring),
+            instance.sensitive_env.clone(),
+        )
+        .unwrap();
         let sessions = discoverer.list_sessions().unwrap().sessions;
         assert_eq!(
             sessions

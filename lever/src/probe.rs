@@ -268,6 +268,25 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         };
     }
 
+    let env = if run_version && spec.probe_account.is_some() && !instance.sensitive_env.is_empty() {
+        match keyring.read_env(&instance.id, &instance.sensitive_env) {
+            Ok(secrets) => settings::to_harness_config_with_secrets(instance, &secrets).env,
+            Err(err) => {
+                return ProbeResult {
+                    installed: true,
+                    state: InstanceState::Locked,
+                    version,
+                    signed_in_as: None,
+                    state_detail: Some(err.message().to_string()),
+                    sensitive_env_set: Vec::new(),
+                    keyring_locked: true,
+                    keyring_probed,
+                };
+            }
+        }
+    } else {
+        env
+    };
     if run_version
         && let Some(probe_account) = spec.probe_account
         && let Some(probe) = probe_account(&program_path, &instance.args, &env, Duration::from_secs(8))
