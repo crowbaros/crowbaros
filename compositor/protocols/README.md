@@ -15,7 +15,7 @@ in its `<copyright>` element. `fulcrum-codegen` turns them into
 | `presentation-time.xml` | wayland-protocols 1.49, `stable/presentation-time/` |
 | `idle-inhibit-unstable-v1.xml` | wayland-protocols 1.49, `unstable/idle-inhibit/` |
 | `primary-selection-unstable-v1.xml` | wayland-protocols 1.49, `unstable/primary-selection/` |
-| `server-decoration.xml` | [KDE plasma-wayland-protocols](https://github.com/KDE/plasma-wayland-protocols/blob/cd65734cccdf2c60b2e446b0e6416400e697755d/src/protocols/server-decoration.xml), version 1. The copyright text is plain XML character data for the generator. |
+| `server-decoration.xml` | CrowbarOS wire definitions for [KDE plasma-wayland-protocols](https://github.com/KDE/plasma-wayland-protocols/blob/cd65734cccdf2c60b2e446b0e6416400e697755d/src/protocols/server-decoration.xml), version 1. |
 | `xdg-decoration-unstable-v1.xml` | wayland-protocols 1.50, `unstable/xdg-decoration/`. Fulcrum offers version 1 |
 | `xdg-foreign-unstable-v2.xml` | wayland-protocols 1.49, `unstable/xdg-foreign/` |
 | `cursor-shape-v1.xml` | wayland-protocols 1.49, `staging/cursor-shape/`. Its tablet request names `zwp_tablet_tool_v2`, which Fulcrum does not speak: no client is offered tablets, so none holds a tool to name |

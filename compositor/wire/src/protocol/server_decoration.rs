@@ -19,7 +19,6 @@ pub mod org_kde_kwin_server_decoration_manager {
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
     pub enum Request {
-        /// Create a server-side decoration object for a given surface
         Create {
             id: NewId,
             surface: ObjectId,
@@ -68,7 +67,6 @@ pub mod org_kde_kwin_server_decoration_manager {
     /// Every event of this interface, by opcode.
     #[derive(Debug)]
     pub enum Event {
-        /// The default mode used on the server
         DefaultMode {
             mode: u32,
         },
@@ -130,9 +128,7 @@ pub mod org_kde_kwin_server_decoration {
     /// Every request of this interface, by opcode.
     #[derive(Debug)]
     pub enum Request {
-        /// release the server decoration object
         Release,
-        /// The decoration mode the surface wants to use.
         RequestMode {
             mode: u32,
         },
@@ -181,7 +177,6 @@ pub mod org_kde_kwin_server_decoration {
     /// Every event of this interface, by opcode.
     #[derive(Debug)]
     pub enum Event {
-        /// The new decoration mode applied by the server
         Mode {
             mode: u32,
         },
