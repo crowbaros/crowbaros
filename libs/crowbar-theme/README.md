@@ -4,7 +4,7 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 
 ## What it provides
 
-- **Built-in palettes** (`src/builtin.rs`): Nullkeel Dark, Nullkeel Light, Warm Paper, neutral Studio Mode, plus built-in dark palettes (`catppuccin-mocha`, `tokyo-night`, `nord`, `gruvbox-dark`) with exact `DESIGN.md` tokens.
+- **Built-in palettes** (`src/builtin.rs`): [Nullkeel](../../docs/appearance/nullkeel.md) Dark, Light, Black, Paper and Mono, Warm Paper, neutral Studio Mode and community palettes.
 - **WCAG 2.1 contrast helpers** (`src/color.rs`): RGB/HSL conversion, hex formatting/parsing, `relative_luminance`, `contrast_ratio`, and hue-preserving `ensure_contrast`.
 - **[Review scenes](../../apps/theme-studio/README.md#review-scenes)** (`src/review/`): Synthetic app and shell content, palette measurements and static accessibility and effect fallbacks shared by Theme Studio and its automated checks.
 - **Theme store** (`src/store/`): Built-in, system (`/usr/share/crowbaros/themes`), and user (`$XDG_CONFIG_HOME/crowbaros/themes`) discovery; atomic activation (`current-theme.json` + schema-1 `appearance.json` compatibility); and fast `(mtime, size)` change fingerprinting.
