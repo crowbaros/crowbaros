@@ -112,7 +112,7 @@ for line in sys.stdin:
                 {"type":"agentMessage","text":"third"}]})
     elif method == "thread/list":
         if "includedThreadIds" not in params:
-            assert params["currentAccountOnly"] and params["sourceKinds"] == ["cli"]
+            assert params["currentAccountOnly"] and params["sourceKinds"] == ["cli","vscode"]
             if not cli:
                 send(id=i, result={"data": []})
             elif not params.get("cursor"):

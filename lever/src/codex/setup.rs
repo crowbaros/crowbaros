@@ -345,11 +345,11 @@ printf '{"id":1,"result":{"requiresOpenaiAuth":%s,"account":null}}\n' "$REQUIRES
 read -r line
 case "$line" in *thread/list*) ;; *) exit 1;; esac
 case "$line" in *'"currentAccountOnly":true'*) ;; *) exit 1;; esac
-case "$line" in *'"sourceKinds":["cli"]'*) ;; *) exit 1;; esac
+case "$line" in *'"sourceKinds":["cli","vscode"]'*) ;; *) exit 1;; esac
 echo '{"id":2,"result":{"nextCursor":"page-two","data":[{"source":"cli","id":"first","cwd":"/tmp"},{"source":"appServer","id":"probe","cwd":"/tmp"},{"source":"cli","id":"sub","cwd":"/tmp","parentThreadId":"root"}]}}'
 read -r line
 case "$line" in *page-two*) ;; *) exit 1;; esac
-echo '{"id":3,"result":{"nextCursor":null,"data":[{"source":"cli","id":"first","cwd":"/tmp"},{"source":"cli","id":"second","cwd":"/tmp","name":"Work"}]}}'
+echo '{"id":3,"result":{"nextCursor":null,"data":[{"source":"cli","id":"first","cwd":"/tmp"},{"source":"vscode","originator":"codex-tui","id":"second","cwd":"/tmp","name":"Work"}]}}'
 "#).unwrap();
         sys::chmod(&program, 0o700).unwrap();
         let mut instance = HarnessInstanceConfig {

@@ -41,6 +41,7 @@ struct Page<T> {
 struct ListedThread {
     id: String,
     source: Value,
+    originator: Option<String>,
     parent_thread_id: Option<String>,
     attached_to_thread_id: Option<String>,
     #[serde(default)]
@@ -54,7 +55,9 @@ struct ListedThread {
 
 impl ListedThread {
     fn external(self, continuation_key: &str) -> Option<ExternalSession> {
-        if self.source != "cli"
+        let terminal =
+            self.source == "cli" || (self.source == "vscode" && self.originator.as_deref() == Some("codex-tui"));
+        if !terminal
             || self.parent_thread_id.is_some()
             || self.attached_to_thread_id.is_some()
             || self.ephemeral
@@ -132,7 +135,7 @@ impl SessionDiscoverer for CodexDiscovery {
                 .request(
                     "thread/list",
                     json!({
-                        "sourceKinds":["cli"], "modelProviders":[], "currentAccountOnly":true,
+                        "sourceKinds":["cli","vscode"], "modelProviders":[], "currentAccountOnly":true,
                         "archived":false, "limit":100, "cursor":cursor
                     }),
                 )
