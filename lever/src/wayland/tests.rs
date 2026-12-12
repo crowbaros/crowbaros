@@ -1761,6 +1761,7 @@ fn the_pushed_context_is_read_without_asking_fulcrum_and_a_turn_ends_without_its
         step.recv().unwrap();
         send_msg(&mut conn, ctx_id, crowbar_agent_context_v1::Event::Done);
         step.recv().unwrap();
+        conn
     });
 
     let mut mgr = FulcrumWaylandManager::new(mgr_path);
@@ -1814,7 +1815,9 @@ fn the_pushed_context_is_read_without_asking_fulcrum_and_a_turn_ends_without_its
     assert!(mgr.is_connected());
 
     go.send(()).unwrap();
-    server.join().unwrap();
+    let peer = server.join().unwrap();
+    assert!(mgr.cached_snapshot().is_some());
+    peer.stream().shutdown(std::net::Shutdown::Both).unwrap();
     assert!(
         mgr.cached_snapshot().is_none(),
         "a connection Fulcrum closed gives no context"
