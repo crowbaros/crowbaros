@@ -131,6 +131,9 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
         ("Trash", "trash", Location::Trash),
     ];
     for (idx, (label, ic, target)) in views.into_iter().enumerate() {
+        if app.picker.is_some() && target.is_trash() {
+            continue;
+        }
         let is_active = active_loc == target;
         list = list.child(
             div()
@@ -206,46 +209,48 @@ pub(crate) fn render_sidebar(app: &FilesApp, p: UiPalette, cx: &mut Context<File
         .border_r_1()
         .border_color(rgb(p.line))
         .child(list)
-        .child(
-            div()
-                .h(px(36.))
-                .flex_shrink_0()
-                .px(px(10.))
-                .flex()
-                .items_center()
-                .justify_between()
-                .border_t_1()
-                .border_color(rgb(p.line))
-                .child(
-                    div()
-                        .id("btn-help")
-                        .size(px(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .cursor_pointer()
-                        .when(help_open, |d| d.bg(rgb(p.surface)))
-                        .hover(move |s| s.bg(rgb(p.surface)))
-                        .child(icon("help", if help_open { p.text } else { p.muted }, 15.))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.toggle_simple_overlay(Overlay::Help, cx);
-                        })),
-                )
-                .child(
-                    div()
-                        .id("btn-new-folder")
-                        .size(px(24.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(4.))
-                        .cursor_pointer()
-                        .hover(move |s| s.bg(rgb(p.surface)))
-                        .child(icon("folder-plus", p.muted, 14.5))
-                        .on_click(cx.listener(|this, _, w, cx| {
-                            this.on_new_folder(&NewFolder, w, cx);
-                        })),
-                ),
-        )
+        .when(app.picker.is_none(), |d| {
+            d.child(
+                div()
+                    .h(px(36.))
+                    .flex_shrink_0()
+                    .px(px(10.))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .border_t_1()
+                    .border_color(rgb(p.line))
+                    .child(
+                        div()
+                            .id("btn-help")
+                            .size(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded_full()
+                            .cursor_pointer()
+                            .when(help_open, |d| d.bg(rgb(p.surface)))
+                            .hover(move |s| s.bg(rgb(p.surface)))
+                            .child(icon("help", if help_open { p.text } else { p.muted }, 15.))
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                this.toggle_simple_overlay(Overlay::Help, cx);
+                            })),
+                    )
+                    .child(
+                        div()
+                            .id("btn-new-folder")
+                            .size(px(24.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(4.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(p.surface)))
+                            .child(icon("folder-plus", p.muted, 14.5))
+                            .on_click(cx.listener(|this, _, w, cx| {
+                                this.on_new_folder(&NewFolder, w, cx);
+                            })),
+                    ),
+            )
+        })
 }

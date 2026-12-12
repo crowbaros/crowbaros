@@ -4,13 +4,18 @@ version = "0.1.0"
 edition = "2024"
 license = "MIT"
 publish = false
-description = "Base's backend for the portal's Settings: reports the person's saved appearance, dark or light, and tells apps when it changes. Part of Base."
+description = "CrowbarOS desktop portal backend for appearance settings and file selection"
 
 [[bin]]
 name = "crowbar-portal"
 path = "src/main.rs"
 
 [dependencies]
+async-channel = { workspace = true }
+async-process = { workspace = true }
+futures-lite = { workspace = true }
+serde_json = { workspace = true }
+crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
 zbus = { workspace = true, features = ["async-io"] }
 zvariant = { workspace = true }

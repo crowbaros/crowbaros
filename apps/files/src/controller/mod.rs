@@ -461,6 +461,7 @@ impl FilesController {
             let id = self.next_pane_id;
             self.next_pane_id += 1;
             let mut second = Pane::new(id, dir);
+            second.select_first_on_load = self.pane().select_first_on_load;
             let generation = second.begin_reload(None);
             let job = self.pane_load_job(&second, generation);
             self.panes.push(second);
@@ -792,8 +793,21 @@ impl FilesController {
         }
     }
 
+    fn current_resolution(&self, result: &PathResolveResult) -> bool {
+        result.generation == self.path_resolve_gen && result.pane_id == self.pane().id && self.prompt.is_none()
+    }
+
+    pub(crate) fn resolved_file<'a>(&self, result: &'a PathResolveResult) -> Option<&'a Path> {
+        if self.current_resolution(result)
+            && let PathResolveOutcome::File { file, .. } = &result.outcome
+        {
+            return Some(file);
+        }
+        None
+    }
+
     pub(crate) fn apply_path_resolve(&mut self, result: PathResolveResult) -> Option<PaneLoadJob> {
-        if result.generation != self.path_resolve_gen || result.pane_id != self.pane().id || self.prompt.is_some() {
+        if !self.current_resolution(&result) {
             return None;
         }
         match result.outcome {

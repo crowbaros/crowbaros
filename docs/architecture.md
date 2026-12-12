@@ -107,6 +107,13 @@ flowchart TD
     harness --> bridge
 ```
 
+The desktop file chooser runs on the person's session bus. For an ordinary
+Open request, including Attach in the drawer, `crowbar-portal` starts one
+Files picker and exchanges `crowbar_protocol::picker` messages over its
+standard input and output. The launcher still handles the drawer's access
+to the selected files. GTK handles Save requests and dialogs that need
+a parent window, filters or extra choices.
+
 ### Window frames
 
 Fulcrum owns the titlebar and resize edges of ordinary windows. It offers

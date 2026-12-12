@@ -30,6 +30,7 @@ pub mod describe;
 pub mod launcher;
 pub mod lever;
 pub mod notifications;
+pub mod picker;
 pub mod quote;
 pub mod service_report;
 pub mod settings_bridge;

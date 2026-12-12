@@ -53,6 +53,7 @@ pub(super) fn build_entry(path: PathBuf, show_hidden_for_count: bool) -> Option<
         name,
         path,
         is_dir,
+        is_special,
         is_symlink,
         symlink_target,
         size: target_meta.len(),

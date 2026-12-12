@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod appearance;
+mod chooser;
 mod service;
 mod settings;
 

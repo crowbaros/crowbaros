@@ -660,8 +660,16 @@ fn older_path_resolve_cannot_close_newer_prompt() {
         panic!("expected PathResolveJob");
     };
 
+    let stale = resolve_job.run();
+    ctrl.begin_prompt(PromptMode::Path);
+    let PromptSubmitAction::ResolvePath(job) = ctrl.submit_prompt("keep.txt".into()) else {
+        panic!("expected PathResolveJob");
+    };
+    let resolved = job.run();
+    assert_eq!(ctrl.resolved_file(&resolved), Some(file.as_path()));
     ctrl.begin_prompt(PromptMode::Rename(file.clone()));
-    assert!(ctrl.apply_path_resolve(resolve_job.run()).is_none());
+    assert!(ctrl.resolved_file(&resolved).is_none());
+    assert!(ctrl.apply_path_resolve(stale).is_none());
     assert_eq!(ctrl.prompt, Some(PromptMode::Rename(file)));
     assert_eq!(ctrl.pane().location, Location::Directory(dir.path().to_path_buf()));
 }

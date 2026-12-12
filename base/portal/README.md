@@ -1,9 +1,18 @@
 # crowbar-portal
 
-Base's backend for the portal's Settings.
+Base's backend for the portal's Settings and FileChooser.
 It tells apps whether the desktop is dark or light. Base's
 [README](../README.md#the-portal) says how it fits with the portal and GTK's
 backend.
+
+For `org.freedesktop.impl.portal.FileChooser.OpenFile`, the backend starts
+`crowbaros-files --pick` as the person. It writes a JSON `Picker` to standard
+input and reads a JSON `Selection` of local file URIs from standard output.
+Both types live in `crowbar_protocol::picker`. Closing Files without a
+selection leaves the pipe empty and returns cancellation. Closing the portal
+request stops its own Files process. Requests with a parent window, filters
+or additional choices, and both Save methods go to GTK's backend with their
+options intact.
 
 It serves `org.freedesktop.impl.portal.Settings` at
 `/org/freedesktop/portal/desktop`, under the name
@@ -30,7 +39,7 @@ cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
 
-The tests need no root. Two of them serve the backend on a private
+The tests need no root. Some serve the backend on a private
 `dbus-daemon` of their own, with its own configuration and environment in the
 system's temporary directory, which starts nothing else. They run only with
 `CROWBAR_HOST_BUS_TESTS=1`, as CI sets it, and otherwise print that they were

@@ -246,7 +246,7 @@ shell as the shell's account does not, that a login shell through `su -l`,
 which stands in for a console login, and over SSH, a command over SSH, and
 Lever, which the launcher starts as an app,
 each have the person's `~/.local/bin` first on the launcher's `PATH`, that the portal offers the person
-GTK's file picker and no portal Base gives no backend, and answers them with
+the Files picker and no portal Base gives no backend, and answers them with
 the colour scheme of the appearance they saved, dark and then light, tells
 apps of each change once, and takes no settings from GTK's backend, that
 before any unlock the person has no keyring and an app reads no secret, that the unlock helper makes the
@@ -607,11 +607,14 @@ Base carries the portal and two backends for it. The person's session bus
 starts each, as the person and in the apps' environment, when an app first
 asks.
 
-- GTK's backend, `xdg-desktop-portal-gtk`, opens file pickers. It also
-  chooses an app when an app asks the portal to open a link or a file, as the
+- GTK's backend, `xdg-desktop-portal-gtk`, chooses an app when another
+  asks the portal to open a link or a file, as the
   portal offers that, `OpenURI`, only with a backend that chooses one.
 - Ours, `crowbar-portal` ([`portal/`](portal/README.md)), answers how the
-  desktop looks. It reports the appearance the person saved in Studio
+  desktop looks and serves the file chooser. It starts Files for Open and
+  Attach, including multiple selections. It passes Save, file filters,
+  extra choices and dialogs with a parent window to GTK.
+  It reports the appearance the person saved in Studio
   Settings as the portal's colour scheme: Dark and Studio mode are dark, Light
   and Warm Paper are light, and nothing saved is the default, Nullkeel Dark.
   It looks at the saved appearance every 600 ms, as the desktop's own apps do,
@@ -621,24 +624,24 @@ asks.
   backend serves what. The portal finds it by the first of the desktop's
   names in `XDG_CURRENT_DESKTOP`, `CrowbarOS`, in lower case, before it
   looks for one by the second, `GNOME`. It names ours for
-  settings, and GTK's for file pickers and choosing an app, with no default.
+  settings and file pickers, and GTK's for choosing an app, with no default.
   No other portal that needs a backend has one, so the portal does not offer
   printing, notifications, or adding launcher entries, and GTK's backend asks
   no yes-or-no questions for apps. With a default, the portal would ask it
   for settings as well, and GTK's would report GNOME's, which nothing in
   CrowbarOS sets. So settings come from ours alone.
 
-GTK 3 does not follow the portal's colour scheme, so the picker draws by GTK's
+GTK 3 does not follow the portal's colour scheme, so its fallback dialogs draw by GTK's
 own dark preference, `gtk-application-prefer-dark-theme`. Base's
 `/etc/gtk-3.0/settings.ini` sets it dark, as nothing saved is Nullkeel Dark.
 Each save that applies a theme, wherever the person makes it, writes it to the
 person's `gtk-3.0/settings.ini`: dark for Dark and Studio mode, light for Light
 and Warm Paper. A `settings.ini` that is a link, is not a regular file, cannot
 be read, is over 256 KiB, or is not UTF-8 is the person's own and is left as it
-is. GTK reads the file when it starts, so a change reaches the picker when
+is. GTK reads the file when it starts, so a change reaches those dialogs when
 GTK's backend next starts.
 
-The picker is GTK's own window. To attach it to the window of the app that
+To attach a dialog to the window of the app that
 asked, GTK's backend uses `xdg-foreign`, which Fulcrum offers: a dialog with a
 parent opens over it, on its workspace, and stays above it. The lab's portal
 scenario asks with no parent window, so it does not show the attachment.
