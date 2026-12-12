@@ -13468,8 +13468,7 @@ fn a_whole_tree_fulcrum_refuses_is_not_sent_again_and_again() {
     svc.shutdown(&mut log).unwrap();
 }
 
-#[test]
-fn in_process_image_attachments_persist_read_and_clean_up_on_delete() {
+fn diagram_png() -> String {
     use base64::Engine as _;
 
     let mut png = Vec::new();
@@ -13480,7 +13479,186 @@ fn in_process_image_attachments_persist_read_and_clean_up_on_delete() {
         let mut writer = enc.write_header().unwrap();
         writer.write_image_data(&[0x88; 4 * 3 * 4]).unwrap();
     }
-    let encoded = base64::engine::general_purpose::STANDARD.encode(&png);
+    base64::engine::general_purpose::STANDARD.encode(&png)
+}
+
+fn refuse_turn_commit(db: &rusqlite::Connection) {
+    db.execute_batch(
+        "CREATE TABLE required (id INTEGER PRIMARY KEY);
+         CREATE TABLE missing (id INTEGER REFERENCES required(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER refuse_turn AFTER INSERT ON turns BEGIN INSERT INTO missing VALUES (1); END;",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_refused_turn_commit_starts_nothing_and_removes_only_its_snapshots() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    let document = dir.0.join("notes.txt");
+    std::fs::write(&document, "Keep the source.").unwrap();
+    let db = rusqlite::Connection::open(&db_path).unwrap();
+    refuse_turn_commit(&db);
+    let status = json!({ "op": "status" });
+    let pick = svc.handle_request(1, true, false, &status, &mut log).reply.unwrap()["last_pick"].clone();
+    let request = json!({
+        "op": "send", "text": "Review this", "mode": "full-access",
+        "images": [{ "mime_type": "image/png", "data_base64": diagram_png(), "label": "diagram.png" }],
+        "documents": [{ "path": document, "name": "notes.txt" }]
+    });
+    let out = svc.handle_request(1, true, false, &request, &mut log);
+    assert_eq!(out.reply.unwrap()["code"], "storage-error");
+    assert!(!out.broadcasts.iter().any(|b| b.message["event"] == "message"));
+    assert_eq!(handle.spawns(), 0);
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM threads", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        svc.handle_request(1, true, false, &status, &mut log).reply.unwrap()["last_pick"],
+        pick
+    );
+    assert_eq!(std::fs::read_to_string(&document).unwrap(), "Keep the source.");
+    for folder in std::fs::read_dir(dir.0.join("attachments")).unwrap() {
+        assert!(std::fs::read_dir(folder.unwrap().path()).unwrap().next().is_none());
+    }
+    db.execute_batch("DROP TRIGGER refuse_turn").unwrap();
+    let sent = svc.handle_request(1, true, false, &request, &mut log).reply.unwrap();
+    assert_eq!(sent["reply"], "sent");
+    assert_eq!(sent["turn"], 1);
+    assert_eq!(handle.spawns(), 1);
+    let record = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"resume","thread":sent["thread"]}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    let turn = &record["turns"][0];
+    assert_eq!(turn["images"][0]["label"], "diagram.png");
+    assert_eq!(turn["documents"][0]["name"], "notes.txt");
+}
+
+#[test]
+fn a_refused_turn_commit_keeps_the_existing_mode_and_stop() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    let sent = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({"op":"send","text":"first","mode":"ask-first"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    let tid = sent["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, tid, "s-mode", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, tid, 1);
+    stop_with_hourly_wait(&mut svc, &mut log, &db_path, tid);
+    handle.take_calls();
+
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    refuse_turn_commit(&db);
+    let send = json!({"op":"send","thread":tid,"text":"continue","mode":"full-access"});
+    let out = svc.handle_request(1, false, false, &send, &mut log);
+    assert_eq!(out.reply.unwrap()["code"], "storage-error");
+    assert!(out.broadcasts.is_empty());
+    assert!(handle.take_calls().is_empty());
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+    let mode = || {
+        db.query_row("SELECT mode FROM threads WHERE id = ?1", [tid], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(mode(), "ask-first");
+
+    db.execute_batch("DROP TRIGGER refuse_turn").unwrap();
+    let out = svc.handle_request(1, false, false, &send, &mut log);
+    assert_eq!(out.reply.unwrap()["turn"], 2);
+    assert_eq!(mode(), "full-access");
+    assert_eq!(first_wait_held(&mut svc, &mut log), serde_json::Value::Null);
+}
+
+#[test]
+fn a_refused_turn_commit_leaves_the_queued_snapshots_for_the_retry() {
+    let dir = TempDir::new();
+    let mut caps = full_capabilities();
+    caps.supports_steering = false;
+    caps.supports_prompt_images = true;
+    caps.supports_prompt_documents = true;
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, caps, None);
+    let sent = svc
+        .handle_request(1, true, false, &json!({"op":"send","text":"first"}), &mut log)
+        .reply
+        .unwrap();
+    let tid = sent["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, tid, "s-queue", "ask-first");
+    handle.take_calls();
+    let source = dir.0.join("notes.txt");
+    std::fs::write(&source, "Original").unwrap();
+    let queued = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({
+                "op":"send","thread":tid,"text":"read these",
+                "images":[{"mime_type":"image/png","data_base64": diagram_png()}],
+                "documents":[{"path":source}]
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(queued["reply"], "queued");
+    std::fs::remove_file(source).unwrap();
+
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    refuse_turn_commit(&db);
+    finish_turn(&mut svc, &handle, &mut log, tid, 1);
+    assert!(
+        !handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+    );
+    assert_eq!(
+        std::fs::read_dir(dir.0.join("attachments").join(tid)).unwrap().count(),
+        2
+    );
+    db.execute_batch("DROP TRIGGER refuse_turn").unwrap();
+    svc.on_wake(&mut log);
+    let calls = handle.take_calls();
+    let prompts = calls
+        .iter()
+        .filter_map(|c| match c {
+            RecordedCall::SendPrompt {
+                turn,
+                images,
+                documents,
+                ..
+            } => Some((*turn, images, documents)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [(2, images, documents)] = prompts.as_slice() else {
+        panic!("expected one prompt for turn 2")
+    };
+    assert_eq!(images.len(), 1);
+    assert_eq!(documents.len(), 1);
+    assert_eq!(std::fs::read_to_string(&documents[0].path).unwrap(), "Original");
+}
+
+#[test]
+fn in_process_image_attachments_persist_read_and_clean_up_on_delete() {
+    let encoded = diagram_png();
 
     let dir = TempDir::new();
     let mut caps = full_capabilities();
