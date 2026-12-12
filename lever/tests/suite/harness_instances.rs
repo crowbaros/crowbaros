@@ -1747,12 +1747,25 @@ fn antigravity_keeps_an_unconfirmed_message_without_sending_it_again_after_resta
 
 #[test]
 fn antigravity_queues_messages_when_the_runtime_cannot_steer_or_the_person_has_a_request() {
-    for case in ["older", "unknown", "question", "permission"] {
+    for case in ["older", "unknown", "changed", "unconfirmed", "question", "permission"] {
         let dir = TempDir::new();
         let mut script = prompt_steering_script();
         match case {
             "older" => script["agent_info"]["version"] = json!("1.4.9"),
             "unknown" => script["agent_info"]["name"] = json!("Other"),
+            "unconfirmed" | "changed" => {
+                let update = if case == "unconfirmed" {
+                    json!({"sessionUpdate":"current_mode_update","currentModeId":"auto"})
+                } else {
+                    json!({"sessionUpdate":"config_option_update","configOptions":[{
+                        "id":"mode","name":"Mode","type":"select","category":"mode","currentValue":"auto",
+                        "options":[{"value":"default","name":"Default"},{"value":"auto","name":"Auto"}]
+                    }]})
+                };
+                script["turns"][0]["steps"] = json!([
+                    {"kind":"unknown","update":update},{"kind":"text","text":"One. "}
+                ]);
+            }
             "question" => {
                 script["turns"][0] = json!({
                     "steps":[question_call(),question_form()],"stall":true

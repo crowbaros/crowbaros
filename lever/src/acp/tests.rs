@@ -495,11 +495,13 @@ fn prompt_steering_keeps_one_owner_across_reversed_failed_and_duplicate_replies(
     harness.initialized = true;
     harness.caps.prompt_steering = true;
     assert!(harness.bind_session("t", "s"));
+    harness.session_modes.confirmed.insert("s".into(), "ask-first".into());
     assert!(harness.requires_steer_confirmation());
     let done = json!({"stopReason":"end_turn"});
     let mut events = Vec::new();
     for (i, case) in [
         "new first",
+        "new cancelled",
         "new error",
         "new malformed",
         "old error",
@@ -535,7 +537,7 @@ fn prompt_steering_keeps_one_owner_across_reversed_failed_and_duplicate_replies(
         let reply = match case {
             "new error" | "old error" => json!({"id":first,"error":{"code":-32603,"message":"Could not send"}}),
             "new malformed" | "old malformed" => json!({"id":first,"result":{}}),
-            "old cancelled" => json!({"id":first,"result":{"stopReason":"cancelled"}}),
+            "new cancelled" | "old cancelled" => json!({"id":first,"result":{"stopReason":"cancelled"}}),
             _ => json!({"id":first,"result":done}),
         };
         if case == "unsent" {
@@ -551,12 +553,21 @@ fn prompt_steering_keeps_one_owner_across_reversed_failed_and_duplicate_replies(
                 })
             ));
             events.remove(0);
+        } else if case == "new cancelled" {
+            assert!(matches!(
+                events.first(),
+                Some(HarnessEvent::SteerUncertain { steer: 42 })
+            ));
+            events.remove(0);
         } else {
             assert!(
                 matches!(events.as_slice(), [HarnessEvent::SteerUncertain { steer: 42 }]),
                 "{case}: {events:?}"
             );
             events.clear();
+        }
+        if case == "unsent" {
+            assert!(!harness.can_steer("s"));
         }
         harness.handle_response(reply, &mut events);
         harness.handle_response(json!({"id":last,"result":done}), &mut events);
@@ -572,7 +583,12 @@ fn prompt_steering_keeps_one_owner_across_reversed_failed_and_duplicate_replies(
         };
         assert_eq!(thread_id, "t");
         assert_eq!(*ended, turn);
-        assert_eq!(*outcome, crate::harness::TurnOutcome::Done);
+        let expected = if case == "new cancelled" {
+            crate::harness::TurnOutcome::Stopped
+        } else {
+            crate::harness::TurnOutcome::Done
+        };
+        assert_eq!(*outcome, expected);
         events.clear();
     }
     Box::new(harness).kill_tree(&[]);

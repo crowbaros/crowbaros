@@ -215,6 +215,7 @@ pub(super) enum PendingRpc {
     Prompt {
         thread_id: String,
         turn: u64,
+        mode: Option<String>,
         question_calls: HashMap<String, QuestionCall>,
         steer: Option<PromptSteer>,
     },
@@ -483,14 +484,18 @@ impl AcpHarness {
     }
 
     fn steerable_prompt(&self, session_id: &str) -> Option<i64> {
-        if !self.initialized || !self.permissions.is_empty() {
+        if !self.initialized || !self.permissions.is_empty() || self.transport.process.wants_write() {
             return None;
         }
         let thread = self.session_to_thread.get(session_id)?;
+        let confirmed = self.session_current_mode(session_id)?;
         self.pending.iter().find_map(|(&id, rpc)| match rpc {
             PendingRpc::Prompt {
-                thread_id, steer: None, ..
-            } if thread_id == thread => Some(id),
+                thread_id,
+                mode: Some(mode),
+                steer: None,
+                ..
+            } if thread_id == thread && mode == confirmed => Some(id),
             _ => None,
         })
     }
@@ -871,6 +876,7 @@ impl Harness for AcpHarness {
             PendingRpc::Prompt {
                 thread_id: thread_id.to_string(),
                 turn,
+                mode: self.session_current_mode(session_id).map(str::to_owned),
                 question_calls: HashMap::new(),
                 steer: None,
             },

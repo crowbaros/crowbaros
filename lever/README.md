@@ -579,9 +579,9 @@ ACP today:
     another `session/prompt` on the same session. The CLI ends the earlier
     prompt with `end_turn` and continues work under the latest prompt.
     Lever keeps the answer, acts and questions together on one turn.
-    Stop cancels the session's running prompt. Another message waits
-    behind the turn while a question, permission request or prompt
-    handoff is outstanding. Other server versions queue messages.
+    Stop cancels the session's running prompt. Lever steers only while
+    the session still confirms the mode the turn started in. Other
+    server versions queue messages.
 - **An update that comes after its turn ended goes to the thread's newest
   turn.** ACP gives an update no turn. Lever takes what the harness has said
   before it hears a peer, so an update that is already there when the next
@@ -1964,11 +1964,13 @@ after a restart. Check the thread before sending it again.
 
 A message waits behind the turn when the harness cannot steer or refuses
 the message, a subagent is asking a question, or the harness has yet to
-receive the turn's prompt. An unanswered steer to a harness other than
-Codex or Antigravity also waits when the harness exits. A message for a thread with
-messages waiting waits behind them, whether or not a turn works. The reply
-is `queued`, with Lever's ID for the message and the turn it waits behind,
-and a `queued` event follows:
+receive the turn's prompt. For Antigravity it also waits while a question,
+permission request, write to the CLI or prompt handoff is outstanding.
+An unanswered steer to a harness other than Codex or Antigravity waits
+when the harness exits. A message for a thread with messages waiting
+waits behind them, whether or not a turn works. The reply is `queued`,
+with Lever's ID for the message and the turn it waits behind, and a
+`queued` event follows:
 
 ```json
 {"reply":"queued","thread":"t-01a2b3c4d5e6","turn":1,"queued":"q-01a2b3c4d5e6"}
@@ -1979,9 +1981,10 @@ turn, with the desktop context it was sent with, in the thread's mode, Model,
 and effort as they are when it goes. One goes when the turn before it ends
 `done` or `failed`, and nothing of the thread works, asks, or waits on the
 harness to say whether it took a message: one it had yet to answer keeps its
-place ahead of those sent after it. A Stop drops all that waits on the
-thread, and one the harness had yet to say it took, and they stay in the
-record as `dropped`: nothing runs after the person said stop. A message the
+place ahead of those sent after it. Stop drops the messages waiting
+on the thread and keeps them in the record as `dropped`. A message
+already on its way to Codex or Antigravity can still be `uncertain`
+if Stop interrupts its confirmation. Lever never retries it. A message the
 person sends lifts the hold a Stop put on the thread's waits, as
 [the harness](#the-harness) says. What waits behind a turn that was interrupted, or stopped without
 the person's Stop, waits for the person: their next message goes behind it,
