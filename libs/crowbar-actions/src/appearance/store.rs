@@ -109,8 +109,10 @@ pub fn save_checked(
     };
     let _lock = lock(paths)?;
     let (current, _) = read_locked(paths)?;
-    let replaces_catalog_theme =
-        changes.wallpaper.is_some() && current.theme_id() != current.preferences().theme.theme_id();
+    let replaces_catalog_theme = changes.wallpaper.is_some()
+        && [expected, &current]
+            .iter()
+            .any(|rev| rev.theme_id() != rev.preferences().theme.theme_id());
     let mut fields = Vec::new();
     if changes.theme.is_some() || replaces_catalog_theme {
         fields.push(AppearanceField::Theme);

@@ -5,7 +5,7 @@ use super::{
     load_for_edit, load_preferences, pictures, publication, revision,
 };
 use crate::error::ActionError;
-use crowbar_theme::{ActiveTheme, Theme, ThemeStore, images, wallpaper};
+use crowbar_theme::{ActiveTheme, Appearance, Theme, ThemeColors, ThemeStore, images, wallpaper};
 use sha2::{Digest, Sha256};
 use std::{io::ErrorKind, path::PathBuf};
 
@@ -36,6 +36,77 @@ pub fn apply_theme(
 /// Advance from the starting background and refuse to overwrite a concurrent choice.
 pub fn cycle_background(paths: &AppearancePaths) -> Result<ActiveTheme, AppearanceError> {
     PreparedTheme::stage(paths, None, None)?.commit(paths)
+}
+
+/// Reserve a new catalog name and save its files. An optional activation
+/// belongs to the selection in effect before the copies were made.
+pub fn save_custom_theme(
+    paths: &AppearancePaths,
+    name: &str,
+    colors: ThemeColors,
+    mode: Appearance,
+    sources: &[PathBuf],
+    apply: bool,
+) -> Result<Theme, AppearanceError> {
+    let store = paths.theme_store();
+    let lock = revision::lock(paths)?;
+    let start = apply.then(|| revision::read_locked(paths)).transpose()?;
+    let id = crowbar_theme::slugify(name.trim());
+    if store.get_theme(&id).is_some() {
+        return Err(ActionError::conflict("That theme name is already used. Choose another name.").into());
+    }
+    let theme = store
+        .save_custom_theme(name, colors, mode, sources)
+        .map_err(ActionError::io)?;
+    drop(lock);
+    if let Some((expected, _)) = start {
+        let background = theme
+            .backgrounds
+            .first()
+            .map(|name| Background::stage(&store, &theme, name.clone()))
+            .transpose()?;
+        PreparedTheme {
+            expected,
+            theme: theme.clone(),
+            background,
+        }
+        .commit(paths)?;
+    }
+    Ok(theme)
+}
+
+/// Remove a personal design, switching to the default only when that
+/// design is still active and its replacement can be published.
+pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), AppearanceError> {
+    let store = paths.theme_store();
+    let target = store
+        .get_theme(id)
+        .filter(|theme| !theme.builtin && theme.root_dir.as_ref() == Some(&store.user_themes_dir().join(id)))
+        .ok_or_else(|| ActionError::invalid_input("Choose an installed custom theme."))?;
+    let (expected, active) = load_for_edit(paths)?;
+    let fallback = (active.theme_id == id)
+        .then(|| PreparedTheme::stage(paths, Some("nullkeel-dark"), None))
+        .transpose()?;
+    let lock = revision::lock(paths)?;
+    let (current, before) = revision::read_locked(paths)?;
+    if store.get_theme(id).as_ref() != Some(&target) || (current.theme_id() == id) != fallback.is_some() {
+        return Err(AppearanceError::Conflict {
+            fields: vec![AppearanceField::Theme],
+            latest: Box::new(current),
+        });
+    }
+    let reload = if let Some(fallback) = fallback {
+        expected.check(&current, &[AppearanceField::Theme, AppearanceField::Wallpaper])?;
+        fallback.commit_locked(paths, &current)?.colors != before.colors
+    } else {
+        false
+    };
+    store.delete_custom_theme(id).map_err(ActionError::io)?;
+    drop(lock);
+    if reload {
+        super::ghostty::reload(paths);
+    }
+    Ok(())
 }
 
 struct Background {
@@ -169,36 +240,4 @@ impl PreparedTheme {
         })?;
         Ok(active)
     }
-}
-
-/// Delete a personal catalog entry and display its replacement if it is active.
-pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), String> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-
-    let store = paths.theme_store();
-    let folder = store.user_themes_dir().join(id);
-    if !store
-        .get_theme(id)
-        .is_some_and(|t| !t.builtin && t.root_dir.as_ref() == Some(&folder))
-    {
-        return Err("Choose an installed custom theme.".into());
-    }
-    if store.load_active().theme_id != id {
-        return store.delete_custom_theme(id);
-    }
-    crowbar_fs::refuse_symlink_ancestors(&folder).map_err(|e| e.to_string())?;
-    let pending = folder.with_file_name(format!(".removing-{id}"));
-    let move_folder = |from: &Path, to: &Path| renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE);
-    move_folder(&folder, &pending).map_err(|e| format!("Could not set aside the personal theme: {e}"))?;
-    let replacement = if store.get_theme(id).is_some() {
-        id
-    } else {
-        "nullkeel-dark"
-    };
-    if let Err(error) = apply_theme(paths, replacement, None) {
-        move_folder(&pending, &folder)
-            .map_err(|e| format!("{error} Could not restore the personal theme folder: {e}"))?;
-        return Err(error);
-    }
-    std::fs::remove_dir_all(pending).map_err(|e| format!("Theme switched, but the personal files remain: {e}"))
 }

@@ -66,6 +66,23 @@ fn watcher_detects_first_save_and_subsequent_reduced_motion_only_change() {
 }
 
 #[test]
+fn replacing_an_existing_personal_photo_delivers_a_new_revision() {
+    use crate::appearance::{load_for_edit, set_personal_wallpaper};
+    let (root, paths) = temp_paths("changed-photo");
+    let (start, _) = load_for_edit(&paths).unwrap();
+    set_personal_wallpaper(&paths, &start, 1, 1, &[1; 4]).unwrap();
+    let (first, _) = load_for_edit(&paths).unwrap();
+    let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
+    set_personal_wallpaper(&paths, &first, 1, 1, &[2; 4]).unwrap();
+    let snapshot = watcher.wait_change(Duration::from_secs(2)).unwrap();
+    assert!(snapshot.appearance.unwrap().custom_wallpaper);
+    let second = snapshot.revision.unwrap();
+    assert_ne!(second, first);
+    assert_eq!(second, load_for_edit(&paths).unwrap().0);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn watcher_rearms_when_config_dir_is_replaced_in_place() {
     let (root, paths) = temp_paths("dir-replaced");
     set(

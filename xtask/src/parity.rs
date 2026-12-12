@@ -534,6 +534,53 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Viewer wallpaper",
+        actions: &[],
+        required_calls: &[(
+            "apps/viewer/src/wallpaper.rs",
+            &[
+                "crowbar_actions::appearance::load_for_edit",
+                "crowbar_actions::appearance::set_personal_wallpaper",
+                "crowbar_actions::appearance::restore_wallpaper",
+            ],
+        )],
+        forbidden_writes: &[],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
+        surface: "Theme Studio catalog",
+        actions: &[],
+        required_calls: &[
+            (
+                "apps/theme-studio/src/lib.rs",
+                &[
+                    "crowbar_actions::appearance::apply_theme",
+                    "crowbar_actions::appearance::cycle_background",
+                    "crowbar_actions::appearance::save_custom_theme",
+                ],
+            ),
+            (
+                "apps/theme-studio/src/ui.rs",
+                &[
+                    "crowbar_actions::appearance::save_custom_theme",
+                    "crowbar_actions::appearance::delete_custom_theme",
+                ],
+            ),
+        ],
+        forbidden_writes: &[(
+            Scan::Only(&["apps/theme-studio/src"]),
+            &[
+                ".save_custom_theme(",
+                ".delete_custom_theme(",
+                ".apply_theme(",
+                ".apply_with_wallpaper(",
+            ],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "The shell's theme switcher",
         actions: &[],
         required_calls: &[(

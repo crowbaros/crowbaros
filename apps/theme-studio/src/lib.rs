@@ -80,12 +80,15 @@ pub fn command(args: &[String], store: &ThemeStore) -> Result<String, String> {
             for path in &backgrounds {
                 images::load(path)?;
             }
-            let theme = store.save_custom_theme(
+            let theme = crowbar_actions::appearance::save_custom_theme(
+                &AppearancePaths::from(store),
                 &args[2],
                 extract::palette_from_accent(candidates[0], appearance),
                 appearance,
                 &backgrounds,
-            )?;
+                false,
+            )
+            .map_err(|e| e.to_string())?;
             Ok(format!("Saved {}", theme.id))
         }
         _ => Err(USAGE.into()),

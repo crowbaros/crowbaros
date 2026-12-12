@@ -1014,6 +1014,35 @@ mod tests {
     }
 
     #[test]
+    fn a_dark_choice_and_wallpaper_stay_in_the_draft_after_a_watcher_reports_light() {
+        let fx = TempAppearance::new("watch-selection");
+        let store = fx.paths.theme_store();
+        store.apply_theme("nord", Some("signal-feather.png"), None).unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.select_theme(Theme::Dark));
+        assert!(state.select_wallpaper(Wallpaper::Nightwatch));
+        appearance::set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(Theme::Light),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+        state.apply_external_snapshot(Ok(revision), theme::LiveTheme::from_active(&fx.paths, active));
+        let pending = state.begin_save().unwrap();
+        assert!(!state.finish_save(pending.run()));
+        assert!(state.error.as_deref().unwrap().contains("theme"));
+        assert_eq!(state.draft.theme, Theme::Dark);
+        assert!(state.wallpaper_selected(Wallpaper::Nightwatch));
+        assert_eq!(store.load_active().theme_id, "nullkeel-light");
+        assert!(state.undo());
+        assert_eq!(state.draft.theme, Theme::Light);
+        assert!(!state.has_unsaved_edits());
+    }
+
+    #[test]
     fn a_dark_theme_switch_conflicts_with_a_theme_draft_and_keeps_the_preview() {
         let fx = TempAppearance::new("dark-conflict");
         let store = fx.paths.theme_store();

@@ -831,6 +831,61 @@ fn apply_theme_leaves_studio_mode_and_reduced_motion_as_they_are() {
 }
 
 #[test]
+fn deleting_an_inactive_theme_cannot_overwrite_a_newer_choice_in_preferences() {
+    let fx = Fixture::new("stale-delete");
+    save_own_themes(&fx);
+    let store = fx.paths.theme_store();
+    store.apply_theme("fixture", None, None).unwrap();
+    let saved = AppearancePreferences {
+        theme: Theme::Light,
+        ..Default::default()
+    };
+    fs::write(store.appearance_path(), serde_json::to_vec(&saved).unwrap()).unwrap();
+    fs::File::open(store.current_theme_path())
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+    assert_eq!(store.load_active().theme_id, "nullkeel-light");
+    delete_custom_theme(&fx.paths, "fixture").unwrap();
+    assert_eq!(store.load_active().theme_id, "nullkeel-light");
+    assert_eq!(load_preferences(&fx.paths).unwrap(), Some(saved));
+}
+
+#[test]
+fn studio_creation_reserves_a_name_and_deletion_moves_only_the_active_choice() {
+    let fx = Fixture::new("studio-catalog");
+    let image = fx.root.join("signal.png");
+    fs::write(&image, ONE_BLUE_PIXEL_PNG).unwrap();
+    let create = |name, apply| {
+        save_custom_theme(
+            &fx.paths,
+            name,
+            crowbar_theme::builtin::nord().colors,
+            crowbar_theme::Appearance::Dark,
+            std::slice::from_ref(&image),
+            apply,
+        )
+    };
+    let saved = create("New", false).unwrap();
+    assert_eq!(saved.id, "new");
+    assert!(!fx.paths.appearance_path().exists());
+    assert_eq!(create("New", true).unwrap_err().kind(), ErrorKind::Conflict);
+    assert!(!fx.paths.appearance_path().exists());
+    create("Private", true).unwrap();
+    let chosen = revision(&fx);
+    assert_eq!(chosen.theme_id(), "private");
+    delete_custom_theme(&fx.paths, "new").unwrap();
+    assert_eq!(revision(&fx), chosen);
+    assert!(delete_custom_theme(&fx.paths, "nullkeel-dark").is_err());
+    delete_custom_theme(&fx.paths, "private").unwrap();
+    assert_eq!(revision(&fx).theme_id(), "nullkeel-dark");
+    assert_eq!(
+        load_identity(&fx.paths).unwrap().selected_background(),
+        Some("signal-feather.png")
+    );
+}
+
+#[test]
 fn staged_catalog_pixels_cannot_overwrite_a_new_photo_but_merge_other_settings() {
     let fx = Fixture::new("staged-merge");
     save_own_themes(&fx);
