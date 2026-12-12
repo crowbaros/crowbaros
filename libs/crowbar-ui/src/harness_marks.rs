@@ -133,6 +133,7 @@ pub const ALL: [HarnessMarkArt; 10] = [
 pub fn for_kind(kind: HarnessKind) -> Option<HarnessMarkArt> {
     match kind {
         HarnessKind::ClaudeCode => Some(CLAUDE_CODE),
+        HarnessKind::Codex => Some(CODEX),
         HarnessKind::OpenCode => Some(OPENCODE),
         HarnessKind::Acp => None,
     }
@@ -271,6 +272,7 @@ mod tests {
     #[test]
     fn a_kind_lever_runs_has_its_mark_and_a_command_has_none() {
         assert_eq!(for_kind(HarnessKind::ClaudeCode), Some(CLAUDE_CODE));
+        assert_eq!(for_kind(HarnessKind::Codex), Some(CODEX));
         assert_eq!(for_kind(HarnessKind::OpenCode), Some(OPENCODE));
         assert_eq!(for_kind(HarnessKind::Acp), None);
         assert_eq!(OPENCODE.fill(true), Some(0xf1ecec));

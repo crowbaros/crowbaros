@@ -125,7 +125,7 @@ pub(crate) fn calm_turn_error(raw: &str) -> String {
         return "Could not reach the Model right now. Check your connection and try again.".into();
     }
     if is_auth_error(&lower) {
-        return "The Model refused the current sign-in. Run `crowbar-agent login` in a terminal to sign in again."
+        return "The Model refused the current sign-in. Use /sign-in here or run `crowbar-agent login --harness ID` with this instance’s ID."
             .into();
     }
     if lower.contains("lever is restarting") {

@@ -94,13 +94,21 @@ fn no_settings_file_uses_fresh_install_defaults_and_protects_builtins() {
     assert_eq!(cc["state"], "off");
     assert_eq!(cc["builtin"], true);
 
+    let codex = find_instance(&insts, "builtin-codex");
+    assert_eq!(codex["kind"], "codex");
+    assert_eq!(codex["name"], "Codex");
+    assert_eq!(codex["enabled"], false);
+    assert_eq!(codex["program"], "~/.local/bin/codex");
+    assert_eq!(codex["state"], "off");
+    assert_eq!(codex["builtin"], true);
+
     write_frame(&mut person, &json!({ "op": "status" })).unwrap();
     let status = read_reply(&mut person);
     assert_eq!(status["reply"], "status");
     assert_eq!(status["harnesses"].as_array().unwrap().len(), 1, "{status}");
     assert_eq!(status["harnesses"][0]["id"], "opencode");
 
-    for id in ["opencode", "claude-code"] {
+    for id in ["opencode", "claude-code", "builtin-codex"] {
         write_frame(&mut person, &json!({ "op": "remove-instance", "id": id })).unwrap();
         let err = read_reply(&mut person);
         assert_eq!(err["reply"], "error", "{err}");

@@ -805,7 +805,7 @@ pub(crate) enum AgentEffect {
         request: String,
         answer: String,
     },
-    LaunchSignIn,
+    LaunchSignIn(Option<String>),
     LaunchSettings {
         page: Option<String>,
     },

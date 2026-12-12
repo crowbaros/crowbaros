@@ -22,7 +22,7 @@ use std::collections::HashSet;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
-pub use crowbar_protocol::lever::{CLAUDE_CODE_INSTANCE_ID, OPENCODE_INSTANCE_ID};
+pub use crowbar_protocol::lever::{CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID};
 /// Current schema version of `lever.json`.
 pub const SETTINGS_VERSION: u32 = 1;
 /// Hard ceiling on settings file size so a malformed file cannot exhaust memory.
@@ -43,7 +43,7 @@ pub fn is_builtin(id: &str) -> bool {
         .any(|spec| spec.builtin_id == Some(id))
 }
 
-pub use crate::factory::{builtin_claude_code, builtin_opencode};
+pub use crate::factory::{builtin_claude_code, builtin_codex, builtin_opencode};
 
 /// Default built-in configuration for `id`, if `id` is built in.
 pub fn builtin_default(id: &str) -> Option<HarnessInstanceConfig> {
@@ -313,8 +313,11 @@ pub fn validate_new_thread(nt: &NewThreadStart) -> Result<(), String> {
         if !harness::is_mode(mode) {
             return Err(format!("There is no mode {mode}."));
         }
-        if !STARTING_MODES.contains(&mode) {
-            return Err("New threads can start in ask-first or full-access.".to_string());
+        if !crowbar_protocol::lever::starting_mode(mode) {
+            return Err("Choose a starting mode available on the harness.".to_string());
+        }
+        if crowbar_protocol::lever::AccessMode::parse(mode).is_some() && nt.instance.is_none() {
+            return Err("Choose a harness instance for this starting mode.".to_string());
         }
     }
     Ok(())
@@ -355,6 +358,17 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
         }
     }
     validate_new_thread(&settings.new_thread)?;
+    if let Some(mode) = settings.new_thread.mode.as_deref()
+        && crowbar_protocol::lever::AccessMode::parse(mode).is_some()
+        && !settings
+            .new_thread
+            .instance
+            .as_deref()
+            .and_then(|id| settings.instance(id))
+            .is_some_and(|i| i.kind.configured_access())
+    {
+        return Err("This harness does not offer the chosen access.".into());
+    }
     validate_titles(&settings.titles)?;
     Ok(())
 }
@@ -653,7 +667,7 @@ mod tests {
         let path = dir.join("lever.json");
         let mgr = SettingsManager::from_file(path);
         assert!(mgr.error().is_none());
-        assert_eq!(mgr.settings().instances.len(), 2);
+        assert_eq!(mgr.settings().instances.len(), 3);
         let oc = mgr.settings().instance(OPENCODE_INSTANCE_ID).unwrap();
         assert!(oc.enabled);
         assert_eq!(oc.program, DEFAULT_OPENCODE_PROGRAM);
@@ -662,6 +676,8 @@ mod tests {
         let cc = mgr.settings().instance(CLAUDE_CODE_INSTANCE_ID).unwrap();
         assert!(!cc.enabled);
         assert_eq!(cc.kind, HarnessKind::ClaudeCode);
+        assert_eq!(mgr.settings().instance(CODEX_INSTANCE_ID), Some(&builtin_codex()));
+        assert!(!builtin_codex().enabled);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -687,7 +703,7 @@ mod tests {
             watch_paths: Vec::new(),
         });
         mgr.save(next.clone()).unwrap();
-        assert_eq!(mgr.settings().instances.len(), 3);
+        assert_eq!(mgr.settings().instances.len(), 4);
 
         std::fs::write(&path, "{ not json").unwrap();
         let outcome = mgr.reload_now();
@@ -698,7 +714,7 @@ mod tests {
         write_settings_file(&path, &LeverSettings::default()).unwrap();
         assert_eq!(mgr.reload_now(), ReloadOutcome::Updated);
         assert!(mgr.error().is_none());
-        assert_eq!(mgr.settings().instances.len(), 2);
+        assert_eq!(mgr.settings().instances.len(), 3);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -729,6 +745,28 @@ mod tests {
 
         let default_env = effective_env(&builtin_opencode());
         assert!(default_env.is_empty());
+    }
+
+    #[test]
+    fn an_existing_codex_instance_keeps_its_own_kind_name_and_id_after_upgrade() {
+        let dir = temp_dir("upgrade");
+        let path = dir.join("lever.json");
+        let mut custom = builtin_opencode();
+        custom.kind = HarnessKind::Acp;
+        custom.id = "codex".into();
+        custom.name = "Codex".into();
+        custom.program = "custom-wrapper".into();
+        let mut settings = LeverSettings::default();
+        settings.instances.retain(|i| i.kind != HarnessKind::Codex);
+        settings.instances.push(custom.clone());
+        settings.new_thread.instance = Some(custom.id.clone());
+        write_settings_file(&path, &settings).unwrap();
+        let mgr = SettingsManager::from_file(path);
+        assert!(mgr.error().is_none());
+        assert_eq!(mgr.settings().instance("codex"), Some(&custom));
+        assert_eq!(mgr.settings().new_thread.instance.as_deref(), Some("codex"));
+        assert_eq!(mgr.settings().instance(CODEX_INSTANCE_ID), Some(&builtin_codex()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
@@ -763,7 +801,7 @@ mod tests {
         let ReadSettings::Loaded(loaded, _) = read_settings_file(&path) else {
             panic!("expected loaded settings");
         };
-        assert_eq!(loaded.instances.len(), 2);
+        assert_eq!(loaded.instances.len(), 3);
         assert!(!loaded.instance(OPENCODE_INSTANCE_ID).unwrap().enabled);
         assert!(!loaded.instance(CLAUDE_CODE_INSTANCE_ID).unwrap().enabled);
         let _ = std::fs::remove_dir_all(&dir);
@@ -775,7 +813,7 @@ mod tests {
         let path = dir.join("nested").join("lever.json");
         let mut mgr = SettingsManager::from_file(path.clone());
         assert!(mgr.watcher_fd().is_some());
-        assert_eq!(mgr.settings().instances.len(), 2);
+        assert_eq!(mgr.settings().instances.len(), 3);
 
         let mut updated = LeverSettings::default();
         updated.new_thread.mode = Some("full-access".into());

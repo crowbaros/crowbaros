@@ -9,6 +9,7 @@ pub(crate) mod attachments;
 pub(crate) mod cgroup;
 pub mod channel;
 pub(crate) mod claude;
+pub(crate) mod codex;
 pub(crate) mod departing;
 pub mod discovery;
 pub(crate) mod factory;

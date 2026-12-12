@@ -91,9 +91,10 @@ impl InstanceProber for FakeProber {
                 keyring_probed: true,
             };
         }
-        let state = match instance.kind {
-            HarnessKind::Acp => InstanceState::Ready,
-            HarnessKind::OpenCode | HarnessKind::ClaudeCode => InstanceState::SignedIn,
+        let state = if instance.kind.tracks_signin() {
+            InstanceState::SignedIn
+        } else {
+            InstanceState::Ready
         };
         ProbeResult {
             installed: true,
@@ -108,7 +109,7 @@ impl InstanceProber for FakeProber {
     }
 
     fn probe_keyring_only(&self, instance: &HarnessInstanceConfig) -> KeyringProbe {
-        let local_signin = matches!(instance.kind, HarnessKind::OpenCode | HarnessKind::ClaudeCode).then_some(None);
+        let local_signin = instance.kind.tracks_signin().then_some(None);
         if instance.sensitive_env.is_empty() {
             return KeyringProbe {
                 sensitive_env_set: Vec::new(),

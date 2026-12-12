@@ -432,6 +432,16 @@ const PROGRAMS_NAMED_AS_THEY_RUN: &[(&str, &str, &str)] = &[
         "the program a harness's settings name",
     ),
     (
+        "lever/src/codex/mod.rs",
+        "command",
+        "the instance's configured program for Codex discovery and account checks",
+    ),
+    (
+        "lever/src/codex/mod.rs",
+        "spawn",
+        "the instance's configured program for the private Codex app server",
+    ),
+    (
         "lever/src/opencode/discoverer.rs",
         "run_cli",
         "the program a harness's settings name",

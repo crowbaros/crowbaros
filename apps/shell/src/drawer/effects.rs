@@ -74,7 +74,7 @@ pub(super) enum ShellEffect {
         request: String,
         answer: String,
     },
-    LaunchSignIn,
+    LaunchSignIn(Option<String>),
     LaunchSettings {
         page: Option<String>,
     },
@@ -152,7 +152,7 @@ pub(super) fn classify_effect(effect: AgentEffect) -> RoutedEffect {
             request,
             answer,
         })),
-        AgentEffect::LaunchSignIn => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSignIn)),
+        AgentEffect::LaunchSignIn(instance) => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSignIn(instance))),
         AgentEffect::LaunchSettings { page } => RoutedEffect::Shell(Box::new(ShellEffect::LaunchSettings { page })),
         AgentEffect::OpenFile(path) => RoutedEffect::Shell(Box::new(ShellEffect::OpenFile(path))),
         AgentEffect::Copy(text) => RoutedEffect::Shell(Box::new(ShellEffect::Copy(text))),
@@ -513,12 +513,12 @@ pub(super) fn execute_shell_effect(model: &Entity<Model>, effect: ShellEffect, c
             });
             false
         }
-        ShellEffect::LaunchSignIn => {
+        ShellEffect::LaunchSignIn(instance) => {
             let (launcher, compositor, tx) = {
                 let m = model.read(cx);
                 (m.launcher_client.clone(), m.compositor.clone(), m.tx.carrying())
             };
-            launcher.launch_agent_sign_in(compositor, tx);
+            launcher.launch_agent_sign_in(instance.as_deref(), compositor, tx);
             false
         }
         ShellEffect::LaunchSettings { page } => {

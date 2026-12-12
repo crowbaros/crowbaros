@@ -21,12 +21,13 @@ pub const STARTING_MODE: &str = "ask-first";
 
 /// The person's name for one of Lever's modes.
 pub fn mode_name(lever_id: &str) -> Option<&'static str> {
-    crowbar_protocol::lever::canonical_mode_name(lever_id)
+    crowbar_protocol::lever::canonical_mode_name(lever_id).or_else(|| crowbar_protocol::lever::access_label(lever_id))
 }
 
 /// Whether `id` is one of Lever's modes.
 pub fn is_mode(id: &str) -> bool {
-    mode_name(id).is_some()
+    crowbar_protocol::lever::canonical_mode_name(id).is_some()
+        || crowbar_protocol::lever::AccessMode::parse(id).is_some()
 }
 
 /// Configuration for a harness Lever can start on demand.
@@ -267,6 +268,11 @@ pub struct SessionHistory {
 /// service layer.
 #[derive(Debug, Clone)]
 pub enum HarnessEvent {
+    AccessChanged {
+        thread_id: String,
+        mode: String,
+        configured: String,
+    },
     SessionDeleted {
         thread_id: String,
         result: Result<(), String>,
@@ -601,6 +607,16 @@ pub trait Harness {
     /// Current effort selector of `session_id`, if its Model exposes efforts.
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector>;
 
+    fn bridge_requires_confirmation(&self) -> Option<bool> {
+        None
+    }
+
+    fn allows_fresh_fallback(&self) -> bool {
+        true
+    }
+
+    fn prepare_access(&mut self, _mode: &str) {}
+
     /// Ensures `thread_id` has a live harness session (resuming `existing_session_id`
     /// when supported and free, or creating a fresh one).
     fn ensure_session(
@@ -857,8 +873,8 @@ pub struct HarnessKindSpec {
     pub live_models_imply_signin: bool,
     /// Minimum supported `(major, minor, patch)` version, if enforced.
     pub min_version: Option<(u64, u64, u64)>,
-    /// Whether `<program> --version` runs even when custom `args` are configured.
-    pub probe_version_with_args: bool,
+    pub require_same_minor: bool,
+    pub version_args: fn(&[String]) -> Option<&[String]>,
     /// Environment variables removed from the inherited environment during `--version` probes.
     pub version_probe_scrub_inherited_env: &'static [&'static str],
     /// Subset of `version_probe_scrub_inherited_env` kept when explicitly set in instance config.

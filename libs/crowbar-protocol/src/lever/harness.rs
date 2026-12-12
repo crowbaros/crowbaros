@@ -29,7 +29,10 @@ pub fn mode_name(id: &str, modes: &[ModeInfo]) -> String {
     if let Some(mode) = modes.iter().find(|m| m.id == id && !m.name.trim().is_empty()) {
         return mode.name.clone();
     }
-    canonical_mode_name(id).unwrap_or(id).to_string()
+    canonical_mode_name(id)
+        .or_else(|| super::access_label(id))
+        .unwrap_or(id)
+        .to_string()
 }
 
 /// Clamps a steered-message byte offset `at` within `whole` (already rendered
@@ -68,6 +71,10 @@ pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 /// another: where the `claude-code` recipe links it, under the person's home.
 pub const DEFAULT_CLAUDE_CODE_PROGRAM: &str = "~/.local/bin/claude";
 
+pub const CODEX_INSTANCE_ID: &str = "builtin-codex";
+pub const DEFAULT_CODEX_PROGRAM: &str = "~/.local/bin/codex";
+pub const CODEX_HOME_ENV: &str = "CODEX_HOME";
+
 /// Built-in and custom harness kinds Lever recognizes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -75,12 +82,13 @@ pub enum HarnessKind {
     #[serde(rename = "opencode")]
     OpenCode,
     ClaudeCode,
+    Codex,
     Acp,
 }
 
 impl HarnessKind {
     /// Every harness kind Lever recognizes, in built-in display order.
-    pub const ALL: [Self; 3] = [Self::OpenCode, Self::ClaudeCode, Self::Acp];
+    pub const ALL: [Self; 4] = [Self::OpenCode, Self::ClaudeCode, Self::Codex, Self::Acp];
 
     /// Parses a harness kind from its canonical wire/CLI word (`"opencode"`,
     /// `"claude-code"`, or `"acp"`).
@@ -88,6 +96,7 @@ impl HarnessKind {
         match word {
             "opencode" => Some(Self::OpenCode),
             "claude-code" => Some(Self::ClaudeCode),
+            "codex" => Some(Self::Codex),
             "acp" => Some(Self::Acp),
             _ => None,
         }
@@ -97,6 +106,7 @@ impl HarnessKind {
         match self {
             Self::OpenCode => "opencode",
             Self::ClaudeCode => "claude-code",
+            Self::Codex => "codex",
             Self::Acp => "acp",
         }
     }
@@ -105,6 +115,7 @@ impl HarnessKind {
         match self {
             Self::OpenCode => "OpenCode",
             Self::ClaudeCode => "Claude Code",
+            Self::Codex => "Codex",
             Self::Acp => "Agent Client Protocol",
         }
     }
@@ -114,6 +125,7 @@ impl HarnessKind {
         match self {
             Self::OpenCode => "OC",
             Self::ClaudeCode => "CC",
+            Self::Codex => "CX",
             Self::Acp => "ACP",
         }
     }
@@ -123,6 +135,7 @@ impl HarnessKind {
         match self {
             Self::OpenCode => "#49D7E8",
             Self::ClaudeCode => "#D97757",
+            Self::Codex => "#56A8FF",
             Self::Acp => "#6D8191",
         }
     }
@@ -134,6 +147,7 @@ impl HarnessKind {
         match self {
             Self::OpenCode => Some(DEFAULT_OPENCODE_PROGRAM),
             Self::ClaudeCode => Some(DEFAULT_CLAUDE_CODE_PROGRAM),
+            Self::Codex => Some(DEFAULT_CODEX_PROGRAM),
             Self::Acp => None,
         }
     }
@@ -142,7 +156,7 @@ impl HarnessKind {
     pub const fn default_args(self) -> &'static [&'static str] {
         match self {
             Self::OpenCode => &["acp"],
-            Self::ClaudeCode | Self::Acp => &[],
+            Self::ClaudeCode | Self::Codex | Self::Acp => &[],
         }
     }
 
@@ -150,7 +164,7 @@ impl HarnessKind {
     /// default configuration folder under the person's CrowbarOS config directory.
     pub const fn isolates_added_config_dir(self) -> bool {
         match self {
-            Self::OpenCode | Self::ClaudeCode => true,
+            Self::OpenCode | Self::ClaudeCode | Self::Codex => true,
             Self::Acp => false,
         }
     }
@@ -171,14 +185,14 @@ impl HarnessKind {
     pub const fn supports_free_hosted_models(self) -> bool {
         match self {
             Self::OpenCode => true,
-            Self::ClaudeCode | Self::Acp => false,
+            Self::ClaudeCode | Self::Codex | Self::Acp => false,
         }
     }
 
     /// Whether instances of this kind track sign-in state rather than starting `Ready`.
     pub const fn tracks_signin(self) -> bool {
         match self {
-            Self::OpenCode | Self::ClaudeCode => true,
+            Self::OpenCode | Self::ClaudeCode | Self::Codex => true,
             Self::Acp => false,
         }
     }
@@ -188,8 +202,12 @@ impl HarnessKind {
     pub const fn has_small_title_model(self) -> bool {
         match self {
             Self::ClaudeCode => true,
-            Self::OpenCode | Self::Acp => false,
+            Self::OpenCode | Self::Codex | Self::Acp => false,
         }
+    }
+
+    pub const fn configured_access(self) -> bool {
+        matches!(self, Self::Codex)
     }
 
     /// The vendor-app recipe that installs this kind's default program, if
@@ -197,6 +215,7 @@ impl HarnessKind {
     pub const fn install_recipe(self) -> Option<&'static str> {
         match self {
             Self::ClaudeCode => Some("claude-code"),
+            Self::Codex => Some("codex"),
             Self::OpenCode | Self::Acp => None,
         }
     }
@@ -341,6 +360,24 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
 }
 
 impl HarnessInstanceConfig {
+    pub fn codex_home(&self, home: &Path) -> PathBuf {
+        let home = self
+            .env
+            .get("HOME")
+            .map(Path::new)
+            .filter(|p| p.is_absolute())
+            .unwrap_or(home);
+        let dir = self
+            .env
+            .get(CODEX_HOME_ENV)
+            .map(String::as_str)
+            .or(self.config_dir.as_deref())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(".codex");
+        home.join(expand_tilde_from(dir, Some(home.as_os_str())))
+    }
+
     /// The environment variables this instance's harness starts with, for
     /// the harness itself and for its sign-in alike: the instance's own
     /// `env`, in name order, followed by what its `config_dir` adds.
@@ -375,6 +412,12 @@ impl HarnessInstanceConfig {
         default_opencode_config_dir: Option<&Path>,
     ) -> Vec<(String, String)> {
         let mut env: Vec<(String, String)> = self.env.iter().map(|(k, v)| (k.clone(), v.clone())).collect();
+        if self.kind == HarnessKind::Codex {
+            let dir = self.codex_home(Path::new(home.unwrap_or_default()));
+            env.retain(|(k, _)| k != CODEX_HOME_ENV);
+            env.push((CODEX_HOME_ENV.to_owned(), dir.to_string_lossy().into_owned()));
+            return env;
+        }
         let Some(raw_dir) = self.config_dir.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
             return env;
         };
@@ -388,7 +431,7 @@ impl HarnessInstanceConfig {
                 ("XDG_CACHE_HOME", dir.join("cache")),
             ],
             HarnessKind::ClaudeCode => vec![(CLAUDE_CONFIG_DIR_ENV, dir)],
-            HarnessKind::Acp => Vec::new(),
+            HarnessKind::Acp | HarnessKind::Codex => Vec::new(),
         };
         for (key, value) in derived {
             if !self.env.contains_key(key) {
@@ -737,4 +780,22 @@ pub struct Offer {
     pub modes: Vec<ModeInfo>,
     #[serde(default)]
     pub steering: bool,
+}
+
+pub fn starting_mode(id: &str) -> bool {
+    STARTING_MODES.contains(&id) || super::AccessMode::parse(id).is_some()
+}
+
+impl NewThreadStart {
+    pub fn access_for(&self, instance: &str) -> Option<&str> {
+        self.mode
+            .as_deref()
+            .filter(|mode| self.instance.as_deref() == Some(instance) && super::AccessMode::parse(mode).is_some())
+    }
+}
+
+impl ModeInfo {
+    pub fn description(&self) -> String {
+        super::mode_description(&self.id)
+    }
 }
