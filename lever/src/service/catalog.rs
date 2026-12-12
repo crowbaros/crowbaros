@@ -2,9 +2,8 @@
 //! steering capability) and the peer requests that query or mutate them.
 
 use super::wire::{
-    ACTIVITY, Broadcast, Effects, NO_MODEL_MESSAGE, PeerReply, RequestOutcome, ThreadChange, commands_wire,
-    default_cwd, efforts_reply, error_outcome, error_reply, models_event, models_reply, store_failed, thread_updated,
-    unix_now,
+    ACTIVITY, Broadcast, Effects, PeerReply, RequestOutcome, ThreadChange, commands_wire, default_cwd, efforts_reply,
+    error_outcome, error_reply, models_event, models_reply, store_failed, thread_updated, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::factory;
@@ -1188,6 +1187,15 @@ impl Service {
         catalog.default_model.clone()
     }
 
+    pub(super) fn no_model_message(&self, instance_id: Option<&str>) -> String {
+        let hint = crowbar_protocol::lever::model_setup_hint(instance_id.and_then(|id| self.instance_config(id)));
+        format!("No Model is available. {hint}")
+    }
+
+    pub(super) fn no_model(&self, instance_id: &str) -> RequestOutcome {
+        error_outcome(ErrorCode::NoModel, &self.no_model_message(Some(instance_id)))
+    }
+
     /// Whether an instance's harness, for a thread in `cwd`, offers a choice
     /// of Model and has none to choose, the ones the person added counted.
     pub(super) fn offers_no_model(&self, instance_id: &str, cwd: &str) -> bool {
@@ -1501,7 +1509,7 @@ impl Service {
                     return error_outcome(ErrorCode::Unsupported, "This harness does not offer Model selection.");
                 }
                 if catalog.models.is_empty() && inst.models.added.is_empty() {
-                    return error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE);
+                    return self.no_model(&target_id);
                 }
                 if !catalog.models.iter().any(|m| m.id == model) && !inst.models.added.iter().any(|m| m.id == model) {
                     return error_outcome(
@@ -1611,7 +1619,7 @@ impl Service {
             .instance_config(instance_id)
             .is_some_and(|i| i.models.added.iter().any(|m| m.id == model));
         if catalog.models.is_empty() && !has_added {
-            return Err(error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE));
+            return Err(self.no_model(instance_id));
         }
         if !catalog.models.iter().any(|m| m.id == model) && !has_added {
             return Err(error_outcome(
@@ -1863,7 +1871,7 @@ impl Service {
             .as_ref()
             .is_some_and(|i| i.models.added.iter().any(|m| m.id == model));
         if catalog.models.is_empty() && !has_added {
-            return error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE);
+            return self.no_model(instance_id);
         }
         if !catalog.models.iter().any(|m| m.id == model) && !has_added {
             return error_outcome(

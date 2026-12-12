@@ -336,11 +336,14 @@ pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<E
         return Ok(Ended::Done);
     }
     if offer.models.is_empty() {
-        if crate::onboarding::no_models(lever, offer.instance.as_deref())? {
-            return Ok(Ended::Failed);
-        }
-        eprintln!("No Models are available. Run `crowbar-agent free-models on` or `crowbar-agent login`.");
-        return Ok(Ended::Done);
+        let target = crate::onboarding::empty_catalog_target(lever, offer.instance.as_deref().or(instance))?;
+        let hint = crowbar_protocol::lever::model_setup_hint(target.as_ref());
+        eprintln!("No Models are available. {hint}");
+        return Ok(if target.is_some_and(|i| i.kind.configured_access()) {
+            Ended::Failed
+        } else {
+            Ended::Done
+        });
     }
     let default = offer.default_model.as_deref();
     for entry in &offer.models {

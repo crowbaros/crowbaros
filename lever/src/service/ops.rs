@@ -6,7 +6,7 @@ use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slic
 use super::shares::AttachedSharePayload;
 use super::turns::{PendingMoveCommit, TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
-    ACTIVITY, Broadcast, Effects, EventFrame, NO_MODEL_MESSAGE, PeerReply, RecordPart, ReplyFrame, RequestOutcome,
+    ACTIVITY, Broadcast, Effects, EventFrame, PeerReply, RecordPart, ReplyFrame, RequestOutcome,
     THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title, queued_event,
     resumed_reply, store_failed, thread_summary_wire, thread_updated, turn_wire, unix_now,
 };
@@ -1115,7 +1115,7 @@ impl Service {
                     ));
                 }
                 if self.offers_no_model(&instance_id, &meta.cwd) {
-                    return Err(error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE));
+                    return Err(self.no_model(&instance_id));
                 }
                 if let Some(model) = parsed.requested_model
                     && let Err(outcome) = self.check_cached_model(&instance_id, &meta.cwd, model)
@@ -1539,7 +1539,7 @@ impl Service {
             );
         }
         if self.offers_no_model(plan.instance_id(), plan.cwd()) {
-            return error_outcome(ErrorCode::NoModel, NO_MODEL_MESSAGE);
+            return self.no_model(plan.instance_id());
         }
         if !plan.new_thread()
             && parsed.requested_instance.is_some()

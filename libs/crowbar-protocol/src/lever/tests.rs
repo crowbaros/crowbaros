@@ -668,6 +668,27 @@ fn pairs(env: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 #[test]
+fn model_setup_only_names_commands_the_selected_instance_can_use() {
+    let mut work = instance_for_env(HarnessKind::OpenCode, None, &[]);
+    let hint = model_setup_hint(Some(&work));
+    assert!(hint.contains("crowbar-agent free-models --harness work on"));
+    assert!(hint.contains("crowbar-agent login --harness work"));
+    work.free_hosted_models = true;
+    assert!(!model_setup_hint(Some(&work)).contains("free-models"));
+    work.kind = HarnessKind::Acp;
+    assert_eq!(
+        model_setup_hint(Some(&work)),
+        "Check Models for work in Lever Settings."
+    );
+    work.kind = HarnessKind::Antigravity;
+    work.enabled = false;
+    assert_eq!(model_setup_hint(Some(&work)), model_setup_hint(None));
+    work.enabled = true;
+    work.id = "not an ID".into();
+    assert_eq!(model_setup_hint(Some(&work)), "Check the harness in Lever Settings.");
+}
+
+#[test]
 fn a_harness_instances_environment_follows_its_kind_its_folder_and_its_own_variables() {
     let home = Some(OsStr::new("/home/alice"));
     let default_dir = Some(Path::new("/home/alice/.config/opencode"));

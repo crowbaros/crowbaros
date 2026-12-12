@@ -135,8 +135,14 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::Status(status) => Some(AgentEvent::Status(status_from_wire(status))),
         WireReply::Models(offer) => Some(AgentEvent::Offer(offer)),
         WireReply::FreeModels {
-            enabled, models_chosen, ..
-        } => Some(AgentEvent::FreeModels { enabled, models_chosen }),
+            instance,
+            enabled,
+            models_chosen,
+        } => Some(AgentEvent::FreeModels {
+            instance,
+            enabled,
+            models_chosen,
+        }),
         WireReply::Efforts {
             instance,
             model,
@@ -254,8 +260,14 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
         WireEvent::Activity { working, waiting } => Some(AgentEvent::Activity { working, waiting }),
         WireEvent::Models(offer) => Some(AgentEvent::Offer(offer)),
         WireEvent::FreeModels {
-            enabled, models_chosen, ..
-        } => Some(AgentEvent::FreeModels { enabled, models_chosen }),
+            instance,
+            enabled,
+            models_chosen,
+        } => Some(AgentEvent::FreeModels {
+            instance,
+            enabled,
+            models_chosen,
+        }),
         WireEvent::Instances(snapshot) => Some(AgentEvent::Instances(snapshot)),
         WireEvent::Threads { threads, finished } => Some(AgentEvent::Threads { threads, finished }),
         WireEvent::TitleFailed { thread, message } => Some(AgentEvent::RowRefused { thread, message }),

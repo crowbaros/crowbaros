@@ -1918,7 +1918,9 @@ Request:
   refused with `no-model` and starts no thread. Before it knows, a new
   thread's first turn that finds no Model fails with that message, and the
   thread, which never began, is deleted with a `deleted` event whose
-  `warning` is that message.
+  `warning` is that message. The guidance names the instance in any sign-in
+  or free hosted Models command. A harness without either option points
+  to Lever Settings.
 - `model`: optional Model ID to select for the thread before sending the turn.
 - `effort`: optional effort for the thread from this turn on, one of the
   levels `efforts` gives for its Model.

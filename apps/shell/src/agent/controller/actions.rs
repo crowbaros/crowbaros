@@ -19,7 +19,6 @@ impl AgentController {
                 | ThreadAction::HeaderMenu
                 | ThreadAction::SignIn
                 | ThreadAction::OpenSettings { .. }
-                | ThreadAction::ChooseFreeModels(_)
                 | ThreadAction::Unqueue(_)
                 | ThreadAction::EndWait(_)
                 | ThreadAction::CancelMakeProject
@@ -381,23 +380,14 @@ impl AgentController {
             ThreadAction::Subagents(turn) => self.unfolded.toggle_subagent_group(turn),
             ThreadAction::Waits => self.unfolded.waits_folded = !self.unfolded.waits_folded,
             ThreadAction::HeaderMenu => self.unfolded.header_menu = !was_header_menu,
-            ThreadAction::ChooseFreeModels(enabled) => {
-                if self.state.connected() && !self.state.no_harness() && self.state.configured() {
-                    self.state.begin_choosing_free_models(enabled);
-                    let instance = self.state.opencode_instance_id().map(str::to_string);
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels {
-                        instance,
-                        enabled,
-                    }));
-                }
-            }
             ThreadAction::SignIn => {
-                if self.state.connected() && !self.state.no_harness() {
+                if self.state.connected()
+                    && !self.state.no_harness()
+                    && let Some(id) = self.state.sign_in_instance().map(str::to_owned)
+                {
                     self.state.begin_sign_in();
                     effects.push(AgentEffect::AgentKeyboard(false));
-                    effects.push(AgentEffect::LaunchSignIn(
-                        self.state.active_instance().map(str::to_owned),
-                    ));
+                    effects.push(AgentEffect::LaunchSignIn(Some(id)));
                 }
             }
             ThreadAction::OpenSettings { page } => {

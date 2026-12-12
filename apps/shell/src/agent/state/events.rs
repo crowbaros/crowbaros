@@ -765,7 +765,14 @@ impl AgentState {
                 }
                 true
             }
-            AgentEvent::FreeModels { enabled, models_chosen } => {
+            AgentEvent::FreeModels {
+                instance,
+                enabled,
+                models_chosen,
+            } => {
+                if instance.is_some() && instance.as_deref() != self.last_pick_instance() {
+                    return false;
+                }
                 let was_choosing = self.needs_model_choice();
                 let next_chosen = models_chosen.unwrap_or(enabled || self.models_chosen);
                 let changed = self.free_hosted_models != enabled || self.models_chosen != next_chosen;
@@ -781,7 +788,12 @@ impl AgentState {
                     self.offer_unsupported = false;
                     self.models.clear();
                     self.default_model = None;
-                    self.efforts.clear();
+                    if let Some(id) = instance {
+                        self.instance_offers.remove(&id);
+                        self.efforts.retain(|(inst, _), _| inst.as_deref() != Some(&id));
+                    } else {
+                        self.efforts.clear();
+                    }
                     self.modes_loading = false;
                     self.modes_error = None;
                     self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
@@ -1073,13 +1085,6 @@ impl AgentState {
                     changed = true;
                 }
                 self.instance_offers.retain(|id, _| enabled_ids.iter().any(|e| e == id));
-                if let Some(oc_id) = self.opencode_instance_id().map(str::to_string)
-                    && let Some(oc_inst) = self.instances.iter().find(|i| i.config.id == oc_id)
-                    && self.free_hosted_models != oc_inst.config.free_hosted_models
-                {
-                    self.free_hosted_models = oc_inst.config.free_hosted_models;
-                    changed = true;
-                }
                 self.no_harness = no_harness;
                 let next_models_chosen = self.compute_models_chosen_from_instances();
                 if self.models_chosen != next_models_chosen {
@@ -1089,6 +1094,12 @@ impl AgentState {
                 self.settings_error = snapshot.settings_error;
                 changed |= self.apply_new_thread_defaults(&snapshot.new_thread, &snapshot.last_pick);
                 self.recompute_default_instance();
+                if let Some(inst) = self.active_free_models_instance()
+                    && self.free_hosted_models != inst.config.free_hosted_models
+                {
+                    self.free_hosted_models = inst.config.free_hosted_models;
+                    changed = true;
+                }
                 let pinned_fell_back = self.new_thread.instance.is_some()
                     && self.default_instance.is_some()
                     && self.new_thread.instance != self.default_instance;

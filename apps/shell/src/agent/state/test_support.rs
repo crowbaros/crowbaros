@@ -83,10 +83,6 @@ impl AgentState {
         self.thread_mark = mark;
     }
 
-    pub(crate) fn set_free_hosted_models_for_test(&mut self, enabled: bool) {
-        self.free_hosted_models = enabled;
-    }
-
     pub(crate) fn set_models_chosen_for_test(&mut self, chosen: bool) {
         self.models_chosen = chosen;
     }

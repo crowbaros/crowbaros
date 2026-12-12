@@ -470,41 +470,22 @@ impl AgentState {
         self.instances.iter().filter(|i| i.config.enabled).collect()
     }
 
-    /// ID of the OpenCode instance the picker's free hosted Models switch
-    /// targets: the active instance if it is an enabled OpenCode instance, or
-    /// the first enabled OpenCode instance otherwise.
-    pub(crate) fn opencode_instance_id(&self) -> Option<&str> {
-        if let Some(active) = self.active_instance()
-            && self
-                .instances
-                .iter()
-                .any(|i| i.config.enabled && i.config.kind.supports_free_hosted_models() && i.config.id == active)
-        {
-            return Some(active);
-        }
+    pub(crate) fn sign_in_instance(&self) -> Option<&str> {
+        let id = self.last_pick_instance()?;
         self.instances
             .iter()
-            .find(|i| i.config.enabled && i.config.kind.supports_free_hosted_models())
+            .find(|i| i.config.id == id && i.config.enabled && i.config.kind.offers_signin())
             .map(|i| i.config.id.as_str())
     }
 
-    /// Free hosted Models state of the OpenCode instance returned by
-    /// [`Self::opencode_instance_id`], falling back to the top-level status
-    /// flag before instances have loaded.
-    pub(crate) fn opencode_free_hosted_models(&self) -> bool {
-        self.opencode_instance_id()
-            .and_then(|id| self.instances.iter().find(|i| i.config.id == id))
-            .map_or(self.free_hosted_models, |i| i.config.free_hosted_models)
+    pub(crate) fn free_models_instance(&self, id: &str) -> Option<&HarnessInstanceStatus> {
+        self.instances
+            .iter()
+            .find(|i| i.config.id == id && i.config.enabled && i.config.kind.supports_free_hosted_models())
     }
 
-    /// Whether an OpenCode instance is switched on (or instances have not
-    /// loaded yet while a harness is configured).
-    pub(crate) fn show_free_models_switch(&self) -> bool {
-        if self.instances.is_empty() {
-            !self.no_harness
-        } else {
-            self.opencode_instance_id().is_some()
-        }
+    pub(crate) fn active_free_models_instance(&self) -> Option<&HarnessInstanceStatus> {
+        self.free_models_instance(self.last_pick_instance()?)
     }
 
     /// Why the active thread's or new thread's target harness instance cannot send right now.
@@ -652,6 +633,69 @@ impl AgentState {
             && self.instance_unusable().is_none()
     }
 
+    /// Restores a saved unsent new-thread draft's harness instance and Model selection.
+    pub(crate) fn restore_new_thread_pick(&mut self, instance: Option<&str>, model: Option<&str>) {
+        if self.thread.is_some() {
+            return;
+        }
+        match (instance, model) {
+            (Some(inst), Some(m)) => {
+                let _ = self.pick_instance_model(inst, m);
+            }
+            (None, Some(m)) => {
+                let _ = self.pick_model(m);
+            }
+            (Some(inst), None) => self.select_draft_instance(inst, None),
+            (None, None) => {}
+        }
+    }
+
+    /// The person picked a Model from a specific enabled harness instance.
+    pub(crate) fn pick_instance_model(&mut self, instance: &str, model: &str) -> SettingPick {
+        if self.mode_locked() {
+            return SettingPick::Refused;
+        }
+        if let Some(thread) = &self.thread {
+            return SettingPick::SetThread {
+                thread: thread.clone(),
+                instance: Some(instance.to_string()),
+                value: model.to_string(),
+            };
+        }
+        self.select_draft_instance(instance, Some(model));
+        SettingPick::Pending
+    }
+
+    fn select_draft_instance(&mut self, instance: &str, model: Option<&str>) {
+        let switched = self.active_instance() != Some(instance);
+        self.pending_instance = Some(instance.to_string());
+        if switched {
+            self.on_instance_switch();
+        }
+        self.apply_draft_offer(instance, model, switched);
+    }
+
+    fn on_instance_switch(&mut self) {
+        self.pending_mode = None;
+        self.missing_model = None;
+        if self.instances.known() {
+            self.free_hosted_models = self
+                .active_free_models_instance()
+                .is_some_and(|i| i.config.free_hosted_models);
+        }
+    }
+
+    fn reset_catalog_for_instance_switch(&mut self, prev_active: Option<String>) {
+        let Some(next) = self.active_instance().map(str::to_owned) else {
+            return;
+        };
+        let switched = prev_active.is_some_and(|prev| prev != next);
+        if switched {
+            self.on_instance_switch();
+        }
+        self.refresh_instance_catalog(&next, switched);
+    }
+
     /// Lever has probed Models, supports Model selection, and offers none.
     pub(crate) fn no_models_available(&self) -> bool {
         self.connected
@@ -769,16 +813,16 @@ impl AgentState {
         let prev_active = self.active_instance().map(str::to_string);
         let no_harness = status.harnesses.is_empty();
         let lever_version = Some(status.lever_version);
+        let free_changed = !self.instances.known() && self.free_hosted_models != status.free_hosted_models;
         let mut changed = self.lever_version != lever_version
             || self.harness_started != status.harness_started
             || self.harnesses != status.harnesses
-            || self.free_hosted_models != status.free_hosted_models
+            || free_changed
             || self.models_chosen != status.models_chosen
             || self.no_harness != no_harness
             || self.new_thread != status.new_thread
             || self.settings_error != status.settings_error
             || (status.default_mode.is_some() && self.default_mode != status.default_mode);
-        let free_changed = self.free_hosted_models != status.free_hosted_models;
         let harness_came_up = !self.harness_started && status.harness_started && self.models.is_empty();
         if status.default_mode.is_some() {
             self.default_mode = status.default_mode;
@@ -787,7 +831,6 @@ impl AgentState {
         self.harness_started = status.harness_started;
         self.harnesses = status.harnesses;
         self.enabled_instance_ids = status.harness_ids;
-        self.free_hosted_models = status.free_hosted_models;
         self.models_chosen = status.models_chosen;
         self.no_harness = no_harness;
         self.settings_error = status.settings_error;
@@ -798,6 +841,7 @@ impl AgentState {
             self.offer_known = false;
             self.modes_error = None;
             if free_changed {
+                self.free_hosted_models = status.free_hosted_models;
                 self.efforts.clear();
             }
             self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
@@ -1014,6 +1058,7 @@ impl AgentState {
         self.instances.as_slice()
     }
 
+    #[cfg(test)]
     pub(crate) fn free_hosted_models(&self) -> bool {
         self.free_hosted_models
     }
@@ -1090,9 +1135,26 @@ impl AgentState {
     }
 
     pub(crate) fn report_no_models_available(&mut self) {
-        let harness = self.active_harness_name();
-        self.missing_model = Some(format!(
-            "No Model is available. Turn on {harness}'s free hosted Models or sign in to a provider."
-        ));
+        self.missing_model = Some(self.no_models_message(self.last_pick_instance()));
+    }
+
+    pub(crate) fn no_models_message(&self, instance: Option<&str>) -> String {
+        let target = instance
+            .and_then(|id| self.instances.iter().find(|i| i.config.id == id && i.config.enabled))
+            .map(|i| &i.config);
+        let hint = match target {
+            Some(i) if i.can_enable_free_models() => {
+                format!("Turn on {}'s free hosted Models or sign in to a provider.", i.name)
+            }
+            Some(i) if i.kind.offers_signin() => {
+                format!(
+                    "Sign in to {} if needed, then refresh Models in Lever Settings.",
+                    i.name
+                )
+            }
+            Some(i) => format!("Check Models for {} in Lever Settings.", i.name),
+            None => "Check the harness in Lever Settings.".to_string(),
+        };
+        format!("No Model is available. {hint}")
     }
 }

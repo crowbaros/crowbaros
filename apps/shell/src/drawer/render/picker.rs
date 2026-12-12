@@ -414,7 +414,6 @@ impl AgentSurface {
             (_, false) => "↑↓ move   ←→ provider   Enter pick   Esc close",
             _ => "↑↓ move   Enter pick   Esc close",
         };
-        let free_on = controller.state.free_hosted_models();
         div()
             .w_full()
             .p(px(6.))
@@ -438,8 +437,10 @@ impl AgentSurface {
             })
             .child(body)
             .when(menu.kind == MenuKind::Models, |d| {
-                let next_free = !free_on;
-                let show_free = controller.state.show_free_models_switch();
+                let free = menu
+                    .free_models_instance
+                    .as_deref()
+                    .and_then(|id| controller.state.free_models_instance(id));
                 d.child(
                     div()
                         .w_full()
@@ -450,12 +451,21 @@ impl AgentSurface {
                         .flex()
                         .items_center()
                         .gap(px(8.))
-                        .when(show_free, |row| {
+                        .when_some(free, |row, inst| {
+                            let instance = inst.config.id.clone();
+                            let free_on = inst.config.free_hosted_models;
                             row.child(
                                 free_models_switch("model-picker-free-models", free_on, p)
                                     .child(tracked(&self.frame, "toggle-free-models".into(), false))
                                     .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.dispatch_intent(AgentIntent::ModelPickerFreeModels(next_free), w, cx);
+                                        this.dispatch_intent(
+                                            AgentIntent::ModelPickerFreeModels {
+                                                instance: instance.clone(),
+                                                enabled: !free_on,
+                                            },
+                                            w,
+                                            cx,
+                                        );
                                     })),
                             )
                         })
@@ -1180,7 +1190,7 @@ impl AgentSurface {
                     } else if offered.is_none() || (on_active && (state.modes_loading() || !state.offer_known())) {
                         "Asking the harness for its Models…".to_string()
                     } else {
-                        "No Models here. Set up a harness in Lever Settings.".to_string()
+                        state.no_models_message(harness_id)
                     },
                 ));
             }
@@ -1298,19 +1308,29 @@ impl AgentSurface {
             ));
         }
 
-        let free = state.opencode_free_hosted_models();
-        let show_free = state.show_free_models_switch();
+        let switch = harness_id
+            .filter(|_| !searching)
+            .and_then(|id| state.free_models_instance(id));
         let sources = div()
             .w_full()
             .flex()
             .items_center()
             .gap(px(8.))
-            .when(show_free, |row| {
+            .when_some(switch, |row, inst| {
+                let instance = inst.config.id.clone();
+                let free = inst.config.free_hosted_models;
                 row.child(
                     free_models_switch("picker-free-models", free, p)
                         .child(tracked(&self.frame, "toggle-free-models".into(), false))
                         .on_click(cx.listener(move |this, _, w, cx| {
-                            this.dispatch_intent(AgentIntent::Pick(Run::SetFreeModels(!free)), w, cx);
+                            this.dispatch_intent(
+                                AgentIntent::Pick(Run::SetFreeModels {
+                                    instance: instance.clone(),
+                                    enabled: !free,
+                                }),
+                                w,
+                                cx,
+                            );
                         })),
                 )
             })

@@ -206,6 +206,7 @@ pub(crate) enum AgentEvent {
     },
     Offer(Offer),
     FreeModels {
+        instance: Option<String>,
         enabled: bool,
         models_chosen: Option<bool>,
     },
@@ -385,7 +386,7 @@ pub(crate) enum AgentCommand {
         effort: Option<String>,
     },
     SetFreeModels {
-        instance: Option<String>,
+        instance: String,
         enabled: bool,
     },
     FetchInstances,

@@ -3,7 +3,7 @@
 //! Isolated from the harness-agnostic session driver in `talk.rs` so future
 //! harness onboarding flows can live alongside or replace this cleanly.
 
-use crate::connection::{Connection, Happening, Typing, plain};
+use crate::connection::{Connection, Happening, Typing};
 use crate::ended::Ended;
 use crate::render::refused;
 use crowbar_protocol::lever::{
@@ -255,21 +255,21 @@ pub(crate) fn show_access(id: &str) {
     }
 }
 
-pub(crate) fn no_models(lever: &mut Connection, instance: Option<&str>) -> Result<bool> {
-    if let Some(id) = instance
-        && let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)?
-        && snapshot
-            .instances
-            .iter()
-            .any(|inst| inst.config.id == id && inst.config.kind.configured_access())
-    {
-        eprintln!(
-            "No Models are available. Check `crowbar-agent login --harness {}`.",
-            plain(id)
-        );
-        return Ok(true);
-    }
-    Ok(false)
+pub(crate) fn empty_catalog_target(
+    lever: &mut Connection,
+    instance: Option<&str>,
+) -> Result<Option<HarnessInstanceConfig>> {
+    let Some(id) = instance.filter(|id| crowbar_protocol::lever::is_valid_instance_id(id)) else {
+        return Ok(None);
+    };
+    let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
+        return Ok(None);
+    };
+    Ok(snapshot
+        .instances
+        .into_iter()
+        .map(|i| i.config)
+        .find(|c| c.id == id && c.enabled))
 }
 
 /// Before starting a fresh interactive thread, checks whether any Model is
@@ -283,9 +283,8 @@ pub(crate) fn ensure_model_choice(
     requested: Option<&str>,
     single: bool,
 ) -> Result<Option<Ended>> {
-    let inst_owned = instance.map(str::to_string);
     let reply = lever.request(&ClientRequest::Models {
-        instance: inst_owned.clone(),
+        instance: instance.map(str::to_string),
         cwd: crate::connection::current_cwd(),
         refresh: false,
         include_hidden: false,
@@ -309,22 +308,23 @@ pub(crate) fn ensure_model_choice(
     if !offer.supported || !offer.models.is_empty() {
         return Ok(None);
     }
-    let resolved_instance = offer.instance.clone().or(inst_owned);
-    if no_models(lever, resolved_instance.as_deref())? {
-        return Ok(Some(Ended::Failed));
-    }
-    if single {
+    let target = empty_catalog_target(lever, offer.instance.as_deref().or(instance))?;
+    if single && target.as_ref().is_some_and(|i| !i.kind.configured_access()) {
         return Ok(None);
     }
-
-    if !interactive {
-        eprintln!("crowbar-agent: No Model is available. Run `crowbar-agent free-models on` or `crowbar-agent login`.");
+    let hint = crowbar_protocol::lever::model_setup_hint(target.as_ref());
+    let Some(target) = target.filter(|i| interactive && i.can_enable_free_models()) else {
+        eprintln!("crowbar-agent: No Model is available. {hint}");
         return Ok(Some(Ended::Failed));
-    }
+    };
+    let resolved_instance = Some(target.id.clone());
 
-    eprintln!("No Model is available yet. Choose how to connect:");
+    eprintln!("No Model is available yet. Choose how to connect {}:", target.id);
     eprintln!("  1. Use OpenCode's free hosted Models (requests go to OpenCode's makers)");
-    eprintln!("  2. Sign in to a provider (`opencode auth login`)");
+    eprintln!(
+        "  2. Sign in to a provider (`crowbar-agent login --harness {}`)",
+        target.id
+    );
     eprint!("Choice [1/2]: ");
     let _ = stderr().flush();
 
@@ -333,9 +333,7 @@ pub(crate) fn ensure_model_choice(
             Happening::Line(line) => break line,
             Happening::EndOfInput => {
                 eprintln!();
-                eprintln!(
-                    "crowbar-agent: No Model is available. Run `crowbar-agent free-models on` or `crowbar-agent login`."
-                );
+                eprintln!("crowbar-agent: No Model is available. {hint}");
                 return Ok(Some(Ended::Failed));
             }
             Happening::Interrupt => {
@@ -346,6 +344,12 @@ pub(crate) fn ensure_model_choice(
         }
     };
 
+    if matches!(choice.trim(), "1" | "2")
+        && empty_catalog_target(lever, resolved_instance.as_deref())?.as_ref() != Some(&target)
+    {
+        eprintln!("crowbar-agent: The harness settings changed. Try again.");
+        return Ok(Some(Ended::Failed));
+    }
     match choice.trim() {
         "1" => {
             let reply = lever.request(&ClientRequest::SetFreeModels {
@@ -373,18 +377,18 @@ pub(crate) fn ensure_model_choice(
             Ok(None)
         }
         "2" => {
-            let target_cfg = fetch_login_instance(lever, resolved_instance.as_deref());
-            let code = run_harness_login(target_cfg.as_ref());
+            let code = run_harness_login(Some(&target));
             if code == ExitCode::from(130) {
                 return Ok(Some(Ended::Stopped));
             }
             if code != ExitCode::SUCCESS {
                 return Ok(Some(Ended::Failed));
             }
-            let target_id = target_cfg.as_ref().map(|i| i.id.clone()).or(resolved_instance);
-            let _ = lever.request(&ClientRequest::CheckInstances { id: target_id.clone() });
+            let _ = lever.request(&ClientRequest::CheckInstances {
+                id: resolved_instance.clone(),
+            });
             let refreshed = lever.request(&ClientRequest::Models {
-                instance: target_id,
+                instance: resolved_instance,
                 cwd: crate::connection::current_cwd(),
                 refresh: true,
                 include_hidden: false,
@@ -400,7 +404,7 @@ pub(crate) fn ensure_model_choice(
             Ok(None)
         }
         _ => {
-            eprintln!("crowbar-agent: No Model chosen. Run `crowbar-agent free-models on` or `crowbar-agent login`.");
+            eprintln!("crowbar-agent: No Model chosen. {hint}");
             Ok(Some(Ended::Failed))
         }
     }
