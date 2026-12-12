@@ -26,7 +26,7 @@ pub(crate) use controller::{
 pub(crate) use state::{AgentState, InstanceUnusable};
 pub(crate) use transport::{CommandSender, start_from_env};
 pub(crate) use types::{
-    Act, ActTone, ActionField, ActionRequest, AgentEvent, AnswerPart, ControlBounds, DEFAULT_MODES, DetailLine,
+    Act, ActTone, ActionField, ActionRequest, AgentEvent, AnswerPart, ControlBounds, DetailLine,
     DocumentAttachmentWire, ImageAttachmentWire, MAX_SEND_IMAGES, Mark, PendingMoveWire, Provider, Request,
     RequestView, RootSign, ShareAudit, ShareRequest, Subagent, SubagentState, ThreadMoveWire, Turn, TurnState,
     WorkPart, act_display_status, action_request, format_act_detail, format_context_summary, format_elapsed,

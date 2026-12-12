@@ -6780,8 +6780,13 @@ fn the_drawer_does_not_show_full_access_for_an_antigravity_draft() {
         true,
     );
     state.pick_instance_model("work", "one");
+    assert!(state.modes().is_empty());
+    assert_eq!(state.picker_modes(), ["ask-first"]);
+    assert_eq!(state.pick_mode("full-access"), ModePick::Refused);
+    assert_eq!(state.pending_mode(), None);
     assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
     state.pick_instance_model("other", "two");
+    assert_eq!(state.picker_modes(), ["ask-first", "full-access"]);
     assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
 }
 

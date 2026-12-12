@@ -1030,10 +1030,6 @@ impl AgentState {
         self.missing_model.as_deref()
     }
 
-    pub(crate) fn pending_mode(&self) -> Option<&str> {
-        self.pending_mode.as_deref()
-    }
-
     pub(crate) fn default_mode(&self) -> Option<&str> {
         self.default_mode.as_deref()
     }

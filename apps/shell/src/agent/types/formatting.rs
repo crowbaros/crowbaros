@@ -4,9 +4,6 @@ use std::fmt::Write as _;
 
 use super::{DesktopContext, ModelInfo};
 
-/// The modes new threads may start in.
-pub(crate) const DEFAULT_MODES: [&str; 2] = ["ask-first", "full-access"];
-
 /// A provider in the Model picker's rail: its ID, and its name.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct Provider {

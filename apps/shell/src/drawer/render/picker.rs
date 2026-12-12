@@ -1280,33 +1280,20 @@ impl AgentSurface {
         }
 
         let mode = state.shown_mode();
-        let offered: Vec<(String, String)> =
-            if state.modes().is_empty() && !state.configured_access(state.active_instance()) {
-                agent::DEFAULT_MODES
-                    .iter()
-                    .map(|id| (id.to_string(), agent::mode_name(id, state.modes())))
-                    .collect()
-            } else {
-                state
-                    .modes()
-                    .iter()
-                    .map(|m| (m.id.clone(), agent::mode_name(&m.id, state.modes())))
-                    .collect()
-            };
         let mut modes = div()
             .flex()
             .flex_wrap()
             .items_center()
             .gap(px(2.))
             .child(heading("Mode").pb(px(0.)));
-        for (id, name) in offered {
+        for id in state.picker_modes() {
             modes = modes.child(choice(
                 format!("picker-mode-{id}"),
                 format!("picker-mode:{id}"),
-                name,
-                mode.as_deref() == Some(id.as_str()),
-                unrestricted_writes(&id),
-                Run::PickMode(id.clone()),
+                agent::mode_name(id, state.modes()),
+                mode.as_deref() == Some(id),
+                unrestricted_writes(id),
+                Run::PickMode(id.to_string()),
                 cx,
             ));
         }

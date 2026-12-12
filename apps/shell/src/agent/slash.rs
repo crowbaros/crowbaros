@@ -822,6 +822,7 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
     let items: Vec<(Item, String)> = state
         .modes()
         .iter()
+        .filter(|mode| state.permits_mode(&mode.id))
         .filter(|mode| !starting || crowbar_protocol::lever::starting_mode(&mode.id))
         .map(|mode| {
             let name = agent::mode_name(&mode.id, state.modes());

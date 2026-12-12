@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crowbar_protocol::lever::{HarnessInstanceStatus, InstanceState};
+use crowbar_protocol::lever::{HarnessInstanceStatus, InstanceState, STARTING_MODES};
 
 use super::super::types::{
     CommandInfo, EffortInfo, LastPick, Mark, ModeInfo, ModelInfo, NewThreadStart, Offer, TurnState,
@@ -11,6 +11,30 @@ impl AgentState {
         self.instances
             .iter()
             .any(|i| instance == Some(i.config.id.as_str()) && i.config.kind.configured_access())
+    }
+
+    pub(crate) fn permits_mode(&self, mode: &str) -> bool {
+        let active = self.active_instance();
+        self.instances
+            .iter()
+            .find(|i| active == Some(i.config.id.as_str()))
+            .is_none_or(|i| i.config.kind.permits_mode(mode))
+    }
+
+    pub(crate) fn picker_modes(&self) -> Vec<&str> {
+        if self.modes.is_empty() && !self.configured_access(self.active_instance()) {
+            STARTING_MODES.into_iter().filter(|id| self.permits_mode(id)).collect()
+        } else {
+            self.modes
+                .iter()
+                .map(|m| m.id.as_str())
+                .filter(|id| self.permits_mode(id))
+                .collect()
+        }
+    }
+
+    pub(crate) fn pending_mode(&self) -> Option<&str> {
+        self.pending_mode.as_deref().filter(|mode| self.permits_mode(mode))
     }
 
     pub(crate) fn shown_mode(&self) -> Option<String> {
@@ -27,19 +51,11 @@ impl AgentState {
                 .map_or_else(|| self.modes.first(), |id| self.modes.iter().find(|m| m.id == id))
                 .map(|m| m.id.clone())
         } else {
-            self.pending_mode.clone().or_else(|| {
+            self.pending_mode().map(str::to_string).or_else(|| {
                 self.default_mode
-                    .clone()
-                    .filter(|id| crowbar_protocol::lever::STARTING_MODES.contains(&id.as_str()))
-                    .map(|mode| {
-                        if self.instances.iter().any(|i| {
-                            self.active_instance() == Some(i.config.id.as_str()) && !i.config.kind.permits_mode(&mode)
-                        }) {
-                            "ask-first".into()
-                        } else {
-                            mode
-                        }
-                    })
+                    .as_deref()
+                    .filter(|id| STARTING_MODES.contains(id))
+                    .map(|mode| if self.permits_mode(mode) { mode } else { "ask-first" }.to_string())
             })
         }
     }
@@ -333,7 +349,7 @@ impl AgentState {
 
     /// The person picked a mode for the thread.
     pub(crate) fn pick_mode(&mut self, mode: &str) -> ModePick {
-        if self.mode_locked() {
+        if self.mode_locked() || !self.permits_mode(mode) {
             return ModePick::Refused;
         }
         match &self.thread {
