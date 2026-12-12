@@ -34,6 +34,84 @@ the functions Base's launcher calls for the shell's theme switcher.
 Theme Studio hands them the directories of its own theme store, so they write
 where it lists and saves.
 
+## Review scenes
+
+Choose **Review scenes** in the toolbar. **Previous theme** and **Next theme**
+or Left and Right cycle through the embedded palettes and Studio Mode. After
+extracting colors the review opens on **Current draft**, which supplies only
+its palette. The name, image and paths stay out of the review. Page Up,
+Page Down, Home and End move through the samples. Escape or **Back to editor**
+returns to the draft. Browsing never saves or applies a theme.
+
+The [fixed scenes](../../libs/crowbar-theme/src/review/scenes.rs) use the same
+harbor survey for documents, code, terminal output, notifications and an
+Agent thread. All the sample controls are illustrations. A dashed outline
+marks keyboard focus. A tinted row with a solid outline and a **Selected**
+label shows selection. The terminal pairs each numbered slot with a swatch
+and text in that ink. The browser, document and video samples keep their
+own light and dark content across palettes. The shell samples illustrate
+common states with the same palette and type as the other cards. Check the
+live bar, dock and launcher separately when reviewing their layout.
+
+### Automated checks
+
+From the repository root, with [GPUI prepared](../../third_party/gpui/patches/README.md),
+run the tests and print the report without opening a window.
+
+```sh
+cargo test --locked --all-features -p crowbar-theme -p crowbaros-theme-studio
+cargo run --locked --no-default-features -p crowbaros-theme-studio -- --review-themes
+```
+
+The report reads the embedded colors without opening the person's theme
+store. It lists pairs below 4.5:1 for text and 3:1 for focus indicators and
+meaningful edges. It measures the native selection tint after compositing,
+the terminal selection and all 16 ANSI inks, Editor syntax, status colors
+and labels on filled controls. Each role counts separately. For example, a
+control edge and a terminal selection may use the same colors. The report
+compares unrounded ratios and rounds down to three decimals for display.
+
+The notification samples use 90% opacity over white and black. Full effects
+show the midpoint between the surface and elevated colors. Reduced motion
+shows the end immediately. Missing blur makes the surface opaque. Reduced
+effects do both. High contrast uses opaque black and white. An outline keeps
+each card visible against a matching backdrop. These are static
+reference cases for review. They do not exercise compositor rendering,
+change accessibility preferences or draw a trusted ask.
+
+A successful command means the report was produced. The
+[expected output](tests/fixtures/review.txt) keeps existing failures visible
+and makes a change to them fail the test until reviewed. A passing test
+alone does not qualify a palette for release.
+
+### Requested captures
+
+Follow the [checks policy](../../AGENTS.md#checks) and [lab guide](../../lab/void/README.md).
+Capture only when asked. Use a clean lab account, the bundled fonts and a
+fresh Theme Studio window with no draft. Record the tested revision, its
+`main` base, the output scale and the actual client size. Use these targets
+for each embedded palette and Studio Mode.
+
+| Layout | Client size in logical pixels | Output scale | Inspect |
+| --- | --- | --- | --- |
+| Narrow | 820 × 660 | 1× | Long names wrap, state labels remain visible and the toolbar stays reachable |
+| High DPI | 1000 × 850 | 2× | Glyphs, dashed focus, control edges and ANSI labels remain sharp at native resolution |
+| Ultrawide | 2560 × 1080 | 1× | Window groups, light and dark content and the last column stay aligned and unclipped |
+
+1. Open **Review scenes**, press Home and move the pointer clear of the
+   controls. Use Tab to inspect keyboard focus on the toolbar. Keep the
+   same control focused for matching shots.
+2. With the window uncovered, press [Print](../shell/README.md#screenshots)
+   and select only Theme Studio. Save the original PNG at output resolution.
+   Dismiss the screenshot preview. Repeat after each Page Down through the
+   fallback samples and the last contrast finding. Press Right, then Home,
+   and repeat for the next palette.
+3. Inspect each image for clipping, unreadable selections or statuses and
+   missing focus cues. Keep the images and report in a new dated record,
+   using names such as `nullkeel-light-narrow-01.png`. Separate measured
+   findings from visual observations. List skipped variants, layouts and
+   live desktop checks explicitly. Leave earlier evidence intact.
+
 ## Build and run on Void
 
 ```sh
@@ -52,6 +130,7 @@ checks record native screenshots and logs. See [the lab guide](../../lab/void/RE
 ## Headless commands
 
 ```sh
+crowbaros-theme-studio --review-themes
 crowbaros-theme-studio --list-themes
 crowbaros-theme-studio --apply-theme nord
 crowbaros-theme-studio --apply-theme nord nightwatch.png

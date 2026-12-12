@@ -11,6 +11,7 @@ pub mod generators;
 #[cfg(feature = "images")]
 pub mod images;
 pub mod preferences;
+pub mod review;
 pub mod store;
 #[cfg(feature = "validation")]
 pub mod validation;

@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod review;
+
 use crowbar_theme::{Appearance, Theme as Bundle, ThemeColors, ThemeStore, extract, images};
 use crowbar_ui::{
     ButtonVariant, DraftGuard, FONT_MONO, FONT_UI, FocusPool, UiPalette, WindowControlFocus, action_button,
@@ -17,6 +19,8 @@ enum Action {
     KeepEditing,
     DiscardClose,
     Refresh,
+    Review,
+    StepTheme(bool),
     Apply(String),
     Delete(String),
     Load(bool),
@@ -31,6 +35,8 @@ enum StudioControl {
     AddBackground,
     Mode(Appearance),
     Refresh,
+    Review,
+    StepTheme(bool),
     Save,
     KeepEditing,
     DiscardClose,
@@ -61,6 +67,7 @@ struct Studio {
     chosen_accent: u32,
     backgrounds: Vec<PathBuf>,
     preview: Option<Arc<RenderImage>>,
+    review: Option<review::Sheet>,
     palette: UiPalette,
     message: String,
     error: bool,
@@ -110,6 +117,7 @@ impl Studio {
             chosen_accent: 0x49d7e8,
             backgrounds: vec![],
             preview: None,
+            review: None,
             palette,
             message: "Load an image to create your own palette.".into(),
             error: false,
@@ -128,6 +136,7 @@ impl Studio {
                 if s.draft.request_close() {
                     true
                 } else {
+                    s.review = None;
                     s.controls.handle(StudioControl::KeepEditing, cx).focus(w, cx);
                     cx.notify();
                     false
@@ -148,6 +157,7 @@ impl Studio {
                     w.remove_window();
                     return;
                 } else {
+                    self.review = None;
                     self.controls.handle(StudioControl::KeepEditing, cx).focus(w, cx);
                 }
                 cx.notify();
@@ -169,6 +179,22 @@ impl Studio {
             return;
         }
         match action {
+            Action::Review => {
+                if self.review.take().is_none() {
+                    let draft = (!self.candidates.is_empty()).then(|| self.colors.clone());
+                    self.review = Some(review::Sheet::new(draft));
+                }
+                self.controls.handle(StudioControl::Review, cx).focus(w, cx);
+                cx.notify();
+                return;
+            }
+            Action::StepTheme(forward) => {
+                if let Some(sheet) = &mut self.review {
+                    sheet.step(forward);
+                    cx.notify();
+                }
+                return;
+            }
             Action::Mode(mode) => {
                 if !self.backgrounds.is_empty() {
                     self.draft.changed();
@@ -370,8 +396,8 @@ impl ControlSpec {
         self
     }
 }
-impl Render for Studio {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+impl Studio {
+    fn editor(&mut self, w: &mut Window, cx: &mut Context<Self>) -> Div {
         let p = self.palette;
         let c = self.colors.clone();
         let themes = self.themes.clone();
@@ -600,18 +626,6 @@ impl Render for Studio {
             .h_full()
             .overflow_y_scroll()
             .child(editor_content);
-        let refresh_btn = self
-            .control(
-                ControlSpec::new(
-                    "refresh-themes",
-                    StudioControl::Refresh,
-                    "Refresh themes",
-                    Action::Refresh,
-                ),
-                w,
-                cx,
-            )
-            .h(px(30.));
         let footer = if self.draft.confirming_close {
             let keep_btn = self.control(
                 ControlSpec::new(
@@ -648,6 +662,50 @@ impl Render for Studio {
                 .child(save_btn)
         };
         div()
+            .flex_1()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .child(div().flex_1().min_h_0().flex().child(library).child(editor))
+            .child(footer)
+    }
+}
+
+impl Render for Studio {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let p = self.palette;
+        let reviewing = self.review.is_some();
+        let toggle = ControlSpec::new(
+            "review-scenes",
+            StudioControl::Review,
+            if reviewing { "Back to editor" } else { "Review scenes" },
+            Action::Review,
+        )
+        .enabled(!self.draft.confirming_close);
+        let mut toolbar = div().flex().gap_2().child(self.control(toggle, w, cx).h(px(30.)));
+        if reviewing {
+            for (id, title, forward) in [
+                ("previous-theme", "Previous theme", false),
+                ("next-theme", "Next theme", true),
+            ] {
+                let step = ControlSpec::new(id, StudioControl::StepTheme(forward), title, Action::StepTheme(forward));
+                toolbar = toolbar.child(self.control(step, w, cx).h(px(30.)));
+            }
+        } else {
+            let refresh = ControlSpec::new(
+                "refresh-themes",
+                StudioControl::Refresh,
+                "Refresh themes",
+                Action::Refresh,
+            );
+            toolbar = toolbar.child(self.control(refresh, w, cx).h(px(30.)));
+        }
+        let (title, content) = if let Some(sheet) = &self.review {
+            (sheet.title(), sheet.content(w).into_any_element())
+        } else {
+            ("Theme Studio".into(), self.editor(w, cx).into_any_element())
+        };
+        div()
             .size_full()
             .flex()
             .flex_col()
@@ -661,13 +719,24 @@ impl Render for Studio {
             .on_action(cx.listener(|s, _: &CancelClose, w, cx| {
                 if s.draft.confirming_close {
                     s.execute(Action::KeepEditing, w, cx);
+                } else if s.review.is_some() {
+                    s.execute(Action::Review, w, cx);
+                }
+            }))
+            .on_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
+                if !event.keystroke.modifiers.modified()
+                    && let Some(sheet) = &mut s.review
+                    && sheet.key(&event.keystroke.key)
+                {
+                    cx.stop_propagation();
+                    cx.notify();
                 }
             }))
             .on_action(cx.listener(|_, _: &Tab, w, cx| w.focus_next(cx)))
             .on_action(cx.listener(|_, _: &BackTab, w, cx| w.focus_prev(cx)))
             .child(
                 crowbar_ui::titlebar(
-                    "Theme Studio",
+                    title,
                     window_controls(p, w, {
                         let entity = cx.weak_entity();
                         move |w, cx| {
@@ -677,10 +746,9 @@ impl Render for Studio {
                     .focus(&self.window_controls_focus),
                     p,
                 )
-                .trailing(refresh_btn),
+                .trailing(toolbar),
             )
-            .child(div().flex_1().min_h_0().flex().child(library).child(editor))
-            .child(footer)
+            .child(content)
     }
 }
 fn swatches(c: &ThemeColors) -> Div {
