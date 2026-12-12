@@ -162,7 +162,13 @@ impl AcpHarness {
                     message,
                 });
             }
-            PendingRpc::SetMode { thread_id, turn, .. } => {
+            PendingRpc::SetMode {
+                thread_id,
+                turn,
+                session_id,
+                ..
+            } => {
+                self.invalidate_mode(&session_id);
                 let message = self.redact_for_thread(Some(&thread_id), &raw_msg);
                 events.push(HarnessEvent::ModeSetFailed {
                     thread_id,
@@ -610,9 +616,10 @@ impl AcpHarness {
                     |selector| selector.current.as_deref() == Some(mode.as_str()),
                 );
                 if confirmed {
-                    self.session_modes.insert(session_id, mode);
+                    self.session_modes.confirmed.insert(session_id, mode);
                     events.push(HarnessEvent::ModeSet { thread_id, turn });
                 } else {
+                    self.invalidate_mode(&session_id);
                     events.push(HarnessEvent::ModeSetFailed {
                         thread_id,
                         turn,
@@ -620,11 +627,14 @@ impl AcpHarness {
                     });
                 }
             }
-            Err(_) => events.push(HarnessEvent::ModeSetFailed {
-                thread_id,
-                turn,
-                message: "The harness returned an invalid configuration response.".to_string(),
-            }),
+            Err(_) => {
+                self.invalidate_mode(&session_id);
+                events.push(HarnessEvent::ModeSetFailed {
+                    thread_id,
+                    turn,
+                    message: "The harness returned an invalid configuration response.".to_string(),
+                });
+            }
         }
     }
 

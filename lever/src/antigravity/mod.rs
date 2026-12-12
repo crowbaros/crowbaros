@@ -57,7 +57,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         Ok(Box::new(AcpHarness::spawn_with_dialect(
             config,
             options,
-            Box::new(AntigravityDialect),
+            Box::<AntigravityDialect>::default(),
         )?))
     },
     continuation_key,
@@ -65,7 +65,10 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     ..acp::HARNESS_SPEC
 };
 
-pub(crate) struct AntigravityDialect;
+#[derive(Default)]
+pub(crate) struct AntigravityDialect {
+    store_key: Option<String>,
+}
 
 impl AcpDialect for AntigravityDialect {
     fn prepare_spawn_env(
@@ -82,13 +85,17 @@ impl AcpDialect for AntigravityDialect {
         (env, remove)
     }
 
-    fn session_store_key(&self, config: &HarnessConfig, home: &Path) -> Option<String> {
+    fn bind_session_store(&mut self, config: &HarnessConfig, home: &Path) {
         let folder = config
             .args
             .windows(2)
             .find(|pair| pair[0] == "--gemini-dir")
             .map_or_else(|| home.join(".gemini"), |pair| std::path::PathBuf::from(&pair[1]));
-        Some(store_key(&config.id, &folder))
+        self.store_key = Some(store_key(&config.id, &folder));
+    }
+
+    fn session_store_key(&self) -> Option<&str> {
+        self.store_key.as_deref()
     }
 
     fn requires_mode_confirmation(&self) -> bool {
@@ -117,7 +124,7 @@ pub(crate) fn discoverer(
     Some(Box::new(acp::make_discoverer(
         config,
         paths,
-        Box::new(AntigravityDialect),
+        Box::<AntigravityDialect>::default(),
         keyring.as_ref(),
         &sensitive_env,
     )))
@@ -153,16 +160,21 @@ mod tests {
             ]
         })).unwrap();
         let options = session.config_options.unwrap();
-        let (catalog, _) = extract_model_catalog(&options, &AntigravityDialect).unwrap();
+        let dialect = AntigravityDialect::default();
+        assert_eq!(
+            dialect.mode_pairs().iter().map(|(mode, _)| *mode).collect::<Vec<_>>(),
+            HARNESS_SPEC.known_modes
+        );
+        let (catalog, _) = extract_model_catalog(&options, &dialect).unwrap();
         assert_eq!(catalog.default_model.as_deref(), Some("example"));
         let (effort, id) = extract_effort(&options).unwrap();
         assert_eq!(id, "thought_level");
         assert_eq!(effort.current, "high");
         assert!(effort.offers("xhigh"));
-        let modes = extract_modes(&options, &AntigravityDialect).unwrap();
+        let modes = extract_modes(&options, &dialect).unwrap();
         assert_eq!(modes.current.as_deref(), Some("ask-first"));
         assert_eq!(modes.modes, ["ask-first", "plan"]);
-        assert_eq!(AntigravityDialect.harness_mode("full-access"), None);
+        assert_eq!(dialect.harness_mode("full-access"), None);
     }
 
     #[test]

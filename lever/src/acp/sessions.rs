@@ -53,22 +53,28 @@ impl AcpHarness {
         }
     }
 
+    pub(super) fn invalidate_mode(&mut self, session_id: &str) {
+        if self.dialect.requires_mode_confirmation() {
+            self.session_modes.confirmed.remove(session_id);
+        }
+    }
+
     pub(super) fn take_modes(
         &mut self,
         session_id: &str,
         options: Option<&[SessionConfigOption]>,
     ) -> Option<ModeSelector> {
-        if self.dialect.requires_mode_confirmation() {
-            self.session_modes.remove(session_id);
-        }
+        self.invalidate_mode(session_id);
         let selector = options.and_then(|opts| extract_modes(opts, self.dialect.as_ref()))?;
         self.mode_config_id = Some(selector.config_id.clone());
         match &selector.current {
             Some(mode) => {
-                self.session_modes.insert(session_id.to_string(), mode.clone());
+                self.session_modes
+                    .confirmed
+                    .insert(session_id.to_string(), mode.clone());
             }
             None => {
-                self.session_modes.remove(session_id);
+                self.session_modes.confirmed.remove(session_id);
             }
         }
         Some(selector)
@@ -137,7 +143,7 @@ impl AcpHarness {
         {
             self.session_to_thread.remove(&old);
             self.session_models.remove(&old);
-            self.session_modes.remove(&old);
+            self.session_modes.confirmed.remove(&old);
             self.session_efforts.remove(&old);
             self.session_effort_config_ids.remove(&old);
         }

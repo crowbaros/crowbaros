@@ -1602,6 +1602,11 @@ fn antigravity_uses_ask_first_when_the_global_default_is_full_access() {
     );
     let mut lever = start_antigravity_stub(&dir, &script);
     let mut peer = handshake(&lever.person);
+    let unsupported = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","mode":"full-access","text":"refuse before launch"}),
+    );
+    assert_eq!(unsupported["code"], "invalid-mode", "{unsupported}");
     let saved = ask_lever(
         &mut peer,
         json!({"op":"set-new-thread","new_thread":{"mode":"full-access"}}),

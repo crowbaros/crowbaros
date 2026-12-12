@@ -374,6 +374,93 @@ fn render_unknown_update_skips_whitespace_trims_redacts_and_uses_stable_fallback
 }
 
 #[test]
+fn strict_acp_modes_reject_unmapped_values_and_forget_failed_changes() {
+    struct Strict;
+    impl AcpDialect for Strict {
+        fn requires_mode_confirmation(&self) -> bool {
+            true
+        }
+
+        fn prepare_spawn_env(
+            &self,
+            config: &HarnessConfig,
+            options: HarnessLaunchOptions,
+        ) -> (Vec<(String, String)>, Vec<&'static str>) {
+            GenericAcpDialect.prepare_spawn_env(config, options)
+        }
+
+        fn mode_pairs(&self) -> &'static [(&'static str, &'static str)] {
+            &[("ask-first", "default"), ("plan", "plan")]
+        }
+    }
+    let config = HarnessConfig {
+        id: "strict".into(),
+        name: "Strict".into(),
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::Acp,
+    };
+    let mut harness =
+        AcpHarness::spawn_with_dialect(&config, HarnessLaunchOptions::default(), Box::new(Strict)).unwrap();
+    assert!(harness.bind_session("t1", "s1"));
+    harness.set_session_mode("t1", Some(1), "s1", "full-access");
+    assert!(
+        !harness
+            .pending
+            .values()
+            .any(|p| matches!(p, PendingRpc::SetMode { .. }))
+    );
+    assert!(harness.has_pending_events());
+    assert!(
+        harness
+            .on_readable()
+            .iter()
+            .any(|event| matches!(event, HarnessEvent::ModeSetFailed { turn: Some(1), .. }))
+    );
+    let options: Vec<SessionConfigOption> = serde_json::from_value(json!([{
+        "id":"mode","name":"Mode","type":"select","category":"mode","currentValue":"default",
+        "options":[{"value":"default","name":"Default"},{"value":"plan","name":"Plan"}]
+    }]))
+    .unwrap();
+    harness.take_modes("s1", Some(&options));
+    assert!(harness.can_prompt_for_title("s1"));
+    harness.handle_message(
+        json!({"jsonrpc":"2.0","method":"session/update","params":{
+            "sessionId":"s1","update":{"sessionUpdate":"current_mode_update","currentModeId":"plan"}
+        }}),
+        &mut Vec::new(),
+    );
+    assert!(!harness.can_prompt_for_title("s1"));
+    for reply in [
+        json!({"error":{"code":-32603,"message":"failed"}}),
+        json!({"result":{}}),
+        json!({"result":{"configOptions":options}}),
+    ] {
+        harness.take_modes("s1", Some(&options));
+        harness.set_session_mode("t1", Some(2), "s1", "plan");
+        let id = harness
+            .pending
+            .iter()
+            .find_map(|(id, p)| matches!(p, PendingRpc::SetMode { .. }).then_some(*id))
+            .unwrap();
+        let mut message = reply;
+        message["jsonrpc"] = json!("2.0");
+        message["id"] = json!(id);
+        let mut events = Vec::new();
+        harness.handle_message(message, &mut events);
+        assert!(
+            events
+                .iter()
+                .any(|event| matches!(event, HarnessEvent::ModeSetFailed { .. }))
+        );
+        assert_eq!(harness.session_current_mode("s1"), None);
+    }
+    Box::new(harness).kill_tree(&[]);
+}
+
+#[test]
 fn generic_acp_dialect_maps_canonical_modes_and_declines_steer_cleanly() {
     let generic = GenericAcpDialect;
     let options_with_modes: Vec<SessionConfigOption> = serde_json::from_value(json!([

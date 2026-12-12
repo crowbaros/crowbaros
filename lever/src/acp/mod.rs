@@ -252,11 +252,16 @@ struct AcpCapabilities {
     embedded_context: bool,
 }
 
+#[derive(Default)]
+struct SessionModes {
+    confirmed: HashMap<String, String>,
+    failures: Vec<HarnessEvent>,
+}
+
 /// Live ACP v1 harness adapter.
 pub(crate) struct AcpHarness {
     transport: AcpTransport,
     dialect: Box<dyn AcpDialect>,
-    session_store_key: Option<String>,
     initialized: bool,
     caps: AcpCapabilities,
     /// Tool call IDs known to be clipboard/selection share pulls whose raw
@@ -278,7 +283,7 @@ pub(crate) struct AcpHarness {
     permissions: HashMap<u64, Permission>,
     next_permission: u64,
     /// Each session's mode, as Lever's mode ID.
-    session_modes: HashMap<String, String>,
+    session_modes: SessionModes,
     /// Home directory of the harness process, used to resolve `~` in request
     /// details identically to `project::resolve_project_path`.
     home: PathBuf,
@@ -346,7 +351,7 @@ impl AcpHarness {
     pub(crate) fn spawn_with_dialect(
         config: &HarnessConfig,
         options: HarnessLaunchOptions,
-        dialect: Box<dyn AcpDialect>,
+        mut dialect: Box<dyn AcpDialect>,
     ) -> Result<Self, HarnessSpawnError> {
         let home = config
             .env
@@ -358,8 +363,8 @@ impl AcpHarness {
             .or_else(|| std::env::var("HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from))
             .unwrap_or_else(|| PathBuf::from("/"));
 
-        let session_store_key = dialect.session_store_key(config, &home);
-        if let (Some(saved), Some(current)) = (&options.session_continuation_key, &session_store_key)
+        dialect.bind_session_store(config, &home);
+        if let (Some(saved), Some(current)) = (options.session_continuation_key.as_deref(), dialect.session_store_key())
             && saved != current
         {
             return Err(HarnessSpawnError::Harness(format!(
@@ -396,7 +401,6 @@ impl AcpHarness {
         let mut harness = Self {
             transport,
             dialect,
-            session_store_key,
             initialized: false,
             caps: AcpCapabilities::default(),
             share_tool_calls: HashSet::new(),
@@ -409,7 +413,7 @@ impl AcpHarness {
             pending: HashMap::new(),
             permissions: HashMap::new(),
             next_permission: 1,
-            session_modes: HashMap::new(),
+            session_modes: SessionModes::default(),
             home,
             session_gen: HashMap::new(),
             thread_to_session: HashMap::new(),
@@ -503,8 +507,12 @@ impl Harness for AcpHarness {
         self.transport.process.on_writable()
     }
 
+    fn has_pending_events(&self) -> bool {
+        !self.session_modes.failures.is_empty()
+    }
+
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
-        let mut events = Vec::new();
+        let mut events = std::mem::take(&mut self.session_modes.failures);
         let mut messages = Vec::new();
         let exited = self.transport.process.read_messages(|msg| messages.push(msg));
         for msg in messages {
@@ -590,7 +598,7 @@ impl Harness for AcpHarness {
     }
 
     fn session_continuation_key(&self) -> Option<&str> {
-        self.session_store_key.as_deref()
+        self.dialect.session_store_key()
     }
 
     fn session_current_model(&self, session_id: &str) -> Option<&str> {
@@ -598,11 +606,12 @@ impl Harness for AcpHarness {
     }
 
     fn session_current_mode(&self, session_id: &str) -> Option<&str> {
-        self.session_modes.get(session_id).map(String::as_str)
+        self.session_modes.confirmed.get(session_id).map(String::as_str)
     }
 
     fn can_prompt_for_title(&self, session_id: &str) -> bool {
-        !self.dialect.requires_mode_confirmation() || self.session_current_mode(session_id) == Some("ask-first")
+        !self.dialect.requires_mode_confirmation()
+            || self.session_current_mode(session_id) == Some(crate::harness::STARTING_MODE)
     }
 
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector> {
@@ -617,7 +626,7 @@ impl Harness for AcpHarness {
         if let Some(sid) = session_id {
             self.session_to_thread.remove(&sid);
             self.session_models.remove(&sid);
-            self.session_modes.remove(&sid);
+            self.session_modes.confirmed.remove(&sid);
             self.session_efforts.remove(&sid);
             self.session_effort_config_ids.remove(&sid);
             self.retired_root_to_thread
@@ -638,7 +647,7 @@ impl Harness for AcpHarness {
         if let Some(session_id) = self.thread_to_session.remove(thread_id) {
             self.session_to_thread.remove(&session_id);
             self.session_models.remove(&session_id);
-            self.session_modes.remove(&session_id);
+            self.session_modes.confirmed.remove(&session_id);
             self.session_efforts.remove(&session_id);
             self.session_effort_config_ids.remove(&session_id);
         }
@@ -929,7 +938,18 @@ impl Harness for AcpHarness {
 
     fn set_session_mode(&mut self, thread_id: &str, turn: Option<u64>, session_id: &str, mode: &str) {
         let config_id = self.mode_config_id.clone().unwrap_or_else(|| "mode".to_string());
-        let value = self.dialect.harness_mode(mode).unwrap_or(mode);
+        let value = match self.dialect.harness_mode(mode) {
+            Some(value) => value,
+            None if self.dialect.requires_mode_confirmation() => {
+                self.session_modes.failures.push(HarnessEvent::ModeSetFailed {
+                    thread_id: thread_id.into(),
+                    turn,
+                    message: "Choose a mode offered by this harness.".into(),
+                });
+                return;
+            }
+            None => mode,
+        };
         let req = SetSessionConfigOptionRequest::new(
             SessionId::new(session_id.to_string()),
             SessionConfigId::new(config_id),

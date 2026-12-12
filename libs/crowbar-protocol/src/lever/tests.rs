@@ -781,7 +781,20 @@ fn antigravity_uses_one_config_folder_and_keeps_approval_control_in_the_session(
     let mut instance = instance_for_env(HarnessKind::Antigravity, None, &[]);
     assert_eq!(instance.effective_args(), ["acp"]);
     assert!(instance.validate_launch().is_ok());
+    instance.config_dir = Some("  ".into());
+    assert_eq!(instance.effective_args(), ["acp"]);
     instance.config_dir = Some("/tmp/profile with spaces".into());
+    instance.env.insert("GEMINI_HOME".into(), "/tmp/other".into());
+    assert!(instance.validate_launch().is_err());
+    instance.env.clear();
+    for key in ["GEMINI_HOME", "HOME"] {
+        instance.sensitive_env = vec![key.into()];
+        assert!(instance.validate_launch().is_err(), "{key}");
+    }
+    instance.sensitive_env.clear();
+    instance.env.insert("HOME".into(), "relative".into());
+    assert!(instance.validate_launch().is_err());
+    instance.env.clear();
     instance.args = vec!["acp".into(), "--sandbox".into()];
     assert_eq!(
         instance.effective_args(),

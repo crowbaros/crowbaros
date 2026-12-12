@@ -106,7 +106,7 @@ impl HarnessFactory for ProductionHarnessFactory {
 fn acp_dialect_for_config(config: &HarnessConfig) -> Box<dyn AcpDialect> {
     match config.kind {
         HarnessKind::OpenCode => Box::new(OpenCodeAcpDialect::default()),
-        HarnessKind::Antigravity => Box::new(antigravity::AntigravityDialect),
+        HarnessKind::Antigravity => Box::<antigravity::AntigravityDialect>::default(),
         HarnessKind::Acp | HarnessKind::ClaudeCode | HarnessKind::Codex => Box::new(GenericAcpDialect),
     }
 }

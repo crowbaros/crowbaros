@@ -394,6 +394,18 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
 impl HarnessInstanceConfig {
     pub fn validate_launch(&self) -> Result<(), String> {
         if self.kind == HarnessKind::Antigravity {
+            if self.env.contains_key("GEMINI_HOME")
+                || self
+                    .sensitive_env
+                    .iter()
+                    .any(|key| matches!(key.as_str(), "GEMINI_HOME" | "HOME"))
+                || self
+                    .env
+                    .get("HOME")
+                    .is_some_and(|home| !Path::new(home).is_absolute() || home != home.trim())
+            {
+                return Err("Use Config folder for Antigravity. Leave HOME unset or give it an absolute path in the environment.".into());
+            }
             if let Some((command, flags)) = self.args.split_first()
                 && (command != "acp"
                     || flags
@@ -418,7 +430,7 @@ impl HarnessInstanceConfig {
             self.args.clone()
         };
         if self.kind == HarnessKind::Antigravity
-            && let Some(dir) = &self.config_dir
+            && let Some(dir) = self.config_dir.as_deref().filter(|dir| !dir.trim().is_empty())
         {
             args.push("--gemini-dir".into());
             args.push(expand_tilde(dir).to_string_lossy().into_owned());

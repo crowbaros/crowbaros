@@ -370,16 +370,18 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
         }
     }
     validate_new_thread(&settings.new_thread)?;
-    if let Some(mode) = settings.new_thread.mode.as_deref()
-        && crowbar_protocol::lever::AccessMode::parse(mode).is_some()
-        && !settings
+    if let Some(mode) = settings.new_thread.mode.as_deref() {
+        let instance = settings
             .new_thread
             .instance
             .as_deref()
-            .and_then(|id| settings.instance(id))
-            .is_some_and(|i| i.kind.configured_access())
-    {
-        return Err("This harness does not offer the chosen access.".into());
+            .and_then(|id| settings.instance(id));
+        if instance.is_some_and(|i| !i.kind.permits_mode(mode))
+            || (crowbar_protocol::lever::AccessMode::parse(mode).is_some()
+                && !instance.is_some_and(|i| i.kind.configured_access()))
+        {
+            return Err("This harness does not offer the chosen access.".into());
+        }
     }
     validate_titles(&settings.titles)?;
     Ok(())
@@ -766,6 +768,16 @@ mod tests {
 
         let default_env = effective_env(&builtin_opencode());
         assert!(default_env.is_empty());
+    }
+
+    #[test]
+    fn antigravity_cannot_be_pinned_with_full_access_in_settings() {
+        let mut settings = LeverSettings::default();
+        settings.new_thread.instance = Some(ANTIGRAVITY_INSTANCE_ID.into());
+        settings.new_thread.mode = Some("full-access".into());
+        assert!(validate_settings(&settings).is_err());
+        settings.new_thread.mode = Some("ask-first".into());
+        assert!(validate_settings(&settings).is_ok());
     }
 
     #[test]

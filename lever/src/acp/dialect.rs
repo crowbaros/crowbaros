@@ -81,7 +81,9 @@ pub(crate) trait AcpDialect: Send + Sync {
     /// Ordered `(lever_id, harness_value)` pairs recognized by this dialect.
     fn mode_pairs(&self) -> &'static [(&'static str, &'static str)];
 
-    fn session_store_key(&self, _config: &HarnessConfig, _home: &std::path::Path) -> Option<String> {
+    fn bind_session_store(&mut self, _config: &HarnessConfig, _home: &std::path::Path) {}
+
+    fn session_store_key(&self) -> Option<&str> {
         None
     }
 
