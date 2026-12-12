@@ -294,6 +294,7 @@ struct ManagerConn {
     context: ContextCache,
     threads: HashMap<String, LiveThreadSocket>,
     opening: HashMap<String, OpeningSocket>,
+    end_turn_deadline: Option<Instant>,
     ephemeral: HashMap<u32, PathBuf>,
     /// The tree bridge's object, when Fulcrum offers it (#530).
     tree_bridge_id: Option<u32>,
@@ -387,12 +388,19 @@ impl FulcrumWaylandManager {
     pub(crate) fn next_reconnect_wait(&self, min_interval: Duration) -> Option<Duration> {
         if let Some(conn) = self.conn.as_ref() {
             if !conn.raw.is_peer_closed() {
-                return None;
+                return conn
+                    .end_turn_deadline
+                    .map(|deadline| deadline.saturating_duration_since(Instant::now()));
             }
             return Some(Duration::ZERO);
         }
+        let interval = if self.socket_deadlines.is_empty() {
+            min_interval
+        } else {
+            min_interval.min(crate::fulcrum::SNAPSHOT_TIMEOUT / 2)
+        };
         match self.last_connect_attempt {
-            Some(last) => Some(min_interval.saturating_sub(last.elapsed())),
+            Some(last) => Some(interval.saturating_sub(last.elapsed())),
             None => Some(Duration::ZERO),
         }
     }
@@ -421,8 +429,8 @@ impl FulcrumWaylandManager {
         if !force
             && !just_dropped
             && self
-                .last_connect_attempt
-                .is_some_and(|last| last.elapsed() < min_interval)
+                .next_reconnect_wait(min_interval)
+                .is_some_and(|wait| !wait.is_zero())
         {
             return false;
         }
@@ -481,6 +489,7 @@ impl FulcrumWaylandManager {
             context: ContextCache::default(),
             threads: HashMap::new(),
             opening: HashMap::new(),
+            end_turn_deadline: None,
             ephemeral: HashMap::new(),
             tree_bridge_id,
             tree_watches: HashMap::new(),
@@ -596,7 +605,17 @@ impl FulcrumWaylandManager {
         let Some(conn) = self.conn.as_mut() else {
             return;
         };
-        if conn.raw.flush().is_err() || Self::drain_closed_events(conn).is_err() || conn.raw.is_peer_closed() {
+        let flushed = conn.raw.flush();
+        if !conn.raw.wants_write() {
+            conn.end_turn_deadline = None;
+        }
+        if flushed.is_err()
+            || conn
+                .end_turn_deadline
+                .is_some_and(|deadline| Instant::now() >= deadline)
+            || Self::drain_closed_events(conn).is_err()
+            || conn.raw.is_peer_closed()
+        {
             self.drop_connection();
             self.last_connect_attempt = None;
         }
@@ -685,32 +704,28 @@ impl FulcrumWaylandManager {
 
     /// Tells Fulcrum a thread's turn ended so turn-scoped (`once`) use shares
     /// and active window ownership for that thread are released immediately.
-    /// Returns once the request is written, without waiting for Fulcrum to
-    /// answer: Fulcrum takes the requests on this connection in order, so
-    /// nothing Lever later asks on it reaches Fulcrum before the turn has
-    /// ended there. A thread's own socket is a separate connection with no
-    /// such order. With no connection there is nothing to end, since Fulcrum
-    /// ends every share and window ownership of Lever's when Lever's
-    /// connection goes.
     pub(crate) fn end_turn(&mut self, thread_id: &str, timeout: Duration) -> bool {
         let deadline = Instant::now() + timeout;
         self.drop_if_peer_closed();
         let Some(conn) = self.conn.as_mut() else {
             return true;
         };
-        if conn
-            .raw
-            .send(
-                conn.manager_id,
-                crowbar_agent_manager_v1::Request::EndTurn {
-                    thread_id: thread_id.to_string(),
-                },
-                deadline,
-            )
-            .is_err()
-        {
+        let request = crowbar_agent_manager_v1::Request::EndTurn {
+            thread_id: thread_id.to_string(),
+        };
+        let sent = if conn.threads.contains_key(thread_id) {
+            conn.raw.send(conn.manager_id, request, deadline)
+        } else {
+            conn.raw.send_now(conn.manager_id, request)
+        };
+        if sent.is_err() {
             self.drop_connection();
             return false;
+        }
+        if conn.raw.wants_write() {
+            conn.end_turn_deadline.get_or_insert(deadline);
+        } else {
+            conn.end_turn_deadline = None;
         }
         true
     }
@@ -851,7 +866,6 @@ impl FulcrumWaylandManager {
             if now >= deadline {
                 return Poll::Ready(Err(SocketCreateError::timeout().into_message()));
             }
-            self.last_connect_attempt = None;
             self.socket_deadlines.insert(thread_id.to_string(), deadline);
             return Poll::Pending;
         };
