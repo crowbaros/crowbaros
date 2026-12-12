@@ -14,6 +14,7 @@ struct Staged {
     target: PathBuf,
     temp: PathBuf,
     replacing: bool,
+    keep_backup: bool,
 }
 
 impl Staged {
@@ -34,6 +35,7 @@ impl Staged {
             target,
             temp,
             replacing,
+            keep_backup: false,
         };
         file.write_all(bytes)?;
         file.sync_all()?;
@@ -46,7 +48,7 @@ impl Staged {
         Self::new(dir, target, &bytes)
     }
 
-    fn install(&self, next: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
+    fn install(mut self, next: impl FnOnce() -> io::Result<()>) -> io::Result<()> {
         let flags = if self.replacing {
             RenameFlags::EXCHANGE
         } else {
@@ -54,13 +56,17 @@ impl Staged {
         };
         renameat_with(CWD, &self.temp, CWD, &self.target, flags)?;
         if let Err(error) = next() {
-            fs::rename(
-                if self.replacing { &self.temp } else { &self.target },
-                if self.replacing { &self.target } else { &self.temp },
-            )
-            .map_err(|restore| {
-                io::Error::other(format!("{error}. Could not restore the previous selection: {restore}"))
-            })?;
+            let restore = if self.replacing {
+                fs::rename(&self.temp, &self.target)
+            } else {
+                fs::remove_file(&self.target)
+            };
+            if let Err(restore) = restore {
+                self.keep_backup = self.replacing;
+                return Err(io::Error::other(format!(
+                    "{error}. Could not restore the previous selection: {restore}"
+                )));
+            }
             return Err(error);
         }
         Ok(())
@@ -69,8 +75,29 @@ impl Staged {
 
 impl Drop for Staged {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.temp);
+        if !self.keep_backup {
+            let _ = fs::remove_file(&self.temp);
+        }
     }
+}
+
+#[test]
+fn a_failed_restore_keeps_the_last_good_copy() {
+    let dir = tempfile::tempdir().unwrap();
+    let target = dir.path().join("appearance.json");
+    fs::write(&target, b"saved").unwrap();
+    let backup = {
+        let staged = Staged::new(dir.path(), target.clone(), b"new").unwrap();
+        let backup = staged.temp.clone();
+        let failure = staged.install(|| {
+            fs::remove_file(&target)?;
+            fs::create_dir(&target)?;
+            Err(io::Error::other("publication failed"))
+        });
+        assert!(failure.unwrap_err().to_string().contains("restore"));
+        backup
+    };
+    assert_eq!(fs::read(backup).unwrap(), b"saved");
 }
 
 pub(super) fn publish(

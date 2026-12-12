@@ -49,6 +49,13 @@ struct PendingSave {
     selection: BuiltinSelection,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum SaveOutcome {
+    Failed,
+    Saved,
+    Refresh,
+}
+
 struct SavedAppearance {
     revision: AppearanceRevision,
     live_theme: theme::LiveTheme,
@@ -220,10 +227,11 @@ impl AppearanceState {
         })
     }
 
-    fn finish_save(&mut self, result: Result<SavedAppearance, String>) -> bool {
+    fn finish_save(&mut self, result: Result<SavedAppearance, String>) -> SaveOutcome {
         self.busy = false;
         match result {
             Ok(saved) => {
+                let refresh = self.external.as_ref().is_some_and(|rev| rev != &saved.revision);
                 self.live_theme = saved.live_theme;
                 self.previewing = false;
                 self.adopt(saved.revision);
@@ -249,12 +257,16 @@ impl AppearanceState {
                         self.status = "Appearance saved; wallpaper and theme files not synced.".into();
                     }
                 }
-                true
+                if refresh && self.error.is_none() {
+                    SaveOutcome::Refresh
+                } else {
+                    SaveOutcome::Saved
+                }
             }
             Err(error) => {
                 self.error = Some(error);
                 self.status = "Changes not saved.".into();
-                false
+                SaveOutcome::Failed
             }
         }
     }
@@ -714,8 +726,13 @@ impl SettingsPage for AppearancePage {
                         log::warn!("STUDIO event=save-failed {error}");
                     }
                 }
-                if this.pages.appearance.state.finish_save(result) {
+                let page = &mut this.pages.appearance;
+                let outcome = page.state.finish_save(result);
+                if outcome != SaveOutcome::Failed {
                     this.close_guard.keep_editing();
+                }
+                if outcome == SaveOutcome::Refresh {
+                    page.refresh(cx);
                 }
                 cx.notify();
             });
@@ -977,7 +994,7 @@ mod tests {
         assert!(state.busy);
         assert!(!state.select_theme(Theme::Light), "edits locked while saving");
 
-        assert!(state.finish_save(save.run()));
+        assert_eq!(state.finish_save(save.run()), SaveOutcome::Saved);
         assert!(!state.busy);
         assert!(!state.dirty());
         assert!(!state.has_unsaved_edits());
@@ -988,6 +1005,30 @@ mod tests {
         reload(&mut state);
         assert_eq!(state.draft.theme, Theme::WarmPaper);
         assert_eq!(state.footer_status(), "Reloaded saved preferences.");
+    }
+
+    #[test]
+    fn a_watcher_change_after_publication_survives_the_save_callback() {
+        let fx = TempAppearance::new("save-callback");
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.toggle_reduced_motion());
+        let saved = state.begin_save().unwrap().run();
+        appearance::set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(Theme::Light),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+        state.apply_external_snapshot(Ok(revision), theme::LiveTheme::from_active(&fx.paths, active));
+        assert_eq!(state.finish_save(saved), SaveOutcome::Refresh);
+        reload(&mut state);
+        assert_eq!(state.draft.theme, Theme::Light);
+        assert!(!state.active_palette().is_dark);
+        assert!(!state.draft.reduced_motion);
+        assert!(!state.dirty());
     }
 
     #[test]
@@ -1004,7 +1045,7 @@ mod tests {
             },
         )
         .unwrap();
-        assert!(state.finish_save(pending.run()));
+        assert_eq!(state.finish_save(pending.run()), SaveOutcome::Saved);
         assert_eq!(state.draft.theme, Theme::Light);
         assert!(!state.draft.reduced_motion);
         assert_eq!(state.saved(), Some(&state.draft));
@@ -1032,7 +1073,7 @@ mod tests {
         let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
         state.apply_external_snapshot(Ok(revision), theme::LiveTheme::from_active(&fx.paths, active));
         let pending = state.begin_save().unwrap();
-        assert!(!state.finish_save(pending.run()));
+        assert_eq!(state.finish_save(pending.run()), SaveOutcome::Failed);
         assert!(state.error.as_deref().unwrap().contains("theme"));
         assert_eq!(state.draft.theme, Theme::Dark);
         assert!(state.wallpaper_selected(Wallpaper::Nightwatch));
@@ -1053,7 +1094,7 @@ mod tests {
         store
             .apply_theme("tokyo-night", Some("signal-feather.png"), None)
             .unwrap();
-        assert!(!state.finish_save(pending.run()));
+        assert_eq!(state.finish_save(pending.run()), SaveOutcome::Failed);
         assert!(state.previewing && state.has_unsaved_edits());
         assert_eq!(state.draft.theme, Theme::Light);
         assert!(state.error.as_deref().unwrap().contains("theme"));
@@ -1078,7 +1119,7 @@ mod tests {
         assert!(state.select_wallpaper(Wallpaper::Nightwatch));
         fs::write(&path, picture(2)).unwrap();
         let pending = state.begin_save().unwrap();
-        assert!(!state.finish_save(pending.run()));
+        assert_eq!(state.finish_save(pending.run()), SaveOutcome::Failed);
         assert_eq!(fs::read(path).unwrap(), picture(2));
         assert!(state.error.as_deref().unwrap().contains("wallpaper"));
         assert_eq!(state.draft.wallpaper, Wallpaper::Nightwatch);
@@ -1149,7 +1190,7 @@ mod tests {
         assert!(state.toggle_studio());
         assert_eq!(state.active_palette(), Palette::studio_neutral());
         let save = state.begin_save().unwrap();
-        assert!(state.finish_save(save.run()));
+        assert_eq!(state.finish_save(save.run()), SaveOutcome::Saved);
         assert!(state.toggle_studio());
         assert_eq!(state.active_palette(), palette);
         assert!(state.undo());
@@ -1176,7 +1217,7 @@ mod tests {
 
     fn save_and_reload(state: &mut AppearanceState) {
         let save = state.begin_save().unwrap();
-        assert!(state.finish_save(save.run()));
+        assert_eq!(state.finish_save(save.run()), SaveOutcome::Saved);
         assert!(state.error.is_none());
         reload(state);
     }
@@ -1259,7 +1300,7 @@ mod tests {
         assert!(state.select_wallpaper(Wallpaper::Nightwatch));
         assert!(state.toggle_reduced_motion());
         let save = state.begin_save().unwrap();
-        assert!(state.finish_save(save.run()));
+        assert_eq!(state.finish_save(save.run()), SaveOutcome::Saved);
 
         appearance::set(
             &fx_cli.paths,
@@ -1293,7 +1334,7 @@ mod tests {
         assert!(state.select_theme(Theme::Light));
         let save = state.begin_save().unwrap();
         let draft = save.draft.clone();
-        assert!(state.finish_save(save.run()));
+        assert_eq!(state.finish_save(save.run()), SaveOutcome::Saved);
         assert_eq!(state.saved(), Some(&draft));
         assert!(!state.has_unsaved_edits());
         assert!(state.error.is_some());
@@ -1308,7 +1349,7 @@ mod tests {
         assert!(state.select_theme(Theme::WarmPaper));
         let next = state.begin_save().unwrap();
         let draft2 = next.draft.clone();
-        assert!(state.finish_save(next.run()));
+        assert_eq!(state.finish_save(next.run()), SaveOutcome::Saved);
         assert_eq!(state.saved(), Some(&draft2));
         assert!(!state.has_unsaved_edits());
     }
