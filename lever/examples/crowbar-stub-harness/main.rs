@@ -59,7 +59,7 @@ use script::{
 };
 use serde_json::{Value, json};
 use std::collections::HashMap;
-use std::fs::{File, OpenOptions};
+use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Write};
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -265,13 +265,6 @@ fn prompt_text(req: &PromptRequest) -> String {
         .join("\n")
 }
 
-fn append_log(log_file: &mut Option<File>, line: &str) {
-    if let Some(file) = log_file.as_mut() {
-        let _ = writeln!(file, "{line}");
-        let _ = file.flush();
-    }
-}
-
 /// The effort levels a session at `model` offers: the Model's own, then
 /// `default`. None when the Model has no levels.
 fn effort_levels(models: Option<&[StubModel]>, model: Option<&str>) -> Vec<String> {
@@ -448,7 +441,10 @@ fn run(options: Options) -> Result<(), String> {
         if trimmed.is_empty() {
             continue;
         }
-        append_log(&mut log_file, trimmed);
+        if let Some(file) = log_file.as_mut() {
+            file.write_all(format!("{trimmed}\n").as_bytes())
+                .map_err(|e| format!("could not append a message to the stub log: {e}"))?;
+        }
 
         let Ok(raw) = serde_json::from_str::<Value>(trimmed) else {
             continue;

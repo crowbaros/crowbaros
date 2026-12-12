@@ -66,6 +66,39 @@ fn wait_for_request(peer: &mut std::os::unix::net::UnixStream, thread: &str) -> 
 }
 
 #[test]
+fn concurrent_stub_harnesses_keep_one_log_line_per_message() {
+    let dir = TempDir::new();
+    let script = write_script(&dir.0, &json!({}));
+    let log = dir.0.join("stub.log");
+    let mut children = Vec::new();
+    for writer in 0..4 {
+        let input = dir.0.join(format!("input-{writer}"));
+        let messages: String = (0..500).map(|i| format!("{{\"id\":{}}}\n", writer * 500 + i)).collect();
+        std::fs::write(&input, messages).unwrap();
+        children.push(
+            std::process::Command::new(stub_bin())
+                .arg("--script")
+                .arg(&script)
+                .arg("--log")
+                .arg(&log)
+                .stdin(std::fs::File::open(input).unwrap())
+                .spawn()
+                .unwrap(),
+        );
+    }
+    for mut child in children {
+        assert!(child.wait().unwrap().success());
+    }
+    let mut ids: Vec<_> = std::fs::read_to_string(log)
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str::<Value>(line).unwrap()["id"].as_u64().unwrap())
+        .collect();
+    ids.sort_unstable();
+    assert!(ids.into_iter().eq(0..2000));
+}
+
+#[test]
 fn an_instance_update_can_require_the_same_revision_the_person_confirmed() {
     let dir = TempDir::new();
     let settings_path = dir.0.join("cfg/crowbaros/lever.json");
