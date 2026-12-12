@@ -11,8 +11,10 @@ mod types;
 #[cfg(test)]
 mod tests;
 
+pub use crowbar_theme::preferences::{AppearanceIdentity, WallpaperSource};
+pub use crowbar_theme::wallpaper::Origin as WallpaperOrigin;
 pub use store::{get, load_active_theme, load_preferences, save_checked, set, set_with_motion};
-pub use themes::{apply_theme, cycle_background};
+pub use themes::{apply_theme, cycle_background, load_identity};
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceGetArgs, AppearancePaths, AppearancePreferences,
     AppearanceSetArgs, Motion, NoAnimations, SaveResult, Theme, Wallpaper,

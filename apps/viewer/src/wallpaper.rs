@@ -39,7 +39,7 @@ fn save_in(dir: &Path, image: &LoadedImage, turns: u8) -> Result<(), String> {
     fs::File::open("/dev/urandom")
         .and_then(|mut f| f.read_exact(&mut revision))
         .map_err(|e| format!("Could not create a wallpaper revision: {e}"))?;
-    let bytes = wallpaper::encode(pixels.width(), pixels.height(), revision, pixels.as_raw())?;
+    let bytes = wallpaper::Origin::Personal.encode(pixels.width(), pixels.height(), revision, pixels.as_raw())?;
     fs::create_dir_all(dir).map_err(|e| format!("Could not create the appearance folder: {e}"))?;
     // Match the shell launcher's refusal of symlinked configuration directories.
     for path in [Some(dir), dir.parent()].into_iter().flatten() {
@@ -93,6 +93,7 @@ mod tests {
         save_in(tmp.path(), &example(), 1).unwrap();
         let first = fs::read(tmp.path().join(wallpaper::FILE_NAME)).unwrap();
         let (info, rgba) = wallpaper::decode(&first).unwrap();
+        assert_eq!(info.origin, wallpaper::Origin::Personal);
         assert_eq!((info.width, info.height), (1, 2));
         assert_eq!(rgba, example().rgba);
         save_in(tmp.path(), &example(), 0).unwrap();

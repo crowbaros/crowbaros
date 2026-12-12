@@ -481,6 +481,55 @@ const SAVED_APPEARANCE_READERS: &str = include_str!(concat!(
 ));
 
 #[test]
+fn the_store_reads_the_catalog_id_and_wallpaper_origin_without_changing_the_pixels() {
+    for case in saved_appearance_fixtures::cases() {
+        let fx = TestFixture::new("identity");
+        case.install(&fx.store).unwrap();
+        let identity = fx.store.load_identity().unwrap();
+        assert_eq!(identity, case.expected, "{}", case.name);
+        assert_eq!(identity.selected_background(), case.selected, "{}", case.name);
+        let after = fs::read(fx.store.config_dir().join(wallpaper::FILE_NAME)).ok();
+        assert_eq!(after, case.pixels, "{}", case.name);
+    }
+}
+
+#[test]
+fn a_path_cannot_stand_in_for_a_catalog_id_or_a_background_name() {
+    let fx = TestFixture::new("identity-path");
+    let mut active = ActiveTheme::from_theme(builtin::nord(), false, Some("private/photo.png".into()));
+    active.background_path = Some(fx.root.join("private/photo.png"));
+    fs::write(fx.store.current_theme_path(), serde_json::to_vec(&active).unwrap()).unwrap();
+    let identity = fx.store.load_identity().unwrap();
+    assert_eq!(identity.theme_id, "nord");
+    assert_eq!(identity.background, None);
+    assert_eq!(fx.store.load_active().background_path, None);
+
+    active.theme_id = "../private".into();
+    fs::write(fx.store.current_theme_path(), serde_json::to_vec(&active).unwrap()).unwrap();
+    assert_eq!(fx.store.load_identity().unwrap().theme_id, "nullkeel-dark");
+}
+
+#[test]
+fn identity_reads_reject_damaged_or_linked_wallpapers_without_touching_them() {
+    let fx = TestFixture::new("wallpaper-links");
+    let file = fx.store.config_dir().join(wallpaper::FILE_NAME);
+    fs::write(&file, b"partial").unwrap();
+    assert!(fx.store.load_identity().is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"partial");
+    fs::remove_file(&file).unwrap();
+
+    let original = fx.root.join("private");
+    let pixels = wallpaper::encode(1, 1, [0xab; 16], &[10, 100, 200, 255]).unwrap();
+    fs::write(&original, &pixels).unwrap();
+    std::os::unix::fs::symlink(&original, &file).unwrap();
+    assert!(fx.store.load_identity().is_err());
+    fs::remove_file(&file).unwrap();
+    fs::hard_link(&original, &file).unwrap();
+    assert!(fx.store.load_identity().is_err());
+    assert_eq!(fs::read(original).unwrap(), pixels);
+}
+
+#[test]
 fn the_theme_store_reads_a_saved_appearance_as_the_readers_table_says() {
     let rows: Vec<serde_json::Value> = serde_json::from_str(SAVED_APPEARANCE_READERS).unwrap();
     let mut differences = Vec::new();

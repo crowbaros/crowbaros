@@ -21,11 +21,11 @@ impl Render for Background {
         let Some(file) = background_asset(&m.preferences) else {
             return div().size_full().bg(rgb(p.canvas));
         };
-        if let Some(image) = &m.wallpaper {
+        if let Some(wallpaper) = &m.wallpaper {
             return div()
                 .size_full()
                 .bg(rgb(lock::LOCK_VOID))
-                .child(img(image.clone()).size_full().object_fit(ObjectFit::Cover));
+                .child(img(wallpaper.image.clone()).size_full().object_fit(ObjectFit::Cover));
         }
         match m.preferences.wallpaper {
             theme::Wallpaper::Nightwatch => {

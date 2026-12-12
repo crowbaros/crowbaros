@@ -81,7 +81,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });
                 let old = model.update(cx, |m, _| std::mem::replace(&mut m.wallpaper, image));
                 if let Some(old) = old {
-                    cx.drop_image(old, None);
+                    cx.drop_image(old.image, None);
                 }
                 refresh = true;
             }

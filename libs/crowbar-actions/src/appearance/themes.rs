@@ -1,10 +1,25 @@
 // SPDX-License-Identifier: MIT
 
-use super::types::AppearancePaths;
-use crowbar_theme::{ActiveTheme, images, wallpaper};
+use super::{AppearanceIdentity, AppearancePaths, WallpaperOrigin, load_preferences};
+use crate::error::ActionError;
+use crowbar_theme::{ActiveTheme, images};
 use std::fs::File;
-use std::io::Read;
+use std::io::{ErrorKind, Read};
 use std::path::Path;
+
+/// Read the full catalog selection and wallpaper origin with the save path's
+/// strict preference checks. The schema-1 action response stays separate.
+pub fn load_identity(paths: &AppearancePaths) -> Result<AppearanceIdentity, ActionError> {
+    let preferences = load_preferences(paths)?.unwrap_or_default();
+    paths.theme_store().identity_for(&preferences).map_err(|e| {
+        let message = format!("Cannot read wallpaper: {e}");
+        match e.kind() {
+            ErrorKind::InvalidData | ErrorKind::UnexpectedEof => ActionError::corrupt_state(message),
+            ErrorKind::PermissionDenied => ActionError::permission_denied(message),
+            _ => ActionError::io(message),
+        }
+    })
+}
 
 /// Applies the theme `id` from the person's catalog, a built-in one or one of
 /// their own, and publishes its background's pixels as the desktop's wallpaper.
@@ -57,7 +72,7 @@ pub fn apply_theme(paths: &AppearancePaths, id: &str, background: Option<&str>) 
             File::open("/dev/urandom")
                 .and_then(|mut f| f.read_exact(&mut revision))
                 .map_err(|e| e.to_string())?;
-            wallpaper::encode(pixels.width(), pixels.height(), revision, pixels.as_raw())
+            WallpaperOrigin::Bundled.encode(pixels.width(), pixels.height(), revision, pixels.as_raw())
         })
         .transpose()?;
     let active = store.apply_theme(id, selected.as_deref(), None)?;

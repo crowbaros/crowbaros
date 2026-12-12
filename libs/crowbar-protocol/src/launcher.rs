@@ -500,7 +500,7 @@ pub struct SavedPreferences {
 /// The reply to [`Request::WallpaperInfo`].
 ///
 /// `Info` is the theme library's wallpaper header, which this crate does
-/// not name: a revision, a width, and a height.
+/// not name. It carries a revision, dimensions and the origin when recorded.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(deserialize = "Info: Deserialize<'de>"))]
 pub struct WallpaperInfo<Info> {

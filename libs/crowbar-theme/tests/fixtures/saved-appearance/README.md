@@ -1,11 +1,46 @@
 # What each reader makes of a saved appearance
 
-The person's appearance is saved in one file,
-`$XDG_CONFIG_HOME/crowbaros/appearance.json`, and three programs' code reads
-it. [`readers.json`](readers.json) is one table of files that could be found
-there, and for each file what every reader makes of it. Each reader has a test
-that runs the whole table through it, so a change to how the file is read
-shows up as a changed row.
+## Catalog identity and wallpaper source
+
+[`identities.rs`](identities.rs) pairs the same schema-1 preferences with
+different `current-theme.json` snapshots and `wallpaper.rgba` headers.
+The action library's `appearance::load_identity`, the store's
+`ThemeStore::load_identity`, the launcher service and the shell run the same
+cases. The files with pixels have identical dimensions, revisions and RGBA
+bytes. Only the header's first eight bytes identify their origin.
+
+| Active ID | Theme background | Header | Source | Background marked in the switcher |
+| --- | --- | --- | --- | --- |
+| `nord` | `signal-feather.png` | `CBWPBG02` | Bundled | Signal Feather |
+| `tokyo-night` | `signal-feather.png` | `CBWPBG02` | Bundled | Signal Feather |
+| `nord` | `quiet-signal.png` | `CBWPBG02` | Bundled | Quiet Signal |
+| `nord` | `quiet-signal.png` | `CBWPPH02` | Personal | None |
+| `nord` | `quiet-signal.png` | `CBWPRG01` | Ambiguous | None |
+| `nord` | `quiet-signal.png` | No file | Built-in preference | Signal Feather |
+
+The active ID and the theme's own background come from `load_active`, with
+its existing preference for a newer `appearance.json`. The wallpaper is a
+separate choice. Viewer marks a personal picture and catalog apply marks a
+bundled background. An earlier writer could have put either in an unmarked
+file. The readers leave those pixels in place for the person to keep across
+themes or replace by following the theme. Neither the header nor a matching
+name gives permission to export an image.
+
+The three readers agree on the identity in every row above. They still have
+different jobs. The action library checks the preferences strictly. The store
+can fall back when it cannot read them. The shell gets the active catalog
+entry with its path removed and the wallpaper header through the launcher.
+It checks the header against the pixels for the same revision before
+displaying them. A missing origin in a launcher reply means ambiguous.
+The existing `appearance get` response reports the family (`dark` for every
+row) and whether a pixel file exists (`custom_wallpaper`). That flag is true
+for all three origins.
+
+## Schema-1 preferences
+
+[`readers.json`](readers.json) records what each reader makes of
+`$XDG_CONFIG_HOME/crowbaros/appearance.json` alone. Each reader runs the
+whole table, so a change to how the file is read shows up as a changed row.
 
 A row has the input's name in `input`, the file's text in `file` (`null` for
 no file), and `padded_to` where the text is followed by spaces up to that many

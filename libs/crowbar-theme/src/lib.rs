@@ -11,6 +11,9 @@ pub mod generators;
 #[cfg(feature = "images")]
 pub mod images;
 pub mod preferences;
+#[cfg(any(test, feature = "test-support"))]
+#[path = "../tests/fixtures/saved-appearance/identities.rs"]
+pub mod saved_appearance_fixtures;
 pub mod store;
 pub mod wallpaper;
 

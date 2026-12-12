@@ -1056,6 +1056,26 @@ mod tests {
     }
 
     #[test]
+    fn the_shell_gets_the_catalog_identity_and_wallpaper_origin_without_paths_or_pixels() {
+        use crowbar_theme::preferences::WallpaperSource;
+
+        for case in crowbar_theme::saved_appearance_fixtures::cases() {
+            let home = Home::new();
+            let person = person(home.path());
+            let store = crowbar_theme::ThemeStore::new(home.folder(), home.path().join("themes"));
+            case.install(&store).unwrap();
+            let (themes, _) = ask(b"{\"op\":\"themes\"}\n", SHELL_UID, &person);
+            assert_eq!(themes["active"], json!(case.active), "{}", case.name);
+            let (reply, _) = ask(b"{\"op\":\"wallpaper_info\"}\n", SHELL_UID, &person);
+            let expected = match case.expected.wallpaper {
+                WallpaperSource::BuiltIn(_) => Value::Null,
+                WallpaperSource::Pixels(info) => json!(info),
+            };
+            assert_eq!(reply, json!({"ok": true, "wallpaper": expected}), "{}", case.name);
+        }
+    }
+
+    #[test]
     fn the_shell_reads_wallpaper_metadata_then_the_same_revision_pixels() {
         let home = Home::new();
         let person = person(home.path());

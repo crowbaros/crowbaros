@@ -526,6 +526,10 @@ fn apply_theme_takes_a_theme_of_the_persons_own_and_a_background_they_chose() {
     assert_eq!(active.theme_id, "fixture");
     assert_eq!(active.background.as_deref(), Some("first.png"));
     assert_eq!(wallpaper_pixels(&fx), Some(vec![10, 100, 200, 255]));
+    let WallpaperSource::Pixels(info) = load_identity(&fx.paths).unwrap().wallpaper else {
+        panic!("Missing the theme's pixels");
+    };
+    assert_eq!(info.origin, WallpaperOrigin::Bundled);
     assert_eq!(fx.paths.theme_store().load_active(), active);
 
     let active = apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
@@ -571,6 +575,9 @@ fn apply_theme_leaves_studio_mode_and_reduced_motion_as_they_are() {
 
     assert!(apply_theme(&fx.paths, "fixture", None).unwrap().studio);
     assert!(cycle_background(&fx.paths).unwrap().studio);
+    let identity = load_identity(&fx.paths).unwrap();
+    assert_eq!(identity.theme_id, "fixture");
+    assert_eq!(identity.selected_background(), Some("second.png"));
     let saved = get(&fx.paths).unwrap();
     assert!(saved.studio);
     assert!(!saved.reduced_motion);
@@ -658,6 +665,30 @@ const SAVED_APPEARANCE_READERS: &str = include_str!(concat!(
 ));
 
 #[test]
+fn the_action_reads_the_catalog_id_and_wallpaper_origin_and_keeps_the_legacy_answer() {
+    for case in crowbar_theme::saved_appearance_fixtures::cases() {
+        let fx = Fixture::new("identity");
+        case.install(&fx.paths.theme_store()).unwrap();
+        assert_eq!(load_identity(&fx.paths).unwrap(), case.expected, "{}", case.name);
+        assert_eq!(
+            serde_json::to_value(get(&fx.paths).unwrap()).unwrap(),
+            serde_json::json!({
+                "theme": "dark", "wallpaper": "signal-feather", "studio": false,
+                "reduced_motion": true, "custom_wallpaper": case.pixels.is_some()
+            }),
+            "{}",
+            case.name
+        );
+        assert_eq!(
+            fs::read(fx.paths.custom_wallpaper_path()).ok(),
+            case.pixels,
+            "{}",
+            case.name
+        );
+    }
+}
+
+#[test]
 fn the_write_path_reads_a_saved_appearance_as_the_readers_table_says() {
     let rows: Vec<serde_json::Value> = serde_json::from_str(SAVED_APPEARANCE_READERS).unwrap();
     let mut differences = Vec::new();
@@ -670,7 +701,14 @@ fn the_write_path_reads_a_saved_appearance_as_the_readers_table_says() {
             bytes.resize(bytes.len().max(padded_to), b' ');
             fs::write(fx.paths.appearance_path(), bytes).unwrap();
         }
-        let read = match load_preferences(&fx.paths) {
+        let preferences = load_preferences(&fx.paths);
+        assert_eq!(
+            load_identity(&fx.paths).err(),
+            preferences.as_ref().err().cloned(),
+            "{}",
+            row["input"]
+        );
+        let read = match preferences {
             Ok(Some(saved)) => format!(
                 "saved: theme={:?} wallpaper={:?} studio={} reduced_motion={}",
                 saved.theme, saved.wallpaper, saved.studio, saved.reduced_motion
