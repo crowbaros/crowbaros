@@ -4,8 +4,8 @@ use crate::{
     State,
     model::{human_holds::HumanInput, shares::InputSource},
     seat::{
-        ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_DOWN, KEY_ESC, KEY_F, KEY_L, KEY_LEFT, KEY_M, KEY_PRINT, KEY_Q,
-        KEY_RIGHT, KEY_S, KEY_SPACE, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER, media_key_event,
+        ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_C, KEY_DOWN, KEY_ESC, KEY_F, KEY_L, KEY_LEFT, KEY_M, KEY_PRINT,
+        KEY_Q, KEY_RIGHT, KEY_S, KEY_SPACE, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER, media_key_event,
     },
 };
 
@@ -91,7 +91,11 @@ impl State {
             self.seat.withhold_key(key);
             return;
         }
-        if pressed && (key == KEY_PRINT || (key == KEY_S && held(&SUPER) && held(&SHIFT))) {
+        if pressed
+            && (key == KEY_PRINT
+                || (key == KEY_S && held(&SUPER) && held(&SHIFT))
+                || (key == KEY_C && held(&SUPER) && held(&CTRL) && held(&ALT) && !held(&SHIFT)))
+        {
             if self.seat.withhold_key(key) && source == InputSource::Human && !self.locked() {
                 self.control_event("screenshot");
             }

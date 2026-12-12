@@ -42,6 +42,7 @@ pub(crate) const KEY_ESC: u32 = 1;
 pub(crate) const KEY_1: u32 = 2;
 pub(crate) const KEY_9: u32 = 10;
 pub(crate) const KEY_0: u32 = 11;
+pub(crate) const KEY_C: u32 = 46;
 pub(crate) const KEY_S: u32 = 31;
 pub(crate) const KEY_PRINT: u32 = 99;
 pub(crate) const KEY_Q: u32 = 16;
