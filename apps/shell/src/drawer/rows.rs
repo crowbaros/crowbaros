@@ -73,16 +73,8 @@ impl HarnessMark {
         self.art().map(|art| art.path)
     }
 
-    fn art(&self) -> Option<crowbar_ui::harness_marks::HarnessMarkArt> {
+    pub(crate) fn art(&self) -> Option<crowbar_ui::harness_marks::HarnessMarkArt> {
         crowbar_ui::harness_marks::for_kind(self.kind?)
-    }
-
-    /// The colour a mark is drawn in: its own, which for OpenCode is ink
-    /// that reads on the theme.
-    pub(crate) fn colour(&self, dark: bool) -> u32 {
-        self.art()
-            .and_then(|art| art.fill(dark))
-            .unwrap_or(if dark { 0xf1ecec } else { 0x211e1e })
     }
 
     /// The accent to show beside a mark: only where a mark alone would not
@@ -751,12 +743,24 @@ mod tests {
         let list = instances();
         let claude = instance_mark(&list[1], &list);
         assert_eq!(claude.asset(), Some(crowbar_ui::harness_marks::CLAUDE_CODE.path));
-        assert_eq!(claude.colour(true), 0xd97757);
-        assert_eq!(claude.colour(false), 0xd97757, "Claude's orange on any theme");
+        assert_eq!(claude.art().unwrap().fill(true), Some(0xd97757));
+        assert_eq!(
+            claude.art().unwrap().fill(false),
+            Some(0xd97757),
+            "Claude's orange on any theme"
+        );
         let opencode = instance_mark(&list[0], &list);
         assert_eq!(opencode.asset(), Some(crowbar_ui::harness_marks::OPENCODE.path));
-        assert_eq!(opencode.colour(true), 0xf1ecec, "light ink on a dark theme");
-        assert_eq!(opencode.colour(false), 0x211e1e, "dark ink on a light one");
+        assert_eq!(
+            opencode.art().unwrap().fill(true),
+            Some(0xf1ecec),
+            "light ink on a dark theme"
+        );
+        assert_eq!(
+            opencode.art().unwrap().fill(false),
+            Some(0x211e1e),
+            "dark ink on a light one"
+        );
         for mark in [&claude, &opencode] {
             let bytes = gpui::AssetSource::load(&crate::ui::Assets, mark.asset().unwrap()).unwrap();
             assert!(bytes.is_some_and(|bytes| bytes.starts_with(b"<svg")), "{}", mark.name);
@@ -766,6 +770,29 @@ mod tests {
         assert_eq!(mark.asset(), None);
         assert_eq!(mark.letters, "ACP");
         assert_eq!(mark.accent, Some(0x74b49b));
+    }
+
+    #[test]
+    fn antigravity_keeps_its_colours_and_each_instances_accent() {
+        let list = [
+            instance("work", HarnessKind::Antigravity, "Work", "#387ada", true),
+            instance("home", HarnessKind::Antigravity, "Home", "#ae5085", false),
+        ];
+        let first = instance_mark(&list[0], &list);
+        let second = instance_mark(&list[1], &list);
+        assert_eq!(first.art(), Some(crowbar_ui::harness_marks::ANTIGRAVITY));
+        assert_eq!(first.art(), second.art());
+        assert_eq!(first.badge(), Some(0x387ada));
+        assert_eq!(second.badge(), Some(0xae5085));
+        assert_eq!(second.dimmed, Some(Dimmed::Off));
+        assert_eq!(instance_mark(&list[0], &list[..1]).badge(), None);
+        let bytes = gpui::AssetSource::load(&crate::ui::Assets, first.asset().unwrap())
+            .unwrap()
+            .unwrap();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (128, 128));
+        let past = move_endpoint_mark("past", "Past", Some(HarnessKind::Antigravity), None, &[]);
+        assert_eq!(past.art(), first.art());
     }
 
     #[test]

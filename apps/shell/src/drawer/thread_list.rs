@@ -115,7 +115,7 @@ pub(crate) fn title_was_typed(opened_with: &str, now: &str) -> bool {
 /// when the instance is off or removed. `ground` is what it is drawn on,
 /// which rings the accent so it reads over the mark.
 pub(crate) fn harness_icon(mark: &HarnessMark, size: f32, ground: u32, p: Palette) -> Div {
-    let Some(asset) = mark.asset() else {
+    let Some(art) = mark.art() else {
         let tile = mark.accent.unwrap_or_else(|| style::mix(p.surface, p.muted, 0.5));
         return div()
             .flex_none()
@@ -134,33 +134,12 @@ pub(crate) fn harness_icon(mark: &HarnessMark, size: f32, ground: u32, p: Palett
             .child(mark.letters.clone())
             .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38));
     };
-    let dot = (size * 0.4).max(6.);
-    div()
-        .relative()
-        .flex_none()
-        .size(px(size))
-        .child(icon(asset, mark.colour(p.is_dark()), size))
-        .when_some(mark.badge(), |icon, accent| {
-            icon.child(
-                div()
-                    .absolute()
-                    .right(px(-2.))
-                    .bottom(px(-2.))
-                    .size(px(dot))
-                    .rounded_full()
-                    .bg(rgb(accent))
-                    .border_1()
-                    .border_color(rgb(ground)),
-            )
-        })
+    art.icon(size, p.is_dark(), mark.badge(), ground)
         .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38))
 }
 
-/// Compact harness mark rendered inside a timeline move divider: single-fill
-/// SVG marks are tinted in the instance's accent colour (ensuring 3:1 contrast
-/// against `p.canvas`), while kinds without an SVG mark show their monogram.
 pub(crate) fn move_harness_icon(mark: &HarnessMark, size: f32, p: Palette) -> Div {
-    let Some(asset) = mark.asset() else {
+    let Some(art) = mark.art() else {
         let tile = mark.accent.unwrap_or_else(|| style::mix(p.surface, p.muted, 0.5));
         return div()
             .flex_none()
@@ -178,7 +157,10 @@ pub(crate) fn move_harness_icon(mark: &HarnessMark, size: f32, p: Palette) -> Di
             .justify_center()
             .child(mark.letters.clone());
     };
-    let raw_accent = mark.accent.unwrap_or_else(|| mark.colour(p.is_dark()));
+    let Some(fill) = art.fill(p.is_dark()) else {
+        return art.icon(size, p.is_dark(), mark.accent, p.canvas);
+    };
+    let raw_accent = mark.accent.unwrap_or(fill);
     let tint = crowbar_theme::ensure_contrast(raw_accent, p.canvas, 3.0);
     div()
         .flex_none()
@@ -186,7 +168,7 @@ pub(crate) fn move_harness_icon(mark: &HarnessMark, size: f32, p: Palette) -> Di
         .flex()
         .items_center()
         .justify_center()
-        .child(icon(asset, tint, size))
+        .child(icon(art.path, tint, size))
 }
 
 /// What the pointer is told of a harness's icon.
@@ -1177,6 +1159,36 @@ mod tests {
         assert_eq!(harness_tip(&mark(None)), "Claude Work");
         assert_eq!(harness_tip(&mark(Some(Dimmed::Off))), "Claude Work is off");
         assert_eq!(harness_tip(&mark(Some(Dimmed::Removed))), "Claude Work was removed");
+    }
+
+    #[gpui::test]
+    fn a_picture_in_a_move_keeps_the_saved_accent_after_the_instance_is_removed(cx: &mut gpui::TestAppContext) {
+        use crowbar_protocol::lever::HarnessKind;
+        use gpui::{px, size};
+        use std::{cell::Cell, rc::Rc};
+
+        struct Divider(HarnessMark, Rc<Cell<bool>>);
+
+        impl gpui::Render for Divider {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+                let measured = self.1.clone();
+                super::move_harness_icon(&self.0, 13., super::Palette::default()).on_children_prepainted(
+                    move |bounds, _, _| {
+                        assert_eq!(bounds.len(), 2);
+                        assert_eq!(bounds[0].size, size(px(13.), px(13.)));
+                        assert_eq!(bounds[1].size, size(px(6.), px(6.)));
+                        measured.set(true);
+                    },
+                )
+            }
+        }
+
+        let mark = super::rows::move_endpoint_mark("old", "Old", Some(HarnessKind::Antigravity), Some("#387ada"), &[]);
+        assert_eq!(mark.accent, Some(0x387ada));
+        let measured = Rc::new(Cell::new(false));
+        let (_, cx) = cx.add_window_view(|_, _| Divider(mark, measured.clone()));
+        cx.run_until_parked();
+        assert!(measured.get());
     }
 
     #[test]
