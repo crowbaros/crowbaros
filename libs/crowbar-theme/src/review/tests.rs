@@ -1,0 +1,212 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use crate::{ActiveTheme, BUILTIN_THEME_IDS, builtin, render_foot_ini};
+
+#[test]
+fn the_same_fixed_workspace_covers_the_apps_shell_and_interaction_states() {
+    assert_eq!(
+        SCENES.iter().map(|s| s.title).collect::<Vec<_>>(),
+        [
+            "Files",
+            "Editor",
+            "Terminal",
+            "Studio Settings",
+            "Notifications",
+            "Agent drawer",
+            "Bar",
+            "Dock",
+            "Launcher",
+            "Viewer",
+            "Monitor",
+            "Calculator",
+            "Packages",
+            "Theme Studio",
+            "Lever Settings",
+            "Chromium",
+            "mpv",
+        ]
+    );
+    for frame in [Frame::Active, Frame::Inactive, Frame::Shell] {
+        assert!(SCENES.iter().any(|s| s.frame == frame));
+    }
+    let rows: Vec<_> = SCENES.iter().flat_map(|scene| scene.rows.iter().copied()).collect();
+    assert!(rows.iter().any(|row| matches!(row, Sample::Hover(_))));
+    assert!(rows.iter().any(|row| matches!(row, Sample::Disabled(_))));
+    assert!(rows.iter().any(|row| matches!(row, Sample::Focused(_))));
+    assert!(
+        rows.iter()
+            .any(|row| matches!(row, Sample::Selected(label) if label.len() > 64))
+    );
+    assert!(rows.iter().any(|row| matches!(row, Sample::LightPage(_))));
+    assert!(rows.iter().any(|row| matches!(row, Sample::DarkPage(_))));
+    assert!(rows.contains(&Sample::Ansi));
+    assert!(rows.contains(&Sample::Button("Stop")));
+    let source: Vec<String> = rows
+        .iter()
+        .filter_map(|row| match row {
+            Sample::Code(tokens) => Some(tokens.iter().map(|(_, word)| *word).collect()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        source,
+        [
+            "// First reading after sunrise",
+            "let station = \"North pier\";",
+            "let depth = 12.5;"
+        ]
+    );
+}
+
+fn pair<'a>(checks: &'a [Contrast], role: &str, ground: &str) -> &'a Contrast {
+    let mut matches = checks.iter().filter(|p| p.role == role && p.ground == ground);
+    let result = matches.next().unwrap_or_else(|| panic!("Missing {role} on {ground}"));
+    assert!(matches.next().is_none(), "Repeated {role} on {ground}");
+    result
+}
+
+#[test]
+fn every_variant_measures_text_edges_selection_status_and_code_on_their_actual_grounds() {
+    let palettes = variants().collect::<Vec<_>>();
+    assert_eq!(palettes.len(), BUILTIN_THEME_IDS.len() + 1);
+    assert_eq!(palettes.last().unwrap().1, ThemeColors::studio_neutral());
+    for (name, c) in &palettes {
+        let results = checks(c);
+        assert_eq!(results, checks(c), "{name}");
+        for (ground, bg, selected) in [
+            ("canvas", c.canvas, "canvas selection"),
+            ("surface", c.surface, "surface selection"),
+            ("elevated", c.surface_elevated, "elevated selection"),
+        ] {
+            for (role, fg) in [
+                ("Text", c.text),
+                ("Muted", c.muted),
+                ("Success", c.success),
+                ("Danger", c.danger),
+                ("Warning", c.warning),
+            ] {
+                assert_eq!(*pair(&results, role, ground), Contrast::text(role, fg, ground, bg));
+            }
+            assert_eq!(
+                *pair(&results, "Focus", ground),
+                Contrast::edge("Focus", c.focus, ground, bg)
+            );
+            assert_eq!(
+                *pair(&results, "Control boundary", ground),
+                Contrast::edge("Control boundary", c.line, ground, bg)
+            );
+            let fill = mix(bg, c.focus, 36.0 / 255.0);
+            assert_eq!(
+                *pair(&results, "Text", selected),
+                Contrast::text("Text", c.text, selected, fill)
+            );
+            assert_eq!(
+                *pair(&results, "Outline", selected),
+                Contrast::edge("Outline", c.focus, selected, fill)
+            );
+            assert!(pair(&results, "Text", ground).passes(), "{name} on {ground}");
+            assert!(pair(&results, "Focus", ground).passes(), "{name} on {ground}");
+        }
+        for (ground, bg) in [("canvas", c.canvas), ("surface", c.surface)] {
+            for (role, color) in [
+                ("Keyword", c.focus),
+                ("String", c.success),
+                ("Comment", c.muted),
+                ("Number", c.warning),
+                ("Punctuation", c.muted),
+                ("Code", c.text),
+            ] {
+                assert_eq!(*pair(&results, role, ground), Contrast::text(role, color, ground, bg));
+            }
+        }
+        assert!(pair(&results, "Filled label", "accent").passes(), "{name}");
+        assert!(pair(&results, "Selected text", "terminal selection").passes(), "{name}");
+    }
+}
+
+#[test]
+fn all_sixteen_slots_and_the_selection_follow_the_terminal_config_in_order() {
+    for theme in builtin_themes() {
+        for studio in [false, true] {
+            let active = ActiveTheme::from_theme(theme.clone(), studio, None);
+            let ini = render_foot_ini(&active);
+            let results = checks(&active.colors);
+            let terminal = results
+                .iter()
+                .filter(|p| p.ground == "terminal")
+                .copied()
+                .collect::<Vec<_>>();
+            assert_eq!(terminal, ansi(&active.colors));
+            for (i, sample) in terminal.iter().enumerate() {
+                let code = if i < 8 { "regular" } else { "bright" };
+                assert!(sample.role.starts_with(&format!("ANSI {i:02} ")));
+                assert!(ini.contains(&format!("{code}{}={:06x}\n", i % 8, sample.foreground)));
+                assert_eq!(sample.background, active.colors.canvas);
+            }
+            let selected = pair(&results, "Selected text", "terminal selection");
+            assert!(ini.contains(&format!("selection-background={:06x}\n", selected.background)));
+            assert!(ini.contains(&format!("selection-foreground={:06x}\n", selected.foreground)));
+        }
+    }
+}
+
+#[test]
+fn failures_stay_visible_without_rewriting_source_colors_or_rounding_up() {
+    let mut c = builtin::nullkeel_light().colors;
+    c.muted = c.surface_elevated;
+    c.line = c.canvas;
+    c.focus = c.canvas;
+    c.on_accent = c.accent;
+    c.warning = c.surface;
+    c.danger = c.surface;
+    c.success = c.surface;
+    c.ansi.fill(c.canvas);
+    let results = checks(&c);
+    for (role, ground) in [
+        ("Muted", "elevated"),
+        ("Control boundary", "canvas"),
+        ("Focus", "canvas"),
+        ("Outline", "canvas selection"),
+        ("Filled label", "accent"),
+        ("Warning", "surface"),
+        ("Danger", "surface"),
+        ("Success", "surface"),
+        ("Keyword", "canvas"),
+        ("Number", "surface"),
+        ("String", "surface"),
+    ] {
+        let failure = pair(&results, role, ground);
+        assert!(!failure.passes(), "{failure:?}");
+        assert_eq!(failure.foreground, failure.background);
+    }
+    assert_eq!(
+        results.iter().filter(|p| p.ground == "terminal" && !p.passes()).count(),
+        16
+    );
+    let below = Contrast::text("Text", 0x737874, "white", LIGHT_CONTENT);
+    assert!(below.ratio() < 4.5 && below.ratio() > 4.495);
+    assert!(!below.passes());
+    assert!(Contrast::edge("Focus", 0x737874, "white", LIGHT_CONTENT).passes());
+}
+
+#[test]
+fn each_overlay_is_measured_after_compositing_and_falls_back_independently() {
+    for (_, c) in variants() {
+        let checks = checks(&c);
+        let [full, motion, effects, blur, contrast] = overlays(&c);
+        for sample in [full, motion, effects, blur, contrast] {
+            assert!(checks.contains(&sample.on_light) && checks.contains(&sample.on_dark));
+            assert_eq!(sample.opaque, sample.on_light.background == sample.on_dark.background);
+        }
+        assert!(!full.instant && !full.opaque);
+        assert!(motion.instant && !motion.opaque);
+        assert_eq!(motion.on_light.background, mix(LIGHT_CONTENT, c.surface_elevated, 0.9));
+        assert_eq!(motion.on_dark.background, mix(DARK_CONTENT, c.surface_elevated, 0.9));
+        assert!(effects.instant && effects.opaque);
+        assert_eq!(effects.on_light.background, c.surface_elevated);
+        assert!(!blur.instant && blur.opaque);
+        assert_eq!(blur.on_dark.background, mix(c.surface, c.surface_elevated, 0.5));
+        assert!(contrast.instant && contrast.opaque);
+        assert!(contrast.on_light.ratio() >= 21.0);
+    }
+}
