@@ -1,7 +1,7 @@
 # Which harnesses can take a review
 
 On December 12, 2026 UTC, the [A3 checks](lever-delegation.md#a-prepare-the-turn-and-check-the-harness)
-examined Lever at `35b108912` with the socket tests at `0efec3ae4`.
+examined Lever at `35b108912` with the socket tests alongside this record.
 **OpenCode identified its main session and a native subagent separately.
 Codex reported a verifiable read-only sandbox, but Lever read the wrong
 field for its caller.** None of the five adapters yet verifies everything
@@ -34,7 +34,7 @@ reported by that harness, without putting either ID into the tool arguments.
 | OpenCode 2.4.5 | In six runs, `ai.opencode/sessionID` matched the main ACP session on the first call and the child session on the second. The child update named the main session as its root. The [dialect](../../lever/src/opencode/dialect.rs) asks for these updates and names this field to the bridge. |
 | Codex 0.177.1 | In five runs, `sessionId` named the main session on **both** calls. `threadId` matched the main session on the first call and the receiver of the native subagent launch on the second. The [adapter](../../lever/src/codex/events.rs) did not name a caller field to the [bridge](../../lever/src/mcp.rs), which picked `sessionId`. Correct this before relying on it. |
 | Claude Code 2.1.345 | Its [adapter](../../lever/src/claude/mod.rs) tracks native tasks. The check did not establish a distinct MCP caller ID for each task. |
-| Antigravity 1.5.28 | A [returning worker](antigravity-returning-worker-2026-12-12.md) can ask through its parent's session. Neither a worker ID on disk nor a command request establishes who called an MCP tool. |
+| Antigravity | The offline check with 1.5.28 stopped at sign-in. In a separate signed-in check with 1.5.29, a [returning worker](antigravity-returning-worker-2026-12-12.md) asked through its parent's session. Neither a worker ID on disk nor a command request establishes who called an MCP tool. |
 | Generic ACP | No single implementation to qualify. A session field with an unknown meaning is insufficient. |
 
 For OpenCode the fixture selected an OpenAI-compatible local provider,
@@ -107,7 +107,8 @@ can start, or keep that route unavailable.
 The [socket cases](../../lever/tests/suite/codex.rs) rejected Read only
 for the four adapters without that sandbox and Plan as a Codex access
 mode. No thread was created. With Full access configured, an explicit
-Read only choice reached the Codex stub. A matching reply let the prompt through. An extra root, network access, workspace writes, a different
+Read only choice reached the Codex stub. A matching reply let the prompt
+through. An extra root, network access, workspace writes, a different
 thread folder or an automatic reviewer each failed before the prompt.
 The existing move test required the person to choose access when moving
 between incompatible policies in either direction.
