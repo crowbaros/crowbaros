@@ -169,7 +169,11 @@ impl Picker {
         match self.mode {
             Mode::Display => Some(Selection::Display),
             Mode::Window => window(),
-            Mode::Region => self.pressed.map(|p| region(p.start)).or(self.region),
+            Mode::Region => self
+                .pressed
+                .filter(|p| p.dragged)
+                .map(|p| region(p.start))
+                .or(self.region),
             Mode::Smart => {
                 if let Some(Press { start, dragged: true }) = self.pressed {
                     return Some(region(start));
@@ -283,6 +287,9 @@ mod tests {
         p.press((20., 20.));
         p.release((180., 120.));
         let original = p.selection();
+        p.press((70., 70.));
+        assert_eq!(p.selection(), original);
+        assert_eq!(p.release((70., 70.)), original);
         p.press((350., 350.));
         assert!(p.release((350., 350.)).is_none());
         assert_eq!(original, p.selection());

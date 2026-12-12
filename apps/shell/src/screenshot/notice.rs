@@ -9,6 +9,7 @@ use crate::{
     ui::{CAPTURE_NOTICE_LAYER, icon, layer, with_margin},
 };
 
+#[derive(Clone)]
 pub(super) struct Saved {
     pub document: Document,
     pub thumbnail: Arc<RenderImage>,
@@ -51,7 +52,11 @@ impl Notice {
     }
 
     fn expire(&mut self, w: &Window, cx: &mut Context<Self>) {
-        if self.busy || self.hovering {
+        let draft = self
+            .saved
+            .as_ref()
+            .is_some_and(|saved| saved.name.is_none() && saved.copied != Some(true));
+        if self.busy || self.hovering || draft {
             self.expiry = None;
             return;
         }
@@ -71,11 +76,11 @@ impl Notice {
         let work = match action {
             Action::Edit => {
                 let compositor = model.compositor.clone();
-                let document = saved.document.clone();
+                let previous = Box::new(saved.clone());
                 close_active_popover(&self.model, cx);
                 cx.background_executor().spawn(async move {
                     compositor.adapter()?.prepare_screenshot()?;
-                    Frame::edit(document).map(|frame| Outcome::Edit(Box::new(frame)))
+                    Frame::edit(previous).map(|frame| Outcome::Edit(Box::new(frame)))
                 })
             }
             Action::Open => {
@@ -215,12 +220,13 @@ impl Render for Notice {
                                         .on_click(cx.listener(|s, _, w, cx| s.perform(Action::Save, w, cx)))
                                 })
                                 .child(action("copy-screenshot", "Copy").child("Copy").on_click(cx.listener(
-                                    |s, _, _, cx| {
+                                    |s, _, w, cx| {
                                         if !s.busy
                                             && !s.model.read(cx).snapshot.locked
                                             && let Some(saved) = &mut s.saved
                                         {
                                             saved.copy(cx);
+                                            s.expire(w, cx);
                                             s.message = None;
                                             cx.notify();
                                         }

@@ -63,7 +63,7 @@ impl Band {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Grid {
     columns: Vec<Option<u32>>,
     rows: Vec<Option<u32>>,

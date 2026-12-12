@@ -37,7 +37,7 @@ fn preview(image: RgbaImage) -> Result<Arc<RenderImage>> {
 
 enum Source {
     Display(Target, Arc<FrozenOutput>),
-    Document(Document),
+    Preview(Box<Saved>),
 }
 
 struct Frame {
@@ -69,10 +69,10 @@ impl Frame {
         })
     }
 
-    fn edit(document: Document) -> Result<Self> {
-        let image = document.picture.render()?;
+    fn edit(previous: Box<Saved>) -> Result<Self> {
+        let image = previous.document.picture.render()?;
         Ok(Self {
-            source: Source::Document(document),
+            source: Source::Preview(previous),
             preview: preview(Arc::unwrap_or_clone(image))?,
         })
     }
@@ -138,6 +138,7 @@ enum Screen {
 pub(crate) struct Overlay {
     model: Entity<Model>,
     screen: Screen,
+    previous: Option<Box<Saved>>,
     preview: Arc<RenderImage>,
     focus: FocusHandle,
     help: bool,
@@ -149,7 +150,7 @@ pub(crate) struct Overlay {
 
 fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
     let owner = model.clone();
-    let editing = matches!(frame.source, Source::Document(_));
+    let editing = matches!(frame.source, Source::Preview(_));
     let view = cx.open_window(
         layer(
             CAPTURE_LAYER,
@@ -163,16 +164,17 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
         move |w, cx| {
             let focus = cx.focus_handle();
             w.focus(&focus, cx);
-            let screen = match frame.source {
+            let (screen, previous) = match frame.source {
                 Source::Display(target, frozen) => {
                     let pointer = coords(&target, w.mouse_position(), w);
-                    Screen::Pick(Picker::new(target, pointer), frozen)
+                    (Screen::Pick(Picker::new(target, pointer), frozen), None)
                 }
-                Source::Document(document) => Screen::Edit(Box::new(Editor::new(document))),
+                Source::Preview(saved) => (Screen::Edit(Box::new(Editor::new(saved.document.clone()))), Some(saved)),
             };
             cx.new(|_| Overlay {
                 model: owner,
                 screen,
+                previous,
                 preview: frame.preview,
                 focus,
                 help: false,

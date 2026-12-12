@@ -232,7 +232,7 @@ impl Mark {
     }
 }
 
-#[derive(Clone)]
+#[derive(Clone, PartialEq)]
 pub(super) struct Picture {
     pub source: Arc<RgbaImage>,
     pub crop: PixelRect,
@@ -254,6 +254,23 @@ impl Picture {
             layers: Vec::new(),
             grid: None,
         }
+    }
+
+    pub(super) fn edge(&self, point: Point, tolerance: f32, numbers_only: bool) -> Option<usize> {
+        self.layers.iter().rposition(|mark| {
+            if numbers_only && !matches!(mark.shape, Shape::Number(_)) {
+                return false;
+            }
+            if !mark.hit(point, tolerance) {
+                return false;
+            }
+            match mark.shape {
+                Shape::Rectangle { .. } | Shape::Ellipse { .. } | Shape::Spotlight(_) | Shape::Redact { .. } => {
+                    !mark.contains(point, -tolerance - mark.thickness() / 2.)
+                }
+                _ => true,
+            }
+        })
     }
 
     pub(super) fn hit(&self, point: Point, tolerance: f32) -> Option<usize> {

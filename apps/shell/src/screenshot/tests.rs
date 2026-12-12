@@ -64,7 +64,7 @@ fn the_preview_and_the_flattened_png_keep_the_same_marks_and_the_original_is_unt
         let preview = editor.picture().render().unwrap();
         assert_ne!(preview, editor.picture().source, "{tool:?}");
         editor.finish();
-        assert_eq!(editor.tool, Select);
+        assert_eq!(editor.tool, tool);
         let flat = editor.picture().render().unwrap();
         let png = crate::capture::png(&flat).unwrap();
         assert_eq!(image::load_from_memory(&png).unwrap().into_rgba8(), *preview);
@@ -99,6 +99,7 @@ fn moving_resizing_recoloring_and_deleting_are_individual_undo_steps() {
     let a = Pt::from_xy(10., 10.);
     let b = Pt::from_xy(50., 50.);
     draw(&mut e, Tool::Rectangle, a, b);
+    e.choose(Tool::Select);
     e.begin(Pt::from_xy(30., 30.), 2.);
     e.motion(Pt::from_xy(40., 30.), false, false);
     e.finish();
@@ -720,6 +721,7 @@ fn a_held_arrow_and_a_wheel_burst_each_undo_in_one_step(cx: &mut TestAppContext)
     drag(&mut win, (200., 150.), (360., 270.));
     win.simulate_keystrokes("r");
     drag(&mut win, (220., 200.), (280., 260.));
+    win.simulate_keystrokes("v");
     win.simulate_click(point(px(250.), px(230.)), Default::default());
     win.run_until_parked();
     let current = |win: &mut VisualTestContext| {
@@ -767,6 +769,7 @@ fn escape_deselects_then_keeps_a_draft_and_failed_edit_does_not_drop_it(cx: &mut
     drag(&mut win, (200., 150.), (360., 270.));
     win.simulate_keystrokes("d");
     drag(&mut win, (380., 280.), (420., 320.));
+    win.simulate_keystrokes("v");
     win.simulate_click(point(px(400.), px(300.)), Default::default());
     win.simulate_keystrokes("escape");
     assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_some()));
@@ -775,6 +778,10 @@ fn escape_deselects_then_keeps_a_draft_and_failed_edit_does_not_drop_it(cx: &mut
     let handle = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
     let mut notice = VisualTestContext::from_window(handle, cx);
     notice.run_until_parked();
+    notice.simulate_mouse_move(point(px(1800.), px(1200.)), None, Default::default());
+    cx.executor().advance_clock(std::time::Duration::from_secs(30));
+    cx.run_until_parked();
+    assert_eq!(model.read_with(cx, |m, _| m.screenshot_notice), Some(handle));
     let (compositor, peer) = scripted(vec![(
         r#"{"op":"prepare_screenshot"}"#,
         &[r#"{"reply":"error","error":"no display"}"#],
@@ -1033,6 +1040,7 @@ fn select_reaches_handles_outside_the_image_and_a_backdrop_click_deselects(cx: &
     let view = editing(&mut win);
     win.simulate_keystrokes("c");
     win.simulate_click(point(px(165.), px(210.)), Default::default());
+    win.simulate_keystrokes("v");
     win.simulate_click(point(px(165.), px(210.)), Default::default());
     win.run_until_parked();
     drag(&mut win, (111., 156.), (89., 134.));
@@ -1100,6 +1108,7 @@ fn the_crop_can_be_widened_after_annotating_but_never_beyond_the_edited_source()
         let extent = e.picture().crop;
         draw(&mut e, Tool::Crop, Pt::from_xy(0., 0.), Pt::from_xy(100., 70.));
         draw(&mut e, Tool::Redact, Pt::from_xy(40., 30.), Pt::from_xy(50., 40.));
+        e.choose(Tool::Select);
         let viewport = e.viewport(Pt::from_xy(800., 600.));
         let (handle, _) = e.crop_handles(viewport)[4];
         assert!(e.begin_recrop(viewport, handle));
@@ -1210,4 +1219,106 @@ fn sizing_a_number_at_the_limit_does_not_consume_an_undo_step() {
     e.change_size(true, None);
     e.history(false);
     assert!(e.picture().layers.is_empty());
+}
+
+#[gpui::test]
+fn repeated_marks_and_grabbing_a_marker_keep_the_drawing_tool_armed(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = edit_region(&model, cx);
+    let view = editing(&mut win);
+    win.simulate_keystrokes("c");
+    for x in [230., 380., 530.] {
+        win.simulate_click(point(px(x), px(230.)), Default::default());
+        win.run_until_parked();
+    }
+    drag(&mut win, (230., 230.), (230., 310.));
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.tool, Tool::Number);
+        assert_eq!(e.picture().layers.len(), 3);
+        assert_eq!(e.picture().layers[0].start, Pt::from_xy(35., 95.));
+        for (i, mark) in e.picture().layers.iter().enumerate() {
+            assert!(matches!(mark.shape,Shape::Number(n) if n == i as u32 + 1));
+        }
+    });
+    win.simulate_keystrokes("f");
+    for y in [380., 410.] {
+        drag(&mut win, (250., y), (490., y));
+    }
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.tool, Tool::Pen);
+        assert_eq!(e.picture().layers.len(), 5);
+    });
+}
+
+#[test]
+fn collapsing_an_arrow_onto_its_other_endpoint_leaves_the_arrow_alone() {
+    for tool in [Tool::Arrow, Tool::Line] {
+        let mut e = editor();
+        let a = Pt::from_xy(20., 30.);
+        let b = Pt::from_xy(100., 30.);
+        draw(&mut e, tool, a, b);
+        e.choose(Tool::Select);
+        e.begin(a, 2.);
+        e.finish();
+        e.begin(a, 2.);
+        e.motion(b, false, false);
+        e.finish();
+        assert_eq!(e.picture().layers[0].start, a);
+        e.history(false);
+        assert!(e.picture().layers.is_empty());
+    }
+}
+
+#[gpui::test]
+fn leaving_an_unchanged_saved_capture_returns_to_its_open_action(cx: &mut TestAppContext) {
+    let (_dir, path) = TempSocketDir::new("return-shot");
+    let peer = saves_one_png(UnixListener::bind(&path).unwrap());
+    let model = test_model(LauncherClient::with_socket(path), cx);
+    let mut win = edit_region(&model, cx);
+    win.simulate_keystrokes("c");
+    win.simulate_click(point(px(300.), px(250.)), Default::default());
+    win.simulate_keystrokes("ctrl-s");
+    peer.join().unwrap();
+    let (compositor, reply) = scripted(vec![(
+        r#"{"op":"prepare_screenshot"}"#,
+        &[r#"{"reply":"screenshot","output":"Virtual-1","width":800,"height":600,"scale_120":180,"windows":[]}"#],
+    )]);
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
+    });
+    let handle = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let mut notice = VisualTestContext::from_window(handle, cx);
+    notice.run_until_parked();
+    click(&mut notice, "Edit");
+    reply.join().unwrap();
+    let mut reopened = window(&model, cx);
+    reopened.simulate_keystrokes("escape");
+    let handle = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let mut again = VisualTestContext::from_window(handle, cx);
+    again.run_until_parked();
+    assert!(again.debug_bounds("Open").is_some());
+    assert!(again.debug_bounds("Save").is_none());
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[test]
+fn duplicating_a_marker_numbers_the_copy_and_offsets_it_at_display_scale() {
+    let mut e = Editor::new(Document::new(Arc::new(pixels(500, 400)), 2.));
+    let at = Pt::from_xy(100., 100.);
+    draw(&mut e, Tool::Number, at, at);
+    e.choose(Tool::Select);
+    e.begin(at, 1.);
+    e.finish();
+    e.duplicate();
+    assert_eq!(e.selected, Some(1));
+    assert_eq!(e.picture().layers[1].shape, Shape::Number(2));
+    assert_eq!(e.picture().layers[1].start, at + Pt::from_xy(24., 24.));
+    e.history(false);
+    assert_eq!(e.picture().layers.len(), 1);
 }

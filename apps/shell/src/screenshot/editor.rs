@@ -148,7 +148,8 @@ pub(super) struct Editor {
     pub tool: Tool,
     pub selected: Option<usize>,
     pub color: u32,
-    pub sampled: Option<u32>,
+    sampled: Option<u32>,
+    before_sample: Tool,
     pub width: f32,
     pub arrow: Arrow,
     pub spotlight: Spotlight,
@@ -171,6 +172,7 @@ impl Editor {
             selected: None,
             color: COLORS[0],
             sampled: None,
+            before_sample: Tool::Select,
             arrow: Arrow::Standard,
             spotlight: Spotlight::Ellipse,
             mosaic: false,
@@ -259,6 +261,9 @@ impl Editor {
                 _ => {}
             }
         }
+        if tool == Tool::Sample && self.tool != Tool::Sample {
+            self.before_sample = self.tool;
+        }
         self.tool = tool;
         if tool != Tool::Sample {
             self.selected = None;
@@ -288,7 +293,7 @@ impl Editor {
             self.sampled = Some(color);
         }
         self.color(color);
-        self.tool = Tool::Select;
+        self.tool = self.before_sample;
     }
 
     pub(super) fn color(&mut self, color: u32) {
@@ -343,7 +348,10 @@ impl Editor {
         if let Some(index) = self.selected {
             let mut picture = self.document.picture.clone();
             let mut layer = picture.layers[index].clone();
-            layer.translate(Point::from_xy(12., 12.));
+            if let Shape::Number(number) = &mut layer.shape {
+                *number = picture.next_number();
+            }
+            layer.translate(times(Point::from_xy(12., 12.), self.document.scale));
             self.selected = Some(picture.layers.len());
             picture.layers.push(layer);
             self.document.commit(picture);
@@ -390,6 +398,10 @@ impl Editor {
         ]
     }
 
+    pub(super) fn on_handle(&self, point: Point, tolerance: f32) -> bool {
+        self.tool != Tool::Sample && self.handle_at(point, tolerance).is_some()
+    }
+
     fn handle_at(&self, point: Point, tolerance: f32) -> Option<Drag> {
         let index = self.selected?;
         let handles = self.handles();
@@ -407,43 +419,57 @@ impl Editor {
         })
     }
 
+    fn grab(&mut self, point: Point, tolerance: f32) -> Option<Drag> {
+        if matches!(
+            self.tool,
+            Tool::Crop | Tool::Cut | Tool::Redact | Tool::Sample | Tool::Text
+        ) {
+            return None;
+        }
+        if let Some(handle) = self.handle_at(point, tolerance) {
+            return Some(handle);
+        }
+        self.selected = if self.tool == Tool::Select {
+            self.document.picture.hit(point, tolerance)
+        } else {
+            self.document.picture.edge(point, tolerance, self.tool == Tool::Number)
+        };
+        self.selected.map(Drag::Move)
+    }
+
     pub(super) fn begin(&mut self, point: Point, tolerance: f32) {
         self.document.finish_adjustment();
         let mut draft = self.document.picture.clone();
-        let kind = match self.tool {
-            Tool::Select => {
-                if let Some(drag) = self.handle_at(point, tolerance) {
-                    drag
-                } else {
-                    self.selected = draft.hit(point, tolerance);
-                    let Some(index) = self.selected else { return };
-                    Drag::Move(index)
+        let kind = if let Some(drag) = self.grab(point, tolerance) {
+            drag
+        } else {
+            match self.tool {
+                Tool::Select => return,
+                Tool::Crop => Drag::Crop,
+                Tool::Cut => Drag::Cut,
+                Tool::Sample | Tool::Text => return,
+                tool => {
+                    let shape = match tool {
+                        Tool::Line => Shape::Line,
+                        Tool::Arrow => Shape::Arrow(self.arrow),
+                        Tool::Pen => Shape::Pen(Arc::new(vec![point])),
+                        Tool::Highlighter => Shape::Highlighter(Arc::new(vec![point])),
+                        Tool::Rectangle => Shape::Rectangle { filled: self.filled },
+                        Tool::Ellipse => Shape::Ellipse { filled: self.filled },
+                        Tool::Redact => Shape::Redact { mosaic: self.mosaic },
+                        Tool::Spotlight => Shape::Spotlight(self.spotlight),
+                        Tool::Number => Shape::Number(draft.next_number()),
+                        _ => return,
+                    };
+                    draft.layers.push(Mark {
+                        shape,
+                        start: point,
+                        end: point,
+                        color: self.color,
+                        width: self.width,
+                    });
+                    Drag::Draw
                 }
-            }
-            Tool::Crop => Drag::Crop,
-            Tool::Cut => Drag::Cut,
-            Tool::Sample | Tool::Text => return,
-            tool => {
-                let shape = match tool {
-                    Tool::Line => Shape::Line,
-                    Tool::Arrow => Shape::Arrow(self.arrow),
-                    Tool::Pen => Shape::Pen(Arc::new(vec![point])),
-                    Tool::Highlighter => Shape::Highlighter(Arc::new(vec![point])),
-                    Tool::Rectangle => Shape::Rectangle { filled: self.filled },
-                    Tool::Ellipse => Shape::Ellipse { filled: self.filled },
-                    Tool::Redact => Shape::Redact { mosaic: self.mosaic },
-                    Tool::Spotlight => Shape::Spotlight(self.spotlight),
-                    Tool::Number => Shape::Number(draft.next_number()),
-                    _ => return,
-                };
-                draft.layers.push(Mark {
-                    shape,
-                    start: point,
-                    end: point,
-                    color: self.color,
-                    width: self.width,
-                });
-                Drag::Draw
             }
         };
         self.gesture = Some(Gesture {
@@ -595,12 +621,8 @@ impl Editor {
                 self.fit();
                 self.choose(Tool::Select);
             }
-            Drag::Draw => {
-                if !g.draft.layers.last().is_some_and(Mark::drawable) {
-                    return;
-                }
-                self.choose(Tool::Select);
-            }
+            Drag::Draw if !g.draft.layers.last().is_some_and(Mark::drawable) => return,
+            Drag::Endpoint { index, .. } | Drag::Resize { index, .. } if !g.draft.layers[index].drawable() => return,
             _ if g.draft.layers == self.document.picture.layers => return,
             _ => {}
         }

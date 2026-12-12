@@ -418,7 +418,9 @@ impl Overlay {
     }
 
     fn outputs(&self, editor: &Editor, p: Palette, size: Pt, cx: &mut Context<Self>) -> Div {
-        let label = if editor.selected.is_some() {
+        let label = if let Some(label) = &editor.label {
+            if label.pill { "Text · Pill" } else { "Text" }
+        } else if editor.selected.is_some() {
             "Selected"
         } else {
             match editor.tool {
@@ -567,7 +569,7 @@ fn outlines(editor: &Editor, viewport: Viewport, p: Palette) -> Vec<Div> {
         let b = viewport.screen(Pt::from_xy(area.right(), area.bottom()));
         if editor.crop_box().is_some() {
             items.push(
-                rect(a.x, a.y - 30., 134., 26.)
+                rect(a.x, if a.y < 136. { a.y + 8. } else { a.y - 30. }, 134., 26.)
                     .rounded(px(5.))
                     .bg(rgb(p.canvas))
                     .flex()

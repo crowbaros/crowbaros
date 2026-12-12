@@ -89,6 +89,15 @@ impl Overlay {
                     cx.notify();
                     return;
                 }
+                if let Some(mut saved) = self
+                    .previous
+                    .take_if(|saved| editor.document.picture == saved.document.picture)
+                {
+                    saved.document = editor.document.clone();
+                    self.close(w, cx);
+                    super::notice(&self.model, Some(*saved), cx);
+                    return;
+                }
                 if editor.document.can_undo() || editor.document.can_redo() {
                     self.action(Action::Export(Output::Draft), w, cx);
                     return;
@@ -410,7 +419,9 @@ impl Overlay {
                 } else if e.button == MouseButton::Left && editor.begin_recrop(viewport, pos) {
                     cx.notify();
                     return;
-                } else if e.button == MouseButton::Left && (editor.tool == Tool::Select || viewport.contains(pos)) {
+                } else if e.button == MouseButton::Left
+                    && (editor.tool == Tool::Select || viewport.contains(pos) || editor.on_handle(at, tolerance))
+                {
                     if editor.tool == Tool::Sample {
                         if self.rendering {
                             self.error = Some("Image updating. Try sampling again.");

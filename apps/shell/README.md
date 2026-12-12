@@ -780,6 +780,8 @@ Press **Print**, **Super+Ctrl+Alt+C**, or **Super+Shift+S**, or choose
 pointer before its controls appear. Drag a region and release to capture it,
 click a window to capture its visible rectangle, or click open space for the
 whole display. A window capture includes anything covering that window.
+A click stays on the window where you pressed. If a drag ends less than
+three logical pixels wide or tall, the picker waits for another selection.
 
 **Choose Edit first (`E` or `A`) before selecting anything sensitive.** A
 quick capture saves and copies the original immediately. Edit first opens
@@ -797,17 +799,21 @@ Only the flattened PNG leaves the editor when you copy or save.
 
 ### Editing a screenshot
 
-The seven-second preview pauses while you hover over it or use its controls.
+The preview opens on the captured display. After you save or copy, it stays
+for seven seconds, pausing while you hover over it or use its controls.
 **Open** shows a saved PNG in the person's default viewer. **Copy** copies
 the full image. **Edit** reopens the captured pixels, layers and undo history.
 Saving an edit from the preview leaves the first file in place. If the
 editor cannot open, the preview stays available for another try.
 
 Escape deselects a mark first. With edits and nothing selected, Escape keeps
-a temporary draft in the preview without saving or copying. Choose **Edit**,
-**Save** or **Copy** before the preview expires. **Cancel** discards the edit
-immediately. Closing the preview, starting another capture, or locking the
-desktop also discards a draft.
+a draft in memory without saving or copying. Its preview waits for **Edit**,
+**Save** or **Copy**. **Cancel** discards the edit immediately. Closing the
+preview, starting another capture, or locking the desktop also discards a
+draft. Clipboard history can open over the editor while you type a label.
+
+Drawing tools stay active so you can add several marks in a row. Press
+`V` or right-click to return to Select.
 
 | Keys | Action |
 | --- | --- |
