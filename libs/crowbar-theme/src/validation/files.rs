@@ -89,7 +89,12 @@ impl<'a> Bundle<'a> {
                 }
                 Err(error)
             })
-            .map_err(|e| ValidationError::read(&file.path, e))?;
+            .map_err(|error| match error {
+                ReadError::TooLarge { .. } if limit < images::MAX_FILE => {
+                    file.invalid("images across the chain exceed 128 MiB")
+                }
+                error => ValidationError::read(&file.path, error),
+            })?;
         if image::guess_format(&bytes).ok() != Some(format) {
             return Err(file.invalid("image data does not match the filename"));
         }

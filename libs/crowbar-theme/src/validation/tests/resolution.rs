@@ -180,3 +180,109 @@ fn shipped_v1_and_legacy_custom_themes_keep_their_identity_tone_colors_and_order
     assert_eq!(custom.variants["warm-paper"].colors.accent, 0xabcde0);
     assert_eq!(custom.variants["warm-paper"].wallpapers, ["z.png", "a.png"]);
 }
+
+#[test]
+fn a_flat_draft_reloads_without_its_sources_and_keeps_only_permitted_art() {
+    let source = tempfile::tempdir().unwrap();
+    let mut catalog = LocalCatalog::new();
+    let mut base = harbor();
+    base["author"] = json!("Harbor Artists");
+    base["license"] = json!("MIT");
+    base["wallpapers"] = json!({
+        "bay": {"file":"one.png","author":"Painter","license":"CC0"},
+        "private": {"file":"two.png"},
+        "unused": {"file":"three.png","author":"Painter","license":"CC0"}
+    });
+    base["variants"]["dark"]["wallpapers"] = json!(["bay", "private", "unused"]);
+    base["variants"]["dark"]["default_wallpaper"] = json!("bay");
+    let parent = install(source.path(), &mut catalog, &base);
+    fs::create_dir(parent.join("wallpapers")).unwrap();
+    for file in ["one.png", "two.png", "three.png"] {
+        png(&parent.join("wallpapers").join(file));
+    }
+    let mut child = load("valid/harbor-amber/theme.json");
+    child["author"] = json!("Amber Artists");
+    child["license"] = json!("MIT");
+    child["wallpapers"] = json!({"ship":{"file":"one.png","credits":"Designer","license":"CC0"}});
+    child["defaults"] = json!({"wallpapers":["ship","bay"],"colors":{"line":"#789abc"}});
+    child["variants"]["study"] = json!({"wallpapers":["private","bay","ship"],"default_wallpaper":"private"});
+    let path = install(source.path(), &mut catalog, &child);
+    fs::create_dir(path.join("wallpapers")).unwrap();
+    RgbaImage::from_pixel(1, 1, Rgba([4, 5, 6, 255]))
+        .save(path.join("wallpapers/one.png"))
+        .unwrap();
+    let resolved = resolve_bundle(&path, &catalog).unwrap();
+    assert_eq!(resolved.variants["dark"].wallpapers, ["ship", "bay"]);
+    assert_eq!(resolved.variants["dark"].default_wallpaper.as_deref(), Some("bay"));
+    assert_ne!(resolved.wallpapers["ship"].bytes, resolved.wallpapers["bay"].bytes);
+    source.close().unwrap();
+
+    let flat = resolved.flatten(&["bay", "ship", "private", "unused"]).unwrap();
+    assert!(flat.manifest.get("extends").is_none());
+    assert!(flat.manifest.get("defaults").is_none());
+    assert_eq!(flat.manifest["wallpapers"]["bay"]["author"], "Painter");
+    assert_eq!(flat.manifest["wallpapers"]["ship"]["credits"], "Designer");
+    assert!(flat.manifest["credits"].as_str().unwrap().contains("Harbor Artists"));
+    assert_eq!(flat.wallpapers.len(), 2);
+    let clean = tempfile::tempdir().unwrap();
+    write(clean.path(), &flat.manifest);
+    fs::create_dir(clean.path().join("wallpapers")).unwrap();
+    for (file, bytes) in &flat.wallpapers {
+        fs::write(clean.path().join("wallpapers").join(file), bytes).unwrap();
+    }
+    let standalone = resolve_bundle(clean.path(), &LocalCatalog::new()).unwrap();
+    assert_eq!(standalone.report.id, resolved.report.id);
+    assert_eq!(standalone.name, resolved.name);
+    assert_eq!(standalone.report.default_variant, resolved.report.default_variant);
+    assert_eq!(standalone.variants["dark"], resolved.variants["dark"]);
+    assert_eq!(standalone.variants["study"].wallpapers, ["bay", "ship"]);
+    assert_eq!(standalone.variants["study"].default_wallpaper, None);
+    assert_eq!(standalone.variants["study"].colors, resolved.variants["study"].colors);
+    for id in ["bay", "ship"] {
+        assert_eq!(standalone.wallpapers[id].bytes, resolved.wallpapers[id].bytes);
+    }
+    assert!(resolved.flatten(&[]).unwrap().wallpapers.is_empty());
+}
+
+#[test]
+fn a_private_palette_flattens_without_claiming_permission_to_publish() {
+    let mut catalog = LocalCatalog::new();
+    catalog.insert(("harbor".into(), "1.0.0".into()), fixture("valid/harbor"));
+    let resolved = resolve_bundle(&fixture("valid/harbor-amber"), &catalog).unwrap();
+    let flat = resolved.flatten(&[]).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    write(dir.path(), &flat.manifest);
+    let copy = resolve_bundle(dir.path(), &LocalCatalog::new()).unwrap();
+    assert_eq!(copy.variants, resolved.variants);
+    assert!(!copy.report.export_restrictions.is_empty());
+}
+
+#[test]
+fn aggregate_image_limit_counts_previews_and_ancestor_bytes_before_decode() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut catalog = LocalCatalog::new();
+    let mut base = harbor();
+    base["previews"] = json!({"one":{"file":"one.png"}});
+    let parent = install(dir.path(), &mut catalog, &base);
+    fs::create_dir(parent.join("previews")).unwrap();
+    let preview = parent.join("previews/one.png");
+    png(&preview);
+    let mut child = derived("child", "harbor");
+    child["wallpapers"] = json!({"first":{"file":"first.png"}, "last":{"file":"last.png"}});
+    let path = install(dir.path(), &mut catalog, &child);
+    fs::create_dir(path.join("wallpapers")).unwrap();
+    let image = |name| {
+        let file = path.join("wallpapers").join(name);
+        png(&file);
+        fs::File::options().write(true).open(file).unwrap()
+    };
+    image("first.png").set_len(crate::images::MAX_FILE).unwrap();
+    let last = image("last.png");
+    let size = crate::images::MAX_FILE - preview.metadata().unwrap().len();
+    last.set_len(size).unwrap();
+    assert!(resolve_bundle(&path, &catalog).is_ok());
+    last.set_len(size + 1).unwrap();
+    let error = resolve_bundle(&path, &catalog).unwrap_err();
+    assert_eq!(error.path(), "wallpapers.last.file");
+    assert!(error.to_string().contains("chain"), "{error}");
+}

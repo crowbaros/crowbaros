@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod resolution;
+
 use super::*;
 use crate::{Theme, builtin, store::MAX_JSON_BYTES};
 use image::{Rgba, RgbaImage};
@@ -46,6 +48,7 @@ fn published_schema_and_complete_palette_have_the_same_version_roles_and_limits(
     let schema: Value = serde_json::from_str(include_str!("../../schema/theme-v2.schema.json")).unwrap();
     assert_eq!(schema["properties"]["schema_version"]["const"], BUNDLE_SCHEMA_VERSION);
     assert_eq!(schema["properties"]["variants"]["maxProperties"], MAX_ITEMS);
+    assert_eq!(schema["properties"]["defaults"]["$ref"], "#/$defs/variant");
     let defs = &schema["$defs"];
     assert_eq!(defs["artwork"]["maxProperties"], MAX_ITEMS);
     assert_eq!(defs["variant"]["properties"]["wallpapers"]["maxItems"], MAX_ITEMS);
@@ -500,5 +503,3 @@ fn standalone_defaults_can_supply_required_fields_but_cannot_hide_bad_input() {
         rejected(check(&theme), path);
     }
 }
-
-mod resolution;

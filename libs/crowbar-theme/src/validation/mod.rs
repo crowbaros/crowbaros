@@ -1,14 +1,17 @@
 // SPDX-License-Identifier: MIT
 
 mod files;
+mod flatten;
 mod json;
 mod palette;
 mod resolution;
-pub use resolution::{Artwork, Attribution, LocalCatalog, ResolvedBundle, ResolvedVariant, resolve_bundle};
-use resolution::{Budget, Parents};
 #[cfg(test)]
 mod tests;
 mod v2;
+
+pub use flatten::FlattenedBundle;
+pub use resolution::{Artwork, Attribution, LocalCatalog, ResolvedBundle, ResolvedVariant, resolve_bundle};
+use resolution::{Budget, Parents};
 
 use crate::Appearance;
 use crowbar_fs::ReadError;
