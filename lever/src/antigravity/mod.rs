@@ -199,6 +199,21 @@ mod tests {
     }
 
     #[test]
+    fn only_the_recognized_server_and_stable_1_5_versions_steer_with_prompts() {
+        let dialect = AntigravityDialect::default();
+        assert!(!dialect.steers_with_prompt(None));
+        assert!(!dialect.steers_with_prompt(Some(&Implementation::new("Other", "1.5.29"))));
+        for version in ["1.5.0", "1.5.29", "v1.5.28", "agy_acp_server_1.5.28"] {
+            let server = Implementation::new("Antigravity ACP Server", version);
+            assert!(dialect.steers_with_prompt(Some(&server)), "{version}");
+        }
+        for version in ["", "1.4.99", "1.5", "1.5.", "1.5.1-dev", "1.5.0.0", "1.6.0", "11.5.29"] {
+            let server = Implementation::new("Antigravity ACP Server", version);
+            assert!(!dialect.steers_with_prompt(Some(&server)), "{version}");
+        }
+    }
+
+    #[test]
     fn antigravity_keeps_the_full_command_only_for_execution_requests() {
         let dialect = AntigravityDialect::default();
         let command = " printf ok\nprintf done ";

@@ -12,10 +12,20 @@ use agent_client_protocol_schema::v1::{
     ListSessionsResponse, LoadSessionResponse, NewSessionResponse, PromptResponse, SessionConfigId, SessionId,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
 };
+use serde::Deserialize;
 use serde_json::Value;
 
-fn prompt_steer_result(steer: u64, value: &Value) -> HarnessEvent {
-    if value["error"].is_null() && value["result"]["stopReason"] == "end_turn" {
+fn prompt_stop(value: &Value) -> Option<StopReason> {
+    if !value["error"].is_null() {
+        return None;
+    }
+    PromptResponse::deserialize(&value["result"])
+        .ok()
+        .map(|response| response.stop_reason)
+}
+
+fn prompt_steer_result(steer: u64, stop: Option<StopReason>) -> HarnessEvent {
+    if stop == Some(StopReason::EndTurn) {
         HarnessEvent::SteerAnswered { steer, taken: Ok(()) }
     } else {
         HarnessEvent::SteerUncertain { steer }
@@ -32,11 +42,12 @@ impl AcpHarness {
                 PendingRpc::Prompt { steer, .. } if steer.as_ref().is_some_and(|s| s.previous == id) => steer.take(),
                 _ => None,
             }) {
-                events.push(if self.transport.process.wants_write() {
-                    HarnessEvent::SteerUncertain { steer: steer.steer }
+                let stop = if self.transport.process.wants_write() {
+                    None
                 } else {
-                    prompt_steer_result(steer.steer, &value)
-                });
+                    prompt_stop(&value)
+                };
+                events.push(prompt_steer_result(steer.number, stop));
             }
             return;
         };
@@ -44,8 +55,9 @@ impl AcpHarness {
         if let PendingRpc::Prompt { steer, .. } = &mut pending
             && let Some(steer) = steer.take()
         {
-            events.push(prompt_steer_result(steer.steer, &value));
-            if !value["error"].is_null() {
+            let stop = prompt_stop(&value);
+            events.push(prompt_steer_result(steer.number, stop));
+            if stop.is_none() {
                 self.pending.insert(steer.previous, pending);
                 return;
             }

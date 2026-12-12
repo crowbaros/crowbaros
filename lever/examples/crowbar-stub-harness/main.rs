@@ -1091,9 +1091,11 @@ fn run(options: Options) -> Result<(), String> {
                 }
                 writer.send_result(previous, PromptResponse::new(StopReason::EndTurn));
             }
-            if let Some(text) = turn_script.wait_for_prompt {
+            if turn_script.wait_for_prompt {
                 awaiting_prompt.insert(sid_key, id);
-                emit_step(&writer, &prompt_req.session_id, &Step::Text { text }, None, None);
+                for step in &turn_script.steps {
+                    emit_step(&writer, &prompt_req.session_id, step, None, None);
+                }
                 continue;
             }
             let model = session_models.lock().unwrap().get(&sid_key).cloned();

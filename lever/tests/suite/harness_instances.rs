@@ -1606,8 +1606,8 @@ fn prompt_steering_script() -> Value {
         "agent_info":{"name":"Antigravity ACP Server","version":"1.5.29"},
         "modes":true,"mode_values":["default"],"load_session":true,
         "turns":[
-            {"match":"first task","wait_for_prompt":"One. "},
-            {"match":"second task","wait_for_prompt":"Two. "},
+            {"match":"first task","wait_for_prompt":true,"steps":[{"kind":"text","text":"One. "}]},
+            {"match":"second task","wait_for_prompt":true,"steps":[{"kind":"text","text":"Two. "}]},
             {"match":"third task","steps":[{"kind":"text","text":"Three."}]},
             {"match":"keep working","steps":[{"kind":"text","text":"Working"}],"stall":true},
             {"match":"follow up","steps":[{"kind":"text","text":"Ready"}]}
@@ -1666,6 +1666,30 @@ fn antigravity_steers_two_messages_into_one_turn_and_ends_only_on_the_last_promp
         calls
             .iter()
             .all(|f| f["method"] != "_session/steering" && f["method"] != "session/cancel")
+    );
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_can_finish_asking_a_question_across_a_prompt_handoff() {
+    let dir = TempDir::new();
+    let mut script = prompt_steering_script();
+    script["turns"][0]["steps"] = json!([question_call(), {"kind":"text","text":"One. "}]);
+    script["turns"][1] = json!({"match":"second task","steps":[question_form()]});
+    let (mut lever, mut peer, thread) = start_prompt_steering(&dir, &script);
+    let mut sender = handshake(&lever.person);
+    let reply = ask_lever(&mut sender, json!({"op":"send","thread":thread,"text":"second task"}));
+    assert_eq!(reply["reply"], "steered", "{reply}");
+    let request = wait_for_request(&mut peer, &thread);
+    let answer = json!({"op":"answer","thread":thread,"request":request,"answer":"reply",
+        "responses":{"q1":"Pear","q2":"Green"}});
+    assert_eq!(ask_lever(&mut sender, answer)["reply"], "ok");
+    assert_eq!(turn_events(&mut peer, &thread, 1).last().unwrap()["event"], "done");
+    assert!(
+        question_frames(&dir)
+            .iter()
+            .any(|f| { f["result"] == json!({"action":"accept","content":{"q1":"2","q2":["2"]}}) })
     );
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
@@ -1732,7 +1756,7 @@ fn antigravity_queues_messages_when_the_runtime_cannot_steer_or_the_person_has_a
             "question" => {
                 script["turns"][0] = json!({
                     "steps":[question_call(),question_form()],"stall":true
-                })
+                });
             }
             _ => {
                 script["turns"][0] = json!({
@@ -1740,7 +1764,7 @@ fn antigravity_queues_messages_when_the_runtime_cannot_steer_or_the_person_has_a
                         {"optionId":"allow","kind":"allow_once","name":"Allow"},
                         {"optionId":"deny","kind":"reject_once","name":"Deny"}
                     ]}],"stall":true
-                })
+                });
             }
         }
         let path = write_script(&dir.0, &script);

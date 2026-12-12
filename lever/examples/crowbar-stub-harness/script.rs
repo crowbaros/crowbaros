@@ -290,7 +290,7 @@ pub(super) struct ScriptError {
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct TurnScript {
     #[serde(default)]
-    pub(super) wait_for_prompt: Option<String>,
+    pub(super) wait_for_prompt: bool,
     /// If set, matches prompts whose text contains this substring.
     #[serde(default)]
     pub(super) r#match: Option<String>,
@@ -651,7 +651,7 @@ impl ScriptPicker {
             }
         }
         TurnScript {
-            wait_for_prompt: None,
+            wait_for_prompt: false,
             r#match: None,
             steps: vec![Step::Text {
                 text: format!("stub echo: {prompt_text}"),

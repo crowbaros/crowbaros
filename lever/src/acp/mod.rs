@@ -241,7 +241,7 @@ pub(super) enum PromptFrom {
 
 pub(super) struct PromptSteer {
     previous: i64,
-    steer: u64,
+    number: u64,
 }
 
 #[derive(Default)]
@@ -483,6 +483,9 @@ impl AcpHarness {
     }
 
     fn steerable_prompt(&self, session_id: &str) -> Option<i64> {
+        if !self.initialized || !self.permissions.is_empty() {
+            return None;
+        }
         let thread = self.session_to_thread.get(session_id)?;
         self.pending.iter().find_map(|(&id, rpc)| match rpc {
             PendingRpc::Prompt {
@@ -883,7 +886,7 @@ impl Harness for AcpHarness {
         if !self.caps.prompt_steering {
             return self.capabilities().supports_steering;
         }
-        self.initialized && self.permissions.is_empty() && self.steerable_prompt(session_id).is_some()
+        self.steerable_prompt(session_id).is_some()
     }
 
     fn steer(
@@ -896,14 +899,20 @@ impl Harness for AcpHarness {
         text: &str,
     ) {
         if self.caps.prompt_steering {
-            let Some(previous) = self.steerable_prompt(session_id) else {
+            let Some(previous) = self
+                .steerable_prompt(session_id)
+                .filter(|_| self.thread_for_session(session_id) == Some(thread_id))
+            else {
                 return;
             };
             let Some(mut pending) = self.pending.remove(&previous) else {
                 return;
             };
             if let PendingRpc::Prompt { steer: slot, .. } = &mut pending {
-                *slot = Some(PromptSteer { previous, steer });
+                *slot = Some(PromptSteer {
+                    previous,
+                    number: steer,
+                });
             }
             let id = self.prompt_request(session_id, context, attachments, text);
             self.pending.insert(id, pending);

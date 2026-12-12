@@ -498,9 +498,17 @@ fn prompt_steering_keeps_one_owner_across_reversed_failed_and_duplicate_replies(
     assert!(harness.requires_steer_confirmation());
     let done = json!({"stopReason":"end_turn"});
     let mut events = Vec::new();
-    for (i, case) in ["new first", "new error", "old error", "old cancelled", "unsent"]
-        .into_iter()
-        .enumerate()
+    for (i, case) in [
+        "new first",
+        "new error",
+        "new malformed",
+        "old error",
+        "old cancelled",
+        "old malformed",
+        "unsent",
+    ]
+    .into_iter()
+    .enumerate()
     {
         let turn = i as u64 + 1;
         assert!(!harness.can_steer("s"));
@@ -508,6 +516,8 @@ fn prompt_steering_keeps_one_owner_across_reversed_failed_and_duplicate_replies(
         assert!(harness.can_steer("s"));
         assert!(!harness.can_steer("other"));
         let old = harness.steerable_prompt("s").unwrap();
+        harness.steer("another", 41, "s", None, Default::default(), "wrong thread");
+        assert_eq!(harness.steerable_prompt("s"), Some(old));
         let text = if case == "unsent" {
             "x".repeat(1024 * 1024)
         } else {
@@ -524,6 +534,7 @@ fn prompt_steering_keeps_one_owner_across_reversed_failed_and_duplicate_replies(
         };
         let reply = match case {
             "new error" | "old error" => json!({"id":first,"error":{"code":-32603,"message":"Could not send"}}),
+            "new malformed" | "old malformed" => json!({"id":first,"result":{}}),
             "old cancelled" => json!({"id":first,"result":{"stopReason":"cancelled"}}),
             _ => json!({"id":first,"result":done}),
         };
@@ -549,10 +560,19 @@ fn prompt_steering_keeps_one_owner_across_reversed_failed_and_duplicate_replies(
         }
         harness.handle_response(reply, &mut events);
         harness.handle_response(json!({"id":last,"result":done}), &mut events);
-        assert!(
-            matches!(events.as_slice(),[HarnessEvent::PromptFinished {thread_id,turn:ended,outcome:crate::harness::TurnOutcome::Done}] if thread_id=="t" && *ended==turn),
-            "{case}: {events:?}"
-        );
+        let [
+            HarnessEvent::PromptFinished {
+                thread_id,
+                turn: ended,
+                outcome,
+            },
+        ] = events.as_slice()
+        else {
+            panic!("{case}: {events:?}");
+        };
+        assert_eq!(thread_id, "t");
+        assert_eq!(*ended, turn);
+        assert_eq!(*outcome, crate::harness::TurnOutcome::Done);
         events.clear();
     }
     Box::new(harness).kill_tree(&[]);
