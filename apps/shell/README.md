@@ -813,7 +813,9 @@ the preview you opened, if any. Closing the preview, starting another capture
 or locking the desktop discards a draft. Clipboard history can open over the
 editor while you type a label.
 
-Drawing tools stay active so you can add several marks in a row. Press
+Drawing tools stay active so you can add several marks in a row. You can
+start a stroke on top of an existing mark. With `C` active, drag a numbered
+marker to reposition it or click elsewhere to place the next one. Press
 `V` or right-click to return to Select.
 
 | Keys | Action |

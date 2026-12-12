@@ -398,10 +398,6 @@ impl Editor {
         ]
     }
 
-    pub(super) fn on_handle(&self, point: Point, tolerance: f32) -> bool {
-        self.tool != Tool::Sample && self.handle_at(point, tolerance).is_some()
-    }
-
     fn handle_at(&self, point: Point, tolerance: f32) -> Option<Drag> {
         let index = self.selected?;
         let handles = self.handles();
@@ -420,21 +416,17 @@ impl Editor {
     }
 
     fn grab(&mut self, point: Point, tolerance: f32) -> Option<Drag> {
-        if matches!(
-            self.tool,
-            Tool::Crop | Tool::Cut | Tool::Redact | Tool::Sample | Tool::Text
-        ) {
-            return None;
+        match self.tool {
+            Tool::Number => self.document.picture.number_at(point, tolerance).map(Drag::Move),
+            Tool::Select => {
+                if let Some(handle) = self.handle_at(point, tolerance) {
+                    return Some(handle);
+                }
+                self.selected = self.document.picture.hit(point, tolerance);
+                self.selected.map(Drag::Move)
+            }
+            _ => None,
         }
-        if let Some(handle) = self.handle_at(point, tolerance) {
-            return Some(handle);
-        }
-        self.selected = if self.tool == Tool::Select {
-            self.document.picture.hit(point, tolerance)
-        } else {
-            self.document.picture.edge(point, tolerance, self.tool == Tool::Number)
-        };
-        self.selected.map(Drag::Move)
     }
 
     pub(super) fn begin(&mut self, point: Point, tolerance: f32) {

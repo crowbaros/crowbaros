@@ -420,9 +420,7 @@ impl Overlay {
                 } else if e.button == MouseButton::Left && editor.begin_recrop(viewport, pos) {
                     cx.notify();
                     return;
-                } else if e.button == MouseButton::Left
-                    && (editor.tool == Tool::Select || viewport.contains(pos) || editor.on_handle(at, tolerance))
-                {
+                } else if e.button == MouseButton::Left && (editor.tool == Tool::Select || viewport.contains(pos)) {
                     if editor.tool == Tool::Sample {
                         if self.rendering {
                             self.error = Some("Image updating. Try sampling again.");

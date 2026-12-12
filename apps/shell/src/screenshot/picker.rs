@@ -199,13 +199,11 @@ impl Picker {
         self.pressed = None;
         if let Some(Selection::Region { start, end }) = selection {
             let (width, height) = ((end.0 - start.0).abs(), (end.1 - start.1).abs());
-            if self.mode == Mode::Region {
-                if width > 0. && height > 0. {
-                    self.region = selection;
-                }
+            if width.min(height) < DRAG_THRESHOLD {
                 return None;
             }
-            if width.min(height) < DRAG_THRESHOLD {
+            if self.mode == Mode::Region {
+                self.region = selection;
                 return None;
             }
         }
@@ -292,6 +290,10 @@ mod tests {
         assert_eq!(p.release((70., 70.)), original);
         p.press((350., 350.));
         assert!(p.release((350., 350.)).is_none());
+        assert_eq!(original, p.selection());
+        p.press((250., 250.));
+        p.move_to((340., 430.));
+        assert!(p.release((250.5, 251.)).is_none());
         assert_eq!(original, p.selection());
     }
 

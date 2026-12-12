@@ -960,6 +960,7 @@ fn a_sampled_color_can_style_an_existing_layer_and_be_used_again(cx: &mut TestAp
     let view = editing(&mut win);
     win.simulate_keystrokes("r");
     drag(&mut win, (280., 230.), (350., 270.));
+    win.simulate_keystrokes("v");
     win.simulate_click(point(px(280.), px(250.)), Default::default());
     win.simulate_keystrokes("i");
     win.simulate_click(point(px(200.), px(150.)), Default::default());
@@ -1219,8 +1220,10 @@ fn sizing_a_number_at_the_limit_does_not_consume_an_undo_step() {
     e.width = 48.;
     let at = Pt::from_xy(90., 90.);
     draw(&mut e, Tool::Number, at, at);
+    e.choose(Tool::Select);
     e.begin(at, 2.);
     e.finish();
+    assert_eq!(e.selected, Some(0));
     e.change_size(true, None);
     e.history(false);
     assert!(e.picture().layers.is_empty());
@@ -1375,4 +1378,43 @@ fn cancelling_a_reopened_draft_returns_the_exact_preview_without_the_new_changes
     click(&mut previous, "Copy");
     let png = image::load_from_memory(&clipboard(cx)).unwrap().into_rgba8();
     assert_eq!(*png.get_pixel(120, 90), Rgba([0, 0, 0, 255]));
+}
+
+#[test]
+fn drawing_across_existing_marks_never_moves_them() {
+    for (first, second, offset) in [
+        (Tool::Number, Tool::Arrow, 0.),
+        (Tool::Pen, Tool::Pen, 0.),
+        (Tool::Highlighter, Tool::Highlighter, 10.),
+        (Tool::Redact, Tool::Rectangle, 0.),
+        (Tool::Line, Tool::Ellipse, 0.),
+        (Tool::Rectangle, Tool::Spotlight, 0.),
+        (Tool::Spotlight, Tool::Line, 0.),
+    ] {
+        let mut e = editor();
+        let at = Pt::from_xy(30., 30.);
+        draw(&mut e, first, at, Pt::from_xy(130., 65.));
+        let original = e.picture().layers[0].clone();
+        if first != second {
+            e.choose(second);
+        }
+        e.begin(at + Pt::from_xy(0., offset), 2.);
+        e.motion(Pt::from_xy(80., 100.), false, false);
+        e.finish();
+        assert_eq!(e.picture().layers.len(), 2, "{first:?} followed by {second:?}");
+        assert_eq!(e.picture().layers[0], original);
+        assert!(e.selected.is_none());
+        assert_eq!(e.tool, second);
+    }
+}
+
+#[test]
+fn alt_does_not_move_a_number_away_from_its_anchor() {
+    let mut e = editor();
+    let at = Pt::from_xy(30., 30.);
+    e.choose(Tool::Number);
+    e.begin(at, 2.);
+    e.motion(Pt::from_xy(100., 70.), false, true);
+    e.finish();
+    assert_eq!(e.picture().layers[0].start, at);
 }

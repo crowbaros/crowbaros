@@ -198,6 +198,9 @@ impl Mark {
     }
 
     pub(super) fn set_end(&mut self, point: Point, shift: bool, center: bool) {
+        if matches!(self.shape, Shape::Number(_)) {
+            return;
+        }
         if let Shape::Pen(points) | Shape::Highlighter(points) = &mut self.shape {
             if self.end.distance(point) >= 0.5 {
                 Arc::make_mut(points).push(point);
@@ -256,21 +259,10 @@ impl Picture {
         }
     }
 
-    pub(super) fn edge(&self, point: Point, tolerance: f32, numbers_only: bool) -> Option<usize> {
-        self.layers.iter().rposition(|mark| {
-            if numbers_only && !matches!(mark.shape, Shape::Number(_)) {
-                return false;
-            }
-            if !mark.hit(point, tolerance) {
-                return false;
-            }
-            match mark.shape {
-                Shape::Rectangle { .. } | Shape::Ellipse { .. } | Shape::Spotlight(_) | Shape::Redact { .. } => {
-                    !mark.contains(point, -tolerance - mark.thickness() / 2.)
-                }
-                _ => true,
-            }
-        })
+    pub(super) fn number_at(&self, point: Point, tolerance: f32) -> Option<usize> {
+        self.layers
+            .iter()
+            .rposition(|mark| matches!(mark.shape, Shape::Number(_)) && mark.hit(point, tolerance))
     }
 
     pub(super) fn hit(&self, point: Point, tolerance: f32) -> Option<usize> {
