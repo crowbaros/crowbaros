@@ -822,6 +822,21 @@ class Desktop(BuildFixture):
                     'openbsd-netcat', 'whois', 'time'):
             self.assertIn(pkg, rootfs.CFG['packages'])
 
+    def test_starship_is_the_interactive_bash_prompt_for_the_person(self):
+        self.assertIn('starship', rootfs.CFG['packages'])
+        desktop = rootfs.HERE / 'desktop'
+        config = tomllib.loads((desktop / 'starship.toml').read_text())
+        self.assertEqual(config['format'], '[$directory$git_branch$git_status]($style)$character')
+        self.assertEqual(config['character']['success_symbol'], '[❯](bold cyan)')
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('"$DESKTOP/starship.toml" "$config/starship.toml"', script)
+        self.assertIn('cat "$DESKTOP/starship.bash" >> "$R/home/$PERSON/.bashrc"', script)
+        hook = (desktop / 'starship.bash').read_text()
+        probe = 'starship() { echo "echo initialized"; }\n' + hook
+        for flags, expected in [('-c', ''), ('-ic', 'initialized')]:
+            result = subprocess.run(['bash', '--norc', flags, probe], capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout.strip(), expected)
+
     def test_opencode_ripgrep_and_git_are_bundled_in_base(self):
         self.assertIn('ripgrep', rootfs.CFG['packages'])
         self.assertIn('git', rootfs.CFG['packages'])

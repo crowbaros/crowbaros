@@ -70,6 +70,7 @@
     "xdg-utils",
     "perl-File-MimeInfo",
     "ripgrep",
+    "starship",
     "git",
     "github-cli",
     "curl",
