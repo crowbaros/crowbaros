@@ -616,6 +616,18 @@ impl SettingsManager {
         }
     }
 
+    pub(crate) fn backing_file_unchanged(&self) -> bool {
+        let Some(path) = self.path() else {
+            return true;
+        };
+        self.error.is_none()
+            && match read_regular_bounded(path, MAX_SETTINGS_BYTES as u64) {
+                Ok(raw) => self.last_raw.as_ref() == Some(&raw),
+                Err(ReadError::NotFound(_)) => self.last_raw.is_none(),
+                Err(_) => false,
+            }
+    }
+
     /// Validates, atomically persists (when file-backed), and activates `next`.
     pub fn save(&mut self, mut next: LeverSettings) -> Result<(), String> {
         next.version = SETTINGS_VERSION;
@@ -702,6 +714,25 @@ mod tests {
         assert_eq!(mgr.settings().instance(CODEX_INSTANCE_ID), Some(&builtin_codex()));
         assert!(!builtin_codex().enabled);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn an_edit_on_disk_is_visible_before_the_settings_watcher_runs() {
+        let dir = temp_dir("pending-edit");
+        let path = dir.join("lever.json");
+        let mut mgr = SettingsManager::from_file(path.clone());
+        assert!(mgr.backing_file_unchanged());
+        mgr.save(mgr.settings().clone()).unwrap();
+        assert!(mgr.backing_file_unchanged());
+        let mut edited = mgr.settings().clone();
+        edited.instances[0].enabled = false;
+        write_settings_file(&path, &edited).unwrap();
+        assert!(!mgr.backing_file_unchanged());
+        assert_eq!(mgr.reload_now(), ReloadOutcome::Updated);
+        assert!(mgr.backing_file_unchanged());
+        std::fs::remove_file(&path).unwrap();
+        assert!(!mgr.backing_file_unchanged());
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

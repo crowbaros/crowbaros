@@ -75,11 +75,14 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   path (`~/.local/bin/claude`, `~/.local/bin/codex` or `~/.local/bin/agy`)
   or under Antigravity's default program name, `agy`. Custom paths stay
   untouched. Lever Settings asks the `vendor-apps show` action for the
-  download source and shows it before you confirm. It runs the
-  `vendor-apps install` action as the person on a separate thread and shows
-  the latest line of output. A failure says what went wrong and switches nothing on.
-  A finished install switches the instance on and asks Lever to look at it
-  again, so the row offers Sign in. Closing the window during an install
+  download source and shows it before you confirm. If the recipe changes,
+  you need to review it again. Settings runs the `vendor-apps install`
+  action as the person on a separate thread and shows the latest line of
+  output. A failure says what went wrong and switches nothing on.
+  A successful install switches the instance on if its settings still
+  match the ones you confirmed. Edits and a switch off during the download
+  take precedence. Lever checks the harnesses again, so an installed,
+  enabled harness offers Sign in. Closing the window during an install
   asks first, since it stops the install. Lever Settings has no install code
   of its own. An install made at a terminal shows at Lever's next look and
   switches nothing on.

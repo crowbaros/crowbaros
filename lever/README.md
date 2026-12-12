@@ -144,7 +144,8 @@ Harness instances are never passed on Lever's command line.
   choose **Install** and confirm the download. The
   [Antigravity CLI recipe](../libs/crowbar-actions/recipes/antigravity-cli.toml)
   checks the download against Google's SHA-512 checksum. Lever Settings
-  selects `~/.local/bin/agy` and switches the instance on. To install from
+  selects `~/.local/bin/agy` and switches the instance on if its settings
+  stayed the same during the download. To install from
   a terminal, run `crowbar vendor-apps install antigravity-cli`, then
   switch the instance on yourself. Choose **Sign in** or run
   `crowbar-agent login --harness builtin-antigravity`. Substitute your
@@ -1488,12 +1489,13 @@ Reply:
 - `settings_error`: omitted when `lever.json` is valid or absent; explains why
   the last read of `lever.json` failed while Lever keeps its last good settings.
 
-#### `instances`, `check-instances`, `add-instance`, `update-instance`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-title-model`
+#### `instances`, `check-instances`, `add-instance`, `update-instance`, `update-instance-if-unchanged`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-title-model`
 
 - `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"titles":{...},"settings_path":"...","settings_error":...}`. `titles` is omitted while nothing is set. On the person socket each instance also reports `sensitive_env_set` (which declared `sensitive_env` names currently have values in the keyring, never the values) and `keyring_locked`; both are stripped on the surface socket.
 - `{"op":"check-instances","id":"..."}` re-probes one instance (or all when `id` is omitted) and replies with `instances`.
 - `{"op":"add-instance","instance":{...},"secrets":{...}}` validates and adds an instance to `lever.json` (and stores any optional `secrets` in the keyring before writing `lever.json`, keeping only variable names in `sensitive_env`), replying `{"reply":"instance","instance":{...}}` and broadcasting an `instances` event. Refused with `locked` if `secrets` is non-empty while the keyring is locked.
 - `{"op":"update-instance","instance":{...}}` updates an instance by ID while preserving its existing `sensitive_env` list (sensitive variables are added or removed only through `set-instance-secret`, `remove-instance-secret`, `remove-instance`, `reset-instance`, or hand-editing `lever.json`), replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
+- `{"op":"update-instance-if-unchanged","instance":{...},"expected":{...}}` takes the same update on the person socket with the complete expected instance configuration. Lever refuses it when that configuration no longer matches or the settings file has a pending edit. Lever Settings uses it when an install finishes.
 - `{"op":"remove-instance","id":"..."}` removes a custom instance (built-ins return `refused`) and deletes any keyring secrets belonging to it (refused `locked` if it has `sensitive_env` while locked), replying `{"reply":"ok"}` and broadcasting `instances`.
 - `{"op":"reset-instance","id":"..."}` resets a built-in instance back to its defaults and removes any keyring secrets belonging to it, replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
 - `{"op":"set-instance-secret","instance":"...","name":"...","value":"..."}` (person socket only) stores or replaces a sensitive environment variable's value in the keyring, ensures `name` is listed in `sensitive_env` (removing any plain `env` entry of the same name), marks idle/active slots stale, replies `{"reply":"instance","instance":{...}}` (never echoing `value`), and broadcasts `instances`. Refused with `locked` while the keyring is locked.

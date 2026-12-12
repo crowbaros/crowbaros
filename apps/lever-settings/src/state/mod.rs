@@ -22,6 +22,7 @@ use crowbar_protocol::lever::{
     InstanceState, InstancesSnapshot, LastPick, NewThreadStart, Offer, SecretValue, StatusInfo, TitleModel,
     is_valid_instance_id,
 };
+use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
 
 pub(crate) use draft::{InstanceDraft, format_shell_args, parse_shell_args};
@@ -127,9 +128,9 @@ pub(crate) enum PendingConfirm {
     /// Install a harness by its vendor-app recipe, from `origin`. A recipe
     /// that `needs_root` raises an ask for its root acts.
     Install {
-        id: String,
-        name: String,
+        expected: Box<HarnessInstanceConfig>,
         recipe: String,
+        revision: RecipeRevision,
         origin: String,
         needs_root: bool,
     },
@@ -270,8 +271,10 @@ impl LeverSettingsState {
             false
         };
 
-        if let Some(PendingConfirm::Install { id, recipe, .. }) = self.confirm.as_ref()
-            && self.instance(id).and_then(install::missing_recipe) != Some(recipe.as_str())
+        if let Some(PendingConfirm::Install { expected, .. }) = self.confirm.as_ref()
+            && self
+                .instance(&expected.id)
+                .is_none_or(|inst| inst.config != **expected || !can_install(inst))
         {
             self.confirm = None;
         }
@@ -647,7 +650,9 @@ impl LeverSettingsState {
     /// them without blocking the window from closing.
     pub(crate) fn request_close(&mut self) -> bool {
         if let Some(run) = self.install.as_ref() {
-            self.confirm = Some(PendingConfirm::StopInstallClose { name: run.name.clone() });
+            self.confirm = Some(PendingConfirm::StopInstallClose {
+                name: run.expected.name.clone(),
+            });
             return false;
         }
         if self.connected && self.draft_is_dirty() {

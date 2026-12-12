@@ -64,6 +64,45 @@ fn wait_for_request(peer: &mut std::os::unix::net::UnixStream, thread: &str) -> 
 }
 
 #[test]
+fn an_instance_update_can_require_the_same_settings_the_person_confirmed() {
+    let dir = TempDir::new();
+    let settings_path = dir.0.join("cfg/crowbaros/lever.json");
+    let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person = handshake(&lever.person);
+    let id = "builtin-antigravity";
+    write_frame(&mut person, &json!({"op": "instances"})).unwrap();
+    let original = find_instance(&read_reply(&mut person), id).clone();
+    let mut edited = original.clone();
+    edited["program"] = json!("/opt/tools/agy");
+    write_frame(&mut person, &json!({"op": "update-instance", "instance": edited})).unwrap();
+    assert_eq!(read_reply(&mut person)["reply"], "instance");
+    let saved = std::fs::read(&settings_path).unwrap();
+    let mut installed = original.clone();
+    installed["program"] = json!("~/.local/bin/agy");
+    installed["enabled"] = json!(true);
+    let mut request = json!({"op": "update-instance-if-unchanged", "instance": installed});
+    write_frame(&mut person, &request).unwrap();
+    assert_eq!(read_reply(&mut person)["code"], "invalid-request");
+    request["expected"] = original;
+    write_frame(&mut person, &request).unwrap();
+    assert_eq!(read_reply(&mut person)["code"], "refused");
+    assert_eq!(std::fs::read(&settings_path).unwrap(), saved);
+    write_frame(&mut person, &json!({"op": "instances"})).unwrap();
+    let current = find_instance(&read_reply(&mut person), id).clone();
+    assert_eq!(current["program"], "/opt/tools/agy");
+    assert_eq!(current["enabled"], false);
+    request["expected"] = current;
+    write_frame(&mut person, &request).unwrap();
+    let reply = read_reply(&mut person);
+    assert_eq!(reply["reply"], "instance", "{reply}");
+    assert_eq!(reply["instance"]["program"], "~/.local/bin/agy");
+    assert_eq!(reply["instance"]["enabled"], true);
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn no_settings_file_uses_fresh_install_defaults_and_protects_builtins() {
     let dir = TempDir::new();
     let settings_path = dir.0.join("cfg/crowbaros/lever.json");

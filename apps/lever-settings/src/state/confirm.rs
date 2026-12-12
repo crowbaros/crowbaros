@@ -59,23 +59,32 @@ impl LeverSettingsState {
                     }
                 }
             }
-            PendingConfirm::Install { id, name, recipe, .. } => {
+            PendingConfirm::Install {
+                expected,
+                recipe,
+                revision,
+                ..
+            } => {
                 if !self.require_connected() || self.install.is_some() {
                     return false;
                 }
-                let Some(current) = self.instance(&id).and_then(install::missing_recipe) else {
-                    self.notice = Some(format!("{name} is already installed."));
+                let Some(current) = self.instance(&expected.id) else {
                     return false;
                 };
-                if current != recipe {
+                if current.config != *expected {
+                    self.notice = Some("The harness settings changed. Review them before installing.".into());
+                    return false;
+                }
+                if !can_install(current) {
+                    self.notice = Some(format!("{} is already installed.", expected.name));
                     return false;
                 }
                 self.refusal_error = None;
                 self.notice = None;
                 self.install = Some(InstallRun {
-                    id,
-                    name,
+                    expected,
                     recipe,
+                    revision,
                     latest: None,
                     partial: String::new(),
                 });

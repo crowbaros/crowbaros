@@ -327,7 +327,10 @@ impl Service {
             ClientRequest::Instances => self.handle_instances(peer_id, is_person),
             ClientRequest::CheckInstances { id } => self.handle_check_instances(peer_id, is_person, id.as_deref()),
             ClientRequest::AddInstance { instance, secrets } => self.handle_add_instance(instance, secrets, log),
-            ClientRequest::UpdateInstance { instance } => self.handle_update_instance(instance, log),
+            ClientRequest::UpdateInstance { instance } => self.handle_update_instance(instance, None, log),
+            ClientRequest::UpdateInstanceIfUnchanged { instance, expected } => {
+                self.handle_update_instance(instance, Some(&expected), log)
+            }
             ClientRequest::RemoveInstance { id } => self.handle_remove_instance(&id, log),
             ClientRequest::ResetInstance { id } => self.handle_reset_instance(&id, log),
             ClientRequest::SetInstanceSecret {
@@ -412,6 +415,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         "set-title-model"
         | "add-instance"
         | "update-instance"
+        | "update-instance-if-unchanged"
         | "remove-instance"
         | "reset-instance"
         | "set-instance-secret"

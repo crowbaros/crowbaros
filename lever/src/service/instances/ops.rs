@@ -195,6 +195,7 @@ impl Service {
     pub(in super::super) fn handle_update_instance(
         &mut self,
         instance: HarnessInstanceConfig,
+        expected: Option<&HarnessInstanceConfig>,
         log: &mut Log,
     ) -> RequestOutcome {
         let mut inst = settings::normalize_instance(instance);
@@ -205,6 +206,14 @@ impl Service {
                 &format!("There is no harness instance '{}'.", inst.id),
             );
         };
+        if let Some(expected) = expected
+            && (expected != &prev.instances[pos] || !self.instances.settings.backing_file_unchanged())
+        {
+            return error_outcome(
+                ErrorCode::Refused,
+                "Harness settings changed. Check the current settings before trying again.",
+            );
+        }
         if settings::is_builtin(&prev.instances[pos]) && prev.instances[pos].kind != inst.kind {
             return error_outcome(
                 ErrorCode::InvalidRequest,

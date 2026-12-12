@@ -557,15 +557,18 @@ impl LeverSettingsView {
                     true,
                 ),
                 PendingConfirm::Install {
-                    name,
+                    expected,
                     origin,
                     needs_root,
                     ..
                 } => (
                     if *needs_root {
-                        format!("Install {name}? It downloads from {origin}, and asks before it acts as root.")
+                        format!(
+                            "Install {}? It downloads from {origin}, and asks before it acts as root.",
+                            expected.name
+                        )
                     } else {
-                        format!("Install {name}? It downloads from {origin}.")
+                        format!("Install {}? It downloads from {origin}.", expected.name)
                     },
                     "Cancel",
                     "Install",

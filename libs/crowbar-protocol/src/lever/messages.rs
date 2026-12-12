@@ -195,6 +195,10 @@ pub enum ClientRequest {
     UpdateInstance {
         instance: HarnessInstanceConfig,
     },
+    UpdateInstanceIfUnchanged {
+        instance: HarnessInstanceConfig,
+        expected: Box<HarnessInstanceConfig>,
+    },
     RemoveInstance {
         id: String,
     },

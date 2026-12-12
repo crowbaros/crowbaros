@@ -132,6 +132,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::AddInstance { .. }
         | ClientRequest::UpdateInstance { .. }
+        | ClientRequest::UpdateInstanceIfUnchanged { .. }
         | ClientRequest::RemoveInstance { .. }
         | ClientRequest::ResetInstance { .. }
         | ClientRequest::SetInstanceSecret { .. }
@@ -188,6 +189,7 @@ pub(super) fn unread_frame_writes_settings(op: &str) -> bool {
             | "set-title-model"
             | "add-instance"
             | "update-instance"
+            | "update-instance-if-unchanged"
             | "remove-instance"
             | "reset-instance"
             | "set-instance-secret"
@@ -506,7 +508,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::SetDefaultMode { mode: mode.to_string() }
         }
         "add-instance" => {
-            let instance = instance(value)?;
+            let instance = instance(value, "instance")?;
             let secrets: BTreeMap<String, SecretValue> = match value.get("secrets") {
                 None | Some(Value::Null) => BTreeMap::new(),
                 Some(raw) => match serde_json::from_value(raw.clone()) {
@@ -517,7 +519,11 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::AddInstance { instance, secrets }
         }
         "update-instance" => ClientRequest::UpdateInstance {
-            instance: instance(value)?,
+            instance: instance(value, "instance")?,
+        },
+        "update-instance-if-unchanged" => ClientRequest::UpdateInstanceIfUnchanged {
+            instance: instance(value, "instance")?,
+            expected: Box::new(instance(value, "expected")?),
         },
         "remove-instance" => ClientRequest::RemoveInstance {
             id: instance_id(value)?,
@@ -655,9 +661,9 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
     })
 }
 
-fn instance(value: &Value) -> Decoded<HarnessInstanceConfig> {
-    let Some(raw) = value.get("instance") else {
-        return refused("Expected an instance object.");
+fn instance(value: &Value, field: &str) -> Decoded<HarnessInstanceConfig> {
+    let Some(raw) = value.get(field) else {
+        return refused(&format!("Expected an {field} object."));
     };
     match serde_json::from_value(raw.clone()) {
         Ok(instance) => Ok(instance),
@@ -1081,6 +1087,10 @@ mod tests {
             ClientRequest::UpdateInstance {
                 instance: an_instance(),
             },
+            ClientRequest::UpdateInstanceIfUnchanged {
+                instance: an_instance(),
+                expected: Box::new(an_instance()),
+            },
             ClientRequest::RemoveInstance { id: "added".into() },
             ClientRequest::ResetInstance { id: "added".into() },
             ClientRequest::SetInstanceSecret {
@@ -1211,7 +1221,7 @@ mod tests {
     }
 
     #[test]
-    fn the_requests_that_write_the_settings_file_are_these_ten_read_or_unread() {
+    fn the_requests_that_write_the_settings_file_are_recognized_read_or_unread() {
         let mut writers = BTreeSet::new();
         let mut classified = BTreeSet::new();
         for written in every_request_with_every_field_and_with_the_fewest() {
@@ -1241,6 +1251,7 @@ mod tests {
                 "set-new-thread",
                 "set-title-model",
                 "update-instance",
+                "update-instance-if-unchanged",
             ]
         );
         assert!(!unread_frame_writes_settings("no-such-op"));

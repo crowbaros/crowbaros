@@ -52,7 +52,8 @@ fn missing_builtin(kind: HarnessKind, id: &str) -> HarnessInstanceStatus {
 fn recipe_details(recipe: &str) -> VendorAppDetails {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join(format!("../../libs/crowbar-actions/recipes/{recipe}.toml"));
-    let shipped = crowbar_actions::vendor_apps::recipe::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
+    let toml = std::fs::read_to_string(path).unwrap();
+    let shipped = crowbar_actions::vendor_apps::recipe::parse(&toml).unwrap();
     VendorAppDetails {
         name: recipe.to_string(),
         description: shipped.description.clone(),
@@ -62,7 +63,7 @@ fn recipe_details(recipe: &str) -> VendorAppDetails {
         source: "shipped".into(),
         replaces_shipped: false,
         recipe_path: Some(format!("/usr/share/crowbaros/recipes/{recipe}.toml")),
-        toml: None,
+        toml: Some(toml),
         origin: Some(shipped.origin_summary()),
         installed: false,
         version: None,
@@ -298,19 +299,30 @@ impl LeverBackend for FakeBackend {
         Ok(status)
     }
 
-    fn update_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError> {
+    fn save_instance(
+        &self,
+        instance: HarnessInstanceConfig,
+        expected: Option<Box<HarnessInstanceConfig>>,
+    ) -> Result<HarnessInstanceStatus, BackendError> {
         let mut inner = self.inner.lock().unwrap();
         Self::take_refusal(&mut inner)?;
-        inner.writes += 1;
         let Some(slot) = inner.snapshot.instances.iter_mut().find(|i| i.config.id == instance.id) else {
             return Err(BackendError::Refused {
                 code: "no-instance".into(),
                 message: format!("There is no harness instance '{}'.", instance.id),
             });
         };
+        if expected.is_some_and(|config| *config != slot.config) {
+            return Err(BackendError::Refused {
+                code: "refused".into(),
+                message: "Harness settings changed.".into(),
+            });
+        }
         slot.config = instance;
         look(slot);
-        Ok(slot.clone())
+        let status = slot.clone();
+        inner.writes += 1;
+        Ok(status)
     }
 
     fn remove_instance(&self, id: &str) -> Result<(), BackendError> {
@@ -535,8 +547,15 @@ impl LeverBackend for FakeBackend {
         Ok(recipe_details(recipe))
     }
 
-    fn install_vendor_app(&self, recipe: &str, on_output: &mut dyn FnMut(&str)) -> Result<(), BackendError> {
+    fn install_vendor_app(
+        &self,
+        recipe: &str,
+        revision: RecipeRevision,
+        on_output: &mut dyn FnMut(&str),
+    ) -> Result<(), BackendError> {
         let mut inner = self.inner.lock().unwrap();
+        let details = recipe_details(recipe);
+        assert_eq!(revision, RecipeRevision::of(details.toml.as_deref().unwrap()));
         inner.installs.push(recipe.to_string());
         for chunk in &inner.install_output {
             on_output(chunk);
@@ -551,7 +570,7 @@ impl LeverBackend for FakeBackend {
             .snapshot
             .instances
             .iter_mut()
-            .filter(|i| i.config.kind.install_recipe() == Some(recipe))
+            .filter(|i| install::missing_recipe(i) == Some(recipe))
         {
             slot.installed = true;
         }
@@ -578,9 +597,9 @@ fn install_failing(backend: &FakeBackend, message: &str) {
 }
 
 fn run_install(state: &mut LeverSettingsState, backend: &FakeBackend) -> bool {
-    let recipe = state.install.as_ref().expect("an install is running").recipe.clone();
+    let run = state.install.as_ref().expect("an install is running");
     let mut chunks = Vec::new();
-    let res = backend.install_vendor_app(&recipe, &mut |chunk| chunks.push(chunk.to_string()));
+    let res = backend.install_vendor_app(&run.recipe, run.revision, &mut |chunk| chunks.push(chunk.to_string()));
     for chunk in chunks {
         state.apply_install_output(&chunk);
     }
@@ -613,9 +632,9 @@ fn install_shows_where_the_download_comes_from_and_a_refused_confirm_installs_no
     assert_eq!(
         state.confirm,
         Some(PendingConfirm::Install {
-            id: "claude-code".into(),
-            name: "Claude Code".into(),
+            expected: Box::new(state.instance("claude-code").unwrap().config.clone()),
             recipe: "claude-code".into(),
+            revision: RecipeRevision::of(recipe_details("claude-code").toml.as_deref().unwrap()),
             origin: "https://downloads.claude.ai/claude-code-releases".into(),
             needs_root: false,
         })
@@ -652,7 +671,7 @@ fn a_failed_download_says_what_went_wrong_and_switches_nothing_on() {
     state.apply_install_details("claude-code", backend.vendor_app(&recipe));
     assert!(state.execute_confirm(&backend));
     let running = state.install.clone().expect("the install shows as going on");
-    assert_eq!(running.id, "claude-code");
+    assert_eq!(running.expected.id, "claude-code");
     assert!(state.request_install("claude-code").is_none(), "one install at a time");
 
     assert!(
@@ -762,8 +781,8 @@ fn antigravity_installs_the_shipped_cli_and_offers_sign_in_after_refresh() {
     assert_eq!(
         state.confirm,
         Some(PendingConfirm::Install {
-            id: id.into(),
-            name: "Antigravity".into(),
+            expected: Box::new(state.instance(id).unwrap().config.clone()),
+            revision: RecipeRevision::of(recipe_details(&recipe).toml.as_deref().unwrap()),
             recipe,
             origin,
             needs_root: false,
@@ -871,6 +890,50 @@ fn an_antigravity_download_does_not_enable_a_program_chosen_during_the_install()
 }
 
 #[test]
+fn a_late_watch_does_not_let_installation_overwrite_a_new_program() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let recipe = state.request_install(id).unwrap();
+    state.apply_install_details(id, backend.vendor_app(&recipe));
+    assert!(state.execute_confirm(&backend));
+    let mut config = state.instance(id).unwrap().config.clone();
+    config.program = "/opt/tools/agy".into();
+    backend.update_instance(config.clone()).unwrap();
+    assert!(run_install(&mut state, &backend));
+    state.apply_snapshot(backend.instances().unwrap());
+    assert_eq!(state.instance(id).unwrap().config, config);
+    assert!(!state.instance(id).unwrap().installed);
+    assert_eq!(backend.inner.lock().unwrap().writes, 1);
+}
+
+#[test]
+fn switching_a_harness_off_during_the_download_keeps_it_off() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    assert!(state.toggle_instance_enabled(id, true, &backend));
+    let recipe = state.request_install(id).unwrap();
+    state.apply_install_details(id, backend.vendor_app(&recipe));
+    assert!(state.execute_confirm(&backend));
+    assert!(state.toggle_instance_enabled(id, false, &backend));
+    assert!(run_install(&mut state, &backend));
+    state.apply_snapshot(backend.instances().unwrap());
+    assert!(!state.instance(id).unwrap().config.enabled);
+    assert_eq!(backend.inner.lock().unwrap().writes, 2);
+}
+
+#[test]
+fn an_install_requires_the_recipe_that_supplied_the_download_address() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let recipe = state.request_install(id).unwrap();
+    let mut details = backend.vendor_app(&recipe).unwrap();
+    details.toml = None;
+    state.apply_install_details(id, Ok(details));
+    assert!(state.confirm.is_none());
+    assert!(state.refusal_error.as_deref().unwrap().contains("recipe"));
+}
+
+#[test]
 fn an_install_confirmation_is_bound_to_the_instances_recipe() {
     let (backend, mut state) = missing_antigravity();
     let id = ANTIGRAVITY_INSTANCE_ID;
@@ -941,9 +1004,9 @@ fn the_confirm_says_when_a_recipe_asks_for_root() {
     assert_eq!(
         state.confirm,
         Some(PendingConfirm::Install {
-            id: "claude-code".into(),
-            name: "Claude Code".into(),
+            expected: Box::new(state.instance("claude-code").unwrap().config.clone()),
             recipe: "claude-code".into(),
+            revision: RecipeRevision::of(recipe_details("claude-code").toml.as_deref().unwrap()),
             origin: "the address in /usr/share/crowbaros/recipes/claude-code.toml".into(),
             needs_root: true,
         })
@@ -1037,9 +1100,9 @@ fn a_late_recipe_lookup_replaces_no_other_confirm() {
 fn install_output_splits_carriage_returns_into_lines() {
     let mut state = LeverSettingsState::new(PageId::Harnesses);
     state.install = Some(InstallRun {
-        id: "claude-code".into(),
-        name: "Claude Code".into(),
+        expected: Box::new(missing_builtin(HarnessKind::ClaudeCode, "claude-code").config),
         recipe: "claude-code".into(),
+        revision: RecipeRevision::of(recipe_details("claude-code").toml.as_deref().unwrap()),
         latest: None,
         partial: String::new(),
     });
@@ -1203,9 +1266,9 @@ fn an_install_confirm_goes_once_lever_sees_the_program() {
 fn install_output_shows_its_latest_line_while_it_runs() {
     let mut state = LeverSettingsState::new(PageId::Harnesses);
     state.install = Some(InstallRun {
-        id: "claude-code".into(),
-        name: "Claude Code".into(),
+        expected: Box::new(missing_builtin(HarnessKind::ClaudeCode, "claude-code").config),
         recipe: "claude-code".into(),
+        revision: RecipeRevision::of(recipe_details("claude-code").toml.as_deref().unwrap()),
         latest: None,
         partial: String::new(),
     });

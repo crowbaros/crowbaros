@@ -8,9 +8,9 @@ use crowbar_protocol::lever::expand_tilde;
 /// recipe, and the latest line of its output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InstallRun {
-    pub(crate) id: String,
-    pub(crate) name: String,
+    pub(crate) expected: Box<HarnessInstanceConfig>,
     pub(crate) recipe: String,
+    pub(crate) revision: RecipeRevision,
     pub(crate) latest: Option<String>,
     /// Output after the last line break, kept until its line ends.
     pub(crate) partial: String,
@@ -208,7 +208,7 @@ impl LeverSettingsState {
 
     /// What an instance's row says of it: its state, or that it installs.
     pub(crate) fn instance_label(&self, instance_id: &str) -> String {
-        if self.install.as_ref().is_some_and(|run| run.id == instance_id) {
+        if self.install.as_ref().is_some_and(|run| run.expected.id == instance_id) {
             return "Installing…".into();
         }
         self.instance(instance_id).map_or_default(state_label)
@@ -236,6 +236,10 @@ impl LeverSettingsState {
                 if details.name != recipe {
                     return;
                 }
+                let Some(toml) = details.toml.as_deref() else {
+                    self.refusal_error = Some(format!("The {recipe} recipe is missing. Check it before installing."));
+                    return;
+                };
                 let command = inst.config.program.trim().rsplit('/').next().unwrap_or_default();
                 if !details.links.contains_key(command) && !makes_program(&details.creates, command) {
                     self.refusal_error = Some(format!(
@@ -248,9 +252,9 @@ impl LeverSettingsState {
                     None => format!("the address in the {} recipe", details.name),
                 });
                 self.confirm = Some(PendingConfirm::Install {
-                    id: instance_id.to_string(),
-                    name,
+                    expected: Box::new(inst.config.clone()),
                     recipe: details.name,
+                    revision: RecipeRevision::of(toml),
                     origin,
                     // Root acts for removing ask nothing at install.
                     needs_root: !details.root_packages.is_empty() || !details.root_install.is_empty(),
@@ -288,7 +292,7 @@ impl LeverSettingsState {
         if matches!(self.confirm, Some(PendingConfirm::StopInstallClose { .. })) {
             self.confirm = None;
         }
-        let name = run.name;
+        let name = run.expected.name.clone();
         if let Err(err) = res {
             self.refusal_error = Some(format!("{name} was not installed: {}", err.message()));
             // Re-check after failure because rollback may have removed the binary.
@@ -300,11 +304,11 @@ impl LeverSettingsState {
             ));
             return false;
         }
-        let Some(current) = self.instance(&run.id) else {
+        let Some(current) = self.instance(&run.expected.id) else {
             self.notice = Some(format!("Installed {name}."));
             return true;
         };
-        let Some(target) = install_target(&current.config).filter(|target| target.recipe == run.recipe) else {
+        let Some(target) = install_target(&current.config).filter(|_| current.config == *run.expected) else {
             self.notice = Some(format!("Installed {name}. The instance changed during installation."));
             return true;
         };
@@ -316,7 +320,7 @@ impl LeverSettingsState {
         let mut next = current.config.clone();
         next.program = target.program;
         next.enabled = true;
-        match backend.update_instance(next) {
+        match backend.save_instance(next, Some(run.expected)) {
             Ok(status) => self.upsert_status(status, false),
             Err(err) => {
                 self.handle_backend_error(err);
