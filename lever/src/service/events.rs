@@ -291,8 +291,6 @@ impl Service {
         effects
     }
 
-    /// Starts the harness, or opens the session, that each thread held
-    /// until its stopped harness had ended, where the thread still needs it.
     pub(super) fn release_held(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
         for (tid, held) in self.take_released_holds() {

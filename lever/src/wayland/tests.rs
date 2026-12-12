@@ -1463,13 +1463,40 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
     });
 
     let mut mgr = FulcrumWaylandManager::new(mgr_path);
-    let p1 = mgr
-        .ensure_thread_socket("t-1", Duration::from_secs(2))
-        .expect("t-1 socket");
-    assert_eq!(p1, t1_path);
-
-    let refused = mgr.ensure_thread_socket("t-2-over-limit", Duration::from_secs(2));
+    let timeout = Duration::from_secs(2);
+    mgr.try_connect(timeout);
+    assert!(mgr.poll_thread_socket("t-1", timeout).is_pending());
+    assert!(!mgr.socket_wait("t-1").is_zero());
+    let refused = mgr.ensure_thread_socket("t-2-over-limit", timeout);
     assert!(refused.is_err(), "t-2 must fail with refusal");
+
+    assert_eq!(mgr.ensure_thread_socket("t-1", timeout).unwrap(), t1_path);
+    assert_eq!(
+        mgr.poll_thread_socket("t-1", timeout),
+        std::task::Poll::Ready(Ok(t1_path.clone()))
+    );
+
+    let poll_socket = |mgr: &mut FulcrumWaylandManager, tid: &str, wait: Duration| {
+        let deadline = Instant::now() + timeout;
+        assert!(mgr.poll_thread_socket(tid, wait).is_pending());
+        loop {
+            if let std::task::Poll::Ready(reply) = mgr.poll_thread_socket(tid, wait) {
+                return reply;
+            }
+            assert!(Instant::now() < deadline, "socket request for {tid} did not settle");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    };
+    assert!(
+        poll_socket(&mut mgr, "t-2-over-limit", timeout)
+            .unwrap_err()
+            .contains("thread socket limit reached")
+    );
+    assert!(
+        poll_socket(&mut mgr, "t-slow", Duration::from_millis(40))
+            .unwrap_err()
+            .contains("Timed out")
+    );
 
     let timed_out = mgr.ensure_thread_socket("t-slow", Duration::from_millis(40));
     assert!(timed_out.is_err(), "t-slow must fail with timeout");
@@ -1478,10 +1505,7 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
         mgr.ensure_thread_socket("t-1", Duration::from_secs(2)).unwrap(),
         t1_path
     );
-    assert_eq!(
-        mgr.ensure_thread_socket("t-3", Duration::from_secs(2)).unwrap(),
-        t3_path
-    );
+    assert_eq!(poll_socket(&mut mgr, "t-3", timeout).unwrap(), t3_path);
     let mut requests = 0;
     while !mgr.wants_write() {
         assert!(requests < 100_000);
@@ -1507,12 +1531,12 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
     );
     assert_eq!(
         destroyed_refused.load(Ordering::SeqCst),
-        1,
+        2,
         "Lever must destroy refused crowbar_thread_socket_v1 object"
     );
     assert_eq!(
         destroyed_timed_out.load(Ordering::SeqCst),
-        1,
+        2,
         "Lever must destroy timed-out crowbar_thread_socket_v1 object to avoid leaking slots"
     );
     let _ = std::fs::remove_dir_all(&dir);

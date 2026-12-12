@@ -331,7 +331,7 @@ pub struct FulcrumWaylandManager {
     reconnect_generation: u64,
 }
 
-#[derive(Debug)]
+#[derive(Clone, Debug)]
 enum SocketCreateError {
     /// Connection dropped, EOF, or broken pipe — safe to drop `self.conn` and reconnect once.
     Transport(String),
@@ -841,10 +841,10 @@ impl FulcrumWaylandManager {
     }
 
     pub(crate) fn poll_thread_socket(&mut self, thread_id: &str, timeout: Duration) -> Poll<Result<PathBuf, String>> {
+        self.drain_events();
         if !self.socket_wait(thread_id).is_zero() {
             return Poll::Pending;
         }
-        self.drain_events();
         let now = Instant::now();
         let deadline = self.socket_deadlines.remove(thread_id).unwrap_or(now + timeout);
         let Some(conn) = self.conn.as_mut() else {
@@ -928,10 +928,12 @@ impl FulcrumWaylandManager {
         if let Some(path) = Self::live_socket(conn, thread_id) {
             return Ok(path);
         }
-        if conn.opening.contains_key(thread_id) {
-            return Err(SocketCreateError::Refused(
-                "Thread Wayland socket is still opening".into(),
-            ));
+        if let Some(socket) = conn.opening.get(thread_id) {
+            return socket.reply.clone().unwrap_or_else(|| {
+                Err(SocketCreateError::Refused(
+                    "Thread Wayland socket is still opening".into(),
+                ))
+            });
         }
         let (obj_id, path) = Self::create_socket_inner(conn, thread_id, deadline)?;
         conn.threads.insert(
@@ -955,6 +957,7 @@ impl FulcrumWaylandManager {
     /// archived, deleted, or its harness is torn down), returning the removed
     /// socket path so [`CaptureWorker`] can drop any cached capture sessions.
     pub(crate) fn destroy_thread_socket(&mut self, thread_id: &str) -> Option<PathBuf> {
+        self.cancel_socket_request(thread_id);
         let conn = self.conn.as_mut()?;
         let sock = conn.threads.remove(thread_id)?;
         let path = sock.path;

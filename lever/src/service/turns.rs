@@ -1325,6 +1325,10 @@ impl Service {
                         .hold_for_set_model(instance_id, thread_id, desired_model, revert_to);
                 }
                 let mut ended = self.end_turn(thread_id, turn, TurnState::Stopped, None, log);
+                let key = HarnessKey::Thread(thread_id.to_string());
+                if !self.slot_has_active_work(&key) {
+                    self.forget_hold(&key);
+                }
                 self.refresh_idle_timers();
                 ended.push(Broadcast {
                     thread_id: thread_id.to_string(),

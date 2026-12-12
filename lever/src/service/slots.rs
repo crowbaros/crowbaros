@@ -55,7 +55,6 @@ struct Departure {
     process: Departing,
 }
 
-/// What a thread waits to do with a new harness until its last one has ended.
 pub(super) enum Held {
     /// Start a harness of the instance in the thread's slot.
     Start {
@@ -335,10 +334,10 @@ impl HarnessSlots {
         self.departures.iter().any(|d| d.key.thread_id() == Some(tid))
     }
 
-    fn take_released(&mut self) -> Vec<(String, Held)> {
+    fn take_released(&mut self, ready: impl Fn(&str) -> bool) -> Vec<(String, Held)> {
         let (released, still): (BTreeMap<_, _>, _) = std::mem::take(&mut self.held)
             .into_iter()
-            .partition(|(tid, _)| !self.departing(tid));
+            .partition(|(tid, _)| !self.departing(tid) && ready(tid));
         self.held = still;
         released.into_iter().collect()
     }
@@ -904,7 +903,7 @@ impl Service {
     }
 
     /// Forgets what a thread held for a new harness, as its slot ends.
-    fn forget_hold(&mut self, key: &HarnessKey) {
+    pub(super) fn forget_hold(&mut self, key: &HarnessKey) {
         if let Some(tid) = key.thread_id() {
             self.harnesses.held.remove(tid);
             self.fulcrum.cancel_socket_request(tid);
@@ -914,16 +913,15 @@ impl Service {
     pub(super) fn next_held_start_wait(&self) -> Option<Duration> {
         self.harnesses
             .held
-            .keys()
-            .filter(|tid| !self.harnesses.departing(tid))
-            .map(|tid| self.fulcrum.socket_wait(tid))
+            .iter()
+            .filter(|(tid, held)| matches!(held, Held::Start { .. }) && !self.harnesses.departing(tid))
+            .map(|(tid, _)| self.fulcrum.socket_wait(tid))
             .min()
     }
 
-    /// Takes out what threads held for a new harness whose stopped
-    /// harnesses have all ended.
     pub(super) fn take_released_holds(&mut self) -> Vec<(String, Held)> {
-        self.harnesses.take_released()
+        self.harnesses
+            .take_released(|tid| self.fulcrum.socket_wait(tid).is_zero())
     }
 
     fn note_departed(&mut self, departed: Vec<Departed>, log: &mut Log) {

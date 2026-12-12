@@ -2954,9 +2954,13 @@ fn stop_before_dispatch_and_cancelled_turn_keep_desktop_context_truthful() {
     assert!((1..=1000).contains(&svc.poll_timeout_ms()));
     let stop_out = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
     assert_eq!(stop_out.reply.unwrap()["reply"], "ok");
+    assert_eq!(
+        svc.poll_timeout_ms(),
+        -1,
+        "Stop must discard the pending start before the next wake"
+    );
     svc.on_wake(&mut log);
     assert_eq!(handle.spawns(), 0, "a stopped turn must not start its harness");
-    assert_eq!(svc.poll_timeout_ms(), -1);
     let check_store = Store::open(&db_path, unix_now()).unwrap();
     let rec1 = check_store.get_thread(&tid).unwrap().unwrap();
     assert_eq!(rec1.turns[0].state.as_str(), "stopped");
