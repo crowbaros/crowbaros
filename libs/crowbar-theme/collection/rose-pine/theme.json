@@ -1,0 +1,101 @@
+{
+  "schema_version": 2,
+  "id": "rose-pine",
+  "name": "Rosé Pine",
+  "version": "1.0.0",
+  "author": "Rosé Pine",
+  "license": "MIT",
+  "credits": "Palette © mvllow · Foot colors © Rosé Pine · Adaptation © CrowbarOS contributors · Redistribute with NOTICES",
+  "default_variant": "main",
+  "variants": {
+    "main": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#191724",
+        "surface": "#1f1d2e",
+        "surface_elevated": "#26233a",
+        "text": "#e0def4",
+        "muted": "#b0adc8",
+        "line": "#736f8b",
+        "accent": "#ebbcba",
+        "on_accent": "#191724",
+        "focus": "#f0e9f9",
+        "danger": "#f19ab3",
+        "warning": "#f6c177",
+        "success": "#9ccfd8",
+        "ansi": [
+          "#908caa", "#eb6f92", "#9ccfd8", "#f6c177",
+          "#4e8fab", "#c4a7e7", "#ebbcba", "#e0def4",
+          "#a4a1bd", "#ff98ba", "#c5f9ff", "#ffeb9e",
+          "#5b9ab7", "#eed0ff", "#ffe5e3", "#fefcff"
+        ]
+      },
+      "wallpapers": ["alpine-nocturne", "first-bloom"],
+      "default_wallpaper": "alpine-nocturne"
+    },
+    "moon": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#232136",
+        "surface": "#2a273f",
+        "surface_elevated": "#393552",
+        "text": "#e0def4",
+        "muted": "#c8c5de",
+        "line": "#86829f",
+        "accent": "#ea9a97",
+        "on_accent": "#232136",
+        "focus": "#f0e9f9",
+        "danger": "#f5b7c9",
+        "warning": "#f6c177",
+        "success": "#9ccfd8",
+        "ansi": [
+          "#908caa", "#eb6f92", "#9ccfd8", "#f6c177",
+          "#4999ba", "#c4a7e7", "#ea9a97", "#e0def4",
+          "#a4a1bd", "#ff98ba", "#c5f9ff", "#ffeb9e",
+          "#6ab7d9", "#eed0ff", "#ffc3bf", "#fefcff"
+        ]
+      },
+      "wallpapers": ["alpine-nocturne", "first-bloom"],
+      "default_wallpaper": "alpine-nocturne"
+    },
+    "dawn": {
+      "appearance": "light",
+      "colors": {
+        "canvas": "#faf4ed",
+        "surface": "#fffaf3",
+        "surface_elevated": "#f2e9e1",
+        "text": "#3d3955",
+        "muted": "#575279",
+        "line": "#848099",
+        "accent": "#814e4c",
+        "on_accent": "#faf4ed",
+        "focus": "#3a3144",
+        "danger": "#7e4555",
+        "warning": "#754f1a",
+        "success": "#34595f",
+        "ansi": [
+          "#3d3955", "#874a5c", "#386067", "#754f1a",
+          "#286983", "#655576", "#814e4c", "#575279",
+          "#4a4667", "#915a68", "#4c7177", "#80632e",
+          "#417085", "#6e617e", "#8c5e5b", "#696488"
+        ]
+      },
+      "wallpapers": ["first-bloom", "alpine-nocturne"],
+      "default_wallpaper": "first-bloom"
+    }
+  },
+  "wallpapers": {
+    "alpine-nocturne": {
+      "file": "alpine-nocturne.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Alpine Nocturne · Original alpine print © 2026 CrowbarOS contributors · Redistribute with NOTICES"
+    },
+    "first-bloom": {
+      "file": "first-bloom.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "First Bloom · Original alpine print © 2026 CrowbarOS contributors · Redistribute with NOTICES"
+    }
+  }
+}
