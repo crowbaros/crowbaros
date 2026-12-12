@@ -124,10 +124,18 @@ fn wait(child: &mut Child, timeout: Duration) -> Result<ExitStatus, String> {
 
 /// The login keyring, as the session bus tells of it.
 fn login(as_person: &dyn Fn(&str) -> Result<Command, String>) -> Result<Login, String> {
-    let mut command = as_person(DBUS_SEND)?;
-    command.args(locked_query());
-    let (status, output) =
-        run(command, None, true, TIMEOUT).map_err(|e| format!("The session bus did not answer: {e}"))?;
+    let deadline = Instant::now() + TIMEOUT;
+    let query = || {
+        let mut command = as_person(DBUS_SEND)?;
+        command.args(locked_query());
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        run(command, None, true, remaining).map_err(|e| format!("The session bus did not answer: {e}"))
+    };
+    let (mut status, mut output) = query()?;
+    let no_reply = !status.success() && output.starts_with("Error org.freedesktop.DBus.Error.NoReply:");
+    if no_reply && Instant::now() < deadline {
+        (status, output) = query()?;
+    }
     login_from(status.success(), &output)
 }
 
@@ -155,6 +163,61 @@ pub(crate) fn unlock(as_person: &dyn Fn(&str) -> Result<Command, String>, passwo
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    const DISCONNECTED: &str = "echo 'Error org.freedesktop.DBus.Error.NoReply: Message recipient disconnected from message bus without replying' >&2; exit 1";
+    const LOCKED: &str = "echo 'variant boolean true'";
+    const UNLOCKED: &str = "echo 'variant boolean false'";
+
+    fn scripted_unlock(steps: &[(&str, &str)]) -> Result<(), String> {
+        let calls = Cell::new(0);
+        let result = unlock(
+            &|program| {
+                let (expected, script) = steps[calls.get()];
+                assert_eq!(program, expected);
+                calls.set(calls.get() + 1);
+                let mut command = Command::new("/bin/sh");
+                command.args(["-c", script]);
+                Ok(command)
+            },
+            b"",
+        );
+        assert_eq!(calls.get(), steps.len(), "{result:?}");
+        result
+    }
+
+    #[test]
+    fn a_disconnected_keyring_is_queried_again_without_repeating_the_unlock() {
+        scripted_unlock(&[
+            (DBUS_SEND, DISCONNECTED),
+            (DBUS_SEND, LOCKED),
+            (DAEMON, "cat >/dev/null"),
+            (DBUS_SEND, DISCONNECTED),
+            (DBUS_SEND, UNLOCKED),
+        ])
+        .unwrap();
+    }
+
+    #[test]
+    fn a_keyring_that_stays_unreachable_or_refuses_the_query_is_left_alone() {
+        let error = scripted_unlock(&[(DBUS_SEND, DISCONNECTED), (DBUS_SEND, DISCONNECTED)]).unwrap_err();
+        assert!(error.contains("NoReply"));
+        let refused = "echo 'Error org.freedesktop.DBus.Error.AccessDenied: denied' >&2; exit 1";
+        let error = scripted_unlock(&[(DBUS_SEND, refused)]).unwrap_err();
+        assert!(error.contains("AccessDenied"));
+    }
+
+    #[test]
+    fn a_keyring_that_reports_locked_after_a_disconnect_stays_locked() {
+        let error = scripted_unlock(&[
+            (DBUS_SEND, LOCKED),
+            (DAEMON, "cat >/dev/null"),
+            (DBUS_SEND, DISCONNECTED),
+            (DBUS_SEND, LOCKED),
+        ])
+        .unwrap_err();
+        assert_eq!(error, "its password is not the login's");
+    }
 
     fn reply(value: &str) -> String {
         format!(
