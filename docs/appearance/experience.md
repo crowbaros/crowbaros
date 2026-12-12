@@ -1,0 +1,158 @@
+# Use and customize the desktop
+
+[Appearance](README.md) · [Visual choices](design.md) · [How settings combine](architecture.md#which-value-wins)
+
+## Choose
+
+Open the palette button in the bar. The **Quick Theme Switcher** opens
+centered over the work in front of you, with the current theme selected.
+A horizontal row shows the desktop in each theme. Favorites and recent
+choices are easy to reach. Type to search. Use Left and Right to try a
+theme, Down to browse its wallpapers and Up to return. **Customize** opens
+Appearance with the current trial intact.
+
+- Moving through the row changes the shell, frames and participating apps.
+  Skip intermediate frames when the person moves quickly. A slow image
+  from a previous choice must never replace the current one.
+- Enter keeps the choice. Escape or dismissal drops the trial and restores
+  focus. Opening and closing without changing anything leaves no history.
+- Existing personal locks remain visible. A trial with the person's photo
+  pinned shows that photo. **See theme defaults** compares the author's
+  version without clearing any locks.
+- Apps that require a config write or restart wait until Apply. Show those
+  limits in the preview. If nothing matches a search, keep the trial and
+  offer **Clear search**.
+
+Proposed shortcuts are **Super+Shift+T** for themes, **Super+Shift+B** for
+backgrounds and **Super+Shift+A** for Appearance. Preserve the
+[existing close gesture](../../compositor/src/input/keys.rs) on Super+W
+with any modifiers, including Shift. Test these and the separate recovery
+gesture in Fulcrum before publishing them as working shortcuts.
+
+## Customize
+
+**Studio Settings → Appearance** opens on a large desktop preview, the
+active theme and variant, then the installed gallery. Show the real active
+name even when a personal adjustment or Studio Mode changes what it draws.
+Keep common choices near the preview. Reveal the rest where they apply.
+
+| Section | Decisions the person can make |
+| --- | --- |
+| Themes | Choose a theme, style and variant, favorite it, reset it or open it in Theme Studio |
+| Wallpapers | Browse, drop an image, set a solid color, change fit or follow the theme |
+| Colors | Choose an accent, inspect linked colors, turn on high contrast or neutral Studio Mode |
+| Typography | Choose a pairing or edit interface and monospace fonts, size and weight |
+| Windows & effects | Set corners, borders, shadows, opacity, blur, density, motion and effects budget |
+| Bar & dock | Set height, size, shape, spacing, icon treatment and transparency |
+| Icons & cursors | Choose packs, folder colors, cursor and size |
+| Applications | Set a visual preference per app and inspect integration status |
+| Profiles & automation | Save a combination, see what changes it and pause rules |
+| History | Compare, restore, pin or remove saved appearances |
+
+A changed setting shows its source and offers **Use inherited value**.
+**Lock across themes** keeps a particular value everywhere. **Reset theme**
+clears personal adjustments to that theme and preserves global locks.
+Switching back recalls the last variant, wallpaper and adjustments.
+**Save as new theme** collects shareable choices and shows private or
+unlicensed assets excluded from export.
+
+Use Undo and Redo within a draft. **Apply** records the whole edit once.
+Closing a dirty editor offers **Keep editing** and **Discard**. Preserve
+the draft on a failed save, name the affected setting and offer a retry.
+If another writer changed the same value, show both choices before saving.
+A changed value elsewhere stays intact.
+
+**Customize desktop** gives the same controls a second entry point.
+Select the bar, a frame, the dock, wallpaper or Agent drawer to open its
+inspector. Highlight the affected part. Keep Apply, Cancel and Save as theme
+reachable by keyboard. A trusted ask takes precedence and cannot be inspected.
+
+### Wallpapers and time of day
+
+Choosing a personal picture in Viewer, Files or Settings pins it across
+theme changes. Show **Follow theme wallpaper** beside the pin. Choosing
+a theme background remembers it for that theme. If pinned, offer to release
+the pin before replacing the picture. Cycling and rotation respect the pin.
+
+Support per-display choices, fit, fill, stretch, center and tile, brightness,
+dimming and blur. Remember display assignments locally. Losing a display
+must leave the others usable. Rotation, time-of-day artwork and deriving
+an accent from each image are opt-in. A locked accent always wins.
+
+**Automatic** can switch variants by clock time or sunrise and sunset.
+Use a location the person chooses for solar times. Offer fixed times when
+it is unavailable. Show which variants exist. Keep a single-variant theme
+as authored until the person picks a paired alternative or creates one.
+
+### Applications and profiles
+
+CrowbarOS apps follow the desktop by default. Offer **Follow desktop**,
+**Always dark**, **Always light**, **Specific theme** and **Leave unchanged**
+where supported. An existing personal config starts untouched. Explain
+which changes work live, which need a restart and which are unavailable.
+
+A profile saves a named combination. For example, Work uses compact Nord,
+Evening uses Warm Paper with a dim photo and Presentation uses larger type.
+Preview the differences before applying. A profile never rewrites the
+underlying theme or global locks.
+
+A rule may use time, day, sunrise or sunset, display connection, power
+source or app launch. Show the next change, the winning rule and a pause
+control. Give rules a visible order. Run the first matching rule on a
+transition. A manual choice holds until the next transition. While a
+person edits, defer rules and skip missed changes when they finish.
+An explicit schedule can run unattended. The Agent never invents one.
+
+## Create
+
+Open **Theme Studio** from the switcher, Appearance, Files or the launcher.
+Start empty, duplicate a theme, choose an image with a picker, drop one
+from Files or open an Agent draft. An image yields four local studies.
+**Natural** follows its colors, **Muted** reduces saturation, **Vivid**
+emphasizes accents and **Monochrome** explores tone. Pick a study, change
+the accent, generate a companion variant and name the result.
+
+- The simulator uses representative Files, terminal, Editor, Settings,
+  notification, desktop and Agent scenes. Compare variants side by side
+  or drag a before-and-after divider. Offer a keyboard equivalent.
+- Selecting a color highlights its uses. Inspect linked values before
+  changing them. Unlock any derived role, undo the change or relink it.
+  [Color tools](design.md#color-and-accessibility) explain readability.
+- **Save draft**, **Save as new theme**, **Try on desktop**, **Apply** and
+  **Export** are distinct. Saving a design can leave the active desktop
+  alone. Warn before deleting a custom theme and identify the replacement
+  if it is active. Preserve designs referenced by pinned history.
+- **Theme Gallery** in Theme Studio eventually adds author credit, license,
+  screenshots, app coverage, downloads and **Try**. Keep the installed
+  collection available offline.
+
+## Work with the Agent
+
+| Request | Result |
+| --- | --- |
+| “Switch to Nord.” | Apply the installed theme immediately and offer Undo |
+| “Make this warmer.” | Apply a reversible adjustment and identify what changed |
+| “Show me three warmer versions.” | Present three temporary comparisons with no saved change |
+| “Design a theme from this picture.” | Open an editable draft using the supplied image |
+| “Go back to Friday.” | Look up retained local history, distinguish multiple matches and say if none remain |
+
+Use named actions and the same conflict handling as the controls. A request
+to design or compare grants no additional access to windows or files.
+Use the person's chosen image locally. Offer image generation only through
+a capable harness under the person's sharing choices. The Agent can set
+up a requested rule, which the person can inspect and change in Settings.
+
+## Take it back
+
+History keeps the last 30 committed appearances locally plus permanently
+pinned entries. Label the time, theme and source of a change. Generate
+thumbnails from sample scenes, never screenshots of the person's windows.
+Restore as a fresh change. Offer a comparison when a later edit overlaps
+an Agent change being undone. Show unavailable assets before substitution.
+
+If the desktop becomes unreadable, a Fulcrum-owned gesture or
+`crowbar appearance reset` restores Nullkeel Dark, default fonts and sizes,
+icons, cursor, opaque surfaces and standard frames. Pause appearance rules
+until resumed. Keep accessibility protections, custom themes, profiles and
+history. Bypass incompatible overrides in recovery and let the person
+review them before restoring them.
