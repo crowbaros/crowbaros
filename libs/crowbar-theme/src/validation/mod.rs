@@ -12,7 +12,7 @@ use crowbar_fs::ReadError;
 use files::Bundle;
 use json::Field;
 use serde::{Deserialize, Serialize};
-use std::{fmt, path::Path};
+use std::{collections::BTreeSet, fmt, path::Path};
 
 /// Version of the theme authoring format, independent of saved preferences.
 pub const BUNDLE_SCHEMA_VERSION: u32 = 2;
@@ -160,8 +160,13 @@ fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>) -> Result<ValidationRepor
                 "expected at most 16 backgrounds",
             ));
         }
+        let mut destinations = BTreeSet::new();
         for (index, file) in files.iter().enumerate() {
-            bundle.image("backgrounds", &Field::new(&format!("backgrounds[{index}]"), file))?;
+            let field = Field::new(&format!("backgrounds[{index}]"), file);
+            if !destinations.insert(field.text()?) {
+                return Err(field.invalid("duplicate background file"));
+            }
+            bundle.image("backgrounds", &field)?;
         }
     }
     Ok(ValidationReport {

@@ -52,6 +52,20 @@ fn theme_validate_accepts_a_local_parent_by_flags_or_stdin_and_distinguishes_war
 }
 
 #[test]
+fn positional_theme_paths_resolve_in_the_callers_directory() {
+    let out = std::process::Command::new(env!("CARGO_BIN_EXE_crowbar"))
+        .current_dir(Path::new(EXAMPLES).join("valid"))
+        .env_clear()
+        .args(["theme", "validate", "harbor-amber", "--parent", "harbor/", "--json"])
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "{out:?}");
+    let report: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(report["id"], "harbor-amber");
+    assert_eq!(report["extends"]["id"], "harbor");
+}
+
+#[test]
 fn a_structural_error_names_the_field_and_never_changes_the_installed_theme() {
     let home = TempHome::new("bad-theme");
     let installed = home.xdg_config.join("crowbaros/themes/harbor");

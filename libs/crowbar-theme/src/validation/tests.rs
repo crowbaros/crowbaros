@@ -61,6 +61,17 @@ fn published_schema_and_complete_palette_have_the_same_version_roles_and_limits(
 }
 
 #[test]
+fn documentation_examples_match_the_validated_bundles() {
+    let spec = include_str!("../../../../docs/appearance/theme-spec.md");
+    let mut examples = spec.split("```json\n").skip(1);
+    for name in ["harbor", "harbor-amber"] {
+        let example = examples.next().unwrap().split_once("```").unwrap().0;
+        let manifest = fixture(&format!("valid/{name}/theme.json"));
+        assert_eq!(example, fs::read_to_string(manifest).unwrap());
+    }
+}
+
+#[test]
 fn complete_and_derived_examples_pass_and_low_contrast_is_only_a_warning() {
     let base = fixture("valid/harbor");
     let parent = validate_bundle(&base, None).unwrap();
@@ -121,6 +132,12 @@ fn parent_must_be_the_exact_standalone_release_and_selected_variant() {
     let missing = validate_bundle(&child, Some(dir.path())).unwrap_err();
     assert_eq!(missing.path(), "extends");
     assert!(missing.to_string().contains("harbor@1.0.0 (dark)"));
+    write(dir.path(), &json!([]));
+    rejected(validate_bundle(&child, Some(dir.path())), "parent");
+    let mut recursive = load("valid/harbor-amber/theme.json");
+    recursive["id"] = json!("harbor");
+    write(dir.path(), &recursive);
+    rejected(validate_bundle(dir.path(), Some(&base)), "extends");
     for (key, value, path) in [
         ("id", "other", "extends.id"),
         ("version", "1.0.0+other", "extends.version"),
@@ -244,8 +261,33 @@ fn duplicate_keys_are_rejected_before_maps_can_replace_them() {
 }
 
 #[test]
+fn validation_refuses_linked_directories_even_with_a_trailing_separator_or_dot() {
+    let temp = tempfile::tempdir().unwrap();
+    let link = temp.path().join("link");
+    let base = fixture("valid/harbor");
+    let child = fixture("valid/harbor-amber");
+    symlink(&base, &link).unwrap();
+    for suffix in ["", "/", "/.", "//./"] {
+        let linked = PathBuf::from(format!("{}{suffix}", link.display()));
+        rejected(validate_bundle(&linked, None), "theme.json");
+        rejected(validate_bundle(&child, Some(&linked)), "parent");
+        let real = PathBuf::from(format!("{}{suffix}", base.display()));
+        assert!(validate_bundle(&real, None).is_ok());
+        assert!(validate_bundle(&child, Some(&real)).is_ok());
+    }
+}
+
+#[test]
+fn v1_rejects_a_repeated_background_destination() {
+    let mut input = serde_json::to_value(builtin::nord()).unwrap();
+    input["backgrounds"] = json!(["signal-feather.png", "signal-feather.png"]);
+    rejected(check(&input), "backgrounds[1]");
+}
+
+#[test]
 fn v1_accepts_the_shipped_background_mapping_and_legacy_input_without_changing_preferences() {
     let nord = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../base/desktop/themes/nord");
+    rejected(validate_bundle(&nord, Some(&fixture("valid/harbor"))), "parent");
     let report = validate_bundle(&nord, None).unwrap();
     assert_eq!(report.schema_version, 1);
     assert_eq!(report.id, "nord");

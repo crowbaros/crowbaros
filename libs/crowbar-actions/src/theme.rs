@@ -23,9 +23,11 @@ fn parent_path<'de, D: Deserializer<'de>>(decoder: D) -> Result<Option<PathBuf>,
 pub fn validate(args: &ThemeValidateArgs) -> Result<ValidationReport, ActionError> {
     for (name, path) in [("path", Some(&args.path)), ("parent", args.parent.as_ref())] {
         if let Some(path) = path
-            && (path.as_os_str().is_empty() || path.as_os_str().as_encoded_bytes().contains(&0))
+            && (!path.is_absolute() || path.as_os_str().as_encoded_bytes().contains(&0))
         {
-            return Err(ActionError::invalid_input(format!("{name}: expected a local path")));
+            return Err(ActionError::invalid_input(format!(
+                "{name}: expected an absolute local path"
+            )));
         }
     }
     validate_bundle(&args.path, args.parent.as_deref()).map_err(|error| match &error {
@@ -55,6 +57,9 @@ mod tests {
         assert!(!descriptor.needs_root);
         assert_eq!(descriptor.input_schema["required"], json!(["path"]));
         assert_eq!(descriptor.input_schema["additionalProperties"], false);
+        for name in ["path", "parent"] {
+            assert_eq!(descriptor.input_schema["properties"][name]["pattern"], "^/");
+        }
         let temp = tempfile::tempdir().unwrap();
         let paths = AppearancePaths::in_dir(temp.path().join("config"), temp.path().join("system"));
         let fixtures = Path::new(env!("CARGO_MANIFEST_DIR")).join("../crowbar-theme/tests/fixtures/theme-v2/valid");
@@ -80,6 +85,18 @@ mod tests {
         ] {
             let error = dispatch::run_json("theme", "validate", input, &paths).unwrap_err();
             assert_eq!(error.kind, ErrorKind::InvalidInput);
+        }
+        for (key, input) in [
+            ("path", json!({"path":"themes/harbor"})),
+            ("parent", json!({"path":args.path, "parent":"themes/harbor"})),
+        ] {
+            let error = dispatch::run_json("theme", "validate", input, &paths).unwrap_err();
+            assert_eq!(error.kind, ErrorKind::InvalidInput);
+            assert!(
+                error
+                    .message
+                    .contains(&format!("{key}: expected an absolute local path"))
+            );
         }
         assert!(temp.path().read_dir().unwrap().next().is_none());
     }

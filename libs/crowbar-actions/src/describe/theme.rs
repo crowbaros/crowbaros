@@ -17,8 +17,8 @@ pub(super) fn validate(id: ActionId) -> ActionDescriptor {
             "additionalProperties": false,
             "required": ["path"],
             "properties": {
-                "path": { "type": "string", "minLength": 1, "description": "Local theme folder or JSON manifest." },
-                "parent": { "type": "string", "minLength": 1, "description": "Local v2 folder or manifest named by extends." }
+                "path": { "type": "string", "pattern": "^/", "description": "Absolute local path to a theme folder or JSON manifest." },
+                "parent": { "type": "string", "pattern": "^/", "description": "Absolute local path to the v2 folder or manifest named by extends." }
             }
         }),
         output_schema: json!({

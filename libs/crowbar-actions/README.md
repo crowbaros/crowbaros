@@ -646,7 +646,10 @@ crowbar theme validate "$examples/harbor-amber" --parent "$examples/harbor" --js
 ```
 
 The action takes a required `path` and optional `parent` in `--input`.
-Both are local paths. It reads no installed catalog or personal preferences,
+Both must be absolute local paths in JSON so the Agent can identify a
+bundle independently of the working directory. The command resolves
+relative arguments from the shell's working directory.
+The validator reads no installed catalog or personal preferences,
 fetches no assets and writes nothing. The same action is
 `crowbar_actions::theme::validate` in Rust.
 

@@ -34,6 +34,7 @@ pub(super) fn validate(bundle: &Bundle<'_>, root: &Field<'_>, parent: Option<&Pa
             result => result?,
         };
         let manifest = Field::new("parent", &supplied.manifest);
+        manifest.object()?;
         if manifest.require("schema_version")?.value != BUNDLE_SCHEMA_VERSION {
             return Err(ValidationError::invalid(
                 "parent.schema_version",
@@ -77,6 +78,12 @@ fn check(bundle: &Bundle<'_>, root: &Field<'_>, parent: Option<&Checked>) -> Res
     }
 
     let extends = root.get("extends").map(|field| dependency(&field)).transpose()?;
+    if extends
+        .as_ref()
+        .is_some_and(|pin| pin.id == id && pin.version == version)
+    {
+        return Err(ValidationError::invalid("extends", "a release cannot extend itself"));
+    }
     let inherited = extends.as_ref().map(|pin| selected_parent(pin, parent)).transpose()?;
     let mut export_restrictions = parent.map_or_else(Vec::new, |p| p.report.export_restrictions.clone());
     rights(root, &mut export_restrictions)?;
@@ -166,7 +173,7 @@ fn selected_parent<'a>(pin: &Parent, parent: Option<&'a Checked>) -> Result<&'a 
     let Some(parent) = parent else {
         return Err(ValidationError::invalid(
             "extends",
-            format!("supply parent {pin} with --parent"),
+            format!("supply the local parent {pin}"),
         ));
     };
     if pin.id != parent.report.id {

@@ -116,6 +116,7 @@
     },
     "completeVariant": {
       "$ref": "#/$defs/variant",
+      "dependentRequired": { "default_wallpaper": ["wallpapers"] },
       "required": ["appearance", "colors"],
       "properties": {
         "colors": {
@@ -127,6 +128,7 @@
       }
     },
     "filename": {
+      "description": "The offline validator also limits the UTF-8 encoding to 255 bytes.",
       "type": "string",
       "maxLength": 255,
       "pattern": "^[^.].*$",

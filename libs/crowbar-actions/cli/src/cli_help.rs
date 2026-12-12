@@ -31,7 +31,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ),
         ActionId::ThemeValidate => format!(
             "Usage: crowbar theme validate <path> [--parent <path>] [--json]\n\
-             \x20      crowbar theme validate --input <json|-> [--json]\n\n{}\n",
+             \x20      crowbar theme validate --input <json|-> [--json]\n\n{}\n\nUse absolute paths in JSON input. Command arguments may use relative paths.\n",
             desc.description
         ),
         ActionId::AppsList => format!(

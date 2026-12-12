@@ -22,6 +22,7 @@ pub(super) struct Bundle<'a> {
 
 impl<'a> Bundle<'a> {
     pub(super) fn open(path: &'a Path, prefix: &str) -> Result<Self> {
+        let path = path.components().as_path();
         crowbar_fs::refuse_symlink_ancestors(path)
             .map_err(|_| ValidationError::invalid(prefix, "symbolic links are not allowed"))?;
         let (root, name) = if path.is_dir() {

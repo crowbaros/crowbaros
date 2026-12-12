@@ -423,9 +423,14 @@ fn parse_theme_validate_flags(flags: &[String]) -> Result<Value, ActionError> {
             _ if word.starts_with('-') => return Err(usage()),
             _ => ("path", word),
         };
-        if args.insert(key.to_string(), Value::from(value)).is_some() {
+        if value.is_empty() || args.contains_key(key) {
             return Err(usage());
         }
+        let path = std::path::absolute(value).map_err(|e| ActionError::io(format!("Cannot resolve {key}: {e}")))?;
+        let text = path
+            .to_str()
+            .ok_or_else(|| ActionError::invalid_input(format!("{key}: expected a UTF-8 path")))?;
+        args.insert(key.to_owned(), Value::from(text));
     }
     if !args.contains_key("path") {
         return Err(usage());

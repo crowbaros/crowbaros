@@ -175,10 +175,10 @@ fn required<'a>(map: &'a Map<String, Value>, at: &str) -> Vec<&'a str> {
 }
 
 fn shortest_match(pattern: &str, at: &str) -> String {
-    let body = pattern
+    let anchored = pattern
         .strip_prefix('^')
-        .and_then(|rest| rest.strip_suffix('$'))
-        .unwrap_or_else(|| panic!("{at}: this test writes a string only for a pattern anchored at both ends"));
+        .unwrap_or_else(|| panic!("{at}: this test writes a string only for a pattern anchored at the start"));
+    let body = anchored.strip_suffix('$').unwrap_or(anchored);
     let mut chars = body.chars().peekable();
     let mut text = String::new();
     while let Some(c) = chars.next() {
@@ -193,7 +193,7 @@ fn shortest_match(pattern: &str, at: &str) -> String {
             c
         };
         assert!(
-            one.is_ascii_alphanumeric(),
+            one.is_ascii_alphanumeric() || one == '/',
             "{at}: this test cannot write a string for `{one}` in the pattern {pattern:?}"
         );
         let least = match chars.peek().copied() {
@@ -605,6 +605,7 @@ fn a_recipes_checksum_schema_allows_file_and_field_beside_every_source_and_decod
 #[test]
 fn the_string_written_for_a_pattern_is_its_shortest_match() {
     for (pattern, shortest) in [
+        ("^/", "/"),
         ("^[a-z0-9_-]+$", "a"),
         ("^[A-Za-z0-9][A-Za-z0-9._+~-]*$", "A"),
         ("^0x[0-9a-f]{1,16}$", "0x0"),
