@@ -49,7 +49,9 @@ Agent thread. All the sample controls are illustrations. A dashed outline
 marks keyboard focus. A tinted row with a solid outline and a **Selected**
 label shows selection. The terminal pairs each numbered slot with a swatch
 and text in that ink. The browser, document and video samples keep their
-own light and dark content across palettes.
+own light and dark content across palettes. The shell samples illustrate
+common states with the same palette and type as the other cards. Check the
+live bar, dock and launcher separately when reviewing their layout.
 
 ### Automated checks
 
@@ -65,13 +67,15 @@ The report reads the embedded colors without opening the person's theme
 store. It lists pairs below 4.5:1 for text and 3:1 for focus indicators and
 meaningful edges. It measures the native selection tint after compositing,
 the terminal selection and all 16 ANSI inks, Editor syntax, status colors
-and labels on filled controls. A line is tested as a control boundary even
-when the same color also serves as a decorative divider.
+and labels on filled controls. Each role counts separately. For example, a
+control edge and a terminal selection may use the same colors. The report
+compares unrounded ratios and rounds down to three decimals for display.
 
 The notification samples use 90% opacity over white and black. Full effects
 show the midpoint between the surface and elevated colors. Reduced motion
 shows the end immediately. Missing blur makes the surface opaque. Reduced
-effects do both. High contrast uses opaque black and white. These are static
+effects do both. High contrast uses opaque black and white. An outline keeps
+each card visible against a matching backdrop. These are static
 reference cases for review. They do not exercise compositor rendering,
 change accessibility preferences or draw a trusted ask.
 

@@ -7,13 +7,12 @@ fn main() -> std::process::ExitCode {
         println!("crowbaros-theme-studio {}", env!("CARGO_PKG_VERSION"));
         return std::process::ExitCode::SUCCESS;
     }
-    if args == ["--review-themes"] {
-        println!("{}", crowbaros_theme_studio::review_report());
-        return std::process::ExitCode::SUCCESS;
-    }
-    if !args.is_empty() {
-        let result =
-            crowbar_theme::ThemeStore::for_user().and_then(|store| crowbaros_theme_studio::command(&args, &store));
+    if let Some(command) = args.first() {
+        let result = if command == "--review-themes" {
+            crowbaros_theme_studio::review_command(&args)
+        } else {
+            crowbar_theme::ThemeStore::for_user().and_then(|store| crowbaros_theme_studio::command(&args, &store))
+        };
         return match result {
             Ok(text) => {
                 println!("{text}");

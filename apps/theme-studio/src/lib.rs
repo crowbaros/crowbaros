@@ -39,28 +39,56 @@ pub fn review_report() -> String {
     report
 }
 
+const USAGE: &str = "Usage: --review-themes | --list-themes | --apply-theme ID [BACKGROUND] | --cycle-background | --extract IMAGE NAME dark|light [BACKGROUND ...]";
+
+/// Run the review without requiring a home directory or opening the catalog.
+pub fn review_command(args: &[String]) -> Result<String, String> {
+    if args == ["--review-themes"] {
+        Ok(review_report())
+    } else {
+        Err(USAGE.into())
+    }
+}
+
 /// Headless commands use the same store and bounded image pipeline as the UI.
 pub fn command(args: &[String], store: &ThemeStore) -> Result<String, String> {
     match args.first().map(String::as_str) {
-        Some("--list-themes") if args.len() == 1 => serde_json::to_string_pretty(&store.list_themes()).map_err(|e| e.to_string()),
+        Some("--review-themes") => review_command(args),
+        Some("--list-themes") if args.len() == 1 => {
+            serde_json::to_string_pretty(&store.list_themes()).map_err(|e| e.to_string())
+        }
         Some("--apply-theme") if (2..=3).contains(&args.len()) => {
             let active = apply_theme(store, &args[1], args.get(2).map(String::as_str))?;
             Ok(format!("Applied {}", active.theme_name))
         }
-        Some("--cycle-background") if args.len() == 1 => {
-            Ok(format!("Background: {}", cycle_background(store)?.background.unwrap_or_default()))
-        }
+        Some("--cycle-background") if args.len() == 1 => Ok(format!(
+            "Background: {}",
+            cycle_background(store)?.background.unwrap_or_default()
+        )),
         Some("--extract") if args.len() >= 4 => {
-            let appearance = match args[3].as_str() { "dark" => Appearance::Dark, "light" => Appearance::Light,
-                _ => return Err("Choose dark or light.".into()) };
+            let appearance = match args[3].as_str() {
+                "dark" => Appearance::Dark,
+                "light" => Appearance::Light,
+                _ => return Err("Choose dark or light.".into()),
+            };
             let pixels = images::load(&PathBuf::from(&args[1]))?;
             let candidates = extract::dominant_colors(pixels.as_raw())?;
-            let backgrounds: Vec<_> = std::iter::once(&args[1]).chain(args[4..].iter()).map(PathBuf::from).collect();
-            for path in &backgrounds { images::load(path)?; }
-            let theme = store.save_custom_theme(&args[2], extract::palette_from_accent(candidates[0], appearance), appearance, &backgrounds)?;
+            let backgrounds: Vec<_> = std::iter::once(&args[1])
+                .chain(args[4..].iter())
+                .map(PathBuf::from)
+                .collect();
+            for path in &backgrounds {
+                images::load(path)?;
+            }
+            let theme = store.save_custom_theme(
+                &args[2],
+                extract::palette_from_accent(candidates[0], appearance),
+                appearance,
+                &backgrounds,
+            )?;
             Ok(format!("Saved {}", theme.id))
         }
-        _ => Err("Usage: --review-themes | --list-themes | --apply-theme ID [BACKGROUND] | --cycle-background | --extract IMAGE NAME dark|light [BACKGROUND ...]".into()),
+        _ => Err(USAGE.into()),
     }
 }
 

@@ -100,7 +100,7 @@ impl std::fmt::Display for Contrast {
             "{} on {} · {:.3}:1 (target {:.1}:1)",
             self.role,
             self.ground,
-            self.ratio(),
+            (self.ratio() * 1000.0).floor() / 1000.0,
             self.minimum
         )
     }
@@ -248,6 +248,7 @@ pub fn checks(c: &ThemeColors) -> Vec<Contrast> {
         Contrast::text("Filled label", c.on_accent, "accent", c.accent),
         Contrast::edge("Filled focus", c.on_accent, "accent", c.accent),
         Contrast::edge("Meter", c.focus, "track", c.line),
+        Contrast::edge("Terminal selection", c.line, "canvas", c.canvas),
         Contrast::text("Selected text", c.text, "terminal selection", c.line),
     ]);
     results.extend(ansi(c));

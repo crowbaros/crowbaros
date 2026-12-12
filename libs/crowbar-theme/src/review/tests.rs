@@ -41,6 +41,24 @@ fn the_same_fixed_workspace_covers_the_apps_shell_and_interaction_states() {
     assert!(rows.iter().any(|row| matches!(row, Sample::DarkPage(_))));
     assert!(rows.contains(&Sample::Ansi));
     assert!(rows.contains(&Sample::Button("Stop")));
+    let samples = |title| SCENES.iter().find(|scene| scene.title == title).unwrap().rows;
+    let terminal = samples("Terminal");
+    assert!(terminal.contains(&Sample::Terminal("$ wc -l readings.csv")));
+    assert!(terminal.contains(&Sample::TerminalSelection("128 readings.csv")));
+    let thread = samples("Agent drawer");
+    assert!(thread.contains(&Sample::Muted("You  ·  Check the tide tables for missing days.")));
+    assert!(thread.contains(&Sample::Text("Agent  ·  I found one gap in the March readings.")));
+    let notifications = samples("Notifications");
+    assert!(notifications.contains(&Sample::Status(Status::Success, NOTIFICATION)));
+    assert!(
+        notifications
+            .iter()
+            .any(|row| matches!(row, Sample::Text(body) if body.len() > 64))
+    );
+    assert!(
+        rows.iter()
+            .any(|row| matches!(row, Sample::Button(label) if label.len() > 36))
+    );
     let source: Vec<String> = rows
         .iter()
         .filter_map(|row| match row {
@@ -129,6 +147,14 @@ fn every_variant_measures_text_edges_selection_status_and_code_on_their_actual_g
         }
         assert!(pair(&results, "Filled label", "accent").passes(), "{name}");
         assert_eq!(
+            *pair(&results, "Filled focus", "accent"),
+            Contrast::edge("Filled focus", c.on_accent, "accent", c.accent)
+        );
+        assert_eq!(
+            *pair(&results, "Terminal selection", "canvas"),
+            Contrast::edge("Terminal selection", c.line, "canvas", c.canvas)
+        );
+        assert_eq!(
             *pair(&results, "Meter", "track"),
             Contrast::edge("Meter", c.focus, "track", c.line)
         );
@@ -180,6 +206,8 @@ fn failures_stay_visible_without_rewriting_source_colors_or_rounding_up() {
         ("Focus", "canvas"),
         ("Outline", "canvas selection"),
         ("Filled label", "accent"),
+        ("Filled focus", "accent"),
+        ("Terminal selection", "canvas"),
         ("Warning", "surface"),
         ("Danger", "surface"),
         ("Success", "surface"),
@@ -199,6 +227,9 @@ fn failures_stay_visible_without_rewriting_source_colors_or_rounding_up() {
     assert!(below.ratio() < 4.5 && below.ratio() > 4.495);
     assert!(!below.passes());
     assert!(Contrast::edge("Focus", 0x737874, "white", LIGHT_CONTENT).passes());
+    let borderline = Contrast::text("Text", 0x5f7a8f, "white", LIGHT_CONTENT);
+    assert!(!borderline.passes());
+    assert!(borderline.to_string().contains("4.499:1"));
 }
 
 #[test]

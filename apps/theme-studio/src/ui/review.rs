@@ -265,6 +265,8 @@ fn overlay(sample: Overlay) -> Div {
                         .px_3()
                         .py_2()
                         .rounded(px(RADIUS_PREVIEW))
+                        .border_1()
+                        .border_color(rgb(pair.foreground))
                         .bg(rgb(pair.background))
                         .text_color(rgb(pair.foreground))
                         .child(review::NOTIFICATION),
@@ -296,6 +298,10 @@ mod tests {
         assert_eq!(sheet.title(), first);
         assert!(sheet.key("left"));
         assert_eq!(sheet.variants[sheet.index].1, ThemeColors::studio_neutral());
+        for key in ["home", "end", "pageup", "pagedown"] {
+            assert!(sheet.key(key));
+            assert_eq!(sheet.variants[sheet.index].1, ThemeColors::studio_neutral());
+        }
         assert!(!sheet.key("enter"));
     }
 

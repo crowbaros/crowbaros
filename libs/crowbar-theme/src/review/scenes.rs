@@ -108,7 +108,7 @@ pub const SCENES: &[Scene] = &[
         Shell,
         &[
             Status(Success, NOTIFICATION),
-            Text("Saved 12 maps as a PDF."),
+            Text("Saved 12 maps in the field notes folder for the next harbor inspection."),
             Status(Danger, "Copy failed"),
             Text("Free up space and try again."),
             Button("Dismiss"),
@@ -184,7 +184,7 @@ pub const SCENES: &[Scene] = &[
             Text("Updates  ·  3 available"),
             Meter("Download paused", 64),
             Status(Danger, "Connection lost"),
-            Button("Retry"),
+            Button("Retry the download when the connection returns"),
         ],
     ),
     scene(
