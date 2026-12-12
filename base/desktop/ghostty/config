@@ -1,0 +1,29 @@
+config-file = ../crowbaros/ghostty.conf
+
+font-family = "JetBrainsMono Nerd Font"
+font-family = "IBM Plex Mono"
+font-style = Regular
+font-size = 9
+
+gtk-single-instance = true
+window-theme = ghostty
+window-padding-x = 14
+window-padding-y = 14
+confirm-close-surface = false
+resize-overlay = never
+
+cursor-style = "block"
+cursor-style-blink = false
+
+shell-integration-features = no-cursor
+
+keybind = shift+insert=paste_from_clipboard
+keybind = control+insert=copy_to_clipboard
+keybind = shift+enter=csi:13;2u
+keybind = alt+shift+enter=csi:13;4u
+keybind = super+control+shift+alt+down=resize_split:down,100
+keybind = super+control+shift+alt+up=resize_split:up,100
+keybind = super+control+shift+alt+left=resize_split:left,100
+keybind = super+control+shift+alt+right=resize_split:right,100
+
+mouse-scroll-multiplier = 0.95

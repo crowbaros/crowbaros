@@ -4,7 +4,7 @@ use super::{MAX_JSON_BYTES, ThemeStore, atomic_write, backgrounds::copy_backgrou
 use crate::{
     ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors,
     builtin::is_builtin_id,
-    generators::{render_foot_ini, render_gtk_css, render_gtk_settings},
+    generators::{render_foot_ini, render_ghostty, render_gtk_css, render_gtk_settings},
     preferences::AppearancePreferences,
     slugify, validate_filename, validate_slug,
 };
@@ -115,6 +115,10 @@ impl ThemeStore {
                 .as_bytes(),
             )?;
         }
+        atomic_write(
+            &self.config_dir.join("ghostty.conf"),
+            render_ghostty(&active).as_bytes(),
+        )?;
         let gtk_css = render_gtk_css(&active);
         atomic_write(&self.xdg_config_dir.join("gtk-3.0/colors.css"), gtk_css.as_bytes())?;
         atomic_write(&self.xdg_config_dir.join("gtk-4.0/colors.css"), gtk_css.as_bytes())?;

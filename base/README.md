@@ -582,6 +582,17 @@ through a read-only request to the launcher, and Studio Settings keeps its
 preferences in the person's home. The compositor has no animations, so Studio
 Settings saves the motion preference and says it has no effect here.
 
+Foot remains the default terminal. Base puts a starter configuration in
+`~/.config/ghostty/config` for anyone who installs Ghostty from Void. It
+prefers JetBrainsMono Nerd Font and falls back to the IBM Plex Mono that
+Base ships. The configuration includes `../crowbaros/ghostty.conf`, which
+starts with Nullkeel Dark and follows the desktop theme and Studio Mode.
+Remove the `config-file` line to choose colors independently.
+
+Ghostty runs in single-instance mode so the appearance actions can ask the
+running app to reload over the session bus. A standalone instance such as
+`ghostty -e` can pick up the colors with Ctrl+Shift+Comma.
+
 ## The portal
 
 Apps written for a Linux desktop ask `xdg-desktop-portal` how the desktop

@@ -22,7 +22,7 @@ surfaces, and focus/lines reach 3:1. Existing named palettes keep their colors.
 
 Bundles live in `/usr/share/crowbaros/themes/` or
 `$XDG_CONFIG_HOME/crowbaros/themes/<slug>/` (default `~/.config`). Applying
-writes `current-theme.json`, compatible `appearance.json`, foot and GTK
+writes `current-theme.json`, compatible `appearance.json`, Foot, Ghostty, and GTK
 colors, GTK 3's dark preference, and bounded wallpaper pixels. Existing
 foot/GTK entry configurations are preserved; new ones include the generated
 theme files. Apps with existing custom configurations can include
