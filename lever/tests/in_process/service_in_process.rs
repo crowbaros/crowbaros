@@ -12612,9 +12612,7 @@ fn a_wait_left_on_an_archived_thread_ends_and_starts_nothing() {
     assert_ne!(svc.poll_timeout_ms(), 0, "Lever spins on an archived thread's wait");
 }
 
-#[test]
-fn a_cancelled_capture_send_leaves_nothing_a_threads_message_could_lift_a_stop_with() {
-    let dir = TempDir::new();
+fn display_for_wait(dir: &TempDir) -> FakeShareFulcrum {
     let fulcrum = FakeShareFulcrum::start(&dir.0);
     fulcrum.set_display_capture(
         "Virtual-1",
@@ -12624,17 +12622,15 @@ fn a_cancelled_capture_send_leaves_nothing_a_threads_message_could_lift_a_stop_w
             "data_base64": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg=="
         }),
     );
-    let (mut svc, handle, mut log, db_path) =
-        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
-    let out = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "hello" }), &mut log);
-    let tid = out.reply.unwrap()["thread"].as_str().unwrap().to_string();
-    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-wait-2", "ask-first");
-    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
-    Store::open(&db_path, unix_now())
+    fulcrum
+}
+
+fn stop_with_hourly_wait(svc: &mut Service, log: &mut Log, db_path: &std::path::Path, tid: &str) {
+    Store::open(db_path, unix_now())
         .unwrap()
         .insert_wait(&crowbar_lever::store::WaitRecord {
             id: "w-0123456789ac".into(),
-            thread_id: tid.clone(),
+            thread_id: tid.to_string(),
             kind: "time".into(),
             spec: r#"{"every":3600}"#.into(),
             what: "Every hour".into(),
@@ -12649,8 +12645,21 @@ fn a_cancelled_capture_send_leaves_nothing_a_threads_message_could_lift_a_stop_w
             created_at: unix_now(),
         })
         .unwrap();
-    svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
-    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+    svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), log);
+    assert_eq!(first_wait_held(svc, log), "stop");
+}
+
+#[test]
+fn a_cancelled_capture_send_leaves_nothing_a_threads_message_could_lift_a_stop_with() {
+    let dir = TempDir::new();
+    let fulcrum = display_for_wait(&dir);
+    let (mut svc, handle, mut log, db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let out = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "hello" }), &mut log);
+    let tid = out.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "ses-wait-2", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+    stop_with_hourly_wait(&mut svc, &mut log, &db_path, &tid);
 
     fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
     let send = json!({
@@ -12669,6 +12678,69 @@ fn a_cancelled_capture_send_leaves_nothing_a_threads_message_could_lift_a_stop_w
     };
     let out = svc.handle_request_from(2, false, false, Some(from_thread), &send, &mut log);
     assert!(out.reply.is_none(), "the reply waits on the capture");
+    let eff = wait_capture(&mut svc, &mut log);
+    let sent = eff.replies.iter().find(|r| r.peer_id == 2).expect("the send's reply");
+    assert_eq!(sent.message["reply"], "sent", "{}", sent.message);
+    assert_eq!(
+        first_wait_held(&mut svc, &mut log),
+        "stop",
+        "a thread lifted the person's Stop"
+    );
+
+    svc.shutdown(&mut log).unwrap();
+    drop(fulcrum);
+}
+
+#[test]
+fn a_send_that_waits_for_history_and_then_a_capture_keeps_the_original_caller() {
+    let dir = TempDir::new();
+    let fulcrum = display_for_wait(&dir);
+    let (mut svc, handle, mut log, db_path) =
+        build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let tid = "t-0123456789ac".to_string();
+    let now = unix_now();
+    Store::open(&db_path, now)
+        .unwrap()
+        .create_discovered_thread(
+            &tid,
+            "Terminal",
+            "/tmp",
+            Some("fake"),
+            Some("Fake"),
+            "terminal",
+            "ask-first",
+            now,
+            now,
+        )
+        .unwrap();
+    stop_with_hourly_wait(&mut svc, &mut log, &db_path, &tid);
+
+    fulcrum.grant_visual(&tid, "display", "Virtual-1", "once");
+    let send = json!({
+        "op": "send", "thread": tid, "text": "look at the screen",
+        "shares": [{ "kind": "display", "scope": "once", "target": "Virtual-1" }]
+    });
+    let from_thread = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: Some(1),
+    };
+    let out = svc.handle_request_from(2, false, false, Some(from_thread), &send, &mut log);
+    assert!(out.reply.is_none(), "the reply waits on history");
+    drive_harness_start(&mut svc, &mut log, &tid);
+    handle.push_event(HarnessEvent::Initialized);
+    svc.on_harness_readable(&mut log);
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::LoadSessionHistory { .. }))
+    );
+    handle.push_event(HarnessEvent::HistoryLoaded {
+        thread_id: tid.clone(),
+        history: SessionHistory::default(),
+        catalog: None,
+    });
+    assert!(svc.on_harness_readable(&mut log).replies.is_empty());
     let eff = wait_capture(&mut svc, &mut log);
     let sent = eff.replies.iter().find(|r| r.peer_id == 2).expect("the send's reply");
     assert_eq!(sent.message["reply"], "sent", "{}", sent.message);
