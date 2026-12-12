@@ -6385,6 +6385,27 @@ fn queued_share_cleared_across_lever_restart_adds_explicit_note_instead_of_silen
 }
 
 #[test]
+fn a_drawer_send_before_the_next_reconnect_gets_a_socket_from_the_restarted_fulcrum() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    svc.handle_request(1, false, false, &json!({ "op": "status" }), &mut log);
+    drop(fulcrum);
+    svc.on_wake(&mut log);
+    assert!(svc.fulcrum_wayland_fd().is_none());
+    let _restarted = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let sent = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "look" }), &mut log);
+    let reply = sent.reply.unwrap();
+    let tid = reply["thread"].as_str().unwrap();
+    assert_eq!(handle.spawns(), 0);
+    drive_harness_start(&mut svc, &mut log, tid);
+    assert!(handle.wayland_displays().iter().any(|(thread, display)| {
+        thread.as_deref() == Some(tid) && display.as_ref().is_some_and(|path| path.exists())
+    }));
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
     let dir = TempDir::new();
     let sock = dir.0.join("late-fulcrum.sock");

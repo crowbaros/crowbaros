@@ -538,6 +538,9 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
         "ambient push should omit displays: {ctx_ev}"
     );
     assert_eq!(text_of(&evs), "seen");
+    assert!(lever.log_text().contains(&format!(
+        "could not create Wayland socket for {tid}: Fulcrum refused to create thread Wayland socket: unused"
+    )));
     fulcrum_thread.join().unwrap();
 
     let rec = resume(&mut surface, &tid);
@@ -736,15 +739,26 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
 
 #[test]
 fn a_drawer_send_while_fulcrum_stalls_holds_no_other_thread_and_carries_what_fulcrum_pushed() {
-    drawer_send_while_fulcrum_stalls(true);
+    drawer_send_while_fulcrum_stalls(DrawerSocket::Existing);
 }
 
 #[test]
 fn a_new_drawer_thread_waiting_for_its_wayland_socket_does_not_interrupt_another_thread() {
-    drawer_send_while_fulcrum_stalls(false);
+    drawer_send_while_fulcrum_stalls(DrawerSocket::Timeout);
 }
 
-fn drawer_send_while_fulcrum_stalls(existing_thread: bool) {
+#[test]
+fn a_new_drawer_thread_gets_its_socket_when_fulcrum_recovers_mid_stream() {
+    drawer_send_while_fulcrum_stalls(DrawerSocket::Delayed);
+}
+
+enum DrawerSocket {
+    Existing,
+    Delayed,
+    Timeout,
+}
+
+fn drawer_send_while_fulcrum_stalls(socket: DrawerSocket) {
     let dir = TempDir::new();
     let uid = my_uid();
     let fulcrum = FakeFulcrum::start(
@@ -787,7 +801,7 @@ fn drawer_send_while_fulcrum_stalls(existing_thread: bool) {
     let mut surface = handshake(&lever.surface);
     let mut person = handshake(&lever.person);
 
-    let existing = existing_thread.then(|| {
+    let existing = matches!(socket, DrawerSocket::Existing).then(|| {
         let (tid, first) = send(&mut surface, None, "what is open?");
         let evs = turn_events(&mut surface, &tid, first);
         assert!(evs.iter().any(|ev| ev["event"] == "turn-context"), "{evs:?}");
@@ -820,6 +834,9 @@ fn drawer_send_while_fulcrum_stalls(existing_thread: bool) {
                 let sent = send(&mut surface, existing.as_deref(), "and now?");
                 drawer_reply_took = Some(asked.elapsed());
                 drawer_turn = Some(sent);
+            } else if arrivals.len() == 9 && matches!(socket, DrawerSocket::Delayed) {
+                assert_eq!(harness_env()[crowbar_ipc::root_helper::ENV_THREAD_ID], other_tid);
+                fulcrum.set_stall_manager(false);
             }
         }
         if frame["event"] == "done" {
@@ -840,7 +857,13 @@ fn drawer_send_while_fulcrum_stalls(existing_thread: bool) {
 
     let (drawer_tid, turn) = drawer_turn.unwrap();
     let evs = turn_events(&mut surface, &drawer_tid, turn);
-    if !existing_thread {
+    if matches!(socket, DrawerSocket::Delayed) {
+        assert_eq!(
+            harness_env()["WAYLAND_DISPLAY"],
+            fulcrum.thread_socket_path(&drawer_tid).to_str().unwrap()
+        );
+    }
+    if matches!(socket, DrawerSocket::Timeout) {
         let env = harness_env();
         assert_eq!(env[crowbar_ipc::root_helper::ENV_THREAD_ID], drawer_tid);
         assert_eq!(env.get("WAYLAND_DISPLAY"), Some(&serde_json::Value::Null));

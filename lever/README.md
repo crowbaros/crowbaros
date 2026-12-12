@@ -367,12 +367,12 @@ redraws the record on reconnect. A surface message's desktop context is the
 one Fulcrum last pushed on Lever's own connection, so Lever does not wait on
 Fulcrum to attach it, and telling Fulcrum a turn ended does not wait for its
 answer. When a harness needs a new Wayland socket, only its thread waits for
-Fulcrum to make one. If Fulcrum refuses or a second passes without an answer,
-Lever logs the failure and starts the harness without `WAYLAND_DISPLAY`.
-An attached share still holds Lever while Fulcrum reads what is shared. With Fulcrum
-unavailable, or before Fulcrum sends its first snapshot, a new surface message
-has no desktop context; it does not reuse a snapshot from an earlier
-connection.
+Fulcrum to make one. Lever allows one second, including any reconnect. If
+Fulcrum refuses or the deadline passes, Lever logs the failure and starts the
+harness without `WAYLAND_DISPLAY`. An attached share still holds Lever while
+Fulcrum reads what is shared. With Fulcrum unavailable, or before it sends
+its first snapshot, a new surface message has no desktop context. Lever
+discards the previous connection's snapshot.
 
 ### The Agent's workspace
 

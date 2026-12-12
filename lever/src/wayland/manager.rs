@@ -284,7 +284,6 @@ pub(super) fn refresh_tree_watch_scales(
 
 struct OpeningSocket {
     object_id: u32,
-    deadline: Instant,
     reply: Option<Result<PathBuf, SocketCreateError>>,
 }
 
@@ -327,6 +326,7 @@ pub enum TreeBridgeEvent {
 pub struct FulcrumWaylandManager {
     socket_path: PathBuf,
     conn: Option<ManagerConn>,
+    socket_deadlines: HashMap<String, Instant>,
     last_connect_attempt: Option<Instant>,
     reconnect_generation: u64,
 }
@@ -356,6 +356,7 @@ impl FulcrumWaylandManager {
         Self {
             socket_path,
             conn: None,
+            socket_deadlines: HashMap::new(),
             last_connect_attempt: None,
             reconnect_generation: 0,
         }
@@ -434,7 +435,7 @@ impl FulcrumWaylandManager {
         if let Some(ref mut conn) = self.conn {
             return Ok(conn);
         }
-        let mut raw = RawWayland::connect(&self.socket_path, deadline)
+        let mut raw = RawWayland::connect_nonblocking(&self.socket_path, deadline)
             .map_err(|e| format!("Could not connect to Fulcrum Wayland socket: {e}"))?;
         let sync_id = raw.alloc_id();
         raw.send(
@@ -809,14 +810,14 @@ impl FulcrumWaylandManager {
     }
 
     pub(crate) fn socket_wait(&self, thread_id: &str) -> Duration {
-        let Some(socket) = self.conn.as_ref().and_then(|c| c.opening.get(thread_id)) else {
+        if let Some(conn) = &self.conn
+            && conn.opening.get(thread_id).is_none_or(|socket| socket.reply.is_some())
+        {
             return Duration::ZERO;
-        };
-        if socket.reply.is_some() {
-            Duration::ZERO
-        } else {
-            socket.deadline.saturating_duration_since(Instant::now())
         }
+        self.socket_deadlines
+            .get(thread_id)
+            .map_or_default(|deadline| deadline.saturating_duration_since(Instant::now()))
     }
 
     fn discard_opening_socket(&mut self, object: u32) {
@@ -831,6 +832,7 @@ impl FulcrumWaylandManager {
     }
 
     pub(crate) fn cancel_socket_request(&mut self, thread_id: &str) {
+        self.socket_deadlines.remove(thread_id);
         if let Some(conn) = self.conn.as_mut()
             && let Some(socket) = conn.opening.remove(thread_id)
         {
@@ -843,8 +845,15 @@ impl FulcrumWaylandManager {
             return Poll::Pending;
         }
         self.drain_events();
+        let now = Instant::now();
+        let deadline = self.socket_deadlines.remove(thread_id).unwrap_or(now + timeout);
         let Some(conn) = self.conn.as_mut() else {
-            return Poll::Ready(Err("Lever has no connection to Fulcrum".into()));
+            if now >= deadline {
+                return Poll::Ready(Err(SocketCreateError::timeout().into_message()));
+            }
+            self.last_connect_attempt = None;
+            self.socket_deadlines.insert(thread_id.to_string(), deadline);
+            return Poll::Pending;
         };
         if let Some(socket) = conn.opening.remove(thread_id) {
             let reply = socket.reply.unwrap_or_else(|| Err(SocketCreateError::timeout()));
@@ -867,17 +876,14 @@ impl FulcrumWaylandManager {
         if let Some(path) = Self::live_socket(conn, thread_id) {
             return Poll::Ready(Ok(path));
         }
-        let now = Instant::now();
+        if now >= deadline {
+            return Poll::Ready(Err(SocketCreateError::timeout().into_message()));
+        }
         match Self::request_socket(conn, thread_id) {
             Ok(object_id) => {
-                conn.opening.insert(
-                    thread_id.to_string(),
-                    OpeningSocket {
-                        object_id,
-                        deadline: now + timeout,
-                        reply: None,
-                    },
-                );
+                self.socket_deadlines.insert(thread_id.to_string(), deadline);
+                conn.opening
+                    .insert(thread_id.to_string(), OpeningSocket { object_id, reply: None });
                 Poll::Pending
             }
             Err(err) => {
@@ -1013,6 +1019,7 @@ impl FulcrumWaylandManager {
     }
 
     pub(crate) fn shutdown(&mut self) {
+        self.socket_deadlines.clear();
         self.conn = None;
     }
 
