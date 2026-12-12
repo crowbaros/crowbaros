@@ -60,6 +60,7 @@ enum Picture {
     BuiltIn,
     Pixels(wallpaper::Info),
     Unreadable {
+        file: bool,
         device: u64,
         inode: u64,
         changed: (i64, i64),
@@ -73,6 +74,7 @@ impl Picture {
             Ok(Some(info)) => Ok(Self::Pixels(info)),
             Err(_) => match fs::symlink_metadata(paths.custom_wallpaper_path()) {
                 Ok(meta) => Ok(Self::Unreadable {
+                    file: paths.custom_wallpaper_path().is_file(),
                     device: meta.dev(),
                     inode: meta.ino(),
                     changed: (meta.ctime(), meta.ctime_nsec()),
@@ -111,6 +113,14 @@ impl AppearanceRevision {
 
     pub fn uses_builtin_wallpaper(&self) -> bool {
         self.picture == Picture::BuiltIn
+    }
+
+    pub(crate) fn legacy_appearance(&self) -> super::Appearance {
+        let present = matches!(
+            self.picture,
+            Picture::Pixels(_) | Picture::Unreadable { file: true, .. }
+        );
+        super::Appearance::from_preferences(&self.saved().cloned().unwrap_or_default(), present)
     }
 
     pub(super) fn check(&self, current: &Self, fields: &[AppearanceField]) -> Result<(), AppearanceError> {

@@ -72,6 +72,8 @@ fn replacing_an_existing_personal_photo_delivers_a_new_revision() {
     let (start, _) = load_for_edit(&paths).unwrap();
     set_personal_wallpaper(&paths, &start, 1, 1, &[1; 4]).unwrap();
     let (first, _) = load_for_edit(&paths).unwrap();
+    assert!(!start.legacy_appearance().custom_wallpaper);
+    assert!(first.legacy_appearance().custom_wallpaper);
     let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
     set_personal_wallpaper(&paths, &first, 1, 1, &[2; 4]).unwrap();
     let snapshot = watcher.wait_change(Duration::from_secs(2)).unwrap();

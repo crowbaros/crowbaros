@@ -231,11 +231,9 @@ fn commit_preferences(
             ),
         }
     };
-    let custom_wallpaper = paths.custom_wallpaper_path().is_file();
-
     let (revision, _) = read_locked(paths)?;
     Ok(SaveResult {
-        appearance: Appearance::from_preferences(revision.preferences(), custom_wallpaper),
+        appearance: revision.legacy_appearance(),
         revision,
         active_theme,
         custom_wallpaper_warning,

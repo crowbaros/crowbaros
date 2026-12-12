@@ -43,7 +43,6 @@ impl ThemeStore {
         saved_bytes.push(b'\n');
         atomic_write(&self.appearance_path(), &saved_bytes)?;
 
-        // Write current-theme.json after appearance.json so its mtime stays >= appearance.json for load_active().
         let mut active_bytes =
             serde_json::to_vec_pretty(&active).map_err(|e| format!("Failed to serialize active theme: {e}"))?;
         active_bytes.push(b'\n');

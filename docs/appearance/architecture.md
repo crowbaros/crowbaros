@@ -2,25 +2,28 @@
 
 [Appearance](README.md) · [Architecture guide](../architecture.md#patterns-to-follow) · [Theme format](theme-spec.md)
 
-## What needs to change
+## Current save path
 
 The [catalog](../../libs/crowbar-theme/src/store/mod.rs) merges embedded,
 system and personal themes. The active snapshot in `current-theme.json`
 includes a theme ID. A newer `appearance.json` takes precedence, although
 its [preferences](../../libs/crowbar-theme/src/preferences.rs) distinguish
-only three built-in choices. Two different dark themes can compare equal.
+only three built-in choices.
 
 The [Settings save](../../apps/studio-settings/src/pages/appearance.rs)
 uses [`save_checked`](../../libs/crowbar-actions/src/appearance/store.rs)
 to distinguish an explicit built-in selection from a motion or Studio Mode
 edit. [Catalog apply](../../libs/crowbar-actions/src/appearance/themes.rs)
-operates outside that lock. [Viewer](../../apps/viewer/src/wallpaper.rs)
-and catalog apply both populate `wallpaper.rgba`. Its presence alone
-does not establish who chose the picture.
+and [Viewer](../../apps/viewer/src/wallpaper.rs) use the same lock as
+Settings. An [edit revision](../../libs/crowbar-actions/src/appearance/revision.rs)
+includes the catalog ID, selected background and wallpaper identity.
+Changing one dark theme for another or replacing a personal picture
+can conflict with a draft even when the legacy preferences look unchanged.
 
 The [checked save tests](../../libs/crowbar-actions/src/appearance/tests.rs)
-cover a motion edit and a Studio Mode round trip with a custom theme.
-A stale save must also detect a switch between two dark IDs during a draft.
+cover disjoint edits, overlapping fields, damaged artwork and recovery
+after a failed publication. An ordinary write failure can be rolled back.
+Surviving a crash between legacy writes requires the migration below.
 
 ## Ownership
 

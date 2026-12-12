@@ -47,10 +47,9 @@ impl AppearanceSnapshot {
             .as_ref()
             .map(|value| value.saved().cloned())
             .map_err(Clone::clone);
-        let custom_wallpaper = paths.custom_wallpaper_path().is_file();
-        let appearance = preferences
+        let appearance = revision
             .as_ref()
-            .map(|opt| Appearance::from_preferences(&opt.clone().unwrap_or_default(), custom_wallpaper))
+            .map(AppearanceRevision::legacy_appearance)
             .map_err(Clone::clone);
         Self {
             revision,

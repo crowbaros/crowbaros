@@ -1,7 +1,5 @@
 // SPDX-License-Identifier: MIT
-//! Appearance settings action: reading and writing theme, wallpaper, Studio Mode,
-//! and reduced motion atomically across `appearance.json` and `crowbar-theme`,
-//! and applying a theme from the person's catalog with its background.
+//! Shared actions for theme, wallpaper, Studio Mode and reduced motion.
 
 mod ghostty;
 mod pictures;
