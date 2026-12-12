@@ -29,7 +29,7 @@ elif [ -n "${HOME:-}" ] && [ -z "${CHROME_USER_DATA_DIR:-}" ]; then
 else
   system_frame=false
 fi
-if "$system_frame" && [ ! -e "$profile/Default" ]; then
+if "$system_frame" && [ ! -e "$profile/Local State" ] && [ ! -e "$profile/Default" ]; then
   (
     umask 077
     mkdir -p "$profile" && mkdir "$profile/Default" || exit 0

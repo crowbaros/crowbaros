@@ -56,6 +56,13 @@ class ChromiumWrapper(unittest.TestCase):
                 self.assertEqual(self.start(thread=thread).returncode, 0)
                 self.assertEqual(prefs.read_text(), saved)
 
+    def test_an_existing_named_profile_does_not_gain_a_default_profile(self):
+        profile = self.home / '.config/chromium'
+        (profile / 'Profile 1').mkdir(parents=True)
+        (profile / 'Local State').write_text('{"profile":{"last_used":"Profile 1"}}')
+        self.assertEqual(self.start().returncode, 0)
+        self.assertFalse((profile / 'Default').exists())
+
     def test_a_custom_profile_does_not_create_a_default_profile(self):
         custom = self.home / 'custom'
         self.assertEqual(self.start(f'--user-data-dir={custom}').returncode, 0)
