@@ -1,0 +1,94 @@
+{
+  "schema_version": 2,
+  "id": "dusk",
+  "name": "Dusk",
+  "version": "1.0.0",
+  "author": "CrowbarOS contributors",
+  "license": "MIT",
+  "credits": "Original Dusk palettes and city studies for CrowbarOS",
+  "default_variant": "dark",
+  "variants": {
+    "dark": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#131429",
+        "surface": "#1c1e36",
+        "surface_elevated": "#23253f",
+        "text": "#fbf9ff",
+        "muted": "#c3c3de",
+        "line": "#6e6f8f",
+        "accent": "#c8a6ff",
+        "on_accent": "#291447",
+        "focus": "#86dfff",
+        "danger": "#ff8a9e",
+        "warning": "#ffca78",
+        "success": "#85dfb6",
+        "ansi": [
+          "#8989aa", "#f17b91", "#67c69b", "#e8b259",
+          "#8caaff", "#da95dc", "#66c7dd", "#d7d5ed",
+          "#a5a5c4", "#ffabb8", "#a3f3cb", "#ffdf9e",
+          "#bacaff", "#f5b8f3", "#a2ebfd", "#fbf9ff"
+        ]
+      },
+      "wallpapers": ["lilac-exchange", "hillside-local", "rain-delay", "rooftop-choir", "clear-channel"],
+      "default_wallpaper": "lilac-exchange"
+    },
+    "daylight": {
+      "appearance": "light",
+      "colors": {
+        "canvas": "#eeedfa",
+        "surface": "#f8f7ff",
+        "surface_elevated": "#fefdff",
+        "text": "#19182e",
+        "muted": "#535470",
+        "line": "#84849f",
+        "accent": "#6639ac",
+        "on_accent": "#fdfaff",
+        "focus": "#003d68",
+        "danger": "#a82146",
+        "warning": "#805000",
+        "success": "#096448",
+        "ansi": [
+          "#181731", "#97243e", "#11593d", "#704400",
+          "#24468e", "#802d7e", "#075567", "#535371",
+          "#494966", "#ba2552", "#08714f", "#8b5605",
+          "#2e5ab7", "#9a388e", "#006979", "#65657e"
+        ]
+      },
+      "wallpapers": ["rooftop-choir", "hillside-local", "lilac-exchange", "rain-delay", "clear-channel"],
+      "default_wallpaper": "rooftop-choir"
+    }
+  },
+  "wallpapers": {
+    "lilac-exchange": {
+      "file": "lilac-exchange.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Dusk · Lilac Exchange · a riverside skyline at twilight"
+    },
+    "hillside-local": {
+      "file": "hillside-local.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Dusk · Hillside Local · cable cars above the valley"
+    },
+    "rain-delay": {
+      "file": "rain-delay.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Dusk · Rain Delay · city lights through wet glass"
+    },
+    "rooftop-choir": {
+      "file": "rooftop-choir.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Dusk · Rooftop Choir · swifts over a water tower"
+    },
+    "clear-channel": {
+      "file": "clear-channel.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Dusk · Clear Channel · an Ice and Frost navigation light under the bridge"
+    }
+  }
+}
