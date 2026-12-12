@@ -1306,6 +1306,7 @@ fn review_targets_explain_unavailable_instances_without_disclosing_settings() {
         {"id":"off","kind":"acp","name":"Off","program":stub_bin(),"enabled":false},
         {"id":"locked","kind":"acp","name":"Locked","program":stub_bin(),"sensitive_env":["EXAMPLE_SECRET"]},
         {"id":"missing","kind":"acp","name":"Missing","program":dir.0.join("missing")},
+        {"id":"free","kind":"opencode","name":"Free","program":stub_bin(),"config_dir":dir.0.join("free"),"free_hosted_models":true},
         {"id":"signed-out","kind":"opencode","name":"Signed out","program":stub_bin(),"config_dir":dir.0.join("empty")}
     ]});
     write_atomic(&settings, &serde_json::to_vec(&cfg).unwrap());
@@ -1317,6 +1318,7 @@ fn review_targets_explain_unavailable_instances_without_disclosing_settings() {
     turn_events(&mut p, &tid, turn);
     let instances = ask_lever(&mut p, json!({"op":"instances"}));
     assert_eq!(find_instance(&instances, "signed-out")["state"], "not-signed-in");
+    assert_eq!(find_instance(&instances, "free")["state"], "not-signed-in");
     let query = json!({"op":"review-targets","thread":tid});
     let reply = ask_lever(&mut p, query.clone());
     assert_eq!(reply["reply"], "review-targets", "{reply}");
@@ -1326,6 +1328,7 @@ fn review_targets_explain_unavailable_instances_without_disclosing_settings() {
         ("off", "off"),
         ("locked", "locked"),
         ("signed-out", "not-signed-in"),
+        ("free", "catalog-unknown"),
         ("missing", "not-installed"),
         ("alpha", "incompatible-access"),
     ] {
