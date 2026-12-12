@@ -183,12 +183,14 @@ struct PreparedTurn<'a> {
     attached: AttachedSharePayload,
     access: Option<String>,
     pre_resolved_cfg: Option<HarnessConfig>,
-    files: TurnFiles,
+    images: Vec<PreparedImage>,
+    documents: Vec<PreparedDocument>,
     started_at: i64,
 }
 
 struct RecordedTurn<'a> {
     prepared: PreparedTurn<'a>,
+    files: TurnFiles,
     turn: u64,
 }
 
@@ -198,12 +200,13 @@ struct TurnFiles {
 }
 
 impl TurnFiles {
-    fn save(
-        dir: Option<&std::path::Path>,
-        request: &SendRequest,
-        images: &[PreparedImage],
-        documents: &[PreparedDocument],
-    ) -> Result<Self, String> {
+    fn save(dir: Option<&std::path::Path>, turn: &PreparedTurn<'_>) -> Result<Self, String> {
+        let PreparedTurn {
+            request,
+            images,
+            documents,
+            ..
+        } = turn;
         let turn_images = if images.is_empty() {
             request.pre_saved_images.clone()
         } else {
@@ -229,11 +232,11 @@ impl TurnFiles {
         })
     }
 
-    fn remove_fresh(&self, dir: &std::path::Path, request: &SendRequest) {
-        if !request.images.is_empty() {
+    fn remove_fresh(&self, dir: &std::path::Path, turn: &PreparedTurn<'_>) {
+        if !turn.images.is_empty() {
             attachments::remove_attachments(dir, &self.images);
         }
-        if !request.documents.is_empty() {
+        if !turn.documents.is_empty() {
             attachments::remove_document_attachments(dir, &self.documents);
         }
     }
@@ -1701,15 +1704,6 @@ impl Service {
                 return Err(outcome);
             }
         }
-        let files = match TurnFiles::save(
-            self.recorded().attachments_dir(&target.thread_id).as_deref(),
-            request,
-            &prepared_images,
-            &prepared_documents,
-        ) {
-            Ok(files) => files,
-            Err(err) => return Err(turn_write_failed(target.pre_turn_broadcasts, &err, log)),
-        };
         Ok(PreparedTurn {
             origin,
             request,
@@ -1717,7 +1711,8 @@ impl Service {
             attached,
             access,
             pre_resolved_cfg,
-            files,
+            images: prepared_images,
+            documents: prepared_documents,
             started_at,
         })
     }
@@ -1729,7 +1724,11 @@ impl Service {
     ) -> Result<RecordedTurn<'a>, RequestOutcome> {
         let target = &prepared.target;
         let request = prepared.request;
-        let files = &prepared.files;
+        let dir = self.recorded().attachments_dir(&target.thread_id);
+        let files = match TurnFiles::save(dir.as_deref(), &prepared) {
+            Ok(files) => files,
+            Err(err) => return Err(turn_write_failed(prepared.target.pre_turn_broadcasts, &err, log)),
+        };
         let title = target.new_thread.then(|| files.title(&request.text));
         let thread = title.as_deref().map(|title| NewThread {
             title,
@@ -1755,10 +1754,10 @@ impl Service {
             },
             prepared.started_at,
         ) {
-            Ok(turn) => Ok(RecordedTurn { prepared, turn }),
+            Ok(turn) => Ok(RecordedTurn { prepared, files, turn }),
             Err(err) => {
-                if let Some(dir) = self.recorded().attachments_dir(&target.thread_id) {
-                    files.remove_fresh(&dir, request);
+                if let Some(dir) = dir {
+                    files.remove_fresh(&dir, &prepared);
                 }
                 Err(turn_write_failed(prepared.target.pre_turn_broadcasts, &err, log))
             }
@@ -1766,7 +1765,7 @@ impl Service {
     }
 
     fn launch_recorded_turn(&mut self, recorded: RecordedTurn<'_>, log: &mut Log) -> RequestOutcome {
-        let RecordedTurn { prepared, turn } = recorded;
+        let RecordedTurn { prepared, files, turn } = recorded;
         let PreparedTurn {
             origin,
             request,
@@ -1774,7 +1773,6 @@ impl Service {
             attached,
             access,
             pre_resolved_cfg,
-            files,
             ..
         } = prepared;
         let mut broadcasts = std::mem::take(&mut target.pre_turn_broadcasts);

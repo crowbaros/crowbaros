@@ -1979,9 +1979,9 @@ Reply:
 ```
 
 A `sent` reply means Lever has saved the turn. If it cannot save the turn,
-it sends no prompt and removes any snapshots made for that attempt. A
-queued message keeps its saved attachments for the next attempt. If the
-harness fails to start, the same turn ends as `failed`.
+it sends no prompt and tries to remove the snapshots made for that
+attempt. A queued message keeps its saved attachments for the next
+attempt. If the harness fails to start, the same turn ends as `failed`.
 
 A message sent while a turn of the person's works is taken into that turn
 where the harness can steer one, as [the harness](#the-harness) says. The

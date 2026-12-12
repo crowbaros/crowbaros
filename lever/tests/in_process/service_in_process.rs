@@ -13544,6 +13544,49 @@ fn a_refused_turn_commit_starts_nothing_and_removes_only_its_snapshots() {
 }
 
 #[test]
+fn a_refused_turn_commit_keeps_the_existing_mode_and_stop() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    let sent = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({"op":"send","text":"first","mode":"ask-first"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    let tid = sent["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, tid, "s-mode", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, tid, 1);
+    stop_with_hourly_wait(&mut svc, &mut log, &db_path, tid);
+    handle.take_calls();
+
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    refuse_turn_commit(&db);
+    let send = json!({"op":"send","thread":tid,"text":"continue","mode":"full-access"});
+    let out = svc.handle_request(1, false, false, &send, &mut log);
+    assert_eq!(out.reply.unwrap()["code"], "storage-error");
+    assert!(out.broadcasts.is_empty());
+    assert!(handle.take_calls().is_empty());
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+    let mode = || {
+        db.query_row("SELECT mode FROM threads WHERE id = ?1", [tid], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    assert_eq!(mode(), "ask-first");
+
+    db.execute_batch("DROP TRIGGER refuse_turn").unwrap();
+    let out = svc.handle_request(1, false, false, &send, &mut log);
+    assert_eq!(out.reply.unwrap()["turn"], 2);
+    assert_eq!(mode(), "full-access");
+    assert_eq!(first_wait_held(&mut svc, &mut log), serde_json::Value::Null);
+}
+
+#[test]
 fn a_refused_turn_commit_leaves_the_queued_snapshots_for_the_retry() {
     let dir = TempDir::new();
     let mut caps = full_capabilities();
