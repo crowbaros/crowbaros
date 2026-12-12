@@ -70,6 +70,20 @@ fn payload_offset(head: &[u8]) -> Result<u64, String> {
         .ok_or_else(|| "the AppImage's runtime has a broken header".to_string())
 }
 
+pub(crate) fn check_dwarfs(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::FileExt;
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let mut head = [0; 64];
+    file.read_exact_at(&mut head, 0).map_err(|e| e.to_string())?;
+    let mut magic = [0; 6];
+    file.read_exact_at(&mut magic, payload_offset(&head)?)
+        .map_err(|e| e.to_string())?;
+    if &magic != b"DWARFS" {
+        return Err("expected a DwarFS AppImage for the terminal launcher".into());
+    }
+    Ok(())
+}
+
 impl AppImage {
     pub(crate) fn open(path: &Path) -> Result<AppImage, String> {
         let mut file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;

@@ -197,6 +197,16 @@ impl Recipe {
                 }
             }
         }
+        if let Some(desktop) = &self.desktop
+            && let Some(name) = &desktop.terminal
+        {
+            if self.format != Format::Appimage || self.updates_itself || desktop.entry.is_some() {
+                return Err("`desktop.terminal` requires an AppImage without self-updates or `desktop.entry`".into());
+            }
+            if name.trim().is_empty() || name.chars().any(|c| c.is_control() || c == '\\') {
+                return Err("`desktop.terminal` must be a single display name".into());
+            }
+        }
         if let Some(entry) = self.desktop.as_ref().and_then(|d| d.entry.as_deref()) {
             check_file_name(entry).map_err(|e| format!("`desktop.entry`: {e}"))?;
             if !entry.ends_with(".desktop") {

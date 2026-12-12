@@ -432,7 +432,15 @@ impl Record {
 #[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub(crate) struct AppImageRecord {
     pub(crate) file: String,
-    pub(crate) entry: String,
+    #[serde(flatten)]
+    pub(crate) version: AppImageVersion,
+}
+
+#[derive(Debug, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum AppImageVersion {
+    Entry(String),
+    Release(String),
 }
 
 #[cfg(test)]

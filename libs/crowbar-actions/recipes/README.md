@@ -51,16 +51,15 @@ crowbar vendor-apps save --json --input -    # validate and write a custom recip
   folder at a time, and a folder on the way that is a symbolic link is
   refused: it may lead to storage that is not the app's to change.
 - **An app with a window.** An AppImage, or a Debian package whose recipe
-  has a `[desktop]`, gets a launcher entry and icons in the home, which the
-  shell's launcher lists, with the app's own icon, through the launcher
+  has a `[desktop]`, gets a launcher entry in the home and icons when available.
+  The shell lists the app through the launcher
   service's `launcher_entries` request (#459). See
   [An AppImage](#an-appimage) and [A Debian package](#a-debian-package).
 - **List.** Every recipe, CrowbarOS's and the person's own, with whether its
   app is installed, and for an installed app the version the app itself
   prints, from the command its recipe names. An AppImage's is the
   `X-AppImage-Version` its launcher entry gives, read from the AppImage as it
-  is now. The command keeps no count of versions, since an app that updates
-  itself would make it wrong.
+  is now. For a DwarFS terminal the install record gives the release tag.
 - **Update.** For each installed app that does not update itself, it reads
   the latest release and compares the version number in its tag with the one
   the app reports. Where they differ, the release is installed as above. An
@@ -203,7 +202,7 @@ Every key:
 | `description` | yes | One line: what the app is. |
 | `format` | yes | `tarball`: a tar archive compressed with gzip, unpacked into the app's folder. `appimage`: an AppImage, kept whole at a fixed path and mounted with FUSE. `binary`: one program, plain or compressed with zstd, kept in the app's folder under the file's name without `.zst`: `claude.zst` becomes `claude`. A file whose name ends in `.zst` is decompressed by the command itself. `deb`: a Debian package from an apt repository, whose files, and none of its scripts, are unpacked into the app's folder. |
 | `updates_itself` | yes | `true` when the app keeps itself up to date, so `--update` leaves it. |
-| `version` | but for an AppImage | The command that prints the app's version, as a list. Its first word is one of the programs in `links`, or a program the install step makes in `~/.local/bin`. An AppImage's recipe names none: its version is read from its launcher entry. |
+| `version` | but for an AppImage | The command that prints the app's version, as a list. Its first word is one of the programs in `links`, or a program the install step makes in `~/.local/bin`. An AppImage's recipe names none. Its launcher entry or the recorded release tag gives its version. |
 | `origin.github` | one of these four | The GitHub repository the releases come from, `owner/name`. |
 | `origin.url` | | A vendor's own site, for an app not released on GitHub. The release's files are paths under it. |
 | `origin.latest` | with `origin.url` | The file on the site, a path under `origin.url`, that holds the latest version and nothing else. What it holds must be a version, `2.1.30` or `2.1.30-beta.1`; anything else, such as a page from a site that is down, is refused. |
@@ -217,12 +216,13 @@ Every key:
 | `checksum.field` | for `manifest` | Where the SHA-256 is in the manifest, as keys joined by `.`: one for every machine, or a table with one for each machine `assets` names. |
 | `links.<program>` | without `[install]`, but for an AppImage | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. An AppImage's recipe links none: it starts from its launcher entry. |
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
-| `[desktop]` | no | What the app's launcher entry and icons are made from, for an app with a window. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. `desktop.icons`: for a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. |
+| `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the package supplies the launcher entry and icons. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. `desktop.icons`: for a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. |
 | `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. |
 | `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
 
 `{version}` stands for the release's version, its tag on GitHub, in the
 paths under a vendor's site, in `checksum.file`, and in `install.run`.
+In asset names, `{version-no-v}` drops one leading `v` from the tag.
 
 ### The vendor's install step
 
@@ -297,7 +297,18 @@ for what this version installs.
 
 ## An AppImage
 
-T3 Code's recipe:
+[Ghostty](ghostty.toml) comes from the community project
+[pkgforge-dev/ghostty-appimage](https://github.com/pkgforge-dev/ghostty-appimage).
+Run `crowbar vendor-apps install ghostty` to install it and `crowbar vendor-apps update`
+to check for new releases. Its DwarFS image has no usable version in the
+launcher entry. For `desktop.terminal = "Ghostty"`, the installer checks
+the type 2 AppImage header and DwarFS marker, records the release tag, and
+creates a terminal launcher with the system terminal icon. It never mounts
+or executes the image during installation. This option requires
+`updates_itself = false` and excludes `desktop.entry`.
+
+For a SquashFS AppImage, the installer reads the launcher and icons from
+the image. T3 Code's recipe illustrates this path.
 
 ```toml
 description = "T3 Code, a desktop app for coding agents"
@@ -512,7 +523,7 @@ SHA-512, the
 links, what the vendor's install step made, the version command, and the
 recipe's `[remove]`, so the app can be listed and removed with no recipe at
 hand. For an AppImage it
-also records the AppImage's file and its launcher entry's name; for a
+also records the file and either the launcher entry's name or the release tag; for a
 `.deb` it records the installed Debian version; and for either with
 `[desktop]` it records each launcher file it wrote, relative to the home.
 Removing the app removes only those, and only inside

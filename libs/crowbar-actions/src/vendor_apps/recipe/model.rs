@@ -172,6 +172,9 @@ pub struct Desktop {
     /// for the edge, such as `opt/google/chrome/product_logo_{size}.png`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icons: Option<String>,
+    /// Display name for a terminal launcher supplied by the recipe for a DwarFS AppImage.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -421,7 +424,10 @@ impl Recipe {
     /// The name of the file to take for this machine from the release of
     /// this version.
     pub fn asset_of(&self, machine: &str, version: &str) -> Result<String, String> {
-        Ok(with_version(self.asset(machine)?, version))
+        let asset = self
+            .asset(machine)?
+            .replace("{version-no-v}", version.strip_prefix('v').unwrap_or(version));
+        Ok(with_version(&asset, version))
     }
 
     /// Each link's name and the file it points at, for this architecture.

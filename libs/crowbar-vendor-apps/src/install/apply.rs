@@ -5,7 +5,7 @@ use crate::format::appimage::{self, AppImage};
 use crate::journal::{self, Journal};
 use crate::origin::{self, Release};
 use crate::output::Output;
-use crate::store::{AppImageRecord, Lock, Record, STAGED};
+use crate::store::{AppImageRecord, AppImageVersion, Lock, Record, STAGED};
 use crate::{checksum, desktop_entry, digest, fetch, format, launcher, step, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::VendorAppInstallResult;
@@ -138,7 +138,13 @@ struct StagedAppImage {
 /// Moves the checked AppImage into the staged app folder under its fixed
 /// name, runnable, and reads its launcher entry and icons out of it. The
 /// entry is made to start the AppImage where it will be kept.
-fn stage_appimage(cx: &Context, found: &Found, download: &Path, staged: &Path) -> Result<StagedAppImage, String> {
+fn stage_appimage(
+    cx: &Context,
+    found: &Found,
+    tag: &str,
+    download: &Path,
+    staged: &Path,
+) -> Result<StagedAppImage, String> {
     use std::os::unix::fs::PermissionsExt;
     let name = &found.name;
     let file = appimage::file_name(name);
@@ -147,6 +153,20 @@ fn stage_appimage(cx: &Context, found: &Found, download: &Path, staged: &Path) -
     std::fs::rename(download, &path).map_err(|e| format!("cannot move the download into place: {e}"))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("cannot make the AppImage runnable: {e}"))?;
+    if let Some(terminal) = found.recipe.desktop.as_ref().and_then(|d| d.terminal.as_deref()) {
+        appimage::check_dwarfs(&path)?;
+        let text = format!(
+            "[Desktop Entry]\nType=Application\nName={terminal}\nExec=AppRun\nIcon=utilities-terminal\nCategories=System;TerminalEmulator;\n"
+        );
+        let rewritten = desktop_entry::rewrite(&text, &kept_appimage(cx, name), None)?;
+        return Ok(StagedAppImage {
+            record: AppImageRecord {
+                file,
+                version: AppImageVersion::Release(tag.to_owned()),
+            },
+            files: launcher::files(&cx.home, name, rewritten, Vec::new()),
+        });
+    }
     let image = AppImage::open(&path)?;
     let named = found.recipe.desktop.as_ref().and_then(|d| d.entry.as_deref());
     let (entry, text) = image.entry(named)?;
@@ -155,7 +175,10 @@ fn stage_appimage(cx: &Context, found: &Found, download: &Path, staged: &Path) -
     let rewritten = desktop_entry::rewrite(&text, &kept_appimage(cx, name), icon)
         .map_err(|e| format!("the AppImage's launcher entry {entry} is refused: {e}"))?;
     Ok(StagedAppImage {
-        record: AppImageRecord { file, entry },
+        record: AppImageRecord {
+            file,
+            version: AppImageVersion::Entry(entry),
+        },
         files: launcher::files(&cx.home, name, rewritten, icons),
     })
 }
@@ -231,7 +254,7 @@ pub(super) fn put_in_place(
 
     let staged = staging.path.join(STAGED);
     let (appimage, desktop) = if recipe.format == Format::Appimage {
-        let staged = stage_appimage(cx, found, &download, &staged)?;
+        let staged = stage_appimage(cx, found, &release.tag, &download, &staged)?;
         (Some(staged.record), staged.files)
     } else {
         format::unpack(recipe.format, &download, &asset.name, &staged)?;
@@ -354,9 +377,7 @@ pub(super) fn put_in_place(
         let icons = desktop_paths.iter().filter(|p| launcher::is_icon(&cx.home, p)).count();
         let entry = launcher::shown_entry(&cx.home, &desktop_paths).unwrap_or_default();
         match icons {
-            0 => out.out_line(&format!(
-                "Wrote its launcher entry {entry}. The release holds no icon for it."
-            )),
+            0 => out.out_line(&format!("Wrote its launcher entry {entry}. No icon was installed.")),
             n => out.out_line(&format!(
                 "Wrote its launcher entry {entry}, and {n} icons in {}.",
                 cx.home.show(&cx.home.icons())

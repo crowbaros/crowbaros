@@ -582,9 +582,15 @@ through a read-only request to the launcher, and Studio Settings keeps its
 preferences in the person's home. The compositor has no animations, so Studio
 Settings saves the motion preference and says it has no effect here.
 
-Foot remains the default terminal. Base puts a starter configuration in
-`~/.config/ghostty/config` for anyone who installs Ghostty from Void. It
-prefers JetBrainsMono Nerd Font and falls back to the IBM Plex Mono that
+Foot remains the default terminal. Install the community Ghostty AppImage
+with `crowbar vendor-apps install ghostty`, then choose Ghostty in Studio
+Settings to use it for Super+Enter. The recipe checks the download against
+GitHub's SHA-256 digest. Base ships the recipe and a starter configuration
+in `~/.config/ghostty/config`. The settings target Ghostty 1.4, including
+SSH environment integration and the epoll backend. Void's Ghostty 1.1.3
+reports errors for these settings.
+
+The starter configuration prefers JetBrainsMono Nerd Font and falls back to the IBM Plex Mono that
 Base ships. The configuration includes `../crowbaros/ghostty.conf`, which
 starts with Nullkeel Dark and follows the desktop theme and Studio Mode.
 Remove the `config-file` line to choose colors independently.

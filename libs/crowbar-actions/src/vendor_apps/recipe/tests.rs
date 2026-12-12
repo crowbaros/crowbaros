@@ -659,3 +659,29 @@ fn list_all_merges_person_over_shipped_and_collects_warnings() {
     assert_eq!(warnings.len(), 1);
     assert!(warnings[0].contains("broken.toml"));
 }
+
+#[test]
+fn ghostty_uses_the_community_release_for_each_architecture() {
+    let text = include_str!("../../../recipes/ghostty.toml");
+    let recipe = parse(text).unwrap();
+    recipe.check_supported().unwrap();
+    assert_eq!(recipe.format, Format::Appimage);
+    assert_eq!(recipe.origin.github.as_deref(), Some("pkgforge-dev/ghostty-appimage"));
+    assert_eq!(recipe.checksum, Checksum::GithubDigest {});
+    assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
+    for arch in ["aarch64", "x86_64"] {
+        for tag in ["v1.4.0", "1.4.0"] {
+            assert_eq!(
+                recipe.asset_of(arch, tag).unwrap(),
+                format!("Ghostty-1.4.0-{arch}.AppImage")
+            );
+        }
+    }
+    for invalid in [
+        text.replace("false", "true"),
+        text.replace("Ghostty\"", "Ghostty\\nExec=other\""),
+        format!("{text}\nentry = \"other.desktop\""),
+    ] {
+        assert!(parse(&invalid).unwrap_err().contains("desktop.terminal"));
+    }
+}
