@@ -1937,7 +1937,7 @@ fn antigravity_shows_the_command_and_the_warning_on_the_choice_that_carries_it()
             &dir.0,
             &json!({
                 "modes": true, "mode_values": ["default"],
-                "turns": [{"steps": [{
+                "turns": [{"steps": [{"kind":"title","title":"Printing a message"}, {
                     "kind": "ask", "id": "call-1", "title": "Print a message",
                     "raw_input": {"CommandLine": command, "toolSummary": "Short summary"},
                     "options": [
@@ -1982,6 +1982,7 @@ fn antigravity_shows_the_command_and_the_warning_on_the_choice_that_carries_it()
         assert_eq!(events.last().unwrap()["event"], end);
         assert_eq!(stub_heard(&dir.0.join("stub.log")), [option_id]);
         let resumed = ask_lever(&mut peer, json!({"op":"resume","thread":thread}));
+        assert_eq!(resumed["title"], "Printing a message");
         let saved = &resumed["turns"][0]["requests"][0];
         assert_eq!(saved["detail"], command);
         assert_eq!(saved["answers"], request["answers"]);
