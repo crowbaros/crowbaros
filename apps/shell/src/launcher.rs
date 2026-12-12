@@ -124,7 +124,11 @@ impl Launcher {
         } else {
             offset.saturating_sub(PAGE_SIZE)
         };
-        self.selected = next + (self.selected - offset);
+        self.selected = if forward {
+            (self.selected + PAGE_SIZE).min(total - 1)
+        } else {
+            self.selected.saturating_sub(PAGE_SIZE)
+        };
         self.scroll_rows = next as f32;
         cx.notify();
     }
@@ -404,18 +408,20 @@ impl Render for Launcher {
                                             )
                                             .when(is_selected, |d| d.child(icon("arrow", p.focus, 15.)))
                                             .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                                                if this.selected != index {
+                                                if this.offset() == offset && this.selected != index {
                                                     this.selected = index;
                                                     cx.notify();
                                                 }
                                             }))
                                             .on_click(cx.listener(move |this, _, w, cx| {
-                                                this.selected = index;
-                                                this.open(w, cx);
+                                                if this.offset() == offset {
+                                                    this.selected = index;
+                                                    this.open(w, cx);
+                                                }
                                             }))
                                             .when_some(menu_id, |d, id| {
                                                 d.on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                                    if event.is_right_click() {
+                                                    if this.offset() == offset && event.is_right_click() {
                                                         this.selected = index;
                                                         this.menu = Some((id.clone(), event.position()));
                                                         cx.notify();
@@ -759,6 +765,51 @@ mod tests {
         model
             .read_with(cx, |m, _| m.launcher_window.and_then(|w| w.downcast::<Launcher>()))
             .expect("kept launcher window")
+    }
+
+    #[gpui::test]
+    fn launcher_ignores_old_rows_until_redraw_and_pages_to_the_last_app(cx: &mut gpui::TestAppContext) {
+        use gpui::{MouseMoveEvent, PlatformInput, ScrollDelta, ScrollEvent, VisualTestContext, point, px};
+
+        let apps = (0..6)
+            .map(|i| app_entry(&format!("{i}.desktop"), &format!("App {i}")))
+            .collect();
+        let model = test_model(apps, cx);
+        cx.update(|cx| toggle(model.clone(), cx));
+        let handle = kept_handle(&model, cx);
+        let mut window = VisualTestContext::from_window(*handle, cx);
+        window.simulate_resize(gpui::size(px(800.), px(600.)));
+        window.run_until_parked();
+        let position = point(px(400.), px(130.));
+        window.simulate_mouse_move(position, None, Default::default());
+        window.update(|w, cx| {
+            w.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position,
+                    delta: ScrollDelta::Lines(point(0., -3.)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+            w.dispatch_event(
+                PlatformInput::MouseMove(MouseMoveEvent {
+                    position: point(px(401.), px(130.)),
+                    ..Default::default()
+                }),
+                cx,
+            );
+        });
+        cx.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    assert_eq!((view.offset(), view.selected), (1, 1));
+                    view.page(false, 7, cx);
+                    assert_eq!((view.offset(), view.selected), (0, 0));
+                    view.page(true, 7, cx);
+                    assert_eq!((view.offset(), view.selected), (1, 6));
+                })
+                .unwrap();
+        });
     }
 
     #[gpui::test]
