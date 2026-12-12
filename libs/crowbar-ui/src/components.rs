@@ -181,7 +181,7 @@ pub fn action_chip(
         .text_size(px(TEXT_SUPPORTING))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
-        .hover(|s| s.opacity(0.86))
+        .hover(button_hover)
         .child(label)
 }
 
@@ -761,7 +761,7 @@ mod tests {
     use std::cell::Cell;
 
     #[test]
-    fn primary_hover_preserves_the_label_and_focus_contrast() {
+    fn primary_buttons_and_active_chips_keep_their_label_contrast_on_hover() {
         let hover = button_hover(gpui::StyleRefinement::default());
         let opacity = f64::from(hover.opacity.unwrap_or(1.0));
         for theme in crowbar_theme::builtin_themes() {

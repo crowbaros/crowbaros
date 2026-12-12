@@ -36,7 +36,7 @@ has no effect here. The desktop check covers Save, Undo, and the theme kept
 across a reboot.
 
 Changing reduced motion keeps the active theme and background, including a
-theme made in Theme Studio. Studio Mode temporarily shows neutral grays.
+theme made in Theme Studio. Studio Mode keeps window chrome gray and preserves muted status and terminal colors.
 Turn it off to preview the original colors again. Choosing Dark, Light or
 Warm Paper explicitly replaces the installed theme when you save. Choosing
 a built-in wallpaper also applies the built-in preset and clears the

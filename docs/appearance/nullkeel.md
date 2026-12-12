@@ -25,7 +25,9 @@ status hues preserve error, warning, success and diff cues. Switching it off
 restores the catalog ID, palette and background revision.
 
 A personal design that shares a catalog ID takes precedence. Deleting it
-in Theme Studio reveals the built-in design. The three wallpaper controls
+in Theme Studio reveals the built-in design. When the personal design
+is active, the switch restores the installed palette and wallpaper together.
+If the replacement image cannot be read, the personal design stays available. The three wallpaper controls
 in Studio Settings belong to its three theme choices. To change artwork
 and stay on Black, Paper or Mono, use the shell’s Quick Theme Switcher.
 

@@ -8,7 +8,9 @@ Enter an image path and choose **Extract colors**, then pick a candidate accent
 and Dark or Light. The preview shows the generated palette. Enter another
 image path and choose **Add background** to attach more wallpapers (up to 16).
 Name the theme and choose **Save & apply**. The installed list applies themes;
-custom themes offer an inline, two-step Delete action. Tab and Shift+Tab move
+custom themes offer an inline, two-step Delete action. Removing the active
+theme restores the system design with the same ID, or Nullkeel Dark if
+no such design exists. Its wallpaper replaces the removed theme's pixels. Tab and Shift+Tab move
 through controls; Enter or Space activates buttons; Ctrl+Q closes the app.
 Closing an unsaved draft asks Keep editing or Discard & close; Escape keeps
 the draft. This also applies to native window-close requests.

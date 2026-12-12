@@ -256,10 +256,10 @@ impl Studio {
                         crowbaros_theme_studio::apply_theme(&store, &id, None)?.theme_name
                     ),
                     Action::Delete(id) => {
-                        if store.load_active().theme_id == id {
-                            crowbaros_theme_studio::apply_theme(&store, "nullkeel-dark", None)?;
-                        }
-                        store.delete_custom_theme(&id)?;
+                        crowbar_actions::appearance::delete_custom_theme(
+                            &crowbar_actions::appearance::AppearancePaths::from(&store),
+                            &id,
+                        )?;
                         "Theme deleted.".into()
                     }
                     Action::Load(append) => {

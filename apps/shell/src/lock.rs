@@ -445,7 +445,9 @@ impl Render for LockScreen {
                                                 .bg(rgb(accent))
                                                 .text_color(rgb(on_accent))
                                                 .cursor_pointer()
-                                                .hover(move |s| s.border_1().border_color(rgb(on_accent)))
+                                                .border_1()
+                                                .border_color(rgb(accent))
+                                                .hover(move |s| s.border_color(rgb(on_accent)))
                                                 .child(
                                                     div()
                                                         .text_size(px(14.))

@@ -1023,3 +1023,42 @@ fn studio_mode_restores_every_nullkeel_choice_and_its_artwork() {
         }
     }
 }
+
+#[test]
+fn deleting_an_active_override_restores_the_installed_palette_and_pixels_together() {
+    for id in ["nullkeel-dark", "nullkeel-black"] {
+        let fx = Fixture::new("delete-override");
+        let store = fx.paths.theme_store();
+        let name = "signal-feather.png";
+        let mut design = crowbar_theme::builtin_theme(id).unwrap();
+        design.backgrounds = vec![name.into()];
+        let installed = store.system_dir().join(id);
+        let personal = store.user_themes_dir().join(id);
+        for (dir, image) in [(&installed, ONE_ORANGE_PIXEL_PNG), (&personal, ONE_BLUE_PIXEL_PNG)] {
+            fs::create_dir_all(dir.join("backgrounds")).unwrap();
+            fs::write(dir.join("backgrounds").join(name), image).unwrap();
+            fs::write(dir.join("theme.json"), serde_json::to_vec(&design).unwrap()).unwrap();
+            design.colors = crowbar_theme::builtin::nord().colors;
+        }
+        let before = apply_theme(&fx.paths, id, None).unwrap();
+        assert_eq!(wallpaper_pixels(&fx), Some(vec![10, 100, 200, 255]));
+        let replacement = installed.join("backgrounds").join(name);
+        fs::write(&replacement, b"broken").unwrap();
+        assert!(delete_custom_theme(&fx.paths, id).is_err());
+        assert_eq!(store.load_active(), before);
+        assert!(personal.is_dir());
+        assert_eq!(wallpaper_pixels(&fx), Some(vec![10, 100, 200, 255]));
+        fs::write(&replacement, ONE_ORANGE_PIXEL_PNG).unwrap();
+        delete_custom_theme(&fx.paths, id).unwrap();
+        let after = store.load_active();
+        assert_eq!(after.theme_id, id);
+        assert_eq!(after.colors, crowbar_theme::builtin_theme(id).unwrap().colors);
+        assert_eq!(wallpaper_pixels(&fx), Some(vec![200, 100, 10, 255]));
+        assert_ne!(after.background_revision, before.background_revision);
+        assert_eq!(load_identity(&fx.paths).unwrap().selected_background(), Some(name));
+        assert!(!personal.exists());
+        assert!(installed.is_dir());
+        assert!(delete_custom_theme(&fx.paths, id).is_err());
+        assert_eq!(store.load_active(), after);
+    }
+}

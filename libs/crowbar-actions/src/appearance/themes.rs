@@ -126,3 +126,35 @@ pub fn cycle_background(paths: &AppearancePaths) -> Result<ActiveTheme, String> 
         .map_or(0, |i| (i + 1) % theme.backgrounds.len());
     apply_theme(paths, &theme.id, Some(&theme.backgrounds[next]))
 }
+
+/// Delete a personal catalog entry and display its replacement if it is active.
+pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), String> {
+    use rustix::fs::{CWD, RenameFlags, renameat_with};
+
+    let store = paths.theme_store();
+    let folder = store.user_themes_dir().join(id);
+    if !store
+        .get_theme(id)
+        .is_some_and(|t| !t.builtin && t.root_dir.as_ref() == Some(&folder))
+    {
+        return Err("Choose an installed custom theme.".into());
+    }
+    if store.load_active().theme_id != id {
+        return store.delete_custom_theme(id);
+    }
+    crowbar_fs::refuse_symlink_ancestors(&folder).map_err(|e| e.to_string())?;
+    let pending = folder.with_file_name(format!(".removing-{id}"));
+    let move_folder = |from: &Path, to: &Path| renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE);
+    move_folder(&folder, &pending).map_err(|e| format!("Could not set aside the personal theme: {e}"))?;
+    let replacement = if store.get_theme(id).is_some() {
+        id
+    } else {
+        "nullkeel-dark"
+    };
+    if let Err(error) = apply_theme(paths, replacement, None) {
+        move_folder(&pending, &folder)
+            .map_err(|e| format!("{error} Could not restore the personal theme folder: {e}"))?;
+        return Err(error);
+    }
+    std::fs::remove_dir_all(pending).map_err(|e| format!("Theme switched, but the personal files remain: {e}"))
+}
