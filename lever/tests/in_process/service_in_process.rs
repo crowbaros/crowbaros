@@ -13482,6 +13482,15 @@ fn diagram_png() -> String {
     base64::engine::general_purpose::STANDARD.encode(&png)
 }
 
+fn refuse_turn_commit(db: &rusqlite::Connection) {
+    db.execute_batch(
+        "CREATE TABLE required (id INTEGER PRIMARY KEY);
+         CREATE TABLE missing (id INTEGER REFERENCES required(id) DEFERRABLE INITIALLY DEFERRED);
+         CREATE TRIGGER refuse_turn AFTER INSERT ON turns BEGIN INSERT INTO missing VALUES (1); END;",
+    )
+    .unwrap();
+}
+
 #[test]
 fn a_refused_turn_commit_starts_nothing_and_removes_only_its_snapshots() {
     let dir = TempDir::new();
@@ -13489,12 +13498,7 @@ fn a_refused_turn_commit_starts_nothing_and_removes_only_its_snapshots() {
     let document = dir.0.join("notes.txt");
     std::fs::write(&document, "Keep the source.").unwrap();
     let db = rusqlite::Connection::open(&db_path).unwrap();
-    db.execute_batch(
-        "CREATE TABLE required (id INTEGER PRIMARY KEY);
-         CREATE TABLE missing (id INTEGER REFERENCES required(id) DEFERRABLE INITIALLY DEFERRED);
-         CREATE TRIGGER refuse_turn AFTER INSERT ON turns BEGIN INSERT INTO missing VALUES (1); END;",
-    )
-    .unwrap();
+    refuse_turn_commit(&db);
     let status = json!({ "op": "status" });
     let pick = svc.handle_request(1, true, false, &status, &mut log).reply.unwrap()["last_pick"].clone();
     let request = json!({
@@ -13537,6 +13541,76 @@ fn a_refused_turn_commit_starts_nothing_and_removes_only_its_snapshots() {
     let turn = &record["turns"][0];
     assert_eq!(turn["images"][0]["label"], "diagram.png");
     assert_eq!(turn["documents"][0]["name"], "notes.txt");
+}
+
+#[test]
+fn a_refused_turn_commit_leaves_the_queued_snapshots_for_the_retry() {
+    let dir = TempDir::new();
+    let mut caps = full_capabilities();
+    caps.supports_steering = false;
+    caps.supports_prompt_images = true;
+    caps.supports_prompt_documents = true;
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, caps, None);
+    let sent = svc
+        .handle_request(1, true, false, &json!({"op":"send","text":"first"}), &mut log)
+        .reply
+        .unwrap();
+    let tid = sent["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, tid, "s-queue", "ask-first");
+    handle.take_calls();
+    let source = dir.0.join("notes.txt");
+    std::fs::write(&source, "Original").unwrap();
+    let queued = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({
+                "op":"send","thread":tid,"text":"read these",
+                "images":[{"mime_type":"image/png","data_base64": diagram_png()}],
+                "documents":[{"path":source}]
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(queued["reply"], "queued");
+    std::fs::remove_file(source).unwrap();
+
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    refuse_turn_commit(&db);
+    finish_turn(&mut svc, &handle, &mut log, tid, 1);
+    assert!(
+        !handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+    );
+    assert_eq!(
+        std::fs::read_dir(dir.0.join("attachments").join(tid)).unwrap().count(),
+        2
+    );
+    db.execute_batch("DROP TRIGGER refuse_turn").unwrap();
+    svc.on_wake(&mut log);
+    let calls = handle.take_calls();
+    let prompts = calls
+        .iter()
+        .filter_map(|c| match c {
+            RecordedCall::SendPrompt {
+                turn,
+                images,
+                documents,
+                ..
+            } => Some((*turn, images, documents)),
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [(2, images, documents)] = prompts.as_slice() else {
+        panic!("expected one prompt for turn 2")
+    };
+    assert_eq!(images.len(), 1);
+    assert_eq!(documents.len(), 1);
+    assert_eq!(std::fs::read_to_string(&documents[0].path).unwrap(), "Original");
 }
 
 #[test]
