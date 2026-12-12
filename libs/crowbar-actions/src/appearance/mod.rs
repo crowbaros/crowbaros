@@ -5,6 +5,7 @@
 
 mod ghostty;
 mod pictures;
+mod publication;
 mod revision;
 mod store;
 mod themes;

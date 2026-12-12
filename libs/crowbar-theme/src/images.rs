@@ -8,7 +8,12 @@ pub(super) const MAX_FILE: u64 = 64 * 1024 * 1024;
 /// PNG, JPEG, WebP, GIF (first frame), BMP, and TIFF, with EXIF orientation.
 /// Reject special files and bound compressed bytes, dimensions, and decoded memory.
 pub fn load(path: &Path) -> Result<RgbaImage, String> {
-    let bytes = crowbar_fs::read_regular_bounded(path, MAX_FILE).map_err(|e| match e {
+    wallpaper_pixels(read(path)?)
+}
+
+/// Read one bounded source image for decoding or checking a staged selection.
+pub fn read(path: &Path) -> Result<Vec<u8>, String> {
+    crowbar_fs::read_regular_bounded(path, MAX_FILE).map_err(|e| match e {
         crowbar_fs::ReadError::NotFound(_) => {
             "Image not found. Check the path, then choose Extract colors again.".to_string()
         }
@@ -20,7 +25,14 @@ pub fn load(path: &Path) -> Result<RgbaImage, String> {
         crowbar_fs::ReadError::Io(_) => {
             "Cannot open this image. Choose a readable image file, then try again.".to_string()
         }
-    })?;
+    })
+}
+
+/// Decode a bounded source image and size it for the desktop.
+pub fn wallpaper_pixels(bytes: Vec<u8>) -> Result<RgbaImage, String> {
+    if bytes.len() as u64 > MAX_FILE {
+        return Err("Image exceeds 64 MiB.".into());
+    }
     let decoded = decode(bytes)?;
     let scale = (f64::from(wallpaper::MAX_EDGE) / f64::from(decoded.width().max(decoded.height())))
         .min((wallpaper::MAX_PIXELS as f64 / (f64::from(decoded.width()) * f64::from(decoded.height()))).sqrt())

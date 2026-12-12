@@ -72,6 +72,7 @@ mod tests {
         save_in(&paths(tmp.path()), &example(), 0).unwrap();
         let second = fs::read(tmp.path().join(wallpaper::FILE_NAME)).unwrap();
         assert_ne!(info.revision, wallpaper::decode(&second).unwrap().0.revision);
+        assert!(tmp.path().join("appearance.lock").is_file());
         assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
     }
     #[test]

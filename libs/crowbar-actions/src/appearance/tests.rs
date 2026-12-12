@@ -706,11 +706,11 @@ fn apply_theme_takes_a_theme_of_the_persons_own_and_a_background_they_chose() {
     assert_eq!(active.background, None);
     assert_eq!(wallpaper_pixels(&fx), None);
     assert_eq!(
-        cycle_background(&fx.paths),
+        cycle_background(&fx.paths).map_err(|e| e.to_string()),
         Err("This theme has no backgrounds.".to_string())
     );
 
-    assert!(!fx.paths.config_dir().join("appearance.lock").exists());
+    assert!(fx.paths.config_dir().join("appearance.lock").is_file());
 }
 
 #[test]
@@ -831,6 +831,72 @@ fn apply_theme_leaves_studio_mode_and_reduced_motion_as_they_are() {
 }
 
 #[test]
+fn staged_catalog_pixels_cannot_overwrite_a_new_photo_but_merge_other_settings() {
+    let fx = Fixture::new("staged-merge");
+    save_own_themes(&fx);
+    let paths = &fx.paths;
+    let staged = themes::PreparedTheme::stage(paths, Some("fixture"), Some("second.png")).unwrap();
+    set(
+        paths,
+        &AppearanceSetArgs {
+            studio: Some(true),
+            reduced_motion: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let active = staged.commit(paths).unwrap();
+    assert!(active.studio);
+    assert!(!revision(&fx).preferences().reduced_motion);
+    assert_eq!(active.background.as_deref(), Some("second.png"));
+
+    let cycle = themes::PreparedTheme::stage(paths, None, None).unwrap();
+    let pixels = [55, 66, 77, 255];
+    set_personal_wallpaper(paths, &revision(&fx), 1, 1, &pixels).unwrap();
+    let latest = revision(&fx);
+    assert_eq!(
+        cycle.commit(paths).unwrap_err(),
+        AppearanceError::Conflict {
+            fields: vec![AppearanceField::Wallpaper],
+            latest: Box::new(latest.clone())
+        }
+    );
+    assert_eq!(revision(&fx), latest);
+    assert_eq!(wallpaper_pixels(&fx), Some(pixels.to_vec()));
+}
+
+#[test]
+fn the_catalog_rechecks_the_selected_manifest_and_image_at_publication() {
+    let fx = Fixture::new("staged-identity");
+    save_own_themes(&fx);
+    let paths = &fx.paths;
+    let dir = paths.theme_store().user_themes_dir().join("fixture");
+    let start = revision(&fx);
+    for field in [AppearanceField::Wallpaper, AppearanceField::Theme] {
+        let staged = themes::PreparedTheme::stage(paths, Some("fixture"), Some("first.png")).unwrap();
+        if field == AppearanceField::Wallpaper {
+            fs::write(dir.join("backgrounds/first.png"), ONE_ORANGE_PIXEL_PNG).unwrap();
+        } else {
+            let file = dir.join("theme.json");
+            let mut manifest: serde_json::Value = serde_json::from_slice(&fs::read(&file).unwrap()).unwrap();
+            manifest["name"] = "A different design".into();
+            fs::write(file, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        }
+        assert_eq!(
+            staged.commit(paths).unwrap_err(),
+            AppearanceError::Conflict {
+                fields: vec![field],
+                latest: Box::new(start.clone())
+            }
+        );
+        assert_eq!(revision(&fx), start);
+        assert!(!paths.appearance_path().exists());
+        assert!(!paths.theme_store().current_theme_path().exists());
+        assert!(!paths.custom_wallpaper_path().exists());
+    }
+}
+
+#[test]
 fn a_failed_wallpaper_write_cannot_activate_the_staged_theme() {
     let fx = Fixture::new("failed-wallpaper");
     save_own_themes(&fx);
@@ -841,6 +907,63 @@ fn a_failed_wallpaper_write_cannot_activate_the_staged_theme() {
     assert!(apply_theme(&fx.paths, "fixture", Some("second.png")).is_err());
     assert_eq!(fs::read(fx.paths.appearance_path()).unwrap(), saved);
     assert_eq!(fs::read(fx.paths.theme_store().current_theme_path()).unwrap(), active);
+}
+
+#[test]
+fn the_last_failed_removal_restores_both_legacy_files_or_their_absence() {
+    for prior in [false, true] {
+        let fx = Fixture::new("rollback-theme");
+        save_own_themes(&fx);
+        let paths = &fx.paths;
+        if prior {
+            apply_theme(paths, "fixture", Some("first.png")).unwrap();
+            fs::remove_file(paths.custom_wallpaper_path()).unwrap();
+        }
+        fs::create_dir(paths.custom_wallpaper_path()).unwrap();
+        let files = || {
+            let mut entries = fs::read_dir(paths.config_dir())
+                .unwrap()
+                .map(|entry| entry.unwrap().path())
+                .filter(|p| p.is_file() && !p.ends_with("appearance.lock"))
+                .map(|p| {
+                    (
+                        p.clone(),
+                        p.metadata().unwrap().modified().unwrap(),
+                        fs::read(p).unwrap(),
+                    )
+                })
+                .collect::<Vec<_>>();
+            entries.sort();
+            entries
+        };
+        let before = files();
+        let old = revision(&fx);
+        assert!(apply_theme(paths, "plain", None).is_err());
+        assert_eq!(files(), before);
+        assert_eq!(revision(&fx), old);
+    }
+}
+
+#[test]
+fn the_same_held_lock_excludes_catalog_settings_and_personal_writes() {
+    let fx = Fixture::new("held-lock");
+    save_own_themes(&fx);
+    let paths = &fx.paths;
+    let expected = revision(&fx);
+    let staged = themes::PreparedTheme::stage(paths, Some("fixture"), None).unwrap();
+    let lock = revision::lock(paths).unwrap();
+    std::thread::scope(|scope| {
+        let theme = scope.spawn(move || staged.commit(paths).unwrap_err());
+        let photo = scope.spawn(|| set_personal_wallpaper(paths, &expected, 1, 1, &[0; 4]).unwrap_err());
+        let restore = scope.spawn(|| restore_wallpaper(paths, &expected).unwrap_err());
+        let settings = scope
+            .spawn(|| save_checked(paths, expected.preferences(), &expected, Unchanged, &NoAnimations).unwrap_err());
+        for writer in [theme, photo, restore, settings] {
+            assert_eq!(writer.join().unwrap().kind(), ErrorKind::Conflict);
+        }
+    });
+    drop(lock);
+    assert_eq!(revision(&fx), expected);
 }
 
 #[test]
@@ -865,7 +988,7 @@ fn apply_theme_refuses_a_path_or_a_stranger_and_writes_nothing() {
         ),
     ] {
         assert_eq!(
-            apply_theme(&fx.paths, id, background),
+            apply_theme(&fx.paths, id, background).map_err(|e| e.to_string()),
             Err(refusal.to_string()),
             "{id} {background:?}"
         );
