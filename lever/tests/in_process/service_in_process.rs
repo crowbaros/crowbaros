@@ -12498,6 +12498,150 @@ fn notify(svc: &mut Service, log: &mut Log, app: &str) {
 }
 
 #[test]
+fn a_failed_wait_turn_commit_keeps_the_event_for_exactly_one_turn_after_restart() {
+    for repeat in [false, true] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+        let tid = set_wait_between_turns(
+            &mut svc,
+            &handle,
+            &mut log,
+            &dir.0,
+            json!({"on":"notification_arrived","repeat":repeat}),
+        );
+        let db = rusqlite::Connection::open(&db_path).unwrap();
+        refuse_turn_commit(&db);
+        db.execute_batch(
+            "CREATE TRIGGER no_reinsert BEFORE INSERT ON waits
+             BEGIN SELECT RAISE(ABORT, 'still full'); END;
+             CREATE TRIGGER no_rewind BEFORE UPDATE OF turns ON waits WHEN NEW.turns < OLD.turns
+             BEGIN SELECT RAISE(ABORT, 'still full'); END;",
+        )
+        .unwrap();
+        handle.take_calls();
+        notify(&mut svc, &mut log, "Editor");
+        let woke = svc.on_wake(&mut log);
+        assert!(!woke.broadcasts.iter().any(|b| b.message["event"] == "message"));
+        assert!(
+            !handle
+                .take_calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::SendPrompt { .. }))
+        );
+        assert!(svc.poll_timeout_ms() > 0);
+        drop(svc);
+        let pending: i64 = db
+            .query_row(
+                "SELECT count(*) FROM waits WHERE pending LIKE '%Editor%' AND turns = 0 AND fired = '[]'",
+                [],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(pending, 1, "repeat={repeat}");
+        db.execute_batch("DROP TRIGGER refuse_turn; DROP TRIGGER no_reinsert; DROP TRIGGER no_rewind;")
+            .unwrap();
+
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        let woke = svc.on_wake(&mut log);
+        let message = woke
+            .broadcasts
+            .iter()
+            .find(|b| b.message["event"] == "message")
+            .unwrap();
+        assert_eq!(message.message["origin"], "wait");
+        assert!(message.message["wait"].is_string());
+        assert_eq!(message.message["turn"], 2);
+        drive_init_and_session(&mut svc, &handle, &mut log, &tid, "watch", "full-access");
+        let calls = handle.take_calls();
+        let mut prompts = calls.iter().filter(|c| matches!(c, RecordedCall::SendPrompt { .. }));
+        assert!(
+            matches!(prompts.next(), Some(RecordedCall::SendPrompt { turn: 2, text, .. }) if text.contains("Editor"))
+        );
+        assert!(prompts.next().is_none());
+        drop(svc);
+
+        let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+        let woke = svc.on_wake(&mut log);
+        assert!(!woke.broadcasts.iter().any(|b| b.message["event"] == "message"));
+        assert_eq!(handle.spawns(), 0);
+        let record = svc
+            .handle_request(1, false, false, &json!({"op":"resume","thread":tid}), &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(record["turns"].as_array().unwrap().len(), 2);
+        assert_eq!(record["turns"][1]["origin"], "wait");
+        assert_eq!(record["turns"][1]["state"], "interrupted");
+        let waits = svc
+            .handle_request(1, false, false, &json!({"op":"waits"}), &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(waits["waits"].as_array().unwrap().len(), usize::from(repeat));
+        if repeat {
+            assert_eq!(waits["waits"][0]["turns"], 1);
+        }
+    }
+}
+
+#[test]
+fn a_wait_follows_queued_input_and_carries_its_origin_on_insert() {
+    let dir = TempDir::new();
+    let mut caps = full_capabilities();
+    caps.supports_steering = false;
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, caps, None);
+    let tid = set_wait_between_turns(
+        &mut svc,
+        &handle,
+        &mut log,
+        &dir.0,
+        json!({"on":"notification_arrived"}),
+    );
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    db.execute_batch(
+        "CREATE TABLE observed (turn INTEGER, origin TEXT);
+         CREATE TRIGGER remember_origin AFTER INSERT ON turns
+         BEGIN INSERT INTO observed VALUES (NEW.turn_number, NEW.origin); END;",
+    )
+    .unwrap();
+    handle.take_calls();
+    for (text, reply) in [("work", "sent"), ("next", "queued")] {
+        let out = svc.handle_request(
+            1,
+            false,
+            false,
+            &json!({"op":"send","thread":tid,"text":text}),
+            &mut log,
+        );
+        assert_eq!(out.reply.unwrap()["reply"], reply);
+    }
+    notify(&mut svc, &mut log, "Editor");
+    svc.on_wake(&mut log);
+    for turn in [2, 3] {
+        finish_turn(&mut svc, &handle, &mut log, &tid, turn);
+        svc.on_wake(&mut log);
+    }
+    let prompts: Vec<_> = handle
+        .take_calls()
+        .into_iter()
+        .filter_map(|c| match c {
+            RecordedCall::SendPrompt { turn, text, .. } => Some((turn, text)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(prompts.len(), 3);
+    assert_eq!(prompts[1], (3, "next".into()));
+    assert_eq!(prompts[2].0, 4);
+    assert!(prompts[2].1.contains("Editor"));
+    let origins = db
+        .prepare("SELECT origin FROM observed ORDER BY turn")
+        .unwrap()
+        .query_map([], |r| r.get::<_, Option<String>>(0))
+        .unwrap()
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(origins, [None, None, Some("wait".into())]);
+}
+
+#[test]
 fn a_nonmatching_or_held_notification_allows_sleep_after_one_pass() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
