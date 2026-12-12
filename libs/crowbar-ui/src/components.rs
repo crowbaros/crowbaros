@@ -21,6 +21,10 @@ pub enum ButtonVariant {
     Danger,
 }
 
+fn button_hover(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    style.underline()
+}
+
 /// Whether `event` is a fresh, unmodified Enter or Space press that should activate a focused control.
 ///
 /// Key-repeat events (`is_held == true`) are ignored so holding Enter/Space cannot fire a button
@@ -98,12 +102,12 @@ pub fn button<'a>(
             .border_color(rgb(if focused { palette.on_accent } else { palette.accent }))
             .bg(rgb(palette.accent))
             .text_color(rgb(palette.on_accent))
-            .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.85))),
+            .when(enabled, |d| d.cursor_pointer().hover(button_hover)),
         ButtonVariant::Secondary => base
             .border_color(rgb(if focused { palette.focus } else { palette.line }))
             .bg(rgb(palette.surface))
             .text_color(rgb(palette.text))
-            .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.85))),
+            .when(enabled, |d| d.cursor_pointer().hover(button_hover)),
         ButtonVariant::Ghost => base
             .border_color(if focused {
                 rgb(palette.focus).into()
@@ -113,14 +117,14 @@ pub fn button<'a>(
             .text_color(rgb(palette.text))
             .when(enabled, |d| {
                 d.cursor_pointer()
-                    .hover(move |s| s.bg(rgb(palette.surface)).opacity(0.9))
+                    .hover(move |s| s.bg(rgb(palette.surface)).underline())
             }),
         ButtonVariant::Danger => {
             let on_danger = palette.on_danger();
             base.border_color(rgb(if focused { on_danger } else { palette.danger }))
                 .bg(rgb(palette.danger))
                 .text_color(rgb(on_danger))
-                .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)))
+                .when(enabled, |d| d.cursor_pointer().hover(button_hover))
         }
     };
 
@@ -177,7 +181,7 @@ pub fn action_chip(
         .text_size(px(TEXT_SUPPORTING))
         .font_weight(FontWeight::SEMIBOLD)
         .cursor_pointer()
-        .hover(|s| s.opacity(0.86))
+        .hover(button_hover)
         .child(label)
 }
 
@@ -755,6 +759,21 @@ mod tests {
     use super::*;
     use gpui::{Context, Entity, KeyUpEvent, Keystroke, TestAppContext, VisualTestContext};
     use std::cell::Cell;
+
+    #[test]
+    fn primary_buttons_and_active_chips_keep_their_label_contrast_on_hover() {
+        let hover = button_hover(gpui::StyleRefinement::default());
+        let opacity = f64::from(hover.opacity.unwrap_or(1.0));
+        for theme in crowbar_theme::builtin_themes() {
+            let p = UiPalette::from_theme(&theme);
+            for ground in [p.canvas, p.surface, p.surface_elevated] {
+                let fill = crowbar_theme::mix(ground, p.accent, opacity);
+                let ink = crowbar_theme::mix(ground, p.on_accent, opacity);
+                let ratio = crowbar_theme::contrast_ratio(ink, fill);
+                assert!(ratio >= 4.5, "{} on {ground:06x}: {ratio}", theme.id);
+            }
+        }
+    }
 
     struct ButtonHost {
         enabled_handle: FocusHandle,

@@ -54,6 +54,10 @@ pub(crate) fn layout_for(width: f32) -> Layout {
     }
 }
 
+pub(crate) fn primary_focus(p: Palette) -> u32 {
+    p.on_accent
+}
+
 /// A colour `t` of the way from `a` to `b`.
 pub(crate) fn mix(a: u32, b: u32, t: f32) -> u32 {
     crowbar_theme::mix(a, b, f64::from(t))
@@ -318,6 +322,14 @@ mod tests {
     use super::{Layout, ago, layout_for, middle_ellipsis, mix, thread_matches};
 
     #[test]
+    fn primary_focus_is_visible_inside_the_folder_button() {
+        for (id, palette) in crate::theme::nullkeel_palettes() {
+            let ink = super::primary_focus(palette);
+            assert!(crowbar_theme::contrast_ratio(ink, palette.accent) >= 3.0, "{id}");
+        }
+    }
+
+    #[test]
     fn a_thread_is_found_by_any_words_of_its_title_or_folder() {
         let (title, folder) = ("Set Chrome as the default browser", "/home/crowbar/Code/crowbaros");
         assert!(thread_matches(title, folder, ""));
@@ -371,11 +383,7 @@ mod tests {
         use super::accent_ink;
         use crate::theme::{Palette, Preferences, Theme};
 
-        for theme in [Theme::Dark, Theme::Light, Theme::WarmPaper] {
-            let p = Palette::for_preferences(&Preferences {
-                theme,
-                ..Preferences::default()
-            });
+        for (theme, p) in crate::theme::nullkeel_palettes() {
             let ink = accent_ink(p);
             let chip_bg = mix(p.surface, ink, if p.is_dark() { 0.14 } else { 0.09 });
             let row_bg = mix(p.elevated(), ink, if p.is_dark() { 0.10 } else { 0.08 });
@@ -394,10 +402,12 @@ mod tests {
             }
         }
 
-        let light = Palette::for_preferences(&Preferences {
+        let mut light = Palette::for_preferences(&Preferences {
             theme: Theme::Light,
             ..Preferences::default()
         });
+        light.ui.accent = 0x49d7e8;
         assert!(crowbar_theme::contrast_ratio(light.accent, light.elevated()) < 4.5);
+        assert!(crowbar_theme::contrast_ratio(accent_ink(light), light.elevated()) >= 4.5);
     }
 }

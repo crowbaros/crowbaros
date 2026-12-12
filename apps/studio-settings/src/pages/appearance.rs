@@ -67,6 +67,10 @@ impl PendingSave {
     }
 }
 
+fn choice_hover(style: gpui::StyleRefinement) -> gpui::StyleRefinement {
+    style.underline()
+}
+
 impl AppearanceState {
     fn new(paths: AppearancePaths, live_theme: theme::LiveTheme, read: ReadState) -> Self {
         Self {
@@ -418,7 +422,7 @@ impl AppearancePage {
             .when(focus, gpui::Styled::border_dashed)
             .bg(rgb(p.surface))
             .cursor_pointer()
-            .hover(|s| s.opacity(0.86))
+            .hover(choice_hover)
             .child(
                 div()
                     .h(px(72.))
@@ -521,7 +525,7 @@ impl AppearancePage {
             .when(focus, gpui::Styled::border_dashed)
             .bg(rgb(p.surface))
             .cursor_pointer()
-            .hover(|s| s.opacity(0.86))
+            .hover(choice_hover)
             .child(preview)
             .child(
                 div()
@@ -915,6 +919,17 @@ mod tests {
         assert!(!state.previewing);
         assert!(!state.has_unsaved_edits());
         assert_eq!(state.draft.theme, Theme::Dark);
+    }
+
+    #[test]
+    fn hovered_choice_borders_stay_legible_on_light_canvas() {
+        let hover = super::choice_hover(gpui::StyleRefinement::default());
+        let opacity = f64::from(hover.opacity.unwrap_or(1.0));
+        for theme in [Theme::Light, Theme::WarmPaper, Theme::Dark] {
+            let c = theme.builtin().colors;
+            let line = crowbar_theme::mix(c.canvas, c.line, opacity);
+            assert!(crowbar_theme::contrast_ratio(line, c.canvas) >= 3.0, "{theme:?}");
+        }
     }
 
     #[test]

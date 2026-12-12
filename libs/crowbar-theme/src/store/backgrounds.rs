@@ -36,7 +36,8 @@ impl ThemeStore {
     /// 1. `theme.root_dir/backgrounds/<bg>`
     /// 2. `<system_dir>/<theme.id>/backgrounds/<bg>`
     /// 3. `/usr/share/crowbaros/themes/<theme.id>/backgrounds/<bg>`
-    /// 4. Where [`builtin_background_path`] finds it, under either of its names
+    /// 4. In a checkout, the embedded theme’s bundle under Base
+    /// 5. Where [`builtin_background_path`] finds it, under either of its names
     pub fn resolve_background_path(&self, theme: &Theme, bg: Option<&str>) -> Option<PathBuf> {
         validate_slug(&theme.id).ok()?;
         let filename = match bg {
@@ -68,6 +69,16 @@ impl ThemeStore {
             .join(filename);
         if installed_theme_bg.is_file() {
             return Some(installed_theme_bg);
+        }
+
+        if theme.root_dir.is_none() && is_builtin_id(&theme.id) {
+            let bundle = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../base/desktop/themes")
+                .join(&theme.id);
+            let candidate = bundle.join("backgrounds").join(filename);
+            if candidate.is_file() && contained(&candidate, &bundle) {
+                return Some(candidate);
+            }
         }
 
         builtin_background_path(filename, ShellAssetName::OwnThenShipped)

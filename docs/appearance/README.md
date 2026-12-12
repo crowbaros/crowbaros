@@ -28,7 +28,7 @@ who only wants a new wallpaper can stop there.
 ## What exists
 
 The [theme library](../../libs/crowbar-theme/README.md) and
-[shipped catalog](../../base/desktop/themes/) supply seven themes.
+[shipped catalog](../../base/desktop/themes/) include the full [Nullkeel family](nullkeel.md) and Warm Paper.
 [Theme Studio](../../apps/theme-studio/README.md) extracts colors from
 an image and saves a theme. The [shell](../../apps/shell/README.md) can
 switch installed themes and cycle backgrounds. [Studio Settings](../../apps/studio-settings/README.md)

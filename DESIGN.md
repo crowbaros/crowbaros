@@ -8,23 +8,28 @@ colors:
   steel: "#6D8191"
   frost: "#D8E5EC"
   secondary-text: "#A8BAC7"
-  dark-line: "#364957"
+  dark-line: "#667781"
+  dark-focus: "#79EAFA"
   light-canvas: "#F4F7F9"
   light-surface: "#EAF0F3"
   light-secondary-text: "#3E515D"
-  light-line: "#B2C2CC"
-  light-focus: "#086A78"
+  light-line: "#748695"
+  light-accent: "#086A78"
+  light-on-accent: "#FFFFFF"
+  light-focus: "#003C48"
   paper-canvas: "#F7F2E8"
   paper-surface: "#EAE3D7"
   paper-text: "#211F1C"
-  paper-secondary-text: "#5C564B"
-  paper-line: "#BCB3A3"
-  paper-focus: "#526C6C"
+  paper-secondary-text: "#585246"
+  paper-line: "#8C8071"
+  paper-accent: "#476765"
+  paper-on-accent: "#FCF9F2"
+  paper-focus: "#243934"
   studio-background: "#111111"
   studio-surface: "#212121"
   studio-text: "#E5E5E5"
   studio-secondary-text: "#B8B8B8"
-  studio-line: "#555555"
+  studio-line: "#767676"
 typography:
   title:
     fontFamily: "Manrope"
@@ -157,7 +162,8 @@ Under the [vision](docs/archive/substrate-vision/VISION.md), this system has a w
 
 The [Appearance design plan](docs/appearance/design.md) extends Nullkeel
 into a collection of themes and independent styles. The measurements and
-three choices below describe the reference implementation. Preserve
+three choices below describe Studio Settings. The [Nullkeel catalog](docs/appearance/nullkeel.md)
+also offers Black, Paper and Mono in the shell and Theme Studio. Preserve
 its default identity, contrast, focus and selection cues as the catalog
 grows. The [trusted surfaces](#trusted-surfaces) keep their own appearance.
 
@@ -167,11 +173,11 @@ The five Nullkeel brand colors retain their established names and values. Suppor
 
 ### Primary
 
-**Ice** marks selected navigation, enabled primary actions and active switches. It pairs with **Void** on filled controls. **Light Focus** and **Paper Focus** deepen the selection/focus border against pale surfaces without recoloring the brand accent. Studio resolves both accent and focus to **Studio Text**, and uses **Studio Background** for text on the accent.
+**Ice** marks selected navigation, enabled primary actions and active switches on Dark. It pairs with **Void** on filled controls. Light and Warm Paper use darker teal fills and pale labels. Each has a separate focus ink for outlines, meter fills and code. Studio resolves both accent and focus to **Studio Text**, and uses **Studio Background** for text on the accent.
 
 ### Neutral
 
-**Void** and **Abyss** separate the Dark content plane from chrome and controls. **Frost** and **Secondary Text** supply readable text. **Steel** remains an approved decorative brand color; native Studio Settings does not use it for text. The Light and Paper palettes retain distinct cool and warm grounds. Studio uses only the neutral gray family throughout the native window, including schematic previews.
+**Void** and **Abyss** separate the Dark content plane from chrome and controls. **Frost** and **Secondary Text** supply readable text. **Steel** remains an approved decorative brand color; native Studio Settings does not use it for text. The Light and Paper palettes retain distinct cool and warm grounds. Studio keeps window chrome and schematic previews gray. Muted status hues and terminal inks preserve error, success and diff cues. Nullkeel Mono uses grayscale for every role.
 
 | Native field | Dark | Light | Warm Paper | Studio override |
 | --- | --- | --- | --- | --- |
@@ -180,11 +186,11 @@ The five Nullkeel brand colors retain their established names and values. Suppor
 | text | frost | void | paper-text | studio-text |
 | muted | secondary-text | light-secondary-text | paper-secondary-text | studio-secondary-text |
 | line | dark-line | light-line | paper-line | studio-line |
-| accent | ice | ice | ice | studio-text |
-| on_accent | void | void | void | studio-background |
-| focus | ice | light-focus | paper-focus | studio-text |
+| accent | ice | light-accent | paper-accent | studio-text |
+| on_accent | void | light-on-accent | paper-on-accent | studio-background |
+| focus | dark-focus | light-focus | paper-focus | studio-text |
 
-**The Signal Rule.** Use Ice for purposeful selection and action. Keep Steel decorative and use the palette's readable muted role for supporting text.
+**The Signal Rule.** Reserve Ice and its pale-surface counterparts for purposeful selection and action. Keep Steel decorative and use the palette's readable muted role for supporting text.
 
 **The Choice Rule.** Preserve Dark, Light and Warm Paper as separate choices. Studio neutralizes the current window while retaining the underlying appearance choice.
 
@@ -210,7 +216,7 @@ The content scrolls vertically as space tightens. The titlebar, sidebar and foot
 
 The native surface authors no shadows, blur, translucent layers or entrance animation. Canvas/surface contrast and quiet one-pixel dividers establish depth. Two-pixel control borders communicate interactive state. Native window framing belongs to the compositor; the rounded, shadowed windows in the brand studies do not establish an app-authored frame here.
 
-Hover feedback is immediate: enabled buttons use 85% opacity, theme choices 86%, and setting rows switch to the surface color. Disabled buttons use 50% opacity. No duration or easing token is implemented in this app. Reduced motion is a real preference for compositor window/workspace animation, applied on Save; it is not an authored animation inside the settings page. The separate viewer's existing shadows and reduced-motion-aware entrance remain governed by its own design record.
+Enabled buttons, chips and choice cards underline their labels on hover and keep their fills, borders and text opaque. Setting rows switch to the surface color. Disabled buttons use 50% opacity. No duration or easing token is implemented in this app. Reduced motion is a real preference for compositor window/workspace animation, applied on Save; it is not an authored animation inside the settings page. The separate viewer's existing shadows and reduced-motion-aware entrance remain governed by its own design record.
 
 ## Shapes
 

@@ -113,10 +113,10 @@ mod tests {
         assert_eq!(dark.surface, 0x17212b);
         assert_eq!(dark.text, 0xd8e5ec);
         assert_eq!(dark.muted, 0xa8bac7);
-        assert_eq!(dark.line, 0x364957);
+        assert_eq!(dark.line, 0x667781);
         assert_eq!(dark.accent, 0x49d7e8);
         assert_eq!(dark.on_accent, 0x080d12);
-        assert_eq!(dark.focus, 0x49d7e8);
+        assert_eq!(dark.focus, 0x79eafa);
 
         let light = palette_for_preferences(&Preferences {
             theme: Theme::Light,
@@ -126,7 +126,7 @@ mod tests {
         assert!(!light.is_dark);
         assert_eq!(light.canvas, 0xf4f7f9);
         assert_eq!(light.surface, 0xeaf0f3);
-        assert_eq!(light.focus, 0x086a78);
+        assert_eq!(light.focus, 0x003c48);
 
         let paper = palette_for_preferences(&Preferences {
             theme: Theme::WarmPaper,
@@ -136,7 +136,7 @@ mod tests {
         assert!(!paper.is_dark);
         assert_eq!(paper.canvas, 0xf7f2e8);
         assert_eq!(paper.surface, 0xeae3d7);
-        assert_eq!(paper.focus, 0x526c6c);
+        assert_eq!(paper.focus, 0x243934);
 
         let studio = palette_for_preferences(&Preferences {
             theme: Theme::Light,
@@ -171,6 +171,6 @@ mod tests {
 
         let preview_palette = live.resolve(Some(&draft), true);
         assert_eq!(preview_palette.canvas, 0xf7f2e8);
-        assert_eq!(preview_palette.focus, 0x526c6c);
+        assert_eq!(preview_palette.focus, 0x243934);
     }
 }

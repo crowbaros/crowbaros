@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "nullkeel-black",
+  "name": "Nullkeel Black",
+  "author": "CrowbarOS",
+  "appearance": "dark",
+  "colors": {
+    "canvas": "#000000",
+    "surface": "#0a1117",
+    "surface_elevated": "#111c25",
+    "text": "#e9f5fa",
+    "muted": "#b2c7d3",
+    "line": "#566b7e",
+    "accent": "#49d7e8",
+    "on_accent": "#000000",
+    "focus": "#78e7f2",
+    "danger": "#ff929a",
+    "warning": "#ffce82",
+    "success": "#85e7bd",
+    "ansi": [
+      "#6a8294",
+      "#f17b85",
+      "#79d8ad",
+      "#f4c276",
+      "#72b8f7",
+      "#ca98f3",
+      "#49d7e8",
+      "#d8e5ec",
+      "#97afbf",
+      "#ff9ba1",
+      "#a2f6c8",
+      "#ffe1a0",
+      "#9ad2ff",
+      "#e1c2ff",
+      "#8bf5ff",
+      "#ffffff"
+    ]
+  },
+  "backgrounds": [
+    "black.png",
+    "quiet-signal.png"
+  ]
+}

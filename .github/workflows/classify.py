@@ -78,6 +78,7 @@ CONTRACT_READERS = {
 
 # Files outside a crate's own directory that the crate's sources embed with include_str! or include_bytes!.
 EMBEDDED_READERS = {
+    b"base/desktop/foot.ini": ("crowbar-theme",),
     b"base/desktop/ghostty/config": ("crowbar-theme",),
     b"base/desktop/ghostty/ghostty.conf": ("crowbar-theme",),
     b"base/desktop/monitor-status-run": ("crowbar-protocol",),
@@ -87,7 +88,7 @@ EMBEDDED_READERS = {
 # Directories outside a crate's own directory that the crate's tests read at run time.
 TEST_READ_PREFIXES = {
     b"apps/shell/assets/": ("crowbar-theme",),
-    b"base/desktop/themes/": ("crowbar-theme",),
+    b"base/desktop/themes/": ("crowbar-actions", "crowbar-theme"),
 }
 
 # Documents a crate's tests read: a change to one is a change to what those tests check.

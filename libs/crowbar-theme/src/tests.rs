@@ -111,7 +111,7 @@ fn hex_and_contrast_helpers_work() {
 fn builtin_themes_are_complete_and_match_repo_manifests() {
     let fx = TestFixture::new("builtins");
     let themes = fx.store.list_themes();
-    assert_eq!(themes.len(), 7);
+    assert_eq!(themes.len(), BUILTIN_THEME_IDS.len());
     let ids: Vec<&str> = themes.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(ids, BUILTIN_THEME_IDS);
     for theme in &themes {
@@ -135,14 +135,14 @@ fn builtin_themes_are_complete_and_match_repo_manifests() {
     let light = fx.store.get_theme("nullkeel-light").unwrap();
     assert_eq!(light.colors.canvas, 0xf4f7f9);
     assert_eq!(light.colors.surface, 0xeaf0f3);
-    assert_eq!(light.colors.accent, 0x49d7e8);
-    assert_eq!(light.colors.focus, 0x086a78);
+    assert_eq!(light.colors.accent, 0x086a78);
+    assert_eq!(light.colors.focus, 0x003c48);
 
     let paper = fx.store.get_theme("warm-paper").unwrap();
     assert_eq!(paper.appearance, Appearance::WarmPaper);
     assert_eq!(paper.colors.canvas, 0xf7f2e8);
     assert_eq!(paper.colors.surface, 0xeae3d7);
-    assert_eq!(paper.colors.focus, 0x526c6c);
+    assert_eq!(paper.colors.focus, 0x243934);
 
     let studio = ThemeColors::studio_neutral();
     assert_eq!(studio.canvas, 0x111111);
@@ -150,7 +150,7 @@ fn builtin_themes_are_complete_and_match_repo_manifests() {
     assert_eq!(studio.surface_elevated, 0x2b2b2b);
     assert_eq!(studio.text, 0xe5e5e5);
     assert_eq!(studio.muted, 0xb8b8b8);
-    assert_eq!(studio.line, 0x555555);
+    assert_eq!(studio.line, 0x767676);
     assert_eq!(studio.accent, 0xe5e5e5);
     assert_eq!(studio.on_accent, 0x111111);
     assert_eq!(studio.focus, 0xe5e5e5);
@@ -175,24 +175,54 @@ fn builtin_themes_are_complete_and_match_repo_manifests() {
 }
 
 #[test]
-fn builtin_backgrounds_keep_one_order_across_themes() {
-    // Order Studio Settings displays wallpapers in.
+fn embedded_art_resolves_and_shared_backgrounds_keep_the_settings_order() {
+    let fx = TestFixture::new("embedded-art");
     let order = ["signal-feather.png", "nightwatch.png", "quiet-signal.png"];
     for theme in builtin_themes() {
-        let expected: Vec<&str> = order
+        let shared: Vec<_> = theme
+            .backgrounds
+            .iter()
+            .map(String::as_str)
+            .filter(|bg| order.contains(bg))
+            .collect();
+        let expected: Vec<_> = order
             .into_iter()
             .filter(|bg| theme.backgrounds.iter().any(|b| b == bg))
             .collect();
-        assert_eq!(
-            theme.backgrounds, expected,
-            "{} lists its backgrounds out of order",
-            theme.id
-        );
+        assert_eq!(shared, expected, "{}", theme.id);
+        for bg in &theme.backgrounds {
+            assert!(
+                fx.store.resolve_background_path(&theme, Some(bg)).is_some(),
+                "{}: {bg}",
+                theme.id
+            );
+        }
     }
-    // Dark and Light share identical background lists so switching does not reorder popover chips.
-    let dark = builtin_theme("nullkeel-dark").unwrap();
-    let light = builtin_theme("nullkeel-light").unwrap();
-    assert_eq!(dark.backgrounds, light.backgrounds);
+    assert!(
+        builtin::nullkeel_light()
+            .backgrounds
+            .ends_with(&builtin::nullkeel_dark().backgrounds)
+    );
+}
+
+#[test]
+fn a_new_builtin_id_does_not_turn_a_personal_design_into_a_system_theme() {
+    let fx = TestFixture::new("personal-design");
+    for id in ["nullkeel-black", "nullkeel-paper", "nullkeel-mono"] {
+        let original = builtin_theme(id).unwrap();
+        let folder = fx.store.user_themes_dir().join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let mut personal = original.clone();
+        personal.name = "My design".into();
+        personal.colors = builtin::nord().colors;
+        fs::write(folder.join("theme.json"), serde_json::to_vec(&personal).unwrap()).unwrap();
+        let selected = fx.store.get_theme(id).unwrap();
+        assert!(!selected.builtin);
+        assert_eq!(selected.colors, personal.colors);
+        fx.store.delete_custom_theme(id).unwrap();
+        assert_eq!(fx.store.get_theme(id), Some(original));
+        assert!(fx.store.delete_custom_theme(id).is_err());
+    }
 }
 
 #[test]
@@ -219,15 +249,15 @@ fn custom_theme_save_list_and_delete() {
     assert!(fx.store.resolve_background_path(&saved, Some("dusk.png")).is_some());
 
     let all = fx.store.list_themes();
-    assert_eq!(all.len(), 8);
-    assert_eq!(all[7].id, "ocean-signal");
+    assert_eq!(all.len(), BUILTIN_THEME_IDS.len() + 1);
+    assert_eq!(all[BUILTIN_THEME_IDS.len()].id, "ocean-signal");
 
     assert!(fx.store.delete_custom_theme("nullkeel-dark").is_err());
     assert!(fx.store.delete_custom_theme("nord").is_err());
 
     fx.store.delete_custom_theme("ocean-signal").unwrap();
     assert!(fx.store.get_theme("ocean-signal").is_none());
-    assert_eq!(fx.store.list_themes().len(), 7);
+    assert_eq!(fx.store.list_themes().len(), BUILTIN_THEME_IDS.len());
 }
 
 #[test]
@@ -410,10 +440,10 @@ fn system_and_user_overrides_and_legacy_fallback_work() {
     .unwrap();
 
     let themes = fx.store.list_themes();
-    assert_eq!(themes.len(), 8);
-    assert_eq!(themes[5].id, "nord");
-    assert_eq!(themes[5].colors.accent, 0xff8800);
-    assert_eq!(themes[7].id, "solarized-dark");
+    assert_eq!(themes.len(), BUILTIN_THEME_IDS.len() + 1);
+    let nord = themes.iter().find(|theme| theme.id == "nord").unwrap();
+    assert_eq!(nord.colors.accent, 0xff8800);
+    assert_eq!(themes[BUILTIN_THEME_IDS.len()].id, "solarized-dark");
 
     let custom_bg = fx.write_stub_png("custom-art.png", b"custom");
     let custom = fx

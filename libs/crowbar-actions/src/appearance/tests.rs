@@ -965,3 +965,128 @@ fn paths_in_a_folder_keep_the_per_app_theme_files_where_a_theme_store_does() {
         assert_eq!(moved.config_dir().as_os_str(), config_dir.as_os_str());
     }
 }
+
+#[test]
+fn studio_mode_restores_every_nullkeel_choice_and_its_artwork() {
+    let fx = Fixture::new("studio-nullkeel");
+    let paths = AppearancePaths::in_dir(
+        fx.paths.config_dir().to_owned(),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../base/desktop/themes"),
+    );
+    let store = paths.theme_store();
+    for id in [
+        "nullkeel-dark",
+        "nullkeel-light",
+        "nullkeel-black",
+        "nullkeel-paper",
+        "nullkeel-mono",
+        "warm-paper",
+    ] {
+        let theme = store.get_theme(id).unwrap();
+        assert!(theme.root_dir.is_some());
+        let selected = apply_theme(&paths, id, None).unwrap();
+        let original = load_identity(&paths).unwrap();
+        assert_eq!(
+            original.selected_background(),
+            theme.backgrounds.first().map(String::as_str)
+        );
+        assert!(selected.background_revision.is_some());
+        if id == "nullkeel-black" {
+            let bytes = fs::read(paths.custom_wallpaper_path()).unwrap();
+            assert_eq!(crowbar_theme::wallpaper::decode(&bytes).unwrap().1, [0, 0, 0, 255]);
+        }
+        assert_eq!(selected.colors, theme.colors);
+        for studio in [true, false] {
+            set(
+                &paths,
+                &AppearanceSetArgs {
+                    studio: Some(studio),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let current = store.load_active();
+            assert_eq!(current.studio, studio);
+            assert_eq!(current.theme_id, id);
+            assert_eq!(current.appearance, theme.appearance);
+            assert_eq!(load_identity(&paths).unwrap(), original);
+            let expected = if studio {
+                crowbar_theme::ThemeColors::studio_neutral()
+            } else {
+                theme.colors.clone()
+            };
+            assert_eq!(current.colors, expected);
+            assert_eq!(
+                fs::read_to_string(store.xdg_config_dir().join("foot/theme.ini")).unwrap(),
+                crowbar_theme::render_foot_ini(&current)
+            );
+        }
+    }
+}
+
+#[test]
+fn deleting_an_active_override_restores_the_installed_palette_and_pixels_together() {
+    for id in ["nullkeel-dark", "nullkeel-black"] {
+        let fx = Fixture::new("delete-override");
+        let store = fx.paths.theme_store();
+        let name = "signal-feather.png";
+        let mut design = crowbar_theme::builtin_theme(id).unwrap();
+        design.backgrounds = vec![name.into()];
+        let installed = store.system_dir().join(id);
+        let personal = store.user_themes_dir().join(id);
+        for (dir, image) in [(&installed, ONE_ORANGE_PIXEL_PNG), (&personal, ONE_BLUE_PIXEL_PNG)] {
+            fs::create_dir_all(dir.join("backgrounds")).unwrap();
+            fs::write(dir.join("backgrounds").join(name), image).unwrap();
+            fs::write(dir.join("theme.json"), serde_json::to_vec(&design).unwrap()).unwrap();
+            design.colors = crowbar_theme::builtin::nord().colors;
+        }
+        let before = apply_theme(&fx.paths, id, None).unwrap();
+        assert_eq!(wallpaper_pixels(&fx), Some(vec![10, 100, 200, 255]));
+        assert!(store.delete_custom_theme(id).is_err());
+        let replacement = installed.join("backgrounds").join(name);
+        fs::write(&replacement, b"broken").unwrap();
+        assert!(delete_custom_theme(&fx.paths, id).is_err());
+        assert!(store.load_active() == before);
+        assert!(personal.is_dir());
+        assert_eq!(wallpaper_pixels(&fx), Some(vec![10, 100, 200, 255]));
+        fs::write(&replacement, ONE_ORANGE_PIXEL_PNG).unwrap();
+        delete_custom_theme(&fx.paths, id).unwrap();
+        let after = store.load_active();
+        assert_eq!(after.theme_id, id);
+        assert_eq!(after.colors, crowbar_theme::builtin_theme(id).unwrap().colors);
+        assert_eq!(wallpaper_pixels(&fx), Some(vec![200, 100, 10, 255]));
+        assert_ne!(after.background_revision, before.background_revision);
+        assert_eq!(load_identity(&fx.paths).unwrap().selected_background(), Some(name));
+        assert!(!personal.exists());
+        assert!(installed.is_dir());
+        assert!(delete_custom_theme(&fx.paths, id).is_err());
+        assert!(store.load_active() == after);
+    }
+}
+
+#[test]
+fn deleting_an_inactive_override_cannot_overwrite_a_newer_choice_in_preferences() {
+    let fx = Fixture::new("stale-override");
+    let store = fx.paths.theme_store();
+    let mut personal = crowbar_theme::builtin::nord();
+    personal.id = "nullkeel-dark".into();
+    let folder = store.user_themes_dir().join(&personal.id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("theme.json"), serde_json::to_vec(&personal).unwrap()).unwrap();
+    store.apply_theme(&personal.id, None, None).unwrap();
+    let saved = AppearancePreferences {
+        theme: Theme::WarmPaper,
+        ..Default::default()
+    };
+    fs::write(store.appearance_path(), serde_json::to_vec(&saved).unwrap()).unwrap();
+    fs::File::open(store.current_theme_path())
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+    let active = store.load_active();
+    assert_eq!(active.theme_id, "warm-paper");
+    delete_custom_theme(&fx.paths, &personal.id).unwrap();
+    assert!(store.load_active() == active);
+    assert_eq!(load_preferences(&fx.paths).unwrap(), Some(saved));
+    assert!(!folder.exists());
+}

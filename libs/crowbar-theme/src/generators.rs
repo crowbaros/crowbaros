@@ -21,7 +21,7 @@ pub fn render_foot_ini(active: &ActiveTheme) -> String {
     let _ = writeln!(body, "foreground={}", hex_bare(c.text));
     let _ = writeln!(body, "cursor={} {}", hex_bare(c.on_accent), hex_bare(c.accent));
     let _ = writeln!(body, "selection-background={}", hex_bare(c.line));
-    let _ = writeln!(body, "selection-foreground={}", hex_bare(c.text));
+    let _ = writeln!(body, "selection-foreground={}", hex_bare(c.terminal_selection_text()));
     let _ = writeln!(body, "urls={}", hex_bare(c.focus));
     let (regular, bright) = c.ansi.split_at(8);
     for (i, &color) in regular.iter().enumerate() {
@@ -57,7 +57,7 @@ pub(crate) fn render_ghostty(active: &ActiveTheme) -> String {
         ("cursor-color", c.accent),
         ("cursor-text", c.on_accent),
         ("selection-background", c.line),
-        ("selection-foreground", c.text),
+        ("selection-foreground", c.terminal_selection_text()),
     ] {
         let _ = writeln!(out, "{name} = {}", hex(color));
     }

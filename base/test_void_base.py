@@ -3677,6 +3677,16 @@ class LocaleCheck(unittest.TestCase):
         self.assertEqual(boot_checks.glibc_name("C"), "C")
 
 
+class DesktopArtwork(unittest.TestCase):
+    def test_themes_share_the_shell_wallpapers(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('cp -a "$DESKTOP/themes/." "$R/usr/share/crowbaros/themes/"', script)
+        for name in ('wallpaper.png', 'nightwatch.png', 'quiet-signal.png'):
+            installs = [line for line in script.splitlines() if f'/apps/shell/assets/{name}"' in line]
+            self.assertEqual(len(installs), 1, name)
+            self.assertTrue(installs[0].endswith('"$R/usr/share/crowbaros-shell/"'), name)
+
+
 class AudioBluetoothAndMpv(unittest.TestCase):
     def test_pipewire_audio_ready_checks_pulse_socket_and_graph(self):
         good = (

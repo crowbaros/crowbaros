@@ -1298,7 +1298,13 @@ mod tests {
         }
         let (catalog, _) = ask(b"{\"op\":\"themes\"}\n", SHELL_UID, &person);
         assert_eq!(catalog["ok"], true);
-        assert_eq!(catalog["themes"].as_array().unwrap().len(), 7);
+        let ids: Vec<_> = catalog["themes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|theme| theme["id"].as_str().unwrap())
+            .collect();
+        assert_eq!(ids, crowbar_theme::BUILTIN_THEME_IDS);
         assert!(catalog["active"]["background_path"].is_null());
         let (applied, _) = ask(b"{\"op\":\"apply_theme\",\"id\":\"nord\"}\n", SHELL_UID, &person);
         assert_eq!(applied, json!({"ok": true}));
@@ -2300,7 +2306,7 @@ mod tests {
         assert!(active.background_path.is_some());
         active.background_path = None;
         let themes = store.list_themes();
-        assert_eq!(themes.len(), 9);
+        assert_eq!(themes.len(), crowbar_theme::BUILTIN_THEME_IDS.len() + 2);
         assert_eq!(catalog, json!({"ok": true, "active": active, "themes": themes}));
         assert_eq!(
             catalog["active"],

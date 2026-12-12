@@ -65,7 +65,7 @@ impl UiPalette {
         Self::from_colors(&theme.colors, theme.appearance.is_dark())
     }
 
-    /// CrowbarOS neutral monochrome palette used when Studio Mode is enabled.
+    /// CrowbarOS neutral palette with muted status and terminal hues used when Studio Mode is enabled.
     pub const fn studio_neutral() -> Self {
         let neutral = ThemeColors::studio_neutral();
         Self::from_colors(&neutral, true)
@@ -350,10 +350,10 @@ mod tests {
         assert_eq!(dark.surface_elevated, dark_theme.colors.surface_elevated);
         assert_eq!(dark.text, 0xd8e5ec);
         assert_eq!(dark.muted, 0xa8bac7);
-        assert_eq!(dark.line, 0x364957);
+        assert_eq!(dark.line, 0x667781);
         assert_eq!(dark.accent, 0x49d7e8);
         assert_eq!(dark.on_accent, 0x080d12);
-        assert_eq!(dark.focus, 0x49d7e8);
+        assert_eq!(dark.focus, 0x79eafa);
         assert_eq!(dark.danger, dark_theme.colors.danger);
         assert_eq!(dark.warning, dark_theme.colors.warning);
         assert_eq!(dark.success, dark_theme.colors.success);
@@ -363,13 +363,13 @@ mod tests {
         assert_eq!(light.canvas, 0xf4f7f9);
         assert_eq!(light.surface, 0xeaf0f3);
         assert_eq!(light.text, 0x080d12);
-        assert_eq!(light.focus, 0x086a78);
+        assert_eq!(light.focus, 0x003c48);
 
         let paper = UiPalette::from_active(&make_active(builtin::warm_paper(), false));
         assert!(!paper.is_dark);
         assert_eq!(paper.canvas, 0xf7f2e8);
         assert_eq!(paper.surface, 0xeae3d7);
-        assert_eq!(paper.focus, 0x526c6c);
+        assert_eq!(paper.focus, 0x243934);
 
         let studio = UiPalette::from_active(&make_active(builtin::nullkeel_light(), true));
         let neutral = ThemeColors::studio_neutral();
@@ -445,12 +445,12 @@ mod tests {
         assert!(def.is_dark);
         assert_eq!(def.canvas, 0x080d12);
         assert_eq!(def.accent, 0x49d7e8);
-        assert_eq!(def.signal_fg(), 0x49d7e8);
-        assert_eq!(def.selection_bg(), 0x49d7e824);
+        assert_eq!(def.signal_fg(), 0x79eafa);
+        assert_eq!(def.selection_bg(), 0x79eafa24);
 
         let light = UiPalette::from_theme(&builtin::nullkeel_light());
-        assert_eq!(light.signal_fg(), 0x086a78);
-        assert_eq!(light.selection_bg(), 0x086a7824);
+        assert_eq!(light.signal_fg(), 0x003c48);
+        assert_eq!(light.selection_bg(), 0x003c4824);
     }
 
     #[test]

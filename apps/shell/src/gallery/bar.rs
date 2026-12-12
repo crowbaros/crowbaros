@@ -12,7 +12,7 @@ use crate::{
     events,
     launcher_client::LauncherClient,
     model::{Model, ModelInit},
-    theme::{Preferences, Theme},
+    theme::{Preferences, Theme, Wallpaper},
     ui::{self, Assets, BAR_HEIGHT, layer},
     unlock::UnlockClient,
 };
@@ -148,13 +148,19 @@ fn bar_threads() -> AgentEvent {
 }
 
 /// The installed themes a bar scene knows of: the built-ins, with the one
-/// matching `theme` active on its first background.
+/// matching `theme` active on the gallery’s default wallpaper.
 pub(super) fn bar_theme_catalog(theme: Theme) -> anyhow::Result<crate::theme::ThemeCatalog> {
     let id = theme.theme_id();
     let active = crowbar_theme::builtin_theme(id).ok_or_else(|| anyhow::anyhow!("Unknown built-in theme: {id}"))?;
-    let background = active.backgrounds.first().cloned();
+    let background = Some(Wallpaper::default().background_filename().to_owned());
+    let shipped_backgrounds = Wallpaper::ALL
+        .into_iter()
+        .map(Wallpaper::background_filename)
+        .filter(|name| active.backgrounds.iter().any(|bg| bg == name))
+        .map(str::to_owned)
+        .collect();
     Ok(crate::theme::ThemeCatalog {
-        shipped_backgrounds: active.backgrounds.clone(),
+        shipped_backgrounds,
         active: crowbar_theme::ActiveTheme::from_theme(active, false, background),
         themes: crowbar_theme::builtin_themes(),
     })

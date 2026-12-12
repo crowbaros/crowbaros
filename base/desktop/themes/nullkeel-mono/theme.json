@@ -1,0 +1,43 @@
+{
+  "schema_version": 1,
+  "id": "nullkeel-mono",
+  "name": "Nullkeel Mono",
+  "author": "CrowbarOS",
+  "appearance": "dark",
+  "colors": {
+    "canvas": "#080808",
+    "surface": "#181818",
+    "surface_elevated": "#202020",
+    "text": "#f5f5f5",
+    "muted": "#bcbcbc",
+    "line": "#707070",
+    "accent": "#f5f5f5",
+    "on_accent": "#080808",
+    "focus": "#ffffff",
+    "danger": "#eaeaea",
+    "warning": "#d8d8d8",
+    "success": "#b8b8b8",
+    "ansi": [
+      "#828282",
+      "#c8c8c8",
+      "#b8b8b8",
+      "#d8d8d8",
+      "#a0a0a0",
+      "#b0b0b0",
+      "#e8e8e8",
+      "#f0f0f0",
+      "#909090",
+      "#d0d0d0",
+      "#c0c0c0",
+      "#e0e0e0",
+      "#a8a8a8",
+      "#b4b4b4",
+      "#ececec",
+      "#ffffff"
+    ]
+  },
+  "backgrounds": [
+    "silverpoint.png",
+    "quiet-signal.png"
+  ]
+}

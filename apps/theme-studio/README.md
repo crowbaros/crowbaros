@@ -8,7 +8,9 @@ Enter an image path and choose **Extract colors**, then pick a candidate accent
 and Dark or Light. The preview shows the generated palette. Enter another
 image path and choose **Add background** to attach more wallpapers (up to 16).
 Name the theme and choose **Save & apply**. The installed list applies themes;
-custom themes offer an inline, two-step Delete action. Tab and Shift+Tab move
+custom themes offer an inline, two-step Delete action. Removing the active
+theme restores the system design with the same ID, or Nullkeel Dark if
+no such design exists. Its wallpaper replaces the removed theme's pixels. Tab and Shift+Tab move
 through controls; Enter or Space activates buttons; Ctrl+Q closes the app.
 Closing an unsaved draft asks Keep editing or Discard & close; Escape keeps
 the draft. This also applies to native window-close requests.
@@ -67,7 +69,9 @@ The report reads the embedded colors without opening the person's theme
 store. It lists pairs below 4.5:1 for text and 3:1 for focus indicators and
 meaningful edges. It measures the native selection tint after compositing,
 the terminal selection and all 16 ANSI inks, Editor syntax, status colors
-and labels on filled controls. Each role counts separately. For example, a
+and labels on filled controls. Foot, Ghostty and the review use the same
+selection ink. If normal text falls below 4.5:1 on the line color, the
+terminal adjusts its lightness for that selection only. Each role counts separately. For example, a
 control edge and a terminal selection may use the same colors. The report
 compares unrounded ratios and rounds down to three decimals for display.
 
