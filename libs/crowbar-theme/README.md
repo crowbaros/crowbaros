@@ -7,14 +7,54 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 - **Built-in palettes** (`src/builtin.rs`): Nullkeel Dark, Nullkeel Light, Warm Paper, neutral Studio Mode, plus built-in dark palettes (`catppuccin-mocha`, `tokyo-night`, `nord`, `gruvbox-dark`) with exact `DESIGN.md` tokens.
 - **WCAG 2.1 contrast helpers** (`src/color.rs`): RGB/HSL conversion, hex formatting/parsing, `relative_luminance`, `contrast_ratio`, and hue-preserving `ensure_contrast`.
 - **Theme store** (`src/store/`): Built-in, system (`/usr/share/crowbaros/themes`), and user (`$XDG_CONFIG_HOME/crowbaros/themes`) discovery; atomic activation (`current-theme.json` + schema-1 `appearance.json` compatibility); and fast `(mtime, size)` change fingerprinting.
+- **Offline validation** ([`src/validation/`](src/validation/)): Check a local v1 or v2 theme, its palette and referenced files through [`crowbar theme validate`](../crowbar-actions/README.md#theme-validation).
 - **Saved appearance** (`src/preferences.rs`): The one definition of what `appearance.json` holds: the person's theme, wallpaper, Studio Mode, and reduced motion, with the built-in theme and background each choice stands for. A save decodes the file strictly. The programs that only show it read it leniently, and each names how its reading differs. [`tests/fixtures/saved-appearance/`](tests/fixtures/saved-appearance/README.md) records what every reader makes of a file.
 - **Custom wallpaper** (`src/wallpaper.rs`): A versioned, bounded RGBA transfer format shared by Viewer, Base's launcher, and the shell. The separate `wallpaper.rgba` file overrides the built-in wallpaper without changing schema-1 appearance preferences. Removing it restores the built-in selection.
 - **Per-app config renderers** (`src/generators.rs`): `render_ghostty` (`crowbaros/ghostty.conf`), `render_foot_ini` (`foot/theme.ini`), `render_gtk_css` (`gtk-3.0/colors.css`, `gtk-4.0/colors.css`), and `render_gtk_settings`, which sets GTK 3's dark preference, `gtk-application-prefer-dark-theme`, in `gtk-3.0/settings.ini` and keeps the person's other GTK settings.
+
+## Theme bundles
+
+The [v2 JSON Schema](schema/theme-v2.schema.json) and
+[valid and invalid bundles](tests/fixtures/theme-v2/README.md) cover the
+authoring format. The `validation` feature enables
+`validation::validate_bundle(path, parent)` and the bounded image decoder.
+The validator reads a folder containing `theme.json` or an individual JSON
+file. The theme store still installs and activates v1. The version in the
+bundle is independent of the person's saved appearance.
+
+- Give every v2 theme a slug, a name, an exact semantic version and a
+  `default_variant` in its `variants` map. Slugs use 1–64 lowercase ASCII
+  letters, digits and internal hyphens. Names and optional `author`,
+  `license` and `credits` strings are nonblank, with at most 128 characters
+  and no control characters. A release string has at most 128 bytes.
+- Use inline variants or a single `{"file":"light.json"}` reference to
+  `variants/light.json`. A standalone variant has an `appearance` and
+  every [palette role](tests/fixtures/theme-v2/valid/harbor/theme.json).
+  Supply the exact standalone parent named by `extends` for a derived
+  theme. Each child starts with the selected parent variant. Omitted
+  members inherit and arrays replace the entire list. No catalog search,
+  parent chain or installation is involved.
+- Name local art by slug, for example
+  `"wallpapers":{"bay":{"file":"bay.png"}}`. Files live under
+  `wallpapers/` or `previews/` according to their group. Each asset may
+  have its own `author`, `license` and `credits`. A variant can specify
+  `"wallpapers":["bay"]` and `"default_wallpaper":"bay"` from that list.
+  Omit the list for no local selections in a standalone variant. Other
+  optional groups in the design plan remain reserved until their types
+  and fallback rules are defined.
+- The manifest and each variant file are limited to 256 KiB each. A bundle
+  can name up to 16 variants, 16 wallpapers and 16 previews. References use
+  plain filenames of at most 255 bytes with lowercase extensions. The
+  [image limits](../../apps/theme-studio/README.md) apply to each file.
+  The validator refuses links, special files, missing or corrupt images
+  and repeated file destinations within a group. V1 retains `backgrounds/`
+  and the built-in wallpaper mapping.
 
 ## Test
 
 ```sh
 cargo test --locked
+cargo test --locked --all-features
 ```
 
 The optional `images` feature adds bounded raster decoding on the person side.

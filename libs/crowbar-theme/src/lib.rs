@@ -12,6 +12,8 @@ pub mod generators;
 pub mod images;
 pub mod preferences;
 pub mod store;
+#[cfg(feature = "validation")]
+pub mod validation;
 pub mod wallpaper;
 
 pub use builtin::{BUILTIN_THEME_IDS, builtin_theme, builtin_themes, is_builtin_id};
@@ -25,8 +27,7 @@ pub use store::ThemeStore;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// Current on-disk JSON schema version for `theme.json`, `current-theme.json`,
-/// and `appearance.json`.
+/// Schema for the legacy theme store and saved appearance preferences.
 pub const SCHEMA_VERSION: u32 = 1;
 
 const fn default_schema_version() -> u32 {

@@ -3,7 +3,7 @@
 use crate::wallpaper;
 use image::{ImageDecoder, ImageReader, RgbaImage};
 use std::{io::Cursor, path::Path};
-const MAX_FILE: u64 = 64 * 1024 * 1024;
+pub(super) const MAX_FILE: u64 = 64 * 1024 * 1024;
 
 /// PNG, JPEG, WebP, GIF (first frame), BMP, and TIFF, with EXIF orientation.
 /// Reject special files and bound compressed bytes, dimensions, and decoded memory.
@@ -21,6 +21,20 @@ pub fn load(path: &Path) -> Result<RgbaImage, String> {
             "Cannot open this image. Choose a readable image file, then try again.".to_string()
         }
     })?;
+    let decoded = decode(bytes)?;
+    let scale = (f64::from(wallpaper::MAX_EDGE) / f64::from(decoded.width().max(decoded.height())))
+        .min((wallpaper::MAX_PIXELS as f64 / (f64::from(decoded.width()) * f64::from(decoded.height()))).sqrt())
+        .min(1.0);
+    Ok(decoded
+        .resize_exact(
+            (f64::from(decoded.width()) * scale).floor().max(1.0) as u32,
+            (f64::from(decoded.height()) * scale).floor().max(1.0) as u32,
+            image::imageops::FilterType::Triangle,
+        )
+        .into_rgba8())
+}
+
+pub(super) fn decode(bytes: Vec<u8>) -> Result<image::DynamicImage, String> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;
@@ -37,16 +51,7 @@ pub fn load(path: &Path) -> Result<RgbaImage, String> {
     let orientation = decoder.orientation().map_err(|e| e.to_string())?;
     let mut decoded = image::DynamicImage::from_decoder(decoder).map_err(|e| e.to_string())?;
     decoded.apply_orientation(orientation);
-    let scale = (f64::from(wallpaper::MAX_EDGE) / f64::from(decoded.width().max(decoded.height())))
-        .min((wallpaper::MAX_PIXELS as f64 / (f64::from(decoded.width()) * f64::from(decoded.height()))).sqrt())
-        .min(1.0);
-    Ok(decoded
-        .resize_exact(
-            (f64::from(decoded.width()) * scale).floor().max(1.0) as u32,
-            (f64::from(decoded.height()) * scale).floor().max(1.0) as u32,
-            image::imageops::FilterType::Triangle,
-        )
-        .into_rgba8())
+    Ok(decoded)
 }
 
 #[cfg(test)]
