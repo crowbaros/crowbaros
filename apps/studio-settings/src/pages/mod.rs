@@ -34,6 +34,7 @@ pub(crate) type SystemInfoCollector = Arc<dyn Fn() -> SystemSummary + Send + Syn
 
 /// Injected OS ports used across Studio Settings pages.
 pub(crate) struct Backends {
+    pub(crate) watch_settings: bool,
     pub(crate) fulcrum: Arc<dyn FulcrumControl>,
     pub(crate) settings_bridge: Arc<dyn FulcrumBridge>,
     pub(crate) network: Arc<dyn NetworkBackend>,
@@ -47,6 +48,7 @@ pub(crate) struct Backends {
 impl Backends {
     pub(crate) fn system() -> Self {
         Self {
+            watch_settings: true,
             fulcrum: Arc::new(SocketFulcrumControl::from_env()),
             settings_bridge: Arc::new(SocketFulcrumBridge::from_env()),
             network: Arc::new(SystemNetworkBackend),

@@ -12,16 +12,15 @@ only three built-in choices. Two different dark themes can compare equal.
 
 The [Settings save](../../apps/studio-settings/src/pages/appearance.rs)
 uses [`save_checked`](../../libs/crowbar-actions/src/appearance/store.rs)
-with built-in synchronization. An edit to reduced motion can replace a
-custom palette. [Catalog apply](../../libs/crowbar-actions/src/appearance/themes.rs)
+to distinguish an explicit built-in selection from a motion or Studio Mode
+edit. [Catalog apply](../../libs/crowbar-actions/src/appearance/themes.rs)
 operates outside that lock. [Viewer](../../apps/viewer/src/wallpaper.rs)
 and catalog apply both populate `wallpaper.rgba`. Its presence alone
 does not establish who chose the picture.
 
-The first regression test selects a custom dark theme, saves reduced motion
-alone through the Settings path, then checks the ID, colors and wallpaper.
-Repeat with Studio Mode on and off. A second test switches between two dark
-IDs during a draft. A stale save must detect the change.
+The [checked save tests](../../libs/crowbar-actions/src/appearance/tests.rs)
+cover a motion edit and a Studio Mode round trip with a custom theme.
+A stale save must also detect a switch between two dark IDs during a draft.
 
 ## Ownership
 

@@ -279,7 +279,7 @@ impl AppearancePreferences {
     /// theme is applied: its family as the theme, the built-in wallpaper its
     /// background is, and its Studio Mode. Reduced motion is `previous`'s,
     /// and so is the wallpaper where the background is no built-in one.
-    pub(crate) fn beside(active: &ActiveTheme, previous: Option<&Self>) -> Self {
+    pub fn beside(active: &ActiveTheme, previous: Option<&Self>) -> Self {
         let wallpaper = active
             .background
             .as_deref()

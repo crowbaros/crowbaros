@@ -662,6 +662,10 @@ Both write the files above, and publish the background's pixels as
 leave `studio` and `reduced_motion` as they are, and do not take
 `appearance.lock`. Base's launcher calls them for the shell's theme switcher.
 
+Studio Settings uses the `appearance set` sync rules in `save_checked`. An explicit
+choice counts even when the category or wallpaper name matches the one
+in `appearance.json`, such as choosing Dark while using Tokyo Night.
+
 Fulcrum has no window or workspace animations and exposes no reduced-motion
 IPC. The `crowbar` command and Studio Settings both use `NoAnimations`, so a
 save works identically on the desktop, at a console, and over SSH.

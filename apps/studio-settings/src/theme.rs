@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Studio Settings UI palette resolution from `crowbar-actions` and `crowbar-theme`.
 
-use crowbar_actions::appearance::AppearancePreferences as Preferences;
+use crowbar_actions::appearance::{AppearancePaths, AppearancePreferences as Preferences};
 use crowbar_theme::ActiveTheme;
 pub(crate) use crowbar_ui::UiPalette as Palette;
 
@@ -14,13 +14,47 @@ pub(crate) fn palette_for_preferences(p: &Preferences) -> Palette {
     }
 }
 
-/// Choose the active window [`Palette`]: while the person is previewing an unsaved
-/// appearance edit, show the preview palette; otherwise follow the live [`ActiveTheme`].
-pub(crate) fn resolve_palette(live: &ActiveTheme, draft: &Preferences, previewing: bool) -> Palette {
-    if previewing {
-        palette_for_preferences(draft)
-    } else {
-        Palette::from_active(live)
+pub(crate) struct LiveTheme {
+    pub(crate) id: String,
+    pub(crate) fallback: Preferences,
+    palette: Palette,
+}
+
+impl LiveTheme {
+    pub(crate) fn initial() -> Self {
+        let fallback = Preferences::default();
+        Self {
+            id: fallback.theme.theme_id().to_owned(),
+            palette: palette_for_preferences(&fallback),
+            fallback,
+        }
+    }
+
+    pub(crate) fn from_active(paths: &AppearancePaths, active: ActiveTheme) -> Self {
+        let palette = if active.studio {
+            paths.theme_store().get_theme(&active.theme_id).map_or_else(
+                || Palette::from_theme(&crowbar_actions::appearance::Theme::from(active.appearance).builtin()),
+                |theme| Palette::from_theme(&theme),
+            )
+        } else {
+            Palette::from_active(&active)
+        };
+        Self {
+            fallback: Preferences::beside(&active, None),
+            id: active.theme_id,
+            palette,
+        }
+    }
+
+    pub(crate) fn resolve(&self, preview: Option<&Preferences>, builtin_selected: bool) -> Palette {
+        if let Some(draft) = preview {
+            if builtin_selected || draft.studio {
+                return palette_for_preferences(draft);
+            }
+        } else if self.fallback.studio {
+            return Palette::studio_neutral();
+        }
+        self.palette
     }
 }
 
@@ -130,11 +164,12 @@ mod tests {
             ..Preferences::default()
         };
 
-        let live_palette = resolve_palette(&tokyo, &draft, false);
+        let live = LiveTheme::from_active(&fx.paths, tokyo);
+        let live_palette = live.resolve(None, false);
         assert_eq!(live_palette.canvas, 0x1a1b26);
         assert_eq!(live_palette.accent, 0x7aa2f7);
 
-        let preview_palette = resolve_palette(&tokyo, &draft, true);
+        let preview_palette = live.resolve(Some(&draft), true);
         assert_eq!(preview_palette.canvas, 0xf7f2e8);
         assert_eq!(preview_palette.focus, 0x526c6c);
     }

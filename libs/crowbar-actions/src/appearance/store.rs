@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::types::{
-    APPEARANCE_SCHEMA_VERSION, Appearance, AppearancePaths, AppearancePreferences, AppearanceSetArgs, Motion,
-    NoAnimations, SaveResult,
+    APPEARANCE_SCHEMA_VERSION, Appearance, AppearancePaths, AppearancePreferences, AppearanceSetArgs, BuiltinSelection,
+    Motion, NoAnimations, SaveResult,
 };
 use crate::error::ActionError;
 use crate::settings_store::{self, StoreSpec};
@@ -63,6 +63,18 @@ enum ThemeSyncMode {
     SkipIfPresent,
 }
 
+impl ThemeSyncMode {
+    fn for_edit(builtin_selected: bool, studio_changed: bool) -> Self {
+        if builtin_selected {
+            Self::ApplyBuiltin
+        } else if studio_changed {
+            Self::PreserveCustomTheme
+        } else {
+            Self::SkipIfPresent
+        }
+    }
+}
+
 /// Apply a partial appearance update (`appearance set`) with an explicit
 /// [`Motion`] adapter.
 pub fn set_with_motion(
@@ -76,13 +88,7 @@ pub fn set_with_motion(
         ));
     }
     let clear_custom_wallpaper = args.wallpaper.is_some();
-    let theme_sync = if args.theme.is_some() || args.wallpaper.is_some() {
-        ThemeSyncMode::ApplyBuiltin
-    } else if args.studio.is_some() {
-        ThemeSyncMode::PreserveCustomTheme
-    } else {
-        ThemeSyncMode::SkipIfPresent
-    };
+    let theme_sync = ThemeSyncMode::for_edit(args.theme.is_some() || clear_custom_wallpaper, args.studio.is_some());
     commit_preferences(
         paths,
         None,
@@ -100,10 +106,8 @@ pub fn set_with_motion(
             if let Some(reduced_motion) = args.reduced_motion {
                 next.reduced_motion = reduced_motion;
             }
-            next
+            (next, theme_sync, clear_custom_wallpaper)
         },
-        clear_custom_wallpaper,
-        theme_sync,
         motion,
     )
 }
@@ -114,7 +118,7 @@ pub fn save_checked(
     paths: &AppearancePaths,
     draft: &AppearancePreferences,
     expected: &Option<AppearancePreferences>,
-    clear_custom_wallpaper: bool,
+    selection: BuiltinSelection,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, ActionError> {
     if draft.schema_version != APPEARANCE_SCHEMA_VERSION {
@@ -123,9 +127,17 @@ pub fn save_checked(
     commit_preferences(
         paths,
         Some(expected),
-        |_| draft.clone(),
-        clear_custom_wallpaper,
-        ThemeSyncMode::ApplyBuiltin,
+        |current| {
+            let saved = current
+                .cloned()
+                .unwrap_or_else(|| AppearancePreferences::beside(&load_active_theme(paths), None));
+            let clear_wallpaper = selection == BuiltinSelection::Wallpaper || saved.wallpaper != draft.wallpaper;
+            let sync = ThemeSyncMode::for_edit(
+                clear_wallpaper || selection == BuiltinSelection::Theme || saved.theme != draft.theme,
+                saved.studio != draft.studio,
+            );
+            (draft.clone(), sync, clear_wallpaper)
+        },
         motion,
     )
 }
@@ -144,12 +156,10 @@ fn commit_preferences<F>(
     paths: &AppearancePaths,
     expected: Option<&Option<AppearancePreferences>>,
     build_next: F,
-    clear_custom_wallpaper: bool,
-    theme_sync: ThemeSyncMode,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, ActionError>
 where
-    F: FnOnce(Option<&AppearancePreferences>) -> AppearancePreferences,
+    F: FnOnce(Option<&AppearancePreferences>) -> (AppearancePreferences, ThemeSyncMode, bool),
 {
     let parent = paths.config_dir();
     let appearance_path = paths.appearance_path();
@@ -164,6 +174,8 @@ where
         ));
     }
 
+    let (draft, theme_sync, clear_custom_wallpaper) = build_next(current.as_ref());
+
     // Snapshot before writing `appearance.json` so mtime freshness reflects pre-save state.
     let theme_store = paths.theme_store();
     let current_theme_up_to_date = current_theme_is_up_to_date(&theme_store.current_theme_path(), &appearance_path);
@@ -176,7 +188,6 @@ where
         None
     };
 
-    let draft = build_next(current.as_ref());
     if draft.schema_version != APPEARANCE_SCHEMA_VERSION {
         return Err(ActionError::invalid_input("Unsupported settings version."));
     }

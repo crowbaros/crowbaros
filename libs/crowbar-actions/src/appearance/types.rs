@@ -155,6 +155,18 @@ impl From<&ThemeStore> for AppearancePaths {
     }
 }
 
+/// An explicit built-in choice can replace an installed theme even when
+/// the saved appearance category and wallpaper name stay the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BuiltinSelection {
+    #[default]
+    Unchanged,
+    /// Choose a built-in theme and keep the wallpaper override.
+    Theme,
+    /// Choose a built-in wallpaper and clear the wallpaper override.
+    Wallpaper,
+}
+
 /// Result of a committed appearance change, including the synchronized
 /// [`ActiveTheme`] and any non-fatal post-commit warnings.
 #[derive(Clone, Debug)]
