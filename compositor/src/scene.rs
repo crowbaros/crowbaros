@@ -160,12 +160,14 @@ impl State {
                     && let Some(icon) = self.surface(icon_surface)
                 {
                     let (dx, dy) = icon.current.drag_offset;
+                    let mut icon_elements = Vec::new();
                     self.push_tree(
                         icon_surface,
                         (at.0.saturating_add(dx), at.1.saturating_add(dy)),
-                        elements,
+                        &mut icon_elements,
                         0,
                     );
+                    elements.extend(clip_cursor_surfaces(elements, output_bounds, icon_elements));
                 }
                 let pointer_rect = Rect::new(
                     at.0.saturating_sub(AGENT_POINTER_HOTSPOT.0),
@@ -803,24 +805,8 @@ impl State {
                 None
             }
         };
-        if !elements.is_empty() {
-            let bounds = Rect::new(0, 0, scene.size.0, scene.size.1);
-            let mut clipped = Vec::new();
-            for element in elements {
-                let Element::Surface { surface, rect, .. } = element else {
-                    continue;
-                };
-                let inside = rect.intersection(&bounds);
-                if !inside.is_empty() {
-                    clipped.extend(cursor_clips(scene, inside).into_iter().map(|clip| Element::Surface {
-                        surface,
-                        rect,
-                        clip: Some(clip),
-                    }));
-                }
-            }
-            elements = clipped;
-        }
+        let bounds = Rect::new(0, 0, scene.size.0, scene.size.1);
+        let elements = clip_cursor_surfaces(&scene.elements, bounds, elements);
         (elements, own_shape)
     }
 
@@ -1073,11 +1059,29 @@ pub(crate) fn scale_rect(rect: Rect, scale_120: u32) -> Rect {
     Rect::new(left, top, right - left, bottom - top)
 }
 
-fn cursor_clips(scene: &Scene, bounds: Rect) -> Vec<Rect> {
+fn clip_cursor_surfaces(scene: &[Element], bounds: Rect, elements: Vec<Element>) -> Vec<Element> {
+    let mut clipped = Vec::new();
+    for element in elements {
+        let Element::Surface { surface, rect, .. } = element else {
+            continue;
+        };
+        let inside = rect.intersection(&bounds);
+        if !inside.is_empty() {
+            clipped.extend(cursor_clips(scene, inside).into_iter().map(|clip| Element::Surface {
+                surface,
+                rect,
+                clip: Some(clip),
+            }));
+        }
+    }
+    clipped
+}
+
+fn cursor_clips(scene: &[Element], bounds: Rect) -> Vec<Rect> {
     let mut pending = vec![bounds];
     let mut visible = Vec::new();
     let mut next = Vec::new();
-    for element in scene.elements.iter().rev() {
+    for element in scene.iter().rev() {
         let show = match element {
             Element::Surface { .. } => true,
             Element::Solid { .. } | Element::Ask { .. } => false,

@@ -1589,7 +1589,7 @@ fn paced_agent_drag_supports_wl_data_device_start_drag_without_human_seat() {
     let win_id = first_window_id(&snap);
 
     agent.send(&format!(
-        r#"{{"op":"input_drag","thread":"t-dnd","id":"{win_id}","from_x":40,"from_y":40,"to_x":240,"to_y":160}}"#
+        r#"{{"op":"input_drag","thread":"t-dnd","id":"{win_id}","from_x":40,"from_y":10,"to_x":240,"to_y":10}}"#
     ));
 
     let mut press_serial = None;
@@ -1631,17 +1631,31 @@ fn paced_agent_drag_supports_wl_data_device_start_drag_without_human_seat() {
         },
     )
     .unwrap();
+    const ICON: u32 = 0xff12_fa34;
+    let icon = app.create_surface().unwrap();
+    let painted = app.shm_buffer((32, 32), ICON).unwrap();
     app.request(
         dd.0,
         wl_data_device::Request::StartDrag {
             source: Some(ObjectId(src.0)),
             origin: ObjectId(win.surface),
-            icon: None,
+            icon: Some(ObjectId(icon)),
             serial: press_serial,
         },
     )
     .unwrap();
+    app.request(
+        icon,
+        fulcrum_wire::protocol::wayland::wl_surface::Request::Offset { x: 0, y: -24 },
+    )
+    .unwrap();
+    app.show(icon, Some(&painted)).unwrap();
     app.roundtrip().unwrap();
+    let rect = compositor.with(|state| state.window_rects()[0]);
+    let screen = compositor.screen(0);
+    let icon_on_row = |y| (rect.x..rect.x + rect.width).any(|x| screen.pixel(x, y) == Some(ICON));
+    assert!(icon_on_row(rect.y + 5));
+    assert!(!icon_on_row(rect.y - 5));
 
     let mut entered_offer = None;
     let mut saw_drop = false;

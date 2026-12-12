@@ -130,7 +130,12 @@ impl State {
                 }
             }
             for surface in relocated {
+                let resizing = self.resizing(surface);
+                self.cancel_grab_for(surface);
                 self.fit_moved_window(surface);
+                if resizing && self.mode_of(surface) == crate::model::modes::Mode::Floating {
+                    self.configure(surface);
+                }
             }
         }
         self.agent_workspaces_outputs_changed();

@@ -228,6 +228,29 @@ fn dragging_a_fitted_titlebar_keeps_the_restored_bar_under_the_pointer() {
 }
 
 #[test]
+fn unplugging_a_display_during_resize_keeps_the_pending_commit_on_screen() {
+    let compositor = Compositor::start();
+    let extra = compositor.with(|s| s.add_output("TEST-2", (1600, 1000), 60_000));
+    compositor.pointer(1600, 100);
+    let (mut client, win) = window(&compositor);
+    let before = rect(&compositor);
+    assert!(before.x >= 1280);
+    compositor.pointer(before.x + before.width, before.y + 50);
+    button(&compositor, BTN_LEFT, true);
+    compositor.pointer(before.x + before.width + 40, before.y + 50);
+    let (width, height, states) = last_configure(&mut client, &win);
+    assert!(states.contains(&xdg_toplevel::state::RESIZING));
+    compositor.with(move |s| s.remove_output(extra));
+    let pending = client.shm_buffer((width, height), COLOUR).unwrap();
+    client.show(win.surface, Some(&pending)).unwrap();
+    let (_, _, states) = last_configure(&mut client, &win);
+    let after = rect(&compositor);
+    assert!(after.x >= 0 && after.x + after.width <= 1280, "{after:?}");
+    assert!(!states.contains(&xdg_toplevel::state::RESIZING));
+    button(&compositor, BTN_LEFT, false);
+}
+
+#[test]
 fn unplugging_a_display_moves_the_tile_and_its_controls_to_the_surviving_split() {
     let compositor = Compositor::start();
     let (mut left, a) = window(&compositor);
