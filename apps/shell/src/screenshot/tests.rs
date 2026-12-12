@@ -669,3 +669,24 @@ fn repeated_tool_shortcuts_cycle_the_shapes_and_preserve_the_lit_center() {
         }
     }
 }
+
+#[gpui::test]
+fn dragging_back_to_the_anchor_does_not_turn_a_region_into_a_window_or_display(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e");
+    let left = MouseButton::Left;
+    for anchor in [point(px(170.), px(188.)), point(px(540.), px(350.))] {
+        win.simulate_mouse_down(anchor, left, Default::default());
+        win.simulate_mouse_move(point(px(460.), px(240.)), left, Default::default());
+        win.simulate_mouse_move(anchor, left, Default::default());
+        win.simulate_mouse_up(anchor, left, Default::default());
+        win.run_until_parked();
+        win.update(|w, cx| {
+            let view = w.root::<Overlay>().unwrap().unwrap();
+            assert!(matches!(view.read(cx).screen, Screen::Pick(..)));
+        });
+    }
+    assert!(cx.read_from_clipboard().is_none());
+    assert!(model.read_with(cx, |m, _| m.last_region.is_none()));
+}

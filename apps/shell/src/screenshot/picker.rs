@@ -69,6 +69,12 @@ impl Aspect {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Press {
+    start: Position,
+    dragged: bool,
+}
+
 pub(super) struct Picker {
     pub target: Target,
     pub mode: Mode,
@@ -76,7 +82,7 @@ pub(super) struct Picker {
     pub aspect: Aspect,
     pub pointer: Position,
     keyboard_window: Option<usize>,
-    pressed: Option<Position>,
+    pressed: Option<Press>,
     region: Option<Selection>,
 }
 
@@ -126,11 +132,18 @@ impl Picker {
     pub(super) fn move_to(&mut self, position: Position) {
         self.pointer = position;
         self.keyboard_window = None;
+        if let Some(press) = &mut self.pressed {
+            let (x, y) = press.start;
+            press.dragged |= (position.0 - x).abs().max((position.1 - y).abs()) >= 3.;
+        }
     }
 
     pub(super) fn press(&mut self, position: Position) {
         self.move_to(position);
-        self.pressed = Some(position);
+        self.pressed = Some(Press {
+            start: position,
+            dragged: false,
+        });
     }
 
     pub(super) fn dragging(&self) -> bool {
@@ -154,11 +167,9 @@ impl Picker {
         match self.mode {
             Mode::Display => Some(Selection::Display),
             Mode::Window => window(),
-            Mode::Region => self.pressed.map(region).or(self.region),
+            Mode::Region => self.pressed.map(|p| region(p.start)).or(self.region),
             Mode::Smart => {
-                if let Some(start) = self.pressed
-                    && (self.pointer.0 - start.0).abs().max((self.pointer.1 - start.1).abs()) >= 3.
-                {
+                if let Some(Press { start, dragged: true }) = self.pressed {
                     return Some(region(start));
                 }
                 Some(window().unwrap_or(Selection::Display))
@@ -167,11 +178,11 @@ impl Picker {
     }
 
     pub(super) fn release(&mut self, position: Position) -> Option<Selection> {
-        let start = self.pressed?;
+        self.pressed?;
         self.move_to(position);
         if self.mode == Mode::Region
             && let Some(region @ Selection::Region { start: a, end: b }) = self.region
-            && (position.0 - start.0).abs().max((position.1 - start.1).abs()) < 3.
+            && !self.pressed?.dragged
             && (a.0.min(b.0)..a.0.max(b.0)).contains(&position.0)
             && (a.1.min(b.1)..a.1.max(b.1)).contains(&position.1)
         {
@@ -237,7 +248,7 @@ mod tests {
     fn smart_drag_across_windows_commits_the_lit_region_on_release() {
         let mut p = picker();
         p.press((90., 50.));
-        p.pointer = (440., 480.);
+        p.move_to((440., 480.));
         let lit = p.selection();
         assert_eq!(
             lit,
@@ -256,7 +267,7 @@ mod tests {
     fn tab_changes_aspect_inside_the_output_even_during_a_reversed_drag() {
         let mut p = picker();
         p.press((60., 200.));
-        p.pointer = (0., 0.);
+        p.move_to((0., 0.));
         p.aspect.cycle(false);
         assert_eq!(
             p.selection(),
