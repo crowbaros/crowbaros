@@ -6,18 +6,20 @@ mod controller;
 mod fs_model;
 mod launcher;
 mod layout;
+mod picker;
 mod state;
 mod transfer;
 mod views;
 
 pub(crate) use app::FilesApp;
 use assets::Assets;
+use crowbar_protocol::picker::{PICK, Picker};
 use crowbar_ui::{bind_text_input_keys, bootstrap_app};
 use gpui::{App, AppContext, Bounds, KeyBinding, TitlebarOptions, WindowBounds, WindowOptions, actions, px, size};
 use state::SavedState;
 use std::{
     ffi::OsString,
-    os::unix::ffi::OsStrExt,
+    os::unix::ffi::{OsStrExt, OsStringExt},
     path::{Path, PathBuf},
 };
 
@@ -31,6 +33,7 @@ actions!(
         SelectFirst,
         SelectLast,
         OpenSelected,
+        AcceptPicker,
         QuickPreview,
         GoUp,
         GoBack,
@@ -71,12 +74,16 @@ actions!(
 
 enum CliAction {
     ExitOk,
+    Pick(Picker),
     Launch(PathBuf),
     Open(PathBuf),
 }
 
 fn parse_cli(args: &[OsString], home: &Path) -> Result<CliAction, String> {
     match args {
+        [flag] if flag == PICK => serde_json::from_reader(std::io::stdin().lock())
+            .map(CliAction::Pick)
+            .map_err(|e| e.to_string()),
         [flag, tail @ ..]
             if flag == "--open" && tail.len() <= 1 && tail.first().is_none_or(|p| !p.as_bytes().starts_with(b"-")) =>
         {
@@ -108,8 +115,8 @@ fn parse_cli(args: &[OsString], home: &Path) -> Result<CliAction, String> {
 
 /// Files' own keys. Every context the root can be in binds Escape, so the keyboard always has a
 /// way out.
-fn key_bindings() -> Vec<KeyBinding> {
-    vec![
+fn key_bindings(picking: bool) -> Vec<KeyBinding> {
+    let mut keys = vec![
         KeyBinding::new("up", MoveUp, Some("FilesBrowser")),
         KeyBinding::new("down", MoveDown, Some("FilesBrowser")),
         KeyBinding::new("left", MoveLeft, Some("FilesBrowser")),
@@ -126,29 +133,12 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-3", ViewGrid, Some("FilesBrowser")),
         KeyBinding::new("ctrl-l", FocusPath, Some("FilesBrowser")),
         KeyBinding::new("/", FocusSearch, Some("FilesBrowser")),
-        KeyBinding::new("ctrl-c", CopyItem, Some("FilesBrowser")),
-        KeyBinding::new("ctrl-x", CutItem, Some("FilesBrowser")),
-        KeyBinding::new("ctrl-v", PasteItem, Some("FilesBrowser")),
         KeyBinding::new("shift-up", ExtendUp, Some("FilesBrowser")),
         KeyBinding::new("shift-down", ExtendDown, Some("FilesBrowser")),
-        KeyBinding::new("z", ChooseZip, Some("FilesOverlay")),
-        KeyBinding::new("t", ChooseTar, Some("FilesOverlay")),
-        KeyBinding::new("ctrl-shift-c", CompressItem, Some("FilesBrowser")),
-        KeyBinding::new("ctrl-shift-e", ExtractItem, Some("FilesBrowser")),
-        KeyBinding::new("ctrl-escape", CancelArchive, Some("FilesBrowser")),
-        KeyBinding::new("ctrl-d", DuplicateItem, Some("FilesBrowser")),
-        KeyBinding::new("f2", RenameItem, Some("FilesBrowser")),
-        KeyBinding::new("delete", TrashItem, Some("FilesBrowser")),
-        KeyBinding::new("shift-delete", DeletePermanent, Some("FilesBrowser")),
-        KeyBinding::new("ctrl-shift-n", NewFolder, Some("FilesBrowser")),
-        KeyBinding::new("ctrl-p", TogglePin, Some("FilesBrowser")),
         KeyBinding::new("ctrl-h", ToggleHidden, Some("FilesBrowser")),
         KeyBinding::new("ctrl-i", ToggleInspector, Some("FilesBrowser")),
         KeyBinding::new("ctrl-alt-n", ToggleSplit, Some("FilesBrowser")),
         KeyBinding::new("tab", SwitchPane, Some("FilesBrowser")),
-        KeyBinding::new("ctrl-shift-t", OpenTerminal, Some("FilesBrowser")),
-        KeyBinding::new("alt-enter", OpenContextMenu, Some("FilesBrowser")),
-        KeyBinding::new("?", ToggleHelp, Some("FilesBrowser")),
         KeyBinding::new("f5", Refresh, Some("FilesBrowser")),
         KeyBinding::new("ctrl-r", Refresh, Some("FilesBrowser")),
         KeyBinding::new("escape", CancelOverlay, Some("FilesBrowser")),
@@ -157,9 +147,33 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", CancelOverlay, Some("FilesPrompting")),
         KeyBinding::new("ctrl-q", Quit, Some("FilesPrompting")),
         KeyBinding::new("space", QuickPreview, Some("FilesOverlay")),
-        KeyBinding::new("?", ToggleHelp, Some("FilesOverlay")),
         KeyBinding::new("ctrl-q", Quit, Some("FilesOverlay")),
-    ]
+    ];
+    if picking {
+        keys.push(KeyBinding::new("ctrl-enter", AcceptPicker, Some("FilesBrowser")));
+    } else {
+        keys.extend([
+            KeyBinding::new("ctrl-c", CopyItem, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-x", CutItem, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-v", PasteItem, Some("FilesBrowser")),
+            KeyBinding::new("z", ChooseZip, Some("FilesOverlay")),
+            KeyBinding::new("t", ChooseTar, Some("FilesOverlay")),
+            KeyBinding::new("ctrl-shift-c", CompressItem, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-shift-e", ExtractItem, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-escape", CancelArchive, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-d", DuplicateItem, Some("FilesBrowser")),
+            KeyBinding::new("f2", RenameItem, Some("FilesBrowser")),
+            KeyBinding::new("delete", TrashItem, Some("FilesBrowser")),
+            KeyBinding::new("shift-delete", DeletePermanent, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-shift-n", NewFolder, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-p", TogglePin, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-shift-t", OpenTerminal, Some("FilesBrowser")),
+            KeyBinding::new("alt-enter", OpenContextMenu, Some("FilesBrowser")),
+            KeyBinding::new("?", ToggleHelp, Some("FilesBrowser")),
+            KeyBinding::new("?", ToggleHelp, Some("FilesOverlay")),
+        ]);
+    }
+    keys
 }
 
 /// Browser keys apply only while nothing else has the keyboard: while a prompt is open they would
@@ -178,10 +192,19 @@ fn main() -> std::process::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     let home = fs_model::home_dir();
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
-    let (initial_dir, open_archive) = match parse_cli(&args, &home) {
+    let (initial_dir, open_archive, picker) = match parse_cli(&args, &home) {
         Ok(CliAction::ExitOk) => return std::process::ExitCode::SUCCESS,
-        Ok(CliAction::Launch(path)) => (path, false),
-        Ok(CliAction::Open(path)) => (path, true),
+        Ok(CliAction::Launch(path)) => (path, false, None),
+        Ok(CliAction::Open(path)) => (path, true, None),
+        Ok(CliAction::Pick(mut spec)) => {
+            let dir = spec
+                .folder
+                .take()
+                .map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
+                .filter(|dir| dir.is_absolute() && dir.is_dir())
+                .unwrap_or(home);
+            (dir, false, Some(spec))
+        }
         Err(e) => {
             eprintln!("Files: {e}");
             return std::process::ExitCode::FAILURE;
@@ -196,7 +219,7 @@ fn main() -> std::process::ExitCode {
         bootstrap_app(cx);
 
         bind_text_input_keys(cx);
-        cx.bind_keys(key_bindings());
+        cx.bind_keys(key_bindings(picker.is_some()));
 
         let bounds = Bounds::centered(None, size(px(1160.), px(740.)), cx);
         #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
@@ -212,7 +235,7 @@ fn main() -> std::process::ExitCode {
                 ..Default::default()
             },
             |w, cx| {
-                let entity = cx.new(|cx| FilesApp::new(initial_dir, open_archive, active_theme, saved, w, cx));
+                let entity = cx.new(|cx| FilesApp::new(initial_dir, open_archive, picker, active_theme, saved, w, cx));
                 let weak = entity.downgrade();
                 w.on_window_should_close(cx, move |_window, cx| {
                     weak.update(cx, FilesApp::request_window_close).unwrap_or(true)
@@ -241,21 +264,36 @@ mod tests {
     }
 
     #[test]
-    fn every_root_context_has_a_way_out() {
-        let bindings = key_bindings();
-        for (prompt, overlay) in [(false, false), (true, false), (false, true)] {
-            let context = root_key_context(prompt, overlay);
-            assert!(
-                bindings.iter().any(|b| {
-                    b.predicate().is_some_and(|p| p.to_string() == context)
-                        && b.keystrokes()
-                            .iter()
-                            .map(|k| k.unparse(gpui::OperatingSystem::Linux))
-                            .collect::<Vec<_>>()
-                            == ["escape"]
+    fn picker_can_confirm_a_folder_without_navigating_into_it() {
+        for picking in [false, true] {
+            assert_eq!(
+                key_bindings(picking).iter().any(|binding| {
+                    binding.action().partial_eq(&AcceptPicker)
+                        && binding.predicate().is_some_and(|p| p.to_string() == "FilesBrowser")
+                        && binding.keystrokes()[0].unparse(gpui::OperatingSystem::Linux) == "ctrl-enter"
                 }),
-                "{context} has no Escape"
+                picking
             );
+        }
+    }
+
+    #[test]
+    fn every_root_context_has_a_way_out() {
+        for bindings in [key_bindings(false), key_bindings(true)] {
+            for (prompt, overlay) in [(false, false), (true, false), (false, true)] {
+                let context = root_key_context(prompt, overlay);
+                assert!(
+                    bindings.iter().any(|b| {
+                        b.predicate().is_some_and(|p| p.to_string() == context)
+                            && b.keystrokes()
+                                .iter()
+                                .map(|k| k.unparse(gpui::OperatingSystem::Linux))
+                                .collect::<Vec<_>>()
+                                == ["escape"]
+                    }),
+                    "{context} has no Escape"
+                );
+            }
         }
     }
 

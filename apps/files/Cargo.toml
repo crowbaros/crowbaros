@@ -8,6 +8,7 @@ publish = false
 description = "CrowbarOS Files — quiet, keyboard-first file manager"
 
 [dependencies]
+crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
 crowbar-fs = { path = "../../libs/crowbar-fs" }

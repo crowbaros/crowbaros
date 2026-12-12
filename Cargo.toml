@@ -35,6 +35,8 @@ exclude = [
 
 [workspace.dependencies]
 async-channel = "2"
+async-process = "2"
+futures-lite = "2"
 backhand = { version = "0.25", default-features = false, features = ["gzip"] }
 base64 = "0.23"
 chrono = "0.4"

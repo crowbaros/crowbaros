@@ -64,6 +64,7 @@ pub(crate) struct Entry {
     pub(crate) name: String,
     pub(crate) path: PathBuf,
     pub(crate) is_dir: bool,
+    pub(crate) is_special: bool,
     pub(crate) is_symlink: bool,
     pub(crate) symlink_target: Option<PathBuf>,
     pub(crate) size: u64,

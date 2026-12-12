@@ -144,6 +144,9 @@ pub(crate) fn render_inspector(app: &FilesApp, p: UiPalette, cx: &mut Context<Fi
         );
     }
 
+    if app.picker.is_some() {
+        return panel.child(preview_stage).child(details);
+    }
     let cta_label = if in_trash {
         "Restore"
     } else if entry.is_dir {

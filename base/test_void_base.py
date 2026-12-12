@@ -2610,7 +2610,7 @@ class PortalChecks(unittest.TestCase):
     """The portal, its GTK backend, and ours."""
 
     UID = image.PERSON_UID
-    FILE_CHOOSER = "the portal offers apps a file picker from GTK's backend, as the person, and only the portals Base serves"
+    FILE_CHOOSER = "the portal offers apps a file picker from CrowbarOS, as the person, and only the portals Base serves"
     APPEARANCE = "the portal reports the saved appearance, dark or light, and tells apps when it changes"
 
     def setUp(self):
@@ -2678,9 +2678,10 @@ class PortalChecks(unittest.TestCase):
                 text=True, capture_output=True, check=True).stdout
         self.assertEqual(out.split(), [str(os.getuid()), boot_checks.BUS_ADDRESS])
 
-    def test_the_portal_offers_a_file_chooser_from_gtk(self):
+    def test_the_portal_offers_a_file_chooser_from_crowbar(self):
         ok = self.checks[self.FILE_CHOOSER][1]
-        good = ('gtk org.freedesktop.DBus.Introspectable org.freedesktop.impl.portal.FileChooser '
+        good = ('chooser org.freedesktop.impl.portal.FileChooser \n'
+                'gtk org.freedesktop.DBus.Introspectable org.freedesktop.impl.portal.FileChooser '
                 'org.freedesktop.impl.portal.Settings \n'
                 'portal org.freedesktop.portal.FileChooser org.freedesktop.portal.OpenURI '
                 'org.freedesktop.portal.Settings org.freedesktop.portal.Trash \n'
@@ -2689,7 +2690,8 @@ class PortalChecks(unittest.TestCase):
         for before, after in (('org.freedesktop.portal.FileChooser ', ''),
                               ('org.freedesktop.portal.Settings ', ''),
                               ('org.freedesktop.portal.OpenURI ', ''),
-                              ('org.freedesktop.impl.portal.FileChooser ', ''),
+                              ('chooser org.freedesktop.impl.portal.FileChooser ', 'chooser '),
+                              ('gtk org.freedesktop.DBus.Introspectable org.freedesktop.impl.portal.FileChooser ', 'gtk '),
                               (f'gtk-process {self.UID}', 'gtk-process 0'),
                               (f'gtk-process {self.UID} {boot_checks.BUS_ADDRESS}', 'gtk-process ')):
             self.assertFalse(ok(good.replace(before, after)), before)
@@ -2737,17 +2739,17 @@ class PortalChecks(unittest.TestCase):
                 section[key] = value
         return sections
 
-    def test_settings_come_from_our_backend_and_file_pickers_from_gtks(self):
+    def test_settings_and_file_pickers_come_from_our_backend(self):
         # default=none stops GTK fallback answering Settings; AppChooser=gtk enables OpenURI while blocking other portals (portals.conf(5)).
         self.assertEqual(self.ini('crowbaros-portals.conf')['preferred'], {
             'default': 'none',
             'org.freedesktop.impl.portal.Settings': 'crowbar',
-            'org.freedesktop.impl.portal.FileChooser': 'gtk',
+            'org.freedesktop.impl.portal.FileChooser': 'crowbar',
             'org.freedesktop.impl.portal.AppChooser': 'gtk',
         })
         name = 'org.freedesktop.impl.portal.desktop.crowbar'
         self.assertEqual(self.ini('crowbar.portal'), {'portal': {
-            'DBusName': name, 'Interfaces': 'org.freedesktop.impl.portal.Settings;'}})
+            'DBusName': name, 'Interfaces': 'org.freedesktop.impl.portal.Settings;org.freedesktop.impl.portal.FileChooser;'}})
         self.assertEqual(self.ini(f'{name}.service'), {'D-BUS Service': {
             'Name': name, 'Exec': '/usr/local/bin/crowbar-portal'}})
         self.assertIn('crowbar-portal', image.PROGRAMS)

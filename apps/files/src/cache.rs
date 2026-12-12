@@ -627,6 +627,7 @@ mod tests {
             name: p.file_name().unwrap().to_string_lossy().into_owned(),
             path: p,
             is_dir: false,
+            is_special: false,
             is_symlink: false,
             symlink_target: None,
             size: 10,

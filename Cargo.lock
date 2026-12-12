@@ -1579,7 +1579,12 @@ dependencies = [
 name = "crowbar-portal"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
+ "async-process",
+ "crowbar-protocol",
  "crowbar-theme",
+ "futures-lite",
+ "serde_json",
  "tempfile",
  "zbus 5.19.0",
  "zvariant",
@@ -1669,6 +1674,7 @@ version = "0.1.0"
 dependencies = [
  "chrono",
  "crowbar-fs",
+ "crowbar-protocol",
  "crowbar-theme",
  "crowbar-ui",
  "env_logger",

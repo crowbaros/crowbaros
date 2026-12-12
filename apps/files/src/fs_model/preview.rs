@@ -274,6 +274,7 @@ mod tests {
             name: name.into(),
             path,
             is_dir: false,
+            is_special: false,
             is_symlink: false,
             symlink_target: None,
             size: 0,

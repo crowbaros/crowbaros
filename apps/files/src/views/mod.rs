@@ -46,6 +46,9 @@ impl Render for FilesApp {
                         d.child(inspector::render_inspector(self, p, cx))
                     }),
             )
+            .when_some(self.picker.as_ref(), |d, spec| {
+                d.child(self.picker_bar(spec, window, p, cx))
+            })
             .when_some(overlay, gpui::ParentElement::child)
     }
 }

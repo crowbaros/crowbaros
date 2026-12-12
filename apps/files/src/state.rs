@@ -171,6 +171,7 @@ pub(crate) struct Pane {
     pub(crate) location: Location,
     pub(crate) entries: Vec<Entry>,
     pub(crate) selected: Option<usize>,
+    pub(crate) select_first_on_load: bool,
     marked: HashSet<PathBuf>,
     anchor: Option<usize>,
     pub(crate) back: Vec<Location>,
@@ -190,6 +191,7 @@ impl Pane {
             location: Location::Directory(initial),
             entries: Vec::new(),
             selected: None,
+            select_first_on_load: true,
             marked: HashSet::new(),
             anchor: None,
             back: Vec::new(),
@@ -365,13 +367,9 @@ impl Pane {
                 self.error = Some(e);
             }
         }
-        self.selected = if self.entries.is_empty() {
-            None
-        } else if let Some(prev) = prefer {
-            self.entries.iter().position(|e| e.path == prev).or(Some(0))
-        } else {
-            Some(0)
-        };
+        self.selected = prefer
+            .and_then(|prev| self.entries.iter().position(|e| e.path == prev))
+            .or((self.select_first_on_load && !self.entries.is_empty()).then_some(0));
         self.anchor = None;
         if !self.marked.is_empty() {
             let listed: HashSet<_> = self.entries.iter().map(|e| &e.path).collect();
@@ -386,8 +384,9 @@ impl Pane {
             return;
         }
         let len = self.entries.len() as isize;
-        let current = self.selected.map_or(0, |i| i as isize);
-        let next = (current + delta).clamp(0, len - 1) as usize;
+        let next = self
+            .selected
+            .map_or(0, |i| (i as isize + delta).clamp(0, len - 1) as usize);
         self.select(next, false, false);
     }
 

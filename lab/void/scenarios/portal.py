@@ -11,7 +11,7 @@ import time
 
 SETTINGS_CLASS = 'com.crowbaros.StudioSettings'
 APP = '/usr/bin/adwaita-1-demo'
-PICKER_CLASS = 'xdg-desktop-portal-gtk'
+PICKER_CLASS = 'com.crowbaros.Files'
 PICKED = 'portal-pick.txt'
 CALL_LOG = '/tmp/portal-call.log'
 # GLib D-Bus FileChooser caller: stays on the bus for Response because the portal closes abandoned requests.

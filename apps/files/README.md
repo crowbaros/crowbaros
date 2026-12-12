@@ -5,6 +5,15 @@ native Rust/GPUI window that follows CrowbarOS's appearance preferences
 (`Dark`, `Light`, `Warm Paper`, and neutral `Studio Mode`) and reads folders on
 demand.
 
+## Picking files
+
+The desktop portal opens Files in picker mode for requests such as Attach
+in the Agent drawer. Pick a file with Enter, a double-click or the action
+button. Ctrl+click and Shift+click select several when the caller allows it.
+Ctrl+Enter confirms a selection, including a folder. Ctrl+L accepts a local file path directly. Escape from the browser, Cancel and
+closing the window leave the caller's selection empty. Browsing in the
+picker leaves saved preferences alone. Archives are selected as files.
+
 ## Features
 
 - **Three views**: Finder-style Miller columns (`Ctrl+1`), a detail list with

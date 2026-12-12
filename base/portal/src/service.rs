@@ -1,4 +1,4 @@
-//! The backend on the person's session bus: `org.freedesktop.impl.portal.Settings`
+//! The backend on the person's session bus: Settings and FileChooser
 //! at the portal's object path, under the name `crowbar.portal` gives the
 //! portal, and the signal that tells apps the colour scheme changed.
 
@@ -75,6 +75,10 @@ pub(crate) fn serve(
         .object_server()
         .at(PATH, Settings { scheme: scheme.clone() })
         .map_err(|e| format!("The backend could not serve {PATH}: {e}"))?;
+    connection
+        .object_server()
+        .at(PATH, crate::chooser::FileChooser::default())
+        .map_err(|e| e.to_string())?;
     let lost = MessageIterator::for_match_rule(
         format!("type='signal',sender='org.freedesktop.DBus',member='NameLost',arg0='{name}'").as_str(),
         &connection,
@@ -228,6 +232,187 @@ mod tests {
     fn scheme_from(reply: zbus::Message) -> u32 {
         let value: OwnedValue = reply.body().deserialize().unwrap();
         u32::try_from(value).unwrap()
+    }
+
+    #[test]
+    fn save_and_parented_open_dialogs_keep_the_parent_and_return_gtks_response() {
+        use zvariant::{ObjectPath, OwnedObjectPath};
+        struct Gtk;
+
+        #[zbus::interface(name = "org.freedesktop.impl.portal.FileChooser")]
+        impl Gtk {
+            fn open_file(
+                &self,
+                handle: OwnedObjectPath,
+                app: &str,
+                parent: &str,
+                title: &str,
+                options: HashMap<String, OwnedValue>,
+            ) -> (u32, HashMap<String, OwnedValue>) {
+                let valid = handle.as_str() == "/request/open"
+                    && app == "editor"
+                    && parent == "wayland:example"
+                    && title == "Open"
+                    && options.is_empty();
+                (if valid { 1 } else { 2 }, HashMap::new())
+            }
+
+            fn save_file(
+                &self,
+                handle: OwnedObjectPath,
+                app: &str,
+                parent: &str,
+                title: &str,
+                options: HashMap<String, OwnedValue>,
+            ) -> (u32, HashMap<String, OwnedValue>) {
+                let valid = handle.as_str() == "/request/save"
+                    && app == "editor"
+                    && parent == "wayland:example"
+                    && title == "Save"
+                    && options.get("current_name").and_then(|v| <&str>::try_from(v).ok()) == Some("note.txt");
+                (if valid { 1 } else { 2 }, HashMap::new())
+            }
+        }
+
+        let Some(bus) = Bus::start() else { return };
+        let gtk = bus.connect();
+        gtk.object_server().at(PATH, Gtk).unwrap();
+        gtk.request_name("org.freedesktop.impl.portal.desktop.gtk").unwrap();
+        let served = bus.connect();
+        served
+            .object_server()
+            .at(PATH, crate::chooser::FileChooser::default())
+            .unwrap();
+        served.request_name(NAME).unwrap();
+        let reply = bus
+            .connect()
+            .call_method(
+                Some(NAME),
+                PATH,
+                Some("org.freedesktop.impl.portal.FileChooser"),
+                "OpenFile",
+                &(
+                    ObjectPath::try_from("/request/open").unwrap(),
+                    "editor",
+                    "wayland:example",
+                    "Open",
+                    HashMap::<String, OwnedValue>::new(),
+                ),
+            )
+            .unwrap();
+        assert_eq!(
+            reply
+                .body()
+                .deserialize::<(u32, HashMap<String, OwnedValue>)>()
+                .unwrap(),
+            (1, HashMap::new())
+        );
+        let handle = ObjectPath::try_from("/request/save").unwrap();
+        let options = HashMap::from([("current_name", Value::from("note.txt"))]);
+        let reply = bus
+            .connect()
+            .call_method(
+                Some(NAME),
+                PATH,
+                Some("org.freedesktop.impl.portal.FileChooser"),
+                "SaveFile",
+                &(handle, "editor", "wayland:example", "Save", options),
+            )
+            .unwrap();
+        assert_eq!(
+            reply
+                .body()
+                .deserialize::<(u32, HashMap<String, OwnedValue>)>()
+                .unwrap(),
+            (1, HashMap::new())
+        );
+    }
+
+    #[test]
+    fn open_file_uses_files_and_close_cancels_only_its_request() {
+        use std::os::unix::fs::PermissionsExt;
+        use zvariant::ObjectPath;
+        let Some(bus) = Bus::start() else { return };
+        let program = bus.dir.join("picker");
+        std::fs::write(
+            &program,
+            r#"#!/bin/sh
+test "$1" = --pick || exit 1
+cat > "$0.input"
+if grep -q wait "$0.input"; then echo $$ > "$0.pid"; exec sleep 15; fi
+printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
+"#,
+        )
+        .unwrap();
+        std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let served = bus.connect();
+        served
+            .object_server()
+            .at(
+                PATH,
+                crate::chooser::FileChooser(Box::new(move || async_process::Command::new(&program))),
+            )
+            .unwrap();
+        served.request_name(NAME).unwrap();
+        let client = bus.connect();
+        let handle = ObjectPath::try_from("/org/freedesktop/portal/desktop/request/test/pick").unwrap();
+        let open = |client: Connection, title: &str| {
+            let options = HashMap::from([("multiple", Value::from(true)), ("accept_label", Value::from("Attach"))]);
+            let reply = client
+                .call_method(
+                    Some(NAME),
+                    PATH,
+                    Some("org.freedesktop.impl.portal.FileChooser"),
+                    "OpenFile",
+                    &(&handle, "app", "", title, options),
+                )
+                .unwrap();
+            reply
+                .body()
+                .deserialize::<(u32, HashMap<String, OwnedValue>)>()
+                .unwrap()
+        };
+        let (code, mut result) = open(client.clone(), "Attach files");
+        assert_eq!(code, 0);
+        assert_eq!(
+            Vec::<String>::try_from(result.remove("uris").unwrap()).unwrap(),
+            ["file:///tmp/a%20b", "file:///tmp/c"]
+        );
+        let input = bus.dir.join("picker.input");
+        let spec: crowbar_protocol::picker::Picker = serde_json::from_slice(&std::fs::read(&input).unwrap()).unwrap();
+        assert!(spec.multiple && !spec.directory);
+        assert_eq!(spec.accept, "Attach");
+        assert_eq!(spec.title, "Attach files");
+        std::thread::scope(|scope| {
+            let pending = scope.spawn(|| open(client.clone(), "wait"));
+            let deadline = Instant::now() + PATIENCE;
+            let pid = loop {
+                if let Some(pid) = std::fs::read_to_string(bus.dir.join("picker.pid"))
+                    .ok()
+                    .and_then(|value| value.trim().parse::<u32>().ok())
+                {
+                    break pid;
+                }
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(QUICK);
+            };
+            let process = PathBuf::from(format!("/proc/{pid}"));
+            assert!(process.exists());
+            client
+                .call_method(
+                    Some(NAME),
+                    &handle,
+                    Some("org.freedesktop.impl.portal.Request"),
+                    "Close",
+                    &(),
+                )
+                .unwrap();
+            assert_eq!(pending.join().unwrap(), (1, HashMap::new()));
+            while process.exists() {
+                assert!(Instant::now() < deadline, "cancelled picker still running");
+                std::thread::sleep(QUICK);
+            }
+        });
     }
 
     #[test]

@@ -26,7 +26,7 @@ fn drop_target<E: InteractiveElement>(
     element
         .drag_over::<gpui::ExternalPaths>(move |s, _, _, _| s.bg(rgba(p.selection_bg())))
         .on_drop(cx.listener(move |this, files: &gpui::ExternalPaths, window, cx| {
-            if this.controller.overlay.is_some() || this.controller.prompt.is_some() {
+            if this.picker.is_some() || this.controller.overlay.is_some() || this.controller.prompt.is_some() {
                 return;
             }
             this.activate_pane(pane_idx, window, cx);

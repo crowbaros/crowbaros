@@ -1,4 +1,4 @@
-//! `crowbar-portal`: Base's backend for the portal's Settings. The
+//! `crowbar-portal`: Base's backend for Settings and FileChooser. The
 //! session bus starts it when the portal first asks, as the person and in the
 //! apps' environment. It reports the person's saved appearance as the portal's
 //! colour scheme, dark or light, and tells apps when it changes.
@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod appearance;
+mod chooser;
 mod service;
 mod settings;
 

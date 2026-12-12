@@ -716,14 +716,16 @@ PORTALS_WITH_NO_BACKEND = tuple(f"org.freedesktop.portal.{name}" for name in (
 def portal_offers_a_file_chooser(out):
     """Whether the portal offers apps its file chooser, its settings, and a
     way to open a link or a file, and none of the portals CrowbarOS gives no
-    backend, and GTK's backend, which opens the picker, answers on the
+    backend, and the GTK fallback answers on the
     person's bus as the person."""
     lines = labelled(out)
     portal = (only(lines, "portal") or "").split()
+    chooser = (only(lines, "chooser") or "").split()
     gtk = (only(lines, "gtk") or "").split()
     return ("org.freedesktop.portal.FileChooser" in portal and "org.freedesktop.portal.Settings" in portal
             and "org.freedesktop.portal.OpenURI" in portal
             and not any(name in portal for name in PORTALS_WITH_NO_BACKEND)
+            and "org.freedesktop.impl.portal.FileChooser" in chooser
             and "org.freedesktop.impl.portal.FileChooser" in gtk
             and (only(lines, "gtk-process") or "").split() == [str(image.PERSON_UID), BUS_ADDRESS])
 KEYRING_CHECK_PATH = rootfs.HERE / "checks/keyring_check.sh"
@@ -2158,9 +2160,10 @@ CHECKS = [
      "entries crowbar-shell | sed -n 's/^entry \\([0-9]*\\).*/gone-entry \\1/p'",
      lambda out: person_entries_listed(out)),
     # Introspect GTK backend before Settings check so GTK is live and would answer Settings if portals.conf allowed it.
-    ("the portal offers apps a file picker from GTK's backend, as the person, and only the portals Base serves",
+    ("the portal offers apps a file picker from CrowbarOS, as the person, and only the portals Base serves",
      PORTAL_IN_GUEST
-     + "echo \"gtk $(introspect org.freedesktop.impl.portal.desktop.gtk)\"; "
+     + "echo \"chooser $(introspect org.freedesktop.impl.portal.desktop.crowbar)\"; "
+     "echo \"gtk $(introspect org.freedesktop.impl.portal.desktop.gtk)\"; "
      "echo \"portal $(introspect org.freedesktop.portal.Desktop)\"; "
      "echo \"gtk-process $(proc /usr/libexec/xdg-desktop-portal-gtk)\"",
      lambda out: portal_offers_a_file_chooser(out), "person"),

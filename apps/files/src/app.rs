@@ -42,6 +42,8 @@ struct PendingFileDrag {
 }
 
 pub(crate) struct FilesApp {
+    pub(crate) picker: Option<crowbar_protocol::picker::Picker>,
+    pub(crate) picker_output: Option<std::io::Stdout>,
     pending_drag: Option<PendingFileDrag>,
     focus: FocusHandle,
     pub(crate) window_controls_focus: WindowControlFocus,
@@ -63,6 +65,7 @@ impl FilesApp {
     pub(crate) fn new(
         initial_dir: PathBuf,
         open_archive: bool,
+        picker: Option<crowbar_protocol::picker::Picker>,
         active_theme: ActiveTheme,
         saved: SavedState,
         window: &mut Window,
@@ -71,7 +74,8 @@ impl FilesApp {
         let home = fs_model::home_dir();
         let launcher = Arc::new(SystemLauncher);
 
-        let (controller, initial_job, sidebar_job) = FilesController::new(home, saved, initial_dir, launcher);
+        let (mut controller, initial_job, sidebar_job) = FilesController::new(home, saved, initial_dir, launcher);
+        controller.pane_mut().select_first_on_load = picker.is_none();
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
@@ -104,6 +108,8 @@ impl FilesApp {
         });
 
         let mut app = Self {
+            picker_output: picker.as_ref().map(|_| std::io::stdout()),
+            picker,
             pending_drag: None,
             focus,
             window_controls_focus: WindowControlFocus::new(cx),
@@ -161,7 +167,10 @@ impl FilesApp {
 
     fn sync_title(&mut self, window: &mut Window) {
         let loc = self.controller.pane().location.title(&self.controller.home);
-        let title = format!("Files — {loc}");
+        let title = match &self.picker {
+            Some(spec) if !spec.title.is_empty() => format!("{} — Files", spec.title),
+            _ => format!("Files — {loc}"),
+        };
         if title != self.last_window_title {
             window.set_window_title(&title);
             self.last_window_title = title;
@@ -203,6 +212,7 @@ impl FilesApp {
     }
 
     pub(crate) fn request_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.picker_output = None;
         let can_close = self.controller.request_quit(self.save_pending());
         if !can_close {
             cx.notify();
@@ -227,6 +237,9 @@ impl FilesApp {
     }
 
     fn enqueue_save(&mut self, snapshot: SavedState, cx: &mut Context<Self>) {
+        if self.picker.is_some() {
+            return;
+        }
         self.pending_save = Some(snapshot);
         if self.save_in_flight {
             return;
@@ -516,14 +529,19 @@ impl FilesApp {
         cx: &mut Context<Self>,
     ) {
         let pane = &self.controller.panes[pane_idx];
-        let plain = !event.modifiers.control && !event.modifiers.shift;
+        let single = self.picker.as_ref().is_some_and(|spec| !spec.multiple);
+        let plain = single || (!event.modifiers.control && !event.modifiers.shift);
         let draggable = event.click_count == 1 && !pane.location.is_trash();
         let keep_selection = draggable && plain && pane.is_selected(row_idx);
         if keep_selection {
             self.controller.activate_pane(pane_idx);
         } else {
-            self.controller
-                .select_entry(pane_idx, row_idx, event.modifiers.control, event.modifiers.shift);
+            self.controller.select_entry(
+                pane_idx,
+                row_idx,
+                !single && event.modifiers.control,
+                !single && event.modifiers.shift,
+            );
         }
         self.sync_selection_caches(cx);
         if event.click_count >= 2 && plain {
@@ -586,6 +604,9 @@ impl FilesApp {
         entry: Entry,
         cx: &mut Context<Self>,
     ) {
+        if self.picker.is_some() {
+            return;
+        }
         self.controller.open_context_menu_for(pane_idx, row_idx, entry);
         self.sync_caches(cx);
         cx.notify();
@@ -598,6 +619,10 @@ impl FilesApp {
     }
 
     pub(crate) fn open_entry(&mut self, entry: Entry, window: &mut Window, cx: &mut Context<Self>) {
+        if self.picker.is_some() && !entry.is_dir {
+            self.accept_picker(cx);
+            return;
+        }
         if !self.controller.pane().location.is_trash() && ArchiveAction::Extract.available(&entry) {
             self.run_archive(ArchiveAction::Extract, vec![entry.path], cx);
             return;
@@ -674,14 +699,19 @@ impl FilesApp {
         match action {
             PromptSubmitAction::None => {}
             PromptSubmitAction::ResolvePath(job) => {
+                let picking = self.picker.is_some();
                 self.run_bg(
-                    move || job.run(),
+                    move || job.run(picking),
                     |this, result, cx| {
-                        if let Ok(result) = result
-                            && let Some(pane_job) = this.controller.apply_path_resolve(result)
-                        {
-                            this.spawn_pane_load(pane_job, cx);
-                            this.sync_caches(cx);
+                        if let Ok(result) = result {
+                            if this.picker.as_ref().is_some_and(|spec| !spec.directory)
+                                && let Some(path) = this.controller.resolved_file(&result)
+                            {
+                                Self::finish_picker(&mut this.picker_output, &[path], cx);
+                            } else if let Some(pane_job) = this.controller.apply_path_resolve(result) {
+                                this.spawn_pane_load(pane_job, cx);
+                                this.sync_caches(cx);
+                            }
                         }
                         cx.notify();
                     },
@@ -1086,6 +1116,9 @@ impl FilesApp {
     }
 
     fn extend_selection(&mut self, direction: isize, cx: &mut Context<Self>) {
+        if self.picker.as_ref().is_some_and(|spec| !spec.multiple) {
+            return;
+        }
         let step = direction * self.row_step() as isize;
         self.controller.pane_mut().extend_selection(step);
         self.sync_selection_caches(cx);
@@ -1170,6 +1203,9 @@ impl FilesApp {
                 .directory()
                 .map_or_else(|| self.controller.home.clone(), Path::to_path_buf);
             self.navigate_active(Location::Directory(root), None, window, cx);
+        } else if self.picker.is_some() {
+            self.picker_output = None;
+            cx.quit();
         } else if !self.controller.clipboard.is_empty()
             || self.controller.status.is_some()
             || self.controller.error.is_some()
@@ -1218,6 +1254,7 @@ impl FilesApp {
             .on_action(cx.listener(Self::on_select_first))
             .on_action(cx.listener(Self::on_select_last))
             .on_action(cx.listener(Self::on_open_selected))
+            .on_action(cx.listener(|this, _: &crate::AcceptPicker, _, cx| this.accept_picker(cx)))
             .on_action(cx.listener(|this, _: &QuickPreview, _, cx| this.open_quick_preview(cx)))
             .on_action(cx.listener(Self::on_go_up))
             .on_action(cx.listener(Self::on_go_back))
