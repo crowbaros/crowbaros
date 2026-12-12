@@ -1,0 +1,94 @@
+{
+  "schema_version": 2,
+  "id": "evergreen",
+  "name": "Evergreen",
+  "version": "1.0.0",
+  "author": "CrowbarOS contributors",
+  "license": "MIT",
+  "credits": "Original Evergreen palettes and artwork, copyright 2026 CrowbarOS contributors.",
+  "default_variant": "dark",
+  "variants": {
+    "dark": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#0b1411",
+        "surface": "#121f1a",
+        "surface_elevated": "#192822",
+        "text": "#f8fff3",
+        "muted": "#b1c4b8",
+        "line": "#63766c",
+        "accent": "#c0daa3",
+        "on_accent": "#14220f",
+        "focus": "#bddcff",
+        "danger": "#ffa095",
+        "warning": "#f6c883",
+        "success": "#49beaf",
+        "ansi": [
+          "#7b8c82", "#e68980", "#9bbb81", "#d6a765",
+          "#87b7e3", "#ce95c8", "#5dbdb6", "#cbd9ce",
+          "#9baba0", "#ffada3", "#c0daa3", "#f8d693",
+          "#bddcff", "#f1bceb", "#94e3d9", "#f8fff3"
+        ]
+      },
+      "wallpapers": ["cloudbreak", "heartwood", "tributary", "stillwater", "hemlock"],
+      "default_wallpaper": "cloudbreak"
+    },
+    "daylight": {
+      "appearance": "light",
+      "colors": {
+        "canvas": "#e7eee4",
+        "surface": "#f3f7ee",
+        "surface_elevated": "#fdfff7",
+        "text": "#0e1a15",
+        "muted": "#3c5046",
+        "line": "#79887d",
+        "accent": "#47692e",
+        "on_accent": "#fafff3",
+        "focus": "#153256",
+        "danger": "#aa342f",
+        "warning": "#845007",
+        "success": "#005355",
+        "ansi": [
+          "#0e1a15", "#8e2525", "#344e20", "#704309",
+          "#254968", "#6f345e", "#165556", "#495850",
+          "#374b42", "#b33831", "#4b6c2b", "#895a0e",
+          "#315d93", "#924b83", "#066c6b", "#56675c"
+        ]
+      },
+      "wallpapers": ["stillwater", "hemlock", "cloudbreak", "heartwood", "tributary"],
+      "default_wallpaper": "stillwater"
+    }
+  },
+  "wallpapers": {
+    "cloudbreak": {
+      "file": "cloudbreak.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Cloudbreak, original procedural artwork for Evergreen."
+    },
+    "stillwater": {
+      "file": "stillwater.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Stillwater, original procedural artwork for Evergreen."
+    },
+    "heartwood": {
+      "file": "heartwood.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Heartwood, original procedural artwork for Evergreen."
+    },
+    "hemlock": {
+      "file": "hemlock.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Hemlock, original procedural artwork for Evergreen."
+    },
+    "tributary": {
+      "file": "tributary.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Tributary, original procedural artwork in the CrowbarOS Ice and Frost colors."
+    }
+  }
+}
