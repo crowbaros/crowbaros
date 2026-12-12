@@ -242,6 +242,9 @@ impl LeverSettingsView {
                 if this.state.apply_install_result(res, this.backend.as_ref()) {
                     this.spawn_check_again(true, cx);
                 }
+                if !this.state.draft_is_dirty() {
+                    this.sync_detail_inputs(cx);
+                }
                 this.sync_input_disabled(cx);
                 cx.notify();
             });

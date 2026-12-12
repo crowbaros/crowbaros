@@ -270,8 +270,8 @@ impl LeverSettingsState {
             false
         };
 
-        if let Some(PendingConfirm::Install { id, .. }) = self.confirm.as_ref()
-            && !self.instance(id).is_some_and(can_install)
+        if let Some(PendingConfirm::Install { id, recipe, .. }) = self.confirm.as_ref()
+            && self.instance(id).and_then(install::missing_recipe) != Some(recipe.as_str())
         {
             self.confirm = None;
         }

@@ -60,12 +60,14 @@ impl LeverSettingsState {
                 }
             }
             PendingConfirm::Install { id, name, recipe, .. } => {
-                let still_needed = self.instance(&id).is_some_and(can_install);
                 if !self.require_connected() || self.install.is_some() {
                     return false;
                 }
-                if !still_needed {
+                let Some(current) = self.instance(&id).and_then(install::missing_recipe) else {
                     self.notice = Some(format!("{name} is already installed."));
+                    return false;
+                };
+                if current != recipe {
                     return false;
                 }
                 self.refusal_error = None;

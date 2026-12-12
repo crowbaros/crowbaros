@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::ModelInfo;
+use crowbar_protocol::lever::{ANTIGRAVITY_INSTANCE_ID, ModelInfo, expand_tilde};
 use std::sync::Mutex;
 
 struct FakeBackend {
@@ -12,6 +12,8 @@ fn look(slot: &mut HarnessInstanceStatus) {
         InstanceState::Off
     } else if !slot.installed {
         InstanceState::NotInstalled
+    } else if !slot.config.kind.tracks_signin() {
+        InstanceState::Ready
     } else if matches!(slot.state, InstanceState::Off | InstanceState::NotInstalled) {
         InstanceState::NotSignedIn
     } else {
@@ -19,24 +21,55 @@ fn look(slot: &mut HarnessInstanceStatus) {
     };
 }
 
+fn missing_builtin(kind: HarnessKind, id: &str) -> HarnessInstanceStatus {
+    HarnessInstanceStatus {
+        config: HarnessInstanceConfig {
+            id: id.into(),
+            kind,
+            name: kind.label().into(),
+            accent: kind.default_accent().into(),
+            enabled: false,
+            program: kind.default_program().unwrap().into(),
+            config_dir: None,
+            args: kind.default_args().iter().map(|arg| (*arg).into()).collect(),
+            env: BTreeMap::new(),
+            sensitive_env: vec![],
+            free_hosted_models: false,
+            models: InstanceModelsConfig::default(),
+            watch_paths: vec![],
+        },
+        builtin: true,
+        installed: false,
+        state: InstanceState::Off,
+        version: None,
+        signed_in_as: None,
+        state_detail: None,
+        sensitive_env_set: vec![],
+        keyring_locked: false,
+    }
+}
+
 fn recipe_details(recipe: &str) -> VendorAppDetails {
+    let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join(format!("../../libs/crowbar-actions/recipes/{recipe}.toml"));
+    let shipped = crowbar_actions::vendor_apps::recipe::parse(&std::fs::read_to_string(path).unwrap()).unwrap();
     VendorAppDetails {
         name: recipe.to_string(),
-        description: "Claude Code, Anthropic's coding agent for the terminal".into(),
-        format: Some("binary".into()),
-        updates_itself: Some(true),
-        needs_root: false,
+        description: shipped.description.clone(),
+        format: Some(shipped.format.as_str().into()),
+        updates_itself: Some(shipped.updates_itself),
+        needs_root: shipped.needs_root(),
         source: "shipped".into(),
         replaces_shipped: false,
         recipe_path: Some(format!("/usr/share/crowbaros/recipes/{recipe}.toml")),
         toml: None,
-        origin: Some("https://downloads.claude.ai/claude-code-releases".into()),
+        origin: Some(shipped.origin_summary()),
         installed: false,
         version: None,
         version_error: None,
         installed_path: None,
-        links: BTreeMap::new(),
-        creates: vec![],
+        links: shipped.links,
+        creates: shipped.install.map_or_default(|step| step.creates),
         root_packages: vec![],
         root_install: vec![],
         root_remove: vec![],
@@ -140,31 +173,7 @@ impl FakeBackend {
                             sensitive_env_set: vec![],
                             keyring_locked: false,
                         },
-                        HarnessInstanceStatus {
-                            config: HarnessInstanceConfig {
-                                id: "claude-code".into(),
-                                kind: HarnessKind::ClaudeCode,
-                                name: "Claude Code".into(),
-                                accent: "#D97757".into(),
-                                enabled: false,
-                                program: "~/.local/bin/claude".into(),
-                                config_dir: None,
-                                args: vec![],
-                                env: BTreeMap::new(),
-                                sensitive_env: vec![],
-                                free_hosted_models: false,
-                                models: InstanceModelsConfig::default(),
-                                watch_paths: vec![],
-                            },
-                            builtin: true,
-                            installed: false,
-                            state: InstanceState::Off,
-                            version: None,
-                            signed_in_as: None,
-                            state_detail: None,
-                            sensitive_env_set: vec![],
-                            keyring_locked: false,
-                        },
+                        missing_builtin(HarnessKind::ClaudeCode, "claude-code"),
                     ],
                     new_thread: NewThreadStart::default(),
                     last_pick: LastPick::default(),
@@ -538,11 +547,11 @@ impl LeverBackend for FakeBackend {
                 message,
             });
         }
-        if let Some(slot) = inner
+        for slot in inner
             .snapshot
             .instances
             .iter_mut()
-            .find(|i| i.config.id == "claude-code")
+            .filter(|i| i.config.kind.install_recipe() == Some(recipe))
         {
             slot.installed = true;
         }
@@ -726,6 +735,159 @@ fn install_is_offered_only_where_the_recipe_puts_the_program() {
         !can_install(&work),
         "the recipe installs to ~/.local/bin/claude, so it cannot fill another path"
     );
+}
+
+fn missing_antigravity() -> (FakeBackend, LeverSettingsState) {
+    let backend = FakeBackend::with_defaults();
+    let mut agy = missing_builtin(HarnessKind::Antigravity, ANTIGRAVITY_INSTANCE_ID);
+    agy.config.env.insert("PATH".into(), "/usr/bin".into());
+    backend.inner.lock().unwrap().snapshot.instances.push(agy);
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local(ANTIGRAVITY_INSTANCE_ID));
+    (backend, state)
+}
+
+#[test]
+fn antigravity_installs_the_shipped_cli_and_offers_sign_in_after_refresh() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    assert_eq!(state.instance_label(id), "Off, not installed");
+    let recipe = state.request_install(id).unwrap();
+    assert_eq!(recipe, "antigravity-cli");
+    let details = backend.vendor_app(&recipe).unwrap();
+    assert_eq!(details.links["agy"], "antigravity");
+    let origin = details.origin.clone().unwrap();
+    state.apply_install_details(id, Ok(details));
+    assert_eq!(
+        state.confirm,
+        Some(PendingConfirm::Install {
+            id: id.into(),
+            name: "Antigravity".into(),
+            recipe,
+            origin,
+            needs_root: false,
+        })
+    );
+    assert!(backend.inner.lock().unwrap().installs.is_empty());
+    assert!(state.execute_confirm(&backend));
+    assert_eq!(state.instance_label(id), "Installing…");
+    assert!(run_install(&mut state, &backend));
+    let seq = state.begin_look(true).unwrap();
+    state.apply_check_result(seq, backend.check_instances(None), true);
+
+    let agy = state.instance(id).unwrap();
+    assert!(agy.config.enabled && agy.installed);
+    assert_eq!(agy.config.program, "~/.local/bin/agy");
+    assert_eq!(agy.config.env["PATH"], "/usr/bin");
+    assert_eq!(agy.config.args, ["acp"]);
+    assert_eq!(state.draft.as_ref().unwrap().program, agy.config.program);
+    assert_eq!(state.instance_label(id), "Installed");
+    assert!(can_sign_in(agy));
+    assert!(!can_install(agy));
+    let inner = backend.inner.lock().unwrap();
+    assert_eq!(inner.installs, ["antigravity-cli"]);
+    assert!(inner.sign_ins.is_empty());
+    assert!(!state.instance("claude-code").unwrap().config.enabled);
+}
+
+#[test]
+fn antigravity_install_respects_existing_programs_and_custom_paths() {
+    let (_, state) = missing_antigravity();
+    let mut agy = state.instance(ANTIGRAVITY_INSTANCE_ID).unwrap().clone();
+    agy.installed = true;
+    assert!(!can_install(&agy));
+    agy.installed = false;
+    agy.builtin = false;
+    agy.config.id = "work".into();
+    agy.config.enabled = true;
+    agy.state = InstanceState::NotInstalled;
+    for path in [
+        "agy",
+        "~/.local/bin/agy",
+        &expand_tilde("~/.local/bin/agy").to_string_lossy(),
+    ] {
+        agy.config.program = path.into();
+        assert!(can_install(&agy));
+    }
+    for path in ["/opt/bin/agy", "~/bin/agy", "./agy", "custom-agy"] {
+        agy.config.program = path.into();
+        assert!(!can_install(&agy));
+    }
+}
+
+#[test]
+fn a_personal_recipe_that_does_not_supply_agy_cannot_install_the_harness() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let recipe = state.request_install(id).unwrap();
+    let mut details = backend.vendor_app(&recipe).unwrap();
+    details.source = "person".into();
+    details.replaces_shipped = true;
+    details.links.clear();
+    state.apply_install_details(id, Ok(details));
+    assert!(state.confirm.is_none());
+    assert!(state.refusal_error.as_deref().unwrap().contains("agy"));
+    assert!(backend.inner.lock().unwrap().installs.is_empty());
+}
+
+#[test]
+fn antigravity_install_failure_preserves_the_program_and_can_be_retried() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let before = state.instance(id).unwrap().config.clone();
+    let recipe = state.request_install(id).unwrap();
+    state.apply_install_details(id, backend.vendor_app(&recipe));
+    assert!(state.execute_confirm(&backend));
+    install_failing(&backend, "Checksum mismatch");
+    assert!(run_install(&mut state, &backend));
+    assert!(state.refusal_error.as_deref().unwrap().contains("Checksum mismatch"));
+    assert_eq!(state.instance(id).unwrap().config, before);
+    assert_eq!(backend.inner.lock().unwrap().writes, 0);
+    assert!(state.toggle_instance_enabled(id, true, &backend));
+    let retry = state.request_install(id).unwrap();
+    assert_eq!(retry, recipe);
+    state.apply_install_details(id, backend.vendor_app(&retry));
+    assert!(state.execute_confirm(&backend));
+    assert!(run_install(&mut state, &backend));
+    assert_eq!(state.instance(id).unwrap().config.program, "~/.local/bin/agy");
+    assert_eq!(state.notice.as_deref(), Some("Installed Antigravity."));
+}
+
+#[test]
+fn an_antigravity_download_does_not_enable_a_program_chosen_during_the_install() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let recipe = state.request_install(id).unwrap();
+    state.apply_install_details(id, backend.vendor_app(&recipe));
+    assert!(state.execute_confirm(&backend));
+    let mut config = state.instance(id).unwrap().config.clone();
+    config.program = "/opt/tools/agy".into();
+    backend.update_instance(config.clone()).unwrap();
+    state.apply_snapshot(backend.instances().unwrap());
+    assert!(run_install(&mut state, &backend));
+    assert_eq!(state.instance(id).unwrap().config, config);
+    assert_eq!(backend.inner.lock().unwrap().writes, 1);
+}
+
+#[test]
+fn an_install_confirmation_is_bound_to_the_instances_recipe() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let recipe = state.request_install(id).unwrap();
+    state.apply_install_details(id, backend.vendor_app(&recipe));
+    assert!(state.confirm.is_some());
+    let mut replacement = backend.instances().unwrap();
+    let slot = replacement.instances.iter_mut().find(|i| i.config.id == id).unwrap();
+    *slot = missing_builtin(HarnessKind::Codex, id);
+    state.apply_snapshot(replacement);
+    assert!(state.confirm.is_none());
+    assert!(!state.execute_confirm(&backend));
+    assert!(state.install.is_none());
+    let recipe = state.request_install(id).unwrap();
+    assert_eq!(recipe, "codex");
+    state.apply_install_details(id, backend.vendor_app(&recipe));
+    assert!(matches!(state.confirm, Some(PendingConfirm::Install { recipe, .. }) if recipe == "codex"));
 }
 
 #[test]
