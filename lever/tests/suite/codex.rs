@@ -632,8 +632,18 @@ fn a_new_terminal_turn_refreshes_the_readable_record_without_a_second_session() 
     assert_eq!(initial["turns"].as_array().unwrap().len(), 2);
     assert_eq!(initial["turns"][1]["answer"], "partial");
     assert!(initial.to_string().contains("still working"));
-    std::fs::write(dir.0.join("new-turn"), "").unwrap();
+    assert!(!initial.to_string().contains("Run a command"));
+    std::fs::write(dir.0.join("finished"), "").unwrap();
     std::fs::write(&index, "{}\n{}\n").unwrap();
+    crate::common::wait_until("completion with the same timestamp", || {
+        resume(&mut peer, tid)["turns"][1]["answer"] == "second"
+    });
+    let complete = resume(&mut peer, tid);
+    assert_eq!(complete["turns"].as_array().unwrap().len(), 2);
+    assert!(!complete.to_string().contains("still working"));
+    assert_eq!(complete.to_string().matches("Run a command").count(), 1);
+    std::fs::write(dir.0.join("new-turn"), "").unwrap();
+    std::fs::write(&index, "{}\n{}\n{}\n").unwrap();
     crate::common::wait_until("later CLI work", || {
         resume(&mut peer, tid)["turns"].as_array().is_some_and(|t| t.len() == 3)
     });

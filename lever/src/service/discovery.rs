@@ -925,7 +925,7 @@ impl Service {
                     }
                     let refresh = session.continuation_key.is_some()
                         && !live_own.contains(&sid)
-                        && session.updated.is_some_and(|updated| updated > cur_updated)
+                        && session.updated.is_some_and(|updated| updated >= cur_updated)
                         && !self.thread_busy(&tid);
                     if needs_history || refresh {
                         let updated = session.updated.unwrap_or(now);

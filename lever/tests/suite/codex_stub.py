@@ -106,9 +106,13 @@ for line in sys.stdin:
         result = {"nextCursor": None if second else "more", "data": [{"id": "two" if second else "one", "status": "completed", "items": [
             {"type": "userMessage", "content": [{"type": "text", "text": "hello"}]},
             {"type": "agentMessage", "text": "second" if second else "first"}]}]}
-        if second and (home/"in-progress").exists() and not (home/"new-turn").exists():
-            result["data"][0]["status"] = "inProgress"
-            result["data"][0]["items"][-1]["text"] = "partial"
+        if second and (home/"in-progress").exists():
+            finished = (home/"finished").exists()
+            if not finished:
+                result["data"][0]["status"] = "inProgress"
+                result["data"][0]["items"][-1]["text"] = "partial"
+            result["data"][0]["items"].append({"type": "commandExecution", "id": "work",
+                                               "status": "completed" if finished else "inProgress"})
         if second and (home/"new-turn").exists():
             result["data"].append({"id":"three","status":"completed","items":[
                 {"type":"userMessage","content":[{"type":"text","text":"another"}]},
@@ -121,7 +125,7 @@ for line in sys.stdin:
             elif not params.get("cursor"):
                 send(id=i, result={"nextCursor": "more", "data": [
                     {"id": "child", "cwd": "/tmp", "source": "cli", "parentThreadId": sid},
-                    {"id": "foreign", "cwd": "/tmp", "source": "vscode"}]})
+                    {"id": "foreign", "cwd": "/tmp", "source": "vscode", "originator": "editor"}]})
             else:
                 send(id=i, result={"data": [{"id": sid, "cwd": "/tmp", "source": "cli",
                                              "name": "In a terminal", "updatedAt": 200 if (home/"new-turn").exists() else 100}]})

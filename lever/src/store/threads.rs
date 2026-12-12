@@ -1318,7 +1318,8 @@ impl Store {
                      updated_at = MAX(updated_at, ?2), needs_history = 1 \
                  WHERE id = ?3 AND (needs_history = 1 OR ?4) \
                    AND ((?1 IS NOT NULL AND title <> ?1 AND COALESCE(title_by, 'harness') = 'harness') \
-                        OR updated_at < ?2)",
+                        OR updated_at < ?2 \
+                        OR (needs_history = 0 AND EXISTS (SELECT 1 FROM turns WHERE thread_id=?3 AND import_pending=1)))",
                 params![safe_title.as_deref(), updated, thread_id, refresh],
             )
             .map_err(|e| format!("could not update discovered thread: {e}"))?;

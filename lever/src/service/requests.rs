@@ -178,7 +178,7 @@ impl Service {
                 thread_id,
                 turn,
                 "{}",
-                "Lever declined a request it could not show in full. Continue in the harness.",
+                "Lever declined a request it could not show in full. Ask again in the harness to approve it there.",
                 false,
                 log,
             ));
