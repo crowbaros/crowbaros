@@ -405,6 +405,9 @@ impl Service {
         if self.recorded().being_deleted(&thread_id) {
             return mcp_error("The calling thread is being deleted.");
         }
+        if is_subagent && tool == mcp::TOOL_MAKE_PROJECT {
+            return mcp_error("Only the main thread can be made into a project, not a subagent.");
+        }
 
         let caller_session = caller_session_id.as_deref();
         let Some(harness) = self.thread_harness(&thread_id) else {
@@ -476,9 +479,6 @@ impl Service {
 
         match tool {
             mcp::TOOL_MAKE_PROJECT => {
-                if is_subagent {
-                    return mcp_error("Only the main thread can be made into a project, not a subagent.");
-                }
                 if let Err(msg) = self.recorded().tool_caller(
                     &thread_id,
                     false,
