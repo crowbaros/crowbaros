@@ -8,6 +8,7 @@ mod settings;
 mod system;
 #[cfg(test)]
 mod tests;
+mod theme;
 mod vendor_apps;
 
 pub use crowbar_protocol::describe::{ActionDescriptor, CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
@@ -58,11 +59,12 @@ pub enum ActionId {
     VendorAppsRemove,
     VendorAppsUpdate,
     DiagnosticsCore,
+    ThemeValidate,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 38;
+    pub const COUNT: usize = 39;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -104,6 +106,7 @@ impl ActionId {
         Self::VendorAppsRemove,
         Self::VendorAppsUpdate,
         Self::DiagnosticsCore,
+        Self::ThemeValidate,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -147,6 +150,7 @@ impl ActionId {
             Self::VendorAppsRemove => 35,
             Self::VendorAppsUpdate => 36,
             Self::DiagnosticsCore => 37,
+            Self::ThemeValidate => 38,
         }
     }
 
@@ -181,6 +185,7 @@ impl ActionId {
             | Self::VendorAppsRemove
             | Self::VendorAppsUpdate => "vendor-apps",
             Self::DiagnosticsCore => "diagnostics",
+            Self::ThemeValidate => "theme",
         }
     }
 
@@ -210,6 +215,7 @@ impl ActionId {
             Self::WindowsMinimize => "minimize",
             Self::WindowsUnminimize => "unminimize",
             Self::DiagnosticsCore => "core",
+            Self::ThemeValidate => "validate",
         }
     }
 
@@ -279,6 +285,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::VendorAppsRemove => vendor_apps::describe(id, vendor_apps::Action::Remove),
         ActionId::VendorAppsUpdate => vendor_apps::describe(id, vendor_apps::Action::Update),
         ActionId::DiagnosticsCore => system::describe(id, system::Action::DiagnosticsCore),
+        ActionId::ThemeValidate => theme::validate(id),
     }
 }
 

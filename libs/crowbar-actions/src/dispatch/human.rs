@@ -7,6 +7,7 @@ use crate::power::{self, Power, PowerActResult};
 use crate::services::{self, Service, ServiceActResult, ServiceList};
 use crate::snapshots::{SnapshotChange, SnapshotInventory};
 use crate::software::{SoftwarePackage, SoftwareResult, SoftwareSearchResult};
+use crate::theme::ValidationReport;
 use crate::vendor_apps::{
     VendorAppDetails, VendorAppInstallResult, VendorAppList, VendorAppRemoveResult, VendorAppSaveResult,
     VendorAppUpdateResult,
@@ -40,6 +41,34 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::ThemeValidate => match serde_json::from_value::<ValidationReport>(output.clone()) {
+            Ok(report) => {
+                let version = report.version.map_or_else(String::new, |v| format!("@{v}"));
+                let mut lines = vec![
+                    format!("Valid theme {}{version} (schema v{})", report.id, report.schema_version),
+                    format!(
+                        "variants: {} (default {})",
+                        report.variants.join(", "),
+                        report.default_variant
+                    ),
+                ];
+                if let Some(parent) = report.extends {
+                    lines.push(format!("parent: {parent}"));
+                }
+                for warning in report.warnings {
+                    let ratio = (warning.ratio * 1_000.).floor() / 1_000.;
+                    lines.push(format!(
+                        "warning: {} on {} measures {:.3}:1 (minimum {}:1)",
+                        warning.path, warning.against, ratio, warning.minimum
+                    ));
+                }
+                for restriction in report.export_restrictions {
+                    lines.push(format!("export: {restriction}"));
+                }
+                lines.join("\n")
+            }
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
         ActionId::AppsList => {
             if let Ok(list) = serde_json::from_value::<AppList>(output.clone()) {
                 if list.apps.is_empty() {

@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Integration tests running the real `crowbar` command against isolated XDG folders.
 
+mod theme;
+
 use crowbar_actions::{ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, ErrorKind};
 use serde_json::Value;
 use std::fs;

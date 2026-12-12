@@ -530,6 +530,17 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Theme bundle validation",
+        actions: &["ThemeValidate"],
+        required_calls: &[],
+        forbidden_writes: &[(
+            Scan::EveryDesktopSurface,
+            &["crowbar_theme::validation", "\"theme.json\""],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "The shell's theme switcher",
         actions: &[],
         required_calls: &[(

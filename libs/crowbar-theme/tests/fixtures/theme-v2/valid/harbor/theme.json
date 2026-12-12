@@ -1,0 +1,32 @@
+{
+  "schema_version": 2,
+  "id": "harbor",
+  "name": "Harbor",
+  "version": "1.0.0",
+  "default_variant": "dark",
+  "variants": {
+    "dark": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#101820",
+        "surface": "#19242e",
+        "surface_elevated": "#213040",
+        "text": "#f3f8fc",
+        "muted": "#b3c5d3",
+        "line": "#8096a8",
+        "accent": "#8edced",
+        "on_accent": "#101820",
+        "focus": "#8edced",
+        "danger": "#ff9988",
+        "warning": "#ffd280",
+        "success": "#90e4ac",
+        "ansi": [
+          "#101820", "#dd7566", "#74bf8f", "#e6ae59",
+          "#78a9dc", "#ba97d6", "#69bbc9", "#c4d3df",
+          "#8096a8", "#ff9988", "#90e4ac", "#ffd280",
+          "#a6ceff", "#d9baff", "#8edced", "#f3f8fc"
+        ]
+      }
+    }
+  }
+}

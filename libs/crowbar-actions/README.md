@@ -24,6 +24,8 @@ conventions:
    - Appearance actions:
      - `appearance get` (`mutates: false`, `needs_root: false`)
      - `appearance set` (`mutates: true`, `needs_root: false`)
+     - [`theme validate`](#theme-validation) (`mutates: false`,
+       `needs_root: false`) checks a local bundle offline.
    - App actions:
      - `apps list` (`mutates: false`, `needs_root: false`) — lists startable
        desktop applications from `~/.local/share/applications` and
@@ -167,7 +169,7 @@ conventions:
        (`crowbar windows unminimize <window>` or `--window <0x...>`).
    - When Lever turns an action into an MCP tool on its `crowbar` tool server,
      the tool name is `<thing>_<act>` with hyphens normalized to underscores
-     (for example `appearance_get`, `appearance_set`, `apps_list`, `apps_start`,
+     (for example `appearance_get`, `appearance_set`, `theme_validate`, `apps_list`, `apps_start`,
      `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
      `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_search`, `software_show`,
@@ -629,6 +631,37 @@ as the custom wallpaper with a writer of its own, and Studio Settings'
 Default Apps page reads desktop entries with a reader of its own. The check
 fails when an exception no longer matches anything, so a bypass that is
 fixed takes its exception with it.
+
+## Theme validation
+
+Check a local v1 or v2 folder or manifest, including its referenced files.
+For a derived theme supply its standalone v2 parent. These examples use
+the [reference bundles](../crowbar-theme/tests/fixtures/theme-v2/README.md)
+from the repository root.
+
+```sh
+examples=libs/crowbar-theme/tests/fixtures/theme-v2/valid
+crowbar theme validate "$examples/harbor"
+crowbar theme validate "$examples/harbor-amber" --parent "$examples/harbor" --json
+```
+
+The action takes a required `path` and optional `parent` in `--input`.
+Both must be absolute local paths in JSON so the Agent can identify a
+bundle independently of the working directory. The command resolves
+relative arguments from the shell's working directory.
+The validator reads no installed catalog or personal preferences,
+fetches no assets and writes nothing. The same action is
+`crowbar_actions::theme::validate` in Rust.
+
+Success reports the bundle schema version, ID, variants, default variant
+and any release and parent pin. V1 uses its appearance as its variant name.
+`warnings` lists readability problems with both field paths, the measured
+contrast ratio and the minimum. Human output rounds ratios down to three
+decimal places so a warning cannot appear to meet the minimum. JSON keeps
+the full measurement. `export_restrictions` lists attribution
+and license information to check before sharing. Neither changes the exit
+status or any colors. A structural error names the field in the standard
+`invalid-input` response and exits with code 2.
 
 ## Appearance files and reduced motion
 

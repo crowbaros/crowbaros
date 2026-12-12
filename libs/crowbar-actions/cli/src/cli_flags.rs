@@ -62,6 +62,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             }
             Ok(json!({}))
         }
+        ActionId::ThemeValidate => parse_theme_validate_flags(flags),
         ActionId::WorkspacesShow => parse_window_flags(id, flags, false, true),
         ActionId::WindowsMove => parse_window_flags(id, flags, true, true),
         ActionId::WindowsFocus | ActionId::WindowsClose | ActionId::WindowsMinimize | ActionId::WindowsUnminimize => {
@@ -398,6 +399,50 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             Ok(Value::Object(map))
         }
     }
+}
+
+fn parse_theme_validate_flags(flags: &[String]) -> Result<Value, ActionError> {
+    let usage = || ActionError::invalid_input("Usage: crowbar theme validate <path> [--parent <path>]");
+    let mut args = Map::new();
+    let mut words = flags.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        let (key, value) = match split_flag(word) {
+            ("--parent", inline) => (
+                "parent",
+                inline
+                    .or_else(|| words.next().filter(|v| !v.starts_with('-')))
+                    .ok_or_else(usage)?,
+            ),
+            ("--", None) => {
+                let path = words.next().ok_or_else(usage)?;
+                if words.next().is_some() {
+                    return Err(usage());
+                }
+                ("path", path)
+            }
+            _ if word.starts_with('-') => return Err(usage()),
+            _ => ("path", word),
+        };
+        if value.is_empty() || args.contains_key(key) {
+            return Err(usage());
+        }
+        let path = std::path::Path::new(value);
+        let path = if path.is_absolute() {
+            path.to_owned()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| ActionError::io(format!("Cannot resolve {key}: {e}")))?
+                .join(path)
+        };
+        let text = path
+            .to_str()
+            .ok_or_else(|| ActionError::invalid_input(format!("{key}: expected a UTF-8 path")))?;
+        args.insert(key.to_owned(), Value::from(text));
+    }
+    if !args.contains_key("path") {
+        return Err(usage());
+    }
+    Ok(Value::Object(args))
 }
 
 fn parse_vendor_apps_save_flags(flags: &[String]) -> Result<Value, ActionError> {
