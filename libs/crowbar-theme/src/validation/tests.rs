@@ -480,3 +480,25 @@ fn image_references_refuse_paths_links_special_files_and_undecodable_data() {
     write(root, &theme);
     assert!(validate_bundle(root, None).is_ok());
 }
+
+#[test]
+fn standalone_defaults_can_supply_required_fields_but_cannot_hide_bad_input() {
+    let mut family = harbor();
+    family["defaults"] = family["variants"]["dark"].take();
+    family["variants"]["dark"] = json!({"colors":{"text":"#abcdef"}});
+    assert!(check(&family).is_ok());
+    for (defaults, path) in [
+        (json!({"colors":{"text":"red"}}), "defaults.colors.text"),
+        (json!({"colors":{"ansi":["#111111"]}}), "defaults.colors.ansi"),
+        (json!({"appearance":"blue"}), "defaults.appearance"),
+        (json!({"wallpapers":["missing"]}), "defaults.wallpapers[0]"),
+        (json!({"file":"x.json"}), "defaults.file"),
+        (json!({"studio":true}), "defaults.studio"),
+    ] {
+        let mut theme = harbor();
+        theme["defaults"] = defaults;
+        rejected(check(&theme), path);
+    }
+}
+
+mod resolution;
