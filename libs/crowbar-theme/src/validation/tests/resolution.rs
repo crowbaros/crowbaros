@@ -179,6 +179,76 @@ fn shipped_v1_and_legacy_custom_themes_keep_their_identity_tone_colors_and_order
     assert_eq!(custom.name, "A paper study");
     assert_eq!(custom.variants["warm-paper"].colors.accent, 0xabcde0);
     assert_eq!(custom.variants["warm-paper"].wallpapers, ["z.png", "a.png"]);
+    assert_eq!(custom.flatten(&[]).err().unwrap().path(), "version");
+}
+
+#[test]
+fn a_child_replaces_the_image_and_its_terms_together() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut catalog = LocalCatalog::new();
+    let mut base = harbor();
+    base["wallpapers"] = json!({"bay":{"file":"bay.png","author":"Painter","license":"CC0"}});
+    base["variants"]["dark"]["wallpapers"] = json!(["bay"]);
+    base["variants"]["dark"]["default_wallpaper"] = json!("bay");
+    let parent = install(dir.path(), &mut catalog, &base);
+    fs::create_dir(parent.join("wallpapers")).unwrap();
+    png(&parent.join("wallpapers/bay.png"));
+    let mut child = derived("amber", "harbor");
+    child["wallpapers"] = json!({"bay":{"file":"dusk.png","author":"New artist"}});
+    let path = install(dir.path(), &mut catalog, &child);
+    fs::create_dir(path.join("wallpapers")).unwrap();
+    let replacement = path.join("wallpapers/dusk.png");
+    RgbaImage::from_pixel(1, 1, Rgba([8, 9, 10, 255]))
+        .save(&replacement)
+        .unwrap();
+
+    let resolved = resolve_bundle(&path, &catalog).unwrap();
+    let bay = &resolved.wallpapers["bay"];
+    assert_eq!(bay.bytes, fs::read(replacement).unwrap());
+    assert_eq!(bay.attribution.author.as_deref(), Some("New artist"));
+    assert!(bay.attribution.license.is_none());
+    let flat = resolved.flatten(&["bay"]).unwrap();
+    assert!(flat.wallpapers.is_empty());
+    assert!(flat.manifest["variants"]["dark"].get("default_wallpaper").is_none());
+}
+
+#[test]
+fn flattening_refuses_to_truncate_art_or_credits_and_never_assumes_common_terms() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut catalog = LocalCatalog::new();
+    let mut base = harbor();
+    base["author"] = json!("Artist");
+    base["license"] = json!("MIT");
+    let ids: Vec<_> = (0..MAX_ITEMS).map(|n| format!("bay-{n}")).collect();
+    for id in &ids {
+        base["wallpapers"][id] = json!({"file":format!("{id}.png"),"credits":"Artist","license":"CC0"});
+    }
+    base["variants"]["dark"]["wallpapers"] = json!(ids);
+    let parent = install(dir.path(), &mut catalog, &base);
+    fs::create_dir(parent.join("wallpapers")).unwrap();
+    for id in &ids {
+        png(&parent.join(format!("wallpapers/{id}.png")));
+    }
+    let mut child = derived("amber", "harbor");
+    child["author"] = json!("Designer");
+    child["license"] = json!("CC0");
+    child["wallpapers"] = json!({"new":{"file":"new.png","author":"Designer","license":"CC0"}});
+    child["variants"]["dawn"] = json!({"wallpapers":["new"]});
+    let path = install(dir.path(), &mut catalog, &child);
+    fs::create_dir(path.join("wallpapers")).unwrap();
+    png(&path.join("wallpapers/new.png"));
+    let resolved = resolve_bundle(&path, &catalog).unwrap();
+    let mut allowed: Vec<_> = ids.iter().map(String::as_str).collect();
+    let flat = resolved.flatten(&allowed).unwrap();
+    assert_eq!(flat.wallpapers.len(), MAX_ITEMS);
+    assert!(flat.manifest.get("license").is_none());
+    allowed.push("new");
+    assert_eq!(resolved.flatten(&allowed).err().unwrap().path(), "wallpapers");
+
+    child["credits"] = json!("x".repeat(128));
+    write(&path, &child);
+    let too_long = resolve_bundle(&path, &catalog).unwrap();
+    assert_eq!(too_long.flatten(&[]).err().unwrap().path(), "credits");
 }
 
 #[test]
@@ -281,8 +351,12 @@ fn aggregate_image_limit_counts_previews_and_ancestor_bytes_before_decode() {
     let size = crate::images::MAX_FILE - preview.metadata().unwrap().len();
     last.set_len(size).unwrap();
     assert!(resolve_bundle(&path, &catalog).is_ok());
+    assert!(validate_bundle(&path, Some(&parent)).is_ok());
     last.set_len(size + 1).unwrap();
     let error = resolve_bundle(&path, &catalog).unwrap_err();
     assert_eq!(error.path(), "wallpapers.last.file");
     assert!(error.to_string().contains("chain"), "{error}");
+    let validation = validate_bundle(&path, Some(&parent)).unwrap_err();
+    assert_eq!(validation.path(), error.path());
+    assert_eq!(validation.to_string(), error.to_string());
 }

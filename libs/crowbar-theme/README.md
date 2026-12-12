@@ -71,8 +71,8 @@ filenames as wallpaper IDs. The first is its default.
 A resolution can visit eight releases including the child and check a
 total of 96 variants, wallpapers and previews. Images across all releases
 can occupy up to 128 MiB encoded, including previews. The per-file limits
-above also apply. The CLI checks one parent and discards image bytes after
-validation.
+above also apply. The CLI applies the same combined limits to the bundle
+and its optional standalone parent, discarding each image after validation.
 
 `ResolvedBundle::flatten(&["bay"])` returns a private v2 draft in memory.
 Write its `manifest` as JSON and its `wallpapers` by filename under
@@ -82,7 +82,8 @@ The draft omits previews and drops any excluded wallpaper default. It
 keeps ancestor credits and leaves the license unset when design terms
 differ or attribution or terms are incomplete. It refuses more than 16
 selected wallpapers or combined credits longer than 128 characters.
-Publication requires a separate rights review. V1 imports have no release
+The private draft keeps the child's ID and version. Give a changed design a
+new release and review rights before publication. V1 imports have no release
 version and cannot be flattened directly.
 
 ## Test

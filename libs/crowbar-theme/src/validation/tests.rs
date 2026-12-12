@@ -492,6 +492,7 @@ fn standalone_defaults_can_supply_required_fields_but_cannot_hide_bad_input() {
     assert!(check(&family).is_ok());
     for (defaults, path) in [
         (json!({"colors":{"text":"red"}}), "defaults.colors.text"),
+        (json!({"colors":{"text":null}}), "defaults.colors.text"),
         (json!({"colors":{"ansi":["#111111"]}}), "defaults.colors.ansi"),
         (json!({"appearance":"blue"}), "defaults.appearance"),
         (json!({"wallpapers":["missing"]}), "defaults.wallpapers[0]"),

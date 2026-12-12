@@ -106,7 +106,8 @@ Resolve ancestors first. Start each child variant with the selected parent
 variant, overlay family `defaults`, then that child's fields. Merge objects
 by key. Replace arrays whole. Omission inherits. For example, replacing a
 wallpaper list inherits the default wallpaper, which must still occur in
-the replacement list unless the child supplies another default. A local
+the replacement list unless the child supplies another default. An empty
+list cannot clear an inherited default. A local
 wallpaper declaration replaces the entire asset of the same ID, including
 its attribution.
 

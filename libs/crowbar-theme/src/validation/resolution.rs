@@ -67,14 +67,16 @@ pub(super) enum Parents<'a> {
 
 pub(super) struct Budget {
     entries: usize,
-    image_bytes: Option<u64>,
+    image_bytes: u64,
+    retain_wallpapers: bool,
 }
 
 impl Budget {
     pub(super) fn new(parents: &Parents<'_>) -> Self {
         Self {
             entries: 96,
-            image_bytes: matches!(parents, Parents::Catalog(_)).then_some(128 * 1024 * 1024),
+            image_bytes: 128 * 1024 * 1024,
+            retain_wallpapers: matches!(parents, Parents::Catalog(_)),
         }
     }
 
@@ -87,13 +89,11 @@ impl Budget {
     }
 
     pub(super) fn image(&mut self, bundle: &Bundle<'_>, folder: &str, file: &Field<'_>) -> Result<Vec<u8>> {
-        let limit = self.image_bytes.unwrap_or(u64::MAX).min(images::MAX_FILE);
+        let limit = self.image_bytes.min(images::MAX_FILE);
         let bytes = bundle.image(folder, file, limit)?;
-        if let Some(remaining) = &mut self.image_bytes {
-            *remaining -= bytes.len() as u64;
-            if folder != "previews" {
-                return Ok(bytes);
-            }
+        self.image_bytes -= bytes.len() as u64;
+        if self.retain_wallpapers && folder != "previews" {
+            return Ok(bytes);
         }
         Ok(Vec::new())
     }
