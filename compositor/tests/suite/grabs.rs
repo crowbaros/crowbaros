@@ -206,6 +206,56 @@ fn a_resize_stays_within_the_size_the_client_can_take() {
 }
 
 #[test]
+fn dragging_a_fitted_titlebar_keeps_the_restored_bar_under_the_pointer() {
+    for key in [106, 103] {
+        let compositor = Compositor::start();
+        let (mut client, win) = window(&compositor);
+        compositor.click(100, 100);
+        compositor.chord(&[KEY_SUPER, key]);
+        client.roundtrip().unwrap();
+        client.redraw(&win, (1, 1), COLOUR).unwrap();
+        compositor.pointer(900, 17);
+        button(&compositor, BTN_LEFT, true);
+        compositor.pointer(400, 130);
+        button(&compositor, BTN_LEFT, false);
+        client.roundtrip().unwrap();
+        client.redraw(&win, (1, 1), COLOUR).unwrap();
+        let restored = rect(&compositor);
+        assert_eq!((restored.width, restored.height), (200, 100));
+        assert_eq!(restored.y, 145);
+        assert!((restored.x..restored.x + restored.width).contains(&400), "{restored:?}");
+    }
+}
+
+#[test]
+fn unplugging_a_display_moves_the_tile_and_its_controls_to_the_surviving_split() {
+    let compositor = Compositor::start();
+    let (mut left, a) = window(&compositor);
+    compositor.click(200, 33);
+    left.roundtrip().unwrap();
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    drag_split(&compositor, 640, 580);
+    left.roundtrip().unwrap();
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    let extra = compositor.with(|s| s.add_output("TEST-2", (1600, 1000), 60_000));
+    compositor.pointer(1600, 100);
+    let (mut client, win) = window(&compositor);
+    compositor.click(1400, 110);
+    compositor.chord(&[KEY_SUPER, 106]);
+    assert_eq!(last_configure(&mut client, &win).0, 796);
+    client.redraw(&win, (1, 1), COLOUR).unwrap();
+    compositor.with(move |s| s.remove_output(extra));
+    assert_eq!(last_configure(&mut client, &win).0, 696);
+    client.redraw(&win, (1, 1), COLOUR).unwrap();
+    assert_eq!(compositor.screen(0).pixel(600, 100), Some(COLOUR));
+    compositor.click(1230, 17);
+    assert_eq!(last_configure(&mut client, &win).0, 200);
+    client.redraw(&win, (1, 1), COLOUR).unwrap();
+    let restored = compositor.with(|s| *s.window_rects().last().unwrap());
+    assert!(restored.x >= 0 && restored.x + restored.width <= 1280);
+}
+
+#[test]
 fn moving_a_maximized_window_floats_it() {
     let compositor = Compositor::start();
     let (mut client, window) = window(&compositor);

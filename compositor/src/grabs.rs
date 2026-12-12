@@ -155,17 +155,21 @@ impl State {
                     if (x - from.0).hypot(y - from.1) < MOVE_DRAG_THRESHOLD {
                         return;
                     }
-                    self.set_mode(window, Mode::Floating);
-                    let Some(floated_location) = self
-                        .window_stack()
-                        .iter()
-                        .find(|w| w.surface == window)
-                        .map(|w| w.location)
-                    else {
+                    let Some(entry) = self.window_stack().iter().find(|w| w.surface == window) else {
                         self.grab = None;
                         return;
                     };
-                    location = floated_location;
+                    let fitted = entry.tile().unwrap_or_else(|| self.window_rect(entry));
+                    if let Some(floating) = entry.floating {
+                        location = if from.1 < f64::from(fitted.y) {
+                            let fraction = (from.0 - f64::from(fitted.x)) / f64::from(fitted.width.max(1));
+                            let offset = (fraction * f64::from(floating.width)).floor() as i32;
+                            (from.0.floor() as i32 - offset, fitted.y)
+                        } else {
+                            (floating.x, floating.y)
+                        };
+                    }
+                    self.set_mode(window, Mode::Floating);
                     self.grab = Some(Grab::Move {
                         window,
                         button,
