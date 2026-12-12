@@ -45,6 +45,17 @@ impl Request {
     }
 }
 
+fn accept_label(label: &str) -> String {
+    let mut chars = label.chars().peekable();
+    let mut text = String::new();
+    while let Some(c) = chars.next() {
+        if c != '_' || chars.next_if_eq(&'_').is_some() {
+            text.push(c);
+        }
+    }
+    if text.trim().is_empty() { "Open".into() } else { text }
+}
+
 fn picker(title: &str, options: &Options) -> Option<Picker> {
     if ["filters", "choices", "current_filter"]
         .iter()
@@ -56,8 +67,7 @@ fn picker(title: &str, options: &Options) -> Option<Picker> {
     let accept = options
         .get("accept_label")
         .and_then(|v| <&str>::try_from(v).ok())
-        .unwrap_or("Open")
-        .trim_start_matches('_');
+        .unwrap_or("Open");
     let folder = options
         .get("current_folder")
         .and_then(|v| Vec::<u8>::try_from(v.try_clone().ok()?).ok())
@@ -69,7 +79,7 @@ fn picker(title: &str, options: &Options) -> Option<Picker> {
         });
     Some(Picker {
         title: title.to_owned(),
-        accept: accept.to_owned(),
+        accept: accept_label(accept),
         multiple: flag("multiple"),
         directory: flag("directory"),
         folder,
@@ -217,6 +227,21 @@ impl FileChooser {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn accept_labels_decode_mnemonics_and_always_have_visible_text() {
+        for (raw, expected) in [
+            ("O_pen", "Open"),
+            ("Attach _Files", "Attach Files"),
+            ("__", "_"),
+            ("Save __as", "Save _as"),
+            ("_", "Open"),
+            ("", "Open"),
+            ("  ", "Open"),
+        ] {
+            assert_eq!(accept_label(raw), expected);
+        }
+    }
 
     #[test]
     fn folder_hints_preserve_bytes_and_special_dialogs_stay_with_gtk() {

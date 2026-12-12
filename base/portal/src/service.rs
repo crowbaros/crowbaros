@@ -1,4 +1,4 @@
-//! The backend on the person's session bus: `org.freedesktop.impl.portal.Settings`
+//! The backend on the person's session bus: Settings and FileChooser
 //! at the portal's object path, under the name `crowbar.portal` gives the
 //! portal, and the signal that tells apps the colour scheme changed.
 

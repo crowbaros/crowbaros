@@ -43,6 +43,7 @@ struct PendingFileDrag {
 
 pub(crate) struct FilesApp {
     pub(crate) picker: Option<crowbar_protocol::picker::Picker>,
+    pub(crate) picker_output: Option<std::io::Stdout>,
     pending_drag: Option<PendingFileDrag>,
     focus: FocusHandle,
     pub(crate) window_controls_focus: WindowControlFocus,
@@ -107,6 +108,7 @@ impl FilesApp {
         });
 
         let mut app = Self {
+            picker_output: picker.as_ref().map(|_| std::io::stdout()),
             picker,
             pending_drag: None,
             focus,
@@ -210,6 +212,7 @@ impl FilesApp {
     }
 
     pub(crate) fn request_window_close(&mut self, cx: &mut Context<Self>) -> bool {
+        self.picker_output = None;
         let can_close = self.controller.request_quit(self.save_pending());
         if !can_close {
             cx.notify();
@@ -704,7 +707,7 @@ impl FilesApp {
                             if this.picker.as_ref().is_some_and(|spec| !spec.directory)
                                 && let Some(path) = this.controller.resolved_file(&result)
                             {
-                                Self::finish_picker(&[path], cx);
+                                Self::finish_picker(&mut this.picker_output, &[path], cx);
                             } else if let Some(pane_job) = this.controller.apply_path_resolve(result) {
                                 this.spawn_pane_load(pane_job, cx);
                                 this.sync_caches(cx);
@@ -1201,6 +1204,7 @@ impl FilesApp {
                 .map_or_else(|| self.controller.home.clone(), Path::to_path_buf);
             self.navigate_active(Location::Directory(root), None, window, cx);
         } else if self.picker.is_some() {
+            self.picker_output = None;
             cx.quit();
         } else if !self.controller.clipboard.is_empty()
             || self.controller.status.is_some()

@@ -6,7 +6,10 @@ use crate::{
 use crowbar_protocol::picker::{Picker, Selection};
 use crowbar_ui::{ButtonVariant, TEXT_BODY, UiPalette, button};
 use gpui::{Context, Div, Window, div, prelude::*, px, rgb};
-use std::path::Path;
+use std::{
+    io::{self, Write},
+    path::Path,
+};
 
 fn selection<'a>(pane: &'a Pane, spec: &Picker) -> Vec<&'a Path> {
     if pane.loading || pane.location.is_trash() || pane.error.is_some() {
@@ -34,9 +37,17 @@ fn encode(paths: &[&Path]) -> Selection {
     }
 }
 
+fn write_once(output: &mut Option<impl Write>, paths: &[&Path]) -> io::Result<()> {
+    if let Some(mut writer) = output.take() {
+        serde_json::to_writer(&mut writer, &encode(paths))?;
+        writer.flush()?;
+    }
+    Ok(())
+}
+
 impl FilesApp {
-    pub(crate) fn finish_picker(paths: &[&Path], cx: &mut Context<Self>) {
-        if let Err(error) = serde_json::to_writer(std::io::stdout().lock(), &encode(paths)) {
+    pub(crate) fn finish_picker(output: &mut Option<io::Stdout>, paths: &[&Path], cx: &mut Context<Self>) {
+        if let Err(error) = write_once(output, paths) {
             log::error!("Files could not return the selection: {error}");
         }
         cx.quit();
@@ -48,7 +59,7 @@ impl FilesApp {
         if paths.is_empty() || self.controller.prompt.is_some() || self.controller.overlay.is_some() {
             return;
         }
-        Self::finish_picker(&paths, cx);
+        Self::finish_picker(&mut self.picker_output, &paths, cx);
     }
 
     pub(crate) fn picker_bar(&self, spec: &Picker, window: &Window, p: UiPalette, cx: &mut Context<Self>) -> Div {
@@ -98,7 +109,10 @@ impl FilesApp {
                     ButtonVariant::Secondary,
                     true,
                 )
-                .on_click(|_, _, cx| cx.quit()),
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.picker_output = None;
+                    cx.quit();
+                })),
             )
             .child(
                 button(
@@ -122,6 +136,21 @@ mod tests {
     use super::*;
     use crate::state::{ListingOptions, load_location};
     use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
+
+    #[test]
+    fn repeated_confirmation_flushes_one_response_and_cancellation_writes_nothing() {
+        let mut bytes = Vec::new();
+        let mut buffered = io::BufWriter::new(&mut bytes);
+        let mut output = Some(&mut buffered);
+        write_once(&mut output, &[Path::new("/tmp/first")]).unwrap();
+        write_once(&mut output, &[Path::new("/tmp/second")]).unwrap();
+        assert!(buffered.buffer().is_empty());
+        let result: Selection = serde_json::from_slice(buffered.get_ref()).unwrap();
+        assert_eq!(result.uris, ["file:///tmp/first"]);
+        let mut cancelled: Option<&mut Vec<u8>> = None;
+        write_once(&mut cancelled, &[Path::new("/tmp/late")]).unwrap();
+        assert!(cancelled.is_none());
+    }
 
     #[test]
     fn archives_and_non_utf8_names_return_as_files_only_after_a_valid_selection() {
