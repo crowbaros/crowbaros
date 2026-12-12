@@ -128,6 +128,7 @@ struct Inner {
     /// even while stdout has not emitted `HarnessEvent::Exited` (simulating a
     /// surviving child holding the stdout pipe open).
     exited_threads: HashSet<String>,
+    deferred_reads: HashSet<String>,
     wayland_displays: Vec<(Option<String>, Option<std::path::PathBuf>)>,
     spawns: usize,
 }
@@ -313,6 +314,10 @@ impl FakeHarnessHandle {
         self.inner.lock().unwrap().spawns
     }
 
+    pub(crate) fn defer_next_read(&self, thread_id: &str) {
+        self.inner.lock().unwrap().deferred_reads.insert(thread_id.to_owned());
+    }
+
     pub(crate) fn mark_exited(&self, thread_id: &str) {
         self.inner.lock().unwrap().exited_threads.insert(thread_id.to_string());
     }
@@ -349,6 +354,8 @@ impl HarnessFactory for FakeHarnessFactory {
         Ok(Box::new(FakeHarness {
             handle: self.handle.clone(),
             owner: options.thread_id,
+            exited: false,
+            deferred: false,
             initialized: false,
             probing_models: false,
             listing_sessions: false,
@@ -368,6 +375,8 @@ impl HarnessFactory for FakeHarnessFactory {
 pub(crate) struct FakeHarness {
     handle: FakeHarnessHandle,
     owner: Option<String>,
+    exited: bool,
+    deferred: bool,
     initialized: bool,
     probing_models: bool,
     listing_sessions: bool,
@@ -473,6 +482,10 @@ impl Harness for FakeHarness {
         let mut taken = Vec::new();
         {
             let mut g = self.handle.inner.lock().unwrap();
+            self.deferred = self.owner.as_deref().is_some_and(|id| g.deferred_reads.remove(id));
+            if self.deferred {
+                return taken;
+            }
             let mut kept = VecDeque::new();
             while let Some(ev) = g.events.pop_front() {
                 if self.event_belongs_to_self(&ev) {
@@ -519,7 +532,8 @@ impl Harness for FakeHarness {
         let Some(tid) = self.owner.as_deref() else {
             return false;
         };
-        self.handle.inner.lock().unwrap().exited_threads.remove(tid)
+        self.exited |= self.handle.inner.lock().unwrap().exited_threads.remove(tid);
+        self.exited && !self.deferred
     }
 
     fn kill_tree(self: Box<Self>, _keep_pids: &[u32]) {

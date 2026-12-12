@@ -471,26 +471,86 @@ fn antigravity_attaches_a_workers_question_to_the_worker() {
 }
 
 #[test]
-fn antigravity_rejects_a_request_that_reuses_an_earlier_turns_worker() {
+fn antigravity_shows_an_earlier_workers_activity_on_the_live_parent_even_after_restart() {
+    for restart in [false, true] {
+        let dir = TempDir::new();
+        let args = json!({"Role":"checker","TypeName":"self","Prompt":"Check."});
+        worker(&dir, OAK, "checker", "invoke_subagent", &args);
+        let launch = launch("invoke_subagent", &args);
+        let mut setup = script(launch.clone());
+        let act = json!({"kind":"unknown","update":{
+            "sessionUpdate":"tool_call","kind":"execute","toolCallId":format!("{OAK}:call_125"),
+            "title":"Read a word","status":"completed"
+        }});
+        setup["turns"][1]["steps"] = json!([launch[1], launch[2], act, ask_worker()]);
+        let (mut lever, mut peer, thread) = start(&dir, &setup);
+        assert_eq!(turn_events(&mut peer, &thread, 1).last().unwrap()["event"], "done");
+        let first = resume(&mut peer, &thread)["turns"][0]["subagents"][0].clone();
+        assert_eq!(first["state"], "failed");
+        if restart {
+            lever.signal(libc::SIGTERM);
+            assert_eq!(lever.wait().code(), Some(0));
+            lever = start_antigravity_stub(&dir, &write_script(&dir.0, &setup));
+            peer = handshake(&lever.person);
+        }
+        let (_, turn) = send(&mut peer, Some(&thread), "again");
+        let req = read_until(&mut peer, |f| {
+            matches!(f["event"].as_str(), Some("request" | "done" | "failed" | "stopped"))
+        });
+        assert_eq!(req["event"], "request", "restart={restart}");
+        assert_eq!(req["turn"], turn);
+        assert!(req["subagent"].is_null());
+        assert_eq!(req["title"], "Worker from an earlier turn · Print a word");
+        assert_eq!(req["detail"], "printf oak");
+        assert!(stub_heard(&dir.0.join("stub.log")).is_empty());
+        assert_eq!(
+            ask_lever(
+                &mut peer,
+                json!({"op":"answer","thread":thread,"request":req["request"],"answer":"no"})
+            )["reply"],
+            "ok"
+        );
+        let _ = turn_events(&mut peer, &thread, turn);
+        let saved = resume(&mut peer, &thread);
+        assert_eq!(saved["turns"][0]["subagents"][0], first);
+        let second = &saved["turns"][1];
+        assert!(second["subagents"].as_array().is_none_or(Vec::is_empty));
+        assert!(
+            second["acts"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|a| a["title"] == "Read a word" && a["state"] == "done")
+        );
+        assert_eq!(second["requests"][0]["answer"], "no");
+        assert!(!saved.to_string().contains(OAK));
+        assert_eq!(stub_heard(&dir.0.join("stub.log")), ["reject"]);
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn antigravity_keeps_a_report_written_between_launch_and_lookup() {
     let dir = TempDir::new();
     let args = json!({"Role":"checker","TypeName":"self","Prompt":"Check."});
     worker(&dir, OAK, "checker", "invoke_subagent", &args);
-    let launch = launch("invoke_subagent", &args);
-    let mut setup = script(launch.clone());
-    setup["turns"][1]["steps"] = json!([launch[1], launch[2], ask_worker()]);
-    let (mut lever, mut peer, thread) = start(&dir, &setup);
+    let mut report = message(
+        OAK,
+        ROOT,
+        "call_234",
+        "send_message",
+        &json!({"Recipient":ROOT,"Message":"Clear."}),
+    );
+    report["timestamp"] = json!("2026-01-02T04:05:06.000012Z");
+    report["content"] = json!("Clear.");
+    record(&dir, ROOT, &format!("messages/{MESSAGE}.json"), &report);
+    let (mut lever, mut peer, thread) = start(&dir, &script(launch("invoke_subagent", &args)));
     assert_eq!(turn_events(&mut peer, &thread, 1).last().unwrap()["event"], "done");
-    let first = resume(&mut peer, &thread)["turns"][0]["subagents"][0].clone();
-    assert_eq!(first["state"], "failed");
-    send(&mut peer, Some(&thread), "again");
-    let last = read_until(&mut peer, |f| {
-        matches!(f["event"].as_str(), Some("request" | "done" | "failed" | "stopped"))
-    });
-    assert_ne!(last["event"], "request");
     let saved = resume(&mut peer, &thread);
-    assert_eq!(saved["turns"][0]["subagents"][0], first);
-    assert!(saved["turns"][1]["subagents"].as_array().is_none_or(Vec::is_empty));
-    assert_eq!(stub_heard(&dir.0.join("stub.log")), ["cancelled"]);
+    let row = &saved["turns"][0]["subagents"][0];
+    assert_eq!(row["state"], "done");
+    assert_eq!(row["messages"][1]["text"], "Clear.");
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }

@@ -8706,6 +8706,50 @@ fn permission_withdrawal_scopes_to_withdrawing_thread_when_handles_collide() {
 }
 
 #[test]
+fn an_exited_harness_finishes_buffered_worker_and_prompt_events_before_teardown() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let tid = svc
+        .handle_request(1, true, false, &json!({"op":"send","text":"work"}), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-exit", "ask-first");
+    let row = |state: &str| HarnessEvent::SubagentUpdated {
+        thread_id: tid.clone(),
+        harness_subagent_id: "worker".into(),
+        title: Some("Checker".into()),
+        state: Some(state.into()),
+        error: None,
+        from_launcher: state == "working",
+    };
+    handle.push_event(row("working"));
+    svc.on_harness_readable(&mut log);
+    let _ = handle.take_calls();
+    handle.push_event(row("done"));
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    handle.defer_next_read(&tid);
+    handle.mark_exited(&tid);
+    svc.on_wake(&mut log);
+    assert!(!handle.take_calls().contains(&RecordedCall::KilledTree));
+    svc.on_harness_readable(&mut log);
+    assert!(handle.take_calls().contains(&RecordedCall::KilledTree));
+    let saved = svc
+        .handle_request(1, true, false, &json!({"op":"resume","thread":tid}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(saved["turns"][0]["state"], "done");
+    assert_eq!(saved["turns"][0]["subagents"][0]["state"], "done");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn exited_harness_with_open_stdout_kills_tree_even_when_stale_and_drains_queue_to_fresh_harness() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
