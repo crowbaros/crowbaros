@@ -132,6 +132,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::AddInstance { .. }
         | ClientRequest::UpdateInstance { .. }
+        | ClientRequest::UpdateInstanceIfUnchanged { .. }
         | ClientRequest::RemoveInstance { .. }
         | ClientRequest::ResetInstance { .. }
         | ClientRequest::SetInstanceSecret { .. }
@@ -166,6 +167,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Commands { .. }
         | ClientRequest::SetMode { .. }
         | ClientRequest::Instances
+        | ClientRequest::InstanceRevision { .. }
         | ClientRequest::CheckInstances { .. }
         | ClientRequest::SetLastPick { .. }
         | ClientRequest::Waits { .. }
@@ -188,6 +190,7 @@ pub(super) fn unread_frame_writes_settings(op: &str) -> bool {
             | "set-title-model"
             | "add-instance"
             | "update-instance"
+            | "update-instance-if-unchanged"
             | "remove-instance"
             | "reset-instance"
             | "set-instance-secret"
@@ -519,6 +522,19 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
         "update-instance" => ClientRequest::UpdateInstance {
             instance: instance(value)?,
         },
+        "instance-revision" => ClientRequest::InstanceRevision {
+            instance: instance(value)?,
+        },
+        "update-instance-if-unchanged" => {
+            let instance = instance(value)?;
+            let Some(revision) = non_empty(value, "revision") else {
+                return refused("Expected a non-empty string revision field.");
+            };
+            ClientRequest::UpdateInstanceIfUnchanged {
+                instance,
+                revision: revision.to_string(),
+            }
+        }
         "remove-instance" => ClientRequest::RemoveInstance {
             id: instance_id(value)?,
         },
@@ -1081,6 +1097,13 @@ mod tests {
             ClientRequest::UpdateInstance {
                 instance: an_instance(),
             },
+            ClientRequest::InstanceRevision {
+                instance: an_instance(),
+            },
+            ClientRequest::UpdateInstanceIfUnchanged {
+                instance: an_instance(),
+                revision: "example".into(),
+            },
             ClientRequest::RemoveInstance { id: "added".into() },
             ClientRequest::ResetInstance { id: "added".into() },
             ClientRequest::SetInstanceSecret {
@@ -1211,7 +1234,7 @@ mod tests {
     }
 
     #[test]
-    fn the_requests_that_write_the_settings_file_are_these_ten_read_or_unread() {
+    fn the_requests_that_write_the_settings_file_are_recognized_read_or_unread() {
         let mut writers = BTreeSet::new();
         let mut classified = BTreeSet::new();
         for written in every_request_with_every_field_and_with_the_fewest() {
@@ -1241,6 +1264,7 @@ mod tests {
                 "set-new-thread",
                 "set-title-model",
                 "update-instance",
+                "update-instance-if-unchanged",
             ]
         );
         assert!(!unread_frame_writes_settings("no-such-op"));

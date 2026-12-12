@@ -13,6 +13,7 @@ use crowbar_protocol::lever::{
     ClientRequest, EffortInfo, Event, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, NewThreadStart,
     Offer, Reply, SecretValue, ServerMessage, StatusInfo, TitleModel, read_reply,
 };
+use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::{Path, PathBuf};
@@ -73,7 +74,15 @@ pub(crate) trait LeverBackend: Send + Sync {
         instance: HarnessInstanceConfig,
         secrets: BTreeMap<String, SecretValue>,
     ) -> Result<HarnessInstanceStatus, BackendError>;
-    fn update_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError>;
+    fn update_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError> {
+        self.save_instance(instance, None)
+    }
+    fn instance_revision(&self, instance: &HarnessInstanceConfig) -> Result<String, BackendError>;
+    fn save_instance(
+        &self,
+        instance: HarnessInstanceConfig,
+        revision: Option<String>,
+    ) -> Result<HarnessInstanceStatus, BackendError>;
     fn remove_instance(&self, id: &str) -> Result<(), BackendError>;
     fn reset_instance(&self, id: &str) -> Result<HarnessInstanceStatus, BackendError>;
     fn set_instance_secret(
@@ -94,7 +103,12 @@ pub(crate) trait LeverBackend: Send + Sync {
     fn vendor_app(&self, recipe: &str) -> Result<VendorAppDetails, BackendError>;
     /// Carries out a vendor app's recipe: the `vendor-apps install` action,
     /// with its output as it comes. Blocks until the install ends.
-    fn install_vendor_app(&self, recipe: &str, on_output: &mut dyn FnMut(&str)) -> Result<(), BackendError>;
+    fn install_vendor_app(
+        &self,
+        recipe: &str,
+        revision: RecipeRevision,
+        on_output: &mut dyn FnMut(&str),
+    ) -> Result<(), BackendError>;
     fn read_drawer_place(&self) -> DrawerPlace;
     fn write_drawer_place(&self, place: DrawerPlace) -> Result<(), BackendError>;
 }
@@ -387,11 +401,30 @@ impl LeverBackend for LiveLeverBackend {
         }
     }
 
-    fn update_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError> {
-        match self.request(&ClientRequest::UpdateInstance { instance })? {
+    fn instance_revision(&self, instance: &HarnessInstanceConfig) -> Result<String, BackendError> {
+        match self.request(&ClientRequest::InstanceRevision {
+            instance: instance.clone(),
+        })? {
+            Reply::InstanceRevision { revision } => Ok(revision),
+            _ => Err(BackendError::Transport(
+                "Could not confirm the harness settings.".into(),
+            )),
+        }
+    }
+
+    fn save_instance(
+        &self,
+        instance: HarnessInstanceConfig,
+        revision: Option<String>,
+    ) -> Result<HarnessInstanceStatus, BackendError> {
+        let request = match revision {
+            Some(revision) => ClientRequest::UpdateInstanceIfUnchanged { instance, revision },
+            None => ClientRequest::UpdateInstance { instance },
+        };
+        match self.request(&request)? {
             Reply::Instance { instance } => Ok(instance),
             other => Err(BackendError::Transport(format!(
-                "Unexpected reply to update-instance: {other:?}"
+                "Unexpected reply while saving a harness instance: {other:?}"
             ))),
         }
     }
@@ -519,8 +552,13 @@ impl LeverBackend for LiveLeverBackend {
         crowbar_vendor_apps::show(recipe).map_err(action_refusal)
     }
 
-    fn install_vendor_app(&self, recipe: &str, on_output: &mut dyn FnMut(&str)) -> Result<(), BackendError> {
-        crowbar_vendor_apps::install(recipe, |_, chunk| on_output(chunk))
+    fn install_vendor_app(
+        &self,
+        recipe: &str,
+        revision: RecipeRevision,
+        on_output: &mut dyn FnMut(&str),
+    ) -> Result<(), BackendError> {
+        crowbar_vendor_apps::install_confirmed(recipe, revision, |_, chunk| on_output(chunk))
             .map(|_| ())
             .map_err(action_refusal)
     }
@@ -745,7 +783,9 @@ mod tests {
         let backend = LiveLeverBackend::new(dir.join("missing.sock"), None, dir.join("launcher.sock"));
         let mut output = Vec::new();
         let err = backend
-            .install_vendor_app("../claude-code", &mut |chunk| output.push(chunk.to_string()))
+            .install_vendor_app("../claude-code", RecipeRevision::of(""), &mut |chunk| {
+                output.push(chunk.to_string());
+            })
             .unwrap_err();
         assert!(
             matches!(&err, BackendError::Refused { code, .. } if code == "invalid-input"),

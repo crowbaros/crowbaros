@@ -1,45 +1,63 @@
 // SPDX-License-Identifier: MIT
 use super::*;
+use crowbar_actions::apps::PERSONAL_BIN;
+use crowbar_actions::vendor_apps::recipe::makes_program;
+use crowbar_protocol::lever::expand_tilde;
 
 /// A harness install going on: the `vendor-apps install` action for its
 /// recipe, and the latest line of its output.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InstallRun {
-    pub(crate) id: String,
-    pub(crate) name: String,
+    pub(crate) expected: Box<HarnessInstanceConfig>,
+    pub(crate) instance_revision: String,
     pub(crate) recipe: String,
+    pub(crate) revision: RecipeRevision,
     pub(crate) latest: Option<String>,
     /// Output after the last line break, kept until its line ends.
     pub(crate) partial: String,
 }
 
-/// The vendor-app recipe that installs an instance's program, where
-/// CrowbarOS ships one and it puts the program where the instance looks.
-/// OpenCode comes with Base, and an Agent Client Protocol command is the
-/// person's own.
-pub(crate) fn install_recipe_for(config: &HarnessInstanceConfig) -> Option<&'static str> {
-    let recipe = config.kind.install_recipe()?;
-    let default_program = config.kind.default_program()?;
-    is_program(&config.program, default_program).then_some(recipe)
+struct InstallTarget {
+    recipe: &'static str,
+    command: &'static str,
+    program: String,
 }
 
-fn is_program(program: &str, home_path: &str) -> bool {
-    let program = program.trim();
-    if program == home_path {
-        return true;
-    }
-    let Some(rest) = home_path.strip_prefix("~/") else {
-        return false;
+fn install_target(config: &HarnessInstanceConfig) -> Option<InstallTarget> {
+    let recipe = config.kind.install_recipe()?;
+    let default = config.kind.default_program()?;
+    let command = default.rsplit('/').next()?;
+    let path = if default.contains('/') {
+        default.to_string()
+    } else {
+        format!("~/{PERSONAL_BIN}/{default}")
     };
-    std::env::var_os("HOME")
-        .filter(|home| !home.is_empty())
-        .is_some_and(|home| std::path::Path::new(program) == std::path::Path::new(&home).join(rest))
+    let configured = config.program.trim();
+    let program = if configured == default {
+        path
+    } else if configured.rsplit('/').next() == Some(command) && expand_tilde(configured) == expand_tilde(&path) {
+        configured.to_string()
+    } else {
+        return None;
+    };
+    Some(InstallTarget {
+        recipe,
+        command,
+        program,
+    })
+}
+
+fn missing_target(inst: &HarnessInstanceStatus) -> Option<InstallTarget> {
+    if inst.installed && inst.state != InstanceState::NotInstalled {
+        return None;
+    }
+    install_target(&inst.config)
 }
 
 /// Whether the window offers Install: a recipe installs the instance's
 /// program and the program was not found at Lever's last look.
 pub(crate) fn can_install(inst: &HarnessInstanceStatus) -> bool {
-    install_recipe_for(&inst.config).is_some() && (!inst.installed || inst.state == InstanceState::NotInstalled)
+    missing_target(inst).is_some()
 }
 
 /// Whether the instance has a sign-in to offer: it is on, installed, and
@@ -182,27 +200,28 @@ impl LeverSettingsState {
     /// the origin the confirm names. None while another install runs, or
     /// when the instance has nothing to install.
     pub(crate) fn request_install(&mut self, instance_id: &str) -> Option<String> {
-        if !self.require_connected() || self.install.is_some() || self.install_lookup || self.confirm.is_some() {
+        if !self.require_connected()
+            || self.install.is_some()
+            || self.install_lookup.is_some()
+            || self.confirm.is_some()
+        {
             return None;
         }
         let inst = self.instance(instance_id)?;
-        if !can_install(inst) {
-            return None;
-        }
-        let recipe = install_recipe_for(&inst.config)?;
+        let target = missing_target(inst)?;
+        self.install_lookup = Some(Box::new(inst.config.clone()));
         self.refusal_error = None;
-        self.install_lookup = true;
-        Some(recipe.to_string())
+        Some(target.recipe.to_string())
     }
 
     /// Whether Install waits on `vendor-apps show`.
     pub(crate) fn install_lookup_pending(&self) -> bool {
-        self.install_lookup
+        self.install_lookup.is_some()
     }
 
     /// What an instance's row says of it: its state, or that it installs.
     pub(crate) fn instance_label(&self, instance_id: &str) -> String {
-        if self.install.as_ref().is_some_and(|run| run.id == instance_id) {
+        if self.install.as_ref().is_some_and(|run| run.expected.id == instance_id) {
             return "Installing…".into();
         }
         self.instance(instance_id).map_or_default(state_label)
@@ -211,27 +230,48 @@ impl LeverSettingsState {
     /// Asks the person to confirm an install, naming where it downloads
     /// from, once `vendor-apps show` has said.
     pub(crate) fn apply_install_details(&mut self, instance_id: &str, res: Result<VendorAppDetails, BackendError>) {
-        self.install_lookup = false;
+        let Some(expected) = self.install_lookup.take() else {
+            return;
+        };
         let shown = self.page == PageId::Harnesses
             && self.add_wizard.is_none()
             && self.selected_id.as_deref() == Some(instance_id);
         if self.confirm.is_some() || self.install.is_some() || !self.connected || !shown {
             return;
         }
-        let Some(inst) = self.instance(instance_id).filter(|inst| can_install(inst)) else {
+        let Some(inst) = self.instance(instance_id) else {
             return;
         };
-        let name = inst.config.name.clone();
+        let Some(target) = missing_target(inst).filter(|_| inst.config == *expected) else {
+            return;
+        };
+        let recipe = target.recipe;
+        let name = &expected.name;
         match res {
             Ok(details) => {
+                if details.name != recipe {
+                    self.refusal_error = Some(format!("Could not confirm the {recipe} recipe. Choose Install again."));
+                    return;
+                }
+                let Some(toml) = details.toml.as_deref() else {
+                    self.refusal_error = Some(format!("The {recipe} recipe is missing. Check it before installing."));
+                    return;
+                };
+                let command = target.command;
+                if !details.links.contains_key(command) && !makes_program(&details.creates, command) {
+                    self.refusal_error = Some(format!(
+                        "The {recipe} recipe does not install {command} in ~/{PERSONAL_BIN}."
+                    ));
+                    return;
+                }
                 let origin = details.origin.unwrap_or_else(|| match details.recipe_path.as_deref() {
                     Some(path) => format!("the address in {path}"),
                     None => format!("the address in the {} recipe", details.name),
                 });
                 self.confirm = Some(PendingConfirm::Install {
-                    id: instance_id.to_string(),
-                    name,
+                    expected,
                     recipe: details.name,
+                    revision: RecipeRevision::of(toml),
                     origin,
                     // Root acts for removing ask nothing at install.
                     needs_root: !details.root_packages.is_empty() || !details.root_install.is_empty(),
@@ -259,9 +299,6 @@ impl LeverSettingsState {
         run.partial = rest;
     }
 
-    /// Ends the install. A failure says what went wrong and switches
-    /// nothing on. A finished install switches the instance on. Returns
-    /// whether Lever is then to look at every instance again.
     pub(crate) fn apply_install_result(&mut self, res: Result<(), BackendError>, backend: &dyn LeverBackend) -> bool {
         let Some(run) = self.install.take() else {
             return false;
@@ -269,7 +306,7 @@ impl LeverSettingsState {
         if matches!(self.confirm, Some(PendingConfirm::StopInstallClose { .. })) {
             self.confirm = None;
         }
-        let name = run.name;
+        let name = run.expected.name.clone();
         if let Err(err) = res {
             self.refusal_error = Some(format!("{name} was not installed: {}", err.message()));
             // Re-check after failure because rollback may have removed the binary.
@@ -281,26 +318,39 @@ impl LeverSettingsState {
             ));
             return false;
         }
-        let Some(current) = self.instance(&run.id).cloned() else {
-            // Removed meanwhile: another instance may still run the program.
+        let Some(current) = self.instance(&run.expected.id) else {
             self.notice = Some(format!("Installed {name}."));
             return true;
         };
-        if current.config.enabled {
+        let Some(target) = install_target(&current.config).filter(|_| current.config == *run.expected) else {
+            self.notice = Some(format!("Installed {name}. The instance changed during installation."));
+            return true;
+        };
+        let was_enabled = current.config.enabled;
+        if was_enabled && current.config.program == target.program {
             self.notice = Some(format!("Installed {name}."));
             return true;
         }
-        let mut next = current.config;
+        let mut next = current.config.clone();
+        next.program = target.program;
         next.enabled = true;
-        match backend.update_instance(next) {
+        match backend.save_instance(next, Some(run.instance_revision)) {
             Ok(status) => self.upsert_status(status, false),
             Err(err) => {
                 self.handle_backend_error(err);
-                self.notice = Some(format!("Installed {name}, but could not switch it on."));
+                self.notice = Some(if was_enabled {
+                    format!("Installed {name}, but could not save the program path.")
+                } else {
+                    format!("Installed {name}, but could not switch it on.")
+                });
                 return self.connected;
             }
         }
-        self.notice = Some(format!("Installed {name} and switched it on."));
+        self.notice = Some(if was_enabled {
+            format!("Installed {name}.")
+        } else {
+            format!("Installed {name} and switched it on.")
+        });
         true
     }
 }

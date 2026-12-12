@@ -40,6 +40,7 @@ use crowbar_actions::vendor_apps::{
 };
 use crowbar_ipc::root_helper::OutputStream;
 use output::Output;
+use sha2::{Digest, Sha256};
 use std::path::Path;
 
 /// The engine in this process, as the `vendor-apps` actions reach it.
@@ -112,6 +113,28 @@ pub fn install(name: &str, on_output: impl FnMut(OutputStream, &str)) -> Result<
     install_at(&root_helper::default_socket_path(), name, on_output)
 }
 
+/// Identifies the recipe from which an install confirmation was prepared.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct RecipeRevision([u8; 32]);
+
+impl RecipeRevision {
+    /// Uses the exact TOML returned by [`show`].
+    pub fn of(toml: &str) -> Self {
+        Self(Sha256::digest(toml).into())
+    }
+}
+
+/// Installs only if the recipe still matches the one the person confirmed.
+pub fn install_confirmed(
+    name: &str,
+    revision: RecipeRevision,
+    mut on_output: impl FnMut(OutputStream, &str),
+) -> Result<VendorAppInstallResult, ActionError> {
+    let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
+    let mut out = Output::Captured(&mut on_output);
+    install::install_app(&cx, &root_helper::default_socket_path(), name, Some(revision), &mut out)
+}
+
 /// Same as [`install`] targeting an explicit root helper socket path.
 pub fn install_at(
     root_helper_socket: &Path,
@@ -120,7 +143,7 @@ pub fn install_at(
 ) -> Result<VendorAppInstallResult, ActionError> {
     let cx = install::Context::from_env().map_err(ActionError::unavailable)?;
     let mut out = Output::Captured(&mut on_output);
-    install::install_app(&cx, root_helper_socket, name, &mut out)
+    install::install_app(&cx, root_helper_socket, name, None, &mut out)
 }
 
 /// Removes an installed vendor app through the root helper at

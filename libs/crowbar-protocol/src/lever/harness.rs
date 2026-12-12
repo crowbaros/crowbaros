@@ -253,7 +253,8 @@ impl HarnessKind {
         match self {
             Self::ClaudeCode => Some("claude-code"),
             Self::Codex => Some("codex"),
-            Self::OpenCode | Self::Antigravity | Self::Acp => None,
+            Self::Antigravity => Some("antigravity-cli"),
+            Self::OpenCode | Self::Acp => None,
         }
     }
 }

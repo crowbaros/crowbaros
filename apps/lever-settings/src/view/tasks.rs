@@ -188,9 +188,6 @@ impl LeverSettingsView {
         .detach();
     }
 
-    /// Runs the confirmed install on a thread of its own, since a download
-    /// takes minutes, and shows its output as it comes. A finished install
-    /// switches the instance on and asks Lever to look at it again.
     pub(crate) fn spawn_install(&mut self, cx: &mut Context<Self>) {
         let Some(run) = self.state.install.clone() else {
             return;
@@ -201,11 +198,11 @@ impl LeverSettingsView {
         }
         let (tx, rx) = async_channel::unbounded();
         let backend = Arc::clone(&self.backend);
-        let recipe = run.recipe.clone();
+        let recipe = run.recipe;
         let spawned = std::thread::Builder::new()
             .name("lever-settings-install".into())
             .spawn(move || {
-                let res = backend.install_vendor_app(&recipe, &mut |chunk| {
+                let res = backend.install_vendor_app(&recipe, run.revision, &mut |chunk| {
                     let _ = tx.send_blocking(Progress::Output(chunk.to_string()));
                 });
                 let _ = tx.send_blocking(Progress::Done(res));
@@ -242,6 +239,7 @@ impl LeverSettingsView {
                 if this.state.apply_install_result(res, this.backend.as_ref()) {
                     this.spawn_check_again(true, cx);
                 }
+                this.sync_program_input(cx);
                 this.sync_input_disabled(cx);
                 cx.notify();
             });

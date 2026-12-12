@@ -11,6 +11,7 @@ use crowbar_protocol::lever::{
     InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer, SecretValue,
     StatusInfo, TitleModel,
 };
+use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
 
 pub(crate) const SCENES: &[&str] = &[
@@ -75,7 +76,15 @@ impl LeverBackend for GalleryBackend {
         })
     }
 
-    fn update_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError> {
+    fn instance_revision(&self, _instance: &HarnessInstanceConfig) -> Result<String, BackendError> {
+        Ok("gallery".into())
+    }
+
+    fn save_instance(
+        &self,
+        instance: HarnessInstanceConfig,
+        _revision: Option<String>,
+    ) -> Result<HarnessInstanceStatus, BackendError> {
         Ok(HarnessInstanceStatus {
             config: instance,
             builtin: false,
@@ -157,7 +166,12 @@ impl LeverBackend for GalleryBackend {
         Ok(sample_vendor_app(recipe))
     }
 
-    fn install_vendor_app(&self, _recipe: &str, on_output: &mut dyn FnMut(&str)) -> Result<(), BackendError> {
+    fn install_vendor_app(
+        &self,
+        _recipe: &str,
+        _revision: RecipeRevision,
+        on_output: &mut dyn FnMut(&str),
+    ) -> Result<(), BackendError> {
         on_output("Downloading Claude Code 2.1.340\n");
         Ok(())
     }
@@ -188,14 +202,14 @@ pub(crate) fn sample_vendor_app(recipe: &str) -> VendorAppDetails {
             "{}/{recipe}.toml",
             crowbar_actions::vendor_apps::recipe::SHIPPED_RECIPES_DIR
         )),
-        toml: None,
+        toml: Some(include_str!("../../../libs/crowbar-actions/recipes/claude-code.toml").into()),
         origin: Some("https://downloads.claude.ai/claude-code-releases".into()),
         installed: false,
         version: None,
         version_error: None,
         installed_path: None,
         links: BTreeMap::new(),
-        creates: vec![],
+        creates: vec![format!("{}/claude", crowbar_actions::apps::PERSONAL_BIN)],
         root_packages: vec![],
         root_install: vec![],
         root_remove: vec![],

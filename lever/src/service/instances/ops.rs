@@ -13,6 +13,13 @@ use crowbar_protocol::lever::{
 };
 use std::collections::BTreeMap;
 
+fn settings_changed() -> RequestOutcome {
+    error_outcome(
+        ErrorCode::Refused,
+        "Harness settings changed. Check the current settings before trying again.",
+    )
+}
+
 fn keyring_error_outcome(err: KeyringError) -> RequestOutcome {
     match err {
         KeyringError::Locked(msg) => error_outcome(ErrorCode::Locked, &msg),
@@ -192,9 +199,24 @@ impl Service {
         }
     }
 
+    pub(in super::super) fn handle_instance_revision(&mut self, instance: &HarnessInstanceConfig) -> RequestOutcome {
+        if let Some(outcome) = self.refuse_if_settings_error() {
+            return outcome;
+        }
+        let Some(revision) = self.instances.settings.instance_revision(instance) else {
+            return settings_changed();
+        };
+        RequestOutcome {
+            reply: Some(WireReply::InstanceRevision { revision }.into()),
+            subscribe: None,
+            broadcasts: Vec::new(),
+        }
+    }
+
     pub(in super::super) fn handle_update_instance(
         &mut self,
         instance: HarnessInstanceConfig,
+        revision: Option<&str>,
         log: &mut Log,
     ) -> RequestOutcome {
         let mut inst = settings::normalize_instance(instance);
@@ -205,6 +227,9 @@ impl Service {
                 &format!("There is no harness instance '{}'.", inst.id),
             );
         };
+        if revision.is_some_and(|rev| !self.instances.settings.matches_revision(&inst.id, rev)) {
+            return settings_changed();
+        }
         if settings::is_builtin(&prev.instances[pos]) && prev.instances[pos].kind != inst.kind {
             return error_outcome(
                 ErrorCode::InvalidRequest,

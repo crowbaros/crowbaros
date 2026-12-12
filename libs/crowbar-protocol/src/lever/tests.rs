@@ -824,6 +824,8 @@ fn each_harness_kind_names_the_program_it_starts_by_default() {
     assert_eq!(HarnessKind::ClaudeCode.default_program(), Some("~/.local/bin/claude"));
     assert_eq!(HarnessKind::Codex.default_program(), Some("~/.local/bin/codex"));
     assert_eq!(HarnessKind::Codex.install_recipe(), Some("codex"));
+    assert_eq!(HarnessKind::Antigravity.default_program(), Some("agy"));
+    assert_eq!(HarnessKind::Antigravity.install_recipe(), Some("antigravity-cli"));
     assert!(HarnessKind::Codex.tracks_signin());
     assert!(HarnessKind::Codex.isolates_added_config_dir());
     assert_eq!(HarnessKind::Acp.default_program(), None);

@@ -1,5 +1,5 @@
 use std::collections::BTreeSet;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use super::model::Recipe;
 use super::validate::{check_name, parse};
@@ -16,6 +16,8 @@ pub struct Found {
     pub name: String,
     /// The recipe file it was read from.
     pub path: PathBuf,
+    /// The exact text used to parse the recipe.
+    pub toml: String,
     /// The recipe, read and checked.
     pub recipe: Recipe,
     /// Whether it is the person's own, from their folder.
@@ -72,10 +74,13 @@ impl Places {
             (false, true) => (shipped, false, None),
             (false, false) => return Ok(None),
         };
-        let recipe = load(&path)?;
+        let toml =
+            std::fs::read_to_string(&path).map_err(|e| format!("cannot read the recipe {}: {e}", path.display()))?;
+        let recipe = parse(&toml).map_err(|e| format!("the recipe {} is refused: {e}", path.display()))?;
         Ok(Some(Found {
             name: name.to_string(),
             path,
+            toml,
             recipe,
             mine,
             replaces,
@@ -122,9 +127,4 @@ impl Places {
         }
         (found, warnings)
     }
-}
-
-fn load(path: &Path) -> Result<Recipe, String> {
-    let text = std::fs::read_to_string(path).map_err(|e| format!("cannot read the recipe {}: {e}", path.display()))?;
-    parse(&text).map_err(|e| format!("the recipe {} is refused: {e}", path.display()))
 }

@@ -139,9 +139,15 @@ Harness instances are never passed on Lever's command line.
   (`describe`, `ALL_HARNESS_SPECS`), while Lever's core asks that description
   and names no kind or adapter module. Adding a kind takes an adapter module
   with its `HARNESS_SPEC` and registering it in `src/factory.rs`.
-- **Antigravity.** Install the Antigravity CLI separately. In Lever Settings,
-  select Antigravity, set the program path if `agy` is outside Lever's
-  `PATH`, switch it on and choose **Sign in**. The terminal equivalent is
+- **Antigravity.** Select Antigravity in Lever Settings. If you already have
+  `agy`, set the program path if needed and switch the instance on. Otherwise
+  choose **Install** and confirm the download. The
+  [Antigravity CLI recipe](../libs/crowbar-actions/recipes/antigravity-cli.toml)
+  checks the download against Google's SHA-512 checksum. Lever Settings
+  selects `~/.local/bin/agy` and switches the instance on if its settings
+  stayed the same during the download. To install from
+  a terminal, run `crowbar vendor-apps install antigravity-cli`, then
+  switch the instance on yourself. Choose **Sign in** or run
   `crowbar-agent login --harness builtin-antigravity`. Substitute your
   instance's ID if it differs. Both run `agy acp --login` with the same
   folder as a turn. Lever can use an existing CLI sign-in. Starting a new
@@ -1483,12 +1489,14 @@ Reply:
 - `settings_error`: omitted when `lever.json` is valid or absent; explains why
   the last read of `lever.json` failed while Lever keeps its last good settings.
 
-#### `instances`, `check-instances`, `add-instance`, `update-instance`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-title-model`
+#### `instances`, `check-instances`, `add-instance`, `update-instance`, `instance-revision`, `update-instance-if-unchanged`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-title-model`
 
 - `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"titles":{...},"settings_path":"...","settings_error":...}`. `titles` is omitted while nothing is set. On the person socket each instance also reports `sensitive_env_set` (which declared `sensitive_env` names currently have values in the keyring, never the values) and `keyring_locked`; both are stripped on the surface socket.
 - `{"op":"check-instances","id":"..."}` re-probes one instance (or all when `id` is omitted) and replies with `instances`.
 - `{"op":"add-instance","instance":{...},"secrets":{...}}` validates and adds an instance to `lever.json` (and stores any optional `secrets` in the keyring before writing `lever.json`, keeping only variable names in `sensitive_env`), replying `{"reply":"instance","instance":{...}}` and broadcasting an `instances` event. Refused with `locked` if `secrets` is non-empty while the keyring is locked.
 - `{"op":"update-instance","instance":{...}}` updates an instance by ID while preserving its existing `sensitive_env` list (sensitive variables are added or removed only through `set-instance-secret`, `remove-instance-secret`, `remove-instance`, `reset-instance`, or hand-editing `lever.json`), replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
+- `{"op":"instance-revision","instance":{...}}` returns `{"reply":"instance-revision","revision":"..."}` on the person socket when the supplied configuration matches the saved instance. Its revision expires when Lever observes a change to that instance, removes it or restarts.
+- `{"op":"update-instance-if-unchanged","instance":{...},"revision":"..."}` takes the same update on the person socket only for the matching instance and revision. Both operations refuse a pending edit to the settings file. Lever Settings gets a revision when the person confirms an install and uses it when the download finishes.
 - `{"op":"remove-instance","id":"..."}` removes a custom instance (built-ins return `refused`) and deletes any keyring secrets belonging to it (refused `locked` if it has `sensitive_env` while locked), replying `{"reply":"ok"}` and broadcasting `instances`.
 - `{"op":"reset-instance","id":"..."}` resets a built-in instance back to its defaults and removes any keyring secrets belonging to it, replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
 - `{"op":"set-instance-secret","instance":"...","name":"...","value":"..."}` (person socket only) stores or replaces a sensitive environment variable's value in the keyring, ensures `name` is listed in `sensitive_env` (removing any plain `env` entry of the same name), marks idle/active slots stale, replies `{"reply":"instance","instance":{...}}` (never echoing `value`), and broadcasts `instances`. Refused with `locked` while the keyring is locked.

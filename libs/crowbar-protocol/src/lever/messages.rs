@@ -195,6 +195,13 @@ pub enum ClientRequest {
     UpdateInstance {
         instance: HarnessInstanceConfig,
     },
+    InstanceRevision {
+        instance: HarnessInstanceConfig,
+    },
+    UpdateInstanceIfUnchanged {
+        instance: HarnessInstanceConfig,
+        revision: String,
+    },
     RemoveInstance {
         id: String,
     },
@@ -378,6 +385,9 @@ pub enum Reply {
     Instances(InstancesSnapshot),
     Instance {
         instance: HarnessInstanceStatus,
+    },
+    InstanceRevision {
+        revision: String,
     },
     NewThread {
         new_thread: NewThreadStart,

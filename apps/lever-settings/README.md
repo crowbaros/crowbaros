@@ -56,26 +56,35 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   keyring through Lever (never `lever.json`), display only **Set in keyring**,
   **Not set**, or **Locked** (never the value), and delete their keyring entry
   when removed or when their instance is removed or reset.
-- **Antigravity** starts off. Install the CLI separately and pick its
-  program if Lever cannot find `agy`. Switch it on and choose **Sign in**
-  to open its login in a terminal. **Installed** reports that Lever found
+- **Antigravity** starts off. If Lever finds `agy` on its `PATH`, switch
+  the instance on. Otherwise choose **Install** to get Google's CLI or
+  enter the path to an existing copy. If the CLI is already in
+  `~/.local/bin` and the instance's `PATH` leaves that folder out, set
+  **Program path** to `~/.local/bin/agy`. A successful install selects
+  `~/.local/bin/agy` for that instance and switches it on. Choose **Sign in**
+  to open the CLI's login in a terminal. **Installed** reports that Lever found
   the CLI. The CLI checks sign-in when you request Models. The **Config
   folder** hint warns that separate folders can share a sign-in. Check the
   account in Antigravity before sending work to another instance. See the
-  [signed-in checks](../../docs/development/antigravity-authenticated-2026-12-12.md).
+  [install checks](../../docs/development/antigravity-install-2026-12-12.md)
+  and [signed-in checks](../../docs/development/antigravity-authenticated-2026-12-12.md).
 - **Codex** starts off. Choose its installed program or install it, then
   use **Sign in** to open Codex's login. Choose separate config folders
   for personal and work accounts. Each is that instance's `CODEX_HOME`.
   A new thread follows the instance and project settings, including Full
   access if configured, unless you pick a Codex mode.
-- **Install** is available for missing Claude Code and Codex programs at
-  their recipes' default paths, `~/.local/bin/claude` and `~/.local/bin/codex`. It asks the `vendor-apps show` action where the recipe
-  downloads from and names that in a confirm. Once confirmed, it calls the
-  `vendor-apps install` action
-  on a thread of its own, as the person, with no ask, and shows its latest
-  line of output. A failure says what went wrong and switches nothing on.
-  A finished install switches the instance on and asks Lever to look at it
-  again, so the row offers Sign in. Closing the window during an install
+- **Install** is available when Lever cannot find a harness at its recipe's
+  path (`~/.local/bin/claude`, `~/.local/bin/codex` or `~/.local/bin/agy`)
+  or under Antigravity's default program name, `agy`. Custom paths stay
+  untouched. Lever Settings asks the `vendor-apps show` action for the
+  download source and shows it before you confirm. If the recipe changes,
+  you need to review it again. Settings runs the `vendor-apps install`
+  action as the person on a separate thread and shows the latest line of
+  output. A failure says what went wrong and switches nothing on.
+  A successful install switches the instance on if its settings still
+  match the ones you confirmed. Edits and a switch off during the download
+  take precedence. Lever checks the harnesses again, so an installed,
+  enabled harness offers Sign in. Closing the window during an install
   asks first, since it stops the install. Lever Settings has no install code
   of its own. An install made at a terminal shows at Lever's next look and
   switches nothing on.
