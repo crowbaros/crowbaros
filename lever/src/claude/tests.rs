@@ -812,6 +812,7 @@ fn probe_claude_account_parses_response_delivered_with_immediate_eof() {
     std::fs::write(
         &script,
         r#"#!/bin/sh
+IFS= read -r request || exit 1
 printf '%s\n' '{"type":"control_response","response":{"subtype":"success","request_id":"probe_init","response":{"claude_code_version":"2.1.337","account":{"tokenSource":"oauth","email":"fast@example.org"}}}}'
 "#,
     )
