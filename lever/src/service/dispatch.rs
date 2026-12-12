@@ -2,11 +2,11 @@
 //! request is routed to the part of the service that answers it, above every
 //! one of those parts.
 
-use super::Service;
 use super::decode::{self, McpCall, SendRequest, ThreadEnd};
 use super::shares::ShareAnswer;
 use super::titles::refused_for_thread;
 use super::wire::{self, error_outcome, refusal_about};
+use super::{SendCaller, SendClient, Service};
 use crate::channel::PeerProcess;
 use crate::log::Log;
 use crowbar_protocol::lever::{ClientRequest, ErrorCode, TextName};
@@ -176,7 +176,8 @@ impl Service {
         value: &Value,
         log: &mut Log,
     ) -> wire::RequestOutcome {
-        if self.request_from_thread()
+        let from_thread = self.request_from_thread();
+        if from_thread
             && matches!(
                 request,
                 ClientRequest::SetMode { .. }
@@ -261,13 +262,16 @@ impl Service {
                     pre_saved_images: Vec::new(),
                     pre_saved_documents: Vec::new(),
                 };
-                let outcome = self.send_message(peer_id, is_person, &request, false, log);
-                // Only user-initiated sends lift a Stop wait hold; thread-originated sends do not.
-                if self.request_from_thread() {
-                    outcome
-                } else {
-                    self.lift_holds_on_message(outcome, log)
-                }
+                let client = SendClient {
+                    peer_id,
+                    caller: if from_thread {
+                        SendCaller::Thread
+                    } else {
+                        SendCaller::Person
+                    },
+                    from_surface: !is_person,
+                };
+                self.send_from_client(client, &request, None, None, log)
             }
             ClientRequest::ReadAttachment { thread, id } => self.handle_read_attachment(&thread, &id),
             ClientRequest::Waits { thread, watch } => self.handle_waits(thread.as_deref(), watch, log),

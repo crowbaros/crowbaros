@@ -38,12 +38,10 @@ enum StoreSeen {
 }
 
 pub(super) struct PendingSend {
-    pub(super) peer_id: u64,
-    pub(super) is_person: bool,
+    pub(super) client: super::SendClient,
     pub(super) thread_id: String,
     pub(super) request: SendRequest,
     pub(super) stopped: bool,
-    pub(super) from_thread: bool,
 }
 
 pub(super) struct PendingHistorySetModel {
@@ -264,21 +262,12 @@ impl DiscoveryCoordinator {
     }
 
     /// Keeps a message until its thread's history is read.
-    pub(super) fn hold_send(
-        &mut self,
-        peer_id: u64,
-        is_person: bool,
-        thread_id: &str,
-        request: SendRequest,
-        from_thread: bool,
-    ) {
+    pub(super) fn hold_send(&mut self, client: super::SendClient, thread_id: &str, request: SendRequest) {
         self.pending_sends.push(PendingSend {
-            peer_id,
-            is_person,
+            client,
             thread_id: thread_id.to_string(),
             request,
             stopped: false,
-            from_thread,
         });
     }
 
@@ -329,7 +318,7 @@ impl DiscoveryCoordinator {
         for item in self.pending_sends.drain(..) {
             if item.thread_id == thread_id {
                 replies.push(PeerReply {
-                    peer_id: item.peer_id,
+                    peer_id: item.client.peer_id,
                     message: error_reply(ErrorCode::HarnessError, message),
                     subscribe: None,
                 });
@@ -1173,7 +1162,7 @@ impl Service {
         }
         for item in self.discovery.take_sends_waiting_on(thread_id) {
             replies.push(PeerReply {
-                peer_id: item.peer_id,
+                peer_id: item.client.peer_id,
                 message: error_reply(code.clone(), message),
                 subscribe: None,
             });

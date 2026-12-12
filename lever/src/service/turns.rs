@@ -166,6 +166,7 @@ pub(super) struct WorkingSubagent {
 pub(super) struct PendingSteer {
     /// Lever's number for it, which the harness's answer comes with.
     pub(super) steer: u64,
+    pub(super) caller: super::SendCaller,
     /// Peer waiting for the reply, or `None` if it went away.
     pub(super) peer_id: Option<u64>,
     pub(super) thread_id: String,
@@ -1544,7 +1545,7 @@ impl Service {
         }
 
         self.catalog.forget_pending_effort(thread_id);
-        let ambient = self.ambient_desktop_context(!from_surface, thread_id, Some(&session_id));
+        let ambient = self.ambient_desktop_context(from_surface, thread_id, Some(&session_id));
         let mut share_audits = share_audits;
         let (mut resolved_images, mut image_fallback_blocks) =
             self.resolve_share_images(thread_id, share_images, &mut share_audits);
@@ -2055,16 +2056,16 @@ impl Service {
     /// Agent's surface: a lean baseline on the first turn of a harness session
     /// (or after a session reset, project handoff, harness restart, or Lever
     /// restart), a compact delta when workspace/active/windows changed, or
-    /// empty when nothing changed, for terminal (`is_person`) clients, or when
+    /// empty when nothing changed, for terminal clients, or when
     /// Fulcrum is away or has not yet sent its first snapshot. It reads what
     /// Fulcrum pushed and never waits on Fulcrum.
     pub(super) fn ambient_desktop_context(
         &mut self,
-        is_person: bool,
+        from_surface: bool,
         thread_id: &str,
         session_id: Option<&str>,
     ) -> AmbientContext {
-        if is_person {
+        if !from_surface {
             return AmbientContext::default();
         }
         let Some(snapshot) = self.pushed_desktop_context() else {

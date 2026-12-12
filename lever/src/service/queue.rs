@@ -1,6 +1,5 @@
 //! Active-turn steering and queued-message drain.
 
-use super::Service;
 use super::ops::PendingTurnInput;
 use super::shares::AttachedSharePayload;
 use super::turns::{PendingSteer, TurnDispatch};
@@ -8,6 +7,7 @@ use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_outcome, error_reply, ok_reply,
     queued_event, store_failed, to_wire, unix_now,
 };
+use super::{SendCaller, SendClient, Service};
 use crate::log::Log;
 use crate::store::QueuedRecord;
 use crowbar_protocol::lever::{
@@ -27,6 +27,14 @@ pub(super) struct QueuedMessage<'a> {
 }
 
 impl Service {
+    pub(super) fn message_accepted(&mut self, thread_id: &str, caller: SendCaller, log: &mut Log) -> Vec<Broadcast> {
+        if caller != SendCaller::Person {
+            return Vec::new();
+        }
+        self.turns.lift_held_stop(thread_id);
+        self.lift_waits(thread_id, log)
+    }
+
     /// The person's turn a message sent now could be steered into, with its
     /// session: one whose prompt the harness is working on, that the person
     /// has not asked to stop, on a session Lever is changing nothing of.
@@ -46,8 +54,7 @@ impl Service {
     /// `not-steered` with why.
     pub(super) fn steer_into_turn(
         &mut self,
-        peer_id: u64,
-        is_person: bool,
+        client: SendClient,
         turn: u64,
         session_id: &str,
         input: PendingTurnInput<'_>,
@@ -59,7 +66,7 @@ impl Service {
             .is_some_and(|h| h.can_steer(session_id))
             || self.turns.has_waiting_subagent_request(input.thread_id)
         {
-            return self.queue_message(peer_id, is_person, input, log);
+            return self.queue_message(client, input, log);
         }
         let PendingTurnInput {
             request,
@@ -75,7 +82,7 @@ impl Service {
         }
         let mut attached = if let Some(pre) = pre_attached {
             pre
-        } else if !is_person && !shares.is_empty() {
+        } else if client.from_surface && !shares.is_empty() {
             if let Err(outcome) = self.validate_send_shares(shares, false) {
                 return outcome;
             }
@@ -86,11 +93,7 @@ impl Service {
                     visual_shares,
                 }) => {
                     return self.start_send_visual_captures(
-                        super::ops::SendOrigin {
-                            peer_id,
-                            is_person,
-                            from_queue: false,
-                        },
+                        client,
                         request.clone(),
                         thread_id.to_string(),
                         pre_attached,
@@ -121,7 +124,7 @@ impl Service {
         // Send a fresh baseline and invalidate cached context on overlapping steers (e.g. OpenCode out-of-order RPCs).
         let overlapped = self.turns.has_pending_context_steer(thread_id, session_id);
         let delta_base = (!overlapped).then_some(session_id);
-        let ambient = self.ambient_desktop_context(is_person, thread_id, delta_base);
+        let ambient = self.ambient_desktop_context(client.from_surface, thread_id, delta_base);
         let combined_prompt = match (&ambient.prompt, &attached.prompt) {
             (Some(a), Some(s)) => Some(format!("{a}\n\n{s}")),
             (Some(a), None) => Some(a.clone()),
@@ -180,7 +183,7 @@ impl Service {
             turn_number: turn,
             text,
             context: None,
-            from_surface: !is_person,
+            from_surface: client.from_surface,
             had_shares: has_explicit_shares,
             images: images_json.as_deref(),
             documents: documents_json.as_deref(),
@@ -281,7 +284,8 @@ impl Service {
         };
         self.turns.push_pending_steer(PendingSteer {
             steer,
-            peer_id: Some(peer_id),
+            caller: client.caller,
+            peer_id: Some(client.peer_id),
             thread_id: thread_id.to_string(),
             session_id: session_id.to_string(),
             turn,
@@ -321,8 +325,7 @@ impl Service {
     /// remain bound to what the person attached on send.
     pub(super) fn queue_message(
         &mut self,
-        peer_id: u64,
-        is_person: bool,
+        client: SendClient,
         input: PendingTurnInput<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
@@ -340,7 +343,7 @@ impl Service {
         }
         let attached = if let Some(pre) = pre_attached {
             Some(pre)
-        } else if !is_person && !shares.is_empty() {
+        } else if client.from_surface && !shares.is_empty() {
             if let Err(outcome) = self.validate_send_shares(shares, false) {
                 return outcome;
             }
@@ -357,11 +360,7 @@ impl Service {
                     visual_shares,
                 }) => {
                     return self.start_send_visual_captures(
-                        super::ops::SendOrigin {
-                            peer_id,
-                            is_person,
-                            from_queue: false,
-                        },
+                        client,
                         request.clone(),
                         thread_id.to_string(),
                         pre_attached,
@@ -427,11 +426,11 @@ impl Service {
         };
         let effects = self.queue(
             QueuedMessage {
-                peer_id: Some(peer_id),
+                peer_id: Some(client.peer_id),
                 thread_id,
                 turn,
                 text,
-                from_surface: !is_person,
+                from_surface: client.from_surface,
                 attached_shares: attached,
                 images: wire_images,
                 documents: wire_documents,
@@ -456,6 +455,7 @@ impl Service {
 
     fn finish_untaken(&mut self, pending: PendingSteer, uncertain: bool, log: &mut Log) -> Effects {
         let PendingSteer {
+            caller,
             peer_id,
             thread_id,
             turn,
@@ -508,7 +508,13 @@ impl Service {
             );
         }
         queued.state = to;
-        self.announce_queued(peer_id, &thread_id, turn, &queued)
+        let mut effects = self.announce_queued(peer_id, &thread_id, turn, &queued);
+        if queued.state == QueuedState::Queued && !is_archived {
+            effects
+                .broadcasts
+                .extend(self.message_accepted(&thread_id, caller, log));
+        }
+        effects
     }
 
     pub(super) fn settle_unanswered_steers(&mut self, tid: &str, log: &mut Log) -> Effects {
@@ -767,11 +773,15 @@ impl Service {
             },
         }
         .into();
+        let mut broadcasts = vec![Broadcast {
+            thread_id: thread_id.clone(),
+            message: event,
+        }];
+        if !pending.stopped {
+            broadcasts.extend(self.message_accepted(&thread_id, pending.caller, log));
+        }
         Effects {
-            broadcasts: vec![Broadcast {
-                thread_id: thread_id.clone(),
-                message: event,
-            }],
+            broadcasts,
             replies: pending
                 .peer_id
                 .map(|peer_id| PeerReply {

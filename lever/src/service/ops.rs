@@ -10,7 +10,7 @@ use super::wire::{
     THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title, queued_event,
     resumed_reply, store_failed, thread_summary_wire, thread_updated, turn_wire, unix_now,
 };
-use super::{HarnessKey, Service};
+use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::handoff;
 use crate::harness::{ModelCatalog, SessionHistory};
 use crate::log::Log;
@@ -24,19 +24,38 @@ use crowbar_protocol::lever::{
 use std::collections::HashSet;
 
 #[derive(Clone, Copy)]
-pub(super) struct SendOrigin {
-    pub(super) peer_id: u64,
-    pub(super) is_person: bool,
-    pub(super) from_queue: bool,
+enum SendOrigin {
+    Client(SendClient),
+    Queued { from_surface: bool },
+    Wait,
+}
+
+impl SendOrigin {
+    fn uses_surface(self) -> bool {
+        match self {
+            Self::Client(client) => client.from_surface,
+            Self::Queued { from_surface } => from_surface,
+            Self::Wait => false,
+        }
+    }
+
+    fn can_choose_access(self) -> bool {
+        matches!(
+            self,
+            Self::Client(SendClient {
+                caller: SendCaller::Person,
+                ..
+            })
+        )
+    }
 }
 
 /// A message that waited on the captures it carries, once each of them
 /// came or one of them failed.
 pub(super) struct CapturedSend {
-    pub(super) origin: SendOrigin,
+    pub(super) client: SendClient,
     pub(super) request: SendRequest,
     pub(super) thread_id: String,
-    pub(super) lifts_hold: bool,
     pub(super) attached: AttachedSharePayload,
     /// What to answer in place of sending, when a capture failed.
     pub(super) refused: Option<RequestOutcome>,
@@ -334,7 +353,9 @@ impl Service {
                     continue;
                 }
             }
-            let is_person = !(queued.from_surface || queued.context.is_some());
+            let origin = SendOrigin::Queued {
+                from_surface: queued.from_surface || queued.context.is_some(),
+            };
             let queued_share = self.turns.shares_mut().take_queued_share(&queued.id);
             let effective_share = match queued_share.clone() {
                 Some(share) => Some(share),
@@ -356,7 +377,7 @@ impl Service {
                 queued.images.clone(),
                 queued.documents.clone(),
             ) {
-                Ok(request) => self.send_message_with_shares(0, is_person, &request, true, effective_share, log),
+                Ok(request) => self.send_message(origin, &request, effective_share, None, log),
                 Err(outcome) => outcome,
             };
             if outcome.reply.as_ref().and_then(ReplyFrame::sent_turn).is_none() {
@@ -390,7 +411,7 @@ impl Service {
                 continue;
             };
             let outcome = match SendRequest::to_thread(start.thread_id(), start.text()) {
-                Ok(request) => self.send_message(0, true, &request, true, log),
+                Ok(request) => self.send_message(SendOrigin::Wait, &request, None, None, log),
                 Err(outcome) => outcome,
             };
             if let Some(thread_id) = self.later_turn_sent(start, outcome, &mut broadcasts, log) {
@@ -520,7 +541,7 @@ impl Service {
         for item in self.discovery.take_sends_waiting_on(thread_id) {
             if item.stopped {
                 effects.replies.push(PeerReply {
-                    peer_id: item.peer_id,
+                    peer_id: item.client.peer_id,
                     message: error_reply(
                         ErrorCode::Working,
                         "The thread was stopped before this message was sent. Send it again.",
@@ -529,14 +550,11 @@ impl Service {
                 });
                 continue;
             }
-            let mut outcome = self.send_message(item.peer_id, item.is_person, &item.request, false, log);
-            if !item.from_thread {
-                outcome = self.lift_holds_on_message(outcome, log);
-            }
+            let outcome = self.send_from_client(item.client, &item.request, None, None, log);
             effects.broadcasts.extend(outcome.broadcasts);
             if let Some(reply) = outcome.reply {
                 effects.replies.push(PeerReply {
-                    peer_id: item.peer_id,
+                    peer_id: item.client.peer_id,
                     message: reply,
                     subscribe: outcome.subscribe,
                 });
@@ -556,10 +574,9 @@ impl Service {
     /// not, and adds what follows to `effects`.
     fn send_captured(&mut self, send: CapturedSend, effects: &mut Effects, log: &mut Log) {
         let CapturedSend {
-            origin,
+            client,
             request,
             thread_id,
-            lifts_hold,
             attached,
             refused,
         } = send;
@@ -568,43 +585,37 @@ impl Service {
             self.drop_thread_capture_sessions(&thread_id);
             err_outcome
         } else {
-            let mut out = self.send_message_with_shares_and_thread(
-                origin,
-                &request,
-                Some(attached),
-                Some(thread_id.clone()),
-                log,
-            );
+            let out = self.send_from_client(client, &request, Some(attached), Some(thread_id.clone()), log);
             if out.reply.as_ref().is_some_and(ReplyFrame::is_error) {
                 self.drop_thread_capture_sessions(&thread_id);
-            }
-            if lifts_hold {
-                out = self.lift_holds_on_message(out, log);
             }
             out
         };
         effects.broadcasts.extend(outcome.broadcasts);
         if let Some(reply) = outcome.reply {
             effects.replies.push(PeerReply {
-                peer_id: origin.peer_id,
+                peer_id: client.peer_id,
                 message: reply,
                 subscribe: outcome.subscribe,
             });
         }
     }
 
-    /// Lifts the hold on the waits of the thread a message went to, once
-    /// Lever took it: as a turn, into one, or behind one. One whose reply
-    /// waits on a capture it carries lifts it once it goes with the capture.
-    pub(super) fn lift_holds_on_message(&mut self, mut outcome: RequestOutcome, log: &mut Log) -> RequestOutcome {
-        let went = match outcome.reply.as_ref().and_then(ReplyFrame::as_reply) {
-            Some(
-                WireReply::Sent { thread, .. } | WireReply::Steered { thread, .. } | WireReply::Queued { thread, .. },
-            ) => Some(thread.clone()),
-            _ => None,
-        };
-        if let Some(thread) = went {
-            outcome.broadcasts.extend(self.lift_waits(&thread, log));
+    pub(super) fn send_from_client(
+        &mut self,
+        client: SendClient,
+        request: &SendRequest,
+        attached: Option<AttachedSharePayload>,
+        pre_thread_id: Option<String>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let mut outcome = self.send_message(SendOrigin::Client(client), request, attached, pre_thread_id, log);
+        if let Some(WireReply::Sent { thread, .. } | WireReply::Queued { thread, .. }) =
+            outcome.reply.as_ref().and_then(ReplyFrame::as_reply)
+        {
+            outcome
+                .broadcasts
+                .extend(self.message_accepted(thread, client.caller, log));
         }
         outcome
     }
@@ -894,11 +905,6 @@ impl Service {
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> Result<SendPlan, RequestOutcome> {
-        let SendOrigin {
-            peer_id,
-            is_person,
-            from_queue,
-        } = origin;
         let woken = parsed
             .requested_thread
             .and_then(|tid| self.turns.harness_turn_to_take_over(tid));
@@ -1004,7 +1010,9 @@ impl Service {
         };
         let steer_pending = !self.turns.has_working_turn(tid) && self.turns.has_pending_steer(tid);
         if requested_different_target
-            && (busy || self.recorded().session_at_work(tid) || (!from_queue && steer_pending))
+            && (busy
+                || self.recorded().session_at_work(tid)
+                || (matches!(origin, SendOrigin::Client(_)) && steer_pending))
         {
             return Err(error_outcome(
                 ErrorCode::Working,
@@ -1042,7 +1050,7 @@ impl Service {
             ));
         }
 
-        if !from_queue
+        if let SendOrigin::Client(client) = origin
             && meta.needs_history
             && let Some(session_id) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
         {
@@ -1053,9 +1061,7 @@ impl Service {
                     {
                         return Err(error_outcome(code, &msg));
                     }
-                    let from_thread = self.request_from_thread();
-                    self.discovery
-                        .hold_send(peer_id, is_person, tid, request.clone(), from_thread);
+                    self.discovery.hold_send(client, tid, request.clone());
                     return Err(RequestOutcome {
                         reply: None,
                         subscribe: None,
@@ -1071,9 +1077,7 @@ impl Service {
                     if let Err((code, msg)) = self.ensure_history_load_on(tid, session_id, &meta.cwd, old_id, log) {
                         return Err(error_outcome(code, &msg));
                     }
-                    let from_thread = self.request_from_thread();
-                    self.discovery
-                        .hold_send(peer_id, is_person, tid, request.clone(), from_thread);
+                    self.discovery.hold_send(client, tid, request.clone());
                     return Err(RequestOutcome {
                         reply: None,
                         subscribe: None,
@@ -1091,9 +1095,7 @@ impl Service {
             if let Err((code, msg)) = self.ensure_history_load(tid, session_id, &meta.cwd, log) {
                 return Err(error_outcome(code, &msg));
             }
-            let from_thread = self.request_from_thread();
-            self.discovery
-                .hold_send(peer_id, is_person, tid, request.clone(), from_thread);
+            self.discovery.hold_send(client, tid, request.clone());
             return Err(RequestOutcome {
                 reply: None,
                 subscribe: None,
@@ -1106,7 +1108,9 @@ impl Service {
             model: parsed.requested_model,
             effort: parsed.requested_effort,
         };
-        if !from_queue && (self.recorded().has_queued(tid) || steer_pending) {
+        if let SendOrigin::Client(client) = origin
+            && (self.recorded().has_queued(tid) || steer_pending)
+        {
             if requested_different_target {
                 if self.any_free_models_stale_for(&instance_id) {
                     return Err(error_outcome(
@@ -1161,7 +1165,7 @@ impl Service {
                 }
                 let pre_attached_for_queue = if let Some(pre) = queued_share {
                     Some(pre)
-                } else if !is_person && !parsed.shares.is_empty() {
+                } else if client.from_surface && !parsed.shares.is_empty() {
                     self.validate_send_shares(&parsed.shares, false)?;
                     if parsed
                         .shares
@@ -1180,11 +1184,7 @@ impl Service {
                             visual_shares,
                         }) => {
                             return Err(self.start_send_visual_captures(
-                                SendOrigin {
-                                    peer_id,
-                                    is_person,
-                                    from_queue: false,
-                                },
+                                client,
                                 request.clone(),
                                 tid.to_string(),
                                 pre_attached,
@@ -1222,8 +1222,7 @@ impl Service {
                     None => (meta, None),
                 };
                 let mut outcome = self.queue_message(
-                    peer_id,
-                    is_person,
+                    client,
                     PendingTurnInput {
                         request,
                         thread_id: tid,
@@ -1247,8 +1246,7 @@ impl Service {
                 return Err(outcome);
             }
             return Err(self.queue_message(
-                peer_id,
-                is_person,
+                client,
                 PendingTurnInput {
                     request,
                     thread_id: tid,
@@ -1262,13 +1260,13 @@ impl Service {
             ));
         }
         if busy {
-            if woken.is_none()
+            if let SendOrigin::Client(client) = origin
+                && woken.is_none()
                 && !self.thread_control_requested(tid, parsed.text)
                 && let Some((turn, session_id)) = self.steerable_turn(tid)
             {
                 return Err(self.steer_into_turn(
-                    peer_id,
-                    is_person,
+                    client,
                     turn,
                     &session_id,
                     PendingTurnInput {
@@ -1283,10 +1281,12 @@ impl Service {
                     log,
                 ));
             }
-            if woken.is_none() && self.queueable_turn(tid) {
+            if let SendOrigin::Client(client) = origin
+                && woken.is_none()
+                && self.queueable_turn(tid)
+            {
                 return Err(self.queue_message(
-                    peer_id,
-                    is_person,
+                    client,
                     PendingTurnInput {
                         request,
                         thread_id: tid,
@@ -1463,43 +1463,7 @@ impl Service {
         })
     }
 
-    /// Sends a message to a thread, or begins one. `from_queue` is `true` when
-    /// draining a queued message as its own turn (so its ambient desktop
-    /// context delta is computed freshly at drain time).
-    pub(super) fn send_message(
-        &mut self,
-        peer_id: u64,
-        is_person: bool,
-        request: &SendRequest,
-        from_queue: bool,
-        log: &mut Log,
-    ) -> RequestOutcome {
-        self.send_message_with_shares(peer_id, is_person, request, from_queue, None, log)
-    }
-
-    pub(super) fn send_message_with_shares(
-        &mut self,
-        peer_id: u64,
-        is_person: bool,
-        request: &SendRequest,
-        from_queue: bool,
-        queued_share: Option<AttachedSharePayload>,
-        log: &mut Log,
-    ) -> RequestOutcome {
-        self.send_message_with_shares_and_thread(
-            SendOrigin {
-                peer_id,
-                is_person,
-                from_queue,
-            },
-            request,
-            queued_share,
-            None,
-            log,
-        )
-    }
-
-    pub(super) fn send_message_with_shares_and_thread(
+    fn send_message(
         &mut self,
         origin: SendOrigin,
         request: &SendRequest,
@@ -1507,13 +1471,8 @@ impl Service {
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> RequestOutcome {
-        let SendOrigin {
-            peer_id,
-            is_person,
-            from_queue,
-        } = origin;
         let parsed = ParsedSend::of(request);
-        if parsed.requested_mode.is_some() && (from_queue || self.request_from_thread()) {
+        if parsed.requested_mode.is_some() && !origin.can_choose_access() {
             return error_outcome(ErrorCode::InvalidMode, "Only the person can choose a thread's access.");
         }
 
@@ -1556,7 +1515,10 @@ impl Service {
 
         let attached = if let Some(pre) = queued_share {
             pre
-        } else if !is_person && !parsed.shares.is_empty() {
+        } else if let SendOrigin::Client(client) = origin
+            && client.from_surface
+            && !parsed.shares.is_empty()
+        {
             if let Err(outcome) = self.validate_send_shares(&parsed.shares, plan.new_thread()) {
                 return outcome;
             }
@@ -1567,11 +1529,7 @@ impl Service {
                     visual_shares,
                 }) => {
                     return self.start_send_visual_captures(
-                        SendOrigin {
-                            peer_id,
-                            is_person,
-                            from_queue,
-                        },
+                        client,
                         request.clone(),
                         plan.thread_id().to_string(),
                         pre_attached,
@@ -1644,7 +1602,7 @@ impl Service {
             } else {
                 match self.recorded().access_config(&target.thread_id) {
                     Ok(Some((baseline, cwd))) if cwd == target.cwd => format!("{baseline}/{}", target.mode),
-                    Ok(None) if !from_queue && !self.request_from_thread() => format!("choose:{}", target.mode),
+                    Ok(None) if origin.can_choose_access() => format!("choose:{}", target.mode),
                     Err(err) => return error_outcome(ErrorCode::StorageError, &err),
                     _ => {
                         return error_outcome(
@@ -1874,7 +1832,7 @@ impl Service {
 
         let handoff_pending = handoff_prompt.is_some();
         self.clear_idle_since(&thread_key);
-        if !is_person || !attached.audits.is_empty() {
+        if origin.uses_surface() || !attached.audits.is_empty() {
             self.turns.shares_mut().turn_reached_fulcrum(&target.thread_id);
         }
         let harness_start = self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log);
@@ -1883,7 +1841,7 @@ impl Service {
             WorkingTurn {
                 turn,
                 message: parsed.text.to_string(),
-                from_surface: !is_person,
+                from_surface: origin.uses_surface(),
                 handoff_prompt,
                 handoff_pending,
                 move_commit: target.move_commit,

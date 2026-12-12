@@ -41,16 +41,11 @@ pub(super) enum PendingCaptureKind {
         answer_share: Option<AnswerShareCtx>,
     },
     SendAttach {
-        peer_id: u64,
-        is_person: bool,
+        client: super::super::SendClient,
         request: Box<SendRequest>,
-        from_queue: bool,
         thread_id: String,
         pre_attached: AttachedSharePayload,
         visual_shares: Vec<SendShare>,
-        /// The person sent it, not a thread: once it goes with its capture,
-        /// it lifts the hold a Stop put on the thread's waits.
-        lifts_hold: bool,
     },
 }
 
@@ -96,7 +91,7 @@ impl PendingCapture {
                 answer_share,
                 ..
             } => *p == peer_id || answer_share.as_ref().is_some_and(|a| a.shell_peer_id == peer_id),
-            PendingCaptureKind::SendAttach { peer_id: p, .. } => *p == peer_id,
+            PendingCaptureKind::SendAttach { client, .. } => client.peer_id == peer_id,
         }
     }
 }

@@ -127,6 +127,9 @@ fn a_message_the_harness_does_not_take_into_its_turn_waits_and_goes_as_the_next_
     assert_eq!(queued["turn"], turn, "{queued}");
     let id = queued["queued"].as_str().unwrap().to_string();
     assert!(id.starts_with("q-"), "{queued}");
+    let pick = json!({ "instance": "other", "model": "other/m2", "effort": "high" });
+    let saved = ask_lever(&mut other, json!({ "op": "set-last-pick", "last_pick": pick }));
+    assert_eq!(saved["last_pick"], pick);
 
     let events = turn_events(&mut peer, &thread, turn);
     assert!(
@@ -141,6 +144,7 @@ fn a_message_the_harness_does_not_take_into_its_turn_waits_and_goes_as_the_next_
     let next = read_until(&mut peer, |f| f["event"] == "message");
     assert_eq!(next["turn"], turn + 1);
     assert_eq!(next["text"], "Change of plan");
+    assert!(next.get("origin").is_none());
     let events = turn_events(&mut peer, &thread, turn + 1);
     assert_eq!(text_of(&events), "Changed.");
 
@@ -152,6 +156,8 @@ fn a_message_the_harness_does_not_take_into_its_turn_waits_and_goes_as_the_next_
         "what went is no longer queued: {record}"
     );
     assert_eq!(turns[1]["message"], "Change of plan");
+    assert!(turns.iter().all(|turn| turn.get("origin").is_none()));
+    assert_eq!(ask_lever(&mut other, json!({ "op": "status" }))["last_pick"], pick);
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

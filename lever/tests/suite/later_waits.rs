@@ -165,6 +165,9 @@ fn a_wait_on_a_window_starts_the_threads_next_turn_and_tells_it_which_event() {
     fulcrum.open_window("0x2", "com.crowbaros.Editor", "notes.md", 1);
     assert!(a_turn_begins_within(&mut peer, &tid, 400).is_none());
 
+    let pick = json!({ "instance": "other", "model": "other/m2", "effort": "high" });
+    let saved = ask_lever(&mut peer, json!({ "op": "set-last-pick", "last_pick": pick }));
+    assert_eq!(saved["last_pick"], pick);
     fulcrum.open_window("0x4", "foot", "cargo build", 2);
     let message = next_wait_turn(&mut peer, &tid);
     assert_eq!(message["wait"], wait_id.as_str());
@@ -185,7 +188,11 @@ fn a_wait_on_a_window_starts_the_threads_next_turn_and_tells_it_which_event() {
     assert_eq!(ended["why"], "came");
     assert!(list_waits(&lever.person).is_empty());
     let record = resume(&mut peer, &tid);
+    assert!(record["turns"][0].get("origin").is_none());
     assert_eq!(record["turns"][1]["origin"], "wait", "{record}");
+    assert_eq!(record["turns"][1]["message"], text);
+    assert!(record["turns"][1].get("context").is_none());
+    assert_eq!(ask_lever(&mut peer, json!({ "op": "status" }))["last_pick"], pick);
 
     lever.kill_and_wait();
 }
