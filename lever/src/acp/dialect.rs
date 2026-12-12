@@ -8,7 +8,7 @@
 
 use crate::harness::{HarnessConfig, HarnessLaunchOptions};
 use crate::mcp::McpServerSpec;
-use agent_client_protocol_schema::v1::{Error as AcpError, ToolKind};
+use agent_client_protocol_schema::v1::{Error as AcpError, PermissionOption, ToolCallUpdateFields, ToolKind};
 use serde_json::{Map, Value};
 
 /// Generic ACP mode pass-through: Lever canonical mode IDs.
@@ -89,6 +89,14 @@ pub(crate) trait AcpDialect: Send + Sync {
 
     fn requires_mode_confirmation(&self) -> bool {
         false
+    }
+
+    fn permission_command(&self, _fields: &ToolCallUpdateFields) -> Option<String> {
+        None
+    }
+
+    fn permission_warning<'a>(&self, _option: &'a PermissionOption) -> Option<&'a str> {
+        None
     }
 
     /// Custom JSON-RPC method used for active-turn steering, if any.

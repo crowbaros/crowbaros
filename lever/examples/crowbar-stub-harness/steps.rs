@@ -32,6 +32,7 @@ pub(super) fn ask(
 ) -> Asked {
     let AskStep {
         id,
+        options,
         tool_kind,
         title,
         raw_input,
@@ -104,16 +105,18 @@ pub(super) fn ask(
         );
         return Asked::Went;
     }
-    if rule == "ask" && !allowed_always {
+    if (rule == "ask" || options.is_some()) && !allowed_always {
         let n = asking.next_request.fetch_add(1, Ordering::Relaxed);
         let request_id = RequestId::Number(n as i64);
         let (tx, rx) = std::sync::mpsc::channel();
         asking.replies.lock().unwrap().insert(n.to_string(), tx);
-        let options = vec![
-            PermissionOption::new("once", "Allow once", PermissionOptionKind::AllowOnce),
-            PermissionOption::new("always", "Always allow", PermissionOptionKind::AllowAlways),
-            PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
-        ];
+        let options = options.clone().unwrap_or_else(|| {
+            vec![
+                PermissionOption::new("once", "Allow once", PermissionOptionKind::AllowOnce),
+                PermissionOption::new("always", "Always allow", PermissionOptionKind::AllowAlways),
+                PermissionOption::new("reject", "Reject", PermissionOptionKind::RejectOnce),
+            ]
+        });
         let request = RequestPermissionRequest::new(
             session_id.clone(),
             ToolCallUpdate::new(ToolCallId::new(id.to_string()), fields),

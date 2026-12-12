@@ -338,6 +338,14 @@ pub(crate) fn show_request(
                     eprintln!("  {line}");
                 }
             }
+            for choice in &request.answers {
+                if let Some((name, description)) = choice.name.split_once('\n') {
+                    eprintln!("  {}: {}", plain(&choice.answer), plain(name));
+                    for line in plain(description).lines() {
+                        eprintln!("    {line}");
+                    }
+                }
+            }
             let answers = answers_of(request);
             if asking {
                 if request.kind == "question" && !request.questions.is_empty() {

@@ -80,7 +80,15 @@ impl AcpHarness {
                 continue;
             }
             options.push((ours.to_string(), option.option_id.0.as_ref().to_string()));
-            answers.push((ours.to_string(), option.name.clone()));
+            let mut name = option.name.clone();
+            if let Some(warning) = self.dialect.permission_warning(option) {
+                if name.trim().is_empty() {
+                    name = crowbar_protocol::lever::answer_label(ours).into();
+                }
+                name.push('\n');
+                name.push_str(warning);
+            }
+            answers.push((ours.to_string(), name));
         }
         if answers.is_empty() {
             self.transport.send_result_response(
@@ -98,7 +106,10 @@ impl AcpHarness {
             .insert(call_id.clone());
         let kind = call.fields.kind.map(|k| map_tool_kind(k).to_string());
         // Do not redact request details so the person sees the exact command or diff to approve.
-        let (detail, path) = request_detail(call.fields.kind, &call.fields, &self.home);
+        let (detail, path) = match self.dialect.permission_command(&call.fields) {
+            Some(command) => (Some(command), None),
+            None => request_detail(call.fields.kind, &call.fields, &self.home),
+        };
         let raw_title = call
             .fields
             .title

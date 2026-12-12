@@ -1377,7 +1377,16 @@ fn asking_script() -> Value {
 
 #[test]
 fn a_request_shows_its_command_and_is_answered_from_another_terminal() {
-    let lab = Lab::with_script(asking_script());
+    let mut script = asking_script();
+    let step = &mut script["turns"][0]["steps"][0];
+    step["raw_input"]["CommandLine"] = json!("unrelated input");
+    step["options"] = json!([
+        {"optionId":"once", "kind":"allow_once", "name":"Allow once"},
+        {"optionId":"always", "kind":"allow_always", "name":"Always allow\nFuture runs \u{1b}[0mwill not ask.",
+         "_meta":{"agy.security.warning":{"message":"unrelated metadata"}}},
+        {"optionId":"reject", "kind":"reject_once", "name":"Reject"}
+    ]);
+    let lab = Lab::with_script(script);
     let mut waiting = Running::start(lab.agent(&["please run it"]));
     waiting.wait_for_err("[request] Run: echo hi && id -un");
     waiting.wait_for_err("Answer with: crowbar-agent --resume ");
@@ -1414,6 +1423,13 @@ fn a_request_shows_its_command_and_is_answered_from_another_terminal() {
     assert_eq!(waiting.ended(), 0);
     assert_eq!(waiting.out.lock().unwrap().as_str(), "Ran.\n");
     assert!(waiting.err.lock().unwrap().contains("[request] answered: once"));
+    let shown = waiting.err.lock().unwrap();
+    assert!(
+        shown.contains("always: Always allow\n    Future runs ␛[0mwill not ask."),
+        "{shown}"
+    );
+    assert!(!shown.contains("unrelated"));
+    assert!(!shown.contains('\u{1b}'));
     assert!(lab.rpc_messages().contains(r#""optionId":"once""#));
 }
 
