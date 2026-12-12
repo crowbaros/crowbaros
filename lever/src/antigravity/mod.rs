@@ -283,6 +283,30 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_watches_the_session_folder_used_for_launch_unless_paths_are_explicit() {
+        let mut instance = builtin_instance();
+        let watched = |instance: &HarnessInstanceConfig| {
+            let config = crate::settings::to_harness_config(instance);
+            let paths = discoverer(&config, None, Vec::new()).unwrap().watch_specs();
+            assert_eq!(paths.len(), 1);
+            assert!(paths[0].filenames.is_empty());
+            paths[0].dir.clone()
+        };
+        let home = crowbar_protocol::lever::expand_tilde("~");
+        let conversations = "antigravity-cli/conversations";
+        assert_eq!(watched(&instance), home.join(".gemini").join(conversations));
+        instance.env.insert("HOME".into(), "/home/person".into());
+        assert_eq!(
+            watched(&instance),
+            Path::new("/home/person/.gemini").join(conversations)
+        );
+        instance.config_dir = Some("~/work profile".into());
+        assert_eq!(watched(&instance), home.join("work profile").join(conversations));
+        instance.watch_paths = vec!["~/custom watch".into()];
+        assert_eq!(watched(&instance), home.join("custom watch"));
+    }
+
+    #[test]
     fn antigravity_discovery_and_launch_identify_the_same_session_folder() {
         let home = crowbar_protocol::lever::expand_tilde("~");
         let mut instance = builtin_instance();

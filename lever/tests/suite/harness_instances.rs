@@ -1518,6 +1518,69 @@ exec "$STUB" --script "$SCRIPT" --log "$LOG"
 }
 
 #[test]
+fn antigravity_discovers_a_terminal_session_in_its_own_folder_and_continues_it_after_restart() {
+    let dir = TempDir::new();
+    let log = dir.0.join("stub.log");
+    let sessions = dir.0.join("work profile/antigravity-cli/conversations/sessions.json");
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes":true, "mode_values":["default"], "load_session":true,
+            "sessions_file":sessions, "turns":[{"steps":[{"kind":"text","text":"Two."}]}]
+        }),
+    );
+    let mut lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    peer.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+    let initial = ask_lever(&mut peer, json!({"op":"list","watch":true}));
+    assert_eq!(initial["threads"], json!([]));
+    assert!(!log.exists());
+    write_atomic(
+        &sessions,
+        &serde_json::to_vec(&json!([{
+            "session_id":"terminal-session","cwd":"/tmp","title":"Counting",
+            "updated_at":"2026-04-10T11:00:00Z",
+            "history":[{"kind":"user_text","text":"Start counting"},{"kind":"text","text":"One."}]
+        }]))
+        .unwrap(),
+    );
+    let update = read_until(&mut peer, |f| {
+        f["event"] == "threads" && f["threads"][0]["instance"] == "work"
+    });
+    assert_eq!(update["threads"].as_array().unwrap().len(), 1);
+    let summary = &update["threads"][0];
+    assert_eq!(summary["title"], "Counting");
+    assert_eq!(summary["cwd"], "/tmp");
+    assert_eq!(summary["mode"], "ask-first");
+    assert!(!update.to_string().contains("terminal-session"));
+    let thread = summary["thread"].as_str().unwrap();
+    assert!(rpc_sent(&log).iter().all(|f| f["method"] != "session/load"));
+    let record = resume(&mut peer, thread);
+    assert_eq!(record["turns"][0]["message"], "Start counting");
+    assert_eq!(record["turns"][0]["answer"], "One.");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    let mut lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    let (_, turn) = send(&mut peer, Some(thread), "Continue");
+    assert_eq!(turn, 2);
+    assert_eq!(text_of(&turn_events(&mut peer, thread, turn)), "Two.");
+    let frames = rpc_sent(&log);
+    let prompts: Vec<_> = frames.iter().filter(|f| f["method"] == "session/prompt").collect();
+    assert_eq!(prompts.len(), 1);
+    assert_eq!(prompts[0]["params"]["sessionId"], "terminal-session");
+    assert_eq!(
+        ask_lever(&mut peer, json!({"op":"list"}))["threads"]
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn antigravity_names_the_instance_to_sign_in_to_when_opening_a_session() {
     let dir = TempDir::new();
     let script = write_script(
