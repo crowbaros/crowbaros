@@ -1,0 +1,94 @@
+{
+  "schema_version": 2,
+  "id": "glacier",
+  "name": "Glacier",
+  "version": "1.0.0",
+  "author": "CrowbarOS contributors",
+  "license": "MIT",
+  "credits": "Original Glacier palettes and artwork, copyright 2026 CrowbarOS contributors.",
+  "default_variant": "dark",
+  "variants": {
+    "dark": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#071424",
+        "surface": "#0e1e32",
+        "surface_elevated": "#13263a",
+        "text": "#f6fdff",
+        "muted": "#b2c9df",
+        "line": "#59748f",
+        "accent": "#55c6f9",
+        "on_accent": "#061c31",
+        "focus": "#b0e9ff",
+        "danger": "#ff938a",
+        "warning": "#f6cb80",
+        "success": "#71dbb4",
+        "ansi": [
+          "#718ca8", "#e87c79", "#57c39b", "#e6b562",
+          "#6ca7ff", "#c49be8", "#53c5db", "#c4d8e7",
+          "#9cb2cd", "#ffadaa", "#8cecc3", "#ffdc9b",
+          "#a8ceff", "#e1bafa", "#96eff4", "#f6fdff"
+        ]
+      },
+      "wallpapers": ["soundings", "first-light", "pressure", "drift", "frostline"],
+      "default_wallpaper": "soundings"
+    },
+    "daylight": {
+      "appearance": "light",
+      "colors": {
+        "canvas": "#e7f2f9",
+        "surface": "#f4faff",
+        "surface_elevated": "#ffffff",
+        "text": "#0b1c2e",
+        "muted": "#3b5369",
+        "line": "#6d89a2",
+        "accent": "#005f95",
+        "on_accent": "#f4fcff",
+        "focus": "#013774",
+        "danger": "#af3443",
+        "warning": "#8d5000",
+        "success": "#006a50",
+        "ansi": [
+          "#1d3449", "#a8344b", "#126046", "#865100",
+          "#2559a5", "#7c448e", "#0a6376", "#435870",
+          "#4a637c", "#b81a36", "#007459", "#945e00",
+          "#005ecc", "#893bad", "#006f83", "#253c56"
+        ]
+      },
+      "wallpapers": ["first-light", "drift", "pressure", "soundings", "frostline"],
+      "default_wallpaper": "first-light"
+    }
+  },
+  "wallpapers": {
+    "soundings": {
+      "file": "soundings.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Soundings, an original study of an iceberg across the waterline. Rendered with source/glacier.py."
+    },
+    "first-light": {
+      "file": "first-light.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "First Light, an original fjord landscape. Rendered with source/glacier.py."
+    },
+    "pressure": {
+      "file": "pressure.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Pressure, an original abstraction of folded ice. Rendered with source/glacier.py."
+    },
+    "drift": {
+      "file": "drift.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Drift, an original study of floating ice. Rendered with source/glacier.py."
+    },
+    "frostline": {
+      "file": "frostline.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Frostline, an original contour study in CrowbarOS Ice and Frost. Rendered with source/glacier.py."
+    }
+  }
+}
