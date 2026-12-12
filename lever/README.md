@@ -171,7 +171,9 @@ Harness instances are never passed on Lever's command line.
   Auto to `auto` and Plan to `plan`. The CLI enforces its permission settings.
   Auto can run shell commands without asking. In a live check, Accept
   edits changed a file without asking and requested permission for a
-  shell command.
+  shell command. For a command request Lever shows the full command line
+  when the CLI supplies it. A warning from the CLI appears with the choice
+  it applies to in the drawer and the terminal.
   Lever waits for the selected mode before sending a prompt. A separate
   session for writing a title must report Ask first or Lever keeps the
   existing title. New threads inherit Ask first when the global default

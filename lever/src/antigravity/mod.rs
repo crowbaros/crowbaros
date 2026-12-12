@@ -4,7 +4,9 @@ use crate::harness::{
     HarnessConfig, HarnessKindSpec, HarnessLaunchOptions, canonicalize_best_effort, instance_home_dir,
 };
 use crate::keyring::Keyring;
-use agent_client_protocol_schema::v1::{Error as AcpError, ErrorCode};
+use agent_client_protocol_schema::v1::{
+    Error as AcpError, ErrorCode, PermissionOption, ToolCallUpdateFields, ToolKind,
+};
 use crowbar_protocol::lever::{
     ANTIGRAVITY_INHERITED_ENV, ANTIGRAVITY_INSTANCE_ID, DEFAULT_ANTIGRAVITY_PROGRAM, HarnessInstanceConfig,
     HarnessKind, expand_tilde_from,
@@ -117,6 +119,24 @@ impl AcpDialect for AntigravityDialect {
         true
     }
 
+    fn permission_command(&self, fields: &ToolCallUpdateFields) -> Option<String> {
+        if fields.kind != Some(ToolKind::Execute) {
+            return None;
+        }
+        let input = fields.raw_input.as_ref()?;
+        ["CommandLine", "commandLine", "command_line"]
+            .into_iter()
+            .find_map(|key| input.get(key)?.as_str().filter(|s| !s.trim().is_empty()))
+            .map(str::to_owned)
+    }
+
+    fn permission_warning<'a>(&self, option: &'a PermissionOption) -> Option<&'a str> {
+        let warning = option.meta.as_ref()?.get("agy.security.warning")?;
+        ["message", "title"]
+            .into_iter()
+            .find_map(|key| warning.get(key)?.as_str().map(str::trim).filter(|s| !s.is_empty()))
+    }
+
     fn mode_pairs(&self) -> &'static [(&'static str, &'static str)] {
         &[
             ("ask-first", "default"),
@@ -158,6 +178,43 @@ mod tests {
         assert_eq!((HARNESS_SPEC.version_args)(&instance), None);
         instance.enabled = true;
         assert_eq!((HARNESS_SPEC.version_args)(&instance), Some([].as_slice()));
+    }
+
+    #[test]
+    fn antigravity_keeps_the_full_command_only_for_execution_requests() {
+        let dialect = AntigravityDialect::default();
+        let command = " printf ok\nprintf done ";
+        for key in ["CommandLine", "commandLine", "command_line"] {
+            let fields = ToolCallUpdateFields::new()
+                .kind(ToolKind::Execute)
+                .raw_input(json!({(key): command}));
+            assert_eq!(dialect.permission_command(&fields).as_deref(), Some(command));
+            assert_eq!(dialect.permission_command(&fields.kind(ToolKind::Edit)), None);
+        }
+        let fields = ToolCallUpdateFields::new()
+            .kind(ToolKind::Execute)
+            .raw_input(json!({"CommandLine":" ", "command":"other"}));
+        assert_eq!(dialect.permission_command(&fields), None);
+    }
+
+    #[test]
+    fn antigravity_uses_the_warning_title_when_there_is_no_message() {
+        let dialect = AntigravityDialect::default();
+        for (warning, expected) in [
+            (
+                json!({"title":"Check this choice", "message":" "}),
+                Some("Check this choice"),
+            ),
+            (json!({"title":"  ", "message":false}), None),
+            (json!({"risk":"internal value"}), None),
+        ] {
+            let option: PermissionOption = serde_json::from_value(json!({
+                "optionId":"save", "kind":"allow_always", "name":"Always allow",
+                "_meta":{"agy.security.warning":warning}
+            }))
+            .unwrap();
+            assert_eq!(dialect.permission_warning(&option), expected);
+        }
     }
 
     #[test]

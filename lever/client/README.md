@@ -109,6 +109,8 @@ crowbar-agent status                   # Lever's status, what works, and what wa
 - **A request waits for the person.** In Ask first, a thread asks before it
   runs a command or edits a file. The request goes to standard error with the
   exact command, or the file and the change as lines that begin `-` and `+`.
+  When a choice carries a warning, the terminal prints the warning under
+  that choice before asking for an answer.
   On a terminal, the client asks for the answer there, from those the request
   offers (`once`, `always`, `no`). Down a pipe, it says how to answer from
   another terminal: `crowbar-agent --resume ID --answer R once`. The request

@@ -46,7 +46,13 @@ impl Request {
     /// The name of the answer given, from the answers the request offered.
     pub(crate) fn answer_name(&self, answer: &str) -> String {
         if let Some(found) = self.answers.iter().find(|a| a.answer == answer) {
-            return found.label();
+            let name = found.label();
+            if self.kind != "question"
+                && let Some((choice, _)) = name.split_once('\n')
+            {
+                return choice.trim_end().to_string();
+            }
+            return name;
         }
         if self.kind == "question" && answer != "reply" {
             return answer.to_string();

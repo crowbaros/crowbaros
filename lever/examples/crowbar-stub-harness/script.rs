@@ -1,4 +1,4 @@
-use agent_client_protocol_schema::v1::{StopReason, ToolCallStatus, ToolKind};
+use agent_client_protocol_schema::v1::{PermissionOption, StopReason, ToolCallStatus, ToolKind};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -534,6 +534,8 @@ fn default_subagent_end() -> String {
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct AskStep {
     pub(super) id: String,
+    #[serde(default)]
+    pub(super) options: Option<Vec<PermissionOption>>,
     #[serde(default = "default_tool_kind")]
     pub(super) tool_kind: String,
     pub(super) title: String,

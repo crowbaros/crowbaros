@@ -2018,6 +2018,25 @@ fn sample_request(id: &str, state: RequestState) -> Request {
     }
 }
 
+#[test]
+fn a_permission_warning_stays_on_the_choice_and_out_of_the_answer_summary() {
+    let mut request = sample_request("r", RequestState::Waiting);
+    let label = "Always allow\nA later command could run without asking.";
+    request.answers[1].name = label.into();
+    assert_eq!(request.answers[1].label(), label);
+    request.sending = Some("always".into());
+    assert_eq!(
+        request_view(&TurnState::Working, &request),
+        RequestView::Sending("Always allow".into())
+    );
+    request.state = RequestState::Answered;
+    request.answer = request.sending.take();
+    assert_eq!(
+        request_view(&TurnState::Done, &request),
+        RequestView::Answered("Always allow".into())
+    );
+}
+
 fn connected_state(drawer_up: bool) -> AgentState {
     let mut state = AgentState::new(true);
     state.apply(

@@ -1602,6 +1602,72 @@ fn an_empty_catalog_names_the_target_on_a_failed_first_turn_and_a_cached_refusal
 }
 
 #[test]
+fn antigravity_shows_the_command_and_the_warning_on_the_choice_that_carries_it() {
+    for (name, choice, option_id, end) in [
+        (" Always allow\n", "no", "reject", "stopped"),
+        (" ", "always", "remember", "done"),
+    ] {
+        let dir = TempDir::new();
+        let command = "printf ready\nprintf done";
+        let script = write_script(
+            &dir.0,
+            &json!({
+                "modes": true, "mode_values": ["default"],
+                "turns": [{"steps": [{
+                    "kind": "ask", "id": "call-1", "title": "Print a message",
+                    "raw_input": {"CommandLine": command, "toolSummary": "Short summary"},
+                    "options": [
+                        {"optionId": "once", "kind": "allow_once", "name": "Allow"},
+                        {"optionId": "remember", "kind": "allow_always", "name": name,
+                         "_meta": {"agy.security.warning": {
+                             "title": "Remember this choice?", "message": "A later command could run without asking.",
+                             "internal": "not a message"
+                         }}},
+                        {"optionId": "reject", "kind": "reject_once", "name": "Deny"}
+                    ]
+                }]}]
+            }),
+        );
+        let mut lever = start_antigravity_stub(&dir, &script);
+        let mut peer = handshake(&lever.person);
+        let sent = ask_lever(
+            &mut peer,
+            json!({"op":"send","instance":"work","text":"print","mode":"ask-first"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let thread = sent["thread"].as_str().unwrap();
+        let request = read_until(&mut peer, |f| f["event"] == "request");
+        assert_eq!(request["kind"], "command");
+        assert_eq!(request["detail"], command);
+        assert_eq!(
+            request["answers"],
+            json!([
+                {"answer":"once","name":"Allow"},
+                {"answer":"always","name":"Always allow\nA later command could run without asking."},
+                {"answer":"no","name":"Deny"}
+            ])
+        );
+        let answered = ask_lever(
+            &mut peer,
+            json!({
+                "op":"answer", "thread":thread, "request":request["request"], "answer":choice
+            }),
+        );
+        assert_eq!(answered["reply"], "ok");
+        let events = turn_events(&mut peer, thread, 1);
+        assert_eq!(events.last().unwrap()["event"], end);
+        assert_eq!(stub_heard(&dir.0.join("stub.log")), [option_id]);
+        let resumed = ask_lever(&mut peer, json!({"op":"resume","thread":thread}));
+        let saved = &resumed["turns"][0]["requests"][0];
+        assert_eq!(saved["detail"], command);
+        assert_eq!(saved["answers"], request["answers"]);
+        assert_eq!(saved["answer"], choice);
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
 fn antigravity_uses_its_profile_and_translates_modes_in_both_directions() {
     let dir = TempDir::new();
     let script = write_script(
