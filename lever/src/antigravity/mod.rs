@@ -168,7 +168,7 @@ impl AcpDialect for AntigravityDialect {
             .find_map(|key| warning.get(key)?.as_str().map(str::trim).filter(|s| !s.is_empty()))
     }
 
-    fn tool_description<'a>(&self, update: &'a Value) -> Option<(String, Option<&'a str>)> {
+    fn tool_description(&self, update: &Value) -> Option<(String, Option<String>)> {
         if update["kind"] != "other" || update["_meta"].get("is_mcp_tool_call").is_some_and(|v| v != false) {
             return None;
         }
@@ -178,14 +178,31 @@ impl AcpDialect for AntigravityDialect {
         }
         let input = &update["rawInput"];
         let description = match name {
-            "invoke_subagent" => (named("Start subagent", &input["Role"]), input["Prompt"].as_str()),
+            "invoke_subagent" => (
+                named("Start subagent", &input["Role"]),
+                input["Prompt"].as_str().map(str::to_owned),
+            ),
             "swarm" => match input["action"].as_str()? {
                 "add" => {
-                    let action = match input["count"].as_u64() {
-                        Some(n) if n > 1 => format!("Add {n} Swarm workers"),
-                        _ => "Add Swarm worker".to_owned(),
+                    let tasks = input["tasks"].as_array().map_or(&[][..], Vec::as_slice);
+                    let count = input["n"].as_u64().unwrap_or(1).max(tasks.len() as u64);
+                    let action = if count > 1 {
+                        format!("Add {count} Swarm workers")
+                    } else {
+                        "Add Swarm worker".to_owned()
                     };
-                    (named(&action, &input["name"]), input["brief"].as_str())
+                    let mut brief = input["brief"].as_str().unwrap_or_default().to_owned();
+                    for task in tasks
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|task| !task.trim().is_empty())
+                    {
+                        if !brief.is_empty() {
+                            brief.push_str("\n\n");
+                        }
+                        brief.push_str(task);
+                    }
+                    (named(&action, &input["name"]), (!brief.is_empty()).then_some(brief))
                 }
                 "kill" => (named("Stop Swarm worker", &input["name"]), None),
                 "status" => ("Check Swarm status".into(), None),
@@ -243,7 +260,7 @@ mod tests {
         let mut history = acp::testing::HistoryBuilder::new();
         let add = json!({
             "sessionUpdate":"tool_call","kind":"other","name":"swarm","title":"Run swarm",
-            "rawInput":{"action":"add","name":"cedar","count":2,"brief":"Check both files."},
+            "rawInput":{"action":"add","name":"cedar","n":2,"brief":"Check both files."},
             "status":"completed"
         });
         for (id, fields) in [
@@ -261,6 +278,12 @@ mod tests {
                 json!({"rawInput":{"action":"add","name":"bad\nname","brief":"<shared-tree>private</shared-tree>"}}),
             ),
             ("share", json!({"title":"Read clipboard","rawOutput":"private"})),
+            ("output", json!({"rawOutput":"Accepted."})),
+            ("other", json!({"rawOutput":{"status":"ok"}})),
+            (
+                "tasks",
+                json!({"rawInput":{"action":"add","tasks":["Read one.","Read two."],"brief":"Check these."}}),
+            ),
         ] {
             let mut update = add.clone();
             update["toolCallId"] = json!(id);
@@ -274,6 +297,11 @@ mod tests {
             &json!({"sessionUpdate":"tool_call_update","toolCallId":"batch","status":"completed"}),
             &dialect,
         );
+        let mut repeated = add.clone();
+        repeated["sessionUpdate"] = json!("tool_call_update");
+        repeated["toolCallId"] = json!("failure");
+        repeated["status"] = json!("failed");
+        history.push_update(&repeated, &dialect);
         let (record, _, children) = history.finish(None, None);
         assert!(children.is_empty());
         let acts = &record.turns[0].acts;
@@ -290,6 +318,13 @@ mod tests {
         assert_eq!(acts[6].detail, None);
         assert_eq!(acts[7].title, "Read clipboard");
         assert_eq!(acts[7].detail, None);
+        assert_eq!(acts[8].detail.as_deref(), Some("Accepted."));
+        assert_eq!(acts[9].detail.as_deref(), Some("Check both files."));
+        assert_eq!(acts[10].title, "Add 2 Swarm workers");
+        assert_eq!(
+            acts[10].detail.as_deref(),
+            Some("Check these.\n\nRead one.\n\nRead two.")
+        );
     }
 
     #[test]

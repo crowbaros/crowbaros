@@ -461,25 +461,24 @@ pub(super) fn user_message_chunk_text(block: &ContentBlock) -> Option<String> {
 
 pub(super) fn session_update(raw: &Value, dialect: &dyn AcpDialect) -> Result<SessionUpdate, serde_json::Error> {
     let mut update = serde_json::from_value(raw.clone())?;
-    let Some((title, brief)) = dialect.tool_description(raw) else {
-        return Ok(update);
-    };
-    let content = match &mut update {
+    match &mut update {
         SessionUpdate::ToolCall(call) => {
-            call.title = title;
-            &mut call.content
+            if let Some((title, brief)) = dialect.tool_description(raw) {
+                call.title = title;
+                if let Some(brief) = brief
+                    && call.content.is_empty()
+                    && call.raw_output.as_ref().and_then(raw_output_to_detail).is_none()
+                {
+                    call.content.push(ToolCallContent::from(ContentBlock::from(brief)));
+                }
+            }
         }
         SessionUpdate::ToolCallUpdate(call) => {
-            call.fields.title = Some(title);
-            call.fields.content.get_or_insert_default()
+            if let Some((title, _)) = dialect.tool_description(raw) {
+                call.fields.title = Some(title);
+            }
         }
-        _ => return Ok(update),
-    };
-    if let Some(brief) = brief
-        && content.is_empty()
-        && raw["rawOutput"].is_null()
-    {
-        content.push(ToolCallContent::from(ContentBlock::from(brief.to_owned())));
+        _ => {}
     }
     Ok(update)
 }

@@ -110,7 +110,7 @@ pub(crate) trait AcpDialect: Send + Sync {
         None
     }
 
-    fn tool_description<'a>(&self, _update: &'a Value) -> Option<(String, Option<&'a str>)> {
+    fn tool_description(&self, _update: &Value) -> Option<(String, Option<String>)> {
         None
     }
 

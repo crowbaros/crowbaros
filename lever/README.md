@@ -195,7 +195,8 @@ Harness instances are never passed on Lever's command line.
 - **Antigravity workers.** The thread shows when the CLI starts a
   subagent, adds or stops a Swarm worker, checks Swarm status, or reads,
   posts to or waits for the board. Open a launch act to read the
-  assignment. A completed launch means the CLI finished starting the
+  assignment or the CLI's output if it supplied one.
+  A completed launch means the CLI finished starting the
   worker. The worker can still be busy. The CLI replays launches when
   Lever imports a terminal session and can omit the worker's own acts.
   See the [worker checks](../docs/development/antigravity-workers-2026-12-12.md).
