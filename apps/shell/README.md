@@ -161,7 +161,8 @@ historical behavior evidence, not a current Fedora workflow.
   `Left`/`Right` month navigation, `Escape`/click-outside dismissal, and a quick
   timer.
 - A shield just left of the clock is YOLO mode's switch, described below.
-- Applications search supports keyboard navigation; closing the launcher returns focus.
+- Scroll through application results with the mouse wheel or use the arrow keys to
+  choose an app. Closing the launcher returns focus.
 - The launcher lists the system's launcher entries and the person's own, in
   `~/.local/share/applications`, which Base's launcher service reads for the
   shell.

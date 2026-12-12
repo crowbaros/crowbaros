@@ -11,12 +11,17 @@ use crate::{
     ui::{Close, Next, Open, Previous, icon, layer, palette_keycap},
 };
 
+const PAGE_SIZE: usize = 6;
+const ROW_HEIGHT: f32 = 44.;
+const ROW_GAP: f32 = 2.;
+
 pub(crate) struct Launcher {
     model: Entity<Model>,
     input: Entity<TextInput>,
     apps: Vec<AppEntry>,
     query: String,
     selected: usize,
+    scroll_rows: f32,
     pub(crate) error: Option<String>,
     pub(crate) busy: bool,
     /// The app whose menu is open, and where in the launcher it opened.
@@ -52,6 +57,7 @@ impl Launcher {
         self.apps = with_screenshot(apps);
         self.query.clear();
         self.selected = 0;
+        self.scroll_rows = 0.;
         self.error = None;
         self.busy = false;
         self.menu = None;
@@ -76,7 +82,9 @@ impl Launcher {
         let apps = with_screenshot(apps);
         if apps != self.apps {
             self.apps = apps;
-            self.selected = self.selected.min(self.results().len().saturating_sub(1));
+            let total = self.results().len();
+            self.selected = self.selected.min(total.saturating_sub(1));
+            self.scroll_rows = self.scroll_rows.min(total.saturating_sub(PAGE_SIZE) as f32);
             cx.notify();
         }
     }
@@ -90,10 +98,45 @@ impl Launcher {
         open
     }
 
+    fn offset(&self) -> usize {
+        self.scroll_rows.round() as usize
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, total: usize, cx: &mut Context<Self>) {
+        if self.menu.is_some() || total <= PAGE_SIZE {
+            return;
+        }
+        let stride = px(ROW_HEIGHT + ROW_GAP);
+        let delta = event.delta.pixel_delta(stride).y / stride;
+        let previous = self.offset();
+        self.scroll_rows = (self.scroll_rows - delta).clamp(0., (total - PAGE_SIZE) as f32);
+        let offset = self.offset();
+        if offset != previous {
+            self.selected = self.selected.clamp(offset, offset + PAGE_SIZE - 1);
+            cx.notify();
+        }
+    }
+
+    fn page(&mut self, forward: bool, total: usize, cx: &mut Context<Self>) {
+        let offset = self.offset();
+        let next = if forward {
+            (offset + PAGE_SIZE).min(total.saturating_sub(PAGE_SIZE))
+        } else {
+            offset.saturating_sub(PAGE_SIZE)
+        };
+        self.selected = next + (self.selected - offset);
+        self.scroll_rows = next as f32;
+        cx.notify();
+    }
+
     fn step(&mut self, delta: i32, cx: &mut Context<Self>) {
         let len = self.results().len();
         if len > 0 {
             self.selected = (self.selected as i32 + delta).rem_euclid(len as i32) as usize;
+            let offset = self.offset();
+            if !(offset..offset + PAGE_SIZE).contains(&self.selected) {
+                self.scroll_rows = (self.selected / PAGE_SIZE * PAGE_SIZE).min(len.saturating_sub(PAGE_SIZE)) as f32;
+            }
         }
         cx.notify();
     }
@@ -145,7 +188,8 @@ impl Render for Launcher {
         let results = self.results();
         let total = results.len();
         let selected = self.selected;
-        let offset = (selected / 6) * 6;
+        let offset = self.offset();
+        let end = (offset + PAGE_SIZE).min(total);
         let busy = self.busy;
         let menu = self.menu.clone();
         let pinned_menu = menu
@@ -187,6 +231,7 @@ impl Render for Launcher {
             .child(
                 div()
                     .id("launcher-panel")
+                    .on_scroll(cx.listener(move |this, event, _, cx| this.scroll(event, total, cx)))
                     .w(px(520.))
                     .mx(px(24.))
                     .flex()
@@ -234,7 +279,7 @@ impl Render for Launcher {
                             .px(px(8.))
                             .flex()
                             .flex_col()
-                            .gap(px(2.))
+                            .gap(px(ROW_GAP))
                             .when_some(calculation, |d, result| {
                                 let valid = result.is_ok();
                                 let text = result.map_or_else(|e| e.to_string(), |v| v.to_string());
@@ -291,15 +336,15 @@ impl Render for Launcher {
                                 results
                                     .into_iter()
                                     .enumerate()
+                                    .take(end)
                                     .skip(offset)
-                                    .take(6)
                                     .map(|(index, app)| {
                                         let is_selected = index == selected;
                                         let menu_id = pinnable(&app).then(|| app.id.clone());
                                         div()
                                             .id(("result", index))
                                             .relative()
-                                            .h(px(44.))
+                                            .h(px(ROW_HEIGHT))
                                             .pl(px(10.))
                                             .pr(px(12.))
                                             .flex()
@@ -410,14 +455,14 @@ impl Render for Launcher {
                                         "Opening application…".into()
                                     } else if is_math {
                                         "Calculator".into()
-                                    } else if total > 6 {
-                                        format!("{}–{} of {total}", offset + 1, (offset + 6).min(total))
+                                    } else if total > PAGE_SIZE {
+                                        format!("{}–{} of {total}", offset + 1, end)
                                     } else if total == 1 {
                                         "1 application".into()
                                     } else {
                                         format!("{total} applications")
                                     })
-                                    .when(total > 6, |d| {
+                                    .when(total > PAGE_SIZE, |d| {
                                         d.child(
                                             div()
                                                 .flex()
@@ -432,9 +477,8 @@ impl Render for Launcher {
                                                         .rounded(px(4.))
                                                         .hover(move |s| s.bg(rgb(p.surface)))
                                                         .child("Prev")
-                                                        .on_click(cx.listener(|this, _, _, cx| {
-                                                            this.selected = this.selected.saturating_sub(6);
-                                                            cx.notify();
+                                                        .on_click(cx.listener(move |this, _, _, cx| {
+                                                            this.page(false, total, cx);
                                                         })),
                                                 )
                                                 .child(
@@ -447,8 +491,7 @@ impl Render for Launcher {
                                                         .hover(move |s| s.bg(rgb(p.surface)))
                                                         .child("Next")
                                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.selected = (this.selected + 6).min(total - 1);
-                                                            cx.notify();
+                                                            this.page(true, total, cx);
                                                         })),
                                                 ),
                                         )
@@ -588,6 +631,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     if query != this.query {
                         this.query = query;
                         this.selected = 0;
+                        this.scroll_rows = 0.;
                         this.error = None;
                         cx.notify();
                     }
@@ -598,6 +642,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     apps: with_screenshot(apps),
                     query: String::new(),
                     selected: 0,
+                    scroll_rows: 0.,
                     error: None,
                     busy: false,
                     menu: None,
@@ -714,6 +759,51 @@ mod tests {
         model
             .read_with(cx, |m, _| m.launcher_window.and_then(|w| w.downcast::<Launcher>()))
             .expect("kept launcher window")
+    }
+
+    #[gpui::test]
+    fn wheel_scrolls_the_results_and_stops_at_both_ends(cx: &mut gpui::TestAppContext) {
+        use gpui::{ScrollDelta, ScrollEvent, VisualTestContext, point, px};
+
+        let apps = (0..14)
+            .map(|i| app_entry(&format!("{i}.desktop"), &format!("App {i}")))
+            .collect();
+        let model = test_model(apps, cx);
+        cx.update(|cx| toggle(model.clone(), cx));
+        let handle = kept_handle(&model, cx);
+        let mut window = VisualTestContext::from_window(*handle, cx);
+        window.simulate_resize(gpui::size(px(800.), px(600.)));
+        window.run_until_parked();
+        let position = window.update(|w, _| point(w.viewport_size().width / 2., px(130.)));
+        window.simulate_mouse_move(position, None, Default::default());
+        let mut scroll = |lines| {
+            window.simulate_event(ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., lines)),
+                ..Default::default()
+            });
+            handle.read_with(cx, |view, _| (view.offset(), view.selected)).unwrap()
+        };
+        assert_eq!(scroll(-1.), (1, 1));
+        assert_eq!(scroll(-100.), (9, 9));
+        assert_eq!(scroll(100.), (0, 5));
+        assert_eq!(scroll(-2.), (2, 5));
+        window.dispatch_action(crate::ui::Next);
+        assert_eq!(
+            handle.read_with(cx, |view, _| (view.offset(), view.selected)).unwrap(),
+            (2, 6)
+        );
+        cx.update(|cx| {
+            handle
+                .update(cx, |view, _, cx| {
+                    view.input.update(cx, |input, cx| input.set_text("App 1", cx));
+                })
+                .unwrap();
+        });
+        assert_eq!(
+            handle.read_with(cx, |view, _| (view.offset(), view.selected)).unwrap(),
+            (0, 0)
+        );
     }
 
     #[gpui::test]
