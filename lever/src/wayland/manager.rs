@@ -17,6 +17,7 @@ use std::{
     collections::{BTreeMap, HashMap, VecDeque},
     os::fd::RawFd,
     path::{Path, PathBuf},
+    task::Poll,
     time::{Duration, Instant},
 };
 
@@ -281,12 +282,19 @@ pub(super) fn refresh_tree_watch_scales(
     }
 }
 
+struct OpeningSocket {
+    object_id: u32,
+    deadline: Instant,
+    reply: Option<Result<PathBuf, SocketCreateError>>,
+}
+
 struct ManagerConn {
     raw: RawWayland,
     manager_id: u32,
     context_id: Option<u32>,
     context: ContextCache,
     threads: HashMap<String, LiveThreadSocket>,
+    opening: HashMap<String, OpeningSocket>,
     ephemeral: HashMap<u32, PathBuf>,
     /// The tree bridge's object, when Fulcrum offers it (#530).
     tree_bridge_id: Option<u32>,
@@ -332,6 +340,10 @@ enum SocketCreateError {
 }
 
 impl SocketCreateError {
+    fn timeout() -> Self {
+        Self::Refused("Timed out waiting for Fulcrum to create thread Wayland socket".into())
+    }
+
     fn into_message(self) -> String {
         match self {
             Self::Transport(m) | Self::Refused(m) => m,
@@ -463,6 +475,7 @@ impl FulcrumWaylandManager {
             context_id,
             context: ContextCache::default(),
             threads: HashMap::new(),
+            opening: HashMap::new(),
             ephemeral: HashMap::new(),
             tree_bridge_id,
             tree_watches: HashMap::new(),
@@ -479,10 +492,9 @@ impl FulcrumWaylandManager {
     }
 
     fn destroy_dead_socket_object(conn: &mut ManagerConn, obj_id: u32) {
-        let deadline = Instant::now() + Duration::from_millis(50);
         let _ = conn
             .raw
-            .send(obj_id, crowbar_thread_socket_v1::Request::Destroy, deadline);
+            .send(obj_id, crowbar_thread_socket_v1::Request::Destroy, Instant::now());
     }
 
     fn handle_manager_event(conn: &mut ManagerConn, msg: Incoming) {
@@ -545,6 +557,10 @@ impl FulcrumWaylandManager {
             let _ = conn
                 .raw
                 .send(obj, crowbar_agent_tree_update_v1::Request::Destroy, deadline);
+            return;
+        }
+        if let Some(socket) = conn.opening.values_mut().find(|s| s.object_id == obj) {
+            socket.reply = Some(Self::socket_reply(msg.header.opcode, &mut reader));
             return;
         }
         if let Ok(crowbar_thread_socket_v1::Event::Closed) =
@@ -727,11 +743,7 @@ impl FulcrumWaylandManager {
         ok
     }
 
-    fn create_socket_inner(
-        conn: &mut ManagerConn,
-        thread_id: &str,
-        deadline: Instant,
-    ) -> Result<(u32, PathBuf), SocketCreateError> {
+    fn request_socket(conn: &mut ManagerConn, thread_id: &str, deadline: Instant) -> Result<u32, SocketCreateError> {
         let obj_id = conn.raw.alloc_id();
         conn.raw
             .send(
@@ -743,6 +755,30 @@ impl FulcrumWaylandManager {
                 deadline,
             )
             .map_err(|e| SocketCreateError::Transport(format!("Failed to request thread Wayland socket: {e}")))?;
+        Ok(obj_id)
+    }
+
+    fn socket_reply(opcode: u16, reader: &mut ArgReader<'_>) -> Result<PathBuf, SocketCreateError> {
+        match crowbar_thread_socket_v1::Event::decode(opcode, reader) {
+            Ok(crowbar_thread_socket_v1::Event::Ready { path }) => Ok(PathBuf::from(path)),
+            Ok(crowbar_thread_socket_v1::Event::Failed { reason }) => Err(SocketCreateError::Refused(format!(
+                "Fulcrum refused to create thread Wayland socket: {reason}"
+            ))),
+            Ok(crowbar_thread_socket_v1::Event::Closed) => Err(SocketCreateError::Refused(
+                "Fulcrum closed the thread Wayland socket before ready".to_string(),
+            )),
+            Err(e) => Err(SocketCreateError::Transport(format!(
+                "Malformed thread socket reply from Fulcrum: {e}"
+            ))),
+        }
+    }
+
+    fn create_socket_inner(
+        conn: &mut ManagerConn,
+        thread_id: &str,
+        deadline: Instant,
+    ) -> Result<(u32, PathBuf), SocketCreateError> {
+        let obj_id = Self::request_socket(conn, thread_id, deadline)?;
         loop {
             let Some(msg) = conn
                 .raw
@@ -751,35 +787,95 @@ impl FulcrumWaylandManager {
             else {
                 // Reclaim the server-side object/listener in case Fulcrum finishes after our deadline.
                 Self::destroy_dead_socket_object(conn, obj_id);
-                return Err(SocketCreateError::Refused(
-                    "Timed out waiting for Fulcrum to create thread Wayland socket".to_string(),
-                ));
+                return Err(SocketCreateError::timeout());
             };
             if msg.header.object == obj_id {
                 let mut reader = ArgReader::new(&msg.body, conn.raw.fds());
-                let event = crowbar_thread_socket_v1::Event::decode(msg.header.opcode, &mut reader).map_err(|e| {
-                    SocketCreateError::Transport(format!("Malformed thread socket reply from Fulcrum: {e}"))
-                })?;
-                match event {
-                    crowbar_thread_socket_v1::Event::Ready { path } => {
-                        return Ok((obj_id, PathBuf::from(path)));
-                    }
-                    crowbar_thread_socket_v1::Event::Failed { reason } => {
-                        Self::destroy_dead_socket_object(conn, obj_id);
-                        return Err(SocketCreateError::Refused(format!(
-                            "Fulcrum refused to create thread Wayland socket: {reason}"
-                        )));
-                    }
-                    crowbar_thread_socket_v1::Event::Closed => {
-                        Self::destroy_dead_socket_object(conn, obj_id);
-                        return Err(SocketCreateError::Refused(
-                            "Fulcrum closed the thread Wayland socket before ready".to_string(),
-                        ));
-                    }
+                let reply = Self::socket_reply(msg.header.opcode, &mut reader);
+                if reply.is_err() {
+                    Self::destroy_dead_socket_object(conn, obj_id);
                 }
+                return reply.map(|path| (obj_id, path));
             }
             Self::handle_manager_event(conn, msg);
         }
+    }
+
+    pub(crate) fn socket_wait(&self, thread_id: &str) -> Duration {
+        let Some(socket) = self.conn.as_ref().and_then(|c| c.opening.get(thread_id)) else {
+            return Duration::ZERO;
+        };
+        if socket.reply.is_some() {
+            Duration::ZERO
+        } else {
+            socket.deadline.saturating_duration_since(Instant::now())
+        }
+    }
+
+    pub(crate) fn cancel_socket_request(&mut self, thread_id: &str) {
+        if let Some(conn) = self.conn.as_mut()
+            && let Some(socket) = conn.opening.remove(thread_id)
+        {
+            Self::destroy_dead_socket_object(conn, socket.object_id);
+        }
+    }
+
+    pub(crate) fn poll_thread_socket(&mut self, thread_id: &str, timeout: Duration) -> Poll<Result<PathBuf, String>> {
+        if !self.socket_wait(thread_id).is_zero() {
+            return Poll::Pending;
+        }
+        self.drain_events();
+        let Some(conn) = self.conn.as_mut() else {
+            return Poll::Ready(Err("Lever has no connection to Fulcrum".into()));
+        };
+        if let Some(socket) = conn.opening.remove(thread_id) {
+            let reply = socket.reply.unwrap_or_else(|| Err(SocketCreateError::timeout()));
+            let path = match reply {
+                Ok(path) => path,
+                Err(err) => {
+                    Self::destroy_dead_socket_object(conn, socket.object_id);
+                    return Poll::Ready(Err(err.into_message()));
+                }
+            };
+            conn.threads.insert(
+                thread_id.to_string(),
+                LiveThreadSocket {
+                    object_id: socket.object_id,
+                    path: path.clone(),
+                },
+            );
+            return Poll::Ready(Ok(path));
+        }
+        if let Some(path) = Self::live_socket(conn, thread_id) {
+            return Poll::Ready(Ok(path));
+        }
+        let now = Instant::now();
+        match Self::request_socket(conn, thread_id, now) {
+            Ok(object_id) => {
+                conn.opening.insert(
+                    thread_id.to_string(),
+                    OpeningSocket {
+                        object_id,
+                        deadline: now + timeout,
+                        reply: None,
+                    },
+                );
+                Poll::Pending
+            }
+            Err(err) => {
+                self.drop_connection();
+                Poll::Ready(Err(err.into_message()))
+            }
+        }
+    }
+
+    fn live_socket(conn: &mut ManagerConn, thread_id: &str) -> Option<PathBuf> {
+        let existing = conn.threads.get(thread_id)?;
+        if existing.path.exists() {
+            return Some(existing.path.clone());
+        }
+        conn.threads.remove(thread_id);
+        None
     }
 
     /// Returns the Wayland socket path for `thread_id`, creating it on Fulcrum
@@ -805,11 +901,13 @@ impl FulcrumWaylandManager {
                 "Fulcrum Wayland manager connection closed: {e}"
             )));
         }
-        if let Some(existing) = conn.threads.get(thread_id) {
-            if existing.path.exists() {
-                return Ok(existing.path.clone());
-            }
-            conn.threads.remove(thread_id);
+        if let Some(path) = Self::live_socket(conn, thread_id) {
+            return Ok(path);
+        }
+        if conn.opening.contains_key(thread_id) {
+            return Err(SocketCreateError::Refused(
+                "Thread Wayland socket is still opening".into(),
+            ));
         }
         let (obj_id, path) = Self::create_socket_inner(conn, thread_id, deadline)?;
         conn.threads.insert(

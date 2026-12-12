@@ -73,6 +73,19 @@ fn build_service(
     (svc, handle, log, db_path)
 }
 
+fn drive_harness_start(svc: &mut Service, log: &mut Log, thread_id: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !svc
+        .harness_poll_fds()
+        .iter()
+        .any(|fd| fd.key.thread_id() == Some(thread_id))
+    {
+        assert!(std::time::Instant::now() < deadline, "no harness for {thread_id}");
+        svc.on_wake(log);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn drive_init_and_session(
     svc: &mut Service,
     handle: &FakeHarnessHandle,
@@ -81,6 +94,7 @@ fn drive_init_and_session(
     session_id: &str,
     mode: &str,
 ) {
+    drive_harness_start(svc, log, thread_id);
     handle.set_session_mode(session_id, mode);
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(log);
@@ -2936,8 +2950,13 @@ fn stop_before_dispatch_and_cancelled_turn_keep_desktop_context_truthful() {
         .unwrap();
     assert!(msg1.message.get("context").is_none());
 
+    assert_eq!(handle.spawns(), 0);
+    assert!((1..=1000).contains(&svc.poll_timeout_ms()));
     let stop_out = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
     assert_eq!(stop_out.reply.unwrap()["reply"], "ok");
+    svc.on_wake(&mut log);
+    assert_eq!(handle.spawns(), 0, "a stopped turn must not start its harness");
+    assert_eq!(svc.poll_timeout_ms(), -1);
     let check_store = Store::open(&db_path, unix_now()).unwrap();
     let rec1 = check_store.get_thread(&tid).unwrap().unwrap();
     assert_eq!(rec1.turns[0].state.as_str(), "stopped");
@@ -2953,6 +2972,7 @@ fn stop_before_dispatch_and_cancelled_turn_keep_desktop_context_truthful() {
         &json!({ "op": "send", "thread": tid, "text": "cancel in flight" }),
         &mut log,
     );
+    drive_harness_start(&mut svc, &mut log, &tid);
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(&mut log);
     handle.set_session_mode("s-1", "ask-first");
@@ -5083,6 +5103,7 @@ fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlit
     let tid = reply1["thread"].as_str().unwrap().to_string();
 
     handle.set_session_mode("s-1", "ask-first");
+    drive_harness_start(&mut svc, &mut log, &tid);
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(&mut log);
     handle.push_event(HarnessEvent::SessionReady {
@@ -6334,6 +6355,7 @@ fn queued_share_cleared_across_lever_restart_adds_explicit_note_instead_of_silen
     );
     svc2.on_wake(&mut log2);
     handle2.set_session_mode("ses-r-1", "ask-first");
+    drive_harness_start(&mut svc2, &mut log2, &tid);
     handle2.push_event(HarnessEvent::Initialized);
     svc2.on_harness_readable(&mut log2);
     handle2.push_event(HarnessEvent::SessionReady {

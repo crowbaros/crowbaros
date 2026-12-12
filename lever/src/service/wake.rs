@@ -60,6 +60,7 @@ impl Service {
             queue_drain,
             capture_expiry,
             departure,
+            self.next_held_start_wait(),
         ]
         .into_iter()
         .flatten()

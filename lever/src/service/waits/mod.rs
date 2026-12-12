@@ -88,7 +88,12 @@ impl Service {
     /// first `wait(on: "window_opened")` call are captured rather than absorbed
     /// into a late initial snapshot.
     pub(super) fn prime_turn_waits(&mut self, thread_id: &str) {
-        let _ = self.ensure_thread_context_watcher_with_timeout(thread_id, THREAD_CONTEXT_CONNECT_TIMEOUT);
+        self.drain_fulcrum_events();
+        if !self.waits.thread_watchers.contains_key(thread_id)
+            && let Some(path) = self.fulcrum.thread_socket_path(thread_id)
+        {
+            let _ = self.connect_thread_watcher(thread_id, &path);
+        }
         self.drain_thread_watchers();
         self.harvest_reaped_orphans();
         // Start watching Base's service report at turn start so in-turn waits see changes since the turn began.
@@ -102,14 +107,6 @@ impl Service {
     /// Wayland socket. Window waits fail closed whenever this scoped watcher
     /// cannot be established so a thread never receives manager-only events.
     pub(super) fn ensure_thread_context_watcher(&mut self, thread_id: &str) -> Result<(), String> {
-        self.ensure_thread_context_watcher_with_timeout(thread_id, THREAD_CONTEXT_CONNECT_TIMEOUT)
-    }
-
-    fn ensure_thread_context_watcher_with_timeout(
-        &mut self,
-        thread_id: &str,
-        connect_timeout: Duration,
-    ) -> Result<(), String> {
         if !self.fulcrum.is_configured() {
             return Err("Window events are not available right now: Fulcrum is not connected.".to_string());
         }
@@ -130,7 +127,11 @@ impl Service {
         };
         self.sync_fulcrum_wayland_generation();
 
-        match ThreadContextWatcher::connect(&sock_path, connect_timeout) {
+        self.connect_thread_watcher(thread_id, &sock_path)
+    }
+
+    fn connect_thread_watcher(&mut self, thread_id: &str, path: &std::path::Path) -> Result<(), String> {
+        match ThreadContextWatcher::connect(path, THREAD_CONTEXT_CONNECT_TIMEOUT) {
             Ok(watcher) => {
                 self.waits.thread_watchers.insert(thread_id.to_string(), watcher);
                 Ok(())

@@ -366,9 +366,10 @@ Restarting the shell or Fulcrum leaves Lever and the harness running. The shell
 redraws the record on reconnect. A surface message's desktop context is the
 one Fulcrum last pushed on Lever's own connection, so Lever does not wait on
 Fulcrum to attach it, and telling Fulcrum a turn ended does not wait for its
-answer. A slow Fulcrum still holds Lever where a surface message needs more of
-it: a thread's first message waits while Fulcrum makes the thread's socket,
-and an attached share waits while Fulcrum reads what is shared. With Fulcrum
+answer. When a harness needs a new Wayland socket, only its thread waits for
+Fulcrum to make one. If Fulcrum refuses or a second passes without an answer,
+Lever logs the failure and starts the harness without `WAYLAND_DISPLAY`.
+An attached share still holds Lever while Fulcrum reads what is shared. With Fulcrum
 unavailable, or before Fulcrum sends its first snapshot, a new surface message
 has no desktop context; it does not reuse a snapshot from an earlier
 connection.

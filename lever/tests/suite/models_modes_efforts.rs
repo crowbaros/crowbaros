@@ -736,6 +736,15 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
 
 #[test]
 fn a_drawer_send_while_fulcrum_stalls_holds_no_other_thread_and_carries_what_fulcrum_pushed() {
+    drawer_send_while_fulcrum_stalls(true);
+}
+
+#[test]
+fn a_new_drawer_thread_waiting_for_its_wayland_socket_does_not_interrupt_another_thread() {
+    drawer_send_while_fulcrum_stalls(false);
+}
+
+fn drawer_send_while_fulcrum_stalls(existing_thread: bool) {
     let dir = TempDir::new();
     let uid = my_uid();
     let fulcrum = FakeFulcrum::start(
@@ -770,9 +779,12 @@ fn a_drawer_send_while_fulcrum_stalls_holds_no_other_thread_and_carries_what_ful
     let mut surface = handshake(&lever.surface);
     let mut person = handshake(&lever.person);
 
-    let (drawer_tid, first) = send(&mut surface, None, "what is open?");
-    let evs = turn_events(&mut surface, &drawer_tid, first);
-    assert!(evs.iter().any(|ev| ev["event"] == "turn-context"), "{evs:?}");
+    let existing = existing_thread.then(|| {
+        let (tid, first) = send(&mut surface, None, "what is open?");
+        let evs = turn_events(&mut surface, &tid, first);
+        assert!(evs.iter().any(|ev| ev["event"] == "turn-context"), "{evs:?}");
+        tid
+    });
     let (other_tid, warm) = send(&mut person, None, "warm up");
     turn_events(&mut person, &other_tid, warm);
 
@@ -793,9 +805,9 @@ fn a_drawer_send_while_fulcrum_stalls_holds_no_other_thread_and_carries_what_ful
             arrivals.push(Instant::now());
             if arrivals.len() == 5 {
                 let asked = Instant::now();
-                let (_, turn) = send(&mut surface, Some(&drawer_tid), "and now?");
+                let sent = send(&mut surface, existing.as_deref(), "and now?");
                 drawer_reply_took = Some(asked.elapsed());
-                drawer_turn = Some(turn);
+                drawer_turn = Some(sent);
             }
         }
         if frame["event"] == "done" {
@@ -814,7 +826,15 @@ fn a_drawer_send_while_fulcrum_stalls_holds_no_other_thread_and_carries_what_ful
     );
     assert_eq!(arrivals.len(), 30);
 
-    let evs = turn_events(&mut surface, &drawer_tid, drawer_turn.unwrap());
+    let (drawer_tid, turn) = drawer_turn.unwrap();
+    let evs = turn_events(&mut surface, &drawer_tid, turn);
+    if !existing_thread {
+        let log = lever.log_text();
+        assert!(
+            log.contains(&format!("could not create Wayland socket for {drawer_tid}: Timed out")),
+            "{log}"
+        );
+    }
     let ctx = evs
         .iter()
         .find(|ev| ev["event"] == "turn-context")
