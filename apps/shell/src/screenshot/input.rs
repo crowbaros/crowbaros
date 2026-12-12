@@ -30,6 +30,7 @@ pub(super) enum Action {
     Redo,
     Delete,
     Duplicate,
+    InsertBand,
     Nudge(Pt),
     Zoom(f32),
     Fit,
@@ -39,6 +40,11 @@ pub(super) enum Action {
 impl Overlay {
     pub(super) fn escape(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
+            return;
+        }
+        if self.help {
+            self.help = false;
+            cx.notify();
             return;
         }
         match &mut self.screen {
@@ -77,6 +83,9 @@ impl Overlay {
                 }
             }
             Screen::Edit(editor) => {
+                if editor.dragging() {
+                    return;
+                }
                 if editor.label.is_some() {
                     self.finish_text(w, cx);
                 } else if let Some(index) = editor.selected
@@ -96,6 +105,14 @@ impl Overlay {
         }
         let modifiers = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
+        if !event.is_held
+            && !matches!(&self.screen, Screen::Edit(e) if e.label.is_some())
+            && (key == "?" || (key == "/" && modifiers.shift) || event.keystroke.key_char.as_deref() == Some("?"))
+        {
+            self.help = !self.help;
+            cx.notify();
+            return;
+        }
         match &mut self.screen {
             Screen::Pick(picker, _) => {
                 if modifiers.control && key == "a" {
@@ -111,6 +128,8 @@ impl Overlay {
                     "r" => picker.restore(self.model.read(cx).last_region.as_ref()),
                     "d" => picker.set_mode(Mode::Display),
                     "w" => picker.set_mode(Mode::Window),
+                    "left" | "up" => picker.step_window(true),
+                    "right" | "down" => picker.step_window(false),
                     _ => return,
                 }
                 cx.notify();
@@ -124,6 +143,7 @@ impl Overlay {
                     "z" if modifiers.control && !modifiers.shift => Action::Undo,
                     "y" | "z" if modifiers.control => Action::Redo,
                     "d" if modifiers.alt => Action::Duplicate,
+                    "x" if modifiers.control => Action::InsertBand,
                     "c" if modifiers.control => Action::Export(Output::Copy),
                     "s" if modifiers.control => Action::Export(Output::Save),
                     "+" | "=" => Action::Zoom(1.25),
@@ -160,6 +180,7 @@ impl Overlay {
             return;
         }
         self.error = None;
+        self.help = false;
         match action {
             Action::Export(output) => {
                 let document = editor.document.clone();
@@ -167,6 +188,10 @@ impl Overlay {
                 return;
             }
             Action::Choose(tool) => editor.choose(tool),
+            Action::InsertBand => {
+                editor.choose(Tool::Cut);
+                editor.insert = true;
+            }
             Action::Undo => editor.history(false),
             Action::Redo => editor.history(true),
             Action::Color(color) => editor.color(color),
@@ -177,8 +202,10 @@ impl Overlay {
             Action::Zoom(scale) => editor.zoom_at(window_size(w), times(window_size(w), 0.5), scale),
             Action::Fit => editor.fit(),
         }
-        if matches!(action, Action::Zoom(_) | Action::Fit | Action::Choose(_))
-            || (editor.selected.is_none() && matches!(action, Action::Color(_) | Action::Size(_) | Action::Nudge(_)))
+        if matches!(
+            action,
+            Action::Zoom(_) | Action::Fit | Action::Choose(_) | Action::InsertBand
+        ) || (editor.selected.is_none() && matches!(action, Action::Color(_) | Action::Size(_) | Action::Nudge(_)))
         {
             cx.notify();
         } else {
@@ -274,10 +301,11 @@ impl Overlay {
             return;
         }
         self.error = None;
+        self.help = false;
         match &mut self.screen {
             Screen::Pick(picker, _) => {
                 if e.button == MouseButton::Left {
-                    picker.press(coords(e.position));
+                    picker.press(coords(&picker.target, e.position, w));
                 }
                 cx.notify();
             }
@@ -296,7 +324,24 @@ impl Overlay {
                 }
                 if e.button == MouseButton::Middle {
                     editor.pan_from(pos);
+                } else if e.button == MouseButton::Left && editor.begin_recrop(viewport, pos) {
+                    cx.notify();
+                    return;
                 } else if e.button == MouseButton::Left && viewport.contains(pos) {
+                    if editor.tool == Tool::Sample {
+                        let crop = viewport.crop;
+                        let x = at.x as usize - crop.x as usize;
+                        let y = at.y as usize - crop.y as usize;
+                        let offset = (y * crop.width as usize + x) * 4;
+                        if !self.rendering
+                            && let Some(bgra) = self.preview.as_bytes(0).and_then(|bytes| bytes.get(offset..offset + 4))
+                        {
+                            editor.color = u32::from_be_bytes([0, bgra[2], bgra[1], bgra[0]]);
+                            editor.choose(Tool::Select);
+                            cx.notify();
+                        }
+                        return;
+                    }
                     if editor.tool == Tool::Text {
                         self.begin_text(at, None, w, cx);
                         return;
@@ -309,6 +354,9 @@ impl Overlay {
                         let start = editor.picture().layers[index].start;
                         self.begin_text(start, Some(index), w, cx);
                         return;
+                    }
+                    if editor.tool == Tool::Cut && e.modifiers.control {
+                        editor.insert = true;
                     }
                     editor.begin(at, tolerance);
                 }
@@ -336,12 +384,12 @@ impl Overlay {
             Screen::Pick(picker, _) => {
                 if let Some(button) = release {
                     if button == MouseButton::Left
-                        && let Some(selection) = picker.release(coords(pos))
+                        && let Some(selection) = picker.release(coords(&picker.target, pos, w))
                     {
                         self.capture(selection, w, cx);
                     }
                 } else {
-                    picker.pointer = coords(pos);
+                    picker.move_to(coords(&picker.target, pos, w));
                 }
                 cx.notify();
             }

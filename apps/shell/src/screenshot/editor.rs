@@ -5,6 +5,7 @@ use crowbar_ui::TextInput;
 use gpui::Entity;
 use tiny_skia::{Point, Rect};
 
+use super::band::Band;
 use super::document::{Arrow, Document, Mark, Picture, Shape};
 use crate::capture::PixelRect;
 
@@ -26,10 +27,11 @@ pub(super) enum Tool {
     Redact,
     Text,
     Crop,
+    Cut,
     Sample,
 }
 
-pub(super) const TOOLS: [(Tool, &str, &str); 13] = [
+pub(super) const TOOLS: [(Tool, &str, &str); 14] = [
     (Tool::Select, "Select", "v"),
     (Tool::Arrow, "Arrow", "a"),
     (Tool::Line, "Line", "l"),
@@ -41,7 +43,8 @@ pub(super) const TOOLS: [(Tool, &str, &str); 13] = [
     (Tool::Spotlight, "Spotlight", "s"),
     (Tool::Redact, "Redact", "d"),
     (Tool::Text, "Text", "t"),
-    (Tool::Crop, "Crop", "x"),
+    (Tool::Crop, "Crop", "k"),
+    (Tool::Cut, "Cut", "x"),
     (Tool::Sample, "Sample", "i"),
 ];
 
@@ -93,6 +96,8 @@ enum Drag {
     Resize { index: usize, origin: Point },
     Endpoint { index: usize, start: bool },
     Crop,
+    Edge(Point),
+    Cut,
     Pan(Point),
 }
 
@@ -101,6 +106,37 @@ struct Gesture {
     start: Point,
     end: Point,
     draft: Picture,
+}
+
+impl Gesture {
+    fn crop(&self) -> Option<PixelRect> {
+        match self.kind {
+            Drag::Crop => self.draft.recrop(self.start, self.end),
+            Drag::Edge(side) => {
+                let crop = self.draft.crop;
+                let delta = self.end - self.start;
+                let mut a = Point::from_xy(crop.x as f32, crop.y as f32);
+                let mut b = a + Point::from_xy(crop.width as f32, crop.height as f32);
+                if side.x < 0. {
+                    a.x += delta.x;
+                }
+                if side.x > 0. {
+                    b.x += delta.x;
+                }
+                if side.y < 0. {
+                    a.y += delta.y;
+                }
+                if side.y > 0. {
+                    b.y += delta.y;
+                }
+                if a.x >= b.x || a.y >= b.y {
+                    return None;
+                }
+                self.draft.recrop(a, b)
+            }
+            _ => None,
+        }
+    }
 }
 
 pub(super) struct Editor {
@@ -112,6 +148,7 @@ pub(super) struct Editor {
     pub arrow: Arrow,
     pub filled: bool,
     pub pill: bool,
+    pub insert: bool,
     pub label: Option<Label>,
     pub zoom: f32,
     pub pan: Point,
@@ -129,6 +166,7 @@ impl Editor {
             arrow: Arrow::Standard,
             filled: false,
             pill: true,
+            insert: false,
             label: None,
             zoom: 1.,
             pan: Point::zero(),
@@ -167,6 +205,7 @@ impl Editor {
     }
 
     pub(super) fn choose(&mut self, tool: Tool) {
+        self.insert = tool == Tool::Cut && self.tool == Tool::Cut && !self.insert;
         if tool == self.tool {
             match tool {
                 Tool::Arrow => {
@@ -300,15 +339,8 @@ impl Editor {
                 }
             }
             Tool::Crop => Drag::Crop,
-            Tool::Sample => {
-                if let Some(pixel) = draft.source.get_pixel_checked(point.x as u32, point.y as u32) {
-                    let [r, g, b, _] = pixel.0;
-                    self.color = u32::from_be_bytes([0, r, g, b]);
-                }
-                self.choose(Tool::Select);
-                return;
-            }
-            Tool::Text => return,
+            Tool::Cut => Drag::Cut,
+            Tool::Sample | Tool::Text => return,
             tool => {
                 let shape = match tool {
                     Tool::Line => Shape::Line,
@@ -357,12 +389,60 @@ impl Editor {
         matches!(self.gesture.as_ref().map(|g| &g.kind), Some(Drag::Pan(_)))
     }
 
-    pub(super) fn crop_box(&self) -> Option<Rect> {
-        let gesture = self.gesture.as_ref()?;
-        if !matches!(gesture.kind, Drag::Crop) {
+    pub(super) fn crop_handles(&self, viewport: Viewport) -> Vec<(Point, Point)> {
+        if self.tool != Tool::Select || self.selected.is_some() || self.dragging() {
+            return Vec::new();
+        }
+        let half = times(viewport.size(), 0.5);
+        let center = viewport.origin + half;
+        let offset = half + Point::from_xy(7., 7.);
+        [
+            (-1., -1.),
+            (0., -1.),
+            (1., -1.),
+            (1., 0.),
+            (1., 1.),
+            (0., 1.),
+            (-1., 1.),
+            (-1., 0.),
+        ]
+        .into_iter()
+        .map(|(x, y)| {
+            let side = Point::from_xy(x, y);
+            (center + side * offset, side)
+        })
+        .collect()
+    }
+
+    pub(super) fn begin_recrop(&mut self, viewport: Viewport, position: Point) -> bool {
+        let Some((_, side)) = self
+            .crop_handles(viewport)
+            .into_iter()
+            .find(|(p, _)| p.distance(position) <= 6.)
+        else {
+            return false;
+        };
+        let start = viewport.image(position);
+        self.gesture = Some(Gesture {
+            kind: Drag::Edge(side),
+            start,
+            end: start,
+            draft: self.document.picture.clone(),
+        });
+        true
+    }
+
+    pub(super) fn band(&self) -> Option<Band> {
+        let g = self.gesture.as_ref()?;
+        if !matches!(g.kind, Drag::Cut) {
             return None;
         }
-        super::document::between(gesture.start, gesture.end)
+        Band::new(g.draft.crop, g.start, g.end, self.insert)
+    }
+
+    pub(super) fn crop_box(&self) -> Option<Rect> {
+        let crop = self.gesture.as_ref()?.crop()?;
+        Rect::from_xywh(crop.x as f32, crop.y as f32, crop.width as f32, crop.height as f32)
     }
 
     pub(super) fn motion(&mut self, point: Point, shift: bool, alt: bool) -> bool {
@@ -373,7 +453,7 @@ impl Editor {
                 self.pan = origin + point - g.start;
                 return false;
             }
-            Drag::Crop => return false,
+            Drag::Crop | Drag::Edge(_) | Drag::Cut => return false,
             Drag::Draw => {
                 if let Some(layer) = g.draft.layers.last_mut() {
                     layer.start = g.start;
@@ -412,8 +492,18 @@ impl Editor {
         let Some(mut g) = self.gesture.take() else { return };
         match g.kind {
             Drag::Pan(_) => return,
-            Drag::Crop => {
-                let Some(crop) = g.draft.recrop(g.start, g.end) else {
+            Drag::Cut => {
+                let Some(band) = Band::new(g.draft.crop, g.start, g.end, self.insert) else {
+                    return;
+                };
+                if !g.draft.splice(band) {
+                    return;
+                }
+                self.fit();
+                self.choose(Tool::Select);
+            }
+            Drag::Crop | Drag::Edge(_) => {
+                let Some(crop) = g.crop() else {
                     return;
                 };
                 if crop == g.draft.crop {

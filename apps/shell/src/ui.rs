@@ -59,6 +59,7 @@ impl AssetSource for Assets {
             "redact" => include_bytes!("../assets/redact.svg"),
             "text" => include_bytes!("../assets/text.svg"),
             "crop" => include_bytes!("../assets/crop.svg"),
+            "cut" => include_bytes!("../assets/cut.svg"),
             "sample" => include_bytes!("../assets/sample.svg"),
             "spotlight" => include_bytes!("../assets/spotlight.svg"),
             "undo" => include_bytes!("../assets/undo.svg"),

@@ -4,16 +4,19 @@ use crate::{capture::Selection, compositor::Target};
 type Position = (f64, f64);
 
 impl Target {
-    fn window_at(&self, (x, y): Position) -> Option<Selection> {
-        self.windows.iter().find_map(|&[l, t, w, h]| {
-            let l = f64::from(l);
-            let t = f64::from(t);
-            let r = l + f64::from(w);
-            let b = t + f64::from(h);
-            (x >= l && y >= t && x < r && y < b).then_some(Selection::Window {
-                top_left: (l, t),
-                bottom_right: (r, b),
-            })
+    fn window_at(&self, (x, y): Position) -> Option<usize> {
+        self.windows.iter().position(|&[l, t, w, h]| {
+            let (l, t) = (f64::from(l), f64::from(t));
+            (l..l + f64::from(w)).contains(&x) && (t..t + f64::from(h)).contains(&y)
+        })
+    }
+
+    fn window(&self, index: usize) -> Option<Selection> {
+        let &[l, t, w, h] = self.windows.get(index)?;
+        let (l, t) = (f64::from(l), f64::from(t));
+        Some(Selection::Window {
+            top_left: (l, t),
+            bottom_right: (l + f64::from(w), t + f64::from(h)),
         })
     }
 }
@@ -72,6 +75,7 @@ pub(super) struct Picker {
     pub annotate: bool,
     pub aspect: Aspect,
     pub pointer: Position,
+    keyboard_window: Option<usize>,
     pressed: Option<Position>,
     region: Option<Selection>,
 }
@@ -84,6 +88,7 @@ impl Picker {
             annotate: false,
             aspect: Aspect::Free,
             pointer,
+            keyboard_window: None,
             pressed: None,
             region: None,
         }
@@ -92,6 +97,7 @@ impl Picker {
     pub(super) fn set_mode(&mut self, mode: Mode) {
         self.mode = mode;
         self.pressed = None;
+        self.keyboard_window = (mode == Mode::Window).then(|| self.target.window_at(self.pointer).unwrap_or(0));
     }
 
     pub(super) fn restore(&mut self, last: Option<&crate::capture::LastRegion>) {
@@ -104,8 +110,26 @@ impl Picker {
         }
     }
 
-    pub(super) fn press(&mut self, position: Position) {
+    pub(super) fn step_window(&mut self, reverse: bool) {
+        let n = self.target.windows.len();
+        if n > 0 && self.mode == Mode::Window {
+            let index = self.keyboard_window.or_else(|| self.target.window_at(self.pointer));
+            self.keyboard_window = Some(match (index, reverse) {
+                (Some(i), true) => (i + n - 1) % n,
+                (Some(i), false) => (i + 1) % n,
+                (None, true) => n - 1,
+                (None, false) => 0,
+            });
+        }
+    }
+
+    pub(super) fn move_to(&mut self, position: Position) {
         self.pointer = position;
+        self.keyboard_window = None;
+    }
+
+    pub(super) fn press(&mut self, position: Position) {
+        self.move_to(position);
         self.pressed = Some(position);
     }
 
@@ -122,9 +146,14 @@ impl Picker {
             start,
             end: self.aspect.end(start, self.pointer, &self.target),
         };
+        let window = || {
+            self.keyboard_window
+                .or_else(|| self.target.window_at(self.pointer))
+                .and_then(|index| self.target.window(index))
+        };
         match self.mode {
             Mode::Display => Some(Selection::Display),
-            Mode::Window => self.target.window_at(self.pointer),
+            Mode::Window => window(),
             Mode::Region => self.pressed.map(region).or(self.region),
             Mode::Smart => {
                 if let Some(start) = self.pressed
@@ -132,14 +161,23 @@ impl Picker {
                 {
                     return Some(region(start));
                 }
-                Some(self.target.window_at(self.pointer).unwrap_or(Selection::Display))
+                Some(window().unwrap_or(Selection::Display))
             }
         }
     }
 
     pub(super) fn release(&mut self, position: Position) -> Option<Selection> {
-        self.pressed?;
-        self.pointer = position;
+        let start = self.pressed?;
+        self.move_to(position);
+        if self.mode == Mode::Region
+            && let Some(region @ Selection::Region { start: a, end: b }) = self.region
+            && (position.0 - start.0).abs().max((position.1 - start.1).abs()) < 3.
+            && (a.0.min(b.0)..a.0.max(b.0)).contains(&position.0)
+            && (a.1.min(b.1)..a.1.max(b.1)).contains(&position.1)
+        {
+            self.pressed = None;
+            return Some(region);
+        }
         let selection = self.selection();
         self.pressed = None;
         if self.mode == Mode::Region {
@@ -255,5 +293,20 @@ mod tests {
         another.target.width = 800;
         another.restore(Some(&last));
         assert_eq!(another.selection(), p.selection());
+    }
+
+    #[test]
+    fn keyboard_window_navigation_reaches_overlapping_windows_until_the_pointer_moves() {
+        let mut p = picker();
+        p.set_mode(Mode::Window);
+        assert_eq!(p.selection(), p.target.window(0));
+        p.step_window(true);
+        assert_eq!(p.selection(), p.target.window(1));
+        p.step_window(false);
+        assert_eq!(p.selection(), p.target.window(0));
+        p.move_to((160., 155.));
+        assert_eq!(p.selection(), p.target.window(1));
+        p.move_to((460., 255.));
+        assert_eq!(p.selection(), None);
     }
 }

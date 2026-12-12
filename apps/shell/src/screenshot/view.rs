@@ -124,6 +124,9 @@ impl Render for Overlay {
             .on_mouse_up_out(MouseButton::Middle, cx.listener(Self::release))
             .on_scroll(cx.listener(Self::wheel))
             .child(content)
+            .when(self.help, |d| {
+                d.child(shortcuts(matches!(self.screen, Screen::Edit(_)), size, p, cx))
+            })
             .when_some(
                 if self.busy {
                     Some("Preparing screenshot…")
@@ -139,6 +142,8 @@ impl Overlay {
     fn picker(&self, picker: &Picker, frozen: &FrozenOutput, p: Palette, size: Pt, cx: &mut Context<Self>) -> Div {
         let selected = picker.selection();
         let (width, height) = (size.x, size.y);
+        let sx = width / picker.target.width as f32;
+        let sy = height / picker.target.height as f32;
         let (l, t, r, b) = match selected {
             Some(Selection::Display) => (0., 0., width, height),
             Some(
@@ -148,10 +153,10 @@ impl Overlay {
                 }
                 | Selection::Region { start, end },
             ) => (
-                (start.0.min(end.0) as f32).clamp(0., width),
-                (start.1.min(end.1) as f32).clamp(0., height),
-                (start.0.max(end.0) as f32).clamp(0., width),
-                (start.1.max(end.1) as f32).clamp(0., height),
+                (start.0.min(end.0) as f32 * sx).clamp(0., width),
+                (start.1.min(end.1) as f32 * sy).clamp(0., height),
+                (start.0.max(end.0) as f32 * sx).clamp(0., width),
+                (start.1.max(end.1) as f32 * sy).clamp(0., height),
             ),
             None => (0., 0., 0., 0.),
         };
@@ -167,11 +172,11 @@ impl Overlay {
                 format!("{prefix}{} × {} px", bounds.width, bounds.height)
             },
         );
-        let label_x = (picker.pointer.0 as f32 + 16.).min(width - 202.).max(8.);
-        let label_y = if picker.pointer.1 as f32 > height - 60. {
-            picker.pointer.1 as f32 - 44.
+        let label_x = (picker.pointer.0 as f32 * sx + 16.).min(width - 202.).max(8.);
+        let label_y = if picker.pointer.1 as f32 * sy > height - 60. {
+            picker.pointer.1 as f32 * sy - 44.
         } else {
-            picker.pointer.1 as f32 + 18.
+            picker.pointer.1 as f32 * sy + 18.
         };
         let modes = [
             (Mode::Smart, "Smart"),
@@ -234,6 +239,7 @@ impl Overlay {
                         .on_click(cx.listener(|s, _, w, cx| s.enter(w, cx))),
                 )
             })
+            .child(help_button(self.help, p, cx))
             .child(
                 button("capture-cancel", "Cancel", p, false)
                     .child("Cancel")
@@ -242,7 +248,7 @@ impl Overlay {
         let guide = match picker.mode {
             Mode::Smart => "Drag a region, click a window, or click open space for the display",
             Mode::Region => "Drag a region, then press Enter",
-            Mode::Window => "Click a window",
+            Mode::Window => "Click a window or use the arrow keys and Enter",
             Mode::Display => "Click or press Enter to capture the display",
         };
         div()
@@ -364,6 +370,8 @@ impl Overlay {
                     Tool::Redact => "redact",
                     Tool::Text => "text",
                     Tool::Crop => "crop",
+                    Tool::Cut if editor.insert => "plus",
+                    Tool::Cut => "cut",
                     Tool::Sample => "sample",
                 };
                 let selected = editor.tool == tool;
@@ -394,7 +402,8 @@ impl Overlay {
                         });
                     hint(d, format!("{label}  ·  {key}"), p)
                 }),
-            );
+            )
+            .child(help_button(self.help, p, cx));
         let crop = editor.picture().crop;
         controls.when(!compact, |d| {
             d.child(separator(p)).child(
@@ -421,6 +430,7 @@ impl Overlay {
                 },
                 Tool::Ellipse | Tool::Rectangle if editor.filled => "Filled",
                 Tool::Text if editor.pill => "Text · Pill",
+                Tool::Cut if editor.insert => "Insert",
                 tool => TOOLS
                     .iter()
                     .find(|(t, _, _)| *t == tool)
@@ -506,6 +516,28 @@ impl Overlay {
 
 fn outlines(editor: &Editor, viewport: Viewport, p: Palette) -> Vec<Div> {
     let mut items = Vec::new();
+    if let Some(band) = editor.band() {
+        let c = band.area;
+        let at = viewport.screen(Pt::from_xy(c.x as f32, c.y as f32));
+        let (width, height) = (c.width as f32 * viewport.scale, c.height as f32 * viewport.scale);
+        let color = if band.insert { p.accent } else { 0xff375f };
+        items.push(
+            rect(at.x, at.y, width, height)
+                .bg(rgba((color << 8) | 70))
+                .border_dashed()
+                .border_2()
+                .border_color(rgb(color)),
+        );
+        items.push(
+            rect(at.x + width / 2. - 60., at.y + height / 2. - 13., 120., 26.)
+                .rounded(px(5.))
+                .bg(rgb(p.canvas))
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(if band.insert { "Insert strip" } else { "Cut strip" }),
+        );
+    }
     let selected = editor.selected.and_then(|i| editor.picture().layers.get(i));
     let area = editor.crop_box().or_else(|| {
         selected
@@ -515,12 +547,41 @@ fn outlines(editor: &Editor, viewport: Viewport, p: Palette) -> Vec<Div> {
     if let Some(area) = area {
         let a = viewport.screen(Pt::from_xy(area.left(), area.top()));
         let b = viewport.screen(Pt::from_xy(area.right(), area.bottom()));
+        if editor.crop_box().is_some() {
+            items.push(
+                rect(a.x, a.y - 30., 134., 26.)
+                    .rounded(px(5.))
+                    .bg(rgb(p.canvas))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(format!("{} × {} px", area.width(), area.height())),
+            );
+        }
         items.push(
             rect(a.x, a.y, b.x - a.x, b.y - a.y)
                 .border_2()
                 .border_dashed()
                 .border_color(rgb(p.accent)),
         );
+    }
+    if editor.tool == Tool::Select && selected.is_none() && area.is_none() {
+        let extent = viewport.size();
+        items.push(
+            rect(viewport.origin.x, viewport.origin.y, extent.x, extent.y)
+                .border_dashed()
+                .border_1()
+                .border_color(rgb(p.line)),
+        );
+        for (at, _) in editor.crop_handles(viewport) {
+            items.push(
+                rect(at.x - 4., at.y - 4., 8., 8.)
+                    .bg(rgb(p.canvas))
+                    .rounded(px(2.))
+                    .border_1()
+                    .border_color(rgb(p.accent)),
+            );
+        }
     }
     for point in editor.handles() {
         let at = viewport.screen(point);
@@ -533,4 +594,88 @@ fn outlines(editor: &Editor, viewport: Viewport, p: Palette) -> Vec<Div> {
         );
     }
     items
+}
+
+fn help_button(active: bool, p: Palette, cx: &mut Context<Overlay>) -> Stateful<Div> {
+    button("screenshot-help", "Shortcuts", p, active)
+        .aria_keyshortcuts("?")
+        .child("?")
+        .on_click(cx.listener(|s, _, _, cx| {
+            s.help = !s.help;
+            cx.notify();
+        }))
+}
+
+fn shortcuts(edit: bool, size: Pt, p: Palette, cx: &mut Context<Overlay>) -> Div {
+    let rows: &[(&str, &str)] = if edit {
+        &[
+            ("V", "Select and move"),
+            ("A · L", "Arrow and line"),
+            ("F · H", "Pen and highlighter"),
+            ("C · T", "Number and text"),
+            ("R · E", "Rectangle and ellipse"),
+            ("S · D", "Spotlight and redact"),
+            ("K · I", "Crop and sample color"),
+            ("X · Ctrl+X", "Cut or insert a strip"),
+            ("1–8", "Choose color"),
+            ("Shift · Alt", "Constrain or draw from center"),
+            ("Alt+D", "Duplicate selected layer"),
+            ("Delete", "Remove selected layer"),
+            ("Ctrl+Z · Y", "Undo and redo"),
+            ("+ · − · 0", "Zoom in, out, and fit"),
+            ("Ctrl+C · S", "Copy or save"),
+            ("Enter", "Copy and save or edit text"),
+        ]
+    } else {
+        &[
+            ("Drag", "Capture a region"),
+            ("Click", "Capture window or display"),
+            ("E · A", "Edit before saving"),
+            ("Tab", "Cycle aspect ratio"),
+            ("R", "Restore region or draw one"),
+            ("W", "Choose window with arrows"),
+            ("Ctrl+A", "Capture the display"),
+            ("Esc", "Cancel"),
+        ]
+    };
+    div()
+        .absolute()
+        .left(px(16.))
+        .bottom(px(if size.x < 760. { 112. } else { 80. }))
+        .child(
+            panel(p)
+                .flex_col()
+                .items_start()
+                .w(px((size.x - 32.).clamp(1., 324.)))
+                .p(px(12.))
+                .child(
+                    button("close-help", "Hide shortcuts", p, false)
+                        .w_full()
+                        .justify_between()
+                        .child("Shortcuts")
+                        .child(icon("close", p.muted, 14.))
+                        .on_click(cx.listener(|s, _, _, cx| {
+                            s.help = false;
+                            cx.notify();
+                        })),
+                )
+                .child(
+                    div()
+                        .id("shortcut-list")
+                        .w_full()
+                        .max_h(px((size.y - 280.).max(52.)))
+                        .overflow_y_scroll()
+                        .on_scroll(|_, _, cx| cx.stop_propagation())
+                        .children(rows.iter().map(|&(key, text)| {
+                            div()
+                                .flex()
+                                .items_center()
+                                .justify_between()
+                                .py(px(3.))
+                                .gap(px(8.))
+                                .child(palette_keycap(key, p))
+                                .child(text)
+                        })),
+                ),
+        )
 }

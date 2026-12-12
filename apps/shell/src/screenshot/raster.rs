@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use std::sync::Arc;
+use std::{cell::RefCell, sync::Arc};
 
 use anyhow::{Context, Result};
 use cosmic_text::{Attrs, Buffer, Color, Family, FontSystem, Metrics, Shaping, SwashCache, fontdb};
@@ -13,7 +13,9 @@ use super::document::{Arrow, Mark, Picture, Shape, between};
 impl Picture {
     pub(super) fn render(&self) -> Result<Arc<RgbaImage>> {
         let c = self.crop;
-        let mut image = if self.source.dimensions() == (c.width, c.height) {
+        let mut image = if let Some(grid) = &self.grid {
+            Arc::new(grid.pixels(&self.source, c))
+        } else if self.source.dimensions() == (c.width, c.height) {
             self.source.clone()
         } else {
             Arc::new(self.source.view(c.x, c.y, c.width, c.height).to_image())
@@ -28,6 +30,14 @@ impl Picture {
         for mark in &self.layers {
             if mark.drawable() {
                 draw(&mut pixmap, mark, offset)?;
+            }
+        }
+        if self.grid.is_some() {
+            for pixel in canvas.pixels_mut().filter(|p| p[3] != 255 && p[3] != 0) {
+                let alpha = u32::from(pixel[3]);
+                for channel in &mut pixel.0[..3] {
+                    *channel = ((u32::from(*channel) * 255 + alpha / 2) / alpha).min(255) as u8;
+                }
             }
         }
         Ok(image)
@@ -221,28 +231,33 @@ fn font_size(width: f32) -> f32 {
     width * 3. + 10.
 }
 
-pub(super) fn text_extent(text: &str, width: f32, wrap: f32) -> Result<Point> {
-    let padding = width.max(3.) * 2.;
-    let glyphs = lettering(text, font_size(width), 0, Some((wrap - padding).max(1.)))?;
-    Ok(Point::from_xy(
-        glyphs.width() as f32 + padding,
-        glyphs.height() as f32 + padding,
-    ))
+thread_local! {
+    static FONTS: RefCell<FontSystem> = {
+        let mut db = fontdb::Database::new();
+        db.load_font_source(fontdb::Source::Binary(Arc::new(crowbar_ui::MANROPE_REGULAR_TTF)));
+        RefCell::new(FontSystem::new_with_locale_and_db("en-US".into(), db))
+    };
 }
 
-fn lettering(text: &str, size: f32, color: u32, wrap: Option<f32>) -> Result<Pixmap> {
-    let mut fonts = fontdb::Database::new();
-    fonts.load_font_source(fontdb::Source::Binary(Arc::new(crowbar_ui::MANROPE_REGULAR_TTF)));
-    let mut fonts = FontSystem::new_with_locale_and_db("en-US".into(), fonts);
-    let mut buffer = Buffer::new(&mut fonts, Metrics::new(size, size * 1.25));
-    buffer.set_size(wrap, None);
-    buffer.set_text(
-        text,
-        &Attrs::new().family(Family::Name(crowbar_ui::FONT_UI)),
-        Shaping::Advanced,
-        None,
-    );
-    buffer.shape_until_scroll(&mut fonts, false);
+pub(super) fn text_extent(text: &str, width: f32, wrap: f32) -> Result<Point> {
+    let padding = width.max(3.) * 2.;
+    let (_, w, h) = layout(text, font_size(width), Some((wrap - padding).max(1.)))?;
+    Ok(Point::from_xy(w as f32 + padding, h as f32 + padding))
+}
+
+fn layout(text: &str, size: f32, wrap: Option<f32>) -> Result<(Buffer, u32, u32)> {
+    let buffer = FONTS.with_borrow_mut(|fonts| {
+        let mut buffer = Buffer::new(fonts, Metrics::new(size, size * 1.25));
+        buffer.set_size(wrap, None);
+        buffer.set_text(
+            text,
+            &Attrs::new().family(Family::Name(crowbar_ui::FONT_UI)),
+            Shaping::Advanced,
+            None,
+        );
+        buffer.shape_until_scroll(fonts, false);
+        buffer
+    });
     let mut width = 1f32;
     let mut height = 1f32;
     for line in buffer.layout_runs() {
@@ -251,18 +266,20 @@ fn lettering(text: &str, size: f32, color: u32, wrap: Option<f32>) -> Result<Pix
     }
     let (w, h) = (width.ceil() as u32, height.ceil() as u32);
     anyhow::ensure!(u64::from(w) * u64::from(h) <= 16_777_216, "Label too large");
+    Ok((buffer, w, h))
+}
+
+fn lettering(text: &str, size: f32, color: u32, wrap: Option<f32>) -> Result<Pixmap> {
+    let (mut buffer, w, h) = layout(text, size, wrap)?;
     let mut glyphs = Pixmap::new(w, h).context("Invalid label size")?;
     let [_, r, g, b] = color.to_be_bytes();
-    buffer.draw(
-        &mut fonts,
-        &mut SwashCache::new(),
-        Color::rgb(r, g, b),
-        |x, y, _, _, ink| {
+    FONTS.with_borrow_mut(|fonts| {
+        buffer.draw(fonts, &mut SwashCache::new(), Color::rgb(r, g, b), |x, y, _, _, ink| {
             if (x as u32) < w && (y as u32) < h {
                 glyphs.pixels_mut()[(y as u32 * w + x as u32) as usize] =
                     ColorU8::from_rgba(r, g, b, ink.a()).premultiply();
             }
-        },
-    );
+        });
+    });
     Ok(glyphs)
 }

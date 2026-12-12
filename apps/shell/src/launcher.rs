@@ -34,8 +34,8 @@ fn with_screenshot(mut apps: Vec<AppEntry>) -> Vec<AppEntry> {
     apps.push(AppEntry {
         id: "crowbaros:screenshot".into(),
         name: "Screenshot".into(),
-        description: "Capture a region, window, or display".into(),
-        keywords: "print screen capture".into(),
+        description: "Capture and edit a region, window, or display".into(),
+        keywords: "print screen capture annotate redact".into(),
         path: Default::default(),
         wm_class: String::new(),
         icon_name: "display".into(),

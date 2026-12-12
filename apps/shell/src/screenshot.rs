@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod band;
 mod document;
 mod editor;
 mod input;
@@ -29,9 +30,8 @@ pub(crate) use notice::close_notice;
 use notice::{Saved, notice};
 use picker::Picker;
 
-fn preview(image: &RgbaImage) -> Result<Arc<RenderImage>> {
-    crowbar_ui::render_image_from_rgba(image.width(), image.height(), image.as_raw().clone())
-        .context("Empty screenshot")
+fn preview(image: RgbaImage) -> Result<Arc<RenderImage>> {
+    crowbar_ui::render_image_from_rgba(image.width(), image.height(), image.into_raw()).context("Empty screenshot")
 }
 
 enum Source {
@@ -59,7 +59,7 @@ impl Frame {
     }
 
     fn from_pixels(target: Target, rgba: RgbaImage) -> Result<Self> {
-        let preview = preview(&rgba)?;
+        let preview = preview(rgba.clone())?;
         let frozen =
             FrozenOutput::new(rgba, (f64::from(target.width), f64::from(target.height))).context("Empty display")?;
         Ok(Self {
@@ -72,7 +72,7 @@ impl Frame {
         let image = document.picture.render()?;
         Ok(Self {
             source: Source::Document(document),
-            preview: preview(&image)?,
+            preview: preview(Arc::unwrap_or_clone(image))?,
         })
     }
 }
@@ -126,6 +126,7 @@ pub(crate) struct Overlay {
     screen: Screen,
     preview: Arc<RenderImage>,
     focus: FocusHandle,
+    help: bool,
     busy: bool,
     error: Option<&'static str>,
     rendering: bool,
@@ -149,7 +150,8 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
             w.focus(&focus, cx);
             let screen = match frame.source {
                 Source::Display(target, frozen) => {
-                    Screen::Pick(Picker::new(target, coords(w.mouse_position())), frozen)
+                    let pointer = coords(&target, w.mouse_position(), w);
+                    Screen::Pick(Picker::new(target, pointer), frozen)
                 }
                 Source::Document(document) => Screen::Edit(Box::new(Editor::new(document))),
             };
@@ -158,6 +160,7 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
                 screen,
                 preview: frame.preview,
                 focus,
+                help: false,
                 busy: false,
                 error: None,
                 rendering: false,
@@ -193,7 +196,7 @@ impl Saved {
         let (width, height) = pixels.dimensions();
         let scale = (160. / f64::from(width)).min(112. / f64::from(height)).min(1.);
         let fit = |n| (f64::from(n) * scale).round().max(1.) as u32;
-        let thumbnail = preview(&image::imageops::thumbnail(&*pixels, fit(width), fit(height)))?;
+        let thumbnail = preview(image::imageops::thumbnail(&*pixels, fit(width), fit(height)))?;
         Ok(Self {
             document,
             image,
@@ -242,7 +245,9 @@ impl Overlay {
         cx.notify();
         let work = cx.background_executor().spawn(async move {
             let document = Document::new(frozen.pixels(selection).context("Empty selection")?);
-            let image = annotate.then(|| preview(&document.picture.source)).transpose()?;
+            let image = annotate
+                .then(|| preview((*document.picture.source).clone()))
+                .transpose()?;
             anyhow::Ok((document, image))
         });
         cx.spawn_in(w, async move |view, cx| {
@@ -299,7 +304,7 @@ impl Overlay {
                 && let Some(pixels) = selection
             {
                 cx.background_executor()
-                    .spawn(async move { Some((preview(&pixels).ok()?, Document::new(pixels))) })
+                    .spawn(async move { Some((preview((*pixels).clone()).ok()?, Document::new(pixels))) })
                     .await
             } else {
                 None
@@ -353,7 +358,7 @@ impl Overlay {
         let picture = editor.picture().clone();
         let work = cx
             .background_executor()
-            .spawn(async move { preview(&*picture.render()?) });
+            .spawn(async move { preview(Arc::unwrap_or_clone(picture.render()?)) });
         cx.spawn_in(w, async move |view, cx| {
             let result = work.await;
             let _ = view.update_in(cx, |view, w, cx| {
@@ -377,6 +382,11 @@ impl Overlay {
     }
 }
 
-fn coords(p: Point<Pixels>) -> (f64, f64) {
-    (f64::from(f32::from(p.x)), f64::from(f32::from(p.y)))
+fn coords(target: &Target, p: Point<Pixels>, w: &Window) -> (f64, f64) {
+    let size = input::window_size(w);
+    let logical = |value: Pixels, extent: f32, output: i32| {
+        let output = f64::from(output);
+        (f64::from(f32::from(value)) * output / f64::from(extent.max(1.))).clamp(0., output)
+    };
+    (logical(p.x, size.x, target.width), logical(p.y, size.y, target.height))
 }

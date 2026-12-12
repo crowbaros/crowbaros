@@ -302,9 +302,7 @@ fn save_only_leaves_the_clipboard_alone_and_reopening_keeps_history(cx: &mut Tes
     });
     let mut notice = VisualTestContext::from_window(handle, cx);
     notice.run_until_parked();
-    let edit = notice.debug_bounds("Edit").unwrap().center();
-    notice.simulate_click(edit, Default::default());
-    notice.run_until_parked();
+    click(&mut notice, "Edit");
     let mut reopened = window(&model, cx);
     target.join().unwrap();
     reopened.simulate_keystrokes("ctrl-z ctrl-c");
@@ -381,4 +379,221 @@ fn escape_cancels_a_drag_and_lock_discards_the_editor_and_last_selection(cx: &mu
         assert!(m.screenshot_notice.is_none());
         assert!(m.pending_screenshot.is_none());
     });
+}
+
+fn click(win: &mut VisualTestContext, selector: &'static str) {
+    let rect = win
+        .debug_bounds(selector)
+        .unwrap_or_else(|| panic!("no {selector} control"));
+    win.simulate_click(rect.center(), Default::default());
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn the_mouse_can_edit_undo_and_copy_from_a_compact_display(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    click(&mut win, "Edit before saving");
+    drag(&mut win, (230., 120.), (430., 320.));
+    win.simulate_resize(size(px(480.), px(400.)));
+    win.run_until_parked();
+    for label in [
+        "Select",
+        "Text",
+        "Arrow",
+        "Undo",
+        "Redo",
+        "Cancel",
+        "Copy",
+        "Save",
+        "Copy and save",
+    ] {
+        let bounds = win.debug_bounds(label).unwrap();
+        assert!(
+            bounds.left() >= px(0.)
+                && bounds.right() <= px(480.)
+                && bounds.top() >= px(0.)
+                && bounds.bottom() <= px(400.),
+            "{label}: {bounds:?}"
+        );
+    }
+    click(&mut win, "Redact");
+    drag(&mut win, (210., 160.), (270., 240.));
+    click(&mut win, "Undo");
+    click(&mut win, "Redo");
+    click(&mut win, "Sample");
+    win.simulate_click(point(px(240.), px(200.)), Default::default());
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let view = w.root::<Overlay>().unwrap().unwrap();
+        let Screen::Edit(e) = &view.read(cx).screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.color, 0);
+    });
+    click(&mut win, "Copy");
+    let image = image::load_from_memory(&clipboard(cx)).unwrap().into_rgba8();
+    assert_eq!(*image.get_pixel(150, 150), Rgba([0, 0, 0, 255]));
+    assert_eq!(*image.get_pixel(0, 0), BASE);
+}
+
+#[gpui::test]
+fn hovering_pauses_preview_expiry_and_copy_reuses_the_full_png(cx: &mut TestAppContext) {
+    use std::time::Duration;
+
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e ctrl-a");
+    win.simulate_keystrokes("ctrl-c");
+    let png = clipboard(cx);
+    let handle = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    cx.write_to_clipboard(ClipboardItem::new_string("other text".into()));
+    let mut notice = VisualTestContext::from_window(handle, cx);
+    notice.simulate_resize(size(px(320.), px(82.)));
+    notice.run_until_parked();
+    notice.simulate_mouse_move(point(px(100.), px(55.)), None, Default::default());
+    notice.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(9));
+    cx.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_some()));
+    click(&mut notice, "Copy");
+    assert_eq!(png, clipboard(cx));
+    assert_eq!(
+        image::load_from_memory(&png).unwrap().into_rgba8().dimensions(),
+        (1200, 900)
+    );
+    notice.simulate_mouse_move(point(px(350.), px(100.)), None, Default::default());
+    notice.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_some()));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_none()));
+}
+
+#[gpui::test]
+fn resizing_during_selection_keeps_the_visible_region_aligned_with_the_frozen_pixels(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_resize(size(px(600.), px(450.)));
+    win.run_until_parked();
+    win.simulate_keystrokes("r e");
+    drag(&mut win, (310., 300.), (150., 120.));
+    assert!(cx.read_from_clipboard().is_none());
+    win.simulate_click(point(px(200.), px(200.)), Default::default());
+    win.run_until_parked();
+    win.simulate_keystrokes("ctrl-c");
+    assert_eq!(
+        image::load_from_memory(&clipboard(cx))
+            .unwrap()
+            .into_rgba8()
+            .dimensions(),
+        (320, 360)
+    );
+}
+
+#[test]
+fn crop_handles_move_only_the_chosen_edges_and_undo_restores_hidden_pixels() {
+    let mut e = editor();
+    let viewport = e.viewport(Pt::from_xy(800., 600.));
+    let handles = e.crop_handles(viewport);
+    assert_eq!(handles.len(), 8);
+    for (at, side) in handles {
+        assert!(e.begin_recrop(viewport, at));
+        e.motion(viewport.image(at) - super::editor::times(side, 12.), false, false);
+        let expected = e.crop_box().unwrap();
+        e.finish();
+        let crop = e.picture().crop;
+        assert_eq!(crop.width, if side.x == 0. { 160 } else { 148 });
+        assert_eq!(crop.height, if side.y == 0. { 120 } else { 108 });
+        assert_eq!(crop.width, expected.width() as u32);
+        assert_eq!(crop.height, expected.height() as u32);
+        assert_eq!(crop.x, if side.x < 0. { 12 } else { 0 });
+        assert_eq!(crop.y, if side.y < 0. { 12 } else { 0 });
+        e.history(false);
+        assert_eq!(e.picture().render().unwrap(), e.picture().source);
+    }
+}
+
+#[test]
+fn cutting_both_axes_preserves_the_remaining_pixels_and_moves_redaction_with_them() {
+    let original = Arc::new(RgbaImage::from_fn(20, 16, |x, y| Rgba([x as u8, y as u8, 160, 255])));
+    let mut e = Editor::new(Document::new(original.clone()));
+    draw(&mut e, Tool::Redact, Pt::from_xy(10., 7.), Pt::from_xy(16., 14.));
+    draw(&mut e, Tool::Crop, Pt::from_xy(2., 2.), Pt::from_xy(19., 15.));
+    let cropped = e.picture().render().unwrap();
+    draw(&mut e, Tool::Cut, Pt::from_xy(5., 7.), Pt::from_xy(4., 4.));
+    draw(&mut e, Tool::Cut, Pt::from_xy(5., 3.), Pt::from_xy(8., 3.));
+    let cut = e.picture().render().unwrap();
+    assert_eq!(cut.dimensions(), (14, 10));
+    for (x, y, p) in cut.enumerate_pixels() {
+        let sx = x + 2 + if x < 3 { 0 } else { 3 };
+        let sy = y + 2 + if y < 2 { 0 } else { 3 };
+        if (10..16).contains(&sx) && (7..14).contains(&sy) {
+            assert_eq!(*p, Rgba([0, 0, 0, 255]));
+        } else {
+            assert_eq!(p, original.get_pixel(sx, sy));
+        }
+    }
+    e.history(false);
+    e.history(false);
+    assert_eq!(e.picture().render().unwrap(), cropped);
+    e.history(true);
+    e.history(true);
+    assert_eq!(e.picture().render().unwrap(), cut);
+    e.begin(Pt::from_xy(9., 6.), 1.);
+    e.finish();
+    e.delete();
+    assert_eq!(e.picture().render().unwrap().get_pixel(7, 4), original.get_pixel(12, 9));
+}
+
+#[test]
+fn inserting_a_transparent_band_then_cutting_it_restores_the_original() {
+    let mut e = editor();
+    e.choose(Tool::Cut);
+    e.choose(Tool::Cut);
+    e.begin(Pt::from_xy(10., 20.), 2.);
+    e.motion(Pt::from_xy(60., 20.), false, false);
+    let preview = e.band().unwrap();
+    assert!(preview.insert);
+    assert_eq!(preview.area.width, 50);
+    e.finish();
+    let with_space = e.picture().render().unwrap();
+    assert_eq!(with_space.dimensions(), (210, 120));
+    for (x, _, p) in with_space.enumerate_pixels() {
+        assert_eq!(
+            *p,
+            if (10..60).contains(&x) {
+                Rgba([0, 0, 0, 0])
+            } else {
+                BASE
+            }
+        );
+    }
+    draw(&mut e, Tool::Cut, Pt::from_xy(10., 20.), Pt::from_xy(60., 20.));
+    assert_eq!(e.picture().render().unwrap(), e.picture().source);
+    draw(&mut e, Tool::Cut, Pt::from_xy(0., 0.), Pt::from_xy(300., 0.));
+    assert_eq!(e.picture().render().unwrap(), e.picture().source);
+    e.history(false);
+    assert_eq!(e.picture().render().unwrap(), with_space);
+}
+
+#[gpui::test]
+fn the_shortcuts_card_can_be_closed_without_losing_a_selection(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("r e");
+    drag(&mut win, (300., 200.), (500., 300.));
+    win.simulate_keystrokes("shift-/");
+    assert!(win.debug_bounds("Hide shortcuts").is_some());
+    win.simulate_keystrokes("escape enter");
+    click(&mut win, "Shortcuts");
+    click(&mut win, "Hide shortcuts");
+    win.simulate_keystrokes("ctrl-x");
+    drag(&mut win, (360., 300.), (440., 300.));
+    win.simulate_keystrokes("ctrl-c");
+    let image = image::load_from_memory(&clipboard(cx)).unwrap().into_rgba8();
+    assert_eq!(image.dimensions(), (340, 150));
+    assert_eq!(*image.get_pixel(150, 50), Rgba([0, 0, 0, 0]));
 }

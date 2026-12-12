@@ -120,7 +120,7 @@ impl Mark {
         }
     }
 
-    fn transform(&mut self, map: impl Fn(Point) -> Point) {
+    pub(super) fn transform(&mut self, map: impl Fn(Point) -> Point) {
         self.start = map(self.start);
         self.end = map(self.end);
         if let Shape::Pen(points) | Shape::Highlighter(points) = &mut self.shape {
@@ -170,6 +170,7 @@ pub(super) struct Picture {
     pub source: Arc<RgbaImage>,
     pub crop: PixelRect,
     pub layers: Vec<Mark>,
+    pub grid: Option<Arc<super::band::Grid>>,
 }
 
 impl Picture {
@@ -184,6 +185,7 @@ impl Picture {
                 height,
             },
             layers: Vec::new(),
+            grid: None,
         }
     }
 
