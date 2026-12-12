@@ -890,6 +890,10 @@ fn xdg_decoration_overrides_an_existing_kde_client_frame_and_later_requests() {
             },
         )?;
         c.request(id.0, request())?;
+        c.request(w.toplevel, xdg_toplevel::Request::SetMaximized)?;
+        c.request(w.surface, fulcrum_wire::protocol::wayland::wl_surface::Request::Commit)?;
+        assert_eq!(last_configure(c, w).1, 796);
+        let start = c.events.len();
         c.request(
             xdg_manager,
             xdg_manager::Request::GetToplevelDecoration {
@@ -897,8 +901,16 @@ fn xdg_decoration_overrides_an_existing_kde_client_frame_and_later_requests() {
                 toplevel: ObjectId(w.toplevel),
             },
         )?;
-        c.request(id.0, request())?;
-        c.request(w.toplevel, xdg_toplevel::Request::SetMaximized)
+        assert_eq!(last_configure(c, w).1, 766);
+        let configured: Vec<_> = c
+            .events
+            .iter()
+            .skip(start)
+            .filter(|e| e.name == "configure")
+            .map(|e| e.object)
+            .collect();
+        assert_eq!(configured, [xdg_id.0, w.toplevel, w.xdg_surface]);
+        c.request(id.0, request())
     })
     .unwrap();
     for mode in [
