@@ -2198,6 +2198,14 @@ fn what_a_harness_says_when_it_cannot_start_is_the_persons_and_not_the_logs() {
     assert_eq!(end["event"], "failed", "{end}");
     assert_eq!(end["message"], "HARNESS_DIAGNOSTIC\n2026 fake: line");
 
+    let saved = resume(&mut peer, &thread);
+    let turns = saved["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["turn"], turn);
+    assert_eq!(turns[0]["message"], "Hello");
+    assert_eq!(turns[0]["state"], "failed");
+    assert_eq!(saved["working"], false);
+
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
     let log = lever.log_text();
