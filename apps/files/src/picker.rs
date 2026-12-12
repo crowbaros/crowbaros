@@ -184,6 +184,8 @@ mod tests {
         spec.directory = true;
         assert_eq!(selection(&pane, &spec), [dir]);
         spec.directory = false;
+        pane.move_selection(1);
+        assert_eq!(pane.selected, Some(0));
         pane.select(broken, false, false);
         assert!(selection(&pane, &spec).is_empty());
         pane.select(folder, false, false);

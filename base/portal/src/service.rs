@@ -235,12 +235,28 @@ mod tests {
     }
 
     #[test]
-    fn save_dialogs_keep_the_parent_and_options_and_return_gtks_response() {
+    fn save_and_parented_open_dialogs_keep_the_parent_and_return_gtks_response() {
         use zvariant::{ObjectPath, OwnedObjectPath};
         struct Gtk;
 
         #[zbus::interface(name = "org.freedesktop.impl.portal.FileChooser")]
         impl Gtk {
+            fn open_file(
+                &self,
+                handle: OwnedObjectPath,
+                app: &str,
+                parent: &str,
+                title: &str,
+                options: HashMap<String, OwnedValue>,
+            ) -> (u32, HashMap<String, OwnedValue>) {
+                let valid = handle.as_str() == "/request/open"
+                    && app == "editor"
+                    && parent == "wayland:example"
+                    && title == "Open"
+                    && options.is_empty();
+                (if valid { 1 } else { 2 }, HashMap::new())
+            }
+
             fn save_file(
                 &self,
                 handle: OwnedObjectPath,
@@ -268,6 +284,29 @@ mod tests {
             .at(PATH, crate::chooser::FileChooser::default())
             .unwrap();
         served.request_name(NAME).unwrap();
+        let reply = bus
+            .connect()
+            .call_method(
+                Some(NAME),
+                PATH,
+                Some("org.freedesktop.impl.portal.FileChooser"),
+                "OpenFile",
+                &(
+                    ObjectPath::try_from("/request/open").unwrap(),
+                    "editor",
+                    "wayland:example",
+                    "Open",
+                    HashMap::<String, OwnedValue>::new(),
+                ),
+            )
+            .unwrap();
+        assert_eq!(
+            reply
+                .body()
+                .deserialize::<(u32, HashMap<String, OwnedValue>)>()
+                .unwrap(),
+            (1, HashMap::new())
+        );
         let handle = ObjectPath::try_from("/request/save").unwrap();
         let options = HashMap::from([("current_name", Value::from("note.txt"))]);
         let reply = bus
@@ -300,7 +339,7 @@ mod tests {
             r#"#!/bin/sh
 test "$1" = --pick || exit 1
 cat > "$0.input"
-if grep -q wait "$0.input"; then exec sleep 15; fi
+if grep -q wait "$0.input"; then echo $$ > "$0.pid"; exec sleep 15; fi
 printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
 "#,
         )
@@ -347,10 +386,18 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
         std::thread::scope(|scope| {
             let pending = scope.spawn(|| open(client.clone(), "wait"));
             let deadline = Instant::now() + PATIENCE;
-            while !std::fs::read_to_string(&input).unwrap().contains("wait") {
+            let pid = loop {
+                if let Some(pid) = std::fs::read_to_string(bus.dir.join("picker.pid"))
+                    .ok()
+                    .and_then(|value| value.trim().parse::<u32>().ok())
+                {
+                    break pid;
+                }
                 assert!(Instant::now() < deadline);
                 std::thread::sleep(QUICK);
-            }
+            };
+            let process = PathBuf::from(format!("/proc/{pid}"));
+            assert!(process.exists());
             client
                 .call_method(
                     Some(NAME),
@@ -361,6 +408,10 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
                 )
                 .unwrap();
             assert_eq!(pending.join().unwrap(), (1, HashMap::new()));
+            while process.exists() {
+                assert!(Instant::now() < deadline, "cancelled picker still running");
+                std::thread::sleep(QUICK);
+            }
         });
     }
 
