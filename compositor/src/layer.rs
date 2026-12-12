@@ -23,7 +23,7 @@ use crate::{
     geometry::Rect,
     model::{
         ids::{ClientId, SurfaceId},
-        layer::{LayerSurface, Placement},
+        layer::{LayerSurface, Placement, ScreenshotOutput},
         surface::{Role, ShownState},
     },
 };
@@ -32,6 +32,7 @@ use crate::{
 pub(crate) const LAYER_SHELL_VERSION: u32 = 4;
 
 pub(crate) const CAPTURE_NAMESPACE: &str = "crowbaros-capture";
+const CAPTURE_NOTICE_NAMESPACE: &str = "crowbaros-capture-notice";
 
 use zwlr_layer_surface_v1::anchor as edge;
 
@@ -79,11 +80,23 @@ impl State {
                 _ => unreachable!("the dispatch checked the argument's interface"),
             },
             // Default `None` output to the summon/first output; close immediately if none exist.
-            None if namespace == CAPTURE_NAMESPACE => self
-                .screenshot_output
-                .take()
-                .filter(|number| self.outputs().iter().any(|output| output.number == *number))
-                .unwrap_or(0),
+            None if namespace == CAPTURE_NAMESPACE => match self.screenshot_output {
+                Some(ScreenshotOutput::Capture(number))
+                    if self.outputs().iter().any(|output| output.number == number) =>
+                {
+                    self.screenshot_output = Some(ScreenshotOutput::Preview(number));
+                    number
+                }
+                _ => 0,
+            },
+            None if namespace == CAPTURE_NOTICE_NAMESPACE => match self.screenshot_output.take() {
+                Some(ScreenshotOutput::Preview(number) | ScreenshotOutput::Capture(number)) => self
+                    .outputs()
+                    .iter()
+                    .find(|output| output.number == number)
+                    .map_or(0, |output| output.number),
+                None => self.output_for_new_window().unwrap_or(0),
+            },
             None if namespace == crate::agent::AGENT_NAMESPACE => self.output_for_agent_surface().unwrap_or(0),
             None if namespace == crate::agent::MARK_NAMESPACE => self.output_for_mark_overlay().unwrap_or(0),
             None if namespace == crate::clipboard::QUOTE_NAMESPACE
@@ -515,7 +528,7 @@ mod tests {
     };
 
     #[test]
-    fn the_layers_fulcrum_knows_by_name_are_the_four_written_once() {
+    fn the_layers_fulcrum_knows_by_name_match_the_shared_list() {
         let written = parse_object(include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/tests/fixtures/shell-layers/namespaces.json"
@@ -526,6 +539,7 @@ mod tests {
             ("mark", MARK_NAMESPACE),
             ("lock", LOCK_NAMESPACE),
             ("capture", CAPTURE_NAMESPACE),
+            ("capture_notice", CAPTURE_NOTICE_NAMESPACE),
             ("quote", QUOTE_NAMESPACE),
             ("quote_landing", QUOTE_LANDING_NAMESPACE),
         ]

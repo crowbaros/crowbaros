@@ -29,6 +29,17 @@ def captures(session, theme):
         session.key(*chord)
         session.wait('screenshot overlay opens', lambda: 'SHELL screenshot open=true' in session.shell_log()[offset:])
 
+    def drag(x1, y1, x2, y2, evidence=None):
+        session.qmp.pointer(x1 / 1280, y1 / 960)
+        session.button(True)
+        try:
+            session.qmp.pointer(x2 / 1280, y2 / 960)
+            if evidence:
+                time.sleep(.25)
+                session.capture(f'screenshot-{theme}-{evidence}')
+        finally:
+            session.button(False)
+
     def files():
         return set(json.loads(session.python(
             f'from pathlib import Path; import json; print(json.dumps(sorted(p.name for p in '
@@ -66,14 +77,27 @@ print(hashlib.sha256(p.stdout).hexdigest())
     session.check('cancelling creates no screenshot', files() == before)
 
     opened('meta_l', 'shift', 's')
-    session.qmp.pointer(240/1280, 180/960)
-    session.button(True)
-    session.qmp.pointer(600/1280, 420/960)
-    session.button(False)
-    time.sleep(.25)
-    session.capture(f'screenshot-{theme}-region-overlay')
-    session.key('ret')
+    drag(240, 180, 600, 420, 'region-overlay')
     saved(before, (360, 240), 'region', tolerance=1)
+
+    before = files()
+    opened('meta_l', 'ctrl', 'alt', 'c')
+    session.key('e')
+    offset = len(session.shell_log())
+    drag(240, 180, 600, 420)
+    session.wait('the screenshot editor opens', lambda: 'SHELL screenshot edit=true' in session.shell_log()[offset:])
+    session.check('editing first leaves no unedited file', files() == before)
+    session.key('d')
+    drag(600, 440, 680, 520)
+    session.key('ctrl', 'z')
+    session.key('ctrl', 'shift', 'z')
+    time.sleep(.25)
+    session.capture(f'screenshot-{theme}-editor')
+    session.key('ret')
+    edited = saved(before, (360, 240), 'edited', tolerance=1)
+    width, height, rows = guest.png_pixels(edited)
+    center = b''.join(row[3 * (width//2 - 16):3 * (width//2 + 16)] for row in rows[height//2 - 16:height//2 + 16])
+    session.check('redo restores a solid black redaction in the exported PNG', center == bytes(32 * 32 * 3))
 
     target = session.ask_framed('/run/crowbar-trusted/compositor/control', '{"op":"prepare_screenshot"}', user='crowbar-shell')
     before = files()

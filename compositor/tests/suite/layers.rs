@@ -442,6 +442,44 @@ fn an_exclusive_overlay_precedes_a_top_layer_and_defers_new_window_focus() {
 }
 
 #[test]
+fn the_editor_gets_the_keyboard_back_after_the_launcher_or_clipboard_picker_closes() {
+    use crowbar_probe::KeyEvent::{Enter, Leave};
+
+    let compositor = Compositor::start();
+    let mut control = common::control::Control::connect(&compositor);
+    let mut editor = compositor.shell();
+    let mut popover = compositor.shell();
+    editor.listen_to_keyboard().unwrap();
+    popover.listen_to_keyboard().unwrap();
+    assert!(
+        control
+            .ask(r#"{"op":"prepare_screenshot"}"#)
+            .contains(r#""reply":"screenshot""#)
+    );
+    let request = LayerRequest {
+        namespace: "crowbaros-capture",
+        layer: OVERLAY,
+        anchor: TOP | BOTTOM | LEFT | RIGHT,
+        size: (0, 0),
+        exclusive_zone: -1,
+        keyboard: EXCLUSIVE,
+    };
+    editor.open_layer(request, 0xff55_3322).unwrap();
+    assert_eq!(editor.take_keys().unwrap(), [Enter { keys: vec![] }]);
+    for namespace in ["crowbaros-launcher", "crowbaros-picker"] {
+        let layer = popover
+            .open_layer(LayerRequest { namespace, ..request }, 0xff55_6677)
+            .unwrap();
+        assert_eq!(popover.take_keys().unwrap(), [Enter { keys: vec![] }]);
+        assert_eq!(editor.take_keys().unwrap(), [Leave]);
+        popover.show(layer.surface, None).unwrap();
+        popover.roundtrip().unwrap();
+        assert_eq!(popover.take_keys().unwrap(), [Leave]);
+        assert_eq!(editor.take_keys().unwrap(), [Enter { keys: vec![] }]);
+    }
+}
+
+#[test]
 fn screenshot_layer_stays_on_its_prepared_fractionally_scaled_output() {
     let compositor = Compositor::start();
     compositor.with(|state| {
@@ -471,6 +509,28 @@ fn screenshot_layer_stays_on_its_prepared_fractionally_scaled_output() {
         )
         .unwrap();
     assert_eq!(overlay.size, (720, 480));
+    shell
+        .request(overlay.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
+        .unwrap();
+    let preview = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-capture-notice",
+                layer: OVERLAY,
+                anchor: BOTTOM | RIGHT,
+                size: (368, 82),
+                exclusive_zone: -1,
+                keyboard: 0,
+            },
+            0xff66aaee,
+        )
+        .unwrap();
+    assert_eq!(preview.size, (368, 82));
+    let secondary = compositor.screen(1);
+    assert_eq!(
+        secondary.pixel(secondary.width - 5, secondary.height - 5),
+        Some(0xff66aaee)
+    );
 }
 
 #[test]

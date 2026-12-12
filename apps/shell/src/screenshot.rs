@@ -1,38 +1,48 @@
 // SPDX-License-Identifier: MIT
-//! The person's screenshot overlay. Capture precedes mapping the layer, so
-//! every selection is made against the same pixels and excludes its controls.
-use std::{process::Command, sync::Arc, time::Duration};
+mod band;
+mod document;
+mod editor;
+mod input;
+mod lettering;
+mod notice;
+mod picker;
+mod raster;
+mod view;
 
-use crate::capture::{FrozenOutput, Selection};
-use crate::compositor::Target;
-use crate::{
-    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    ui::{CAPTURE_LAYER, Close, Open, layer, with_margin},
-};
+#[cfg(test)]
+mod tests;
+
+use std::{process::Command, sync::Arc};
+
 use anyhow::{Context as _, Result, ensure};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
+use image::RgbaImage;
 
-impl Target {
-    fn window_at(&self, (x, y): (f64, f64)) -> Option<Selection> {
-        self.windows.iter().find_map(|&[l, t, w, h]| {
-            let (l, t, r, b) = (
-                f64::from(l),
-                f64::from(t),
-                f64::from(l) + f64::from(w),
-                f64::from(t) + f64::from(h),
-            );
-            (x >= l && y >= t && x < r && y < b).then_some(Selection::Window {
-                top_left: (l, t),
-                bottom_right: (r, b),
-            })
-        })
-    }
+use crate::{
+    capture::{self, FrozenOutput, LastRegion, Selection},
+    compositor::Target,
+    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    ui::{CAPTURE_LAYER, layer},
+};
+
+use document::Document;
+use editor::Editor;
+pub(crate) use notice::close_notice;
+use notice::{Saved, notice};
+use picker::Picker;
+
+fn preview(image: RgbaImage) -> Result<Arc<RenderImage>> {
+    crowbar_ui::render_image_from_rgba(image.width(), image.height(), image.into_raw()).context("Empty screenshot")
+}
+
+enum Source {
+    Display(Target, Arc<FrozenOutput>),
+    Preview(Box<Saved>),
 }
 
 struct Frame {
-    target: Target,
+    source: Source,
     preview: Arc<RenderImage>,
-    frozen: Arc<FrozenOutput>,
 }
 
 impl Frame {
@@ -46,28 +56,61 @@ impl Frame {
         ensure!(result.status.success(), "Could not capture the display");
         let rgba = image::load_from_memory_with_format(&result.stdout, image::ImageFormat::Png)?.into_rgba8();
         drop(result);
-        let (width, height) = rgba.dimensions();
-        let preview =
-            crowbar_ui::render_image_from_rgba(width, height, rgba.as_raw().clone()).context("Empty display")?;
+        Self::from_pixels(target, rgba)
+    }
+
+    fn from_pixels(target: Target, rgba: RgbaImage) -> Result<Self> {
+        let preview = preview(rgba.clone())?;
         let frozen =
             FrozenOutput::new(rgba, (f64::from(target.width), f64::from(target.height))).context("Empty display")?;
         Ok(Self {
-            target,
+            source: Source::Display(target, Arc::new(frozen)),
             preview,
-            frozen: Arc::new(frozen),
         })
+    }
+
+    fn edit(previous: Box<Saved>) -> Result<Self> {
+        let image = previous.document.picture.render()?;
+        Ok(Self {
+            source: Source::Preview(previous),
+            preview: preview(Arc::unwrap_or_clone(image))?,
+        })
+    }
+}
+
+fn overlay(model: &Model) -> Option<WindowHandle<Overlay>> {
+    model
+        .screenshot_editor
+        .as_ref()
+        .and_then(AnyWindowHandle::downcast)
+        .or_else(|| model.popover())
+}
+
+pub(crate) fn close_editor(model: &Entity<Model>, cx: &mut App) {
+    if let Some(editor) = model.update(cx, |m, _| m.screenshot_editor.take())
+        && let Some(view) = editor.downcast::<Overlay>()
+    {
+        let _ = view.update(cx, Overlay::close);
     }
 }
 
 pub(crate) fn start(model: &Entity<Model>, cx: &mut App) {
     let m = model.read(cx);
-    if m.snapshot.locked
-        || m.pending_screenshot.is_some()
-        || m.popover::<Overlay>().is_some_and(|view| view.read(cx).is_ok())
+    if m.snapshot.locked || m.pending_screenshot.is_some() {
+        return;
+    }
+    if let Some(overlay) = overlay(m)
+        && let Ok(view) = overlay.read(cx)
     {
+        if !view.busy && matches!(view.screen, Screen::Pick(..)) {
+            close_active_popover(model, cx);
+        }
         return;
     }
     let compositor = m.compositor.clone();
+    if m.screenshot_editor.is_some() {
+        model.update(cx, |m, _| m.screenshot_editor = None);
+    }
     close_active_popover(model, cx);
     close_notice(model, cx);
     let work = cx
@@ -90,28 +133,27 @@ pub(crate) fn start(model: &Entity<Model>, cx: &mut App) {
     model.update(cx, |m, _| m.pending_screenshot = Some(task));
 }
 
-#[derive(Clone, Copy, PartialEq)]
-enum Mode {
-    Region,
-    Window,
-    Display,
+enum Screen {
+    Pick(Picker, Arc<FrozenOutput>),
+    Edit(Box<Editor>),
 }
 
 pub(crate) struct Overlay {
     model: Entity<Model>,
-    frame: Frame,
+    screen: Screen,
+    previous: Option<Box<Saved>>,
+    preview: Arc<RenderImage>,
     focus: FocusHandle,
-    mode: Mode,
-    start: Option<(f64, f64)>,
-    pointer: (f64, f64),
-    region_end: Option<(f64, f64)>,
-    dragging: bool,
+    help: bool,
     busy: bool,
-    error: bool,
+    error: Option<&'static str>,
+    rendering: bool,
+    dirty: bool,
 }
 
 fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
     let owner = model.clone();
+    let editing = matches!(frame.source, Source::Preview(_));
     let view = cx.open_window(
         layer(
             CAPTURE_LAYER,
@@ -125,21 +167,34 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
         move |w, cx| {
             let focus = cx.focus_handle();
             w.focus(&focus, cx);
+            let (screen, previous) = match frame.source {
+                Source::Display(target, frozen) => {
+                    let pointer = coords(&target, w.mouse_position(), w);
+                    (Screen::Pick(Picker::new(target, pointer), frozen), None)
+                }
+                Source::Preview(saved) => (Screen::Edit(Box::new(Editor::new(saved.document.clone()))), Some(saved)),
+            };
             cx.new(|_| Overlay {
                 model: owner,
-                frame,
+                screen,
+                previous,
+                preview: frame.preview,
                 focus,
-                mode: Mode::Region,
-                start: None,
-                pointer: coords(w.mouse_position()),
-                region_end: None,
-                dragging: false,
+                help: false,
                 busy: false,
-                error: false,
+                error: None,
+                rendering: false,
+                dirty: false,
             })
         },
     )?;
-    model.update(cx, |m, _| m.active_popover = Some(ActivePopover::new(view)));
+    model.update(cx, |m, _| {
+        if editing {
+            m.screenshot_editor = Some(view.into());
+        } else {
+            m.active_popover = Some(ActivePopover::new(view));
+        }
+    });
     log::info!("SHELL screenshot open=true");
     Ok(())
 }
@@ -147,372 +202,227 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
 impl Popover for Overlay {
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
-        cx.drop_image(self.frame.preview.clone(), Some(w));
+        self.model.update(cx, |m, _| {
+            if m.screenshot_editor == Some(w.window_handle()) {
+                m.screenshot_editor = None;
+            }
+        });
+        cx.drop_image(self.preview.clone(), Some(w));
         w.remove_window();
         log::info!("SHELL screenshot open=false");
     }
 }
 
-impl Overlay {
-    fn selection(&self) -> Option<Selection> {
-        match self.mode {
-            Mode::Display => Some(Selection::Display),
-            Mode::Window => self.frame.target.window_at(self.pointer),
-            Mode::Region => Some(Selection::Region {
-                start: self.start?,
-                end: self.region_end?,
-            }),
-        }
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Draft,
+    Copy,
+    Save,
+    Both,
+}
+
+impl Saved {
+    fn encode(document: Document) -> Result<Self> {
+        let pixels = document.picture.render()?;
+        let image = Arc::new(Image::from_bytes(ImageFormat::Png, capture::png(&pixels)?));
+        let (width, height) = pixels.dimensions();
+        let scale = (160. / f64::from(width)).min(112. / f64::from(height)).min(1.);
+        let fit = |n| (f64::from(n) * scale).round().max(1.) as u32;
+        let thumbnail = preview(image::imageops::thumbnail(&*pixels, fit(width), fit(height)))?;
+        Ok(Self {
+            document,
+            image,
+            thumbnail,
+            name: None,
+            copied: None,
+        })
     }
-    fn confirm(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(selection) = self.selection() else {
+
+    fn copy(&mut self, cx: &mut App) {
+        let revision = cx.clipboard_revision();
+        cx.write_to_clipboard(ClipboardItem::new_image(&self.image));
+        self.copied = Some(cx.clipboard_revision() != revision || cx.clipboard_mime_types().is_none());
+    }
+}
+
+impl Overlay {
+    fn active(&self, w: &Window, cx: &App) -> bool {
+        let model = self.model.read(cx);
+        !model.snapshot.locked && overlay(model).is_some_and(|window| *window == w.window_handle())
+    }
+
+    fn edit(&mut self, document: Document, image: Arc<RenderImage>, w: &mut Window, cx: &mut Context<Self>) {
+        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
+        self.model
+            .update(cx, |m, _| m.screenshot_editor = Some(w.window_handle()));
+        self.screen = Screen::Edit(Box::new(Editor::new(document)));
+        self.replace_preview(image, w, cx);
+        log::info!("SHELL screenshot edit=true");
+    }
+
+    fn capture(&mut self, selection: Selection, w: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Pick(picker, frozen) = &self.screen else {
             return;
         };
-        if self.busy || self.model.read(cx).snapshot.locked || self.frame.frozen.pixel_rect(selection).is_none() {
+        if self.busy || !self.active(w, cx) || frozen.pixel_rect(selection).is_none() {
             return;
         }
+        if matches!(selection, Selection::Region { .. }) {
+            self.model.update(cx, |m, _| {
+                m.last_region = Some(LastRegion {
+                    output: picker.target.output.clone(),
+                    size: (picker.target.width, picker.target.height),
+                    selection,
+                });
+            });
+        }
+        let frozen = frozen.clone();
+        let annotate = picker.annotate;
+        let scale = (picker.target.scale_120 as f32 / 120.).clamp(0.25, 4.);
         self.busy = true;
-        self.error = false;
+        self.error = None;
         cx.notify();
-        let frame = self.frame.frozen.clone();
-        let launcher = self.model.read(cx).launcher_client.clone();
         let work = cx.background_executor().spawn(async move {
-            let png = frame.png(selection)?.context("Empty selection")?;
-            let name = launcher.save_screenshot(&png)?;
-            anyhow::Ok((name, png))
+            let document = Document::new(frozen.pixels(selection).context("Empty selection")?, scale);
+            let image = annotate
+                .then(|| preview((*document.picture.source).clone()))
+                .transpose()?;
+            anyhow::Ok((document, image))
         });
         cx.spawn_in(w, async move |view, cx| {
             let result = work.await;
-            let _ = view.update_in(cx, |view, w, cx| match result {
-                Ok((name, png)) => {
-                    cx.write_to_clipboard(ClipboardItem::new_image(&Image::from_bytes(ImageFormat::Png, png)));
-                    view.close(w, cx);
-                    notice(&view.model, Some(name), cx);
+            let _ = view.update_in(cx, |view, w, cx| {
+                if !view.active(w, cx) {
+                    return;
                 }
-                Err(err) => {
-                    log::warn!("Saving screenshot: {err}");
-                    view.busy = false;
-                    view.error = true;
-                    cx.notify();
+                view.busy = false;
+                match result {
+                    Ok((document, Some(image))) => view.edit(document, image, w, cx),
+                    Ok((document, None)) => view.publish(document, Output::Both, w, cx),
+                    Err(_) => {
+                        view.error = Some("Could not prepare the selection. Try again.");
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn publish(&mut self, document: Document, output: Output, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy || !self.active(w, cx) {
+            return;
+        }
+        self.busy = true;
+        self.error = None;
+        cx.notify();
+        let selection =
+            matches!(self.screen, Screen::Pick(..)).then(|| (document.picture.source.clone(), document.scale));
+        let encode = cx.background_executor().spawn(async move { Saved::encode(document) });
+        cx.spawn_in(w, async move |view, cx| {
+            let mut result = encode.await;
+            if matches!(output, Output::Save | Output::Both)
+                && let Ok(mut saved) = result
+            {
+                let Ok(Some(launcher)) = view.update_in(cx, |view, w, cx| {
+                    view.active(w, cx).then(|| view.model.read(cx).launcher_client.clone())
+                }) else {
+                    return;
+                };
+                result = cx
+                    .background_executor()
+                    .spawn(async move {
+                        saved.name = Some(launcher.save_screenshot(&saved.image.bytes)?);
+                        anyhow::Ok(saved)
+                    })
+                    .await;
+            }
+            let recovery = if result.is_err()
+                && let Some((pixels, scale)) = selection
+            {
+                cx.background_executor()
+                    .spawn(async move { Some((preview((*pixels).clone()).ok()?, Document::new(pixels, scale))) })
+                    .await
+            } else {
+                None
+            };
+            let _ = view.update_in(cx, |view, w, cx| {
+                if !view.active(w, cx) {
+                    return;
+                }
+                match result {
+                    Ok(mut saved) => {
+                        if matches!(output, Output::Copy | Output::Both) {
+                            saved.copy(cx);
+                        }
+                        view.close(w, cx);
+                        notice(&view.model, Some(saved), cx);
+                    }
+                    Err(err) => {
+                        log::warn!("Exporting screenshot: {err}");
+                        view.busy = false;
+                        if let Some((image, document)) = recovery {
+                            view.edit(document, image, w, cx);
+                        }
+                        view.error = Some(match output {
+                            Output::Copy => "Could not copy. Try again.",
+                            Output::Draft => "Could not keep the edit. Try again.",
+                            Output::Save | Output::Both => "Could not save. Retry or choose Copy.",
+                        });
+                        cx.notify();
+                    }
+                }
+            });
+        })
+        .detach();
+    }
+
+    fn replace_preview(&mut self, image: Arc<RenderImage>, w: &mut Window, cx: &mut Context<Self>) {
+        cx.drop_image(std::mem::replace(&mut self.preview, image), Some(w));
+        cx.notify();
+    }
+
+    fn redraw(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let Screen::Edit(editor) = &self.screen else { return };
+        cx.notify();
+        if self.rendering {
+            self.dirty = true;
+            return;
+        }
+        self.rendering = true;
+        self.dirty = false;
+        let picture = editor.picture().clone();
+        let work = cx
+            .background_executor()
+            .spawn(async move { preview(Arc::unwrap_or_clone(picture.render()?)) });
+        cx.spawn_in(w, async move |view, cx| {
+            let result = work.await;
+            let _ = view.update_in(cx, |view, w, cx| {
+                if !view.active(w, cx) {
+                    return;
+                }
+                view.rendering = false;
+                match result {
+                    Ok(image) => view.replace_preview(image, w, cx),
+                    Err(_) => {
+                        view.error = Some("Could not draw the edit. Undo and try again.");
+                        cx.notify();
+                    }
+                }
+                if view.dirty {
+                    view.redraw(w, cx);
                 }
             });
         })
         .detach();
     }
 }
-fn coords(p: Point<Pixels>) -> (f64, f64) {
-    (f64::from(f32::from(p.x)), f64::from(f32::from(p.y)))
-}
 
-impl Render for Overlay {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.model.read(cx).palette();
-        let target = &self.frame.target;
-        let (width, height) = (target.width as f32, target.height as f32);
-        let selected = self.selection();
-        let bounds = selected.map(|s| match s {
-            Selection::Display => (0., 0., width, height),
-            Selection::Window {
-                top_left: start,
-                bottom_right: end,
-            }
-            | Selection::Region { start, end } => (
-                (start.0.min(end.0) as f32).clamp(0., width),
-                (start.1.min(end.1) as f32).clamp(0., height),
-                (start.0.max(end.0) as f32).clamp(0., width),
-                (start.1.max(end.1) as f32).clamp(0., height),
-            ),
-        });
-        let (l, t, r, b) = bounds.unwrap_or((0., 0., 0., 0.));
-        let rect = |x, y, w, h| div().absolute().left(px(x)).top(px(y)).w(px(w)).h(px(h));
-        let size = selected.and_then(|s| self.frame.frozen.pixel_rect(s));
-        let label = if self.busy {
-            "Saving…".into()
-        } else if self.error {
-            "Could not save. Try again.".into()
-        } else if let Some(size) = size {
-            format!("{} × {} px", size.width, size.height)
-        } else {
-            match self.mode {
-                Mode::Region => "Drag to select",
-                Mode::Window => "Point at a window",
-                Mode::Display => "Display",
-            }
-            .into()
-        };
-        div()
-            .id("screenshot")
-            .size_full()
-            .relative()
-            .overflow_hidden()
-            .track_focus(&self.focus)
-            .key_context("Screenshot")
-            .on_action(cx.listener(|s, _: &Close, w, cx| {
-                if !s.busy {
-                    s.close(w, cx);
-                }
-            }))
-            .on_action(cx.listener(|s, _: &Open, w, cx| s.confirm(w, cx)))
-            .on_key_down(cx.listener(|s, event: &KeyDownEvent, _, cx| {
-                let mode = match event.keystroke.key.as_str() {
-                    "r" => Mode::Region,
-                    "w" => Mode::Window,
-                    "d" => Mode::Display,
-                    _ => return,
-                };
-                if !s.busy {
-                    s.mode = mode;
-                    s.dragging = false;
-                    cx.notify();
-                }
-            }))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|s, e: &MouseDownEvent, w, cx| {
-                    if s.busy {
-                        return;
-                    }
-                    s.pointer = coords(e.position);
-                    if s.mode == Mode::Region {
-                        if let (Some(a), Some(b)) = (s.start, s.region_end)
-                            && (a.0.min(b.0)..a.0.max(b.0)).contains(&s.pointer.0)
-                            && (a.1.min(b.1)..a.1.max(b.1)).contains(&s.pointer.1)
-                        {
-                            s.confirm(w, cx);
-                            return;
-                        }
-                        s.start = Some(s.pointer);
-                        s.region_end = s.start;
-                        s.dragging = true;
-                    } else {
-                        s.confirm(w, cx);
-                    }
-                    cx.notify();
-                }),
-            )
-            .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, _, cx| {
-                if s.busy {
-                    return;
-                }
-                s.pointer = coords(e.position);
-                if s.dragging {
-                    s.region_end = Some(s.pointer);
-                }
-                if s.dragging || s.mode == Mode::Window {
-                    cx.notify();
-                }
-            }))
-            .on_mouse_up(
-                MouseButton::Left,
-                cx.listener(|s, e: &MouseUpEvent, _, cx| {
-                    if s.dragging {
-                        s.region_end = Some(coords(e.position));
-                        s.dragging = false;
-                        cx.notify();
-                    }
-                }),
-            )
-            .child(
-                img(self.frame.preview.clone())
-                    .absolute()
-                    .size_full()
-                    .object_fit(ObjectFit::Fill),
-            )
-            .children(
-                [
-                    (0., 0., width, t),
-                    (0., b, width, height - b),
-                    (0., t, l, b - t),
-                    (r, t, width - r, b - t),
-                ]
-                .into_iter()
-                .map(|(x, y, w, h)| rect(x, y, w, h).bg(rgba(0x080d1270))),
-            )
-            .when(size.is_some(), |el| {
-                el.child(rect(l, t, r - l, b - t).border_2().border_color(rgb(p.accent)))
-            })
-            .child(
-                div()
-                    .absolute()
-                    .top(px(18.))
-                    .left_0()
-                    .w_full()
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .id("capture-controls")
-                            .flex()
-                            .items_center()
-                            .gap(px(5.))
-                            .p(px(6.))
-                            .rounded(px(10.))
-                            .bg(rgb(p.canvas))
-                            .text_color(rgb(p.text))
-                            .text_size(px(13.))
-                            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                            .children(
-                                [
-                                    (Mode::Region, "Region"),
-                                    (Mode::Window, "Window"),
-                                    (Mode::Display, "Display"),
-                                ]
-                                .into_iter()
-                                .map(|(mode, name)| {
-                                    div()
-                                        .id(name)
-                                        .px(px(10.))
-                                        .py(px(5.))
-                                        .rounded(px(6.))
-                                        .cursor_pointer()
-                                        .when(self.mode == mode, |el| {
-                                            el.bg(rgb(p.accent)).text_color(rgb(p.on_accent))
-                                        })
-                                        .child(name)
-                                        .on_click(cx.listener(move |s, _, _, cx| {
-                                            if !s.busy {
-                                                s.mode = mode;
-                                                s.dragging = false;
-                                                cx.notify();
-                                            }
-                                        }))
-                                }),
-                            )
-                            .child(div().px(px(8.)).text_color(rgb(p.muted)).child(label))
-                            .child(
-                                div()
-                                    .id("capture-confirm")
-                                    .px(px(8.))
-                                    .cursor_pointer()
-                                    .child("Capture")
-                                    .on_click(cx.listener(|s, _, w, cx| s.confirm(w, cx))),
-                            )
-                            .child(
-                                div()
-                                    .id("capture-cancel")
-                                    .px(px(8.))
-                                    .cursor_pointer()
-                                    .child("Cancel")
-                                    .on_click(cx.listener(|s, _, w, cx| {
-                                        if !s.busy {
-                                            s.close(w, cx);
-                                        }
-                                    })),
-                            ),
-                    ),
-            )
-    }
-}
-
-pub(crate) struct Notice {
-    model: Entity<Model>,
-    name: Option<String>,
-}
-
-impl Render for Notice {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.model.read(cx).palette();
-        div()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap(px(14.))
-            .rounded(px(10.))
-            .bg(rgb(p.canvas))
-            .text_color(rgb(p.text))
-            .text_size(px(14.))
-            .child(if self.name.is_some() {
-                "Screenshot saved"
-            } else {
-                "Could not capture display"
-            })
-            .when_some(self.name.clone(), |el, name| {
-                el.child(
-                    div()
-                        .id("open-screenshot")
-                        .cursor_pointer()
-                        .text_color(rgb(p.accent))
-                        .child("Open")
-                        .on_click(cx.listener(move |s, _, w, cx| {
-                            let launcher = s.model.read(cx).launcher_client.clone();
-                            let name = name.clone();
-                            cx.background_executor()
-                                .spawn(async move {
-                                    if let Err(e) = launcher.open_screenshot(&name) {
-                                        log::warn!("Opening screenshot: {e}");
-                                    }
-                                })
-                                .detach();
-                            s.model.update(cx, |m, _| m.screenshot_notice = None);
-                            w.remove_window();
-                        })),
-                )
-            })
-    }
-}
-
-pub(crate) fn close_notice(model: &Entity<Model>, cx: &mut App) {
-    if let Some(view) = model.update(cx, |m, _| m.screenshot_notice.take()) {
-        let _ = view.update(cx, |_, w, _| w.remove_window());
-    }
-}
-fn notice(model: &Entity<Model>, name: Option<String>, cx: &mut App) {
-    close_notice(model, cx);
-    let owner = model.clone();
-    let Ok(view) = cx.open_window(
-        with_margin(
-            layer(
-                "capture-notice",
-                Layer::Overlay,
-                Anchor::BOTTOM,
-                260.,
-                44.,
-                Some(-1.),
-                KeyboardInteractivity::None,
-            ),
-            (px(0.), px(0.), px(78.), px(0.)),
-        ),
-        move |_, cx| cx.new(|_| Notice { model: owner, name }),
-    ) else {
-        return;
+fn coords(target: &Target, p: Point<Pixels>, w: &Window) -> (f64, f64) {
+    let size = input::window_size(w);
+    let logical = |value: Pixels, extent: f32, output: i32| {
+        let output = f64::from(output);
+        (f64::from(f32::from(value)) * output / f64::from(extent.max(1.))).clamp(0., output)
     };
-    model.update(cx, |m, _| m.screenshot_notice = Some(view.into()));
-    let model = model.clone();
-    cx.spawn(async move |cx| {
-        cx.background_executor().timer(Duration::from_secs(5)).await;
-        cx.update(|cx| {
-            if model.read(cx).screenshot_notice == Some(view.into()) {
-                close_notice(&model, cx);
-            }
-        });
-    })
-    .detach();
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{Selection, Target};
-    #[test]
-    fn hover_picks_the_frontmost_window_and_excludes_its_far_edges() {
-        let t = Target {
-            output: "Virtual-1".into(),
-            width: 800,
-            height: 600,
-            scale_120: 150,
-            windows: vec![[20, 20, 100, 80], [0, 0, 200, 200]],
-        };
-        assert!(matches!(
-            t.window_at((20., 20.)),
-            Some(Selection::Window {
-                top_left: (20., 20.),
-                ..
-            })
-        ));
-        assert!(matches!(
-            t.window_at((120., 20.)),
-            Some(Selection::Window { top_left: (0., 0.), .. })
-        ));
-        assert!(t.window_at((300., 80.)).is_none());
-    }
+    (logical(p.x, size.x, target.width), logical(p.y, size.y, target.height))
 }

@@ -11,7 +11,7 @@ use crate::{
         connections::PathListener,
         globals::Globals,
         ids::{BufferId, ClientId, PoolId, PositionerId, RegionId, SurfaceId},
-        layer::LayerSurface,
+        layer::{LayerSurface, ScreenshotOutput},
         output::Output,
         redraw::{Redraw, Redraws, monotonic_ns, output_period_ns},
         scene::Scene,
@@ -130,7 +130,7 @@ pub struct State {
     pub(crate) usable: HashMap<u64, crate::geometry::Rect>,
     pub(crate) seat: crate::model::seat::Seat,
     /// Output reserved for the shell's next screenshot overlay.
-    pub(crate) screenshot_output: Option<u64>,
+    pub(crate) screenshot_output: Option<ScreenshotOutput>,
     /// What is kept for the Agent's surface (see `agent.rs`).
     pub(crate) agent: crate::model::agent::Agent,
     /// The workspace showing.

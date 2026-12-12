@@ -1242,7 +1242,7 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
 | [`root-helper-ask/`](../compositor/tests/fixtures/root-helper-ask/README.md) | Every message of the root helper's ask channel | `crowbar-helpers`, `crowbar-ipc` |
 | [`unlock-authority/`](../compositor/tests/fixtures/unlock-authority/README.md) | `lock`, `unlock`, and a refusal | `crowbar-helpers` |
 | [`shell-control/`](../compositor/tests/fixtures/shell-control/README.md) | Every request, reply, and event of the shell's control channel | The shell |
-| [`shell-layers/`](../compositor/tests/fixtures/shell-layers/README.md) | The names of the four layers Fulcrum treats apart | The shell |
+| [`shell-layers/`](../compositor/tests/fixtures/shell-layers/README.md) | The names of the layers Fulcrum treats apart | The shell |
 | [`app-ids/`](../compositor/tests/fixtures/app-ids/README.md) | The two app IDs Fulcrum treats apart | The shell, Lever Settings |
 | [`tree-limits/`](../compositor/tests/fixtures/tree-limits/README.md) | The limits on the text of a node in a window's tree | `crowbar-lever` |
 | [`ctrl-alt-del/`](../compositor/tests/fixtures/ctrl-alt-del/README.md) | The one line Ctrl+Alt+Del sends | `crowbar-helpers` |

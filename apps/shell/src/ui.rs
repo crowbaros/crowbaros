@@ -23,6 +23,7 @@ pub(crate) const AGENT_LAYER: &str = "agent";
 pub(crate) const MARK_LAYER: &str = "mark";
 pub(crate) const LOCK_LAYER: &str = "lock";
 pub(crate) const CAPTURE_LAYER: &str = "capture";
+pub(crate) const CAPTURE_NOTICE_LAYER: &str = "capture-notice";
 pub(crate) const QUOTE_LAYER: &str = "global-quote";
 pub(crate) const QUOTE_LANDING_LAYER: &str = "quote-landing";
 
@@ -51,6 +52,19 @@ impl AssetSource for Assets {
             "file" => include_bytes!("../assets/file.svg"),
             "image" => include_bytes!("../assets/image.svg"),
             "quote" => include_bytes!("../assets/quote.svg"),
+            "line" => include_bytes!("../assets/line.svg"),
+            "ellipse" => include_bytes!("../assets/ellipse.svg"),
+            "rectangle" => include_bytes!("../assets/rectangle.svg"),
+            "highlight" => include_bytes!("../assets/highlight.svg"),
+            "number" => include_bytes!("../assets/number.svg"),
+            "redact" => include_bytes!("../assets/redact.svg"),
+            "text" => include_bytes!("../assets/text.svg"),
+            "crop" => include_bytes!("../assets/crop.svg"),
+            "cut" => include_bytes!("../assets/cut.svg"),
+            "sample" => include_bytes!("../assets/sample.svg"),
+            "spotlight" => include_bytes!("../assets/spotlight.svg"),
+            "undo" => include_bytes!("../assets/undo.svg"),
+            "redo" => include_bytes!("../assets/redo.svg"),
             "pencil" => include_bytes!("../assets/pencil.svg"),
             "more" => include_bytes!("../assets/more.svg"),
             "check" => include_bytes!("../assets/check.svg"),
@@ -224,7 +238,10 @@ mod key_tests {
 
 #[cfg(test)]
 mod layer_tests {
-    use super::{AGENT_LAYER, CAPTURE_LAYER, LOCK_LAYER, MARK_LAYER, QUOTE_LANDING_LAYER, QUOTE_LAYER, layer};
+    use super::{
+        AGENT_LAYER, CAPTURE_LAYER, CAPTURE_NOTICE_LAYER, LOCK_LAYER, MARK_LAYER, QUOTE_LANDING_LAYER, QUOTE_LAYER,
+        layer,
+    };
     use gpui::{
         WindowKind,
         layer_shell::{Anchor, KeyboardInteractivity, Layer},
@@ -259,6 +276,7 @@ mod layer_tests {
             ("mark", MARK_LAYER),
             ("lock", LOCK_LAYER),
             ("capture", CAPTURE_LAYER),
+            ("capture_notice", CAPTURE_NOTICE_LAYER),
             ("quote", QUOTE_LAYER),
             ("quote_landing", QUOTE_LANDING_LAYER),
         ]

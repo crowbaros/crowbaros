@@ -21,6 +21,8 @@ gpui = { workspace = true }
 gpui_platform = { workspace = true }
 anyhow = "1"
 chrono = { workspace = true }
+cosmic-text = { version = "0.19", default-features = false, features = ["std", "swash"] }
+tiny-skia = { version = "0.12", default-features = false, features = ["std", "simd"] }
 env_logger = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true }
