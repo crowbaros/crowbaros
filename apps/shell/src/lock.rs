@@ -491,6 +491,7 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
         m.pending_screenshot = None;
         m.last_region = None;
     });
+    crate::screenshot::close_editor(model, cx);
     crate::screenshot::close_notice(model, cx);
     crate::global_quote::close_landing_pill(model, cx);
     close_active_popover(model, cx);

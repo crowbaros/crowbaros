@@ -315,6 +315,9 @@ impl Editor {
             let factor = if up { 1.1 } else { 1. / 1.1 };
             if (up && rect.width().max(rect.height()) < 32_768.) || (!up && rect.width().max(rect.height()) > 3.) {
                 mark.scale(center, Point::from_xy(factor, factor));
+                if *mark == self.document.picture.layers[index] {
+                    return;
+                }
                 if let Some(at) = wheel {
                     self.document.adjust(picture, Adjustment::Wheel { index, at });
                 } else {

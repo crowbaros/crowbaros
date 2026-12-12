@@ -78,12 +78,28 @@ impl Frame {
     }
 }
 
+fn overlay(model: &Model) -> Option<WindowHandle<Overlay>> {
+    model
+        .screenshot_editor
+        .as_ref()
+        .and_then(AnyWindowHandle::downcast)
+        .or_else(|| model.popover())
+}
+
+pub(crate) fn close_editor(model: &Entity<Model>, cx: &mut App) {
+    if let Some(editor) = model.update(cx, |m, _| m.screenshot_editor.take())
+        && let Some(view) = editor.downcast::<Overlay>()
+    {
+        let _ = view.update(cx, Overlay::close);
+    }
+}
+
 pub(crate) fn start(model: &Entity<Model>, cx: &mut App) {
     let m = model.read(cx);
     if m.snapshot.locked || m.pending_screenshot.is_some() {
         return;
     }
-    if let Some(overlay) = m.popover::<Overlay>()
+    if let Some(overlay) = overlay(m)
         && let Ok(view) = overlay.read(cx)
     {
         if !view.busy && matches!(view.screen, Screen::Pick(..)) {
@@ -133,6 +149,7 @@ pub(crate) struct Overlay {
 
 fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
     let owner = model.clone();
+    let editing = matches!(frame.source, Source::Document(_));
     let view = cx.open_window(
         layer(
             CAPTURE_LAYER,
@@ -166,7 +183,13 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
             })
         },
     )?;
-    model.update(cx, |m, _| m.active_popover = Some(ActivePopover::new(view)));
+    model.update(cx, |m, _| {
+        if editing {
+            m.screenshot_editor = Some(view.into());
+        } else {
+            m.active_popover = Some(ActivePopover::new(view));
+        }
+    });
     log::info!("SHELL screenshot open=true");
     Ok(())
 }
@@ -174,6 +197,11 @@ fn open(model: &Entity<Model>, frame: Frame, cx: &mut App) -> Result<()> {
 impl Popover for Overlay {
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
+        self.model.update(cx, |m, _| {
+            if m.screenshot_editor == Some(w.window_handle()) {
+                m.screenshot_editor = None;
+            }
+        });
         cx.drop_image(self.preview.clone(), Some(w));
         w.remove_window();
         log::info!("SHELL screenshot open=false");
@@ -215,13 +243,13 @@ impl Saved {
 impl Overlay {
     fn active(&self, w: &Window, cx: &App) -> bool {
         let model = self.model.read(cx);
-        !model.snapshot.locked
-            && model
-                .popover::<Self>()
-                .is_some_and(|window| *window == w.window_handle())
+        !model.snapshot.locked && overlay(model).is_some_and(|window| *window == w.window_handle())
     }
 
     fn edit(&mut self, document: Document, image: Arc<RenderImage>, w: &mut Window, cx: &mut Context<Self>) {
+        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
+        self.model
+            .update(cx, |m, _| m.screenshot_editor = Some(w.window_handle()));
         self.screen = Screen::Edit(Box::new(Editor::new(document)));
         self.replace_preview(image, w, cx);
         log::info!("SHELL screenshot edit=true");

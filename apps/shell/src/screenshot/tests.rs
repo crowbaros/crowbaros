@@ -153,7 +153,7 @@ fn show(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestContext {
 }
 
 fn window(model: &Entity<Model>, cx: &TestAppContext) -> VisualTestContext {
-    let handle = model.read_with(cx, |m, _| m.popover::<Overlay>().unwrap());
+    let handle = model.read_with(cx, |m, _| super::overlay(m).unwrap());
     let visual = VisualTestContext::from_window(*handle, cx);
     visual.simulate_resize(size(px(800.), px(600.)));
     visual.run_until_parked();
@@ -211,7 +211,7 @@ fn edit_first_keeps_the_original_private_and_copy_only_needs_no_launcher(cx: &mu
     assert_eq!(*image.get_pixel(120, 90), Rgba([0, 0, 0, 255]));
     assert_eq!(*image.get_pixel(0, 0), BASE);
     model.read_with(cx, |m, _| {
-        assert!(m.active_popover.is_none());
+        assert!(super::overlay(m).is_none());
         assert!(m.screenshot_notice.is_some());
     });
 }
@@ -259,7 +259,7 @@ fn typing_shortcut_letters_in_a_label_only_changes_the_text(cx: &mut TestAppCont
     });
     click(&mut win, "Cancel");
     assert!(cx.read_from_clipboard().is_none());
-    assert!(model.read_with(cx, |m, _| m.active_popover.is_none() && m.screenshot_notice.is_none()));
+    assert!(model.read_with(cx, |m, _| super::overlay(m).is_none() && m.screenshot_notice.is_none()));
 }
 
 #[gpui::test]
@@ -374,7 +374,7 @@ fn escape_cancels_a_drag_and_lock_discards_the_editor_and_last_selection(cx: &mu
     cx.run_until_parked();
     assert!(cx.read_from_clipboard().is_none());
     model.read_with(cx, |m, _| {
-        assert!(m.active_popover.is_none());
+        assert!(super::overlay(m).is_none());
         assert!(m.last_region.is_none());
         assert!(m.screenshot_notice.is_none());
         assert!(m.pending_screenshot.is_none());
@@ -769,7 +769,7 @@ fn escape_deselects_then_keeps_a_draft_and_failed_edit_does_not_drop_it(cx: &mut
     drag(&mut win, (380., 280.), (420., 320.));
     win.simulate_click(point(px(400.), px(300.)), Default::default());
     win.simulate_keystrokes("escape");
-    assert!(model.read_with(cx, |m, _| m.active_popover.is_some()));
+    assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_some()));
     win.simulate_keystrokes("escape");
     assert!(cx.read_from_clipboard().is_none());
     let handle = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
@@ -1159,4 +1159,55 @@ fn tools_start_at_the_same_logical_size_on_scaled_displays() {
         e.change_size(true, None);
         assert_eq!(e.width / scale, 5.);
     }
+}
+
+#[gpui::test]
+fn clipboard_history_can_open_over_an_edit_and_leave_the_label_and_history_intact(cx: &mut TestAppContext) {
+    use crate::{compositor::Kind, events::Event};
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = edit_region(&model, cx);
+    let view = editing(&mut win);
+    win.simulate_keystrokes("a");
+    drag(&mut win, (280., 260.), (350., 300.));
+    win.simulate_keystrokes("t");
+    win.simulate_click(point(px(250.), px(180.)), Default::default());
+    win.run_until_parked();
+    win.simulate_input("Draft");
+    for _ in 0..2 {
+        cx.update(|cx| {
+            crate::handle_events(&model, vec![Event::Picker(Kind::History)], cx);
+        });
+        cx.run_until_parked();
+    }
+    assert_eq!(editing(&mut window(&model, cx)), view);
+    win.simulate_keystrokes("enter ctrl-z");
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert!(e.label.is_none());
+        assert!(e.document.can_redo());
+        assert!(matches!(e.picture().layers[0].shape, Shape::Arrow(_)));
+    });
+    win.simulate_keystrokes("ctrl-y");
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert!(matches!(&e.picture().layers[1].shape,Shape::Text {text,..} if text.as_ref()=="Draft"));
+    });
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[test]
+fn sizing_a_number_at_the_limit_does_not_consume_an_undo_step() {
+    let mut e = editor();
+    e.width = 48.;
+    let at = Pt::from_xy(90., 90.);
+    draw(&mut e, Tool::Number, at, at);
+    e.begin(at, 2.);
+    e.finish();
+    e.change_size(true, None);
+    e.history(false);
+    assert!(e.picture().layers.is_empty());
 }

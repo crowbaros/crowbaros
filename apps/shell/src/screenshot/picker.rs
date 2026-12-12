@@ -2,6 +2,7 @@
 use crate::{capture::Selection, compositor::Target};
 
 type Position = (f64, f64);
+const DRAG_THRESHOLD: f64 = 3.;
 
 impl Target {
     fn window_at(&self, (x, y): Position) -> Option<usize> {
@@ -134,7 +135,7 @@ impl Picker {
         self.keyboard_window = None;
         if let Some(press) = &mut self.pressed {
             let (x, y) = press.start;
-            press.dragged |= (position.0 - x).abs().max((position.1 - y).abs()) >= 3.;
+            press.dragged |= (position.0 - x).abs().max((position.1 - y).abs()) >= DRAG_THRESHOLD;
         }
     }
 
@@ -160,8 +161,9 @@ impl Picker {
             end: self.aspect.end(start, self.pointer, &self.target),
         };
         let window = || {
+            let point = self.pressed.filter(|p| !p.dragged).map_or(self.pointer, |p| p.start);
             self.keyboard_window
-                .or_else(|| self.target.window_at(self.pointer))
+                .or_else(|| self.target.window_at(point))
                 .and_then(|index| self.target.window(index))
         };
         match self.mode {
@@ -191,12 +193,19 @@ impl Picker {
         }
         let selection = self.selection();
         self.pressed = None;
-        if self.mode == Mode::Region {
-            self.region = selection;
-            None
-        } else {
-            selection
+        if let Some(Selection::Region { start, end }) = selection {
+            let (width, height) = ((end.0 - start.0).abs(), (end.1 - start.1).abs());
+            if self.mode == Mode::Region {
+                if width > 0. && height > 0. {
+                    self.region = selection;
+                }
+                return None;
+            }
+            if width.min(height) < DRAG_THRESHOLD {
+                return None;
+            }
         }
+        selection
     }
 }
 
@@ -242,6 +251,41 @@ mod tests {
             assert_eq!(picker.release(position), Some(expected));
             assert_eq!(picker.release(position), None);
         }
+    }
+
+    #[test]
+    fn a_click_stays_on_the_pressed_window_when_a_tiny_movement_crosses_its_edge() {
+        for (x, index) in [(119., 0), (199., 1)] {
+            let mut p = picker();
+            let window = p.target.window(index);
+            p.press((x, 50.));
+            p.move_to((x + 1., 50.));
+            assert_eq!(p.selection(), window);
+            assert_eq!(p.release((x + 2., 50.)), window);
+        }
+    }
+
+    #[test]
+    fn a_drag_returning_near_its_anchor_keeps_smart_selection_open() {
+        for end in [(101., 100.4), (200., 101.), (102., 300.)] {
+            let mut p = picker();
+            p.press((100., 100.));
+            p.move_to((300., 300.));
+            assert!(p.release(end).is_none());
+            assert!(!p.dragging());
+        }
+    }
+
+    #[test]
+    fn a_stray_click_outside_a_manual_region_does_not_erase_it() {
+        let mut p = picker();
+        p.set_mode(Mode::Region);
+        p.press((20., 20.));
+        p.release((180., 120.));
+        let original = p.selection();
+        p.press((350., 350.));
+        assert!(p.release((350., 350.)).is_none());
+        assert_eq!(original, p.selection());
     }
 
     #[test]
