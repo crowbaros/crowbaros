@@ -160,6 +160,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Transcript { .. }
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
+        | ClientRequest::ReviewTargets { .. }
         | ClientRequest::Models { .. }
         | ClientRequest::SetModel { .. }
         | ClientRequest::Efforts { .. }
@@ -438,6 +439,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 path: path.map(str::to_string),
             }
         }
+        "review-targets" => ClientRequest::ReviewTargets {
+            thread: thread(value)?,
+            instance: optional_filled(value, "instance", INSTANCE_OR_NULL)?,
+        },
         "models" => {
             let refresh = optional_bool(value, "refresh", "Expected refresh to be a boolean.")?;
             let include_hidden = optional_bool(value, "include_hidden", "Expected include_hidden to be a boolean.")?;
@@ -1029,6 +1034,14 @@ mod tests {
             },
             ClientRequest::ListDirs { path: some("/tmp") },
             ClientRequest::ListDirs { path: None },
+            ClientRequest::ReviewTargets {
+                thread: thread(),
+                instance: None,
+            },
+            ClientRequest::ReviewTargets {
+                thread: thread(),
+                instance: some("work"),
+            },
             ClientRequest::Models {
                 instance: some("opencode"),
                 cwd: some("/tmp/project"),

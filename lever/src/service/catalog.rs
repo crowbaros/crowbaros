@@ -671,6 +671,10 @@ impl Service {
         self.catalog.catalog(instance_id, dir)
     }
 
+    pub(super) fn effort_levels(&self, instance: &str, model: &str) -> Option<&[EffortOption]> {
+        self.catalog.instance(instance)?.efforts.get(model).map(Vec::as_slice)
+    }
+
     /// The Models an instance's harness offers in the person's home.
     fn home_catalog(&self, instance_id: &str) -> Option<&ModelCatalog> {
         self.model_catalog(instance_id, &default_cwd())
@@ -985,7 +989,7 @@ impl Service {
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
             );
         }
-        if let Some(levels) = self.catalog.instance(&instance_id).and_then(|c| c.efforts.get(model)) {
+        if let Some(levels) = self.effort_levels(&instance_id, model) {
             return RequestOutcome {
                 reply: Some(efforts_reply(Some(&instance_id), model, levels)),
                 subscribe: None,

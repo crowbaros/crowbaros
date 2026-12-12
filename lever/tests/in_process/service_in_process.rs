@@ -14406,6 +14406,21 @@ fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_
     assert!(result.subscribe.is_none());
     assert!(handle.take_calls().is_empty());
     assert_eq!(handle.spawns(), spawns);
+    for (supported, status) in [(true, "no-models"), (false, "no-model-selection")] {
+        handle.push_event(HarnessEvent::ModelsProbed {
+            cwd: project.into(),
+            result: Ok(ModelCatalog {
+                supported,
+                models: vec![],
+                default_model: None,
+                modes: vec![],
+            }),
+        });
+        svc.on_harness_readable(&mut log);
+        let checked = svc.handle_request(1, true, false, &query, &mut log).reply.unwrap();
+        assert_eq!(checked["targets"][0]["status"], status);
+        assert_eq!(checked["targets"][0]["models"], json!([]));
+    }
     let mut ask = |request| svc.handle_request(1, true, false, &request, &mut log).reply.unwrap();
     assert_eq!(ask(json!({"op":"instances"}))["last_pick"], pick);
     assert_eq!(ask(json!({"op":"list"}))["threads"].as_array().unwrap().len(), 1);

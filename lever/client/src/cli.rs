@@ -35,6 +35,8 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent harnesses reset ID       reset a built-in harness instance
        crowbar-agent modes [--harness ID]     list access choices for this folder
        crowbar-agent models [--harness ID]    list the Models a harness offers
+       crowbar-agent reviewers THREAD [--harness ID]
+                                              check review choices for a thread
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
        crowbar-agent commands [--harness ID | --resume ID]  list commands and skills
        crowbar-agent waits                    list what the threads wait on
@@ -125,6 +127,10 @@ pub(crate) enum Command {
         instance: Option<String>,
     },
     Models {
+        instance: Option<String>,
+    },
+    Reviewers {
+        thread: String,
         instance: Option<String>,
     },
     Efforts {
@@ -372,6 +378,20 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             } else {
                 Command::Models { instance }
             });
+        }
+        if first == "reviewers" {
+            let valid = |s: &str| !s.trim().is_empty() && !s.starts_with('-');
+            return match &args[1..] {
+                [thread] if valid(thread) => Ok(Command::Reviewers {
+                    thread: thread.clone(),
+                    instance: None,
+                }),
+                [thread, flag, id] if valid(thread) && flag == "--harness" && valid(id) => Ok(Command::Reviewers {
+                    thread: thread.clone(),
+                    instance: Some(id.clone()),
+                }),
+                _ => Err("Use reviewers THREAD [--harness ID].".into()),
+            };
         }
         if first == "commands" {
             return match args.len() {
@@ -1249,6 +1269,9 @@ mod tests {
     fn a_command_line_that_asks_for_nothing_the_client_does_is_refused() {
         for line in [
             &["--resume"][..],
+            &["reviewers", "--harness"][..],
+            &["reviewers", "thread", "--harness", " "][..],
+            &["reviewers", "thread", "extra"][..],
             &["--harness"][..],
             &["--harness", " "][..],
             &["--harness", "a", "--harness", "b"][..],

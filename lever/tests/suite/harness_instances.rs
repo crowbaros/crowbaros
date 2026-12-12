@@ -1332,7 +1332,7 @@ fn review_targets_explain_unavailable_instances_without_disclosing_settings() {
         let target = targets.iter().find(|t| t["instance"] == id).unwrap();
         assert_eq!(target["status"], status, "{target}");
         if id == "alpha" {
-            assert_eq!(target["models"], json!([{"id":"one"}]));
+            assert_eq!(target["models"], json!([{"id":"one","efforts":[]}]));
         }
     }
     for private in [

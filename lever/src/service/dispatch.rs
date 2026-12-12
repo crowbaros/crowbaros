@@ -300,6 +300,9 @@ impl Service {
             ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
             ClientRequest::StopAll => self.handle_stop_all(log),
+            ClientRequest::ReviewTargets { thread, instance } => {
+                self.handle_review_targets(&thread, instance.as_deref())
+            }
             ClientRequest::Models {
                 instance,
                 cwd,

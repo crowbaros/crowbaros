@@ -811,6 +811,53 @@ impl ModelInfo {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewModel {
+    pub id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub efforts: Option<Vec<String>>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ReviewStatus {
+    Off,
+    NotInstalled,
+    UnsupportedVersion,
+    Locked,
+    NotSignedIn,
+    CatalogUnknown,
+    NoModelSelection,
+    NoModels,
+    IncompatibleAccess,
+    Unverified,
+}
+
+impl ReviewStatus {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Off => "switched off",
+            Self::NotInstalled => "not installed",
+            Self::UnsupportedVersion => "unsupported version",
+            Self::Locked => "keyring locked",
+            Self::NotSignedIn => "sign-in required",
+            Self::CatalogUnknown => "Models for this folder have not been checked",
+            Self::NoModelSelection => "the harness cannot list Models",
+            Self::NoModels => "no visible Models offered for this folder",
+            Self::IncompatibleAccess => "Lever cannot verify this review fits the parent’s access",
+            Self::Unverified => "read-only access for the reviewer and its helpers is unverified",
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewTarget {
+    pub instance: String,
+    pub name: String,
+    pub status: ReviewStatus,
+    pub models: Vec<ReviewModel>,
+}
+
 /// One effort level of a Model.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct EffortInfo {

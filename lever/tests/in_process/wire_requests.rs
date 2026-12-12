@@ -56,6 +56,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Transcript { .. }
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
+        | ClientRequest::ReviewTargets { .. }
         | ClientRequest::Models { .. }
         | ClientRequest::SetFreeModels { .. }
         | ClientRequest::SetModel { .. }
@@ -183,6 +184,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::ListDirs {
             path: Some(folder.to_string_lossy().into_owned()),
+        },
+        ClientRequest::ReviewTargets {
+            thread: thread(),
+            instance: None,
         },
         ClientRequest::Models {
             instance: None,

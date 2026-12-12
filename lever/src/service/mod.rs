@@ -7,6 +7,7 @@ mod captures;
 mod catalog;
 mod coords;
 mod decode;
+mod delegation;
 mod discovery;
 mod dispatch;
 mod events;

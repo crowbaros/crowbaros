@@ -793,6 +793,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let ops_ref = sent_ops.clone();
     let reply_status = find_reply("status");
     let reply_models = find_reply("models");
+    let reply_targets = find_reply("review-targets");
     let reply_free_models = find_reply("free-models");
     let reply_model_set = find_reply("model-set");
     let reply_archived = find_reply("archived");
@@ -830,7 +831,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..28 {
+        for turn_case in 0..29 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -952,6 +953,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     write_framed(&mut stream, &reply_sent);
                     write_framed(&mut stream, &ev_text);
                     write_framed(&mut stream, &ev_closed);
+                }
+                (28, "review-targets") => {
+                    assert_eq!(req, json!({"op":"review-targets","thread":"t-01a2b3c4d5e6"}));
+                    write_framed(&mut stream, &reply_targets);
                 }
                 other => panic!("unexpected connection {other:?}"),
             }
@@ -1126,13 +1131,18 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "{behind:?}"
     );
     assert!(!behind.err.contains("went away"), "{behind:?}");
+    let targets = lab.run(&["reviewers", "t-01a2b3c4d5e6"], "");
+    assert_eq!(targets.status, 0, "{targets:?}");
+    for part in ["Full access", "Read only", "work/one", "low, high", "unverified"] {
+        assert!(targets.out.contains(part), "{targets:?}");
+    }
 
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }
 
 #[test]
-fn reviewers_show_the_parent_mode_and_cached_choices_without_a_prompt() {
+fn reviewers_show_missing_sign_in_without_a_prompt() {
     let lab = Lab::with_script(json!({
         "modes":true,
         "models":[{"id":"work/one","name":"One","efforts":["low","high"]}],
@@ -1140,19 +1150,10 @@ fn reviewers_show_the_parent_mode_and_cached_choices_without_a_prompt() {
     }));
     assert_eq!(lab.run(&["--mode", "full-access", "hello"], "").status, 0);
     let thread = only_thread(&lab);
-    assert_eq!(lab.run(&["models"], "").status, 0);
-    assert_eq!(lab.run(&["efforts", "work/one"], "").status, 0);
     let before = lab.rpc_messages();
     let result = lab.run(&["reviewers", &thread, "--harness", "opencode"], "");
     assert_eq!(result.status, 0, "{result:?}");
-    for part in [
-        "Full access",
-        "Read only",
-        "opencode",
-        "work/one",
-        "low, high",
-        "unverified",
-    ] {
+    for part in ["Full access", "Read only", "opencode", "sign-in required"] {
         assert!(result.out.contains(part), "{result:?}");
     }
     assert_eq!(only_thread(&lab), thread);

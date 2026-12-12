@@ -363,6 +363,49 @@ pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<E
     Ok(Ended::Done)
 }
 
+pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&str>) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::ReviewTargets {
+        thread: thread.into(),
+        instance: instance.map(str::to_string),
+    })?;
+    let Reply::ReviewTargets {
+        thread,
+        parent_mode,
+        required_access,
+        targets,
+    } = reply
+    else {
+        refused(&reply);
+        return Ok(Ended::Failed);
+    };
+    println!(
+        "{} · {}    Review requires {}",
+        plain(&thread),
+        mode_name(&parent_mode),
+        mode_name(&required_access)
+    );
+    if targets.is_empty() {
+        println!("No harness instances are configured.");
+    }
+    for target in targets {
+        println!(
+            "{}  {} · {}",
+            plain(&target.instance),
+            plain(&target.name),
+            target.status.label()
+        );
+        for model in target.models {
+            let efforts = match model.efforts {
+                None => "effort unknown".into(),
+                Some(levels) if levels.is_empty() => "no effort selector".into(),
+                Some(levels) => levels.join(", "),
+            };
+            println!("  {}  {}", plain(&model.id), plain(&efforts));
+        }
+    }
+    Ok(Ended::Done)
+}
+
 /// `crowbar-agent efforts [--harness ID] M`: list the effort levels of a Model.
 pub(crate) fn efforts(lever: &mut Connection, instance: Option<&str>, model: &str) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Efforts {
