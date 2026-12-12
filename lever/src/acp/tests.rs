@@ -433,29 +433,48 @@ fn strict_acp_modes_reject_unmapped_values_and_forget_failed_changes() {
         &mut Vec::new(),
     );
     assert!(!harness.can_prompt_for_title("s1"));
-    for reply in [
-        json!({"error":{"code":-32603,"message":"failed"}}),
-        json!({"result":{}}),
-        json!({"result":{"configOptions":options}}),
-    ] {
-        harness.take_modes("s1", Some(&options));
-        harness.set_session_mode("t1", Some(2), "s1", "plan");
-        let id = harness
-            .pending
-            .iter()
-            .find_map(|(id, p)| matches!(p, PendingRpc::SetMode { .. }).then_some(*id))
-            .unwrap();
-        let mut message = reply;
-        message["jsonrpc"] = json!("2.0");
-        message["id"] = json!(id);
-        let mut events = Vec::new();
-        harness.handle_message(message, &mut events);
-        assert!(
-            events
+    for change in ["model", "effort", "mode"] {
+        let mut replies = vec![
+            json!({"result":{}}),
+            json!({"error":{"code":-32603,"message":"failed"}}),
+        ];
+        if change == "mode" {
+            replies.push(json!({"result":{"configOptions":options}}));
+        }
+        for mut reply in replies {
+            harness.take_modes("s1", Some(&options));
+            assert!(harness.can_prompt_for_title("s1"));
+            match change {
+                "model" => harness.set_session_model("t1", Some(2), "s1", "two"),
+                "effort" => harness.set_session_effort("t1", 2, "s1", "high"),
+                _ => harness.set_session_mode("t1", Some(2), "s1", "plan"),
+            }
+            let id = harness
+                .pending
                 .iter()
-                .any(|event| matches!(event, HarnessEvent::ModeSetFailed { .. }))
-        );
-        assert_eq!(harness.session_current_mode("s1"), None);
+                .find_map(|(id, p)| {
+                    matches!(
+                        p,
+                        PendingRpc::SetModel { .. } | PendingRpc::SetEffort { .. } | PendingRpc::SetMode { .. }
+                    )
+                    .then_some(*id)
+                })
+                .unwrap();
+            reply["jsonrpc"] = json!("2.0");
+            reply["id"] = json!(id);
+            let mut events = Vec::new();
+            harness.handle_message(reply, &mut events);
+            assert!(
+                matches!(
+                    (change, events.as_slice()),
+                    ("model", [HarnessEvent::ModelSetFailed { .. }])
+                        | ("effort", [HarnessEvent::EffortSetFailed { .. }])
+                        | ("mode", [HarnessEvent::ModeSetFailed { .. }])
+                ),
+                "{change}: {events:?}"
+            );
+            assert_eq!(harness.session_current_mode("s1"), None, "{change}");
+        }
     }
     Box::new(harness).kill_tree(&[]);
 }

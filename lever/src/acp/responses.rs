@@ -23,6 +23,13 @@ impl AcpHarness {
             return;
         };
 
+        if let PendingRpc::SetModel { session_id, .. }
+        | PendingRpc::SetMode { session_id, .. }
+        | PendingRpc::SetEffort { session_id, .. } = &pending
+        {
+            self.invalidate_mode(session_id);
+        }
+
         // A result that carries `"error": null` beside it is still a result.
         if let Some(err_val) = value.get("error").filter(|v| !v.is_null()) {
             self.handle_error_response(pending, err_val, events);
@@ -162,13 +169,7 @@ impl AcpHarness {
                     message,
                 });
             }
-            PendingRpc::SetMode {
-                thread_id,
-                turn,
-                session_id,
-                ..
-            } => {
-                self.invalidate_mode(&session_id);
+            PendingRpc::SetMode { thread_id, turn, .. } => {
                 let message = self.redact_for_thread(Some(&thread_id), &raw_msg);
                 events.push(HarnessEvent::ModeSetFailed {
                     thread_id,
@@ -627,14 +628,11 @@ impl AcpHarness {
                     });
                 }
             }
-            Err(_) => {
-                self.invalidate_mode(&session_id);
-                events.push(HarnessEvent::ModeSetFailed {
-                    thread_id,
-                    turn,
-                    message: "The harness returned an invalid configuration response.".to_string(),
-                });
-            }
+            Err(_) => events.push(HarnessEvent::ModeSetFailed {
+                thread_id,
+                turn,
+                message: "The harness returned an invalid configuration response.".to_string(),
+            }),
         }
     }
 
