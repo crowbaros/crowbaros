@@ -66,7 +66,7 @@ fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dy
         }
     }
     let cmd = config.command(&args(config), &env, SCRUB);
-    let mut process = HarnessProcess::spawn(&config.name, cmd, options.cgroup_dir.as_deref())?;
+    let mut process = HarnessProcess::launch(&config.name, cmd, options.cgroup_dir.as_deref())?;
     process.require_json();
     process.queue_line(&initialize());
     Ok(Box::new(Codex {
