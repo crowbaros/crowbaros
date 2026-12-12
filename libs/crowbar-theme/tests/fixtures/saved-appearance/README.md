@@ -30,6 +30,9 @@ its saved revision matches the header. A missing or malformed revision
 leaves the background unmarked. With no pixel file, the switcher checks
 which entries resolve to the shell's own artwork. A custom image with a
 built-in filename gets no mark when Viewer restores the built-in wallpaper.
+Base installs copies of the shell artwork under each built-in theme's
+`backgrounds/` folder. The store also tests that layout with a personal
+override of the same theme ID and filename.
 
 An earlier writer could have put either source in an unmarked file.
 The readers leave those pixels in place for the person to keep across

@@ -494,6 +494,27 @@ fn the_store_reads_the_catalog_id_and_wallpaper_origin_without_changing_the_pixe
 }
 
 #[test]
+fn the_installed_theme_copy_of_shell_art_counts_but_a_personal_override_does_not() {
+    let fx = TestFixture::new("installed-art");
+    let theme = builtin::nord();
+    let filename = "signal-feather.png";
+    let manifest = serde_json::to_vec(&theme).unwrap();
+    let system = fx.store.system_dir().join(&theme.id);
+    fs::create_dir_all(system.join("backgrounds")).unwrap();
+    fs::write(system.join("theme.json"), &manifest).unwrap();
+    let source = store::builtin_background_path(filename, store::ShellAssetName::Shipped).unwrap();
+    fs::copy(source, system.join("backgrounds").join(filename)).unwrap();
+    fx.store.apply_theme("nord", Some(filename), None).unwrap();
+    assert_eq!(fx.store.load_identity().unwrap().selected_background(), Some(filename));
+
+    let personal = fx.store.user_themes_dir().join(&theme.id);
+    fs::create_dir_all(personal.join("backgrounds")).unwrap();
+    fs::write(personal.join("theme.json"), manifest).unwrap();
+    fs::write(personal.join("backgrounds").join(filename), b"personal artwork").unwrap();
+    assert_eq!(fx.store.load_identity().unwrap().selected_background(), None);
+}
+
+#[test]
 fn a_path_cannot_stand_in_for_a_catalog_id_or_a_background_name() {
     let fx = TestFixture::new("identity-path");
     let mut active = ActiveTheme::from_theme(builtin::nord(), false, Some("private/photo.png".into()));

@@ -76,9 +76,7 @@ impl Case {
     pub fn install(&self, store: &ThemeStore) -> io::Result<()> {
         fs::create_dir_all(store.config_dir())?;
         if self.active.theme_id == "harbor" {
-            let mut theme = builtin::nord();
-            theme.id = "harbor".into();
-            theme.backgrounds = vec!["signal-feather.png".into()];
+            let theme = harbor();
             let folder = store.user_themes_dir().join(&theme.id);
             fs::create_dir_all(folder.join("backgrounds"))?;
             fs::write(folder.join("theme.json"), serde_json::to_vec(&theme)?)?;
@@ -97,6 +95,15 @@ impl Case {
     }
 }
 
+fn harbor() -> Theme {
+    Theme {
+        id: "harbor".into(),
+        name: "Harbor".into(),
+        backgrounds: vec!["signal-feather.png".into()],
+        ..builtin::nord()
+    }
+}
+
 pub fn cases() -> [Case; 8] {
     let bundle = Some((b"CBWPBG02", Origin::Bundled));
     let mut retained = Case::new(
@@ -111,12 +118,10 @@ pub fn cases() -> [Case; 8] {
         .expected
         .background_revision
         .clone_from(&retained.active.background_revision);
-    let mut harbor = builtin::nord();
-    harbor.id = "harbor".into();
     [
         Case::new(
             "Custom artwork with a built-in name",
-            harbor,
+            harbor(),
             "signal-feather.png",
             None,
             None,

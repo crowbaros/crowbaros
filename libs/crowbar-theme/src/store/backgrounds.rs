@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{SYSTEM_THEMES_DIR, ThemeStore, atomic_write, contained, read_bounded};
-use crate::{Theme, preferences::Wallpaper, slugify, validate_filename, validate_slug};
+use crate::{Theme, is_builtin_id, preferences::Wallpaper, slugify, validate_filename, validate_slug};
 use std::{
     fs,
     path::{Path, PathBuf},
@@ -17,8 +17,14 @@ impl ThemeStore {
             .map(Wallpaper::background_filename)
             .filter(|name| theme.backgrounds.iter().any(|entry| entry == name))
             .filter(|name| {
-                builtin_background_path(name, ShellAssetName::Shipped)
-                    .is_some_and(|shipped| self.resolve_background_path(theme, Some(name)).as_ref() == Some(&shipped))
+                let Some(path) = self.resolve_background_path(theme, Some(name)) else {
+                    return false;
+                };
+                let installed_copy = is_builtin_id(&theme.id)
+                    && [self.system_dir.as_path(), Path::new(SYSTEM_THEMES_DIR)]
+                        .iter()
+                        .any(|root| path == root.join(&theme.id).join("backgrounds").join(name));
+                installed_copy || builtin_background_path(name, ShellAssetName::Shipped).as_ref() == Some(&path)
             })
             .map(str::to_owned)
             .collect()
