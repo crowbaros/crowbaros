@@ -1,6 +1,27 @@
 use super::*;
 
 impl Codex {
+    pub(super) fn next_probe(&mut self) {
+        let p = &mut self.protocol;
+        while p.work.is_none() {
+            let Some(probe) = p.probes.pop_front() else { return };
+            if let Work::Effort(model) = &probe
+                && !p.models.is_empty()
+            {
+                p.report_efforts(model);
+                continue;
+            }
+            if let Work::Probe(cwd) = &probe {
+                p.cwd.clone_from(cwd);
+            }
+            p.cursors.clear();
+            p.pending.retain(|_, task| !matches!(task, Pending::Extra(_)));
+            p.work = Some(probe);
+            self.models(None);
+            return;
+        }
+    }
+
     pub(super) fn receive(&mut self, frame: Frame) {
         if let Some(method) = frame.method {
             if let Some(id) = frame.id {
@@ -30,29 +51,39 @@ impl Codex {
             return;
         };
         if let Err(message) = self.reply(task, frame.result, frame.error) {
+            if matches!(self.protocol.work, Some(Work::Probe(_) | Work::Effort(_))) {
+                self.protocol.models.clear();
+            }
             self.protocol.fail(&message);
         }
+        self.next_probe();
     }
 
     fn reply(&mut self, task: Pending, result: Value, error: Option<Value>) -> Result<(), String> {
         match task {
-            Pending::Steer(steer) => {
-                let taken = if error.is_none() && result.is_object() {
-                    Ok(())
-                } else {
-                    Err("Codex could not steer this turn.".into())
+            Pending::Steer(steer, expected) => {
+                let event = match error {
+                    None if result["turnId"].as_str() == Some(expected.as_str()) => {
+                        Event::SteerAnswered { steer, taken: Ok(()) }
+                    }
+                    Some(err)
+                        if result.is_null()
+                            && matches!(err["code"].as_i64(), Some(-32602..=-32600))
+                            && err["message"].is_string() =>
+                    {
+                        Event::SteerAnswered {
+                            steer,
+                            taken: Err("Codex refused to steer this turn.".into()),
+                        }
+                    }
+                    _ => Event::SteerUncertain { steer },
                 };
-                self.protocol.events.push(Event::SteerAnswered { steer, taken });
+                self.protocol.events.push(event);
                 return Ok(());
             }
             Pending::Extra(method) => {
                 if error.is_none() {
                     self.observe(method, &result);
-                }
-                if !self.protocol.pending.values().any(|p| matches!(p, Pending::Extra(_))) {
-                    let p = &mut self.protocol;
-                    p.events
-                        .push(p.extras.commands((!p.thread.is_empty()).then_some(p.thread.as_str())));
                 }
                 return Ok(());
             }
@@ -98,31 +129,41 @@ impl Codex {
             }
             Pending::Account => {
                 let p = &mut self.protocol;
-                let status = setup::account_status(result.clone()).ok_or("Invalid Codex account response.")?;
-                if !status.authenticated {
+                let status =
+                    setup::AccountResponse::deserialize(&result).map_err(|_| "Invalid Codex account response.")?;
+                if !status.authenticated() {
                     return Err(format!(
                         "Sign in to this instance with crowbar-agent login --harness {}.",
                         p.instance
                     ));
                 }
-                let identity = json!([result["userId"], result["account"]["type"], status.signed_in_as]).to_string();
-                if p.account.as_ref().is_some_and(|old| *old != identity) {
-                    return Err("The signed-in account changed. Confirm the instance before continuing.".into());
+                let identity = status.continuation_key(&p.store);
+                if p.account.as_ref().is_some_and(|old| *old != identity) || p.loading.is_some() && p.account.is_none()
+                {
+                    return Err("This session belongs to a different Codex account, workspace or store. Restore its original instance and sign-in.".into());
                 }
                 p.account = Some(identity);
+                if matches!(p.work, Some(Work::History)) {
+                    self.scope();
+                    return Ok(());
+                }
                 self.call("config/read", json!({"cwd":self.protocol.cwd}), Pending::Config);
             }
             Pending::Config => {
                 self.observe("config/read", &result);
                 let p = &mut self.protocol;
-                p.access = Some(Access::read(&result)?.for_cwd(&p.cwd));
-                self.call("configRequirements/read", json!({}), Pending::Requirements);
+                let access = Access::read(&result)?.for_cwd(&p.cwd);
+                self.call(
+                    "configRequirements/read",
+                    json!({}),
+                    Pending::Requirements(Box::new(access)),
+                );
                 if matches!(self.protocol.work, Some(Work::Probe(_) | Work::Open { .. })) {
                     self.extras();
                 }
             }
-            Pending::Requirements => {
-                self.checked_access(&result)?;
+            Pending::Requirements(access) => {
+                self.checked_access(*access, &result)?;
             }
             Pending::Scope => {
                 let p = &mut self.protocol;
@@ -168,16 +209,28 @@ impl Codex {
             }
             Pending::Open => self.ready(&result)?,
             Pending::Turn(_) => self.bind_turn(required(&result["turn"], "id")?),
-            Pending::Compact(_) | Pending::Extra(_) | Pending::Steer(_) | Pending::Interrupt | Pending::Unsubscribe => {
-            }
+            Pending::Compact(_)
+            | Pending::Extra(_)
+            | Pending::Steer(..)
+            | Pending::Interrupt
+            | Pending::Unsubscribe => {}
         }
         Ok(())
     }
 
     fn bind_turn(&mut self, id: &str) {
         let p = &mut self.protocol;
-        if p.turn_id.is_none() && p.turn.is_some() {
+        if p.turn_id.is_none()
+            && let Some(turn) = p.turn
+        {
             p.turn_id = Some(id.into());
+            if !self.unsaved {
+                p.events.push(Event::TurnBound {
+                    thread_id: p.thread.clone(),
+                    turn,
+                    reference: discovery::turn_reference(id),
+                });
+            }
             if p.stopping {
                 self.interrupt();
             }
@@ -222,6 +275,29 @@ impl Codex {
         let child = p.children.contains_key(sid);
         if !child && p.session.as_deref() != Some(sid) {
             return;
+        }
+        if method == "thread/settings/updated" {
+            if let Some(access) = p.access.as_mut() {
+                match access.settings(&params["threadSettings"], child) {
+                    Err(message) => {
+                        self.stop_for_access(&message);
+                        return;
+                    }
+                    Ok(true) if !self.unsaved => {
+                        p.mode = access.id();
+                        p.requested = format!("{}/{}", access.configured_id(), p.mode);
+                        p.events.push(Event::AccessChanged {
+                            thread_id: p.thread.clone(),
+                            mode: p.mode.clone(),
+                            configured: access.configured_id(),
+                        });
+                    }
+                    Ok(_) => {}
+                }
+            } else {
+                self.stop_for_access("Codex changed access before the settings were known.");
+                return;
+            }
         }
         if !child && matches!(method, "thread/tokenUsage/updated" | "thread/settings/updated") {
             self.observe(method, params);
@@ -278,10 +354,15 @@ impl Codex {
                     p.finish(outcome);
                 }
             }
+            "turn/plan/updated" => {
+                if let Some(plan) = extras::plan_update(&p.thread, sid, child, params) {
+                    p.events.push(plan);
+                }
+            }
             "item/agentMessage/delta" | "item/plan/delta" => {
                 if let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) {
                     let key = (sid.to_string(), id.to_string());
-                    if !p.completed.contains(&key) {
+                    if !delta.is_empty() && !p.completed.contains(&key) {
                         p.streamed.insert(key);
                         p.text(sid, child, delta);
                     }
@@ -484,18 +565,21 @@ impl Codex {
         if self.unsaved {
             return;
         }
+        let p = &mut self.protocol;
+        p.events
+            .push(p.extras.commands((!p.thread.is_empty()).then_some(p.thread.as_str())));
         for (method, params) in extras::probes(&self.protocol.cwd) {
             self.call(method, params, Pending::Extra(method));
         }
     }
 
-    fn checked_access(&mut self, result: &Value) -> Result<(), String> {
+    fn checked_access(&mut self, mut access: Access, result: &Value) -> Result<(), String> {
         let p = &mut self.protocol;
-        let access = p.access.as_mut().ok_or("Codex did not report its settings.")?;
         access.limit(result)?;
         match p.work.as_ref() {
             Some(Work::Probe(_)) => {
                 if let Some(Work::Probe(cwd)) = p.work.take() {
+                    p.access = Some(access);
                     p.events.push(Event::ModelsProbed {
                         cwd,
                         result: Ok(p.catalog()),
@@ -503,8 +587,11 @@ impl Codex {
                 }
             }
             Some(Work::Open { .. } | Work::Send { .. }) => {
-                let desired = if self.unsaved { "choose:read-only" } else { &p.requested };
-                let selected = access.select(desired, &p.cwd)?;
+                let selected = if self.unsaved {
+                    access.for_title(&p.cwd)?
+                } else {
+                    access.select(&p.requested, &p.cwd)?
+                };
                 p.mode = selected.id();
                 p.access = Some(selected);
                 if matches!(p.work, Some(Work::Send { .. })) {
@@ -537,7 +624,6 @@ impl Codex {
         let access = p.access.as_ref().ok_or("No access policy for this session.")?;
         access.apply_thread(&mut params);
         if self.unsaved {
-            params["approvalPolicy"] = json!("never");
             params["config"] = json!({"mcp_servers":{},"features.hooks":false});
         } else {
             for server in servers {
@@ -553,6 +639,19 @@ impl Codex {
         Ok(())
     }
 
+    fn stop_for_access(&mut self, message: &str) {
+        let p = &mut self.protocol;
+        if !self.unsaved {
+            p.events.push(Event::AccessChanged {
+                thread_id: p.thread.clone(),
+                mode: crowbar_protocol::lever::CHOOSE_ACCESS.into(),
+                configured: p.access.as_ref().map_or_default(Access::configured_id),
+            });
+        }
+        p.fail(message);
+        p.events.push(Event::Exited);
+    }
+
     fn ready(&mut self, result: &Value) -> Result<(), String> {
         let p = &mut self.protocol;
         let sid = required(&result["thread"], "id")?;
@@ -565,8 +664,11 @@ impl Codex {
             "thread/start"
         };
         let access = p.access.as_ref().ok_or("Codex did not report access.")?;
+        if let Err(message) = access.verify_thread(result) {
+            self.stop_for_access(&message);
+            return Ok(());
+        }
         if !self.unsaved {
-            access.verify_thread(result)?;
             p.events.push(Event::AccessChanged {
                 thread_id: p.thread.clone(),
                 mode: access.id(),
@@ -616,9 +718,7 @@ impl Codex {
             "effort":p.effort.as_ref().map(|e|&e.current).filter(|s|!s.is_empty())});
         let access = p.access.as_ref().ok_or("No access policy for this turn.")?;
         access.apply_turn(&mut params);
-        if self.unsaved {
-            params["approvalPolicy"] = json!("never");
-        } else {
+        if !self.unsaved {
             p.events.push(Event::AccessChanged {
                 thread_id: p.thread.clone(),
                 mode: access.id(),

@@ -925,6 +925,7 @@ fn in_process_external_session_discovery_and_on_demand_history_import() {
         thread_id: tid.clone(),
         history: SessionHistory {
             turns: vec![ImportedTurn {
+                reference: None,
                 message: "hello from terminal".into(),
                 answer: "hello back".into(),
                 acts: Vec::new(),

@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+import time
 import sys
 from pathlib import Path
 
@@ -42,6 +43,10 @@ for line in sys.stdin:
         continue
     if method is None:
         response = frame["result"]
+        if frame["id"] == "child-confirm":
+            assert response == {"decision":"accept"}
+            emit("turn/completed",threadId="worker",turn={"id":"work","status":"completed"})
+            continue
         if "answers" in response:
             done("private" if not response["answers"] else "answered")
         else:
@@ -55,6 +60,10 @@ for line in sys.stdin:
         assert ready
     if method == "account/read":
         result = {"requiresOpenaiAuth": (home / "signed-out").exists(), "account": None}
+        if (home / "workspace").exists():
+            result = {"requiresOpenaiAuth": True, "userId": "fixture-user",
+                      "account": {"type": "chatgpt", "email": "fixture@example.org", "planType": "team"},
+                      "workspaceRouting": {"chatgptAccountId": (home / "workspace").read_text()}}
     elif method == "model/list":
         if not params.get("cursor"):
             result = {"data": [], "nextCursor": "page-two"}
@@ -63,6 +72,8 @@ for line in sys.stdin:
                               "supportedReasoningEfforts": [{"reasoningEffort": "high"}],
                               "serviceTiers": [{"id": "priority"}],
                               "defaultReasoningEffort": "high"}]}
+            if (home / "no-limits").exists():
+                result["data"].append({"id": "basic", "displayName": "Basic"})
     elif method == "skills/list":
         result = {"data": [{"cwd": params["cwds"][0], "skills": [
             {"name": "check", "enabled": True, "path": "/fixture/SKILL.md"}
@@ -70,6 +81,8 @@ for line in sys.stdin:
     elif method == "collaborationMode/list":
         result = {"data": [{"mode": "plan"}, {"mode": "default"}]}
     elif method == "account/rateLimits/read":
+        if (home / "no-limits").exists():
+            continue
         result = {"rateLimits": {"primary": {"usedPercent": 25, "resetsAt": 3600}}}
     elif method == "thread/settings/update":
         assert params["threadId"] == sid
@@ -83,15 +96,20 @@ for line in sys.stdin:
         done("")
         continue
     elif method == "config/read":
-        full = (home / "full").exists()
+        full = (home / "full").exists() or params["cwd"] == "/var"
         result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only",
                              "approval_policy": "never" if full else "on-request"}}
     elif method == "thread/turns/list":
+        (home / "history-read").touch()
         assert cli and params["threadId"] == sid and params["sortDirection"] == "asc"
         second = params["cursor"] == "more"
-        result = {"nextCursor": None if second else "more", "data": [{"status": "completed", "items": [
+        result = {"nextCursor": None if second else "more", "data": [{"id": "two" if second else "one", "status": "completed", "items": [
             {"type": "userMessage", "content": [{"type": "text", "text": "hello"}]},
             {"type": "agentMessage", "text": "second" if second else "first"}]}]}
+        if second and (home/"new-turn").exists():
+            result["data"].append({"id":"three","status":"completed","items":[
+                {"type":"userMessage","content":[{"type":"text","text":"another"}]},
+                {"type":"agentMessage","text":"third"}]})
     elif method == "thread/list":
         if "includedThreadIds" not in params:
             assert params["currentAccountOnly"] and params["sourceKinds"] == ["cli"]
@@ -103,7 +121,7 @@ for line in sys.stdin:
                     {"id": "foreign", "cwd": "/tmp", "source": "vscode"}]})
             else:
                 send(id=i, result={"data": [{"id": sid, "cwd": "/tmp", "source": "cli",
-                                             "name": "In a terminal", "updatedAt": 100}]})
+                                             "name": "In a terminal", "updatedAt": 200 if (home/"new-turn").exists() else 100}]})
             continue
         assert params["currentAccountOnly"] and params["includedThreadIds"] == [sid]
         assert "vscode" in params["sourceKinds"]
@@ -112,6 +130,8 @@ for line in sys.stdin:
             continue
         result = {"data": [] if (home / "missing").exists() else [{"id": sid, "source": "vscode", "originator": "crowbar_lever"}]}
     elif method in ("thread/start", "thread/resume"):
+        cwd = params["cwd"]
+        assert params["runtimeWorkspaceRoots"] == [cwd]
         sandbox = {"read-only": {"type": "readOnly", "networkAccess": False},
                    "danger-full-access": {"type": "dangerFullAccess"}}[params["sandbox"]]
         if owner:
@@ -125,10 +145,14 @@ for line in sys.stdin:
             if (home / "busy").exists():
                 send(id=i, error={"code": -32600, "message": "thread already has an active writer"})
                 continue
-        result = {"thread": {"id": sid}, "model": "fixture", "reasoningEffort": "high",
+        result = {"thread": {"id": sid, "cwd": cwd}, "cwd": cwd, "runtimeWorkspaceRoots": [cwd],
+                  "activePermissionProfile": None, "model": "fixture", "reasoningEffort": "high",
                   "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": "user",
                   "sandbox": sandbox}
+        if (home / "extra-root").exists():
+            result["runtimeWorkspaceRoots"].append("/elsewhere")
     elif method == "turn/start":
+        assert params["cwd"] == cwd and params["runtimeWorkspaceRoots"] == [cwd]
         policy = params["sandboxPolicy"]["type"]
         assert policy in ("readOnly", "dangerFullAccess")
         if owner:
@@ -137,6 +161,10 @@ for line in sys.stdin:
         text = next(block["text"] for block in reversed(params["input"]) if block["type"] == "text")
         if text == "restart the harness":
             sys.exit()
+        if text == "delayed":
+            (home / "turn-started").touch()
+            while not (home / "release").exists():
+                time.sleep(.01)
         send(id=i, result={"turn": {"id": str(turn)}})
         emit("turn/started", turn={"id": str(turn)})
         emit("unknown/future", secret="never-persist")
@@ -147,6 +175,22 @@ for line in sys.stdin:
                 "last": {"totalTokens": 90}, "modelContextWindow": 1000
             })
             done("checked")
+        elif text in ("tighten", "change folder"):
+            settings = {"cwd": cwd, "sandboxPolicy": {"type": "readOnly"}, "approvalPolicy": "on-request",
+                        "approvalsReviewer": "user", "environments": [{"environmentId": "local", "cwd": cwd,
+                                                                      "runtimeWorkspaceRoots": [cwd]}]}
+            if text == "change folder":
+                settings["environments"][0]["runtimeWorkspaceRoots"].append("/elsewhere")
+            emit("thread/settings/updated", threadSettings=settings)
+            done("after settings")
+        elif text == "child":
+            emit("thread/started",thread={"id":"worker","parentThreadId":sid,"agentNickname":"Helper"})
+            emit("turn/started",threadId="worker",turn={"id":"work"})
+            send(id="child-confirm",method="item/commandExecution/requestApproval",
+                 params={"threadId":"worker","turnId":"work","itemId":"cmd","command":"pwd","cwd":"/tmp"})
+            done("parent complete")
+        elif text == "delayed":
+            continue
         elif text == "run":
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "act", "command": "pwd"})
             send(id="command", method="item/commandExecution/requestApproval",
@@ -156,11 +200,18 @@ for line in sys.stdin:
             send(id="private", method="item/tool/requestUserInput", params={
                 "threadId": sid, "turnId": str(turn), "itemId": "ask",
                 "questions": [{"id": "secret", "isSecret": True, "question": "never-persist"}]})
+        elif text == "show plan":
+            for status in ["inProgress", "completed"]:
+                emit("turn/plan/updated", turnId=str(turn), explanation="Next steps",
+                     plan=[{"step": "Read", "status": "completed"}, {"step": "Check", "status": status}])
+            done("planned")
         elif text == "wait":
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
-        elif text == "set a wait":
+        elif text in ("set a wait","private wait"):
             request = {"id": 1, "jsonrpc": "2.0", "method": "tools/call",
                        "params": {"name": "set_wait", "arguments": {"on": "time", "in_minutes": 20}}}
+            if text == "private wait":
+                request["params"]["arguments"]["nested"] = ["<shared-tree>do-not-store</shared-tree>"]
             output = subprocess.check_output([bridge["command"], *bridge["args"]],
                 env={**os.environ, **bridge["env"]}, input=json.dumps(request)+"\n", text=True)
             done("declined" if json.loads(output)["result"]["isError"] else "scheduled")
@@ -179,7 +230,22 @@ for line in sys.stdin:
         done("", "interrupted")
     elif method == "turn/steer":
         assert params["expectedTurnId"] == str(turn)
-        send(id=i, result={"turnId": str(turn)})
+        steer = params["input"][-1]["text"]
+        if steer == "disconnect":
+            sys.exit()
+        if steer == "hold":
+            emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="received")
+            continue
+        if steer == "refuse":
+            send(id=i, error={"code": -32600, "message": "turn ended"})
+        elif steer == "wrong turn":
+            send(id=i, result={"turnId": "other"})
+        elif steer == "empty reply":
+            send(id=i, result={})
+        elif steer == "ambiguous error":
+            send(id=i, error={"code": -32603, "message": "internal error"})
+        elif steer != "no reply":
+            send(id=i, result={"turnId": str(turn)})
         done("steered")
         continue
     send(id=i, result=result)

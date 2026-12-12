@@ -1302,21 +1302,55 @@ impl Store {
     /// Updates the title or timestamp of an unopened discovered thread when
     /// newer metadata arrives from the harness store. Returns `true` if the row
     /// changed.
-    pub fn update_discovered_thread(&self, thread_id: &str, title: Option<&str>, updated: i64) -> Result<bool, String> {
+    pub fn update_discovered_thread(
+        &self,
+        thread_id: &str,
+        title: Option<&str>,
+        updated: i64,
+        refresh: bool,
+    ) -> Result<bool, String> {
         let safe_title = title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let changed = self
             .conn
             .execute(
                 "UPDATE threads \
                  SET title = CASE WHEN title_by IN ('model', 'person') THEN title ELSE COALESCE(?1, title) END, \
-                     updated_at = MAX(updated_at, ?2) \
-                 WHERE id = ?3 AND needs_history = 1 \
+                     updated_at = MAX(updated_at, ?2), needs_history = 1 \
+                 WHERE id = ?3 AND (needs_history = 1 OR ?4) \
                    AND ((?1 IS NOT NULL AND title <> ?1 AND COALESCE(title_by, 'harness') = 'harness') \
                         OR updated_at < ?2)",
-                params![safe_title.as_deref(), updated, thread_id],
+                params![safe_title.as_deref(), updated, thread_id, refresh],
             )
             .map_err(|e| format!("could not update discovered thread: {e}"))?;
         Ok(changed > 0)
+    }
+
+    pub(crate) fn bind_turn_reference(&self, thread_id: &str, turn: u64, reference: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET continuation_ref=?3 WHERE thread_id=?1 AND turn_number=?2",
+                params![thread_id, turn as i64, reference],
+            )
+            .map_err(|e| format!("Could not save the turn reference: {e}"))?;
+        Ok(())
+    }
+
+    fn imported_prefix(&self, thread_id: &str, history: &SessionHistory) -> Result<(i64, usize), String> {
+        let (last,reference):(i64,Option<String>)=self.conn.query_row(
+            "SELECT COALESCE(MAX(turn_number),0), (SELECT continuation_ref FROM turns WHERE thread_id=?1 AND continuation_ref IS NOT NULL ORDER BY turn_number DESC LIMIT 1) FROM turns WHERE thread_id=?1",
+            [thread_id],|r|Ok((r.get(0)?,r.get(1)?))).map_err(|e|format!("Could not read the last turn reference: {e}"))?;
+        if last == 0 {
+            return Ok((last, 0));
+        }
+        let skip = reference
+            .and_then(|id| {
+                history
+                    .turns
+                    .iter()
+                    .rposition(|turn| turn.reference.as_ref() == Some(&id))
+            })
+            .map_or(history.turns.len(), |at| at + 1);
+        Ok((last, skip))
     }
 
     /// Atomically writes an imported [`SessionHistory`] into a discovered
@@ -1356,14 +1390,15 @@ impl Store {
             let mut sub_seq: i64 = 0;
 
             let subagent_instance = self.thread_instance_scope(thread_id)?;
-            for (idx, turn) in history.turns.iter().enumerate() {
-                let turn_number = (idx + 1) as i64;
+            let (last, skip) = self.imported_prefix(thread_id, history)?;
+            for (idx, turn) in history.turns.iter().skip(skip).enumerate() {
+                let turn_number = last + (idx + 1) as i64;
                 let safe_message = super::strip_base64_png_payloads(&turn.message);
                 let safe_answer = super::strip_base64_png_payloads(&turn.answer);
                 self.conn
                     .execute(
-                        "INSERT INTO turns (thread_id, turn_number, message, context, answer, state, mode, origin, created_at, ended_at) \
-                         VALUES (?1, ?2, ?3, NULL, ?4, 'done', NULL, ?5, ?6, ?7)",
+                        "INSERT INTO turns (thread_id, turn_number, message, context, answer, state, mode, origin, created_at, ended_at, continuation_ref) \
+                         VALUES (?1, ?2, ?3, NULL, ?4, 'done', NULL, ?5, ?6, ?7, ?8)",
                         params![
                             thread_id,
                             turn_number,
@@ -1372,6 +1407,7 @@ impl Store {
                             turn.origin.as_ref().map(TurnOrigin::as_str),
                             created_at,
                             turn_time,
+                            turn.reference,
                         ],
                     )
                     .map_err(|e| format!("could not insert imported turn: {e}"))?;
@@ -1511,7 +1547,7 @@ impl Store {
     pub(crate) fn set_effective_access(
         &self,
         thread_id: &str,
-        turn: u64,
+        turn: Option<u64>,
         mode: &str,
         configured: &str,
         cwd: &str,
@@ -1523,12 +1559,14 @@ impl Store {
                     params![mode, configured, cwd, thread_id],
                 )
                 .map_err(|e| e.to_string())?;
-            self.conn
-                .execute(
-                    "UPDATE turns SET mode = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
-                    params![mode, thread_id, turn as i64],
-                )
-                .map_err(|e| e.to_string())?;
+            if let Some(turn) = turn {
+                self.conn
+                    .execute(
+                        "UPDATE turns SET mode = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
+                        params![mode, thread_id, turn as i64],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
             Ok(())
         })
     }

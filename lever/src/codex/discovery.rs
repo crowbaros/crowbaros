@@ -157,6 +157,7 @@ impl SessionDiscoverer for CodexDiscovery {
 
 #[derive(Deserialize)]
 struct Turn {
+    id: Option<String>,
     items: Vec<Item>,
     status: String,
 }
@@ -203,6 +204,11 @@ enum Item {
     Other,
 }
 
+pub(super) fn turn_reference(id: &str) -> String {
+    use sha2::{Digest, Sha256};
+    format!("{:x}", Sha256::digest(id.as_bytes()))
+}
+
 fn join_text(buffer: &mut String, text: &str) {
     if !buffer.is_empty() {
         buffer.push('\n');
@@ -213,6 +219,7 @@ fn join_text(buffer: &mut String, text: &str) {
 impl Turn {
     fn imported(self) -> Option<ImportedTurn> {
         let mut turn = ImportedTurn {
+            reference: self.id.as_deref().map(turn_reference),
             message: String::new(),
             answer: String::new(),
             acts: Vec::new(),

@@ -19,7 +19,7 @@ use requests::Request;
 use serde::Deserialize;
 use serde_json::{Value, json};
 pub(crate) use setup::{HARNESS_SPEC, builtin_instance};
-use std::collections::{BTreeMap, HashMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::os::fd::RawFd;
 
 const SCRUB: &[&str] = &[
@@ -55,6 +55,7 @@ fn initialize() -> Value {
 fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dyn Harness>, HarnessSpawnError> {
     setup::prepare_home(&config.env)
         .map_err(|e| HarnessSpawnError::Harness(format!("Cannot prepare the Codex home: {e}")))?;
+    let store = setup::configured_store(config).map_err(|e| HarnessSpawnError::Harness(e.to_string()))?;
     let mut env = config.env.clone();
     env.retain(|(name, _)| !name.starts_with("CROWBAR_MCP_") && name != crate::actions::ENV_THREAD_ID);
     if !options.unsaved
@@ -75,6 +76,8 @@ fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dy
         unsaved: options.unsaved,
         protocol: Protocol {
             instance: config.id.clone(),
+            store,
+            account: options.session_continuation_key,
             ..Default::default()
         },
     }))
@@ -91,6 +94,7 @@ struct Codex {
 struct Protocol {
     initialized: bool,
     instance: String,
+    store: String,
     account: Option<String>,
     sequence: u64,
     pending: HashMap<u64, Pending>,
@@ -107,6 +111,7 @@ struct Protocol {
     requested: String,
     access: Option<Access>,
     work: Option<Work>,
+    probes: VecDeque<Work>,
     turn: Option<u64>,
     turn_id: Option<String>,
     stopping: bool,
@@ -168,14 +173,14 @@ enum Pending {
     Extra(&'static str),
     Account,
     Config,
-    Requirements,
+    Requirements(Box<Access>),
     Scope,
     Open,
     History,
     Turn(u64),
     Compact(u64),
     Settings(u64, extras::SettingsChange),
-    Steer(u64),
+    Steer(u64, String),
     Interrupt,
     Unsubscribe,
 }
@@ -231,6 +236,7 @@ impl Protocol {
                     .unwrap_or_default()
                     .into(),
             });
+        self.extras.select_model(model.as_deref());
         self.model = model;
     }
 
@@ -264,10 +270,17 @@ impl Protocol {
 
     fn finish(&mut self, outcome: TurnOutcome) {
         let Some(turn) = self.turn.take() else { return };
+        self.pending.retain(|_, task| {
+            if let Pending::Steer(steer, _) = task {
+                self.events.push(Event::SteerUncertain { steer: *steer });
+                return false;
+            }
+            true
+        });
         self.turn_id = None;
         self.work = None;
         self.stopping = false;
-        self.withdraw(None);
+        self.withdraw_parent();
         self.events.push(Event::PromptFinished {
             thread_id: self.thread.clone(),
             turn,
@@ -329,7 +342,12 @@ impl Harness for Codex {
         let exit = self.process.read_messages(|line| lines.push(line));
         for line in lines {
             match serde_json::from_value::<Frame>(line) {
-                Ok(frame) => self.receive(frame),
+                Ok(frame) => {
+                    self.receive(frame);
+                    if matches!(self.protocol.events.last(), Some(Event::Exited)) {
+                        break;
+                    }
+                }
                 Err(_) => {
                     self.protocol.events.push(Event::Exited);
                     break;
@@ -412,6 +430,12 @@ impl Harness for Codex {
     fn bridge_requires_confirmation(&self) -> Option<bool> {
         Some(!self.protocol.access.as_ref().is_some_and(Access::full_access))
     }
+    fn session_continuation_key(&self) -> Option<&str> {
+        self.protocol.account.as_deref()
+    }
+    fn opening_session(&self) -> bool {
+        matches!(self.protocol.work, Some(Work::Open { .. }))
+    }
     fn allows_fresh_fallback(&self) -> bool {
         false
     }
@@ -443,7 +467,7 @@ impl Harness for Codex {
         p.history = SessionHistory::default();
         p.cursors.clear();
         p.work = Some(Work::History);
-        self.scope();
+        self.config();
         true
     }
     fn delete_session(&mut self, _: &str, _: &str) -> bool {
@@ -488,6 +512,9 @@ impl Harness for Codex {
         });
         self.config();
     }
+    fn requires_steer_confirmation(&self) -> bool {
+        true
+    }
     fn can_steer(&self, sid: &str) -> bool {
         self.thread_for_session(sid).is_some() && self.protocol.turn_id.is_some() && !self.protocol.stopping
     }
@@ -500,20 +527,20 @@ impl Harness for Codex {
         attachments: PromptAttachments<'_>,
         text: &str,
     ) {
-        if !self.can_steer(sid) {
+        let Some(expected) = self.protocol.turn_id.clone().filter(|_| self.can_steer(sid)) else {
             self.protocol.events.push(Event::SteerAnswered {
                 steer,
                 taken: Err("The turn ended.".into()),
             });
             return;
-        }
+        };
         let mut blocks = input(context, attachments, text);
         self.protocol.extras.add_skills(text, &mut blocks);
         self.call(
             "turn/steer",
-            json!({"threadId":sid,"expectedTurnId":self.protocol.turn_id,
+            json!({"threadId":sid,"expectedTurnId":expected,
             "input":blocks}),
-            Pending::Steer(steer),
+            Pending::Steer(steer, expected),
         );
     }
     fn cancel_session(&mut self, sid: &str) {
@@ -538,19 +565,12 @@ impl Harness for Codex {
         matches!(self.protocol.work, Some(Work::Probe(_) | Work::Effort(_)))
     }
     fn probe_models(&mut self, cwd: &str) {
-        self.protocol.work = Some(Work::Probe(cwd.into()));
-        cwd.clone_into(&mut self.protocol.cwd);
-        self.protocol.cursors.clear();
-        self.models(None);
+        self.protocol.probes.push_back(Work::Probe(cwd.into()));
+        self.next_probe();
     }
     fn probe_efforts(&mut self, _: &str, model: &str) {
-        if self.protocol.models.is_empty() && self.protocol.work.is_none() {
-            self.protocol.work = Some(Work::Effort(model.into()));
-            self.protocol.cursors.clear();
-            self.models(None);
-        } else {
-            self.protocol.report_efforts(model);
-        }
+        self.protocol.probes.push_back(Work::Effort(model.into()));
+        self.next_probe();
     }
     fn take_new_probe_sessions(&mut self) -> Vec<String> {
         Vec::new()
@@ -563,6 +583,7 @@ impl Harness for Codex {
             model: model.into(),
             catalog: None,
         });
+        self.protocol.events.push(self.protocol.extras.commands(Some(tid)));
     }
     fn set_session_mode(&mut self, tid: &str, turn: Option<u64>, _: &str, mode: &str) {
         let p = &mut self.protocol;
@@ -659,6 +680,24 @@ impl Codex {
 }
 
 impl Protocol {
+    pub(super) fn withdraw_parent(&mut self) {
+        self.withdraw_for(None);
+    }
+
+    pub(super) fn withdraw_child(&mut self, sid: &str) {
+        self.withdraw_for(Some(sid));
+    }
+
+    fn withdraw_for(&mut self, sid: Option<&str>) {
+        self.requests.retain(|handle, req| {
+            if req.child.as_deref() == sid {
+                self.events.push(Event::PermissionWithdrawn { handle: *handle });
+                return false;
+            }
+            true
+        });
+    }
+
     pub(super) fn withdraw(&mut self, id: Option<&Value>) {
         self.requests.retain(|handle, req| {
             let remove = id.is_none_or(|id| id == &req.id);

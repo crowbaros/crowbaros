@@ -1307,9 +1307,13 @@ impl Service {
                 let before_switch = active.model_before_switch.clone();
                 let turn = active.turn;
                 self.turns.take_working_turn(thread_id);
-                if stop_uncommitted_move {
+                if stop_uncommitted_move
+                    || self
+                        .thread_harness(thread_id)
+                        .is_some_and(crate::harness::Harness::opening_session)
+                {
                     let key = HarnessKey::Thread(thread_id.to_string());
-                    self.stop_harness_slot(&key, "stopped while starting a cross-harness move", log);
+                    self.stop_harness_slot(&key, "stopped while opening a session", log);
                 }
                 if waiting_for_model {
                     // Keep the thread locked via pending_set_models until the in-flight set_config_option RPC settles.

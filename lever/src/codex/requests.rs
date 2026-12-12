@@ -4,7 +4,7 @@ use crowbar_protocol::lever::{RequestQuestion, RequestQuestionOption};
 pub(super) struct Request {
     pub(super) id: Value,
     pub(super) kind: Kind,
-    child: Option<String>,
+    pub(super) child: Option<String>,
     options: Vec<(String, String)>,
     questions: Vec<RequestQuestion>,
 }
@@ -96,16 +96,6 @@ fn questions(params: &Value) -> Option<Vec<RequestQuestion>> {
 }
 
 impl Protocol {
-    pub(super) fn withdraw_child(&mut self, sid: &str) {
-        self.requests.retain(|handle, req| {
-            if req.child.as_deref() == Some(sid) {
-                self.events.push(Event::PermissionWithdrawn { handle: *handle });
-                return false;
-            }
-            true
-        });
-    }
-
     pub(super) fn offer_recovery(&mut self) {
         let handle = self.next();
         let answers = vec![
@@ -122,11 +112,18 @@ impl Protocol {
                 questions: vec![],
             },
         );
-        self.events.push(Event::PermissionRequested{
-            thread_id:self.thread.clone(),harness_subagent_id:None,subagent_title:None,handle,
-            harness_call_id:String::new(),kind:Some("other".into()),title:"Start a new Codex session with this thread’s history?".into(),
-            detail:Some("Codex cannot find the original session for this account. Check the instance and sign-in before sending the history to the current account.".into()),
-            path:None,answers,questions:vec![]
+        self.events.push(Event::PermissionRequested {
+            thread_id: self.thread.clone(),
+            harness_subagent_id: None,
+            subagent_title: None,
+            handle,
+            harness_call_id: String::new(),
+            kind: Some("other".into()),
+            title: "Start a new Codex session with this thread’s history?".into(),
+            detail: Some("Codex cannot find the original session for this account. Check the instance and sign-in before sending the history to the current account.".into()),
+            path: None,
+            answers,
+            questions: vec![],
         });
     }
 }
@@ -156,11 +153,19 @@ impl Codex {
                 }
                 let command = params["command"].as_str().unwrap_or_default();
                 let cwd = params["cwd"].as_str().unwrap_or_default();
-                supported &= !command.is_empty();
+                supported &=
+                    !command.is_empty() && !cwd.is_empty() && (params["kind"].is_null() || params["kind"] == "command");
                 let mut text = format!("{cwd}\n{command}");
-                for key in ["reason", "additionalPermissions", "networkApprovalContext"] {
+                for key in [
+                    "environmentId",
+                    "reason",
+                    "additionalPermissions",
+                    "networkApprovalContext",
+                ] {
                     if let Some(v) = params.get(key).filter(|v| !v.is_null()) {
                         text.push('\n');
+                        text.push_str(key);
+                        text.push_str(": ");
                         text.push_str(&v.to_string());
                     }
                 }
@@ -171,15 +176,22 @@ impl Codex {
                 detail = p.items.get(&(sid.into(), item.into())).map(Value::to_string);
                 supported = detail.is_some();
                 if let Some(root) = params["grantRoot"].as_str() {
-                    detail = detail.map(|text| format!("Write access to {root}\n{text}"));
+                    options[0].1 = "Allow for this session".into();
+                    detail = detail.map(|text| format!("Write access to {root} for the rest of this session\n{text}"));
                 }
                 (Kind::Decision, "edit", "Apply these changes?")
             }
             "item/permissions/requestApproval" => {
                 let scope = &params["permissions"];
-                supported = scope.is_object();
+                let cwd = params["cwd"].as_str().unwrap_or_default();
+                supported = scope.is_object() && !cwd.is_empty();
                 options[0].1 = "Allow for this turn".into();
-                detail = Some(format!("{}\n{}", params["reason"].as_str().unwrap_or_default(), scope));
+                let environment = params["environmentId"].as_str().unwrap_or("local");
+                detail = Some(format!(
+                    "{environment} · {cwd}\n{}\n{}",
+                    params["reason"].as_str().unwrap_or_default(),
+                    scope
+                ));
                 (Kind::Permissions(scope.clone()), "other", "Grant access for this turn?")
             }
             "item/tool/requestUserInput" => {

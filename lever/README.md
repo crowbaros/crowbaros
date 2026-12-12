@@ -137,12 +137,18 @@ Harness instances are never passed on Lever's command line.
   and names no kind or adapter module. Adding a kind takes an adapter module
   with its `HARNESS_SPEC` and registering it in `src/factory.rs`.
 - **Codex.** Use Codex CLI 0.177.x. The protocol and experimental features
-  were checked against 0.177.1 and its generated app-server schemas. Update
+  were checked against 0.177.1 and 0.177.3 using the generated app-server
+  schemas. The install recipe selects 0.177.3. Update
   the program selected in Lever Settings and use **Check again** if it is
   incompatible. OpenCode remains the only harness installed with Base.
   Pick a separate config folder for each account. Lever uses that home for
   login, readiness checks, history, skills and turns. Codex owns credentials.
-  A Model list alone does not prove that the account is ready.
+  A Model list alone does not prove that the account is ready. The account
+  check, discovery and sessions use the instance's keyring values. The login
+  command runs in the same home with the public launch settings. It leaves
+  stored credentials in the keyring. Lever binds a session to its instance,
+  store and the user and workspace identifiers Codex reports. If they change,
+  switch back to the original instance and account before continuing.
 - **Access in Codex.** New threads use the instance and folder configuration,
   including configured Full access, unless the person sets a Codex default
   or picks a mode for that thread. Read only can run commands. Look at the
@@ -1886,11 +1892,16 @@ reply waits on the harness's answer. When it took the message, the reply is
 {"reply":"steered","thread":"t-01a2b3c4d5e6","turn":1}
 ```
 
-Otherwise the message waits behind the turn, and goes as its own turn once
-the turns before it end: when the harness did not take it, as when the turn
-ended just as it came; when the harness cannot steer; when it had yet to say
-it took it when it ended; when a subagent of the thread asks; and when the
-harness has yet to have the turn's prompt. A message for a thread with
+Codex confirms a steer by returning the ID of the turn Lever named. If it
+disconnects, the turn ends without an answer, or its reply leaves delivery
+in doubt, Lever replies with `harness-error` and records the message as
+`uncertain`. It stays visible in the thread. Lever never resends it, even
+after a restart. Check the thread before sending it again.
+
+A message waits behind the turn when the harness cannot steer or refuses
+the message, a subagent is asking a question, or the harness has yet to
+receive the turn's prompt. An unanswered steer to a harness other than
+Codex also waits when the harness exits. A message for a thread with
 messages waiting waits behind them, whether or not a turn works. The reply
 is `queued`, with Lever's ID for the message and the turn it waits behind,
 and a `queued` event follows:
@@ -2016,9 +2027,10 @@ carries them in the order it took them (`"steered":[...]`, each with its
 `text`, the `context` it carried when it had one, and `at`: how many bytes of
 the turn's `answer` had come when the harness took it, so it shows there; an
 act of the turn carries the same `at` for where it began),
-and the messages that wait behind it, or that a Stop dropped
-(`"queued":[...]`, each with Lever's `queued` ID, its `text`, the `context`
-it carried when it had one, and `state`: `queued` or `dropped`). A turn the harness began itself carries
+and the messages that wait behind it, that a Stop dropped, or whose delivery
+is uncertain (`"queued":[...]`, each with Lever's `queued` ID, its `text`, the
+`context` it carried when it had one, and a `state` of `queued`, `dropped`,
+or `uncertain`). A turn the harness began itself carries
 `"origin":"harness"` and an empty `"message"`. A thread's `"working"` is `true`
 while any of its turns or subagents still works.
 
@@ -2319,7 +2331,8 @@ which the examples below leave out:
 
 - **`queued`** — a message that waits behind the turn, and each change to it.
   `state` is `queued`, `sent` (it went as its own turn, whose `message` event
-  follows), `dropped` (a Stop dropped it), or `removed` (the person took it
+  follows), `dropped` (a Stop dropped it), `uncertain` (the harness may have
+  taken it and Lever will never resend it), or `removed` (the person took it
   back). Ambient desktop context for queued surface messages is computed
   freshly when the message drains and dispatches (`turn-context`):
 

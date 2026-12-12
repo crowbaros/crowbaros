@@ -21,6 +21,17 @@ use crowbar_protocol::lever::{
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
         match event {
+            HarnessEvent::TurnBound {
+                thread_id,
+                turn,
+                reference,
+            } => {
+                if let Err(err) = self.record().bind_turn_reference(&thread_id, turn, &reference) {
+                    store_failed(log, &err);
+                    self.request_kill_for_thread(&thread_id, "could not save the turn reference");
+                }
+                Effects::default()
+            }
             HarnessEvent::AccessChanged {
                 thread_id,
                 mode,
@@ -224,7 +235,7 @@ impl Service {
                 history,
                 catalog,
             } => self.finish_history_loaded(&thread_id, history, catalog, log),
-            HarnessEvent::HistoryLoadFailed { thread_id, message } => self.fail_history_load(&thread_id, &message),
+            HarnessEvent::HistoryLoadFailed { thread_id, message } => self.finish_history_failed(thread_id, &message),
             HarnessEvent::SessionsListed(result) => self.on_sessions_listed(key, result, log),
             HarnessEvent::Exited => Effects::default(),
         }

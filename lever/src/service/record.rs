@@ -783,12 +783,27 @@ impl<'a> Recorder<'a> {
         self.store.mark_thread_move_failed(thread_id, turn_number, error)
     }
 
+    pub(super) fn bind_turn_reference(&self, thread_id: &str, turn: u64, reference: &str) -> Result<(), String> {
+        self.store.bind_turn_reference(thread_id, turn, reference)
+    }
+
     pub(super) fn effective_access(&mut self, thread_id: &str, mode: &str, configured: &str) -> Result<bool, String> {
         let Some(active) = self.turns.working_turn_mut(thread_id) else {
-            return Ok(false);
+            let Some(meta) = self.store.thread_meta(thread_id)? else {
+                return Ok(false);
+            };
+            if meta.has_pending_move() {
+                return Ok(false);
+            }
+            let Some((_, cwd)) = self.store.access_config(thread_id)? else {
+                return Ok(false);
+            };
+            self.store
+                .set_effective_access(thread_id, None, mode, configured, &cwd)?;
+            return Ok(meta.mode != mode);
         };
         self.store
-            .set_effective_access(thread_id, active.turn, mode, configured, &active.cwd)?;
+            .set_effective_access(thread_id, Some(active.turn), mode, configured, &active.cwd)?;
         let changed = active.mode != mode;
         active.mode = mode.to_string();
         active.access = Some(format!("{configured}/{mode}"));

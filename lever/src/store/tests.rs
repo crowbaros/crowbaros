@@ -376,6 +376,7 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
     let history = SessionHistory {
         title: None,
         turns: vec![ImportedTurn {
+            reference: None,
             message: "List the files".to_string(),
             answer: "Found Cargo.toml".to_string(),
             acts: vec![ImportedAct {
@@ -620,6 +621,7 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
     let history = SessionHistory {
         title: None,
         turns: vec![ImportedTurn {
+            reference: None,
             message: format!("see data:image/png;base64,{png_b64}"),
             answer: format!("echoed {png_b64} done"),
             acts: vec![ImportedAct {
@@ -938,6 +940,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
                 model: None,
                 effort: None,
                 turns: vec![ImportedTurn {
+                    reference: None,
                     message: "m".into(),
                     answer: "a".into(),
                     acts: vec![ImportedAct {
@@ -1535,6 +1538,7 @@ fn an_imported_act_is_placed_in_the_answer_as_kept_with_its_images_taken_out() {
     let history = SessionHistory {
         title: None,
         turns: vec![ImportedTurn {
+            reference: None,
             message: "Show it".to_string(),
             answer: answer.clone(),
             acts: vec![

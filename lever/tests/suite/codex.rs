@@ -7,11 +7,15 @@ fn start(dir: &Path) -> RunningLever {
     start_with_instances(dir, Vec::new())
 }
 
-fn start_with_instances(dir: &Path, mut instances: Vec<Value>) -> RunningLever {
+fn start_with_instances(dir: &Path, instances: Vec<Value>) -> RunningLever {
+    start_in(dir, dir, instances)
+}
+
+fn start_in(dir: &Path, home: &Path, mut instances: Vec<Value>) -> RunningLever {
     let file = dir.join("settings.json");
     let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite/codex_stub.py");
     instances.push(json!({"id":"fixture","kind":"codex","name":"Fixture","enabled":true,
-        "program":"/usr/bin/python3","args":[stub],"config_dir":dir}));
+        "program":"/usr/bin/python3","args":[stub],"config_dir":home}));
     let settings = json!({"version":1,"instances":instances,"new_thread":{}});
     std::fs::write(&file, settings.to_string()).unwrap();
     RunningLever::start_raw(
@@ -331,4 +335,289 @@ fn terminal_history_is_read_without_resuming_and_first_continuation_requires_a_c
     let events = turn_events(&mut peer, tid, n);
     assert_eq!(text_of(&events), "answered", "{events:?}");
     assert_eq!(std::fs::read_to_string(&opened).unwrap(), "read-only");
+}
+
+#[test]
+fn a_restart_cannot_continue_a_session_under_another_workspace_or_store() {
+    let dir = TempDir::new();
+    let workspace = dir.0.join("workspace");
+    std::fs::write(&workspace, "personal").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, n) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, n)), "answered");
+    lever.kill_and_wait();
+    std::fs::remove_file(dir.0.join("opened")).unwrap();
+    let other = TempDir::new();
+    for (home, account) in [(&dir.0, "work"), (&other.0, "personal")] {
+        std::fs::write(home.join("workspace"), account).unwrap();
+        let mut lever = start_in(&dir.0, home, vec![]);
+        let mut peer = handshake(&lever.person);
+        let (_, n) = send(&mut peer, Some(&tid), "continue");
+        let events = turn_events(&mut peer, &tid, n);
+        assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+        assert!(!home.join("opened").exists());
+        assert_eq!(resume(&mut peer, &tid)["turns"][0]["answer"], "answered");
+        lever.kill_and_wait();
+    }
+    std::fs::write(workspace, "personal").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (_, n) = send(&mut peer, Some(&tid), "continue");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, n)), "answered");
+}
+
+#[test]
+fn discovered_history_is_bound_to_the_listing_workspace_across_restarts() {
+    let dir = TempDir::new();
+    let workspace = dir.0.join("workspace");
+    std::fs::write(&workspace, "personal").unwrap();
+    std::fs::write(dir.0.join("session_index.jsonl"), "{}\n").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.surface);
+    let mut list = call(&mut peer, json!({"op":"list","watch":true}));
+    if list["threads"].as_array().is_none_or(Vec::is_empty) {
+        list = read_until(&mut peer, |v| {
+            v["event"] == "threads" && v["threads"].as_array().is_some_and(|t| !t.is_empty())
+        });
+    }
+    let tid = list["threads"][0]["thread"].as_str().unwrap();
+    lever.kill_and_wait();
+    std::fs::write(&workspace, "work").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.surface);
+    let denied = resume(&mut peer, tid);
+    assert_eq!(denied["reply"], "error", "{denied}");
+    assert!(!dir.0.join("history-read").exists());
+    lever.kill_and_wait();
+    std::fs::write(workspace, "personal").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.surface);
+    assert_eq!(resume(&mut peer, tid)["turns"][0]["answer"], "first");
+}
+
+#[test]
+fn plan_progress_updates_one_act_and_stays_out_of_the_answer() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send(&mut peer, None, "show plan");
+    let events = turn_events(&mut peer, &tid, turn);
+    assert_eq!(text_of(&events), "planned", "{events:?}");
+    let record = resume(&mut peer, &tid);
+    let acts = &record["turns"][0]["acts"];
+    assert_eq!(acts.as_array().unwrap().len(), 1, "{record}");
+    assert_eq!(acts[0]["kind"], "plan");
+    assert_eq!(acts[0]["title"], "Plan · 2 of 2 complete");
+    assert_eq!(acts[0]["state"], "done");
+    assert_eq!(acts[0]["detail"], "Next steps\nDone · Read\nDone · Check");
+}
+
+#[test]
+fn only_an_explicit_steer_refusal_queues_the_message() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, n) = send(&mut peer, None, "wait");
+    read_until(&mut peer, |f| f["event"] == "text");
+    let refused = call(&mut peer, json!({"op":"send","thread":tid,"text":"refuse"}));
+    assert_eq!(refused["reply"], "queued", "{refused}");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, n + 1)), "answered");
+}
+
+#[test]
+fn unconfirmed_steers_remain_visible_and_never_drain_even_after_restart() {
+    for text in [
+        "disconnect",
+        "empty reply",
+        "wrong turn",
+        "ambiguous error",
+        "no reply",
+        "hold",
+    ] {
+        let dir = TempDir::new();
+        let mut lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let (tid, n) = send(&mut peer, None, "wait");
+        read_until(&mut peer, |f| f["event"] == "text");
+        write_frame(&mut peer, &json!({"op":"send","thread":tid,"text":text})).unwrap();
+        if text == "hold" {
+            read_until(&mut peer, |f| f["text"] == "received");
+        } else {
+            let reply = read_until(&mut peer, |f| f.get("reply").is_some());
+            assert_eq!(reply["code"], "harness-error", "{text}: {reply}");
+            assert!(reply["message"].as_str().unwrap().contains("won't resend"));
+            let record = resume(&mut peer, &tid);
+            assert_eq!(
+                record["turns"][0]["queued"][0]["state"], "uncertain",
+                "{text}: {record}"
+            );
+        }
+        lever.kill_and_wait();
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let record = resume(&mut peer, &tid);
+        let queued = &record["turns"][0]["queued"][0];
+        assert_eq!(queued["state"], "uncertain", "{text}: {record}");
+        assert_eq!(queued["text"], text, "{record}");
+        let (_, next) = send(&mut peer, Some(&tid), "continue");
+        assert_eq!(next, n + 1, "{text}: {record}");
+        assert_eq!(text_of(&turn_events(&mut peer, &tid, next)), "answered");
+        assert_eq!(resume(&mut peer, &tid)["turns"].as_array().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn model_and_effort_probes_overlap_without_mixing_folder_access() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut a = handshake(&lever.person);
+    let mut b = handshake(&lever.person);
+    let mut c = handshake(&lever.person);
+    for (peer, cwd) in [(&mut a, "/tmp"), (&mut b, "/var")] {
+        write_frame(
+            peer,
+            &json!({"op":"models","instance":"fixture","cwd":cwd,"refresh":true}),
+        )
+        .unwrap();
+    }
+    write_frame(&mut c, &json!({"op":"efforts","instance":"fixture","model":"fixture"})).unwrap();
+    for (peer, mode) in [(&mut a, "read-only"), (&mut b, "unrestricted")] {
+        let result = read_until(peer, |v| v.get("reply").is_some());
+        assert_eq!(result["modes"][0]["id"], mode, "{result}");
+        assert_eq!(result["models"].as_array().unwrap().len(), 1);
+    }
+    let efforts = read_until(&mut c, |v| v.get("reply").is_some());
+    assert_eq!(efforts["efforts"][0]["id"], "high", "{efforts}");
+}
+
+#[test]
+fn stop_before_codex_assigns_its_turn_id_interrupts_that_turn() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, n) = send(&mut peer, None, "delayed");
+    crate::common::wait_until("turn/start", || dir.0.join("turn-started").exists());
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":tid}))["reply"], "ok");
+    std::fs::write(dir.0.join("release"), "").unwrap();
+    let events = turn_events(&mut peer, &tid, n);
+    assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
+}
+
+#[test]
+fn a_child_can_finish_its_request_after_the_parent_turn_ends() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, n) = send(&mut peer, None, "child");
+    let events = turn_events(&mut peer, &tid, n);
+    let req = events
+        .iter()
+        .find(|v| v["event"] == "request" && v["state"] == "waiting")
+        .unwrap_or_else(|| panic!("{events:?}"));
+    assert!(req["subagent"].is_string(), "{req}");
+    let answer = json!({"op":"answer","thread":tid,"request":req["request"],"answer":"once"});
+    assert_eq!(call(&mut peer, answer.clone())["reply"], "ok");
+    read_until(&mut peer, |v| v["event"] == "subagent" && v["state"] == "done");
+    assert_eq!(call(&mut peer, answer)["code"], "no-request");
+}
+
+#[test]
+fn resumed_scope_is_verified_before_the_first_prompt() {
+    let dir = TempDir::new();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, n) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, n)), "answered");
+    lever.kill_and_wait();
+    std::fs::remove_file(dir.0.join("access")).unwrap();
+    std::fs::write(dir.0.join("extra-root"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (_, n) = send(&mut peer, Some(&tid), "continue");
+    let events = turn_events(&mut peer, &tid, n);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert!(!dir.0.join("access").exists());
+    assert_eq!(resume(&mut peer, &tid)["mode"], "choose-access");
+}
+
+#[test]
+fn a_live_access_change_tightens_the_ceiling_or_stops_the_thread() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("full"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, n) = send(&mut peer, None, "tighten");
+    let events = turn_events(&mut peer, &tid, n);
+    assert_eq!(text_of(&events), "after settings", "{events:?}");
+    assert_eq!(resume(&mut peer, &tid)["mode"], "read-only");
+    let (_, n) = send(&mut peer, Some(&tid), "change folder");
+    let events = turn_events(&mut peer, &tid, n);
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("access")).unwrap(),
+        "readOnly/on-request"
+    );
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert!(text_of(&events).is_empty());
+    assert_eq!(resume(&mut peer, &tid)["mode"], "choose-access");
+    let blocked = call(&mut peer, json!({"op":"send","thread":tid,"text":"continue"}));
+    assert_eq!(blocked["code"], "invalid-mode", "{blocked}");
+}
+
+#[test]
+fn switching_models_refreshes_fast_before_the_next_turn_without_waiting_on_limits() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("no-limits"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, n) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, n)), "answered");
+    for (model, fast) in [("basic", false), ("fixture", true)] {
+        let reply = call(&mut peer, json!({"op":"set-model","thread":tid,"model":model}));
+        assert_eq!(reply["reply"], "model-set", "{reply}");
+        let list = call(&mut peer, json!({"op":"commands","thread":tid}));
+        let commands = list["commands"].as_array().unwrap();
+        assert_eq!(commands.iter().any(|cmd| cmd["name"] == "fast"), fast, "{list}");
+        assert!(commands.iter().any(|cmd| cmd["name"] == "check"), "{list}");
+        assert!(commands.iter().any(|cmd| cmd["name"] == "plan"), "{list}");
+    }
+}
+
+#[test]
+fn shared_tool_arguments_never_enter_confirmation_history() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send(&mut peer, None, "private wait");
+    let events = turn_events(&mut peer, &tid, turn);
+    assert_eq!(text_of(&events), "declined");
+    assert!(!events.iter().any(|e| e["event"] == "request"));
+    assert!(!resume(&mut peer, &tid).to_string().contains("do-not-store"));
+}
+
+#[test]
+fn a_new_terminal_turn_refreshes_the_readable_record_without_a_second_session() {
+    let dir = TempDir::new();
+    let index = dir.0.join("session_index.jsonl");
+    std::fs::write(&index, "{}\n").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.surface);
+    peer.set_read_timeout(Some(std::time::Duration::from_secs(8))).unwrap();
+    let mut list = call(&mut peer, json!({"op":"list","watch":true}));
+    if list["threads"].as_array().is_none_or(Vec::is_empty) {
+        list = read_until(&mut peer, |v| {
+            v["event"] == "threads" && v["threads"].as_array().is_some_and(|t| !t.is_empty())
+        });
+    }
+    let tid = list["threads"][0]["thread"].as_str().unwrap();
+    assert_eq!(resume(&mut peer, tid)["turns"].as_array().unwrap().len(), 2);
+    std::fs::write(dir.0.join("new-turn"), "").unwrap();
+    std::fs::write(&index, "{}\n{}\n").unwrap();
+    crate::common::wait_until("later CLI work", || {
+        resume(&mut peer, tid)["turns"].as_array().is_some_and(|t| t.len() == 3)
+    });
+    let turns = resume(&mut peer, tid)["turns"].clone();
+    assert_eq!(turns[0]["answer"], "first");
+    assert_eq!(turns[2]["answer"], "third");
+    assert!(!dir.0.join("opened").exists());
 }

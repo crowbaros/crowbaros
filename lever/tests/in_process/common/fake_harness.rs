@@ -423,6 +423,7 @@ impl FakeHarness {
             HarnessEvent::PermissionWithdrawn { handle } => self.active_permissions.contains(handle),
             HarnessEvent::SessionReady { thread_id, .. }
             | HarnessEvent::AccessChanged { thread_id, .. }
+            | HarnessEvent::TurnBound { thread_id, .. }
             | HarnessEvent::SessionFailed { thread_id, .. }
             | HarnessEvent::ModelSet { thread_id, .. }
             | HarnessEvent::ModelSetFailed { thread_id, .. }

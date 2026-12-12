@@ -255,6 +255,7 @@ pub struct ImportedSubagent {
 /// One imported turn read from a harness's history into Lever's record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedTurn {
+    pub reference: Option<String>,
     pub message: String,
     pub answer: String,
     pub acts: Vec<ImportedAct>,
@@ -276,6 +277,11 @@ pub struct SessionHistory {
 /// service layer.
 #[derive(Debug, Clone)]
 pub enum HarnessEvent {
+    TurnBound {
+        thread_id: String,
+        turn: u64,
+        reference: String,
+    },
     AccessChanged {
         thread_id: String,
         mode: String,

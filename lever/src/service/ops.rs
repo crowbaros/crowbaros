@@ -400,6 +400,33 @@ impl Service {
         broadcasts
     }
 
+    pub(super) fn finish_history_failed(&mut self, thread_id: String, message: &str) -> Effects {
+        let readers = if self
+            .recorded()
+            .meta(&thread_id)
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.latest_turn.is_some())
+        {
+            self.discovery.take_resumes_waiting_on(&thread_id)
+        } else {
+            Vec::new()
+        };
+        let mut effects = self.fail_history_load(&thread_id, message);
+        if !readers.is_empty()
+            && let Some(stored) = self.resume_from_store(&thread_id).reply
+        {
+            for peer_id in readers {
+                effects.replies.push(PeerReply {
+                    peer_id,
+                    message: stored.clone(),
+                    subscribe: Some(thread_id.clone()),
+                });
+            }
+        }
+        effects
+    }
+
     pub(super) fn finish_history_loaded(
         &mut self,
         thread_id: &str,
