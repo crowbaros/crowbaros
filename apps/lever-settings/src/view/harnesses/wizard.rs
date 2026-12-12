@@ -136,6 +136,9 @@ pub(super) fn render_add_wizard(
                     HarnessKind::OpenCode => "Another OpenCode instance with its own config folder and sign-in.",
                     HarnessKind::Codex => "Another Codex instance with its own settings, sign-in and sessions.",
                     HarnessKind::ClaudeCode => "Another Claude Code instance with its own config folder and sign-in.",
+                    HarnessKind::Antigravity => {
+                        "Use the Antigravity CLI with its own settings folder. Sign in from a terminal."
+                    }
                     HarnessKind::Acp => "Any program that speaks the Agent Client Protocol by its command line.",
                 };
                 let active = wizard.kind == kind;

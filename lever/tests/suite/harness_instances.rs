@@ -102,13 +102,22 @@ fn no_settings_file_uses_fresh_install_defaults_and_protects_builtins() {
     assert_eq!(codex["state"], "off");
     assert_eq!(codex["builtin"], true);
 
+    let agy = find_instance(&insts, "builtin-antigravity");
+    assert_eq!(agy["kind"], "antigravity");
+    assert_eq!(agy["name"], "Antigravity");
+    assert_eq!(agy["enabled"], false);
+    assert_eq!(agy["program"], "agy");
+    assert_eq!(agy["args"], json!(["acp"]));
+    assert_eq!(agy["state"], "off");
+    assert_eq!(agy["builtin"], true);
+
     write_frame(&mut person, &json!({ "op": "status" })).unwrap();
     let status = read_reply(&mut person);
     assert_eq!(status["reply"], "status");
     assert_eq!(status["harnesses"].as_array().unwrap().len(), 1, "{status}");
     assert_eq!(status["harnesses"][0]["id"], "opencode");
 
-    for id in ["opencode", "claude-code", "builtin-codex"] {
+    for id in ["opencode", "claude-code", "builtin-codex", "builtin-antigravity"] {
         write_frame(&mut person, &json!({ "op": "remove-instance", "id": id })).unwrap();
         let err = read_reply(&mut person);
         assert_eq!(err["reply"], "error", "{err}");
@@ -1417,6 +1426,276 @@ fn off_instance_says_whether_its_program_is_installed_and_a_terminal_install_swi
     );
     assert_eq!(cc["enabled"], false, "{after}");
 
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+fn start_antigravity_stub(dir: &TempDir, script: &Path) -> RunningLever {
+    let log = dir.0.join("stub.log");
+    let program = dir.0.join("agy");
+    std::fs::write(
+        &program,
+        r#"#!/bin/sh
+if [ "$1" = "--version" ]; then echo "1.5.28"; exit 0; fi
+[ "$#" = 3 ] && [ "$1" = acp ] && [ "$2" = --gemini-dir ] && [ "$3" = "$PROFILE" ] || exit 1
+exec "$STUB" --script "$SCRIPT" --log "$LOG"
+"#,
+    )
+    .unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let profile = dir.0.join("work profile");
+    let settings = dir.0.join("lever.json");
+    write_atomic(
+        &settings,
+        &serde_json::to_vec(&json!({
+            "version": 1,
+            "instances": [{
+                "id": "work", "name": "Work", "kind": "antigravity", "program": program,
+                "enabled": true, "config_dir": profile,
+                "env": {"PROFILE": profile, "STUB": stub_bin(), "SCRIPT": script, "LOG": log}
+            }]
+        }))
+        .unwrap(),
+    );
+    let extra = vec!["--settings".into(), settings.to_str().unwrap().into()];
+    RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[])
+}
+
+#[test]
+fn antigravity_uses_its_profile_and_translates_modes_in_both_directions() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "mode_values": ["default", "accept-edits", "auto", "plan", "unknown"],
+            "mode_update_first": true,
+            "models": [{"id": "example", "name": "Example", "efforts": ["low", "high"]}],
+            "turns": [{"steps": [{"kind": "text", "text": "Hello."}]}]
+        }),
+    );
+    let log = dir.0.join("stub.log");
+    let mut lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    let catalog = ask_lever(&mut peer, json!({"op":"models","instance":"work"}));
+    assert_eq!(catalog["models"][0]["id"], "example", "{catalog}");
+    assert_eq!(
+        catalog["modes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|m| m["id"].as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["ask-first", "accept-edits", "auto", "plan"]
+    );
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","text":"hello","mode":"plan","effort":"high"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    assert_eq!(text_of(&events), "Hello.", "{events:?}");
+    let changed = ask_lever(&mut peer, json!({"op":"set-mode","thread":thread,"mode":"ask-first"}));
+    assert_eq!(changed["reply"], "mode-set", "{changed}");
+    assert_eq!(stub_modes_set(&log), ["plan", "default"]);
+    assert_eq!(stub_config_set(&log, "effort"), ["high"]);
+    let status = ask_lever(&mut peer, json!({"op":"check-instances", "id":"work"}));
+    let work = find_instance(&status, "work");
+    assert_eq!(work["state"], "ready");
+    assert_eq!(work["version"], "1.5.28");
+    assert!(work["signed_in_as"].is_null());
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_does_not_send_a_prompt_when_the_harness_cannot_confirm_the_mode() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "models": [{"id": "example", "name": "Example"}],
+            "turns": [{"steps": [{"kind": "text", "text": "Unexpected prompt"}]}]
+        }),
+    );
+    let mut lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    let sent = ask_lever(&mut peer, json!({"op":"send","instance":"work","text":"hello"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let end = read_until(&mut peer, |event| {
+        event["event"] == "failed" || event["event"] == "done"
+    });
+    assert_eq!(end["event"], "failed", "{end}");
+    assert!(stub_prompts(&dir.0.join("stub.log")).is_empty());
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_does_not_send_a_title_prompt_in_an_unattended_auto_session() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "mode_values": ["auto", "default"],
+            "models": [{"id": "example", "name": "Example"}],
+            "turns": [{"steps": [{"kind": "text", "text": "An answer"}]}]
+        }),
+    );
+    let mut lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","text":"hello","mode":"ask-first"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    assert_eq!(text_of(&events), "An answer", "{events:?}");
+    let requested = ask_lever(&mut peer, json!({"op":"regenerate-title","thread":thread}));
+    assert_eq!(requested["reply"], "ok");
+    wait_until("the title run to finish", || {
+        ask_lever(&mut peer, json!({"op":"list"}))["threads"][0]["titling"] != true
+    });
+    assert_eq!(stub_prompts(&dir.0.join("stub.log")).len(), 1);
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_reconfirms_the_mode_after_a_model_reply_omits_it() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true, "mode_values": ["plan", "default"], "partial_config_replies": true,
+            "models": [{"id": "one", "name": "One"}, {"id": "two", "name": "Two"}],
+            "turns": [{"steps": [{"kind": "text", "text": "Hello."}]}]
+        }),
+    );
+    let mut lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","model":"two","mode":"plan","text":"hello"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(&mut peer, sent["thread"].as_str().unwrap(), 1);
+    assert_eq!(text_of(&events), "Hello.", "{events:?}");
+    assert_eq!(stub_modes_set(&dir.0.join("stub.log")), ["plan"]);
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_uses_ask_first_when_the_global_default_is_full_access() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true, "mode_values": ["default", "plan"],
+            "models": [{"id": "one", "name": "One"}],
+            "turns": [{"steps": [{"kind": "text", "text": "Hello."}]}]
+        }),
+    );
+    let mut lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    let unsupported = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","mode":"full-access","text":"refuse before launch"}),
+    );
+    assert_eq!(unsupported["code"], "invalid-mode", "{unsupported}");
+    let saved = ask_lever(
+        &mut peer,
+        json!({"op":"set-new-thread","new_thread":{"mode":"full-access"}}),
+    );
+    assert_eq!(saved["reply"], "new-thread", "{saved}");
+    let sent = ask_lever(&mut peer, json!({"op":"send","instance":"work","text":"hello"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    assert_eq!(text_of(&events), "Hello.", "{events:?}");
+    assert_eq!(resume(&mut peer, thread)["mode"], "ask-first");
+    let refused = ask_lever(
+        &mut peer,
+        json!({"op":"set-new-thread","new_thread":{"instance":"work","mode":"full-access"}}),
+    );
+    assert_eq!(refused["code"], "invalid-mode", "{refused}");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_resumes_after_restart_only_in_the_original_folder() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true, "mode_values": ["default", "plan"], "load_session": true,
+            "models": [{"id": "one", "name": "One"}],
+            "turns": [{"steps": [{"kind": "text", "text": "Hello."}]}]
+        }),
+    );
+    let mut lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    let sent = ask_lever(&mut peer, json!({"op":"send","instance":"work","text":"hello"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    assert_eq!(text_of(&events), "Hello.", "{events:?}");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    let settings = dir.0.join("lever.json");
+    let extra = vec!["--settings".into(), settings.to_str().unwrap().into()];
+    let log = dir.0.join("stub.log");
+    let original = rpc_sent(&log)
+        .into_iter()
+        .find(|v| v["method"] == "session/prompt")
+        .unwrap();
+    let session = original["params"]["sessionId"].as_str().unwrap();
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut peer = handshake(&lever.person);
+    let sent = ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":"again"}));
+    assert_eq!(sent["turn"], 2, "{sent}");
+    let events = turn_events(&mut peer, thread, 2);
+    assert_eq!(text_of(&events), "Hello.", "{events:?}");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    assert!(
+        rpc_sent(&log)
+            .iter()
+            .any(|v| v["method"] == "session/load" && v["params"]["sessionId"] == session)
+    );
+    std::fs::rename(&log, dir.0.join("original.log")).unwrap();
+
+    let mut cfg: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
+    let work = cfg["instances"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|i| i["id"] == "work")
+        .unwrap();
+    let other = json!(dir.0.join("other"));
+    work["config_dir"] = other.clone();
+    work["env"]["PROFILE"] = other;
+    write_atomic(&settings, &serde_json::to_vec(&cfg).unwrap());
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut peer = handshake(&lever.person);
+    let reply = ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":"continue"}));
+    let result = if reply["reply"] == "sent" {
+        turn_events(&mut peer, thread, 3).pop().unwrap()
+    } else {
+        reply
+    };
+    assert!(
+        result["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("settings folder")),
+        "{result}"
+    );
+    assert!(!rpc_sent(&log).iter().any(|v| v["method"] == "session/load"));
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }

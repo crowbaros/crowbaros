@@ -5,6 +5,7 @@
 use crate::acp;
 #[cfg(test)]
 use crate::acp::{AcpDialect, GenericAcpDialect};
+use crate::antigravity;
 use crate::claude;
 use crate::codex;
 use crate::discovery::SessionDiscoverer;
@@ -38,6 +39,10 @@ static CODEX_KIND: KindRegistration = KindRegistration {
     spec: &codex::HARNESS_SPEC,
     discoverer: codex::discoverer,
 };
+static ANTIGRAVITY_KIND: KindRegistration = KindRegistration {
+    spec: &antigravity::HARNESS_SPEC,
+    discoverer: antigravity::discoverer,
+};
 static ACP_KIND: KindRegistration = KindRegistration {
     spec: &acp::HARNESS_SPEC,
     discoverer: acp::discoverer,
@@ -48,6 +53,7 @@ pub(crate) const ALL_HARNESS_SPECS: &[&HarnessKindSpec] = &[
     &opencode::HARNESS_SPEC,
     &claude::HARNESS_SPEC,
     &codex::HARNESS_SPEC,
+    &antigravity::HARNESS_SPEC,
     &acp::HARNESS_SPEC,
 ];
 
@@ -56,6 +62,7 @@ fn registration(kind: HarnessKind) -> &'static KindRegistration {
         HarnessKind::OpenCode => &OPENCODE_KIND,
         HarnessKind::Codex => &CODEX_KIND,
         HarnessKind::ClaudeCode => &CLAUDE_CODE_KIND,
+        HarnessKind::Antigravity => &ANTIGRAVITY_KIND,
         HarnessKind::Acp => &ACP_KIND,
     }
 }
@@ -99,6 +106,7 @@ impl HarnessFactory for ProductionHarnessFactory {
 fn acp_dialect_for_config(config: &HarnessConfig) -> Box<dyn AcpDialect> {
     match config.kind {
         HarnessKind::OpenCode => Box::new(OpenCodeAcpDialect::default()),
+        HarnessKind::Antigravity => Box::<antigravity::AntigravityDialect>::default(),
         HarnessKind::Acp | HarnessKind::ClaudeCode | HarnessKind::Codex => Box::new(GenericAcpDialect),
     }
 }

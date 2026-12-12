@@ -119,7 +119,6 @@ fn claude_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) ->
 /// Description of the Claude Code harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::ClaudeCode.default_accent(),
-    default_args: HarnessKind::ClaudeCode.default_args(),
     builtin_id: Some(BUILTIN_INSTANCE_ID),
     allow_builtin_suffix: false,
     builtin_instance: Some(builtin_instance),

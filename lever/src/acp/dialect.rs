@@ -63,13 +63,33 @@ pub(crate) trait AcpDialect: Send + Sync {
     }
 
     /// Maps a harness mode value into Lever's canonical mode ID.
-    fn lever_mode(&self, harness_value: &str) -> Option<&'static str>;
+    fn lever_mode(&self, harness_value: &str) -> Option<&'static str> {
+        self.mode_pairs()
+            .iter()
+            .find(|(_, value)| *value == harness_value)
+            .map(|(id, _)| *id)
+    }
 
     /// Maps Lever's canonical mode ID into the harness's config option value.
-    fn harness_mode(&self, lever_id: &str) -> Option<&'static str>;
+    fn harness_mode(&self, lever_id: &str) -> Option<&'static str> {
+        self.mode_pairs()
+            .iter()
+            .find(|(id, _)| *id == lever_id)
+            .map(|(_, value)| *value)
+    }
 
     /// Ordered `(lever_id, harness_value)` pairs recognized by this dialect.
     fn mode_pairs(&self) -> &'static [(&'static str, &'static str)];
+
+    fn bind_session_store(&mut self, _config: &HarnessConfig, _home: &std::path::Path) {}
+
+    fn session_store_key(&self) -> Option<&str> {
+        None
+    }
+
+    fn requires_mode_confirmation(&self) -> bool {
+        false
+    }
 
     /// Custom JSON-RPC method used for active-turn steering, if any.
     fn steering_method(&self) -> Option<&'static str> {
@@ -179,20 +199,6 @@ impl AcpDialect for GenericAcpDialect {
         _options: HarnessLaunchOptions,
     ) -> (Vec<(String, String)>, Vec<&'static str>) {
         (config.env.clone(), Vec::new())
-    }
-
-    fn lever_mode(&self, harness_value: &str) -> Option<&'static str> {
-        GENERIC_MODES
-            .iter()
-            .find(|(_, value)| *value == harness_value)
-            .map(|(id, _)| *id)
-    }
-
-    fn harness_mode(&self, lever_id: &str) -> Option<&'static str> {
-        GENERIC_MODES
-            .iter()
-            .find(|(id, _)| *id == lever_id)
-            .map(|(_, value)| *value)
     }
 
     fn mode_pairs(&self) -> &'static [(&'static str, &'static str)] {

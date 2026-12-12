@@ -22,22 +22,23 @@ const LEVER_SOURCE: &str = "lever/src";
 /// Each adapter's module, a directory of Lever's sources, with the modules
 /// of Lever that no file inside it may name, its tests included.
 const ADAPTER_RULES: &[(&str, &[&str])] = &[
-    ("acp", &["opencode", "claude", "codex"]),
-    ("claude", &["acp", "opencode", "codex"]),
-    ("codex", &["acp", "opencode", "claude"]),
-    ("opencode", &["claude", "codex"]),
+    ("acp", &["opencode", "claude", "codex", "antigravity"]),
+    ("claude", &["acp", "opencode", "codex", "antigravity"]),
+    ("codex", &["acp", "opencode", "claude", "antigravity"]),
+    ("opencode", &["claude", "codex", "antigravity"]),
+    ("antigravity", &["claude", "codex", "opencode"]),
 ];
 
 /// Adapter modules that Lever's core outside the adapters and `factory.rs`
 /// may not name.
-const ADAPTER_MODULES: &[&str] = &["acp", "claude", "codex", "opencode"];
+const ADAPTER_MODULES: &[&str] = &["acp", "antigravity", "claude", "codex", "opencode"];
 
 /// The one dispatch file outside the adapter directories that maps a
 /// `HarnessKind` to its adapter module and specification.
 const ADAPTER_DISPATCH_FILE: &str = "factory.rs";
 
 /// The variants of `HarnessKind` that Lever's core may not branch on.
-const HARNESS_KIND_VARIANTS: &[&str] = &["Acp", "ClaudeCode", "Codex", "OpenCode"];
+const HARNESS_KIND_VARIANTS: &[&str] = &["Acp", "Antigravity", "ClaudeCode", "Codex", "OpenCode"];
 
 /// The one file in `crowbar-protocol` that defines `HarnessKind` and its
 /// static per-kind facts.

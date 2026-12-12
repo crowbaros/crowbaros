@@ -152,8 +152,10 @@ pub(crate) enum Command {
 }
 
 fn parse_kind(raw: &str) -> Result<HarnessKind, String> {
-    HarnessKind::from_word(raw)
-        .ok_or_else(|| format!("unknown harness kind `{raw}` (use opencode, claude-code, codex, or acp)"))
+    HarnessKind::from_word(raw).ok_or_else(|| {
+        let kinds = HarnessKind::ALL.map(HarnessKind::as_str).join(", ");
+        format!("unknown harness kind `{raw}` (use {kinds})")
+    })
 }
 
 fn parse_harnesses_subcommand(args: &[String]) -> Result<Command, String> {
@@ -1324,18 +1326,19 @@ mod tests {
     fn parse_kind_accepts_known_words_and_names_expected_ones_otherwise() {
         assert_eq!(parse_kind("opencode"), Ok(HarnessKind::OpenCode));
         assert_eq!(parse_kind("claude-code"), Ok(HarnessKind::ClaudeCode));
+        assert_eq!(parse_kind("antigravity"), Ok(HarnessKind::Antigravity));
         assert_eq!(parse_kind("acp"), Ok(HarnessKind::Acp));
         assert_eq!(
             parse_kind("unknown"),
-            Err("unknown harness kind `unknown` (use opencode, claude-code, codex, or acp)".to_string())
+            Err("unknown harness kind `unknown` (use opencode, claude-code, codex, antigravity, acp)".to_string())
         );
         assert_eq!(
             parse_kind("OpenCode"),
-            Err("unknown harness kind `OpenCode` (use opencode, claude-code, codex, or acp)".to_string())
+            Err("unknown harness kind `OpenCode` (use opencode, claude-code, codex, antigravity, acp)".to_string())
         );
         assert_eq!(
             parse_kind(""),
-            Err("unknown harness kind `` (use opencode, claude-code, codex, or acp)".to_string())
+            Err("unknown harness kind `` (use opencode, claude-code, codex, antigravity, acp)".to_string())
         );
     }
 }

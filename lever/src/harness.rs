@@ -625,6 +625,10 @@ pub trait Harness {
     /// Current effort selector of `session_id`, if its Model exposes efforts.
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector>;
 
+    fn can_prompt_for_title(&self, _session_id: &str) -> bool {
+        true
+    }
+
     fn bridge_requires_confirmation(&self) -> Option<bool> {
         None
     }
@@ -887,8 +891,6 @@ pub(crate) fn instance_config_dir(
 pub struct HarnessKindSpec {
     /// Default accent colour (`#RRGGBB`) for instances of this kind.
     pub default_accent: &'static str,
-    /// Default launch arguments used when an instance's `args` list is empty.
-    pub default_args: &'static [&'static str],
     /// Fixed built-in instance ID, if this kind ships a built-in instance.
     pub builtin_id: Option<&'static str>,
     pub allow_builtin_suffix: bool,
@@ -905,7 +907,7 @@ pub struct HarnessKindSpec {
     /// Minimum supported `(major, minor, patch)` version, if enforced.
     pub min_version: Option<(u64, u64, u64)>,
     pub require_same_minor: bool,
-    pub version_args: fn(&[String]) -> Option<&[String]>,
+    pub version_args: fn(&HarnessInstanceConfig) -> Option<&[String]>,
     /// Environment variables removed from the inherited environment during `--version` probes.
     pub version_probe_scrub_inherited_env: &'static [&'static str],
     /// Subset of `version_probe_scrub_inherited_env` kept when explicitly set in instance config.

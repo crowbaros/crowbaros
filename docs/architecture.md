@@ -564,7 +564,9 @@ state kept inside its part.
   [`harness.rs`](../lever/src/harness.rs) are the one interface. Each adapter
   — [`acp/`](../lever/src/acp/) for the Agent Client Protocol,
   [`opencode/`](../lever/src/opencode/) for OpenCode's dialect and store on
-  top of it, [`claude/`](../lever/src/claude/) for Claude Code's JSON and
+  top of it, [`antigravity/`](../lever/src/antigravity/) for Antigravity's
+  ACP mode mapping and settings folder,
+  [`claude/`](../lever/src/claude/) for Claude Code's JSON and
   [`codex/`](../lever/src/codex/) for Codex's app-server — owns a
   `HARNESS_SPEC` describing its defaults,
   sign-in and version probes, title timing, startup sweep, and spawner.
@@ -578,6 +580,11 @@ state kept inside its part.
   folder, and install recipe) is a method on `HarnessKind` in
   `crowbar_protocol::lever`, so the shell, Lever Settings, `crowbar-ui`, and
   the terminal client ask the kind and do not branch on it.
+  An instance supplies the same launch arguments to Antigravity's ACP
+  session and terminal login, with `--login` appended for sign-in. The
+  session's mode selector must confirm the requested mode before Lever
+  sends a prompt. Antigravity enforces its own permissions. Lever scopes
+  continuation to the instance and folder. Neither identifies an account.
   Codex runs one private app-server per active thread. Its process group,
   control group and Fulcrum connection belong to that thread. The adapter
   talks JSON lines over pipes. Codex owns its sessions, Model calls, tools

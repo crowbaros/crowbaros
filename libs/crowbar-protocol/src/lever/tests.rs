@@ -777,6 +777,48 @@ fn a_harness_instances_environment_follows_its_kind_its_folder_and_its_own_varia
 }
 
 #[test]
+fn antigravity_uses_one_config_folder_and_keeps_approval_control_in_the_session() {
+    let mut instance = instance_for_env(HarnessKind::Antigravity, None, &[]);
+    assert_eq!(instance.effective_args(), ["acp"]);
+    assert!(instance.validate_launch().is_ok());
+    instance.config_dir = Some("  ".into());
+    assert_eq!(instance.effective_args(), ["acp"]);
+    instance.config_dir = Some("/tmp/profile with spaces".into());
+    instance.env.insert("GEMINI_HOME".into(), "/tmp/other".into());
+    assert!(instance.validate_launch().is_err());
+    instance.env.clear();
+    for key in ["GEMINI_HOME", "HOME"] {
+        instance.sensitive_env = vec![key.into()];
+        assert!(instance.validate_launch().is_err(), "{key}");
+    }
+    instance.sensitive_env.clear();
+    instance.env.insert("HOME".into(), "relative".into());
+    assert!(instance.validate_launch().is_err());
+    instance.env.clear();
+    instance.args = vec!["acp".into(), "--sandbox".into()];
+    assert_eq!(
+        instance.effective_args(),
+        ["acp", "--sandbox", "--gemini-dir", "/tmp/profile with spaces"]
+    );
+    assert!(instance.validate_launch().is_ok());
+    for flag in [
+        "--dangerously-skip-permissions",
+        "--gemini_dir=other",
+        "--app-data-dir",
+        "--login",
+    ] {
+        instance.args = vec!["acp".into(), flag.into()];
+        assert!(instance.validate_launch().is_err(), "{flag}");
+    }
+    instance.args.clear();
+    instance.config_dir = Some("relative".into());
+    assert!(instance.validate_launch().is_err());
+    instance.kind = HarnessKind::Acp;
+    assert!(instance.validate_launch().is_ok());
+    assert!(instance.effective_args().is_empty());
+}
+
+#[test]
 fn each_harness_kind_names_the_program_it_starts_by_default() {
     assert_eq!(HarnessKind::OpenCode.default_program(), Some("/usr/local/bin/opencode"));
     assert_eq!(HarnessKind::ClaudeCode.default_program(), Some("~/.local/bin/claude"));
@@ -797,6 +839,7 @@ fn harness_kind_static_facts_and_word_parsing() {
             HarnessKind::OpenCode,
             HarnessKind::ClaudeCode,
             HarnessKind::Codex,
+            HarnessKind::Antigravity,
             HarnessKind::Acp
         ]
     );

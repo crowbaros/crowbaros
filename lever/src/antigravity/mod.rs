@@ -1,0 +1,207 @@
+use crate::acp::{self, AcpDialect, AcpHarness};
+use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
+use crate::harness::{
+    HarnessConfig, HarnessKindSpec, HarnessLaunchOptions, canonicalize_best_effort, instance_home_dir,
+};
+use crate::keyring::Keyring;
+use crowbar_protocol::lever::{
+    ANTIGRAVITY_INHERITED_ENV, ANTIGRAVITY_INSTANCE_ID, DEFAULT_ANTIGRAVITY_PROGRAM, HarnessInstanceConfig,
+    HarnessKind, expand_tilde_from,
+};
+use sha2::{Digest, Sha256};
+use std::path::Path;
+use std::sync::Arc;
+
+const KIND: HarnessKind = HarnessKind::Antigravity;
+
+fn builtin_instance() -> HarnessInstanceConfig {
+    HarnessInstanceConfig {
+        id: ANTIGRAVITY_INSTANCE_ID.into(),
+        kind: KIND,
+        name: KIND.label().into(),
+        accent: KIND.default_accent().into(),
+        enabled: false,
+        program: DEFAULT_ANTIGRAVITY_PROGRAM.into(),
+        config_dir: None,
+        args: KIND.default_args().iter().map(|arg| (*arg).into()).collect(),
+        env: Default::default(),
+        sensitive_env: Vec::new(),
+        free_hosted_models: false,
+        models: Default::default(),
+        watch_paths: Vec::new(),
+    }
+}
+
+fn continuation_key(instance: &HarnessInstanceConfig, home: &Path) -> String {
+    let folder = instance.config_dir.as_deref().map_or_else(
+        || instance_home_dir(instance, home).join(".gemini"),
+        |dir| expand_tilde_from(dir, Some(home.as_os_str())),
+    );
+    store_key(&instance.id, &folder)
+}
+
+fn store_key(id: &str, folder: &Path) -> String {
+    let digest = Sha256::digest(canonicalize_best_effort(folder).as_os_str().as_encoded_bytes());
+    format!("antigravity:{id}:{digest:x}")
+}
+
+pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
+    default_accent: KIND.default_accent(),
+    builtin_id: Some(ANTIGRAVITY_INSTANCE_ID),
+    allow_builtin_suffix: true,
+    builtin_instance: Some(builtin_instance),
+    isolates_added_config_dir: KIND.isolates_added_config_dir(),
+    version_args: |instance| instance.enabled.then_some(&[]),
+    version_probe_scrub_inherited_env: ANTIGRAVITY_INHERITED_ENV,
+    spawn: |config, options| {
+        Ok(Box::new(AcpHarness::spawn_with_dialect(
+            config,
+            options,
+            Box::<AntigravityDialect>::default(),
+        )?))
+    },
+    continuation_key,
+    known_modes: crowbar_protocol::lever::ANTIGRAVITY_MODES,
+    ..acp::HARNESS_SPEC
+};
+
+#[derive(Default)]
+pub(crate) struct AntigravityDialect {
+    store_key: Option<String>,
+}
+
+impl AcpDialect for AntigravityDialect {
+    fn prepare_spawn_env(
+        &self,
+        config: &HarnessConfig,
+        _options: HarnessLaunchOptions,
+    ) -> (Vec<(String, String)>, Vec<&'static str>) {
+        (config.env.clone(), ANTIGRAVITY_INHERITED_ENV.to_vec())
+    }
+
+    fn prepare_discovery_env(&self, config: &HarnessConfig) -> (Vec<(String, String)>, Vec<&'static str>) {
+        let (env, mut remove) = acp::GenericAcpDialect.prepare_discovery_env(config);
+        remove.extend_from_slice(ANTIGRAVITY_INHERITED_ENV);
+        (env, remove)
+    }
+
+    fn bind_session_store(&mut self, config: &HarnessConfig, home: &Path) {
+        let folder = config
+            .args
+            .windows(2)
+            .find(|pair| pair[0] == "--gemini-dir")
+            .map_or_else(|| home.join(".gemini"), |pair| std::path::PathBuf::from(&pair[1]));
+        self.store_key = Some(store_key(&config.id, &folder));
+    }
+
+    fn session_store_key(&self) -> Option<&str> {
+        self.store_key.as_deref()
+    }
+
+    fn requires_mode_confirmation(&self) -> bool {
+        true
+    }
+
+    fn mode_pairs(&self) -> &'static [(&'static str, &'static str)] {
+        &[
+            ("ask-first", "default"),
+            ("accept-edits", "accept-edits"),
+            ("auto", "auto"),
+            ("plan", "plan"),
+        ]
+    }
+}
+
+pub(crate) fn discoverer(
+    config: &HarnessConfig,
+    keyring: Option<Arc<dyn Keyring>>,
+    sensitive_env: Vec<String>,
+) -> Option<Box<dyn SessionDiscoverer>> {
+    let paths = watch_specs_from_paths(&config.watch_paths);
+    if paths.is_empty() {
+        return None;
+    }
+    Some(Box::new(acp::make_discoverer(
+        config,
+        paths,
+        Box::<AntigravityDialect>::default(),
+        keyring.as_ref(),
+        &sensitive_env,
+    )))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::acp::testing::{extract_effort, extract_model_catalog, extract_modes};
+    use agent_client_protocol_schema::v1::NewSessionResponse;
+    use serde_json::json;
+
+    #[test]
+    fn antigravity_version_check_only_runs_when_enabled_and_omits_session_arguments() {
+        let mut instance = builtin_instance();
+        assert_eq!((HARNESS_SPEC.version_args)(&instance), None);
+        instance.enabled = true;
+        assert_eq!((HARNESS_SPEC.version_args)(&instance), Some([].as_slice()));
+    }
+
+    #[test]
+    fn antigravity_selectors_use_the_ids_the_session_supplies() {
+        let session: NewSessionResponse = serde_json::from_value(json!({
+            "sessionId": "session",
+            "configOptions": [
+                {"id":"model", "category":"model", "name":"Model", "type":"select", "currentValue":"example",
+                 "options":[{"value":"example", "name":"Example"}]},
+                {"id":"thought_level", "category":"thought_level", "name":"Thinking", "type":"select", "currentValue":"high",
+                 "options":[{"value":"low", "name":"Low"}, {"value":"medium", "name":"Medium"},
+                            {"value":"high", "name":"High"}, {"value":"xhigh", "name":"Extra high"}]},
+                {"id":"mode", "category":"mode", "name":"Mode", "type":"select", "currentValue":"default",
+                 "options":[{"value":"default", "name":"Default"}, {"value":"plan", "name":"Plan"}]}
+            ]
+        })).unwrap();
+        let options = session.config_options.unwrap();
+        let dialect = AntigravityDialect::default();
+        assert_eq!(
+            dialect.mode_pairs().iter().map(|(mode, _)| *mode).collect::<Vec<_>>(),
+            HARNESS_SPEC.known_modes
+        );
+        let (catalog, _) = extract_model_catalog(&options, &dialect).unwrap();
+        assert_eq!(catalog.default_model.as_deref(), Some("example"));
+        let (effort, id) = extract_effort(&options).unwrap();
+        assert_eq!(id, "thought_level");
+        assert_eq!(effort.current, "high");
+        assert!(effort.offers("xhigh"));
+        let modes = extract_modes(&options, &dialect).unwrap();
+        assert_eq!(modes.current.as_deref(), Some("ask-first"));
+        assert_eq!(modes.modes, ["ask-first", "plan"]);
+        assert_eq!(dialect.harness_mode("full-access"), None);
+    }
+
+    #[test]
+    fn antigravity_discovery_and_launch_identify_the_same_session_folder() {
+        let home = crowbar_protocol::lever::expand_tilde("~");
+        let mut instance = builtin_instance();
+        for folder in [None, Some("~/work profile"), Some("/tmp/work profile")] {
+            instance.config_dir = folder.map(str::to_string);
+            let config = crate::settings::to_harness_config(&instance);
+            let mut dialect = AntigravityDialect::default();
+            dialect.bind_session_store(&config, &home);
+            let key = continuation_key(&instance, &home);
+            assert_eq!(dialect.session_store_key(), Some(key.as_str()), "{folder:?}");
+        }
+    }
+
+    #[test]
+    fn antigravity_continuation_requires_the_same_instance_and_folder() {
+        let mut instance = builtin_instance();
+        let home = Path::new("/home/person");
+        let key = continuation_key(&instance, home);
+        instance.config_dir = Some("~/.gemini".into());
+        assert_eq!(continuation_key(&instance, home), key);
+        instance.config_dir = Some("~/work".into());
+        let work = continuation_key(&instance, home);
+        assert_ne!(work, key);
+        instance.id = "other".into();
+        assert_ne!(continuation_key(&instance, home), work);
+    }
+}

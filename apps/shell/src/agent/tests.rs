@@ -772,6 +772,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     assert!(!calm_turn_error("Lever is still saving how this thread's last turn ended.").contains("Lever"));
     for auth_err in [
         "HTTP 401 Unauthorized",
+        "Authentication required",
         r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
         "API key not valid. Please pass a valid API key.",
     ] {
@@ -6758,6 +6759,60 @@ fn move_tightens_mode_uses_current_mode_after_explicit_mode_change_on_pending_mo
 
     assert!(!state.move_tightens_mode("opencode-2"));
     assert!(!state.move_tightens_mode("acp-only"));
+}
+
+#[test]
+fn the_drawer_does_not_show_full_access_for_an_antigravity_draft() {
+    let mut state = AgentState::new(true);
+    state.set_connected_for_test(true);
+    state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![
+                harness_instance("work", "antigravity", "Work"),
+                harness_instance("other", "opencode", "Other"),
+            ],
+            new_thread: NewThreadStart {
+                mode: Some("full-access".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        true,
+    );
+    state.pick_instance_model("work", "one");
+    assert!(state.modes().is_empty());
+    assert_eq!(state.picker_modes(), ["ask-first"]);
+    assert_eq!(state.pick_mode("full-access"), ModePick::Refused);
+    assert_eq!(state.pending_mode(), None);
+    assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
+    state.pick_instance_model("other", "two");
+    assert_eq!(state.picker_modes(), ["ask-first", "full-access"]);
+    assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("other".into()),
+            modes: ["ask-first", "plan", "full-access"]
+                .into_iter()
+                .map(|id| ModeInfo {
+                    id: id.into(),
+                    name: id.into(),
+                })
+                .collect(),
+            ..offer()
+        }),
+        true,
+    );
+    for model in [Some("one"), None] {
+        assert_eq!(state.picker_modes(), ["ask-first", "plan", "full-access"]);
+        assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
+        state.restore_new_thread_pick(Some("work"), model);
+        assert!(state.modes().is_empty());
+        assert_eq!(state.picker_modes(), ["ask-first"]);
+        assert_eq!(state.pending_mode(), None);
+        assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
+        assert_eq!(state.pick_mode("full-access"), ModePick::Refused);
+        state.pick_instance_model("other", "two");
+    }
 }
 
 #[test]

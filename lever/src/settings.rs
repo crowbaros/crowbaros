@@ -3,7 +3,7 @@
 //!
 //! Holds the configured harness instances and the start for new threads, and
 //! nothing secret. With no file on disk Lever behaves as on a fresh install:
-//! OpenCode at Base's path and on, Claude Code listed and off. A file that
+//! OpenCode on and the other built-ins off. A file that
 //! cannot be read or fails validation leaves the last good settings in place
 //! and records why.
 
@@ -22,7 +22,9 @@ use std::collections::HashSet;
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
-pub use crowbar_protocol::lever::{CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID};
+pub use crowbar_protocol::lever::{
+    ANTIGRAVITY_INSTANCE_ID, CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID,
+};
 /// Current schema version of `lever.json`.
 pub const SETTINGS_VERSION: u32 = 1;
 /// Hard ceiling on settings file size so a malformed file cannot exhaust memory.
@@ -90,12 +92,7 @@ pub fn effective_env(instance: &HarnessInstanceConfig) -> Vec<(String, String)> 
 /// Converts a `HarnessInstanceConfig` into the adapter-level `HarnessConfig`.
 pub fn to_harness_config(instance: &HarnessInstanceConfig) -> HarnessConfig {
     let program = expand_tilde(&instance.program).to_string_lossy().into_owned();
-    let spec = factory::describe(instance.kind);
-    let args = if instance.args.is_empty() {
-        spec.default_args.iter().map(|a| (*a).to_string()).collect()
-    } else {
-        instance.args.clone()
-    };
+    let args = instance.effective_args();
     let watch_paths = instance.watch_paths.iter().map(|p| expand_tilde(p)).collect();
     HarnessConfig {
         id: instance.id.clone(),
@@ -248,6 +245,7 @@ pub fn validate_instance(inst: &HarnessInstanceConfig) -> Result<(), String> {
             inst.id
         ));
     }
+    inst.validate_launch()?;
     for arg in &inst.args {
         if arg.contains('\0') {
             return Err(format!(
@@ -372,23 +370,25 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
         }
     }
     validate_new_thread(&settings.new_thread)?;
-    if let Some(mode) = settings.new_thread.mode.as_deref()
-        && crowbar_protocol::lever::AccessMode::parse(mode).is_some()
-        && !settings
+    if let Some(mode) = settings.new_thread.mode.as_deref() {
+        let instance = settings
             .new_thread
             .instance
             .as_deref()
-            .and_then(|id| settings.instance(id))
-            .is_some_and(|i| i.kind.configured_access())
-    {
-        return Err("This harness does not offer the chosen access.".into());
+            .and_then(|id| settings.instance(id));
+        if instance.is_some_and(|i| !i.kind.permits_mode(mode))
+            || (crowbar_protocol::lever::AccessMode::parse(mode).is_some()
+                && !instance.is_some_and(|i| i.kind.configured_access()))
+        {
+            return Err("This harness does not offer the chosen access.".into());
+        }
     }
     validate_titles(&settings.titles)?;
     Ok(())
 }
 
 /// Normalizes an instance's fields (trimming whitespace, filling default accent,
-/// and assigning an isolated default config folder to added OpenCode instances).
+/// and assigning an isolated default config folder to added instances that use one).
 pub fn normalize_instance(mut inst: HarnessInstanceConfig) -> HarnessInstanceConfig {
     let spec = factory::describe(inst.kind);
     inst.name = inst.name.trim().to_string();
@@ -408,7 +408,7 @@ pub fn normalize_instance(mut inst: HarnessInstanceConfig) -> HarnessInstanceCon
     inst
 }
 
-/// Ensures both built-in harness instances are present in `instances`. A
+/// Ensures all built-in harness instances are present in `instances`. A
 /// built-in omitted from a hand-edited settings file is restored disabled so it
 /// can never disappear while respecting the author's intent not to enable it.
 fn ensure_builtins_present(instances: &mut Vec<HarnessInstanceConfig>) {
@@ -690,7 +690,7 @@ mod tests {
         let path = dir.join("lever.json");
         let mgr = SettingsManager::from_file(path);
         assert!(mgr.error().is_none());
-        assert_eq!(mgr.settings().instances.len(), 3);
+        assert_eq!(mgr.settings().instances.len(), 4);
         let oc = mgr.settings().instance(OPENCODE_INSTANCE_ID).unwrap();
         assert!(oc.enabled);
         assert_eq!(oc.program, DEFAULT_OPENCODE_PROGRAM);
@@ -726,7 +726,7 @@ mod tests {
             watch_paths: Vec::new(),
         });
         mgr.save(next.clone()).unwrap();
-        assert_eq!(mgr.settings().instances.len(), 4);
+        assert_eq!(mgr.settings().instances.len(), 5);
 
         std::fs::write(&path, "{ not json").unwrap();
         let outcome = mgr.reload_now();
@@ -737,7 +737,7 @@ mod tests {
         write_settings_file(&path, &LeverSettings::default()).unwrap();
         assert_eq!(mgr.reload_now(), ReloadOutcome::Updated);
         assert!(mgr.error().is_none());
-        assert_eq!(mgr.settings().instances.len(), 3);
+        assert_eq!(mgr.settings().instances.len(), 4);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
@@ -771,6 +771,43 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_cannot_be_pinned_with_full_access_in_settings() {
+        let mut settings = LeverSettings::default();
+        settings.new_thread.instance = Some(ANTIGRAVITY_INSTANCE_ID.into());
+        settings.new_thread.mode = Some("full-access".into());
+        assert!(validate_settings(&settings).is_err());
+        settings.new_thread.mode = Some("ask-first".into());
+        assert!(validate_settings(&settings).is_ok());
+    }
+
+    #[test]
+    fn an_existing_acp_command_keeps_its_id_and_selection_when_antigravity_is_added() {
+        let dir = temp_dir("upgrade-agy");
+        let path = dir.join("lever.json");
+        let mut settings = LeverSettings::default();
+        settings.instances.retain(|i| i.kind != HarnessKind::Antigravity);
+        let custom = HarnessInstanceConfig {
+            kind: HarnessKind::Acp,
+            id: ANTIGRAVITY_INSTANCE_ID.into(),
+            name: "My command".into(),
+            program: "custom".into(),
+            ..builtin_opencode()
+        };
+        settings.instances.push(custom.clone());
+        settings.new_thread.instance = Some(custom.id.clone());
+        write_settings_file(&path, &settings).unwrap();
+        let mgr = SettingsManager::from_file(path);
+        assert!(mgr.error().is_none());
+        assert_eq!(mgr.settings().instance(&custom.id), Some(&custom));
+        assert_eq!(mgr.settings().new_thread, settings.new_thread);
+        let builtin = mgr.settings().instance("builtin-antigravity-2").unwrap();
+        assert_eq!(builtin.kind, HarnessKind::Antigravity);
+        assert!(!builtin.enabled);
+        assert_eq!(builtin_default(builtin).as_ref(), Some(builtin));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn an_existing_codex_instance_keeps_its_own_kind_name_and_id_after_upgrade() {
         let dir = temp_dir("upgrade");
         let path = dir.join("lever.json");
@@ -798,6 +835,7 @@ mod tests {
         let path = dir.join("lever.json");
         let mut settings = LeverSettings::default();
         settings.instances.retain(|i| i.kind != HarnessKind::Codex);
+        let first_custom = settings.instances.len();
         for id in [CODEX_INSTANCE_ID, "builtin-codex-2"] {
             settings.instances.push(HarnessInstanceConfig {
                 id: id.into(),
@@ -810,7 +848,7 @@ mod tests {
         let mut mgr = SettingsManager::from_file(path.clone());
         assert!(mgr.error().is_none());
         let mut after = mgr.settings().clone();
-        for custom in &settings.instances[2..] {
+        for custom in &settings.instances[first_custom..] {
             assert_eq!(after.instance(&custom.id), Some(custom));
             assert!(builtin_default(custom).is_none());
         }
@@ -859,7 +897,7 @@ mod tests {
         let ReadSettings::Loaded(loaded, _) = read_settings_file(&path) else {
             panic!("expected loaded settings");
         };
-        assert_eq!(loaded.instances.len(), 3);
+        assert_eq!(loaded.instances.len(), 4);
         assert!(!loaded.instance(OPENCODE_INSTANCE_ID).unwrap().enabled);
         assert!(!loaded.instance(CLAUDE_CODE_INSTANCE_ID).unwrap().enabled);
         let _ = std::fs::remove_dir_all(&dir);
@@ -871,7 +909,7 @@ mod tests {
         let path = dir.join("nested").join("lever.json");
         let mut mgr = SettingsManager::from_file(path.clone());
         assert!(mgr.watcher_fd().is_some());
-        assert_eq!(mgr.settings().instances.len(), 3);
+        assert_eq!(mgr.settings().instances.len(), 4);
 
         let mut updated = LeverSettings::default();
         updated.new_thread.mode = Some("full-access".into());

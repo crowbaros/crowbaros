@@ -31,7 +31,7 @@ pub(crate) use discovery::AcpSessionDiscoverer;
 
 #[cfg(test)]
 pub(crate) mod testing {
-    pub(crate) use super::format::{extract_model_catalog, extract_modes};
+    pub(crate) use super::format::{extract_effort, extract_model_catalog, extract_modes};
     pub(crate) use super::history::HistoryBuilder;
 }
 
@@ -86,7 +86,6 @@ fn acp_continuation_key(instance: &HarnessInstanceConfig, _home_dir: &Path) -> S
 /// Description of the generic Agent Client Protocol harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::Acp.default_accent(),
-    default_args: HarnessKind::Acp.default_args(),
     builtin_id: None,
     allow_builtin_suffix: false,
     builtin_instance: None,
@@ -96,7 +95,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     live_models_imply_signin: false,
     min_version: None,
     require_same_minor: false,
-    version_args: |args| args.is_empty().then_some(args),
+    version_args: |instance| instance.args.is_empty().then_some(&[]),
     version_probe_scrub_inherited_env: &[],
     version_probe_keep_configured_env: &[],
     signin_env_vars: &[],
@@ -253,6 +252,12 @@ struct AcpCapabilities {
     embedded_context: bool,
 }
 
+#[derive(Default)]
+struct SessionModes {
+    confirmed: HashMap<String, String>,
+    failures: Vec<HarnessEvent>,
+}
+
 /// Live ACP v1 harness adapter.
 pub(crate) struct AcpHarness {
     transport: AcpTransport,
@@ -278,7 +283,7 @@ pub(crate) struct AcpHarness {
     permissions: HashMap<u64, Permission>,
     next_permission: u64,
     /// Each session's mode, as Lever's mode ID.
-    session_modes: HashMap<String, String>,
+    session_modes: SessionModes,
     /// Home directory of the harness process, used to resolve `~` in request
     /// details identically to `project::resolve_project_path`.
     home: PathBuf,
@@ -346,8 +351,27 @@ impl AcpHarness {
     pub(crate) fn spawn_with_dialect(
         config: &HarnessConfig,
         options: HarnessLaunchOptions,
-        dialect: Box<dyn AcpDialect>,
+        mut dialect: Box<dyn AcpDialect>,
     ) -> Result<Self, HarnessSpawnError> {
+        let home = config
+            .env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "HOME")
+            .map(|(_, v)| PathBuf::from(v))
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| std::env::var("HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/"));
+
+        dialect.bind_session_store(config, &home);
+        if let (Some(saved), Some(current)) = (options.session_continuation_key.as_deref(), dialect.session_store_key())
+            && saved != current
+        {
+            return Err(HarnessSpawnError::Harness(format!(
+                "The settings folder for {} has changed. Restore the original folder or move the thread to another harness.",
+                config.name
+            )));
+        }
         let cgroup_dir = options.cgroup_dir.clone();
         // Unsaved runs (e.g. title generation) do not pass ENV_THREAD_ID.
         let thread_id = options.thread_id.clone().filter(|_| !options.unsaved);
@@ -366,16 +390,6 @@ impl AcpHarness {
         }
         let cmd = config.command(&config.args, &env_set, &env_remove);
         let transport = AcpTransport::new(HarnessProcess::launch(&config.name, cmd, cgroup_dir.as_deref())?);
-        let home = config
-            .env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == "HOME")
-            .map(|(_, v)| PathBuf::from(v))
-            .filter(|p| !p.as_os_str().is_empty())
-            .or_else(|| std::env::var("HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from("/"));
-
         let mut capabilities = ClientCapabilities::new().subagents(SubagentCapabilities::new());
         if let Some(meta) = dialect.initialize_client_meta() {
             capabilities = capabilities.meta(meta);
@@ -399,7 +413,7 @@ impl AcpHarness {
             pending: HashMap::new(),
             permissions: HashMap::new(),
             next_permission: 1,
-            session_modes: HashMap::new(),
+            session_modes: SessionModes::default(),
             home,
             session_gen: HashMap::new(),
             thread_to_session: HashMap::new(),
@@ -493,8 +507,12 @@ impl Harness for AcpHarness {
         self.transport.process.on_writable()
     }
 
+    fn has_pending_events(&self) -> bool {
+        !self.session_modes.failures.is_empty()
+    }
+
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
-        let mut events = Vec::new();
+        let mut events = std::mem::take(&mut self.session_modes.failures);
         let mut messages = Vec::new();
         let exited = self.transport.process.read_messages(|msg| messages.push(msg));
         for msg in messages {
@@ -532,7 +550,7 @@ impl Harness for AcpHarness {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            supports_modes: self.mode_config_id.is_some(),
+            supports_modes: self.mode_config_id.is_some() || self.dialect.requires_mode_confirmation(),
             supports_steering: self.initialized && self.caps.steering && self.dialect.steering_method().is_some(),
             supports_list_sessions: self.initialized && self.caps.list_sessions,
             supports_load_session: self.initialized && self.caps.load_session,
@@ -579,12 +597,21 @@ impl Harness for AcpHarness {
         self.child_retired_turn.get(child_session_id).copied()
     }
 
+    fn session_continuation_key(&self) -> Option<&str> {
+        self.dialect.session_store_key()
+    }
+
     fn session_current_model(&self, session_id: &str) -> Option<&str> {
         self.session_models.get(session_id).map(String::as_str)
     }
 
     fn session_current_mode(&self, session_id: &str) -> Option<&str> {
-        self.session_modes.get(session_id).map(String::as_str)
+        self.session_modes.confirmed.get(session_id).map(String::as_str)
+    }
+
+    fn can_prompt_for_title(&self, session_id: &str) -> bool {
+        !self.dialect.requires_mode_confirmation()
+            || self.session_current_mode(session_id) == Some(crate::harness::STARTING_MODE)
     }
 
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector> {
@@ -599,7 +626,7 @@ impl Harness for AcpHarness {
         if let Some(sid) = session_id {
             self.session_to_thread.remove(&sid);
             self.session_models.remove(&sid);
-            self.session_modes.remove(&sid);
+            self.session_modes.confirmed.remove(&sid);
             self.session_efforts.remove(&sid);
             self.session_effort_config_ids.remove(&sid);
             self.retired_root_to_thread
@@ -620,7 +647,7 @@ impl Harness for AcpHarness {
         if let Some(session_id) = self.thread_to_session.remove(thread_id) {
             self.session_to_thread.remove(&session_id);
             self.session_models.remove(&session_id);
-            self.session_modes.remove(&session_id);
+            self.session_modes.confirmed.remove(&session_id);
             self.session_efforts.remove(&session_id);
             self.session_effort_config_ids.remove(&session_id);
         }
@@ -911,7 +938,18 @@ impl Harness for AcpHarness {
 
     fn set_session_mode(&mut self, thread_id: &str, turn: Option<u64>, session_id: &str, mode: &str) {
         let config_id = self.mode_config_id.clone().unwrap_or_else(|| "mode".to_string());
-        let value = self.dialect.harness_mode(mode).unwrap_or(mode);
+        let value = match self.dialect.harness_mode(mode) {
+            Some(value) => value,
+            None if self.dialect.requires_mode_confirmation() => {
+                self.session_modes.failures.push(HarnessEvent::ModeSetFailed {
+                    thread_id: thread_id.into(),
+                    turn,
+                    message: "Choose a mode offered by this harness.".into(),
+                });
+                return;
+            }
+            None => mode,
+        };
         let req = SetSessionConfigOptionRequest::new(
             SessionId::new(session_id.to_string()),
             SessionConfigId::new(config_id),

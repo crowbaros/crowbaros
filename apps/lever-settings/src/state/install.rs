@@ -45,7 +45,7 @@ pub(crate) fn can_install(inst: &HarnessInstanceStatus) -> bool {
 /// Whether the instance has a sign-in to offer: it is on, installed, and
 /// not an Agent Client Protocol command.
 pub(crate) fn can_sign_in(inst: &HarnessInstanceStatus) -> bool {
-    inst.config.kind.tracks_signin()
+    inst.config.kind.offers_signin()
         && inst.config.enabled
         && !matches!(inst.state, InstanceState::NotInstalled | InstanceState::Off)
 }
@@ -146,7 +146,7 @@ impl LeverSettingsState {
         let inst = self.instance(instance_id)?;
         let kind = inst.config.kind;
         let name = inst.config.name.clone();
-        if !kind.tracks_signin() {
+        if !kind.offers_signin() {
             self.refusal_error = Some("Agent Client Protocol commands have no sign-in flow.".into());
             return None;
         }

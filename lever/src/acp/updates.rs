@@ -869,7 +869,7 @@ impl AcpHarness {
                 });
             }
             Ok(SessionUpdate::ConfigOptionUpdate(cfg)) => {
-                let before = self.session_modes.get(session_id).cloned();
+                let before = self.session_modes.confirmed.get(session_id).cloned();
                 let effort_before = self.session_efforts.get(session_id).cloned();
                 self.take_effort(session_id, &cfg.config_options);
                 let effort_changed = effort_before.as_ref() != self.session_efforts.get(session_id);
@@ -903,11 +903,17 @@ impl AcpHarness {
                     });
                 }
             }
+            Ok(SessionUpdate::CurrentModeUpdate(update)) => {
+                if self.session_modes.confirmed.get(session_id).map(String::as_str)
+                    != self.dialect.lever_mode(&update.current_mode_id.0)
+                {
+                    self.invalidate_mode(session_id);
+                }
+            }
             // Intentionally omit streaming thoughts and updates handled elsewhere or ignored.
             Ok(
                 SessionUpdate::UserMessageChunk(_)
                 | SessionUpdate::AgentThoughtChunk(_)
-                | SessionUpdate::CurrentModeUpdate(_)
                 | SessionUpdate::UsageUpdate(_)
                 | SessionUpdate::Plan(_)
                 | SessionUpdate::PlanUpdate(_)

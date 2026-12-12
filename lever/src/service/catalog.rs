@@ -695,6 +695,7 @@ impl Service {
             .mode
             .as_deref()
             .filter(|id| STARTING_MODES.contains(id))
+            .filter(|id| self.instance_config(instance).is_none_or(|i| i.kind.permits_mode(id)))
             .unwrap_or(crate::harness::STARTING_MODE)
             .to_string()
     }
@@ -1975,7 +1976,11 @@ impl Service {
                 &format!("There is no mode {mode}."),
             ));
         }
-        if instance_id.is_some_and(|id| self.configured_access(id)) != AccessMode::parse(mode).is_some() {
+        if instance_id.is_some_and(|id| self.configured_access(id)) != AccessMode::parse(mode).is_some()
+            || instance_id
+                .and_then(|id| self.instance_config(id))
+                .is_some_and(|i| !i.kind.permits_mode(mode))
+        {
             return Err(error_outcome(
                 ErrorCode::InvalidMode,
                 "Choose a mode offered by this harness.",

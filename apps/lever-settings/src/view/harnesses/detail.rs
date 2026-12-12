@@ -212,7 +212,7 @@ pub(super) fn render_instance_detail(
                     }),
                 ))
             })
-            .when(inst.config.kind.tracks_signin() && !offer_install, |d| {
+            .when(inst.config.kind.offers_signin() && !offer_install, |d| {
                 let sign_id = format!("harness-sign-in-{id}");
                 let sign_focus = view.focus_for(&sign_id, cx);
                 let sign_focused = sign_focus.is_focused(window);

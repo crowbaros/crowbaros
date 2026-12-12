@@ -161,10 +161,12 @@ impl AgentController {
             Run::PickMode(mode) => {
                 let pick = self.state.pick_mode(&mode);
                 if pick == ModePick::Refused {
-                    return self.refuse(
-                        "The Agent is working on this thread. /stop ends the turn.".into(),
-                        effects,
-                    );
+                    let why = if self.state.permits_mode(&mode) {
+                        "The Agent is working on this thread. /stop ends the turn."
+                    } else {
+                        "Choose a mode offered by this harness."
+                    };
+                    return self.refuse(why.into(), effects);
                 }
                 if typed {
                     self.set_composer_text("", effects);

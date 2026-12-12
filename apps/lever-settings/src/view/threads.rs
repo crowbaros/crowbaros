@@ -91,13 +91,16 @@ pub(crate) fn render_threads(
     };
 
     let open = view.open_dropdown;
-    let configured_access = chosen_instance
+    let kind = chosen_instance
         .as_deref()
         .and_then(|id| state.instance(id))
-        .is_some_and(|i| i.config.kind.configured_access());
+        .map(|i| i.config.kind);
+    let configured_access = kind.is_some_and(crowbar_protocol::lever::HarnessKind::configured_access);
+    let permits_mode = |mode: &str| kind.is_none_or(|k| k.permits_mode(mode));
     let effective_mode = chosen_mode
         .as_deref()
         .filter(|id| crowbar_protocol::lever::AccessMode::parse(id).is_some() == configured_access)
+        .filter(|id| permits_mode(id))
         .unwrap_or(if configured_access { "" } else { "ask-first" });
 
     let harness_focus = view.focus_for("threads-harness-select", cx);
@@ -309,7 +312,7 @@ pub(crate) fn render_threads(
             crowbar_protocol::lever::mode_description(effective_mode)
         }
     } else {
-        options.extend_from_slice(STARTING_MODES);
+        options.extend(STARTING_MODES.iter().copied().filter(|(id, _)| permits_mode(id)));
         "How much the Agent asks before it acts.".to_string()
     };
     let mode_label = options
