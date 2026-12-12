@@ -110,6 +110,11 @@ and use a documented accessible role mapping before shipping.
 
 ## Review a release
 
+Open **Review scenes** in Theme Studio or run
+`crowbaros-theme-studio --review-themes` for the same embedded palettes
+without a window. The [review guide](../../apps/theme-studio/README.md#review-scenes)
+explains the measured pairs, static fallbacks and requested captures.
+
 Use the same synthetic documents, terminal output, notifications and Agent
 thread in Theme Studio and the repeatable review suite. Exercise each variant
 with light and dark content, active and inactive windows, hover, disabled,
