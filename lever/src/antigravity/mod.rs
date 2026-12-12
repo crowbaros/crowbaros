@@ -178,6 +178,20 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_discovery_and_launch_identify_the_same_session_folder() {
+        let home = crowbar_protocol::lever::expand_tilde("~");
+        let mut instance = builtin_instance();
+        for folder in [None, Some("~/work profile"), Some("/tmp/work profile")] {
+            instance.config_dir = folder.map(str::to_string);
+            let config = crate::settings::to_harness_config(&instance);
+            let mut dialect = AntigravityDialect::default();
+            dialect.bind_session_store(&config, &home);
+            let key = continuation_key(&instance, &home);
+            assert_eq!(dialect.session_store_key(), Some(key.as_str()), "{folder:?}");
+        }
+    }
+
+    #[test]
     fn antigravity_continuation_requires_the_same_instance_and_folder() {
         let mut instance = builtin_instance();
         let home = Path::new("/home/person");

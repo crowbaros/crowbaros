@@ -1628,7 +1628,7 @@ fn antigravity_uses_ask_first_when_the_global_default_is_full_access() {
 }
 
 #[test]
-fn antigravity_cannot_resume_a_session_after_repointing_the_same_instance() {
+fn antigravity_resumes_after_restart_only_in_the_original_folder() {
     let dir = TempDir::new();
     let script = write_script(
         &dir.0,
@@ -1648,6 +1648,28 @@ fn antigravity_cannot_resume_a_session_after_repointing_the_same_instance() {
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
     let settings = dir.0.join("lever.json");
+    let extra = vec!["--settings".into(), settings.to_str().unwrap().into()];
+    let log = dir.0.join("stub.log");
+    let original = rpc_sent(&log)
+        .into_iter()
+        .find(|v| v["method"] == "session/prompt")
+        .unwrap();
+    let session = original["params"]["sessionId"].as_str().unwrap();
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut peer = handshake(&lever.person);
+    let sent = ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":"again"}));
+    assert_eq!(sent["turn"], 2, "{sent}");
+    let events = turn_events(&mut peer, thread, 2);
+    assert_eq!(text_of(&events), "Hello.", "{events:?}");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    assert!(
+        rpc_sent(&log)
+            .iter()
+            .any(|v| v["method"] == "session/load" && v["params"]["sessionId"] == session)
+    );
+    std::fs::rename(&log, dir.0.join("original.log")).unwrap();
+
     let mut cfg: Value = serde_json::from_slice(&std::fs::read(&settings).unwrap()).unwrap();
     let work = cfg["instances"]
         .as_array_mut()
@@ -1659,24 +1681,21 @@ fn antigravity_cannot_resume_a_session_after_repointing_the_same_instance() {
     work["config_dir"] = other.clone();
     work["env"]["PROFILE"] = other;
     write_atomic(&settings, &serde_json::to_vec(&cfg).unwrap());
-    let extra = vec!["--settings".into(), settings.to_str().unwrap().into()];
     let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
     let mut peer = handshake(&lever.person);
     let reply = ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":"continue"}));
     let result = if reply["reply"] == "sent" {
-        turn_events(&mut peer, thread, 2).pop().unwrap()
+        turn_events(&mut peer, thread, 3).pop().unwrap()
     } else {
         reply
     };
     assert!(
-        result["message"].as_str().is_some_and(|m| m.contains("folder")),
+        result["message"]
+            .as_str()
+            .is_some_and(|m| m.contains("settings folder")),
         "{result}"
     );
-    assert!(
-        !rpc_sent(&dir.0.join("stub.log"))
-            .iter()
-            .any(|v| v["method"] == "session/load")
-    );
+    assert!(!rpc_sent(&log).iter().any(|v| v["method"] == "session/load"));
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
