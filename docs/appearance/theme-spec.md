@@ -2,11 +2,15 @@
 
 [Appearance](README.md) · [Resolution and persistence](architecture.md) · [Review criteria](design.md)
 
-This is the proposed version 2 authoring contract. The implementation must
-publish a machine-readable schema, valid and invalid fixtures and a validator
-together. Today's [theme types](../../libs/crowbar-theme/src/lib.rs) and
+The [version 2 schema](../../libs/crowbar-theme/schema/theme-v2.schema.json)
+and [validation examples](../../libs/crowbar-theme/tests/fixtures/theme-v2/README.md)
+cover local palettes, artwork and one explicitly supplied parent.
+Use `crowbar theme validate` to check a bundle offline. The installed
+[theme types](../../libs/crowbar-theme/src/lib.rs) and
 [Nord bundle](../../base/desktop/themes/nord/theme.json) use version 1.
-Saved personal preferences have a separate version history.
+Saved personal preferences have a separate version history. The sections
+below also describe planned capabilities. The schema lists the fields
+the validator accepts today.
 
 ## A complete theme
 
