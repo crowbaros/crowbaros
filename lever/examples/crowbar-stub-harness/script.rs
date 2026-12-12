@@ -1,4 +1,4 @@
-use agent_client_protocol_schema::v1::{PermissionOption, StopReason, ToolCallStatus, ToolKind};
+use agent_client_protocol_schema::v1::{Implementation, PermissionOption, StopReason, ToolCallStatus, ToolKind};
 use serde::Deserialize;
 use serde_json::Value;
 use std::collections::HashMap;
@@ -91,6 +91,8 @@ pub(super) fn change_store_after_listing(script: &Script, before: bool, listed: 
 
 #[derive(Debug, Deserialize)]
 pub(super) struct Script {
+    #[serde(default)]
+    pub(super) agent_info: Option<Implementation>,
     /// A file the stub appends a line to each time it starts, as OpenCode
     /// writes to its own store whenever it opens it.
     #[serde(default)]
@@ -287,6 +289,8 @@ pub(super) struct ScriptError {
 
 #[derive(Debug, Clone, Deserialize)]
 pub(super) struct TurnScript {
+    #[serde(default)]
+    pub(super) wait_for_prompt: Option<String>,
     /// If set, matches prompts whose text contains this substring.
     #[serde(default)]
     pub(super) r#match: Option<String>,
@@ -647,6 +651,7 @@ impl ScriptPicker {
             }
         }
         TurnScript {
+            wait_for_prompt: None,
             r#match: None,
             steps: vec![Step::Text {
                 text: format!("stub echo: {prompt_text}"),
