@@ -23,6 +23,11 @@ impl AcpHarness {
             return;
         };
 
+        if let PendingRpc::Prompt { question_calls, .. } = &pending {
+            for handle in question_calls.values().filter_map(|call| call.handle) {
+                self.withdraw_permission(handle, events);
+            }
+        }
         if let PendingRpc::SetModel { session_id, .. }
         | PendingRpc::SetMode { session_id, .. }
         | PendingRpc::SetEffort { session_id, .. } = &pending
@@ -89,7 +94,7 @@ impl AcpHarness {
                     taken: self.dialect.parse_steer_response(&result),
                 });
             }
-            PendingRpc::Prompt { thread_id, turn } => self.on_prompt_result(thread_id, turn, result, events),
+            PendingRpc::Prompt { thread_id, turn, .. } => self.on_prompt_result(thread_id, turn, result, events),
         }
     }
 
@@ -209,7 +214,7 @@ impl AcpHarness {
                 });
             }
             // Only JSON-RPC RequestCancelled maps to Stopped (unless a transport failure triggered cancel); other errors fail.
-            PendingRpc::Prompt { thread_id, turn } if cancelled => {
+            PendingRpc::Prompt { thread_id, turn, .. } if cancelled => {
                 let outcome = match self.transport_failures.remove(&thread_id) {
                     Some(message) => TurnOutcome::Failed(message),
                     None => TurnOutcome::Stopped,
@@ -220,7 +225,7 @@ impl AcpHarness {
                     outcome,
                 });
             }
-            PendingRpc::Prompt { thread_id, turn } => {
+            PendingRpc::Prompt { thread_id, turn, .. } => {
                 self.transport_failures.remove(&thread_id);
                 let message = self.redact_for_thread(Some(&thread_id), &raw_msg);
                 events.push(HarnessEvent::PromptFinished {

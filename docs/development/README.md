@@ -11,6 +11,7 @@ The [Fedora workflow](../archive/fedora-workflow/README.md) is archived.
 | [Antigravity through Lever](antigravity-authenticated-2026-12-12.md) | CLI sign-in, session folders, permission requests, MCP and Stop following the [ACP checks](antigravity-acp-2026-12-11.md) |
 | [Installing Antigravity](antigravity-install-2026-12-12.md) | Lever Settings, the official CLI download, restart, existing programs and install conflicts |
 | [Antigravity sign-in recovery](antigravity-sign-in-2026-12-12.md) | Per-instance login guidance and retrying a failed turn after the CLI regains access to a sign-in |
+| [Antigravity questions](antigravity-questions-2026-12-12.md) | Single and multiple choices, custom answers, Skip and Stop through the official CLI |
 | [Void desktop acceptance](void-desktop-smoke-2026-11-15.md) | 37 passing checks for the desktop and Settings, as they were on that date |
 | [Desktop services record](desktop-services-validation-2026-11-29.md) | An Electron desktop app from a vendor on Base, with each earlier failure now passing: the session bus, the keyring, notifications, the portal's appearance, and an attached picker |
 | [Vendor apps on Base](vendor-apps-on-base-2026-11-30.md) | The three shipped recipes, Codex, Claude Code, and T3 Code, installed, started, listed, and removed in the graphical guest with `crowbar-install`, the command `crowbar vendor-apps` has since replaced; a second run shows Codex starting once its recipe takes Codex's package |

@@ -1,4 +1,4 @@
-use super::script::{AskStep, Step, parse_tool_kind, parse_tool_status};
+use super::script::{AskStep, ElicitStep, Step, parse_tool_kind, parse_tool_status};
 use super::{Asked, Asking, CancelFlag, Writer};
 use agent_client_protocol_schema::v1::{
     AvailableCommandsUpdate, CLIENT_METHOD_NAMES, ContentBlock, ContentChunk, Diff, JsonRpcMessage, McpServer,
@@ -189,6 +189,30 @@ pub(super) fn ask(
     Asked::Went
 }
 
+pub(super) fn elicit(writer: &Writer, session_id: &SessionId, asking: &Asking<'_>, step: &ElicitStep) {
+    let n = asking.next_request.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel();
+    asking.replies.lock().unwrap().insert(n.to_string(), tx);
+    let mut params = step.params.clone();
+    if params.get("sessionId").is_none() && params.get("requestId").is_none() {
+        params["sessionId"] = json!(session_id);
+    }
+    writer.send(&json!({
+        "jsonrpc": "2.0", "id": n, "method": CLIENT_METHOD_NAMES.elicitation_create, "params": params
+    }));
+    for update in &step.updates {
+        writer.send_raw_update(session_id, update.clone());
+    }
+    if step.withdraw {
+        writer.send(&json!({
+            "jsonrpc": "2.0", "method": PROTOCOL_LEVEL_METHOD_NAMES.cancel_request, "params": {"requestId": n}
+        }));
+    }
+    if !step.finish {
+        rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    }
+}
+
 pub(super) fn emit_step(
     writer: &Writer,
     session_id: &SessionId,
@@ -325,6 +349,7 @@ pub(super) fn emit_step(
             }
         }
         Step::Ask(_)
+        | Step::Elicit(_)
         | Step::AwaitSteer { .. }
         | Step::ModeChange { .. }
         | Step::SubagentStart { .. }

@@ -8,8 +8,12 @@
 
 use crate::harness::{HarnessConfig, HarnessLaunchOptions};
 use crate::mcp::McpServerSpec;
-use agent_client_protocol_schema::v1::{Error as AcpError, PermissionOption, ToolCallUpdateFields, ToolKind};
+use agent_client_protocol_schema::v1::{
+    ElicitationAction, ElicitationSchema, Error as AcpError, PermissionOption, ToolCallUpdateFields, ToolKind,
+};
+use crowbar_protocol::lever::RequestQuestion;
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 
 /// Generic ACP mode pass-through: Lever canonical mode IDs.
 const GENERIC_MODES: [(&str, &str); 3] = [
@@ -37,6 +41,12 @@ pub(crate) struct ChildUpdateEnvelope<'a> {
     pub(crate) parent_session_id: Option<&'a str>,
     pub(crate) title: Option<&'a str>,
     pub(crate) body: ChildUpdateBody<'a>,
+}
+
+pub(crate) trait QuestionForms {
+    fn is_question_tool(&self, update: &Value, known: bool) -> bool;
+    fn questions(&self, schema: &ElicitationSchema) -> Option<Vec<RequestQuestion>>;
+    fn answer(&self, questions: &[RequestQuestion], responses: &BTreeMap<String, String>) -> ElicitationAction;
 }
 
 /// Per-harness ACP dialect hooks, handed to the ACP adapter by whoever starts it.
@@ -96,6 +106,10 @@ pub(crate) trait AcpDialect: Send + Sync {
     }
 
     fn permission_warning<'a>(&self, _option: &'a PermissionOption) -> Option<&'a str> {
+        None
+    }
+
+    fn question_forms(&self) -> Option<&dyn QuestionForms> {
         None
     }
 
