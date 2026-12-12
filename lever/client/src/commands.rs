@@ -364,9 +364,9 @@ pub(crate) fn set_effort(lever: &mut Connection, thread: &str, effort: &str) -> 
 
 /// `crowbar-agent commands [--harness ID]`: list the commands the harness offers. Lever
 /// has the harness say when it has not yet, so this asks again for a while.
-pub(crate) fn commands(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
+pub(crate) fn commands(lever: &mut Connection, instance: Option<&str>, thread: Option<&str>) -> Result<Ended> {
     let req = ClientRequest::Commands {
-        thread: None,
+        thread: thread.map(str::to_owned),
         instance: instance.map(str::to_string),
     };
     let mut reply = lever.request(&req)?;
@@ -390,10 +390,11 @@ pub(crate) fn commands(lever: &mut Connection, instance: Option<&str>) -> Result
     for entry in &list {
         let name = plain(&entry.name);
         let description = plain(&entry.description);
+        let prefix = entry.kind.prefix();
         if description.is_empty() {
-            println!("/{name}");
+            println!("{prefix}{name}");
         } else {
-            println!("/{name}  {description}");
+            println!("{prefix}{name}  {description}");
         }
     }
     Ok(Ended::Done)

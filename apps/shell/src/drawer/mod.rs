@@ -1556,7 +1556,7 @@ impl AgentSurface {
         self.quotes.file_picker_open
     }
 
-    pub(crate) fn open_file_picker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn open_file_picker(&mut self, reference: bool, window: &mut Window, cx: &mut Context<Self>) {
         if self.quotes.file_picker_open {
             return;
         }
@@ -1565,94 +1565,70 @@ impl AgentSurface {
 
         let (target_key, intake_ctx) = self.model.read(cx).agent.attachment_intake_context();
         let launcher = self.model.read(cx).launcher_client.clone();
-        let use_launcher_directly = launcher.is_configured() && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none();
-
-        if use_launcher_directly {
-            let task = cx.background_executor().spawn(async move {
-                match launcher.pick_files(true) {
-                    Ok(paths) if !paths.is_empty() => Some(crate::composer_attachments::intake_paths_with_inspector(
-                        &paths,
-                        0,
-                        &intake_ctx,
-                        |p| launcher.inspect_attachment(p).ok(),
-                    )),
-                    Ok(_) => None,
-                    Err(err) => Some(crate::composer_attachments::IntakeOutcome {
-                        notice: Some(err.to_string()),
-                        ..Default::default()
-                    }),
-                }
-            });
-            cx.spawn_in(window, async move |this, cx| {
-                let outcome = task.await;
-                let _ = this.update_in(cx, |this, window, cx| {
-                    this.quotes.file_picker_open = false;
-                    if let Some(outcome) = outcome {
-                        this.apply_intake_outcome(target_key, outcome, Some(window), cx);
-                    }
-                    if this.model.read(cx).agent.composer_visible() {
-                        window.focus(&this.input.focus_handle(cx), cx);
-                        this.model.read(cx).compositor.agent_keyboard(true);
-                    }
-                    cx.notify();
-                });
+        let direct = launcher.is_configured() && std::env::var_os("DBUS_SESSION_BUS_ADDRESS").is_none();
+        let picker = (!direct).then(|| {
+            cx.prompt_for_paths(PathPromptOptions {
+                files: true,
+                directories: false,
+                multiple: true,
+                prompt: Some(if reference { "Insert path" } else { "Attach" }.into()),
             })
-            .detach();
-            return;
-        }
-
-        let rx = cx.prompt_for_paths(PathPromptOptions {
-            files: true,
-            directories: false,
-            multiple: true,
-            prompt: Some("Attach".into()),
         });
         cx.spawn_in(window, async move |this, cx| {
-            let picked = match rx.await {
-                Ok(Ok(Some(paths))) => Ok(paths),
-                Ok(Ok(None)) => Ok(Vec::new()),
-                Ok(Err(err)) => Err(err.to_string()),
-                Err(_) => Ok(Vec::new()),
+            let picked = match picker {
+                Some(rx) => match rx.await {
+                    Ok(Ok(Some(paths))) => Some(Ok(paths)),
+                    Ok(Err(_)) if launcher.is_configured() => None,
+                    Ok(Err(err)) => Some(Err(format!("Could not open file picker. {err}"))),
+                    _ => Some(Ok(Vec::new())),
+                },
+                None => None,
             };
-            let bg = cx.background_executor().clone();
-            let outcome = match picked {
-                Ok(paths) if !paths.is_empty() => Some(
-                    bg.spawn(async move {
-                        crate::composer_attachments::intake_paths_with_inspector(&paths, 0, &intake_ctx, |p| {
-                            launcher.inspect_attachment(p).ok()
-                        })
-                    })
-                    .await,
-                ),
-                Ok(_) => None,
-                Err(_) if launcher.is_configured() => {
-                    bg.spawn(async move {
-                        match launcher.pick_files(true) {
-                            Ok(paths) if !paths.is_empty() => Some(
-                                crate::composer_attachments::intake_paths_with_inspector(&paths, 0, &intake_ctx, |p| {
-                                    launcher.inspect_attachment(p).ok()
+            let (paths, outcome) = cx
+                .background_executor()
+                .spawn(async move {
+                    let picked = picked.unwrap_or_else(|| launcher.pick_files(true).map_err(|e| e.to_string()));
+                    match picked {
+                        Ok(paths) if paths.is_empty() => (None, None),
+                        Ok(paths) if reference => match crate::composer_attachments::file_references(&paths) {
+                            Ok(text) => (Some(text), None),
+                            Err(notice) => (
+                                None,
+                                Some(crate::composer_attachments::IntakeOutcome {
+                                    notice: Some(notice),
+                                    ..Default::default()
                                 }),
                             ),
-                            Ok(_) => None,
-                            Err(err) => Some(crate::composer_attachments::IntakeOutcome {
-                                notice: Some(err.to_string()),
+                        },
+                        Ok(paths) => (
+                            None,
+                            Some(crate::composer_attachments::intake_paths_with_inspector(
+                                &paths,
+                                0,
+                                &intake_ctx,
+                                |p| launcher.inspect_attachment(p).ok(),
+                            )),
+                        ),
+                        Err(err) => (
+                            None,
+                            Some(crate::composer_attachments::IntakeOutcome {
+                                notice: Some(err),
                                 ..Default::default()
                             }),
-                        }
-                    })
-                    .await
-                }
-                Err(err) => Some(crate::composer_attachments::IntakeOutcome {
-                    notice: Some(format!("Could not open file picker: {err}")),
-                    ..Default::default()
-                }),
-            };
+                        ),
+                    }
+                })
+                .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 this.quotes.file_picker_open = false;
                 if let Some(outcome) = outcome {
-                    this.apply_intake_outcome(target_key, outcome, Some(window), cx);
+                    this.apply_intake_outcome(target_key.clone(), outcome, Some(window), cx);
                 }
-                if this.model.read(cx).agent.composer_visible() {
+                let agent = &this.model.read(cx).agent;
+                if agent.composer_visible() && agent.matches_paste_target(&target_key) {
+                    if let Some(text) = paths {
+                        this.input.update(cx, |composer, cx| composer.paste_text(&text, cx));
+                    }
                     window.focus(&this.input.focus_handle(cx), cx);
                     this.model.read(cx).compositor.agent_keyboard(true);
                 }

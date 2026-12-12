@@ -9,7 +9,7 @@
 //! for words.
 
 use crate::agent::{self, AgentState, Provider};
-use crowbar_protocol::lever::HarnessInstanceStatus;
+use crowbar_protocol::lever::{CommandKind, HarnessInstanceStatus};
 
 /// A command of the drawer's own.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -340,6 +340,12 @@ pub(crate) fn is_drawer_command(text: &str) -> bool {
 /// while a name is typed, and the choices of a command that takes one.
 /// `provider` is the provider picked in the rail of a list of Models.
 pub(crate) fn menu(text: &str, state: &AgentState, provider: Option<&str>) -> Option<Menu> {
+    if let Some((prefix, query)) = text.rsplit_once('$')
+        && (prefix.is_empty() || prefix.ends_with(char::is_whitespace))
+        && !query.contains(char::is_whitespace)
+    {
+        return skills(prefix, query, state);
+    }
     match typed(text) {
         Typed::Words => None,
         Typed::Name(query) => Some(commands(query, state)),
@@ -352,6 +358,42 @@ pub(crate) fn menu(text: &str, state: &AgentState, provider: Option<&str>) -> Op
             _ => None,
         },
     }
+}
+
+fn skills(prefix: &str, query: &str, state: &AgentState) -> Option<Menu> {
+    let entries = state
+        .harness_commands()
+        .iter()
+        .filter(|cmd| cmd.kind == CommandKind::Skill)
+        .map(|cmd| {
+            let name = &cmd.name;
+            (
+                Item {
+                    id: format!("skill:{name}"),
+                    label: format!("${name}"),
+                    detail: cmd.description.clone(),
+                    tag: None,
+                    current: false,
+                    refusal: None,
+                    take: Take::Fill(format!("{prefix}${name} ")),
+                },
+                name.clone(),
+            )
+        })
+        .collect();
+    let items = narrowed(entries, query, false);
+    if items.is_empty() && (!query.is_empty() || !state.harness_commands().is_empty()) {
+        return None;
+    }
+    Some(Menu {
+        kind: MenuKind::Commands,
+        title: Some("Skills".into()),
+        note: items.is_empty().then(|| "No skills reported yet.".into()),
+        items,
+        rail: Vec::new(),
+        provider: None,
+        wants: None,
+    })
 }
 
 fn commands(query: &str, state: &AgentState) -> Menu {
@@ -386,12 +428,41 @@ fn commands(query: &str, state: &AgentState) -> Menu {
         ));
     }
     let harness = state.active_harness_name().to_string();
+    if state
+        .harness_commands()
+        .iter()
+        .any(|cmd| cmd.kind == CommandKind::Skill)
+        && !state
+            .harness_commands()
+            .iter()
+            .any(|cmd| cmd.kind != CommandKind::Skill && cmd.name == "skills")
+    {
+        items.push((
+            Item {
+                id: "command:skills".into(),
+                label: "/skills".into(),
+                detail: "Pick a skill with $".into(),
+                tag: Some(harness.clone()),
+                current: false,
+                refusal: None,
+                take: Take::Fill("$".into()),
+            },
+            "skills".into(),
+        ));
+    }
     for command in state.harness_commands() {
+        if command.kind == CommandKind::Skill {
+            continue;
+        }
         // Drawer-owned command names take precedence over harness commands.
         if Own::named(&command.name).is_some() {
             continue;
         }
-        let detail = if !command.description.trim().is_empty() {
+        let detail = if matches!(command.kind, CommandKind::Speed | CommandKind::Planning)
+            && let Some(hint) = &command.hint
+        {
+            format!("{hint} · {}", command.description)
+        } else if !command.description.trim().is_empty() {
             command.description.clone()
         } else {
             command.hint.clone().unwrap_or_default()
@@ -1561,5 +1632,21 @@ mod tests {
                 model: "ollama/qwen3-coder:30b".into(),
             })
         );
+    }
+    #[test]
+    fn picking_a_skill_keeps_the_draft_and_names_the_skill() {
+        let mut state = ready();
+        state.set_commands_for_test(vec![CommandInfo {
+            name: "check".into(),
+            kind: CommandKind::Skill,
+            ..Default::default()
+        }]);
+        let slash = menu("/skills", &state, None).unwrap();
+        assert_eq!(slash.items[0].take, Take::Fill("$".into()));
+        let picker = menu("Use $ch", &state, None).unwrap();
+        assert_eq!(picker.items[0].take, Take::Fill("Use $check ".into()));
+        assert!(menu("Use $check ", &state, None).is_none());
+        assert!(menu("Spend $20", &state, None).is_none());
+        assert!(menu("foo$ch", &state, None).is_none());
     }
 }

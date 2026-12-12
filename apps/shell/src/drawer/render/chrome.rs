@@ -1659,26 +1659,37 @@ impl AgentSurface {
             } else {
                 p.surface
             };
-            row = row.child(
-                div()
-                    .id("composer-attach-files")
-                    .relative()
-                    .flex_none()
-                    .size(px(24.))
-                    .rounded(px(style::RADIUS_S))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .when(enabled, |b| {
-                        b.cursor_pointer()
-                            .hover(move |s| s.bg(rgb(hover_bg)))
-                            .on_click(cx.listener(|this, _, w, cx| this.open_file_picker(w, cx)))
-                    })
-                    .when(!enabled, |b| b.opacity(0.45))
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Attach files", p)).into())
-                    .child(icon("paperclip", p.muted, 15.))
-                    .child(tracked(&self.frame, "attach-files".into(), false)),
-            );
+            for (reference, id, tip, control) in [
+                (false, "composer-attach-files", "Attach files", "attach-files"),
+                (
+                    true,
+                    "composer-reference-files",
+                    "Insert file paths only",
+                    "reference-files",
+                ),
+            ] {
+                row = row.child(
+                    div()
+                        .id(id)
+                        .relative()
+                        .flex_none()
+                        .size(px(24.))
+                        .rounded(px(style::RADIUS_S))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .when(enabled, |b| {
+                            b.cursor_pointer()
+                                .hover(move |s| s.bg(rgb(hover_bg)))
+                                .on_click(cx.listener(move |this, _, w, cx| this.open_file_picker(reference, w, cx)))
+                        })
+                        .when(!enabled, |b| b.opacity(0.45))
+                        .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
+                        .when(reference, |b| b.text_color(rgb(p.muted)).text_size(px(15.)).child("@"))
+                        .when(!reference, |b| b.child(icon("paperclip", p.muted, 15.)))
+                        .child(tracked(&self.frame, control.into(), false)),
+                );
+            }
         }
         if let Some(shares) = shares {
             row = row.child(shares);

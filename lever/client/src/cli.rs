@@ -35,7 +35,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent harnesses reset ID       reset a built-in harness instance
        crowbar-agent models [--harness ID]    list the Models a harness offers
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
-       crowbar-agent commands [--harness ID]  list the slash commands a harness offers
+       crowbar-agent commands [--harness ID | --resume ID]  list commands and skills
        crowbar-agent waits                    list what the threads wait on
        crowbar-agent end-wait W               end wait W
        crowbar-agent free-models [--harness ID] [on|off]
@@ -128,6 +128,7 @@ pub(crate) enum Command {
         model: String,
     },
     Commands {
+        thread: Option<String>,
         instance: Option<String>,
     },
     Waits,
@@ -148,7 +149,7 @@ pub(crate) enum Command {
 
 fn parse_kind(raw: &str) -> Result<HarnessKind, String> {
     HarnessKind::from_word(raw)
-        .ok_or_else(|| format!("unknown harness kind `{raw}` (use opencode, claude-code, or acp)"))
+        .ok_or_else(|| format!("unknown harness kind `{raw}` (use opencode, claude-code, codex, or acp)"))
 }
 
 fn parse_harnesses_subcommand(args: &[String]) -> Result<Command, String> {
@@ -365,11 +366,19 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         }
         if first == "commands" {
             return match args.len() {
-                1 => Ok(Command::Commands { instance: None }),
+                1 => Ok(Command::Commands {
+                    instance: None,
+                    thread: None,
+                }),
                 3 if args[1] == "--harness" && !args[2].trim().is_empty() => Ok(Command::Commands {
                     instance: Some(args[2].clone()),
+                    thread: None,
                 }),
-                _ => Err("commands takes at most `--harness ID`".to_string()),
+                3 if args[1] == "--resume" && !args[2].trim().is_empty() => Ok(Command::Commands {
+                    instance: None,
+                    thread: Some(args[2].clone()),
+                }),
+                _ => Err("Use commands with --harness ID or --resume ID.".to_string()),
             };
         }
         if first == "efforts" {
@@ -960,11 +969,25 @@ mod tests {
                 model: "stub/stub-1".into()
             })
         );
-        assert_eq!(read(&["commands"]), Ok(Command::Commands { instance: None }));
+        assert_eq!(
+            read(&["commands"]),
+            Ok(Command::Commands {
+                instance: None,
+                thread: None
+            })
+        );
         assert_eq!(
             read(&["commands", "--harness", "work"]),
             Ok(Command::Commands {
+                thread: None,
                 instance: Some("work".into())
+            })
+        );
+        assert_eq!(
+            read(&["commands", "--resume", "t-one"]),
+            Ok(Command::Commands {
+                instance: None,
+                thread: Some("t-one".into())
             })
         );
         assert_eq!(read(&["harnesses"]), Ok(Command::Harnesses));
@@ -1291,15 +1314,15 @@ mod tests {
         assert_eq!(parse_kind("acp"), Ok(HarnessKind::Acp));
         assert_eq!(
             parse_kind("unknown"),
-            Err("unknown harness kind `unknown` (use opencode, claude-code, or acp)".to_string())
+            Err("unknown harness kind `unknown` (use opencode, claude-code, codex, or acp)".to_string())
         );
         assert_eq!(
             parse_kind("OpenCode"),
-            Err("unknown harness kind `OpenCode` (use opencode, claude-code, or acp)".to_string())
+            Err("unknown harness kind `OpenCode` (use opencode, claude-code, codex, or acp)".to_string())
         );
         assert_eq!(
             parse_kind(""),
-            Err("unknown harness kind `` (use opencode, claude-code, or acp)".to_string())
+            Err("unknown harness kind `` (use opencode, claude-code, codex, or acp)".to_string())
         );
     }
 }
