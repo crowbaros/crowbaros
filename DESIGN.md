@@ -153,6 +153,14 @@ Under the [vision](docs/archive/substrate-vision/VISION.md), this system has a w
 - Dark, Light and Warm Paper choices with a neutral Studio override.
 - Familiar native window structure, explicit settings state and visible recovery.
 
+## Appearance direction
+
+The [Appearance design plan](docs/appearance/design.md) extends Nullkeel
+into a collection of themes and independent styles. The measurements and
+three choices below describe the reference implementation. Preserve
+its default identity, contrast, focus and selection cues as the catalog
+grows. The [trusted surfaces](#trusted-surfaces) keep their own appearance.
+
 ## Colors
 
 The five Nullkeel brand colors retain their established names and values. Supporting colors are functional palette roles, not new brand swatches. Frontmatter owns their exact values; the table maps the native palette fields to those tokens.

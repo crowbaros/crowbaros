@@ -50,6 +50,20 @@ what, follow any part of the work, and step in.
 The person can always tell when the Agent is working or needs their
 attention. They can stop it without opening the details.
 
+## Appearance
+
+The person can try a theme on the desktop, keep it or go back. They can
+lock a choice such as a font or wallpaper across themes, save a combination
+as a profile, and create and share a theme in Theme Studio. Studio Settings
+and the shell offer the same choices where the person uses them.
+
+The Agent uses the same actions. Asked for alternatives, it can prepare
+drafts without changing the saved desktop. A change the person keeps can
+be undone. A theme cannot change how the desktop behaves, the person's
+accessibility requirements or how Fulcrum asks for a yes.
+
+The [Appearance plan](appearance/README.md) describes the work in stages.
+
 ## What a person gets at install
 
 | Part | What it is |

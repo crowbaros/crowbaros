@@ -42,6 +42,7 @@ The substrate vision before it is archived, and its code is at the
 | [`lab/`](lab/) | The Void lab: the compositor check and the desktop check, both on Base's image |
 | [`third_party/gpui/`](third_party/gpui/patches/README.md) | Our copy of GPUI, which every interface builds on: the [patches](third_party/gpui/patches/README.md) to `gpui-pre`, and the script that makes the patched source from the checked crates.io archives |
 | [`docs/VISION.md`](docs/VISION.md) | The vision, the plan of record |
+| [`docs/appearance/`](docs/appearance/README.md) | Appearance design, theme specification and implementation plan |
 | [`docs/research/`](docs/research/) | Prior-art research and compositor records |
 | [`docs/branding/`](docs/branding/) | The approved brand kit and the rounds that led to it |
 | [`docs/development/`](docs/development/) | Current Void build and run guidance, and dated validation records |

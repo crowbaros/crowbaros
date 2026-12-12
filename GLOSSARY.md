@@ -61,6 +61,26 @@ The file, kept out of git, that gives an image the person's account name and pas
 **Lab account**:
 The person's account an image gets with no account file, and the one the checks use. Its name and password are both `crowbar`, published in this repository, so an image with it is for the lab alone.
 
+## Appearance
+
+**Theme**:
+A named visual design the person can install, edit and share. It supplies a
+palette and may include artwork, type, icons and defaults for apps.
+
+**Variant**:
+One interpretation of a theme, such as Nullkeel Light or Nullkeel Dark.
+
+**Style**:
+The shape, spacing and materials of the desktop. The person can combine a
+style with any theme.
+
+**Personalization**:
+The person's adjustments to a theme and the choices they lock across themes.
+
+**Appearance profile**:
+A named combination of a theme, variant, style and personal choices the
+person can restore together.
+
 ## The Agent
 
 **Agent**:

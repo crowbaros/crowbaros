@@ -1,0 +1,58 @@
+# CrowbarOS Appearance
+
+**Design and implementation plan.** The [vision](../VISION.md#appearance)
+sets the product direction. The [architecture guide](../architecture.md#appearance)
+sets the boundaries. The nine milestones here belong to Appearance and leave
+the [OS milestones](../VISION.md#what-we-build-first) in their existing order.
+
+A person opens the theme switcher over Files and the Editor. They try Nord,
+then Afterglow. Their photograph stays in place. Escape brings back their
+desktop. A week later they ask the Agent to make a warmer version of Nord.
+The result opens in Theme Studio, where they can change one color, keep it
+under a new name and switch back to the original at any time.
+
+That trip through the desktop should require one choice at a time. Someone
+who only wants a new wallpaper can stop there.
+
+## Where to start
+
+| For a question about | Read |
+| --- | --- |
+| What a person sees, what sticks and what Escape does | [Use and customize the desktop](experience.md) |
+| What an author can distribute and how a palette resolves | [Theme specification](theme-spec.md) |
+| Who owns a change, how clients agree and how to recover | [Architecture and action contracts](architecture.md) |
+| What ships, how it looks and how to review it | [Art direction and quality](design.md) |
+| What to deliver first and how to tell each milestone is done | [Roadmap](roadmap.md) |
+| What can proceed independently and what each change must prove | [Proposed issues](issues.md) |
+
+## What exists
+
+The [theme library](../../libs/crowbar-theme/README.md) and
+[shipped catalog](../../base/desktop/themes/) supply seven themes.
+[Theme Studio](../../apps/theme-studio/README.md) extracts colors from
+an image and saves a theme. The [shell](../../apps/shell/README.md) can
+switch installed themes and cycle backgrounds. [Studio Settings](../../apps/studio-settings/README.md)
+and the [appearance actions](../../libs/crowbar-actions/src/describe/settings.rs)
+can name only Dark, Light and Warm Paper. The two ways to save can disagree
+even when the person only changes reduced motion.
+
+Start by keeping a custom theme intact through that save. Then make all
+callers agree on its identity, allow a temporary preview and prove that
+Undo survives a restart. The [first acceptance journey](roadmap.md#1-foundation)
+ties those changes together. The rest of these pages describe the target.
+Proposed commands, manifest fields and shortcuts need implementation before use.
+
+## Boundaries
+
+- A theme describes a visual design. It cannot change key bindings, window
+  behavior, workspace layout, resolution, scaling, permissions, software,
+  the Agent's behavior or the person's choice of Model.
+- The person can reach the same actions with a pointer, keyboard, terminal
+  or the Agent. They can choose and create themes offline without a Model.
+- Trusted asks and the confirm gesture stay under Fulcrum's control.
+  Recovery must work even with an unreadable theme.
+- A theme can carry artwork the person chooses to share. History and
+  machine-specific preferences stay local.
+- New code follows the [repository rules](../../AGENTS.md). The plan leaves
+  existing validation records intact. An implementation that changes a
+  durable boundary amends the plan of record in the same pull request.

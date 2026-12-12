@@ -401,6 +401,20 @@ The catalog's types are `crowbar_protocol::describe`, which `crowbar-actions`
 writes and Lever reads. [The actions' README](../libs/crowbar-actions/README.md)
 lists every action.
 
+## Appearance
+
+The [Appearance plan](appearance/architecture.md) gives the person's
+saved choices one owner in `crowbar-theme`. It resolves a theme and the
+person's adjustments into the values programs draw. A preview is temporary.
+Only an explicit commit changes the saved revision. Generated app settings
+follow that revision.
+
+Appearance changes go through `crowbar-actions`. The shell reaches personal
+state through the launcher service. Fulcrum receives bounded frame settings
+and retains control of trusted surfaces. Lever discovers the actions in
+the ordinary catalog. The [migration](appearance/architecture.md#storage-and-migration)
+accounts for today's separate preferences and active theme files.
+
 ## The crates and their layers
 
 CrowbarOS organizes its Rust crates into two Cargo workspaces:

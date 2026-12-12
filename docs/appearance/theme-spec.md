@@ -1,0 +1,144 @@
+# CrowbarOS theme specification
+
+[Appearance](README.md) · [Resolution and persistence](architecture.md) · [Review criteria](design.md)
+
+This is the proposed version 2 authoring contract. The implementation must
+publish a machine-readable schema, valid and invalid fixtures and a validator
+together. Today's [theme types](../../libs/crowbar-theme/src/lib.rs) and
+[Nord bundle](../../base/desktop/themes/nord/theme.json) use version 1.
+Saved personal preferences have a separate version history.
+
+## A complete theme
+
+A folder with a UTF-8 `theme.json` and a complete palette suffices. This
+example defines one variant without images, downloads or dependencies.
+
+```json
+{
+  "schema_version": 2,
+  "id": "harbor",
+  "name": "Harbor",
+  "version": "1.0.0",
+  "default_variant": "dark",
+  "variants": {
+    "dark": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#101820",
+        "surface": "#19242e",
+        "surface_elevated": "#213040",
+        "text": "#f3f8fc",
+        "muted": "#b3c5d3",
+        "line": "#8096a8",
+        "accent": "#8edced",
+        "on_accent": "#101820",
+        "focus": "#8edced",
+        "danger": "#ff9988",
+        "warning": "#ffd280",
+        "success": "#90e4ac",
+        "ansi": [
+          "#101820", "#dd7566", "#74bf8f", "#e6ae59",
+          "#78a9dc", "#ba97d6", "#69bbc9", "#c4d3df",
+          "#8096a8", "#ff9988", "#90e4ac", "#ffd280",
+          "#a6ceff", "#d9baff", "#8edced", "#f3f8fc"
+        ]
+      }
+    }
+  }
+}
+```
+
+| Field | Contract |
+| --- | --- |
+| `schema_version` | Required integer. Reject unsupported versions before writing anything |
+| `id` | Stable 1–64 character slug of lowercase ASCII letters, digits and internal hyphens. Renaming the display label preserves identity |
+| `name`, `version` | Human-readable name and semantic release version. Pin an installed release by ID, version and content digest |
+| `author`, `license`, `credits` | Optional for private work. Publication requires attribution and redistribution terms for the design and each asset |
+| `default_variant` | Key present after inheritance. Used on first selection |
+| `variants` | Map from stable variant slug to inline object or a file named by `file` under `variants/`. Each resolves to one tonal family and complete colors |
+| `extends` | Optional single installed parent, identified by ID, exact release and variant |
+| `style`, `typography`, `icons`, `cursor`, `applications` | Optional typed defaults. Variants can override them. Missing groups use desktop defaults |
+| `wallpapers`, `previews` | Optional named assets. A variant can select an ordered list of wallpaper IDs and a default in that list |
+
+A variant's `appearance` is `dark`, `light` or `warm-paper`. Black and Mono
+can both use dark while remaining distinct variants. Studio Mode neutralizes
+the desktop independently of the variant. A theme cannot turn Studio Mode
+or accessibility settings on or off.
+
+The color object above gives the required roles after resolution. Store
+opaque colors as `#rrggbb` in sRGB. Keep opacity as a separate bounded style
+value. ANSI entries run from black through white, then bright black through
+bright white. Linked interaction, selection and syntax colors derive from
+the palette until explicitly set. Preserve authored values and record
+whether each derived role remains linked. Specify each optional group's
+types, ranges, defaults and fallback tests in the schema before accepting it.
+
+## A derived theme
+
+This example depends on Harbor. The same creator can export a flattened
+copy if the parent's license permits redistribution.
+
+```json
+{
+  "schema_version": 2,
+  "id": "harbor-amber",
+  "name": "Harbor Amber",
+  "version": "1.0.0",
+  "extends": { "id": "harbor", "version": "1.0.0", "variant": "dark" },
+  "default_variant": "dark",
+  "variants": {
+    "dark": {
+      "colors": { "accent": "#ffb454", "focus": "#ffb454" }
+    }
+  }
+}
+```
+
+Resolve ancestors first. Start each child variant with the selected parent
+variant, overlay family defaults, then that child's fields. Merge objects by
+key. Replace arrays whole. Omission inherits. Reject nulls, duplicate keys,
+unknown fields, missing required roles, cycles and excessive depth. Bound
+the total work across the chain. Report a missing parent with its exact
+identity. Resolution never installs anything. Keep the dependency versions
+used at install so preview and Apply agree.
+
+## Assets and interchange
+
+- A reference is a plain filename inside a known folder. For example
+  `{"file":"light.json"}` in a variant reads `variants/light.json`.
+  Collect art in `wallpapers/`, `icons/`, `cursors/` and `previews/`.
+  Application files under `applications/` may contain approved color roles.
+  CrowbarOS renders the app's own format. Packages cannot supply raw config,
+  shell commands, hooks, executable code, shader programs or network loads.
+- A wallpaper can also name a built-in generator with a seed and bounded
+  parameters. Look up fonts by family with a fallback. Fetching optional
+  assets is a separate explicit action. Missing optional art or an unavailable
+  effect must leave a readable desktop.
+- Validate before extraction or activation. Reject traversal, absolute paths,
+  links, devices, duplicate destinations, invalid types and active content.
+  Enforce file count, compressed and expanded size, dimensions, decoded
+  memory and nesting limits. Keep the current 256 KiB manifest limit and
+  [image bounds](../../apps/theme-studio/README.md) unless a change supplies
+  a new budget and boundary tests. Set aggregate archive budgets before
+  enabling archive import. Validate the bytes installed, including after a
+  remote download, and stage privately before making a bundle discoverable.
+- `crowbar theme validate` should report field paths, asset errors, dependencies,
+  compatibility, contrast warnings and export restrictions offline. A warning
+  can leave a private design editable. Invalid structure prevents installation.
+  Shipped designs must pass the [review](design.md#review-a-release).
+- Import v1 as one variant, preserving its ID, label, colors, original tone
+  and background order. Keep reading `backgrounds/` for v1 and the built-in
+  asset mapping. Leave the original bundle alone. Export v2 to a new target.
+- Translate Omarchy, Base16, Base24, VS Code, Ghostty, Alacritty, Kitty
+  and Windows Terminal data through allowlisted readers. Never run upstream
+  installation steps. Preview inferred roles and skipped fields. Keep credits
+  and show which assets must be omitted. A repository URL selects a reviewed
+  revision for download. Verify contents against the pinned digest before
+  installing. Local packages use the same validation.
+- An ID collision offers a new ID or a reviewed update from the same source.
+  Keep author releases immutable, personal adjustments separate and updates
+  opt-in. Show the differences, incompatible overrides and missing assets.
+  Keep the previous release usable for Undo. A pinned release stays put.
+  Flattening must resolve references and copy permitted assets without local
+  paths, personal photos, private settings or history. Show excluded items
+  before export and verify the result in an empty catalog.

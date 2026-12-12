@@ -1,0 +1,124 @@
+# Art direction and quality
+
+[Appearance](README.md) · [Design system](../../DESIGN.md) · [Brand kit](../branding/crowbaros-brand-kit/)
+
+A person should recognize CrowbarOS in a screenshot with a different
+palette. Keep the hierarchy, control behavior, focus cues and placement of
+important signals familiar. Give each theme its character through color,
+type, materials, icons and original art.
+
+## The default
+
+Start with **Nullkeel Dark** and the **Crowbar** style. Use Void
+`#080D12` for the canvas, Abyss `#17212B` to separate surfaces, Frost
+`#D8E5EC` for text and Ice `#49D7E8` for purposeful selection and action.
+Steel stays decorative. Preserve the approved Rookslash masters and give
+the engraved crow room in artwork. Keep it out of functional icons.
+
+Nullkeel includes Dark, Light, Black for OLED, Paper and Mono. Retain the
+existing Warm Paper name and selection. Mono is an authored variant.
+Studio Mode temporarily neutralizes any underlying design for work where
+colored surroundings distract. It makes no display calibration claim.
+
+## The collection
+
+Plan for sixteen families. Ship their licensed palettes offline alongside
+the full Nullkeel collection, default icons, fonts and a selection of art.
+Offer additional high-resolution sets and font packs on demand. Record
+asset size, provenance and redistribution terms before inclusion.
+
+| Original | Art direction | Palette and material |
+| --- | --- | --- |
+| Nullkeel | Engraved feathers at midnight | Precise cyan on deep blue-black |
+| Graphite | Concrete, machined metal and architectural shadows | Nearly monochrome, fine borders |
+| Afterglow | Desert ridges at sunset | Copper and apricot on warm charcoal |
+| Glacier | Arctic water and crystalline ice | Cool white, translucent blue and slate |
+| Evergreen | Layers of forest and mist | Muted greens with pale highlights |
+| Porcelain | Soft daylight across a quiet interior | Warm whites, ink and restrained detail |
+| Ember | Volcanic rock and lava | Deep black and red-orange edges |
+| Dusk | Distant city lights at twilight | Lavender across muted indigo |
+
+Community families are Catppuccin, Tokyo Night, Nord, Gruvbox, Rosé Pine,
+Dracula, One Dark and Solarized. Preserve canonical values, variant names
+and credit. Retain existing IDs such as `catppuccin-mocha` and `gruvbox-dark`
+when grouping variants. Any inferred CrowbarOS roles must be identifiable.
+Give light variants their own surface hierarchy, shadows, focus colors,
+wallpaper and syntax tests. Keep standalone variants usable.
+
+Aim for five images per original family. Include a signature composition,
+landscape, abstraction, minimal study and restrained branded artwork.
+Offer a solid color too. Judge each under a working window, behind the
+dock and on wide and narrow crops. Keep high-detail regions away from
+busy controls. Use local procedural gradients, geometry, contours,
+landscapes, grain, waves and patterns with reproducible seeds and controls
+for complexity, contrast and placement. A static result costs no idle frames.
+
+## Independent choices
+
+- **Style.** Crowbar uses quiet opaque surfaces and gently rounded controls.
+  Minimal pares back borders. Glass uses translucency with an opaque
+  fallback. Sharp uses square corners and crisp edges. Soft emphasizes
+  radius and gentle shadows. Classic uses solid, traditional framing.
+  Each offers Compact, Comfortable and Spacious density. Styling never
+  changes workspace layout, dock position or auto-hide.
+- **Icons.** Draw a family for native apps, settings, folders, actions,
+  status indicators and cursors. Offer Outline, Solid and Duotone. Keep
+  silhouettes legible at small sizes and recognizable app identities for
+  other software. Use the [shell assets](../../apps/shell/assets/README.md)
+  as reference. Preserve the Agent's mark and the meaning of each state.
+- **Motion.** Aim for a coordinated 200–300 ms crossfade and palette
+  transition on a settled selection. Rapid browsing and reduced motion
+  update immediately. Avoid intermediate frames with unreadable text.
+  Automatic effects follow capability, Full uses supported effects and
+  Minimal keeps legible opaque surfaces. End redraws when motion stops.
+- **Agent drawer.** Theme its elevation, text, spacing, code, messages
+  and action results. Keep activity, Stop and requests for attention
+  recognizable. Fulcrum draws [trusted asks](../../DESIGN.md#trusted-surfaces)
+  with their own fixed palette, geometry, mark and fonts in every variant.
+
+| Typography preset | Interface | Technical text |
+| --- | --- | --- |
+| Crowbar | Manrope | IBM Plex Mono |
+| Modern | Inter | JetBrains Mono |
+| Industrial | IBM Plex Sans | IBM Plex Mono |
+| Geometric | Space Grotesk | Space Mono |
+| Traditional | Source Sans 3 | Source Code Pro |
+
+Keep the first pair bundled. Preview optional pairs with the person's
+chosen size and weight. Explain unavailable fonts and use the bundled
+fallback until installation. Check glyph coverage and line metrics.
+
+## Color and accessibility
+
+Group the editor by backgrounds and surfaces, text, interactions, structure,
+status, terminal and syntax. Include HEX, RGB, HSL, OKLCH, an eyedropper
+within permitted content and automatic tonal ramps. Preserve a locked
+value while recomputing linked hover, pressed, focus, selection, foreground,
+ANSI and companion variant roles. Preview the affected controls together.
+
+Test normal and muted text on every intended surface and labels on filled
+controls at 4.5:1 or better. Require 3:1 for focus indicators and meaningful
+control boundaries against adjacent backgrounds. Check transparency after
+compositing. Use text or shape alongside color. Keep the selected state
+distinct from keyboard focus. On pale surfaces use a dedicated focus color.
+
+Show failing pairs, their measured ratios, color vision simulations and a
+one-step repair preview. Allow private low-contrast experiments with a
+warning and reachable Cancel. Never weaken high contrast, reduced motion or
+recovery. If a canonical swatch fails in a particular role, retain the source
+and use a documented accessible role mapping before shipping.
+
+## Review a release
+
+Use the same synthetic documents, terminal output, notifications and Agent
+thread in Theme Studio and the repeatable review suite. Exercise each variant
+with light and dark content, active and inactive windows, hover, disabled,
+selected, keyboard focus, errors and long labels. Include every default app,
+the bar, dock, launcher, all 16 ANSI colors and representative code.
+
+Automate palette checks, deterministic scene inputs and fallback tests.
+Inspect small screens, high DPI, ultrawide crops, reduced motion and reduced
+effects. Compare trusted surfaces before and during a trial. Verify the source,
+license and attribution of every asset, and measure the offline payload.
+Report incomplete coverage explicitly. Follow the [lab rules](../../AGENTS.md#checks)
+for requested captures. Dated evidence remains unchanged.
