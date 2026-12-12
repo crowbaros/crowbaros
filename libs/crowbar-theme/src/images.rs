@@ -21,7 +21,7 @@ pub fn load(path: &Path) -> Result<RgbaImage, String> {
             "Cannot open this image. Choose a readable image file, then try again.".to_string()
         }
     })?;
-    let decoded = decode(bytes)?;
+    let decoded = decode(&bytes)?;
     let scale = (f64::from(wallpaper::MAX_EDGE) / f64::from(decoded.width().max(decoded.height())))
         .min((wallpaper::MAX_PIXELS as f64 / (f64::from(decoded.width()) * f64::from(decoded.height()))).sqrt())
         .min(1.0);
@@ -34,7 +34,7 @@ pub fn load(path: &Path) -> Result<RgbaImage, String> {
         .into_rgba8())
 }
 
-pub(super) fn decode(bytes: Vec<u8>) -> Result<image::DynamicImage, String> {
+pub(super) fn decode(bytes: &[u8]) -> Result<image::DynamicImage, String> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;

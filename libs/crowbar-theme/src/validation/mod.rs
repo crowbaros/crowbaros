@@ -3,6 +3,9 @@
 mod files;
 mod json;
 mod palette;
+mod resolution;
+pub use resolution::{Artwork, Attribution, LocalCatalog, ResolvedBundle, ResolvedVariant, resolve_bundle};
+use resolution::{Budget, Parents};
 #[cfg(test)]
 mod tests;
 mod v2;
@@ -12,7 +15,7 @@ use crowbar_fs::ReadError;
 use files::Bundle;
 use json::Field;
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeSet, fmt, path::Path};
+use std::{collections::BTreeMap, fmt, path::Path};
 
 /// Version of the theme authoring format, independent of saved preferences.
 pub const BUNDLE_SCHEMA_VERSION: u32 = 2;
@@ -109,6 +112,11 @@ type Result<T> = std::result::Result<T, ValidationError>;
 /// Check a local theme folder or manifest and its optional standalone parent.
 /// No catalog, preferences, application settings or network are needed.
 pub fn validate_bundle(path: &Path, parent: Option<&Path>) -> Result<ValidationReport> {
+    Ok(read_bundle(path, Parents::Standalone(parent))?.report)
+}
+
+fn read_bundle(path: &Path, parents: Parents<'_>) -> Result<ResolvedBundle> {
+    let mut budget = Budget::new(&parents);
     let bundle = Bundle::open(path, "")?;
     let root = Field::new("", &bundle.manifest);
     root.object()?;
@@ -118,12 +126,12 @@ pub fn validate_bundle(path: &Path, parent: Option<&Path>) -> Result<ValidationR
         None => None,
     };
     match version {
-        Some(v) if v == u64::from(BUNDLE_SCHEMA_VERSION) => v2::validate(&bundle, &root, parent),
+        Some(v) if v == u64::from(BUNDLE_SCHEMA_VERSION) => v2::resolve(&bundle, &root, &parents, &mut budget),
         Some(v) if v == u64::from(LEGACY_BUNDLE_SCHEMA_VERSION) => {
-            if parent.is_some() {
+            if matches!(parents, Parents::Standalone(Some(_))) {
                 return Err(ValidationError::invalid("parent", "v1 themes cannot extend a parent"));
             }
-            check_legacy(&bundle, &root)
+            check_legacy(&bundle, &root, &mut budget)
         }
         _ => Err(ValidationError::invalid(
             "schema_version",
@@ -132,7 +140,7 @@ pub fn validate_bundle(path: &Path, parent: Option<&Path>) -> Result<ValidationR
     }
 }
 
-fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>) -> Result<ValidationReport> {
+fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>, budget: &mut Budget) -> Result<ResolvedBundle> {
     root.only(&[
         "schema_version",
         "id",
@@ -144,14 +152,17 @@ fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>) -> Result<ValidationRepor
     ])?;
     let id = root.require("id")?.slug()?.to_owned();
     let name = root.require("name")?;
-    for label in [Some(name), root.get("author")].into_iter().flatten() {
+    for label in [Some(&name), root.get("author").as_ref()].into_iter().flatten() {
         if label.text()?.len() > 128 {
             return Err(label.invalid("expected at most 128 bytes"));
         }
     }
-    let tone = appearance(&root.require("appearance")?)?.as_str().to_owned();
+    let appearance = appearance(&root.require("appearance")?)?;
+    let tone = appearance.as_str().to_owned();
     let mut warnings = Vec::new();
-    palette::check(&root.require("colors")?, true, &mut warnings)?;
+    let colors = palette::check(&root.require("colors")?, true, &mut warnings)?;
+    let mut wallpapers = BTreeMap::new();
+    let mut order = Vec::new();
     if let Some(files) = root.get("backgrounds") {
         let files = files.array()?;
         if files.len() > MAX_ITEMS {
@@ -160,24 +171,47 @@ fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>) -> Result<ValidationRepor
                 "expected at most 16 backgrounds",
             ));
         }
-        let mut destinations = BTreeSet::new();
         for (index, file) in files.iter().enumerate() {
             let field = Field::new(&format!("backgrounds[{index}]"), file);
-            if !destinations.insert(field.text()?) {
+            let filename = field.text()?.to_owned();
+            if wallpapers.contains_key(&filename) {
                 return Err(field.invalid("duplicate background file"));
             }
-            bundle.image("backgrounds", &field)?;
+            let bytes = budget.image(bundle, "backgrounds", &field)?;
+            order.push(filename.clone());
+            wallpapers.insert(
+                filename.clone(),
+                Artwork {
+                    file: filename,
+                    attribution: Attribution::default(),
+                    bytes,
+                },
+            );
         }
     }
-    Ok(ValidationReport {
+    let report = ValidationReport {
         schema_version: LEGACY_BUNDLE_SCHEMA_VERSION,
         id,
         version: None,
         variants: vec![tone.clone()],
-        default_variant: tone,
+        default_variant: tone.clone(),
         extends: None,
         warnings,
         export_restrictions: vec!["Check redistribution rights for the v1 theme and its backgrounds.".into()],
+    };
+    let variant = ResolvedVariant {
+        appearance,
+        colors,
+        default_wallpaper: order.first().cloned(),
+        wallpapers: order,
+    };
+    Ok(ResolvedBundle {
+        report,
+        name: name.text()?.to_owned(),
+        variants: BTreeMap::from([(tone, variant)]),
+        wallpapers,
+        attribution: Attribution::from_field(root)?,
+        ancestors: Vec::new(),
     })
 }
 

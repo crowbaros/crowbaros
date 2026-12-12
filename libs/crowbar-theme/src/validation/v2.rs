@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    BUNDLE_SCHEMA_VERSION, MAX_ITEMS, Parent, Result, ValidationError, ValidationReport, appearance,
+    Artwork, Attribution, BUNDLE_SCHEMA_VERSION, Budget, MAX_ITEMS, Parent, Parents, ResolvedBundle, ResolvedVariant,
+    Result, ValidationError, ValidationReport, appearance,
     files::Bundle,
     json::{Field, check_slug},
     palette,
@@ -10,48 +11,25 @@ use crowbar_fs::ReadError;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
-    path::Path,
+    path::PathBuf,
 };
 
-struct Checked {
-    report: ValidationReport,
-    variants: BTreeMap<String, Value>,
-    wallpapers: BTreeSet<String>,
+pub(super) fn resolve(
+    bundle: &Bundle<'_>,
+    root: &Field<'_>,
+    parents: &Parents<'_>,
+    budget: &mut Budget,
+) -> Result<ResolvedBundle> {
+    check(bundle, root, parents, budget, &mut BTreeSet::new())
 }
 
-pub(super) fn validate(bundle: &Bundle<'_>, root: &Field<'_>, parent: Option<&Path>) -> Result<ValidationReport> {
-    let parent = if let Some(path) = parent {
-        let Some(extends) = root.get("extends") else {
-            return Err(ValidationError::invalid("parent", "the theme declares no parent"));
-        };
-        let supplied = match Bundle::open(path, "parent") {
-            Err(ValidationError::Read {
-                source: ReadError::NotFound(_),
-                ..
-            }) => {
-                return Err(extends.invalid(format!("missing local parent {}", dependency(&extends)?)));
-            }
-            result => result?,
-        };
-        let manifest = Field::new("parent", &supplied.manifest);
-        manifest.object()?;
-        if manifest.require("schema_version")?.value != BUNDLE_SCHEMA_VERSION {
-            return Err(ValidationError::invalid(
-                "parent.schema_version",
-                "expected a v2 parent",
-            ));
-        }
-        if manifest.get("extends").is_some() {
-            return Err(ValidationError::invalid("parent.extends", "supply a standalone parent"));
-        }
-        Some(check(&supplied, &manifest, None)?)
-    } else {
-        None
-    };
-    Ok(check(bundle, root, parent.as_ref())?.report)
-}
-
-fn check(bundle: &Bundle<'_>, root: &Field<'_>, parent: Option<&Checked>) -> Result<Checked> {
+fn check(
+    bundle: &Bundle<'_>,
+    root: &Field<'_>,
+    parents: &Parents<'_>,
+    budget: &mut Budget,
+    visited: &mut BTreeSet<(String, String)>,
+) -> Result<ResolvedBundle> {
     root.only(&[
         "schema_version",
         "id",
@@ -61,35 +39,65 @@ fn check(bundle: &Bundle<'_>, root: &Field<'_>, parent: Option<&Checked>) -> Res
         "license",
         "credits",
         "extends",
+        "defaults",
         "default_variant",
         "variants",
         "wallpapers",
         "previews",
     ])?;
     let id = root.require("id")?.slug()?.to_owned();
-    label(&root.require("name")?)?;
+    let name = root.require("name")?;
+    label(&name)?;
     let version = release(&root.require("version")?)?;
     let default = root.require("default_variant")?;
     let default_variant = default.slug()?.to_owned();
     let declarations = root.require("variants")?;
     let items = named_items(&declarations)?;
+    budget.charge(&declarations)?;
     if !items.contains_key(&default_variant) {
         return Err(default.invalid("expected a declared variant"));
     }
 
+    visited.insert((id.clone(), version.clone()));
+    let mut ancestors = Vec::new();
+    let mut export_restrictions = Vec::new();
+    let mut wallpapers = BTreeMap::new();
+    let mut base = root
+        .get("defaults")
+        .map_or_else(|| Value::Object(Default::default()), |v| v.value.clone());
     let extends = root.get("extends").map(|field| dependency(&field)).transpose()?;
-    if extends
-        .as_ref()
-        .is_some_and(|pin| pin.id == id && pin.version == version)
-    {
-        return Err(ValidationError::invalid("extends", "a release cannot extend itself"));
+    if let Some(pin) = &extends {
+        let field = root.require("extends")?;
+        let parent = resolve_parent(root, pin, parents, budget, visited)?;
+        let selected = parent
+            .variants
+            .get(&pin.variant)
+            .ok_or_else(|| ValidationError::invalid(&field.child("variant"), format!("expected parent {pin}")))?;
+        inherit(
+            &mut base,
+            &serde_json::to_value(selected).map_err(|error| field.invalid(error))?,
+        );
+        export_restrictions = parent.report.export_restrictions;
+        wallpapers = parent.wallpapers;
+        ancestors = parent.ancestors;
+        ancestors.push((pin.clone(), parent.attribution));
+    } else if root.path.is_empty() && matches!(parents, Parents::Standalone(Some(_))) {
+        return Err(ValidationError::invalid("parent", "the theme declares no parent"));
     }
-    let inherited = extends.as_ref().map(|pin| selected_parent(pin, parent)).transpose()?;
-    let mut export_restrictions = parent.map_or_else(Vec::new, |p| p.report.export_restrictions.clone());
-    rights(root, &mut export_restrictions)?;
-    let mut wallpapers = parent.map_or_else(BTreeSet::new, |p| p.wallpapers.clone());
-    wallpapers.extend(artwork(bundle, root, "wallpapers", &mut export_restrictions)?);
-    artwork(bundle, root, "previews", &mut export_restrictions)?;
+
+    let attribution = rights(root, &mut export_restrictions)?;
+    wallpapers.extend(artwork(bundle, root, "wallpapers", &mut export_restrictions, budget)?);
+    artwork(bundle, root, "previews", &mut export_restrictions, budget)?;
+    if let Some(defaults) = root.get("defaults") {
+        defaults.only(VARIANT_FIELDS)?;
+        if let Some(tone) = defaults.get("appearance") {
+            appearance(&tone)?;
+        }
+        if let Some(colors) = defaults.get("colors") {
+            palette::fields(&colors, false)?;
+        }
+        selection(&defaults, &wallpapers, true)?;
+    }
 
     let mut variants = BTreeMap::new();
     let mut warnings = Vec::new();
@@ -106,15 +114,21 @@ fn check(bundle: &Bundle<'_>, root: &Field<'_>, parent: Option<&Checked>) -> Res
         } else {
             value.clone()
         };
-        if let Some(base) = inherited {
-            inherit(&mut value, base);
-        }
+        inherit(&mut value, &base);
         let variant = Field::new(&path, &value);
-        variant.only(&["appearance", "colors", "wallpapers", "default_wallpaper"])?;
-        appearance(&variant.require("appearance")?)?;
-        palette::check(&variant.require("colors")?, false, &mut warnings)?;
-        selection(&variant, &wallpapers)?;
-        variants.insert(name.clone(), value);
+        variant.only(VARIANT_FIELDS)?;
+        let appearance = appearance(&variant.require("appearance")?)?;
+        let colors = palette::check(&variant.require("colors")?, false, &mut warnings)?;
+        let (wallpapers, default_wallpaper) = selection(&variant, &wallpapers, false)?;
+        variants.insert(
+            name.clone(),
+            ResolvedVariant {
+                appearance,
+                colors,
+                wallpapers,
+                default_wallpaper,
+            },
+        );
     }
     let report = ValidationReport {
         schema_version: BUNDLE_SCHEMA_VERSION,
@@ -126,11 +140,69 @@ fn check(bundle: &Bundle<'_>, root: &Field<'_>, parent: Option<&Checked>) -> Res
         warnings,
         export_restrictions,
     };
-    Ok(Checked {
+    Ok(ResolvedBundle {
         report,
+        name: name.text()?.to_owned(),
+        attribution,
+        ancestors,
         variants,
         wallpapers,
     })
+}
+
+fn resolve_parent(
+    root: &Field<'_>,
+    pin: &Parent,
+    parents: &Parents<'_>,
+    budget: &mut Budget,
+    visited: &mut BTreeSet<(String, String)>,
+) -> Result<ResolvedBundle> {
+    let field = root.require("extends")?;
+    let key = (pin.id.clone(), pin.version.clone());
+    if visited.contains(&key) {
+        return Err(field.invalid(format!("dependency cycle through {pin}")));
+    }
+    if visited.len() >= 8 {
+        return Err(field.invalid("maximum theme depth is 8 releases"));
+    }
+    let path = match parents {
+        Parents::Standalone(path) => *path,
+        Parents::Catalog(catalog) => catalog.get(&key).map(PathBuf::as_path),
+    }
+    .ok_or_else(|| field.invalid(format!("supply the local parent {pin}")))?;
+    let prefix = root.child("parent");
+    let supplied = match Bundle::open(path, &prefix) {
+        Err(ValidationError::Read {
+            source: ReadError::NotFound(_),
+            ..
+        }) => {
+            return Err(field.invalid(format!("missing local parent {pin}")));
+        }
+        result => result?,
+    };
+    let manifest = Field::new(&prefix, &supplied.manifest);
+    manifest.object()?;
+    if manifest.require("schema_version")?.value != BUNDLE_SCHEMA_VERSION {
+        return Err(ValidationError::invalid(
+            &manifest.child("schema_version"),
+            "expected a v2 parent",
+        ));
+    }
+    if matches!(parents, Parents::Standalone(_)) && manifest.get("extends").is_some() {
+        return Err(ValidationError::invalid(
+            &manifest.child("extends"),
+            "supply a standalone parent",
+        ));
+    }
+    for (name, expected) in [("id", &pin.id), ("version", &pin.version)] {
+        if manifest.require(name)?.value != expected {
+            return Err(ValidationError::invalid(
+                &field.child(name),
+                format!("expected parent {pin}"),
+            ));
+        }
+    }
+    check(&supplied, &manifest, parents, budget, visited)
 }
 
 fn named_items<'a>(field: &Field<'a>) -> Result<&'a serde_json::Map<String, Value>> {
@@ -169,27 +241,7 @@ fn dependency(field: &Field<'_>) -> Result<Parent> {
     })
 }
 
-fn selected_parent<'a>(pin: &Parent, parent: Option<&'a Checked>) -> Result<&'a Value> {
-    let Some(parent) = parent else {
-        return Err(ValidationError::invalid(
-            "extends",
-            format!("supply the local parent {pin}"),
-        ));
-    };
-    if pin.id != parent.report.id {
-        return Err(ValidationError::invalid("extends.id", format!("expected parent {pin}")));
-    }
-    if parent.report.version.as_ref() != Some(&pin.version) {
-        return Err(ValidationError::invalid(
-            "extends.version",
-            format!("expected parent {pin}"),
-        ));
-    }
-    parent
-        .variants
-        .get(&pin.variant)
-        .ok_or_else(|| ValidationError::invalid("extends.variant", format!("expected parent {pin}")))
-}
+const VARIANT_FIELDS: &[&str] = &["appearance", "colors", "wallpapers", "default_wallpaper"];
 
 fn inherit(child: &mut Value, parent: &Value) {
     if let (Value::Object(child), Value::Object(parent)) = (child, parent) {
@@ -203,7 +255,7 @@ fn inherit(child: &mut Value, parent: &Value) {
     }
 }
 
-fn rights(field: &Field<'_>, restrictions: &mut Vec<String>) -> Result<()> {
+fn rights(field: &Field<'_>, restrictions: &mut Vec<String>) -> Result<Attribution> {
     for name in ["author", "credits", "license"] {
         if let Some(value) = field.get(name) {
             label(&value)?;
@@ -216,7 +268,7 @@ fn rights(field: &Field<'_>, restrictions: &mut Vec<String>) -> Result<()> {
     if field.get("license").is_none() {
         restrictions.push(format!("Supply redistribution terms for {source} before sharing."));
     }
-    Ok(())
+    Attribution::from_field(field)
 }
 
 fn artwork(
@@ -224,27 +276,43 @@ fn artwork(
     root: &Field<'_>,
     folder: &str,
     restrictions: &mut Vec<String>,
-) -> Result<BTreeSet<String>> {
+    budget: &mut Budget,
+) -> Result<BTreeMap<String, Artwork>> {
     let Some(group) = root.get(folder) else {
-        return Ok(BTreeSet::new());
+        return Ok(BTreeMap::new());
     };
     let items = named_items(&group)?;
+    budget.charge(&group)?;
+    let mut artwork = BTreeMap::new();
     let mut files = BTreeSet::new();
     for (name, item) in items {
         let asset = Field::new(&group.child(name), item);
         asset.only(&["file", "author", "credits", "license"])?;
-        rights(&asset, restrictions)?;
+        let attribution = rights(&asset, restrictions)?;
         let file = asset.require("file")?;
         if !files.insert(file.text()?) {
             return Err(file.invalid("duplicate image file"));
         }
-        bundle.image(folder, &file)?;
+        let bytes = budget.image(bundle, folder, &file)?;
+        artwork.insert(
+            name.clone(),
+            Artwork {
+                file: file.text()?.to_owned(),
+                attribution,
+                bytes,
+            },
+        );
     }
-    Ok(items.keys().cloned().collect())
+    Ok(artwork)
 }
 
-fn selection(variant: &Field<'_>, wallpapers: &BTreeSet<String>) -> Result<()> {
-    let mut selected = BTreeSet::new();
+fn selection(
+    variant: &Field<'_>,
+    wallpapers: &BTreeMap<String, Artwork>,
+    partial: bool,
+) -> Result<(Vec<String>, Option<String>)> {
+    let mut order = Vec::new();
+
     if let Some(list) = variant.get("wallpapers") {
         let items = list.array()?;
         if items.len() > MAX_ITEMS {
@@ -253,18 +321,23 @@ fn selection(variant: &Field<'_>, wallpapers: &BTreeSet<String>) -> Result<()> {
         for (index, item) in items.iter().enumerate() {
             let entry = Field::new(&format!("{}[{index}]", list.path), item);
             let id = entry.slug()?;
-            if !wallpapers.contains(id) {
+            if !wallpapers.contains_key(id) {
                 return Err(entry.invalid("undeclared wallpaper"));
             }
-            if !selected.insert(id) {
+            if order.iter().any(|item| item == id) {
                 return Err(entry.invalid("duplicate wallpaper"));
             }
+            order.push(id.to_owned());
         }
     }
-    if let Some(default) = variant.get("default_wallpaper")
-        && !selected.contains(default.slug()?)
-    {
-        return Err(default.invalid("expected a wallpaper from this variant's list"));
-    }
-    Ok(())
+    let default = if let Some(default) = variant.get("default_wallpaper") {
+        let id = default.slug()?;
+        if !wallpapers.contains_key(id) || (!partial && !order.iter().any(|item| item == id)) {
+            return Err(default.invalid("expected a wallpaper from this variant's list"));
+        }
+        Some(id.to_owned())
+    } else {
+        None
+    };
+    Ok((order, default))
 }

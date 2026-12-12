@@ -62,7 +62,7 @@ impl<'a> Bundle<'a> {
         json::parse(&bytes, path)
     }
 
-    pub(super) fn image(&self, folder: &str, file: &Field<'_>) -> Result<()> {
+    pub(super) fn image(&self, folder: &str, file: &Field<'_>, limit: u64) -> Result<Vec<u8>> {
         let name = filename(file)?;
         let extension = Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or_default();
         let format = match extension.to_ascii_lowercase().as_str() {
@@ -75,7 +75,7 @@ impl<'a> Bundle<'a> {
             _ => return Err(file.invalid("expected a PNG, JPEG, BMP, GIF, WebP or TIFF image")),
         };
         let local = Path::new(folder).join(name);
-        let bytes = read(self.root, &local, images::MAX_FILE)
+        let bytes = read(self.root, &local, limit)
             .or_else(|error| {
                 if folder == "backgrounds"
                     && matches!(error, ReadError::NotFound(_))
@@ -85,7 +85,7 @@ impl<'a> Bundle<'a> {
                     && let Some(path) = builtin_background_path(name, ShellAssetName::OwnThenShipped)
                     && let (Some(root), Some(leaf)) = (path.parent(), path.file_name())
                 {
-                    return read(root, Path::new(leaf), images::MAX_FILE);
+                    return read(root, Path::new(leaf), limit);
                 }
                 Err(error)
             })
@@ -93,8 +93,8 @@ impl<'a> Bundle<'a> {
         if image::guess_format(&bytes).ok() != Some(format) {
             return Err(file.invalid("image data does not match the filename"));
         }
-        images::decode(bytes).map_err(|_| file.invalid("invalid image or image exceeds the decode limits"))?;
-        Ok(())
+        images::decode(&bytes).map_err(|_| file.invalid("invalid image or image exceeds the decode limits"))?;
+        Ok(bytes)
     }
 }
 

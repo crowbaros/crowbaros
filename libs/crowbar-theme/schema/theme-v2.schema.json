@@ -23,6 +23,7 @@
         "variant": { "$ref": "#/$defs/slug" }
       }
     },
+    "defaults": { "$ref": "#/$defs/variant" },
     "default_variant": { "$ref": "#/$defs/slug" },
     "variants": {
       "type": "object",
@@ -38,7 +39,7 @@
     "wallpapers": { "$ref": "#/$defs/artwork" },
     "previews": { "$ref": "#/$defs/artwork" }
   },
-  "if": { "not": { "required": ["extends"] } },
+  "if": { "not": { "anyOf": [{ "required": ["extends"] }, { "required": ["defaults"] }] } },
   "then": {
     "properties": {
       "variants": {
