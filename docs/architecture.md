@@ -415,6 +415,15 @@ and retains control of trusted surfaces. Lever discovers the actions in
 the ordinary catalog. The [migration](appearance/architecture.md#storage-and-migration)
 accounts for today's separate preferences and active theme files.
 
+The catalog ID and background identify the selected design. The
+[wallpaper header](../libs/crowbar-theme/README.md) identifies the source
+of the displayed pixels. Viewer marks a personal picture and the catalog
+marks a bundled image. An unmarked image stays private until the person
+chooses what to do with it. The launcher gives the shell the header and
+bounded pixels for the same revision. It keeps personal paths out of both
+replies. The [reader fixtures](../libs/crowbar-theme/tests/fixtures/saved-appearance/README.md)
+hold the action library, theme store, launcher and shell to that contract.
+
 ## The crates and their layers
 
 CrowbarOS organizes its Rust crates into two Cargo workspaces:
