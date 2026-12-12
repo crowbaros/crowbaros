@@ -619,6 +619,7 @@ fn ghostty_installs_as_a_terminal_without_running_the_image_or_reading_its_files
     assert_eq!(std::fs::read(&icon).unwrap(), png);
     let entry = std::fs::read_to_string(&launcher).unwrap();
     assert!(entry.contains("\nIcon=ghostty\n"));
+    assert!(entry.contains("\nStartupWMClass=com.mitchellh.ghostty\n"));
     assert!(entry.contains("Name=Ghostty\n"));
     assert!(entry.contains("Categories=System;TerminalEmulator;\n"));
     assert!(entry.contains(&format!("\nExec={}\n", kept.display())));

@@ -303,7 +303,9 @@ Run `crowbar vendor-apps install ghostty` to install it and `crowbar vendor-apps
 to check for new releases. Its DwarFS image has no usable version in the
 launcher entry. For `desktop.terminal = "Ghostty"`, the installer checks
 the type 2 AppImage header and DwarFS marker, records the release tag, and
-creates a terminal launcher. It never mounts
+creates a terminal launcher. The optional `desktop.app_id` supplies the
+launcher’s `StartupWMClass` so the dock can match open windows to the
+launcher. Ghostty uses `com.mitchellh.ghostty`. The installer never mounts
 or executes the image during installation. This option requires
 `updates_itself = false` and excludes `desktop.entry`.
 

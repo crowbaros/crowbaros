@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::path::Path;
 
 use super::{Context, check_home, kept_appimage, kept_program, refuse_systems_root, reported_version, run_root_acts};
@@ -160,9 +161,12 @@ fn stage_appimage(
         .transpose()?;
     let (version, text, icons) = if let Some(terminal) = desktop.and_then(|d| d.terminal.as_deref()) {
         appimage::check_dwarfs(&path)?;
-        let text = format!(
+        let mut text = format!(
             "[Desktop Entry]\nType=Application\nName={terminal}\nExec=AppRun\nIcon=utilities-terminal\nCategories=System;TerminalEmulator;\n"
         );
+        if let Some(id) = desktop.and_then(|d| d.app_id.as_deref()) {
+            let _ = writeln!(text, "StartupWMClass={id}");
+        }
         (
             AppImageVersion::Release(tag.to_owned()),
             text,

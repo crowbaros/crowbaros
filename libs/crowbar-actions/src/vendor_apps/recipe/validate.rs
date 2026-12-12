@@ -207,6 +207,17 @@ impl Recipe {
                 return Err("`desktop.terminal` must be a single display name".into());
             }
         }
+        if let Some(desktop) = &self.desktop
+            && let Some(id) = &desktop.app_id
+            && (desktop.terminal.is_none()
+                || id.is_empty()
+                || !id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
+        {
+            return Err(
+                "`desktop.app_id` requires a terminal and an ID made of letters, digits, dots, underscores or hyphens"
+                    .into(),
+            );
+        }
         if let Some(file) = self.desktop.as_ref().and_then(|d| d.icon_file.as_deref()) {
             check_file_name(file).map_err(|e| format!("`desktop.icon_file`: {e}"))?;
             if self.format != Format::Appimage || !file.ends_with(".png") {

@@ -677,6 +677,13 @@ fn ghostty_uses_the_community_release_for_each_architecture() {
             );
         }
     }
+    for id in ["", "bad/id", "abc\\nExec=other"] {
+        assert!(
+            parse(&text.replace("com.mitchellh.ghostty", id))
+                .unwrap_err()
+                .contains("desktop.app_id")
+        );
+    }
     for file in ["../other.png", "/tmp/other.png", "ghostty.svg", "icons/app.png"] {
         assert!(
             parse(&text.replace("ghostty.png", file))

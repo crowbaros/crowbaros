@@ -175,6 +175,9 @@ pub struct Desktop {
     /// Display name for a terminal launcher supplied by the recipe for a DwarFS AppImage.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<String>,
+    /// Wayland application ID for matching windows to a generated terminal launcher.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_id: Option<String>,
     /// Square PNG beside an AppImage recipe to use as its launcher icon.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub icon_file: Option<String>,
