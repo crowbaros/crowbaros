@@ -442,8 +442,8 @@ historical behavior evidence, not a current Fedora workflow.
   committed the move, `Move failed` in danger tone only on move/handoff
   failure, and `Move pending` at the foot of the thread before the next turn
   runs). A single-colour mark takes the instance's accent. Antigravity
-  keeps its own colours, with an accent dot when two instances share its
-  mark. The divider shows Model names with
+  keeps its own colours with the accent in a dot. If an instance is
+  gone, the divider uses the accent saved with the move. It shows Model names with
   `<InstanceName> · <ModelName>` tooltips, and a muted `· Mode: Ask first`
   suffix only when the mode tightened. When a thread's target harness is off,
   removed, not installed, not signed in, locked, or unsupported, or when no

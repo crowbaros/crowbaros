@@ -55,6 +55,7 @@ impl HarnessMarkArt {
         }
     }
 
+    /// The mark at the given size, with an optional accent dot ringed in the background colour.
     pub fn icon(self, size_px: f32, dark: bool, badge: Option<u32>, ground: u32) -> Div {
         let dot = (size_px * 0.4).max(6.0);
         div()

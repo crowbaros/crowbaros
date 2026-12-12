@@ -158,7 +158,7 @@ pub(crate) fn move_harness_icon(mark: &HarnessMark, size: f32, p: Palette) -> Di
             .child(mark.letters.clone());
     };
     let Some(fill) = art.fill(p.is_dark()) else {
-        return art.icon(size, p.is_dark(), mark.badge(), p.canvas);
+        return art.icon(size, p.is_dark(), mark.accent, p.canvas);
     };
     let raw_accent = mark.accent.unwrap_or(fill);
     let tint = crowbar_theme::ensure_contrast(raw_accent, p.canvas, 3.0);
@@ -1159,6 +1159,36 @@ mod tests {
         assert_eq!(harness_tip(&mark(None)), "Claude Work");
         assert_eq!(harness_tip(&mark(Some(Dimmed::Off))), "Claude Work is off");
         assert_eq!(harness_tip(&mark(Some(Dimmed::Removed))), "Claude Work was removed");
+    }
+
+    #[gpui::test]
+    fn a_picture_in_a_move_keeps_the_saved_accent_after_the_instance_is_removed(cx: &mut gpui::TestAppContext) {
+        use crowbar_protocol::lever::HarnessKind;
+        use gpui::{px, size};
+        use std::{cell::Cell, rc::Rc};
+
+        struct Divider(HarnessMark, Rc<Cell<bool>>);
+
+        impl gpui::Render for Divider {
+            fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl gpui::IntoElement {
+                let measured = self.1.clone();
+                super::move_harness_icon(&self.0, 13., super::Palette::default()).on_children_prepainted(
+                    move |bounds, _, _| {
+                        assert_eq!(bounds.len(), 2);
+                        assert_eq!(bounds[0].size, size(px(13.), px(13.)));
+                        assert_eq!(bounds[1].size, size(px(6.), px(6.)));
+                        measured.set(true);
+                    },
+                )
+            }
+        }
+
+        let mark = super::rows::move_endpoint_mark("old", "Old", Some(HarnessKind::Antigravity), Some("#387ada"), &[]);
+        assert_eq!(mark.accent, Some(0x387ada));
+        let measured = Rc::new(Cell::new(false));
+        let (_, cx) = cx.add_window_view(|_, _| Divider(mark, measured.clone()));
+        cx.run_until_parked();
+        assert!(measured.get());
     }
 
     #[test]

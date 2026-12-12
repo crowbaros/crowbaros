@@ -57,11 +57,12 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   **Not set**, or **Locked** (never the value), and delete their keyring entry
   when removed or when their instance is removed or reset.
 - **Antigravity** starts off. Settings and the drawer show the same
-  multicolour mark. When you have two Antigravity instances, a dot in
-  each instance's accent tells them apart. If Lever finds `agy` on its
-  `PATH`, switch the instance on. Otherwise choose **Install** to get
-  Google's CLI or enter the path to an existing copy. If the CLI is already in
-  `~/.local/bin` and the instance's `PATH` leaves that folder out, set
+  multicolour mark. With two Antigravity instances, a dot shows each
+  one's accent. Choose different accents to tell them apart.
+  If Lever finds `agy` on its `PATH`, switch the instance on. Otherwise
+  choose **Install** to get Google's CLI or enter the path to an existing
+  copy. If the CLI is already in `~/.local/bin` and the instance's `PATH`
+  leaves that folder out, set
   **Program path** to `~/.local/bin/agy`. A successful install selects
   `~/.local/bin/agy` for that instance and switches it on. Choose **Sign in**
   to open the CLI's login in a terminal. **Installed** reports that Lever found
