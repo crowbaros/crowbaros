@@ -1054,7 +1054,9 @@ ACP today:
   is recorded with `"origin":"wait"`, and its `message` event carries
   `"origin":"wait"` and the wait's ID (`"wait"`). It is a turn like any other:
   it starts the thread's harness when none runs, shows in the mark, and runs in
-  the thread's mode, Model, and effort. `on` is one of:
+  the thread's mode, Model, and effort. Before sleeping, Lever checks for
+  events it read after it last checked the waits. A wait can then start a
+  turn without waiting for another event to wake Lever. `on` is one of:
   - `window_opened` or `window_closed`, with at least one of `app_id`,
     `title`, and `id`, matched as the in-turn wait matches them, on the
     windows of the thread's own desktop context. Lever keeps the thread's

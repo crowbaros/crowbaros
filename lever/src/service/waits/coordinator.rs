@@ -146,6 +146,22 @@ impl WaitCoordinator {
         self.next_seq
     }
 
+    pub(in super::super) fn has_unseen_events(&self, thread_id: &str, matcher: &EventMatcher, seen: u64) -> bool {
+        match matcher {
+            EventMatcher::WindowOpened { .. } | EventMatcher::WindowClosed { .. } => self
+                .thread_window_events
+                .get(thread_id)
+                .and_then(VecDeque::back)
+                .is_some_and(|event| event.seq > seen),
+            EventMatcher::FileChanged { .. } => self.machine.has_file_event_after(thread_id, seen),
+            EventMatcher::ServiceStarted { .. } | EventMatcher::ServiceFailed { .. } => {
+                self.machine.has_service_event_after(seen)
+            }
+            EventMatcher::NotificationArrived { .. } => self.machine.has_notification_after(seen),
+            EventMatcher::ProcessExited { .. } => false,
+        }
+    }
+
     /// The window events seen for `thread_id` after `seq`, oldest first, with
     /// their sequence numbers. In-turn waits taking them takes nothing here.
     pub(in super::super) fn window_events_after(&self, thread_id: &str, seq: u64) -> Vec<(u64, WindowEvent)> {

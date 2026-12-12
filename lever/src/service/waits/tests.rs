@@ -134,6 +134,19 @@ fn window_event_payload_carries_only_desktop_context_metadata() {
 }
 
 #[test]
+fn a_notification_wakes_only_notification_waits_that_have_not_seen_it() {
+    let mut coord = WaitCoordinator::default();
+    let seen = coord.current_seq();
+    coord.notified("Editor".into(), 1);
+    let notifications = EventMatcher::NotificationArrived { app: None };
+    assert!(coord.has_unseen_events("t-1", &notifications, seen));
+    assert!(!coord.has_unseen_events("t-1", &notifications, coord.current_seq()));
+    assert!(coord.has_unseen_events("t-2", &notifications, seen));
+    assert!(!coord.has_unseen_events("t-1", &EventMatcher::ServiceStarted { service: None }, seen));
+    assert!(!coord.has_unseen_events("t-1", &EventMatcher::FileChanged { path: None }, seen));
+}
+
+#[test]
 fn out_of_order_matches_consume_only_matched_event_without_discarding_earlier_events() {
     let mut coord = WaitCoordinator::default();
     coord.on_turn_started("t-1", true);
@@ -187,6 +200,9 @@ fn out_of_order_matches_consume_only_matched_event_without_discarding_earlier_ev
 
     assert!(coord.find_buffered_window_match("t-1", &match_alpha).is_none());
     assert!(coord.find_buffered_window_match("t-1", &match_beta).is_none());
+    assert!(coord.has_unseen_events("t-1", &match_beta, 0));
+    assert!(!coord.has_unseen_events("t-2", &match_beta, 0));
+    assert!(!coord.has_unseen_events("t-1", &match_beta, coord.current_seq()));
 
     coord.record_process_exit(
         "t-1",

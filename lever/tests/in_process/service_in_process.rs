@@ -12325,6 +12325,50 @@ fn a_message_with_a_capture_lifts_a_stops_hold_once_it_goes_and_not_when_its_cap
 }
 
 #[test]
+fn an_event_read_after_checking_later_waits_keeps_lever_awake_for_one_more_pass() {
+    let dir = TempDir::new();
+    let project = dir.0.join("project");
+    std::fs::create_dir(&project).unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let sent = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "text": "watch", "cwd": project, "mode": "full-access" }),
+        &mut log,
+    );
+    let tid = sent.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "watch", "full-access");
+    let (auth, session) = mcp_credentials(&handle, &tid);
+    let call = json!({
+        "op": "mcp-call",
+        "auth": auth,
+        "session": session,
+        "tool": "set_wait",
+        "arguments": { "on": "file_changed", "path": "result", "repeat": true }
+    });
+    let reply = svc.handle_request(2, false, true, &call, &mut log).reply.unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+    svc.on_wake(&mut log);
+    assert_ne!(svc.poll_timeout_ms(), 0);
+
+    std::fs::write(project.join("result"), "ready").unwrap();
+    svc.frames_on_wait_fds_ready();
+    assert_eq!(svc.poll_timeout_ms(), 0);
+    let woke = svc.on_wake(&mut log);
+    let messages: Vec<_> = woke
+        .broadcasts
+        .iter()
+        .filter(|b| b.message["event"] == "message" && b.message["origin"] == "wait")
+        .collect();
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0].message["thread"], tid);
+    assert_ne!(svc.poll_timeout_ms(), 0);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn a_wait_left_on_an_archived_thread_ends_and_starts_nothing() {
     let dir = TempDir::new();
     let db_path = dir.0.join("lever.db");

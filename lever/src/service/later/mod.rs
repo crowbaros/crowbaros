@@ -286,6 +286,12 @@ impl Service {
         let mut earliest: Option<Duration> = None;
         let mut take = |d: Duration| earliest = Some(earliest.map_or(d, |e: Duration| e.min(d)));
         for (id, live) in &self.later.live {
+            if let On::Event(matcher) = &live.on
+                && live.unsaved.is_none()
+                && self.waits.has_unseen_events(&live.thread_id, matcher, live.seen_seq)
+            {
+                return Some(Duration::ZERO);
+            }
             if let On::Time { .. } = live.on
                 && !self.later.stopped.contains(&live.thread_id)
                 && !self.later.pending.contains(id)
