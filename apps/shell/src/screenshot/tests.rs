@@ -573,6 +573,31 @@ fn cutting_both_axes_preserves_the_remaining_pixels_and_moves_redaction_with_the
 }
 
 #[test]
+fn intersecting_inserted_strips_preserve_each_rgba_byte_around_the_gap() {
+    let source = RgbaImage::from_fn(2, 2, |x, y| {
+        let n = (x + 2 * y) as u8;
+        Rgba([n, n + 10, n + 20, n + 30])
+    });
+    let mut e = Editor::new(Document::new(Arc::new(source.clone()), 1.));
+    for end in [Pt::from_xy(2., 1.), Pt::from_xy(1., 2.)] {
+        e.choose(Tool::Cut);
+        e.choose(Tool::Cut);
+        e.begin(Pt::from_xy(1., 1.), 0.);
+        e.motion(end, false, false);
+        e.finish();
+    }
+    let result = e.picture().render().unwrap();
+    assert_eq!(result.dimensions(), (3, 3));
+    for (x, y, pixel) in result.enumerate_pixels() {
+        if x == 1 || y == 1 {
+            assert_eq!(*pixel, Rgba([0; 4]));
+        } else {
+            assert_eq!(pixel, source.get_pixel(x / 2, y / 2));
+        }
+    }
+}
+
+#[test]
 fn inserting_a_transparent_band_then_cutting_it_restores_the_original() {
     let mut e = editor();
     e.choose(Tool::Cut);

@@ -83,6 +83,7 @@ impl Grid {
 
     pub(super) fn pixels(&self, source: &RgbaImage, c: PixelRect) -> RgbaImage {
         let mut image = RgbaImage::new(c.width, c.height);
+        let pixels: &mut [u8] = &mut image;
         let columns = &self.columns[c.x as usize..(c.x + c.width) as usize];
         let rows = &self.rows[c.y as usize..(c.y + c.height) as usize];
         let mut x = 0;
@@ -97,7 +98,7 @@ impl Grid {
                     let Some(row) = row else { continue };
                     let start = 4 * (*row as usize * source.width() as usize + column as usize);
                     let to = 4 * y * c.width as usize + x;
-                    image.as_mut()[to..to + len].copy_from_slice(&source.as_raw()[start..start + len]);
+                    pixels[to..to + len].copy_from_slice(&source.as_raw()[start..start + len]);
                 }
             }
             x += len;
