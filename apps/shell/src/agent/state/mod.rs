@@ -668,12 +668,21 @@ impl AgentState {
 
     fn select_draft_instance(&mut self, instance: &str, model: Option<&str>) {
         let switched = self.active_instance() != Some(instance);
-        if switched {
-            self.pending_mode = None;
-            self.missing_model = None;
-        }
         self.pending_instance = Some(instance.to_string());
+        if switched {
+            self.on_instance_switch();
+        }
         self.apply_draft_offer(instance, model, switched);
+    }
+
+    fn on_instance_switch(&mut self) {
+        self.pending_mode = None;
+        self.missing_model = None;
+        if self.instances.known() {
+            self.free_hosted_models = self
+                .active_free_models_instance()
+                .is_some_and(|i| i.config.free_hosted_models);
+        }
     }
 
     fn reset_catalog_for_instance_switch(&mut self, prev_active: Option<String>) {
@@ -682,8 +691,7 @@ impl AgentState {
         };
         let switched = prev_active.is_some_and(|prev| prev != next);
         if switched {
-            self.pending_mode = None;
-            self.missing_model = None;
+            self.on_instance_switch();
         }
         self.refresh_instance_catalog(&next, switched);
     }
@@ -805,16 +813,16 @@ impl AgentState {
         let prev_active = self.active_instance().map(str::to_string);
         let no_harness = status.harnesses.is_empty();
         let lever_version = Some(status.lever_version);
+        let free_changed = !self.instances.known() && self.free_hosted_models != status.free_hosted_models;
         let mut changed = self.lever_version != lever_version
             || self.harness_started != status.harness_started
             || self.harnesses != status.harnesses
-            || self.free_hosted_models != status.free_hosted_models
+            || free_changed
             || self.models_chosen != status.models_chosen
             || self.no_harness != no_harness
             || self.new_thread != status.new_thread
             || self.settings_error != status.settings_error
             || (status.default_mode.is_some() && self.default_mode != status.default_mode);
-        let free_changed = self.free_hosted_models != status.free_hosted_models;
         let harness_came_up = !self.harness_started && status.harness_started && self.models.is_empty();
         if status.default_mode.is_some() {
             self.default_mode = status.default_mode;
@@ -823,7 +831,6 @@ impl AgentState {
         self.harness_started = status.harness_started;
         self.harnesses = status.harnesses;
         self.enabled_instance_ids = status.harness_ids;
-        self.free_hosted_models = status.free_hosted_models;
         self.models_chosen = status.models_chosen;
         self.no_harness = no_harness;
         self.settings_error = status.settings_error;
@@ -834,6 +841,7 @@ impl AgentState {
             self.offer_known = false;
             self.modes_error = None;
             if free_changed {
+                self.free_hosted_models = status.free_hosted_models;
                 self.efforts.clear();
             }
             self.catalog_epoch = self.catalog_epoch.wrapping_add(1);

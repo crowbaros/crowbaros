@@ -527,27 +527,31 @@ fn strip_prefix_ignore_ascii_case<'a>(text: &'a str, prefix: &str) -> Option<&'a
     head.eq_ignore_ascii_case(prefix).then_some(rest)
 }
 
-fn split_instance_filter<'a>(query: &'a str, enabled: &[&HarnessInstanceStatus]) -> Option<(String, &'a str)> {
-    if let Some((prefix, rest)) = query.split_once(':') {
-        let prefix = prefix.trim();
-        if let Some(inst) = enabled.iter().find(|i| i.config.id.eq_ignore_ascii_case(prefix)) {
-            return Some((inst.config.id.clone(), rest.trim()));
-        }
-    }
-    let mut best: Option<(usize, String, &'a str)> = None;
-    for inst in enabled {
-        for candidate in [inst.config.name.as_str(), inst.config.id.as_str()] {
-            if let Some(rest) = strip_prefix_ignore_ascii_case(query, candidate)
-                && (rest.is_empty() || rest.starts_with(char::is_whitespace))
-            {
-                let len = candidate.len();
-                if best.as_ref().is_none_or(|(best_len, _, _)| len > *best_len) {
-                    best = Some((len, inst.config.id.clone(), rest.trim()));
-                }
-            }
-        }
-    }
-    best.map(|(_, id, rest)| (id, rest))
+fn split_instance_filter<'a>(query: &'a str, instances: &[HarnessInstanceStatus]) -> Option<(String, &'a str)> {
+    let (prefix, rest, by_id) = if let Some((prefix, rest)) = query.split_once(':')
+        && crowbar_protocol::lever::is_valid_instance_id(prefix.trim())
+    {
+        (prefix.trim(), rest.trim(), true)
+    } else {
+        let len = instances
+            .iter()
+            .flat_map(|inst| [inst.config.name.as_str(), inst.config.id.as_str()])
+            .filter(|candidate| {
+                strip_prefix_ignore_ascii_case(query, candidate)
+                    .is_some_and(|rest| rest.is_empty() || rest.starts_with(char::is_whitespace))
+            })
+            .map(str::len)
+            .max()?;
+        (&query[..len], query[len..].trim(), false)
+    };
+    let inst = instances.iter().find(|i| i.config.id == prefix).or_else(|| {
+        let mut matches = instances.iter().filter(|i| {
+            i.config.id.eq_ignore_ascii_case(prefix) || (!by_id && i.config.name.eq_ignore_ascii_case(prefix))
+        });
+        let only = matches.next()?;
+        matches.next().is_none().then_some(only)
+    })?;
+    inst.config.enabled.then(|| (inst.config.id.clone(), rest))
 }
 
 fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
@@ -577,7 +581,7 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
         }
     }
 
-    let filter = split_instance_filter(query, &enabled);
+    let filter = split_instance_filter(query, state.instances());
     let (target_inst, effective_query) = match &filter {
         Some((id, rest)) => (Some(id.as_str()), *rest),
         None => (None, query),
@@ -587,12 +591,12 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
         None => ordered,
     };
 
-    let single = match scoped.as_slice() {
-        [inst] if target_inst.is_some() || Some(inst.config.id.as_str()) == state.last_pick_instance() => {
-            Some(inst.config.id.as_str())
-        }
-        _ => None,
-    };
+    let single = target_inst.or_else(|| {
+        let [inst] = scoped.as_slice() else { return None };
+        state
+            .last_pick_instance()
+            .filter(|id| query.is_empty() && *id == inst.config.id)
+    });
     menu.free_models_instance = single
         .and_then(|id| state.free_models_instance(id))
         .map(|inst| inst.config.id.clone());
@@ -605,7 +609,7 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
         menu.note = Some(if !any_known {
             state
                 .modes_error()
-                .filter(|_| single == state.last_pick_instance())
+                .filter(|_| target_inst.is_none() || target_inst == state.last_pick_instance())
                 .unwrap_or("Reading the Models…")
                 .to_string()
         } else {
@@ -960,8 +964,7 @@ pub(crate) fn resolve(text: &str, state: &AgentState) -> Resolve {
         return Resolve::Send;
     };
     let effective_arg = if own == Own::Model {
-        let enabled = state.enabled_instances();
-        split_instance_filter(arg, &enabled).map_or(arg, |(_, rest)| rest)
+        split_instance_filter(arg, state.instances()).map_or(arg, |(_, rest)| rest)
     } else {
         arg
     };
@@ -1008,8 +1011,7 @@ pub(crate) fn has_exact_model_match(draft: &str, state: &AgentState) -> bool {
         return false;
     }
     let menu = models(arg, state, None);
-    let enabled = state.enabled_instances();
-    let effective_arg = split_instance_filter(arg, &enabled).map_or(arg, |(_, rest)| rest);
+    let effective_arg = split_instance_filter(arg, state.instances()).map_or(arg, |(_, rest)| rest);
     menu.items.iter().any(|item| {
         let choice_id = item.id.strip_prefix("choice:");
         let take_model = match &item.take {

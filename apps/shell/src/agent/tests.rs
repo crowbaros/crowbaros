@@ -6809,13 +6809,62 @@ fn a_free_models_change_invalidates_only_its_own_offer_and_efforts() {
             assert_eq!(state.models().is_empty(), active == "other", "{frame}");
             assert!(state.has_efforts_for_instance(Some("work"), "acme/small"));
             snapshot.instances[1].config.free_hosted_models = true;
+            let status = StatusInfo {
+                free_hosted_models: true,
+                harness_ids: vec!["work".into(), "other".into()],
+                new_thread: snapshot.new_thread.clone(),
+                ..sample_status(vec!["Work", "Other"])
+            };
             state.apply(AgentEvent::Instances(snapshot), true);
+            state.apply(AgentEvent::Status(status), true);
+            assert_eq!(state.offer_known(), active == "work");
             assert_eq!(state.offer_models("work"), Some(offer().models.as_slice()));
             assert!(state.has_efforts_for_instance(Some("work"), "acme/small"));
             assert!(state.offer_models("other").is_none());
             assert!(!state.has_efforts_for_instance(Some("other"), "acme/small"));
         }
     }
+}
+
+#[test]
+fn switching_between_opencode_instances_uses_each_instances_free_models_setting() {
+    let mut state = connected_state(false);
+    let mut first = harness_instance("first", "opencode", "First");
+    first.config.free_hosted_models = true;
+    let mut second = harness_instance("second", "opencode", "Second");
+    second.config.free_hosted_models = false;
+    state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![first, second],
+            ..Default::default()
+        }),
+        true,
+    );
+    for (id, enabled) in [("first", true), ("second", false)] {
+        state.apply(
+            AgentEvent::Offer(Offer {
+                instance: Some(id.into()),
+                free_hosted_models: enabled,
+                ..offer()
+            }),
+            true,
+        );
+    }
+    assert!(state.free_hosted_models());
+    state.pick_instance_model("second", "acme/small");
+    assert!(!state.free_hosted_models());
+    assert!(state.offer_known());
+    state.apply(
+        AgentEvent::FreeModels {
+            instance: Some("second".into()),
+            enabled: true,
+            models_chosen: Some(true),
+        },
+        true,
+    );
+    assert!(!state.offer_known());
+    assert!(state.has_instance_offer("first"));
+    assert!(!state.has_instance_offer("second"));
 }
 
 #[test]
@@ -6840,6 +6889,12 @@ fn an_unavailable_threads_model_menu_only_offers_setup_for_an_explicit_harness()
         }),
         true,
     );
+    assert_eq!(state.active_instance(), Some("other"));
+    for draft in ["/model work:", "/model removed:", "/model work:small"] {
+        let menu = crate::agent::slash::menu(draft, &state, None).unwrap();
+        assert_eq!(menu.free_models_instance, None, "{draft}");
+        assert!(!menu.note.as_deref().unwrap().contains("Other"));
+    }
     state.set_thread_for_test(Some("t-1".into()));
     for id in ["work", "removed"] {
         state.set_thread_instance_for_test(Some(id.into()));
@@ -6853,6 +6908,27 @@ fn an_unavailable_threads_model_menu_only_offers_setup_for_an_explicit_harness()
         assert_eq!(scoped.free_models_instance.as_deref(), Some("other"));
         assert!(scoped.note.as_deref().unwrap().contains("Other's free hosted Models"));
     }
+}
+
+#[test]
+fn model_setup_prefers_an_exact_instance_id_and_never_guesses_between_matches() {
+    let mut state = connected_state(false);
+    state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![
+                harness_instance("work", "opencode", "Personal"),
+                harness_instance("Work", "antigravity", "Office"),
+            ],
+            ..Default::default()
+        }),
+        true,
+    );
+    state.set_modes_error_for_test(Some("Models could not be read.".into()));
+    let menu = |draft| crate::agent::slash::menu(draft, &state, None).unwrap();
+    assert_eq!(menu("/model Work:").free_models_instance, None);
+    assert_eq!(menu("/model WORK:").free_models_instance, None);
+    assert_eq!(menu("/model work:").free_models_instance.as_deref(), Some("work"));
+    assert_eq!(menu("/model ").note.as_deref(), Some("Models could not be read."));
 }
 
 #[test]

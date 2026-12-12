@@ -386,9 +386,11 @@ historical behavior evidence, not a current Fedora workflow.
   Models from sit on a rail beside the Models of the one picked, and Left and
   Right move between providers; when more than one harness is on, `/model`
   fetches offers for every enabled harness, tags each row with its harness, and
-  supports `<instance>:<model>` or `<harness> <model>` disambiguation. A list
-  scoped to one OpenCode instance shows that instance's free hosted Models
-  switch. A search across harnesses has no such switch.
+  supports `<instance>:<model>` or `<harness> <model>` disambiguation.
+  An exact instance ID wins. A match ignoring case must be unique. The
+  free hosted Models switch appears for a single selected OpenCode instance
+  or one explicitly named in the query. A search across harnesses or an
+  unresolved instance name has no switch.
   Picking a Model sends `set-model` (with `instance`, moving an idle thread to
   that harness when it differs), and where the Model has effort levels the
   drawer lists them next. A thread keeps its Model and effort, and the drawer
