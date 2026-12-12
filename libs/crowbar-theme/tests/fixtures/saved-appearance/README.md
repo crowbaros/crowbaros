@@ -14,6 +14,7 @@ bytes. Only the header's first eight bytes identify their origin.
 | `nord` | `signal-feather.png` | `CBWPBG02` | Bundled | Signal Feather |
 | `tokyo-night` | `signal-feather.png` | `CBWPBG02` | Bundled | Signal Feather |
 | `nord` | `quiet-signal.png` | `CBWPBG02` | Bundled | Quiet Signal |
+| `nord` | `quiet-signal.png` | `CBWPBG02` | Bundled, different revision | None |
 | `nord` | `quiet-signal.png` | `CBWPPH02` | Personal | None |
 | `nord` | `quiet-signal.png` | `CBWPRG01` | Ambiguous | None |
 | `nord` | `quiet-signal.png` | No file | Built-in preference | Signal Feather |
@@ -21,17 +22,23 @@ bytes. Only the header's first eight bytes identify their origin.
 The active ID and the theme's own background come from `load_active`, with
 its existing preference for a newer `appearance.json`. The wallpaper is a
 separate choice. Viewer marks a personal picture and catalog apply marks a
-bundled background. An earlier writer could have put either in an unmarked
+bundled background. Catalog apply records the pixel revision in
+`current-theme.json` as `background_revision`. A theme-only switch can keep
+the displayed pixels. The switcher marks a bundled background only when
+its saved revision matches the header. A missing or malformed revision
+leaves the background unmarked. An earlier writer could have put either in an unmarked
 file. The readers leave those pixels in place for the person to keep across
 themes or replace by following the theme. Neither the header nor a matching
 name gives permission to export an image.
 
-The three readers agree on the identity in every row above. They still have
+All four readers agree on the identity in every row above. They still have
 different jobs. The action library checks the preferences strictly. The store
 can fall back when it cannot read them. The shell gets the active catalog
 entry with its path removed and the wallpaper header through the launcher.
 It checks the header against the pixels for the same revision before
 displaying them. A missing origin in a launcher reply means ambiguous.
+The launcher's account boundary also requires the person to own the file.
+Both it and the store reject links and retry an open that raced a replacement.
 The existing `appearance get` response reports the family (`dark` for every
 row) and whether a pixel file exists (`custom_wallpaper`). That flag is true
 for all three origins.

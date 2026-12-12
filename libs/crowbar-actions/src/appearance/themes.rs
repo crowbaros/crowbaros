@@ -75,7 +75,12 @@ pub fn apply_theme(paths: &AppearancePaths, id: &str, background: Option<&str>) 
             WallpaperOrigin::Bundled.encode(pixels.width(), pixels.height(), revision, pixels.as_raw())
         })
         .transpose()?;
-    let active = store.apply_theme(id, selected.as_deref(), None)?;
+    let revision = payload
+        .as_deref()
+        .map(crowbar_theme::wallpaper::decode)
+        .transpose()?
+        .map(|(info, _)| info.revision);
+    let active = store.apply_with_wallpaper(id, selected.as_deref(), None, revision)?;
     if previous.colors != active.colors {
         super::ghostty::reload(paths);
     }

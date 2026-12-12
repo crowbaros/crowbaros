@@ -555,7 +555,12 @@ mod tests {
                     format!("{}x{} {pixels:?}", info.width, info.height).into_bytes()
                 } else {
                     match String::from_utf8(bytes) {
-                        Ok(text) => text.replace(&format!("{}/", home.display()), "HOME/").into_bytes(),
+                        Ok(text) => {
+                            let text = text.replace(&format!("{}/", home.display()), "HOME/");
+                            crowbar_theme::saved_appearance_fixtures::normalize_revision(&person_config_dir(home), text)
+                                .unwrap()
+                                .into_bytes()
+                        }
                         Err(binary) => binary.into_bytes(),
                     }
                 };
@@ -568,11 +573,19 @@ mod tests {
     }
 
     fn holds(home: &Home, id: &str, background: Option<&str>) {
-        catalog(home).apply_theme(id, background, None).unwrap();
+        catalog(home)
+            .apply_with_wallpaper(id, background, None, background.map(|_| "00".repeat(16)))
+            .unwrap();
         let file = home.folder().join(wallpaper::FILE_NAME);
         if let Some(background) = background {
             let (_, color) = BACKGROUNDS.into_iter().find(|(name, _)| *name == background).unwrap();
-            std::fs::write(file, wallpaper::encode(4, 3, [0; 16], &color.repeat(12)).unwrap()).unwrap();
+            std::fs::write(
+                file,
+                wallpaper::Origin::Bundled
+                    .encode(4, 3, [0; 16], &color.repeat(12))
+                    .unwrap(),
+            )
+            .unwrap();
         } else {
             let _ = std::fs::remove_file(file);
         }

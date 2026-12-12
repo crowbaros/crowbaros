@@ -510,6 +510,55 @@ fn a_path_cannot_stand_in_for_a_catalog_id_or_a_background_name() {
 }
 
 #[test]
+fn a_missing_background_or_malformed_revision_cannot_identify_pixels() {
+    let fx = TestFixture::new("unbound-revision");
+    let mut active = ActiveTheme::from_theme(builtin::nord(), false, None);
+    active.background = None;
+    active.background_path = Some(fx.root.join("private.png"));
+    active.background_revision = Some("ab".repeat(16));
+    fs::write(fx.store.current_theme_path(), serde_json::to_vec(&active).unwrap()).unwrap();
+    let saved = fx.store.load_active();
+    assert_eq!(saved.background_path, None);
+    assert_eq!(saved.background_revision, None);
+    active.background = Some("quiet-signal.png".into());
+    active.background_revision = Some("incorrect".into());
+    fs::write(fx.store.current_theme_path(), serde_json::to_vec(&active).unwrap()).unwrap();
+    assert_eq!(fx.store.load_active().background_revision, None);
+    assert!(
+        fx.store
+            .apply_with_wallpaper("nord", Some("quiet-signal.png"), None, active.background_revision)
+            .is_err()
+    );
+}
+
+#[test]
+fn identity_reopens_wallpaper_replaced_between_open_and_metadata() {
+    let fx = TestFixture::new("wallpaper-replaced");
+    let path = fx.store.config_dir().join(wallpaper::FILE_NAME);
+    let next = fx.root.join("next");
+    fs::write(&path, b"old").unwrap();
+    let pixels = wallpaper::Origin::Personal
+        .encode(1, 1, [0xfe; 16], &[1, 2, 3, 255])
+        .unwrap();
+    fs::write(&next, pixels).unwrap();
+    let mut opens = 0;
+    let info = ThemeStore::wallpaper_info_with(|| {
+        let file = fs::File::open(&path).unwrap();
+        opens += 1;
+        if opens == 1 {
+            fs::rename(&next, &path).unwrap();
+        }
+        let meta = file.metadata().unwrap();
+        Ok((file, meta))
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(opens, 2);
+    assert_eq!(info.revision, "fe".repeat(16));
+    assert_eq!(info.origin, wallpaper::Origin::Personal);
+}
+
+#[test]
 fn identity_reads_reject_damaged_or_linked_wallpapers_without_touching_them() {
     let fx = TestFixture::new("wallpaper-links");
     let file = fx.store.config_dir().join(wallpaper::FILE_NAME);

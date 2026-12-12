@@ -116,7 +116,8 @@ mod tests {
         }
 
         fn without_its_own_path(&self, text: &str) -> String {
-            text.replace(&format!("{}/", self.root.display()), "HOME/")
+            let text = text.replace(&format!("{}/", self.root.display()), "HOME/");
+            crowbar_theme::saved_appearance_fixtures::normalize_revision(self.store.config_dir(), text).unwrap()
         }
 
         fn files(&self) -> BTreeMap<String, Vec<u8>> {
@@ -169,11 +170,19 @@ mod tests {
         }
 
         fn holds(&self, id: &str, background: Option<&str>) -> ActiveTheme {
-            let active = self.store.apply_theme(id, background, None).unwrap();
+            let active = self
+                .store
+                .apply_with_wallpaper(id, background, None, background.map(|_| "00".repeat(16)))
+                .unwrap();
             let wallpaper = self.store.config_dir().join(crowbar_theme::wallpaper::FILE_NAME);
             if let Some(path) = &active.background_path {
                 let pixels = images::load(path).unwrap();
-                let bytes = crowbar_theme::wallpaper::encode(pixels.width(), pixels.height(), [0; 16], pixels.as_raw());
+                let bytes = crowbar_theme::wallpaper::Origin::Bundled.encode(
+                    pixels.width(),
+                    pixels.height(),
+                    [0; 16],
+                    pixels.as_raw(),
+                );
                 std::fs::write(wallpaper, bytes.unwrap()).unwrap();
             } else {
                 let _ = std::fs::remove_file(wallpaper);

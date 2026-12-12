@@ -334,6 +334,7 @@ mod tests {
             studio,
             background: theme.backgrounds.first().cloned(),
             background_path: None,
+            background_revision: None,
             colors: theme.colors,
             generation: 1,
         }

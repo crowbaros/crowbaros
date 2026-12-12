@@ -1072,6 +1072,20 @@ mod tests {
                 WallpaperSource::Pixels(info) => json!(info),
             };
             assert_eq!(reply, json!({"ok": true, "wallpaper": expected}), "{}", case.name);
+            if let Some(bytes) = case.pixels {
+                let request = json!({"op": "wallpaper_data", "revision": expected["revision"]});
+                let (data, _) = ask(format!("{request}\n").as_bytes(), SHELL_UID, &person);
+                assert_eq!(data["ok"], true, "{}", case.name);
+                assert_eq!(data["wallpaper"], expected, "{}", case.name);
+                assert_eq!(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(data["data"].as_str().unwrap())
+                        .unwrap(),
+                    bytes,
+                    "{}",
+                    case.name
+                );
+            }
         }
     }
 
@@ -2287,6 +2301,7 @@ mod tests {
                 "appearance": "dark",
                 "studio": false,
                 "background": "first.png",
+                "background_revision": person_state::wallpaper_info(&alex.dir, alex.uid).unwrap().unwrap().revision,
                 "background_path": null,
                 "colors": catalog["active"]["colors"],
                 "generation": catalog["active"]["generation"],

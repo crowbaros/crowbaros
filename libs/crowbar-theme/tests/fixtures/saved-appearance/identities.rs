@@ -5,7 +5,7 @@ use crate::{
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper, WallpaperSource},
     wallpaper::{self, Info, Origin},
 };
-use std::{fs, io};
+use std::{fs, io, path::Path};
 
 pub struct Case {
     pub name: &'static str,
@@ -44,12 +44,15 @@ impl Case {
             }),
             None => WallpaperSource::BuiltIn(Wallpaper::SignalFeather),
         };
+        let background_revision = matches!(header, Some((_, Origin::Bundled))).then(|| "ab".repeat(16));
         let expected = AppearanceIdentity {
             theme_id: theme.id.clone(),
             background: Some(background.into()),
+            background_revision: background_revision.clone(),
             wallpaper,
         };
-        let active = ActiveTheme::from_theme(theme, false, Some(background.into()));
+        let mut active = ActiveTheme::from_theme(theme, false, Some(background.into()));
+        active.background_revision = background_revision;
         Self {
             name,
             active,
@@ -75,9 +78,22 @@ impl Case {
     }
 }
 
-pub fn cases() -> [Case; 6] {
+pub fn cases() -> [Case; 7] {
     let bundle = Some((b"CBWPBG02", Origin::Bundled));
+    let mut retained = Case::new(
+        "Retained bundle from a different theme",
+        builtin::nord(),
+        "quiet-signal.png",
+        bundle,
+        None,
+    );
+    retained.active.background_revision = Some("cd".repeat(16));
+    retained
+        .expected
+        .background_revision
+        .clone_from(&retained.active.background_revision);
     [
+        retained,
         Case::new(
             "Nord",
             builtin::nord(),
@@ -121,4 +137,15 @@ pub fn cases() -> [Case; 6] {
             Some("signal-feather.png"),
         ),
     ]
+}
+
+pub fn normalize_revision(config: &Path, text: String) -> Result<String, String> {
+    if !text.contains("\"background_revision\"") {
+        return Ok(text);
+    }
+    let bytes = fs::read(config.join(wallpaper::FILE_NAME)).map_err(|e| e.to_string())?;
+    let (info, _) = wallpaper::decode(&bytes)?;
+    assert_eq!(info.origin, Origin::Bundled);
+    assert!(text.contains(&info.revision));
+    Ok(text.replace(&info.revision, &"00".repeat(16)))
 }

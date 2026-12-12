@@ -181,29 +181,43 @@ impl ThemeStore {
     }
 
     fn wallpaper_info(&self) -> io::Result<Option<wallpaper::Info>> {
+        Self::wallpaper_info_with(|| {
+            crowbar_fs::open_regular_beneath_nofollow(
+                self.config_dir(),
+                Path::new(wallpaper::FILE_NAME),
+                Some(wallpaper::MAX_FILE_BYTES as u64),
+            )
+        })
+    }
+
+    pub(super) fn wallpaper_info_with(
+        mut open: impl FnMut() -> Result<(fs::File, fs::Metadata), crowbar_fs::ReadError>,
+    ) -> io::Result<Option<wallpaper::Info>> {
         use crowbar_fs::ReadError;
 
-        let (mut file, meta) = match crowbar_fs::open_regular_beneath_nofollow(
-            self.config_dir(),
-            Path::new(wallpaper::FILE_NAME),
-            Some(wallpaper::MAX_FILE_BYTES as u64),
-        ) {
-            Ok(opened) => opened,
-            Err(ReadError::NotFound(_)) => return Ok(None),
-            Err(ReadError::Io(e) | ReadError::PermissionDenied(e)) => return Err(e),
-            Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e)),
-        };
-        if meta.nlink() != 1 {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidData,
-                "Wallpaper must have one link",
-            ));
+        for _ in 0..8 {
+            let (mut file, meta) = match open() {
+                Ok(opened) => opened,
+                Err(ReadError::NotFound(_)) => return Ok(None),
+                Err(ReadError::Io(e) | ReadError::PermissionDenied(e)) => return Err(e),
+                Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e)),
+            };
+            if meta.nlink() == 0 {
+                continue;
+            }
+            if meta.nlink() > 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Wallpaper must have one link",
+                ));
+            }
+            let mut header = [0; wallpaper::HEADER_LEN];
+            file.read_exact(&mut header)?;
+            return wallpaper::read_header(&header, meta.len())
+                .map(Some)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e));
         }
-        let mut header = [0; wallpaper::HEADER_LEN];
-        file.read_exact(&mut header)?;
-        wallpaper::read_header(&header, meta.len())
-            .map(Some)
-            .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
+        Err(io::Error::other("Wallpaper changed while being read"))
     }
 
     /// Load the active theme state from `<config_dir>/current-theme.json`, falling back to
@@ -246,6 +260,7 @@ impl ThemeStore {
                 studio: saved.studio,
                 background: Some(bg),
                 background_path,
+                background_revision: None,
                 colors,
                 generation: 0,
             };
@@ -275,6 +290,7 @@ impl ThemeStore {
             studio: false,
             background: bg,
             background_path,
+            background_revision: None,
             colors: fallback.colors,
             generation: 0,
         }
@@ -312,10 +328,17 @@ impl ThemeStore {
         if active
             .background
             .as_deref()
-            .is_some_and(|name| validate_filename(name).is_err())
+            .is_none_or(|name| validate_filename(name).is_err())
         {
             active.background = None;
             active.background_path = None;
+            active.background_revision = None;
+        } else if active
+            .background_revision
+            .as_deref()
+            .is_some_and(|r| !wallpaper::valid_revision(r))
+        {
+            active.background_revision = None;
         }
         (active.schema_version == SCHEMA_VERSION).then_some(active)
     }

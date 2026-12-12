@@ -210,6 +210,7 @@ pub struct AppearancePreferences {
 pub struct AppearanceIdentity {
     pub theme_id: String,
     pub background: Option<String>,
+    pub background_revision: Option<String>,
     pub wallpaper: WallpaperSource,
 }
 
@@ -227,8 +228,10 @@ impl AppearanceIdentity {
         match &self.wallpaper {
             WallpaperSource::BuiltIn(choice) => Some(choice.background_filename()),
             WallpaperSource::Pixels(info) => match info.origin {
-                wallpaper::Origin::Bundled => self.background.as_deref(),
-                wallpaper::Origin::Personal | wallpaper::Origin::Ambiguous => None,
+                wallpaper::Origin::Bundled if self.background_revision.as_ref() == Some(&info.revision) => {
+                    self.background.as_deref()
+                }
+                _ => None,
             },
         }
     }
@@ -290,6 +293,7 @@ impl AppearancePreferences {
         AppearanceIdentity {
             theme_id: active.theme_id.clone(),
             background: active.background.clone(),
+            background_revision: active.background_revision.clone(),
             wallpaper: pixels
                 .cloned()
                 .map_or(WallpaperSource::BuiltIn(self.wallpaper), WallpaperSource::Pixels),

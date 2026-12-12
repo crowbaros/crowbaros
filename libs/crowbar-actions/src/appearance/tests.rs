@@ -560,6 +560,74 @@ fn apply_theme_takes_a_theme_of_the_persons_own_and_a_background_they_chose() {
 }
 
 #[test]
+fn damaged_or_linked_wallpaper_keeps_the_presence_flag_but_cannot_prove_identity() {
+    let fx = Fixture::new("identity-invalid");
+    let path = fx.paths.custom_wallpaper_path();
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(&path, b"partial").unwrap();
+    let check = || {
+        assert!(get(&fx.paths).unwrap().custom_wallpaper);
+        assert_eq!(load_identity(&fx.paths).unwrap_err().kind, ErrorKind::CorruptState);
+    };
+    check();
+    fs::remove_file(&path).unwrap();
+    let target = fx.root.join("picture");
+    fs::write(
+        &target,
+        crowbar_theme::wallpaper::encode(1, 1, [0; 16], &[0; 4]).unwrap(),
+    )
+    .unwrap();
+    std::os::unix::fs::symlink(&target, &path).unwrap();
+    check();
+    fs::remove_file(&path).unwrap();
+    fs::hard_link(target, &path).unwrap();
+    check();
+}
+
+#[test]
+fn studio_mode_preserves_the_revision_that_identifies_the_selected_background() {
+    let fx = Fixture::new("studio-revision");
+    save_own_themes(&fx);
+    apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+    let original = load_identity(&fx.paths).unwrap();
+    assert_eq!(original.selected_background(), Some("second.png"));
+    for studio in [true, false] {
+        set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                studio: Some(studio),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(load_identity(&fx.paths).unwrap(), original);
+    }
+}
+
+#[test]
+fn a_theme_only_save_cannot_claim_another_themes_wallpaper() {
+    let fx = Fixture::new("retained-bundle");
+    save_own_themes(&fx);
+    apply_theme(&fx.paths, "fixture", Some("first.png")).unwrap();
+    let before = load_identity(&fx.paths).unwrap();
+    assert_eq!(before.selected_background(), Some("first.png"));
+    let original = fs::read(fx.paths.custom_wallpaper_path()).unwrap();
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            theme: Some(Theme::WarmPaper),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let after = load_identity(&fx.paths).unwrap();
+    assert_eq!(after.theme_id, "warm-paper");
+    assert_eq!(after.wallpaper, before.wallpaper);
+    assert_eq!(fs::read(fx.paths.custom_wallpaper_path()).unwrap(), original);
+    assert_eq!(after.selected_background(), None);
+}
+
+#[test]
 fn apply_theme_leaves_studio_mode_and_reduced_motion_as_they_are() {
     let fx = Fixture::new("apply-keeps");
     save_own_themes(&fx);

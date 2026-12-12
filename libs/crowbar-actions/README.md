@@ -650,10 +650,12 @@ appearance files under `$XDG_CONFIG_HOME/crowbaros` (or `~/.config/crowbaros`):
 
 The library's `appearance::load_identity` reads the catalog ID, theme
 background and [wallpaper source](../crowbar-theme/tests/fixtures/saved-appearance/README.md).
-It uses the same strict preference checks as a save. The `appearance get`
-and `appearance set` responses keep their schema-1 fields. Their
-`custom_wallpaper` flag reports the presence of the pixel file, which both
-Viewer and the catalog write.
+It checks preferences as strictly as a save before asking the theme store
+for the active snapshot and a validated wallpaper header. It refuses a
+damaged or linked wallpaper. The schema-1 `appearance get` and
+`appearance set` responses keep their `custom_wallpaper` presence flag.
+It can be true for a damaged file or a link to a file. It says nothing
+about the source or integrity of the pixels.
 
 `appearance set` names only the three built-in themes and wallpapers. Two
 library functions in `crowbar_actions::appearance` take what it cannot say,
