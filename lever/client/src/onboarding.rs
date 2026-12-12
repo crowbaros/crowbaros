@@ -100,6 +100,17 @@ fn build_sign_in_command(instance: Option<&HarnessInstanceConfig>) -> std::resul
             }
             HarnessKind::Codex => {
                 let mut c = Command::new(expand_tilde(&inst.program));
+                for key in [
+                    "CODEX_API_KEY",
+                    "OPENAI_API_KEY",
+                    "CODEX_THREAD_ID",
+                    "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+                ] {
+                    c.env_remove(key);
+                }
+                for key in &inst.sensitive_env {
+                    c.env_remove(key);
+                }
                 c.envs(inst.effective_env(None)).args(&inst.args).arg("login");
                 Ok(c)
             }
@@ -470,8 +481,12 @@ mod tests {
         inst.env
             .insert(crowbar_protocol::lever::CODEX_HOME_ENV.into(), "~/codex".into());
         inst.args = vec!["--profile".into(), "work".into()];
+        inst.sensitive_env = vec!["WORK_CREDENTIAL".into()];
         let cmd = build_sign_in_command(Some(&inst)).unwrap();
         assert_eq!(cmd.get_program(), "/tmp/codex");
+        for name in ["OPENAI_API_KEY", "CODEX_API_KEY", "WORK_CREDENTIAL"] {
+            assert!(cmd.get_envs().any(|(key, value)| key == name && value.is_none()));
+        }
         assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["--profile", "work", "login"]);
         assert!(
             cmd.get_envs()

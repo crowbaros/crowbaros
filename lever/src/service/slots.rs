@@ -696,6 +696,13 @@ impl Service {
         let free_hosted_models = self.free_hosted_models_for(instance_id);
         self.refresh_actions();
         let thread_id = key.thread_id().map(str::to_string);
+        let session_continuation_key = thread_id
+            .as_deref()
+            .map(|tid| self.recorded().meta(tid))
+            .transpose()?
+            .flatten()
+            .filter(|meta| self.resolve_session_instance(meta).as_deref() == Some(instance_id))
+            .and_then(|meta| meta.session_continuation_key);
         let cgroup_dir = thread_id
             .as_deref()
             .and_then(|tid| self.cgroups.prepare_thread_group(tid, log));
@@ -706,6 +713,7 @@ impl Service {
         let mcp_server = self.mcp.register_harness(&key, self.actions.permission_specs());
 
         let spawn_opts = HarnessLaunchOptions {
+            session_continuation_key: session_continuation_key.clone(),
             free_hosted_models,
             mcp_server: mcp_server.clone(),
             thread_id: thread_id.clone(),
@@ -722,6 +730,7 @@ impl Service {
                 match self.harness_factory.spawn(
                     &cfg,
                     HarnessLaunchOptions {
+                        session_continuation_key,
                         free_hosted_models,
                         mcp_server,
                         thread_id: thread_id.clone(),

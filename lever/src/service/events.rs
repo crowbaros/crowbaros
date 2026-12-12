@@ -45,6 +45,7 @@ impl Service {
             }
             HarnessEvent::SessionDeleted { thread_id, result } => self.finish_delete(&thread_id, result, log),
             HarnessEvent::SteerAnswered { steer, taken } => self.steer_answered(steer, taken, log),
+            HarnessEvent::SteerUncertain { steer } => self.steer_uncertain(steer, log),
             HarnessEvent::Initialized => self.on_initialized(key, log),
             HarnessEvent::InitializeFailed { message } => self.on_initialize_failed(key, &message, log),
             HarnessEvent::ModelsProbed { cwd, result } => self.on_models_probed(key, &cwd, result, log),
@@ -431,6 +432,10 @@ impl Service {
             let dir = self.thread_models_dir(thread_id, inst_id);
             self.apply_model_catalog(inst_id, &dir, cat, false, log, &mut effects);
         }
+        let session_key = self
+            .thread_harness(thread_id)
+            .and_then(crate::harness::Harness::session_continuation_key)
+            .map(str::to_string);
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
         if self.session_owned_or_loading_elsewhere(scope_instance, thread_id, session_id) {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
@@ -499,7 +504,7 @@ impl Service {
             }
             let shared_fallback = mc.shared_resume && (afresh || mc.old_session_id.as_deref() != Some(session_id));
             let continued_session = mc.shared_resume && !shared_fallback;
-            let new_ck = self.continuation_key_for_instance(&mc.to_instance);
+            let new_ck = session_key.or_else(|| self.continuation_key_for_instance(&mc.to_instance));
             let prior_handoff_kind = self
                 .recorded()
                 .meta(thread_id)
@@ -636,7 +641,9 @@ impl Service {
                 }
             }
             let peer_refs: Vec<&str> = peers.iter().map(String::as_str).collect();
-            let ck_opt = (!ck.is_empty()).then_some(ck.as_str());
+            let ck_opt = session_key
+                .as_deref()
+                .or_else(|| (!ck.is_empty()).then_some(ck.as_str()));
             if let Err(err) = self
                 .record()
                 .harness_session_for_peers(thread_id, session_id, &peer_refs, ck_opt)

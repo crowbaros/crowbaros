@@ -53,7 +53,7 @@ struct ListedThread {
 }
 
 impl ListedThread {
-    fn external(self) -> Option<ExternalSession> {
+    fn external(self, continuation_key: &str) -> Option<ExternalSession> {
         if self.source != "cli"
             || self.parent_thread_id.is_some()
             || self.attached_to_thread_id.is_some()
@@ -68,6 +68,7 @@ impl ListedThread {
             (!title.is_empty()).then(|| title.chars().take(100).collect())
         });
         Some(ExternalSession {
+            continuation_key: Some(continuation_key.to_string()),
             harness_session_id: self.id,
             cwd: self.cwd,
             title,
@@ -116,13 +117,12 @@ impl SessionDiscoverer for CodexDiscovery {
         }
         let mut probe =
             Probe::start(&config, Duration::from_secs(15)).map_err(|_| "Could not start Codex discovery.")?;
-        if !probe
-            .account()
-            .map_err(|_| "Could not check the Codex account.")?
-            .authenticated
-        {
+        let account = probe.account().map_err(|_| "Could not check the Codex account.")?;
+        if !account.authenticated() {
             return Ok(Listing::default());
         }
+        let store = super::setup::configured_store(&config).map_err(|e| e.to_string())?;
+        let key = account.continuation_key(&store);
         let mut listing = Listing::default();
         let mut cursor = None;
         let mut seen = HashSet::new();
@@ -141,7 +141,7 @@ impl SessionDiscoverer for CodexDiscovery {
             listing.sessions.extend(
                 page.data
                     .into_iter()
-                    .filter_map(ListedThread::external)
+                    .filter_map(|thread| thread.external(&key))
                     .filter(|s| seen.insert(s.harness_session_id.clone())),
             );
             let Some(next) = page.next_cursor else {

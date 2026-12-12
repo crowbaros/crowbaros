@@ -268,7 +268,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         };
     }
 
-    let env = if run_version && spec.probe_account.is_some() && !instance.sensitive_env.is_empty() {
+    let env = if run_version && spec.account_probe_needs_keyring && !instance.sensitive_env.is_empty() {
         match keyring.read_env(&instance.id, &instance.sensitive_env) {
             Ok(secrets) => settings::to_harness_config_with_secrets(instance, &secrets).env,
             Err(err) => {

@@ -49,6 +49,7 @@ pub(crate) fn session_info_to_external(info: &SessionInfo) -> Option<ExternalSes
     let updated = info.updated_at.as_deref().and_then(parse_rfc3339_unix);
     let is_subagent = meta_indicates_subagent(info.meta.as_ref());
     Some(ExternalSession {
+        continuation_key: None,
         harness_session_id: sid,
         cwd,
         title,

@@ -5,6 +5,7 @@ use crowbar_protocol::lever::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::io::{self, BufRead, BufReader, Write};
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::DirBuilderExt;
@@ -56,47 +57,89 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     version_probe_keep_configured_env: &[CODEX_HOME_ENV],
     signin_env_vars: &[],
     detect_local_signin: |_, _| None,
+    account_probe_needs_keyring: true,
     probe_account: Some(probe_account),
     small_title_model: None,
     first_title_timing: FirstTitleTiming::OnFirstTurnDoneIfUntitled,
     spawn: super::spawn,
     sweep_at_start: None,
     skills_dir: |instance, home, _| Some(instance.codex_home(home).join("skills")),
-    continuation_key: |instance, home| {
-        let dir = canonicalize_best_effort(&instance.codex_home(home));
-        format!("codex:{}:{}", instance.id, dir.display())
-    },
+    continuation_key: |instance, home| store_key(&instance.id, &instance.codex_home(home)),
     known_modes: &["read-only", "workspace-write", "unrestricted"],
     models_follow_cwd: true,
 };
 
-#[derive(Deserialize)]
-#[serde(rename_all = "camelCase")]
-struct AccountResponse {
-    account: Option<Account>,
-    requires_openai_auth: bool,
+fn store_key(instance: &str, path: &Path) -> String {
+    let mut hash = Sha256::new();
+    hash.update(instance);
+    hash.update([0]);
+    hash.update(canonicalize_best_effort(path).as_os_str().as_encoded_bytes());
+    format!("codex:{:x}", hash.finalize())
+}
+
+pub(super) fn configured_store(config: &HarnessConfig) -> io::Result<String> {
+    let (_, path) = config
+        .env
+        .iter()
+        .find(|(k, _)| k == CODEX_HOME_ENV)
+        .ok_or_else(|| io::Error::other("Codex requires an instance home."))?;
+    Ok(store_key(&config.id, Path::new(path)))
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub(super) struct AccountResponse {
+    account: Option<Account>,
+    requires_openai_auth: bool,
+    user_id: Option<String>,
+    workspace_routing: Option<WorkspaceRouting>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct WorkspaceRouting {
+    chatgpt_account_id: String,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Account {
     #[serde(rename = "type")]
     kind: String,
     email: Option<String>,
+    workspace_name: Option<String>,
 }
 
-pub(super) fn account_status(result: Value) -> Option<AccountProbe> {
-    let account: AccountResponse = serde_json::from_value(result).ok()?;
-    let authenticated = !account.requires_openai_auth || account.account.as_ref().is_some_and(|a| !a.kind.is_empty());
-    let signed_in_as = account
-        .account
-        .filter(|a| a.kind == "chatgpt")
-        .and_then(|a| a.email)
-        .filter(|label| label.len() <= 254 && label.contains('@') && !label.chars().any(char::is_control));
-    Some(AccountProbe {
-        authenticated,
-        signed_in_as,
-        version: None,
-    })
+impl AccountResponse {
+    pub(super) fn authenticated(&self) -> bool {
+        !self.requires_openai_auth || self.account.as_ref().is_some_and(|a| !a.kind.is_empty())
+    }
+
+    pub(super) fn continuation_key(&self, store: &str) -> String {
+        let account = self.account.as_ref();
+        let user = self.user_id.as_ref().or_else(|| account?.email.as_ref());
+        let workspace = self
+            .workspace_routing
+            .as_ref()
+            .map(|r| &r.chatgpt_account_id)
+            .or_else(|| account?.workspace_name.as_ref());
+        let scope = json!([store, account.map(|a| &a.kind), user, workspace]);
+        format!("codex:{:x}", Sha256::digest(scope.to_string()))
+    }
+
+    fn status(self) -> AccountProbe {
+        let authenticated = self.authenticated();
+        let signed_in_as = self
+            .account
+            .filter(|a| a.kind == "chatgpt")
+            .and_then(|a| a.email)
+            .filter(|label| label.len() <= 254 && label.contains('@') && !label.chars().any(char::is_control));
+        AccountProbe {
+            authenticated,
+            signed_in_as,
+            version: None,
+        }
+    }
 }
 
 fn probe_account(program: &Path, args: &[String], env: &[(String, String)], timeout: Duration) -> Option<AccountProbe> {
@@ -109,7 +152,7 @@ fn probe_account(program: &Path, args: &[String], env: &[(String, String)], time
         env: env.to_vec(),
         watch_paths: Vec::new(),
     };
-    Probe::start(&config, timeout).ok()?.account().ok()
+    Some(Probe::start(&config, timeout).ok()?.account().ok()?.status())
 }
 
 pub(super) struct Probe {
@@ -148,9 +191,9 @@ impl Probe {
         Ok(probe)
     }
 
-    pub(super) fn account(&mut self) -> io::Result<AccountProbe> {
+    pub(super) fn account(&mut self) -> io::Result<AccountResponse> {
         let result = self.request("account/read", json!({"refreshToken":false}))?;
-        account_status(result).ok_or_else(|| io::Error::other("invalid account response"))
+        Ok(serde_json::from_value(result)?)
     }
 
     pub(super) fn request(&mut self, method: &str, params: Value) -> io::Result<Value> {
@@ -215,6 +258,11 @@ mod tests {
 
     #[test]
     fn readiness_requires_an_account_only_when_the_provider_does() {
+        let account_status = |result| {
+            serde_json::from_value::<AccountResponse>(result)
+                .ok()
+                .map(AccountResponse::status)
+        };
         for (requires, expected) in [(true, false), (false, true)] {
             let result = json!({"requiresOpenaiAuth":requires,"account":null,"models":["visible"]});
             assert_eq!(account_status(result).unwrap().authenticated, expected);
@@ -226,6 +274,23 @@ mod tests {
         assert_eq!(status.signed_in_as.as_deref(), Some("test@example.org"));
         assert!(account_status(json!({"account":null})).is_none());
         assert!(!crate::factory::describe(KIND).live_models_imply_signin);
+    }
+
+    #[test]
+    fn continuation_keys_hide_account_details_and_distinguish_users_in_the_same_workspace() {
+        let account = |user: &str| {
+            serde_json::from_value::<AccountResponse>(json!({
+                "account": {"type":"chatgpt", "email":"example@example.org"},
+                "requiresOpenaiAuth":true, "userId":user,
+                "workspaceRouting":{"chatgptAccountId":"workspace-1"}
+            }))
+            .unwrap()
+        };
+        let key = account("user-1").continuation_key("store-1");
+        assert_ne!(key, account("user-2").continuation_key("store-1"));
+        for field in ["workspace-1", "user-1", "store-1", "example@example.org"] {
+            assert!(!key.contains(field));
+        }
     }
 
     #[test]

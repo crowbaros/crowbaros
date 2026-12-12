@@ -134,6 +134,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     version_probe_keep_configured_env: KEEP_CONFIGURED_VERSION_ENV,
     signin_env_vars: probe::CLAUDE_CODE_SIGNIN_VARS,
     detect_local_signin: probe::detect_claude_code_signin,
+    account_probe_needs_keyring: false,
     probe_account: Some(probe::probe_claude_account),
     small_title_model: Some(SMALL_TITLE_MODEL),
     first_title_timing: FirstTitleTiming::OnFirstMessage,

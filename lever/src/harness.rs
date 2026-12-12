@@ -70,6 +70,7 @@ impl std::fmt::Debug for HarnessConfig {
 /// Per-launch options passed when spawning a harness instance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessLaunchOptions {
+    pub session_continuation_key: Option<String>,
     /// Whether free hosted Models (when the harness offers them) are enabled.
     pub free_hosted_models: bool,
     /// Shared Lever MCP server specification for harnesses (such as OpenCode)
@@ -215,6 +216,7 @@ pub enum TurnOutcome {
 /// Lever maps it to its own `t-...` thread ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalSession {
+    pub continuation_key: Option<String>,
     pub harness_session_id: String,
     pub cwd: String,
     pub title: Option<String>,
@@ -449,6 +451,9 @@ pub enum HarnessEvent {
         steer: u64,
         taken: Result<(), String>,
     },
+    SteerUncertain {
+        steer: u64,
+    },
     /// History of an externally-started session read into Lever's
     /// harness-agnostic [`SessionHistory`] format.
     HistoryLoaded {
@@ -617,6 +622,14 @@ pub trait Harness {
         None
     }
 
+    fn session_continuation_key(&self) -> Option<&str> {
+        None
+    }
+
+    fn opening_session(&self) -> bool {
+        false
+    }
+
     fn allows_fresh_fallback(&self) -> bool {
         true
     }
@@ -665,6 +678,10 @@ pub trait Harness {
     /// dispatches a steer to the harness.
     fn can_steer(&self, _session_id: &str) -> bool {
         self.capabilities().supports_steering
+    }
+    /// Whether a missing reply leaves delivery unknown and rules out resending.
+    fn requires_steer_confirmation(&self) -> bool {
+        false
     }
     /// Steers a message into the running turn of `session_id`. Callers check
     /// [`Self::can_steer`] and commit the steering reservation first.
@@ -892,6 +909,7 @@ pub struct HarnessKindSpec {
     pub detect_local_signin: LocalSignInDetector,
     /// Optional live subprocess probe for sign-in identity and version.
     pub probe_account: Option<AccountProber>,
+    pub account_probe_needs_keyring: bool,
     /// Small Model ID preferred by this kind when writing thread titles, if known.
     pub small_title_model: Option<&'static str>,
     /// When Lever asks a Model for a new thread's first title.

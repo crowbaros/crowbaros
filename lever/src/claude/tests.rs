@@ -474,6 +474,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
             kind: HarnessKind::ClaudeCode,
         };
         let opts = HarnessLaunchOptions {
+            session_continuation_key: None,
             thread_id: is_thread.then(|| "t-init".into()),
             cgroup_dir: None,
             mcp_server: None,
@@ -591,6 +592,7 @@ fn stream_events_require_active_turn_and_dedup_multiple_assistant_text_blocks() 
     let mut h = ClaudeHarness::spawn_with_options(
         &cfg,
         HarnessLaunchOptions {
+            session_continuation_key: None,
             thread_id: Some("t-stream".into()),
             cgroup_dir: None,
             mcp_server: None,
@@ -672,6 +674,7 @@ fn can_use_tool_omits_and_rejects_always_without_usable_rules_and_edit_invalidat
     let mut h = ClaudeHarness::spawn_with_options(
         &cfg,
         HarnessLaunchOptions {
+            session_continuation_key: None,
             thread_id: Some("t-perm".into()),
             cgroup_dir: None,
             mcp_server: None,
@@ -843,6 +846,7 @@ fn can_steer_requires_active_turn_without_deferred_finish_or_stop() {
     let mut h = ClaudeHarness::spawn_with_options(
         &cfg,
         HarnessLaunchOptions {
+            session_continuation_key: None,
             thread_id: Some("t-steer".into()),
             cgroup_dir: None,
             mcp_server: None,
@@ -904,6 +908,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
         let mut h = ClaudeHarness::spawn_with_options(
             &cfg,
             HarnessLaunchOptions {
+                session_continuation_key: None,
                 thread_id: Some("t-cancel".into()),
                 cgroup_dir: None,
                 mcp_server: None,
@@ -1013,6 +1018,7 @@ fn empty_second_text_block_does_not_duplicate_first_streamed_block() {
     let mut h = ClaudeHarness::spawn_with_options(
         &cfg,
         HarnessLaunchOptions {
+            session_continuation_key: None,
             thread_id: Some("t-blk".into()),
             cgroup_dir: None,
             mcp_server: None,
