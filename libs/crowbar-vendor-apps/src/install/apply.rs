@@ -153,32 +153,35 @@ fn stage_appimage(
     std::fs::rename(download, &path).map_err(|e| format!("cannot move the download into place: {e}"))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("cannot make the AppImage runnable: {e}"))?;
-    if let Some(terminal) = found.recipe.desktop.as_ref().and_then(|d| d.terminal.as_deref()) {
+    let desktop = found.recipe.desktop.as_ref();
+    let supplied = desktop
+        .and_then(|d| d.icon_file.as_deref())
+        .map(|file| appimage::recipe_icon(&found.path, file))
+        .transpose()?;
+    let (version, text, icons) = if let Some(terminal) = desktop.and_then(|d| d.terminal.as_deref()) {
         appimage::check_dwarfs(&path)?;
         let text = format!(
             "[Desktop Entry]\nType=Application\nName={terminal}\nExec=AppRun\nIcon=utilities-terminal\nCategories=System;TerminalEmulator;\n"
         );
-        let rewritten = desktop_entry::rewrite(&text, &kept_appimage(cx, name), None)?;
-        return Ok(StagedAppImage {
-            record: AppImageRecord {
-                file,
-                version: AppImageVersion::Release(tag.to_owned()),
-            },
-            files: launcher::files(&cx.home, name, rewritten, Vec::new()),
-        });
-    }
-    let image = AppImage::open(&path)?;
-    let named = found.recipe.desktop.as_ref().and_then(|d| d.entry.as_deref());
-    let (entry, text) = image.entry(named)?;
-    let icons = desktop_entry::value(&text, "Icon").map_or_else(Vec::new, |icon| image.icons(icon));
+        (
+            AppImageVersion::Release(tag.to_owned()),
+            text,
+            supplied.into_iter().collect(),
+        )
+    } else {
+        let image = AppImage::open(&path)?;
+        let (entry, text) = image.entry(desktop.and_then(|d| d.entry.as_deref()))?;
+        let icons = match supplied {
+            Some(icon) => vec![icon],
+            None => desktop_entry::value(&text, "Icon").map_or_else(Vec::new, |icon| image.icons(icon)),
+        };
+        (AppImageVersion::Entry(entry), text, icons)
+    };
     let icon = (!icons.is_empty()).then_some(name.as_str());
     let rewritten = desktop_entry::rewrite(&text, &kept_appimage(cx, name), icon)
-        .map_err(|e| format!("the AppImage's launcher entry {entry} is refused: {e}"))?;
+        .map_err(|e| format!("the AppImage's launcher entry for {name} is refused: {e}"))?;
     Ok(StagedAppImage {
-        record: AppImageRecord {
-            file,
-            version: AppImageVersion::Entry(entry),
-        },
+        record: AppImageRecord { file, version },
         files: launcher::files(&cx.home, name, rewritten, icons),
     })
 }
@@ -379,7 +382,8 @@ pub(super) fn put_in_place(
         match icons {
             0 => out.out_line(&format!("Wrote its launcher entry {entry}. No icon was installed.")),
             n => out.out_line(&format!(
-                "Wrote its launcher entry {entry}, and {n} icons in {}.",
+                "Wrote its launcher entry {entry}, and {n} {} in {}.",
+                if n == 1 { "icon" } else { "icons" },
                 cx.home.show(&cx.home.icons())
             )),
         }

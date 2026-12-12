@@ -97,6 +97,9 @@ impl Recipe {
             if let Some(terminal) = &desktop.terminal {
                 let _ = writeln!(out, "terminal = {}", toml_str(terminal));
             }
+            if let Some(file) = &desktop.icon_file {
+                let _ = writeln!(out, "icon_file = {}", toml_str(file));
+            }
             if let Some(icons) = &desktop.icons {
                 let _ = writeln!(out, "icons = {}", toml_str(icons));
             }

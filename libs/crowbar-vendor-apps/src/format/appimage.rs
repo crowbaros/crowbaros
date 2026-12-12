@@ -298,6 +298,21 @@ fn png_square_edge(bytes: &[u8]) -> Option<u32> {
     (width == height && (1..=1024).contains(&width)).then_some(width)
 }
 
+pub(crate) fn recipe_icon(recipe: &Path, name: &str) -> Result<Icon, String> {
+    let folder = recipe.parent().ok_or("the recipe has no parent folder")?;
+    let limit = MAX_ICON_BYTES as u64;
+    let (file, _) = crowbar_fs::open_regular_beneath_nofollow(folder, Path::new(name), Some(limit))
+        .map_err(|e| format!("cannot open launcher icon {name}: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read launcher icon {name}: {e}"))?;
+    let edge = png_square_edge(&bytes)
+        .filter(|_| bytes.len() <= MAX_ICON_BYTES)
+        .ok_or_else(|| format!("launcher icon {name} must be a square PNG up to 1024 pixels and {limit} bytes"))?;
+    Ok(png_at_its_size(Some(edge), bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

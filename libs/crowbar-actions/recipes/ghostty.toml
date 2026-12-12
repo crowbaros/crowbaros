@@ -14,3 +14,4 @@ source = "github-digest"
 
 [desktop]
 terminal = "Ghostty"
+icon_file = "ghostty.png"

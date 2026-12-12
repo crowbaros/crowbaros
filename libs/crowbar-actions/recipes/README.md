@@ -216,7 +216,7 @@ Every key:
 | `checksum.field` | for `manifest` | Where the SHA-256 is in the manifest, as keys joined by `.`: one for every machine, or a table with one for each machine `assets` names. |
 | `links.<program>` | without `[install]`, but for an AppImage | A program to link into `~/.local/bin`, and the file in the app's folder it points at. `{arch}` stands for the architecture. An AppImage's recipe links none: it starts from its launcher entry. |
 | `[install]` | no, and never for a `.deb` | The vendor's own install step, run after the download is checked: `run`, the program in the app's folder and its arguments, and `creates`, what the step makes, as paths from the home, so removing the app undoes it. Each path is under `.local` or `.cache`, and none is a folder other apps share, such as `.local/bin` or `.cache` itself. An AppImage's recipe names none. |
-| `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the package supplies the launcher entry and icons. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. `desktop.icons`: for a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. |
+| `[desktop]` | no | For a DwarFS terminal AppImage, `desktop.terminal` gives the display name. For other apps the package supplies the launcher entry. An AppImage recipe can supply a square PNG with `desktop.icon_file`. `desktop.entry`: the launcher entry to take, at an AppImage's top or in a package's `usr/share/applications`, such as `t3code.desktop`, which it needs only when there is more than one. `desktop.icons`: for a `.deb` whose icons are not in the hicolor theme, where each size is in the app's folder, with `{size}` for the edge: `opt/google/chrome/product_logo_{size}.png`. |
 | `[remove]` | no | What removing the app does besides deleting what was installed. `remove.before`: a command run as the person before the app's files are removed, and after any `[[root.remove]]` acts, its first word one of the programs in `links` or one `install.creates` makes in `.local/bin`. `remove.keeps`: what the app keeps of its own, as paths from the home, each a dot folder or file of the home or a path under one, written as `install.creates` is, never a folder other apps share, and never one that holds the person's keys or shell settings, such as `.ssh`, `.gnupg`, `.local/share/keyrings`, or `.bashrc`. Removing the app leaves them and says how large each is and how to delete it. |
 | `[signature]` | no | The place for a signature the release carries. It is read, and not checked yet: the install says so. |
 
@@ -303,12 +303,23 @@ Run `crowbar vendor-apps install ghostty` to install it and `crowbar vendor-apps
 to check for new releases. Its DwarFS image has no usable version in the
 launcher entry. For `desktop.terminal = "Ghostty"`, the installer checks
 the type 2 AppImage header and DwarFS marker, records the release tag, and
-creates a terminal launcher with the system terminal icon. It never mounts
+creates a terminal launcher. It never mounts
 or executes the image during installation. This option requires
 `updates_itself = false` and excludes `desktop.entry`.
 
-For a SquashFS AppImage, the installer reads the launcher and icons from
-the image. T3 Code's recipe illustrates this path.
+Ghostty's recipe supplies [its icon](ghostty.png) with
+`icon_file = "ghostty.png"` under `[desktop]`. The PNG comes from
+[Ghostty 1.4.0](https://github.com/ghostty-org/ghostty/blob/v1.4.0/images/gnome/256.png)
+under [Ghostty's MIT license](ghostty.LICENSE).
+
+Any AppImage recipe can name a PNG beside the recipe. Use a filename
+without a directory. The installer checks for a regular file up to 1 MiB
+and a square PNG header up to 1024 pixels per side. This icon takes
+precedence over the image's icons. Removing the app removes the installed
+copy and leaves the recipe's file in place.
+
+For a SquashFS AppImage, the installer reads the launcher and, by default,
+the icons from the image. T3 Code's recipe illustrates this path.
 
 ```toml
 description = "T3 Code, a desktop app for coding agents"

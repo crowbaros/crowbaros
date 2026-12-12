@@ -207,6 +207,12 @@ impl Recipe {
                 return Err("`desktop.terminal` must be a single display name".into());
             }
         }
+        if let Some(file) = self.desktop.as_ref().and_then(|d| d.icon_file.as_deref()) {
+            check_file_name(file).map_err(|e| format!("`desktop.icon_file`: {e}"))?;
+            if self.format != Format::Appimage || !file.ends_with(".png") {
+                return Err("`desktop.icon_file` must name a PNG beside an AppImage recipe".into());
+            }
+        }
         if let Some(entry) = self.desktop.as_ref().and_then(|d| d.entry.as_deref()) {
             check_file_name(entry).map_err(|e| format!("`desktop.entry`: {e}"))?;
             if !entry.ends_with(".desktop") {

@@ -3937,6 +3937,11 @@ class VendorAppsChecks(unittest.TestCase):
         self.assertIn('install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.toml "$R/usr/share/crowbaros/recipes/"',
                       script)
 
+        for suffix in ('png', 'LICENSE'):
+            self.assertTrue((rootfs.ROOT / f'libs/crowbar-actions/recipes/ghostty.{suffix}').is_file())
+            self.assertIn(f'install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.{suffix} "$R/usr/share/crowbaros/recipes/"',
+                          script)
+
     def test_the_check_runs_as_the_person_and_the_root_check_as_root(self):
         command, _, as_person = self.checks[self.NAME]
         self.assertEqual(as_person, ['person'])

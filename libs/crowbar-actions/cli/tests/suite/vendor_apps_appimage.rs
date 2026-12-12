@@ -603,12 +603,22 @@ fn ghostty_installs_as_a_terminal_without_running_the_image_or_reading_its_files
     let kept = person.at(".local/share/crowbaros/apps/ghostty/ghostty.AppImage");
     let launcher = person.at(".local/share/applications/ghostty.desktop");
     let install = ["vendor-apps", "install", "ghostty"];
+    let png = include_bytes!("../../../recipes/ghostty.png");
+    let source = person.root.join("shipped/ghostty.png");
+    let icon = person.at(".local/share/icons/hicolor/256x256/apps/ghostty.png");
+    std::fs::write(&source, png).unwrap();
     publish(b"invalid");
     assert!(!person.run(&install).status.success());
     assert!(!kept.exists() && !launcher.exists());
     publish(b"DWARFS\x02\x05");
-    person.ok(&install);
+    std::fs::write(&source, b"invalid").unwrap();
+    assert!(Person::said(&person.run(&install)).contains("square PNG"));
+    assert!(!kept.exists() && !launcher.exists() && !icon.exists());
+    std::fs::write(&source, png).unwrap();
+    assert!(person.ok(&install).contains("and 1 icon in"));
+    assert_eq!(std::fs::read(&icon).unwrap(), png);
     let entry = std::fs::read_to_string(&launcher).unwrap();
+    assert!(entry.contains("\nIcon=ghostty\n"));
     assert!(entry.contains("Name=Ghostty\n"));
     assert!(entry.contains("Categories=System;TerminalEmulator;\n"));
     assert!(entry.contains(&format!("\nExec={}\n", kept.display())));
@@ -619,5 +629,7 @@ fn ghostty_installs_as_a_terminal_without_running_the_image_or_reading_its_files
     );
     assert!(person.ok(&["vendor-apps", "update"]).contains("ghostty is up to date"));
     person.ok(&["vendor-apps", "remove", "ghostty"]);
+    assert!(!icon.exists());
+    assert!(source.is_file());
     assert!(!kept.exists() && !launcher.exists());
 }
