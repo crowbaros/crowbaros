@@ -185,7 +185,8 @@ impl ThemeStore {
         Ok(preferences.identity(&active, pixels.as_ref(), &shipped))
     }
 
-    fn wallpaper_info(&self) -> io::Result<Option<wallpaper::Info>> {
+    /// Inspect the bounded header without loading the picture or its source path.
+    pub fn wallpaper_info(&self) -> io::Result<Option<wallpaper::Info>> {
         Self::wallpaper_info_with(|| {
             crowbar_fs::open_regular_beneath_nofollow(
                 self.config_dir(),

@@ -9,7 +9,7 @@ use rustix::io::Errno;
 use rustix::pipe::PipeFlags;
 
 use super::inotify::DirFileWatcher;
-use crate::appearance::{self, Appearance, AppearancePaths, AppearancePreferences};
+use crate::appearance::{self, Appearance, AppearancePaths, AppearancePreferences, AppearanceRevision};
 use crate::error::ActionError;
 use crate::input::{self, INPUT_FILE_NAME, InputPaths, InputSettings};
 use crate::power::{self, POWER_FILE_NAME, PowerPaths, PowerSettings};
@@ -28,6 +28,7 @@ fn timespec_from_duration(d: Duration) -> Timespec {
 /// Snapshot emitted by [`AppearanceWatcher`] when appearance files change on disk.
 #[derive(Clone, Debug)]
 pub struct AppearanceSnapshot {
+    pub revision: Result<AppearanceRevision, ActionError>,
     /// Raw schema-1 `appearance.json` preferences, or `Err` if the file became invalid.
     pub preferences: Result<Option<AppearancePreferences>, ActionError>,
     /// Effective appearance (defaults when `appearance.json` is absent), or `Err` if invalid.
@@ -38,14 +39,21 @@ pub struct AppearanceSnapshot {
 
 impl AppearanceSnapshot {
     fn capture(paths: &AppearancePaths) -> Self {
-        let preferences = appearance::load_preferences(paths);
+        let (revision, active_theme) = match appearance::load_for_edit(paths) {
+            Ok((revision, active)) => (Ok(revision), active),
+            Err(error) => (Err(error), appearance::load_active_theme(paths)),
+        };
+        let preferences = revision
+            .as_ref()
+            .map(|value| value.saved().cloned())
+            .map_err(Clone::clone);
         let custom_wallpaper = paths.custom_wallpaper_path().is_file();
         let appearance = preferences
             .as_ref()
             .map(|opt| Appearance::from_preferences(&opt.clone().unwrap_or_default(), custom_wallpaper))
             .map_err(Clone::clone);
-        let active_theme = appearance::load_active_theme(paths);
         Self {
+            revision,
             preferences,
             appearance,
             active_theme,
@@ -53,7 +61,7 @@ impl AppearanceSnapshot {
     }
 
     fn matches_observed(&self, other: &Self) -> bool {
-        self.preferences == other.preferences
+        self.revision == other.revision
             && self.appearance == other.appearance
             && self.active_theme.theme_id == other.active_theme.theme_id
             && self.active_theme.studio == other.active_theme.studio

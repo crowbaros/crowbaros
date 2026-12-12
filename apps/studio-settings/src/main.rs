@@ -61,7 +61,7 @@ impl Settings {
                 .then(|| {
                     AppearanceWatcher::spawn_with(open_paths.clone(), move |snapshot| {
                         let live = theme::LiveTheme::from_active(&watch_paths, snapshot.active_theme);
-                        tx.send_blocking((snapshot.preferences, live)).is_ok()
+                        tx.send_blocking((snapshot.revision, live)).is_ok()
                     })
                 })
                 .transpose();
@@ -84,9 +84,9 @@ impl Settings {
             {
                 return;
             }
-            while let Ok((preferences, live)) = rx.recv().await {
+            while let Ok((revision, live)) = rx.recv().await {
                 let updated = this.update(cx, |this, cx| {
-                    this.pages.appearance.state.apply_external_snapshot(preferences, live);
+                    this.pages.appearance.state.apply_external_snapshot(revision, live);
                     cx.notify();
                 });
                 if updated.is_err() {

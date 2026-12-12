@@ -1814,6 +1814,7 @@ dependencies = [
 name = "crowbaros-viewer"
 version = "0.1.0"
 dependencies = [
+ "crowbar-actions",
  "crowbar-fs",
  "crowbar-theme",
  "crowbar-ui",

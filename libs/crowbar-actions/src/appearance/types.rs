@@ -2,9 +2,9 @@
 
 use crate::error::ActionError;
 use crate::settings_store;
+use crowbar_theme::ThemeStore;
 use crowbar_theme::preferences::InvalidName;
 pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
-use crowbar_theme::{ActiveTheme, ThemeStore};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -165,16 +165,4 @@ pub enum BuiltinSelection {
     Theme,
     /// Choose a built-in wallpaper and clear the wallpaper override.
     Wallpaper,
-}
-
-/// Result of a committed appearance change, including the synchronized
-/// [`ActiveTheme`] and any non-fatal post-commit warnings.
-#[derive(Clone, Debug)]
-pub struct SaveResult {
-    pub appearance: Appearance,
-    pub active_theme: ActiveTheme,
-    /// Set if preferences committed, but clearing `wallpaper.rgba` failed.
-    pub custom_wallpaper_warning: Option<String>,
-    /// Set if preferences committed, but syncing `current-theme.json`/Foot/GTK failed.
-    pub theme_sync_warning: Option<String>,
 }

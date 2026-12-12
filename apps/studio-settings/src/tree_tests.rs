@@ -292,7 +292,7 @@ mod tests {
         crowbar_actions::appearance::save_checked(
             &paths,
             &crowbar_actions::appearance::AppearancePreferences::default(),
-            &None,
+            &crowbar_actions::appearance::load_for_edit(&paths).unwrap().0,
             crowbar_actions::appearance::BuiltinSelection::Unchanged,
             &NoAnimations,
         )
