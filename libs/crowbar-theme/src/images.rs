@@ -34,7 +34,7 @@ pub fn load(path: &Path) -> Result<RgbaImage, String> {
         .into_rgba8())
 }
 
-pub(super) fn decode(bytes: Vec<u8>) -> Result<image::DynamicImage, String> {
+pub(super) fn decode(bytes: impl AsRef<[u8]>) -> Result<image::DynamicImage, String> {
     let mut reader = ImageReader::new(Cursor::new(bytes))
         .with_guessed_format()
         .map_err(|e| e.to_string())?;

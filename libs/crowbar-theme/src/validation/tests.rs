@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod resolution;
+
 use super::*;
 use crate::{Theme, builtin, store::MAX_JSON_BYTES};
 use image::{Rgba, RgbaImage};
@@ -46,6 +48,7 @@ fn published_schema_and_complete_palette_have_the_same_version_roles_and_limits(
     let schema: Value = serde_json::from_str(include_str!("../../schema/theme-v2.schema.json")).unwrap();
     assert_eq!(schema["properties"]["schema_version"]["const"], BUNDLE_SCHEMA_VERSION);
     assert_eq!(schema["properties"]["variants"]["maxProperties"], MAX_ITEMS);
+    assert_eq!(schema["properties"]["defaults"]["$ref"], "#/$defs/variant");
     let defs = &schema["$defs"];
     assert_eq!(defs["artwork"]["maxProperties"], MAX_ITEMS);
     assert_eq!(defs["variant"]["properties"]["wallpapers"]["maxItems"], MAX_ITEMS);
@@ -479,4 +482,25 @@ fn image_references_refuse_paths_links_special_files_and_undecodable_data() {
     theme["wallpapers"]["picture"]["file"] = json!("One.PNG");
     write(root, &theme);
     assert!(validate_bundle(root, None).is_ok());
+}
+
+#[test]
+fn standalone_defaults_can_supply_required_fields_but_cannot_hide_bad_input() {
+    let mut family = harbor();
+    family["defaults"] = family["variants"]["dark"].take();
+    family["variants"]["dark"] = json!({"colors":{"text":"#abcdef"}});
+    assert!(check(&family).is_ok());
+    for (defaults, path) in [
+        (json!({"colors":{"text":"red"}}), "defaults.colors.text"),
+        (json!({"colors":{"text":null}}), "defaults.colors.text"),
+        (json!({"colors":{"ansi":["#111111"]}}), "defaults.colors.ansi"),
+        (json!({"appearance":"blue"}), "defaults.appearance"),
+        (json!({"wallpapers":["missing"]}), "defaults.wallpapers[0]"),
+        (json!({"file":"x.json"}), "defaults.file"),
+        (json!({"studio":true}), "defaults.studio"),
+    ] {
+        let mut theme = harbor();
+        theme["defaults"] = defaults;
+        rejected(check(&theme), path);
+    }
 }

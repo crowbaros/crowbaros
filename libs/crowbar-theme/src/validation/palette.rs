@@ -20,10 +20,10 @@ pub(super) const ROLES: &[&str] = &[
     "ansi",
 ];
 
-pub(super) fn check(colors: &Field<'_>, legacy: bool, warnings: &mut Vec<ContrastWarning>) -> Result<()> {
+pub(super) fn fields(colors: &Field<'_>, legacy: bool) -> Result<()> {
     colors.only(ROLES)?;
     for role in ROLES {
-        let field = colors.require(role)?;
+        let Some(field) = colors.get(role) else { continue };
         if *role == "ansi" {
             let entries = field.array()?;
             if entries.len() != 16 {
@@ -35,6 +35,14 @@ pub(super) fn check(colors: &Field<'_>, legacy: bool, warnings: &mut Vec<Contras
         } else {
             color(&field, legacy)?;
         }
+    }
+    Ok(())
+}
+
+pub(super) fn check(colors: &Field<'_>, legacy: bool, warnings: &mut Vec<ContrastWarning>) -> Result<ThemeColors> {
+    fields(colors, legacy)?;
+    for role in ROLES {
+        colors.require(role)?;
     }
     let palette = ThemeColors::deserialize(colors.value).map_err(|e| colors.invalid(e))?;
     let mut pair = |role: &str, fg, background: &str, bg, minimum| {
@@ -67,7 +75,7 @@ pub(super) fn check(colors: &Field<'_>, legacy: bool, warnings: &mut Vec<Contras
         pair("line", palette.line, surface, bg, 3.0);
     }
     pair("on_accent", palette.on_accent, "accent", palette.accent, 4.5);
-    Ok(())
+    Ok(palette)
 }
 
 fn color(field: &Field<'_>, legacy: bool) -> Result<()> {

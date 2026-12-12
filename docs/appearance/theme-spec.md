@@ -4,8 +4,11 @@
 
 The [version 2 schema](../../libs/crowbar-theme/schema/theme-v2.schema.json)
 and [validation examples](../../libs/crowbar-theme/tests/fixtures/theme-v2/README.md)
-cover local palettes, artwork and one explicitly supplied parent.
-Use `crowbar theme validate` to check a bundle offline. The installed
+cover local palettes, artwork and family defaults.
+Use `crowbar theme validate` to check a bundle offline with at most one
+explicitly supplied standalone parent. The
+[theme library](../../libs/crowbar-theme/README.md#resolve-a-local-family)
+also resolves chains of local releases and flattens private v2 drafts. The installed
 [theme types](../../libs/crowbar-theme/src/lib.rs) and
 [Nord bundle](../../base/desktop/themes/nord/theme.json) use version 1.
 Saved personal preferences have a separate version history. The sections
@@ -61,6 +64,7 @@ example defines one variant without images, downloads or dependencies.
 | `default_variant` | Key present after inheritance. Used on first selection |
 | `variants` | Map from stable variant slug to inline object or a file named by `file` under `variants/`. Each resolves to one tonal family and complete colors |
 | `extends` | Optional single installed parent, identified by ID, exact release and variant |
+| `defaults` | Optional inline object with shared `appearance`, partial `colors`, `wallpapers` and `default_wallpaper`. Each field is optional |
 | `style`, `typography`, `icons`, `cursor`, `applications` | Optional typed defaults. Variants can override them. Missing groups use desktop defaults |
 | `wallpapers`, `previews` | Optional named assets. A variant can select an ordered list of wallpaper IDs and a default in that list |
 
@@ -99,12 +103,20 @@ copy if the parent's license permits redistribution.
 ```
 
 Resolve ancestors first. Start each child variant with the selected parent
-variant, overlay family defaults, then that child's fields. Merge objects by
-key. Replace arrays whole. Omission inherits. Reject nulls, duplicate keys,
-unknown fields, missing required roles, cycles and excessive depth. Bound
-the total work across the chain. Report a missing parent with its exact
-identity. Resolution never installs anything. Keep the dependency versions
-used at install so preview and Apply agree.
+variant, overlay family `defaults`, then that child's fields. Merge objects
+by key. Replace arrays whole. Omission inherits. For example, replacing a
+wallpaper list inherits the default wallpaper, which must still occur in
+the replacement list unless the child supplies another default. An empty
+list cannot clear an inherited default. A local
+wallpaper declaration replaces the entire asset of the same ID, including
+its attribution.
+
+Reject nulls, duplicate keys, unknown fields, missing required roles and
+cycles. Count the child toward the limit of eight releases. Across the
+chain allow up to 96 variant and asset declarations combined and 128 MiB
+of encoded images, including previews. Report a missing parent with its
+exact identity. Resolution never fetches or installs anything. Keep the
+dependency versions used at install so preview and Apply agree.
 
 ## Assets and interchange
 

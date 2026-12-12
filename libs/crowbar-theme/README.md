@@ -31,12 +31,12 @@ bundle is independent of the person's saved appearance.
   and no control characters. A release string has at most 128 bytes.
   Its major, minor and patch numbers fit unsigned 64-bit integers.
 - Use inline variants or a single `{"file":"light.json"}` reference to
-  `variants/light.json`. A standalone variant has an `appearance` and
+  `variants/light.json`. Each variant must resolve to an `appearance` and
   every [palette role](tests/fixtures/theme-v2/valid/harbor/theme.json).
-  Supply the exact standalone parent named by `extends` for a derived
-  theme. Each child starts with the selected parent variant. Omitted
-  members inherit and arrays replace the entire list. No catalog search,
-  parent chain or installation is involved.
+  `defaults` supplies shared variant fields. For example,
+  `"defaults":{"colors":{"focus":"#ffb454"}}` sets focus for every
+  variant that omits it. For `validate_bundle` and the CLI, supply the
+  exact standalone parent named by `extends` for a derived theme.
 - Name local art by slug, for example
   `"wallpapers":{"bay":{"file":"bay.png"}}`. Files live under
   `wallpapers/` or `previews/` according to their group. Each asset may
@@ -52,6 +52,39 @@ bundle is independent of the person's saved appearance.
   The validator refuses links, special files, missing or corrupt images
   and repeated file destinations within a group. V1 retains `backgrounds/`
   and the built-in wallpaper mapping.
+
+### Resolve a local family
+
+With the `validation` feature, pass `validation::resolve_bundle(path, &catalog)`
+a folder or manifest and a `validation::LocalCatalog`. Its keys are pairs
+of ID and exact release string, including SemVer build metadata. Values
+are local paths. Only a named ancestor is opened. Its manifest must match
+the pin, including the requested variant. Nothing is fetched or installed.
+
+Each child starts with that one parent variant, then takes its family's
+`defaults`, then its own fields. Objects merge by key. Arrays replace the
+whole list. The result holds all declared variants, a validation report,
+ancestor credits and the checked wallpaper bytes keyed by ID. A v1 import
+uses the original tone as its only variant key and the ordered background
+filenames as wallpaper IDs. The first is its default.
+
+A resolution can visit eight releases including the child and check a
+total of 96 variants, wallpapers and previews. Images across all releases
+can occupy up to 128 MiB encoded, including previews. The per-file limits
+above also apply. The CLI applies the same combined limits to the bundle
+and its optional standalone parent, discarding each image after validation.
+
+`ResolvedBundle::flatten(&["bay"])` returns a private v2 draft in memory.
+Write its `manifest` as JSON and its `wallpapers` by filename under
+`wallpapers/` in a fresh folder. Only selected IDs on the supplied list
+with attribution and terms survive. Pass `&[]` for palettes alone.
+The draft omits previews and drops any excluded wallpaper default. It
+keeps ancestor credits and leaves the license unset when design terms
+differ or attribution or terms are incomplete. It refuses more than 16
+selected wallpapers or combined credits longer than 128 characters.
+The private draft keeps the child's ID and version. Give a changed design a
+new release and review rights before publication. V1 imports have no release
+version and cannot be flattened directly.
 
 ## Test
 
