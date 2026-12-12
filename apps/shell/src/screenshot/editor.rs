@@ -6,7 +6,7 @@ use gpui::Entity;
 use tiny_skia::{Point, Rect};
 
 use super::band::Band;
-use super::document::{Arrow, Document, Mark, Picture, Shape};
+use super::document::{Arrow, Document, Mark, Picture, Shape, Spotlight};
 use crate::capture::PixelRect;
 
 pub(super) const COLORS: [u32; 8] = [
@@ -146,6 +146,8 @@ pub(super) struct Editor {
     pub color: u32,
     pub width: f32,
     pub arrow: Arrow,
+    pub spotlight: Spotlight,
+    pub mosaic: bool,
     pub filled: bool,
     pub pill: bool,
     pub insert: bool,
@@ -164,6 +166,8 @@ impl Editor {
             color: COLORS[0],
             width: 4.,
             arrow: Arrow::Standard,
+            spotlight: Spotlight::Ellipse,
+            mosaic: false,
             filled: false,
             pill: true,
             insert: false,
@@ -181,7 +185,14 @@ impl Editor {
     pub(super) fn viewport(&self, window: Point) -> Viewport {
         let crop = self.document.picture.crop;
         let size = Point::from_xy(crop.width as f32, crop.height as f32);
-        let area = Point::from_xy((window.x - 48.).max(1.), (window.y - 176.).max(1.));
+        let controls = if window.x < 380. {
+            320.
+        } else if window.x < 760. {
+            248.
+        } else {
+            176.
+        };
+        let area = Point::from_xy((window.x - 48.).max(1.), (window.y - controls).max(1.));
         let scale = (area.x / size.x).min(area.y / size.y).min(2.) * self.zoom;
         let drawn = times(size, scale);
         let limit = times(drawn + area, 0.5) - Point::from_xy(32., 32.);
@@ -218,6 +229,14 @@ impl Editor {
                 }
                 Tool::Rectangle | Tool::Ellipse => self.filled = !self.filled,
                 Tool::Text => self.pill = !self.pill,
+                Tool::Spotlight => {
+                    self.spotlight = match self.spotlight {
+                        Spotlight::Ellipse => Spotlight::Rectangle,
+                        Spotlight::Rectangle => Spotlight::Rounded,
+                        Spotlight::Rounded => Spotlight::Ellipse,
+                    }
+                }
+                Tool::Redact => self.mosaic = !self.mosaic,
                 _ => {}
             }
         }
@@ -349,8 +368,8 @@ impl Editor {
                     Tool::Highlighter => Shape::Highlighter(Arc::new(vec![point])),
                     Tool::Rectangle => Shape::Rectangle { filled: self.filled },
                     Tool::Ellipse => Shape::Ellipse { filled: self.filled },
-                    Tool::Redact => Shape::Redact,
-                    Tool::Spotlight => Shape::Spotlight,
+                    Tool::Redact => Shape::Redact { mosaic: self.mosaic },
+                    Tool::Spotlight => Shape::Spotlight(self.spotlight),
                     Tool::Number => Shape::Number(draft.next_number()),
                     _ => return,
                 };

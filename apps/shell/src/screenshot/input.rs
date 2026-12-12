@@ -145,7 +145,7 @@ impl Overlay {
                     "d" if modifiers.alt => Action::Duplicate,
                     "x" if modifiers.control => Action::InsertBand,
                     "c" if modifiers.control => Action::Export(Output::Copy),
-                    "s" if modifiers.control => Action::Export(Output::Save),
+                    "s" if modifiers.control && !modifiers.shift => Action::Export(Output::Save),
                     "+" | "=" => Action::Zoom(1.25),
                     "-" => Action::Zoom(0.8),
                     "0" => Action::Fit,

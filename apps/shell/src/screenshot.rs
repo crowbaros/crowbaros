@@ -222,6 +222,12 @@ impl Overlay {
                 .is_some_and(|window| *window == w.window_handle())
     }
 
+    fn edit(&mut self, document: Document, image: Arc<RenderImage>, w: &mut Window, cx: &mut Context<Self>) {
+        self.screen = Screen::Edit(Box::new(Editor::new(document)));
+        self.replace_preview(image, w, cx);
+        log::info!("SHELL screenshot edit=true");
+    }
+
     fn capture(&mut self, selection: Selection, w: &mut Window, cx: &mut Context<Self>) {
         let Screen::Pick(picker, frozen) = &self.screen else {
             return;
@@ -258,10 +264,7 @@ impl Overlay {
                 }
                 view.busy = false;
                 match result {
-                    Ok((document, Some(image))) => {
-                        view.screen = Screen::Edit(Box::new(Editor::new(document)));
-                        view.replace_preview(image, w, cx);
-                    }
+                    Ok((document, Some(image))) => view.edit(document, image, w, cx),
                     Ok((document, None)) => view.publish(document, Output::Both, w, cx),
                     Err(_) => {
                         view.error = Some("Could not prepare the selection. Try again.");
@@ -325,8 +328,7 @@ impl Overlay {
                         log::warn!("Exporting screenshot: {err}");
                         view.busy = false;
                         if let Some((image, document)) = recovery {
-                            view.screen = Screen::Edit(Box::new(Editor::new(document)));
-                            view.replace_preview(image, w, cx);
+                            view.edit(document, image, w, cx);
                         }
                         view.error = Some(if output == Output::Copy {
                             "Could not copy. Try again."

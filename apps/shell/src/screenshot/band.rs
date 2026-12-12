@@ -1,10 +1,7 @@
 // SPDX-License-Identifier: MIT
-use std::sync::Arc;
-
 use image::RgbaImage;
 use tiny_skia::Point;
 
-use super::document::{Mark, Picture, Shape};
 use crate::capture::PixelRect;
 
 #[derive(Clone, Copy)]
@@ -46,7 +43,7 @@ impl Band {
         }
     }
 
-    fn map(self, mut p: Point) -> Point {
+    pub(super) fn map(self, mut p: Point) -> Point {
         let n = if self.rows { &mut p.y } else { &mut p.x };
         let (start, len) = self.span();
         if *n >= start as f32 {
@@ -59,18 +56,10 @@ impl Band {
         p
     }
 
-    fn adjust(self, mark: &mut Mark) -> bool {
-        if matches!(mark.shape, Shape::Number(_) | Shape::Text { .. }) {
-            let (start, len) = self.span();
-            let n = if self.rows { mark.start.y } else { mark.start.x };
-            if !self.insert && (start as f32..(start + len) as f32).contains(&n) {
-                return false;
-            }
-            mark.translate(self.map(mark.start) - mark.start);
-        } else {
-            mark.transform(|p| self.map(p));
-        }
-        mark.drawable()
+    pub(super) fn removes(self, point: Point) -> bool {
+        let (start, len) = self.span();
+        let n = if self.rows { point.y } else { point.x };
+        !self.insert && (start as f32..(start + len) as f32).contains(&n)
     }
 }
 
@@ -81,7 +70,7 @@ pub(super) struct Grid {
 }
 
 impl Grid {
-    fn new(source: &RgbaImage) -> Self {
+    pub(super) fn new(source: &RgbaImage) -> Self {
         Self {
             columns: (0..source.width()).map(Some).collect(),
             rows: (0..source.height()).map(Some).collect(),
@@ -111,16 +100,13 @@ impl Grid {
         }
         image
     }
-}
 
-impl Picture {
-    pub(super) fn splice(&mut self, band: Band) -> bool {
+    pub(super) fn splice(&mut self, band: Band, crop: &mut PixelRect) -> bool {
         let (start, len) = band.span();
-        let grid = Arc::make_mut(self.grid.get_or_insert_with(|| Arc::new(Grid::new(&self.source))));
         let (indices, extent, cross) = if band.rows {
-            (&mut grid.rows, &mut self.crop.height, self.crop.width)
+            (&mut self.rows, &mut crop.height, crop.width)
         } else {
-            (&mut grid.columns, &mut self.crop.width, self.crop.height)
+            (&mut self.columns, &mut crop.width, crop.height)
         };
         if band.insert {
             if indices.len() + len as usize > 32_768 || u64::from(*extent + len) * u64::from(cross) > 64 * 1024 * 1024 {
@@ -132,7 +118,6 @@ impl Picture {
             indices.drain(start as usize..(start + len) as usize);
             *extent -= len;
         }
-        self.layers.retain_mut(|m| band.adjust(m));
         true
     }
 }

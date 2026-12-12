@@ -8,7 +8,7 @@ use tiny_skia::{
     ColorU8, FillRule, LineCap, LineJoin, Paint, Path, PathBuilder, Pixmap, PixmapMut, Point, Rect, Stroke, Transform,
 };
 
-use super::document::{Arrow, Mark, Picture, Shape, between};
+use super::document::{Arrow, Mark, Picture, Shape, Spotlight, between};
 
 impl Picture {
     pub(super) fn render(&self) -> Result<Arc<RgbaImage>> {
@@ -123,9 +123,13 @@ fn draw(canvas: &mut PixmapMut<'_>, mark: &Mark, offset: Point) -> Result<()> {
             let ink = paint(mark.color, alpha);
             let mut path = PathBuilder::new();
             path.move_to(a.x, a.y);
-            for point in points.iter().skip(1) {
-                let p = *point - offset;
-                path.line_to(p.x, p.y);
+            for pair in points.windows(2).skip(1) {
+                let p = pair[0] - offset;
+                let q = pair[1] - offset;
+                path.quad_to(p.x, p.y, p.x.midpoint(q.x), p.y.midpoint(q.y));
+            }
+            if points.len() > 1 {
+                path.line_to(b.x, b.y);
             }
             if points.len() == 1 {
                 if let Some(dot) = PathBuilder::from_circle(a.x, a.y, mark.thickness() / 2.) {
@@ -147,24 +151,26 @@ fn draw(canvas: &mut PixmapMut<'_>, mark: &Mark, offset: Point) -> Result<()> {
                 stroke(canvas, &path, &ink, mark.width);
             }
         }
-        Shape::Spotlight => {
+        Shape::Spotlight(style) => {
             let mut shadow = PathBuilder::new();
             shadow.push_rect(
                 Rect::from_xywh(0., 0., canvas.width() as f32, canvas.height() as f32).context("Empty image")?,
             );
-            shadow.push_oval(area()?);
+            let ring = spotlight(area()?, *style).context("Empty spotlight")?;
+            shadow.push_path(&ring);
             if let Some(path) = shadow.finish() {
                 canvas.fill_path(&path, &paint(0x080d12, 155), FillRule::EvenOdd, transform, None);
             }
-            if let Some(ring) = PathBuilder::from_oval(area()?) {
-                stroke(canvas, &ring, &ink, mark.width);
-            }
+            stroke(canvas, &ring, &ink, mark.width);
         }
-        Shape::Redact => {
-            let rect = area()?.round_out().context("Empty redaction")?.to_rect();
+        Shape::Redact { mosaic } => {
+            let bounds = area()?.round_out().context("Empty redaction")?;
             let mut black = paint(0, 255);
             black.anti_alias = false;
-            canvas.fill_rect(rect, &black, transform, None);
+            canvas.fill_rect(bounds.to_rect(), &black, transform, None);
+            if *mosaic {
+                mosaic_fill(canvas, bounds);
+            }
         }
         Shape::Number(number) => {
             if let Some(circle) = PathBuilder::from_circle(a.x, a.y, mark.radius()) {
@@ -217,6 +223,51 @@ fn draw(canvas: &mut PixmapMut<'_>, mark: &Mark, offset: Point) -> Result<()> {
         }
     }
     Ok(())
+}
+
+fn spotlight(rect: Rect, style: Spotlight) -> Option<Path> {
+    match style {
+        Spotlight::Ellipse => return PathBuilder::from_oval(rect),
+        Spotlight::Rectangle => return Some(PathBuilder::from_rect(rect)),
+        Spotlight::Rounded => {}
+    }
+    let r = (rect.width().min(rect.height()) / 4.).min(18.);
+    let (x, y, right, bottom) = (rect.left(), rect.top(), rect.right(), rect.bottom());
+    let mut path = PathBuilder::new();
+    path.move_to(x + r, y);
+    path.line_to(right - r, y);
+    path.quad_to(right, y, right, y + r);
+    path.line_to(right, bottom - r);
+    path.quad_to(right, bottom, right - r, bottom);
+    path.line_to(x + r, bottom);
+    path.quad_to(x, bottom, x, bottom - r);
+    path.line_to(x, y + r);
+    path.quad_to(x, y, x + r, y);
+    path.close();
+    path.finish()
+}
+
+fn mosaic_fill(canvas: &mut PixmapMut<'_>, bounds: tiny_skia::IntRect) {
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let left = bounds.left().max(0);
+    let top = bounds.top().max(0);
+    let right = bounds.right().min(canvas.width() as i32);
+    let bottom = bounds.bottom().min(canvas.height() as i32);
+    let width = canvas.width() as usize;
+    let pixels = canvas.pixels_mut();
+    for y in (top..bottom).step_by(10) {
+        for x in (left..right).step_by(10) {
+            let mut hasher = DefaultHasher::new();
+            (x - left, y - top).hash(&mut hasher);
+            let gray = 38 + (hasher.finish() % 110) as u8;
+            let ink = ColorU8::from_rgba(gray, gray, gray, 255).premultiply();
+            let count = 10.min(right - x) as usize;
+            for row in y..bottom.min(y + 10) {
+                let i = row as usize * width + x as usize;
+                pixels[i..i + count].fill(ink);
+            }
+        }
+    }
 }
 
 fn contrast(color: u32) -> u32 {

@@ -4,6 +4,7 @@ use std::{collections::VecDeque, sync::Arc};
 use image::RgbaImage;
 use tiny_skia::{Point, Rect};
 
+use super::band::{Band, Grid};
 use crate::capture::PixelRect;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -15,6 +16,14 @@ pub(super) enum Arrow {
     Double,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) enum Spotlight {
+    #[default]
+    Ellipse,
+    Rectangle,
+    Rounded,
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Shape {
     Arrow(Arrow),
@@ -23,8 +32,8 @@ pub(super) enum Shape {
     Highlighter(Arc<Vec<Point>>),
     Rectangle { filled: bool },
     Ellipse { filled: bool },
-    Redact,
-    Spotlight,
+    Redact { mosaic: bool },
+    Spotlight(Spotlight),
     Number(u32),
     Text { text: Arc<str>, pill: bool },
 }
@@ -120,7 +129,19 @@ impl Mark {
         }
     }
 
-    pub(super) fn transform(&mut self, map: impl Fn(Point) -> Point) {
+    fn splice(&mut self, band: Band) -> bool {
+        if matches!(self.shape, Shape::Number(_) | Shape::Text { .. }) {
+            if band.removes(self.start) {
+                return false;
+            }
+            self.translate(band.map(self.start) - self.start);
+        } else {
+            self.transform(|p| band.map(p));
+        }
+        self.drawable()
+    }
+
+    fn transform(&mut self, map: impl Fn(Point) -> Point) {
         self.start = map(self.start);
         self.end = map(self.end);
         if let Shape::Pen(points) | Shape::Highlighter(points) = &mut self.shape {
@@ -170,7 +191,7 @@ pub(super) struct Picture {
     pub source: Arc<RgbaImage>,
     pub crop: PixelRect,
     pub layers: Vec<Mark>,
-    pub grid: Option<Arc<super::band::Grid>>,
+    pub grid: Option<Arc<Grid>>,
 }
 
 impl Picture {
@@ -191,6 +212,15 @@ impl Picture {
 
     pub(super) fn hit(&self, point: Point, tolerance: f32) -> Option<usize> {
         self.layers.iter().rposition(|layer| layer.hit(point, tolerance))
+    }
+
+    pub(super) fn splice(&mut self, band: Band) -> bool {
+        let grid = self.grid.get_or_insert_with(|| Arc::new(Grid::new(&self.source)));
+        if !Arc::make_mut(grid).splice(band, &mut self.crop) {
+            return false;
+        }
+        self.layers.retain_mut(|mark| mark.splice(band));
+        true
     }
 
     pub(super) fn next_number(&self) -> u32 {

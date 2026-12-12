@@ -4,7 +4,7 @@ use tiny_skia::Point as Pt;
 
 use super::{
     Output, Overlay, Screen,
-    document::{Arrow, Shape},
+    document::{Arrow, Shape, Spotlight},
     editor::{COLORS, Editor, TOOLS, Tool, Viewport},
     input::{Action, window_size},
     picker::{Mode, Picker},
@@ -431,6 +431,12 @@ impl Overlay {
                 Tool::Ellipse | Tool::Rectangle if editor.filled => "Filled",
                 Tool::Text if editor.pill => "Text · Pill",
                 Tool::Cut if editor.insert => "Insert",
+                Tool::Redact if editor.mosaic => "Mosaic",
+                Tool::Spotlight => match editor.spotlight {
+                    Spotlight::Ellipse => "Oval",
+                    Spotlight::Rectangle => "Box",
+                    Spotlight::Rounded => "Rounded",
+                },
                 tool => TOOLS
                     .iter()
                     .find(|(t, _, _)| *t == tool)
@@ -618,6 +624,7 @@ fn shortcuts(edit: bool, size: Pt, p: Palette, cx: &mut Context<Overlay>) -> Div
             ("K · I", "Crop and sample color"),
             ("X · Ctrl+X", "Cut or insert a strip"),
             ("1–8", "Choose color"),
+            ("Repeat tool", "Cycle style or fill"),
             ("Shift · Alt", "Constrain or draw from center"),
             ("Alt+D", "Duplicate selected layer"),
             ("Delete", "Remove selected layer"),

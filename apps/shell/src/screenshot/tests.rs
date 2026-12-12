@@ -417,6 +417,29 @@ fn the_mouse_can_edit_undo_and_copy_from_a_compact_display(cx: &mut TestAppConte
             "{label}: {bounds:?}"
         );
     }
+    let top = ["Select", "Redo", "Shortcuts"]
+        .into_iter()
+        .map(|id| win.debug_bounds(id).unwrap().bottom())
+        .max()
+        .unwrap();
+    let bottom = ["Color 1", "Copy", "Copy and save"]
+        .into_iter()
+        .map(|id| win.debug_bounds(id).unwrap().top())
+        .min()
+        .unwrap();
+    win.update(|w, cx| {
+        let view = w.root::<Overlay>().unwrap().unwrap();
+        let Screen::Edit(e) = &view.read(cx).screen else {
+            panic!("not editing")
+        };
+        let viewport = e.viewport(super::input::window_size(w));
+        for (handle, _) in e.crop_handles(viewport) {
+            assert!(
+                px(handle.y - 5.) > top && px(handle.y + 5.) < bottom,
+                "handle {handle:?}, {top:?} to {bottom:?}"
+            );
+        }
+    });
     click(&mut win, "Redact");
     drag(&mut win, (210., 160.), (270., 240.));
     click(&mut win, "Undo");
@@ -596,4 +619,53 @@ fn the_shortcuts_card_can_be_closed_without_losing_a_selection(cx: &mut TestAppC
     let image = image::load_from_memory(&clipboard(cx)).unwrap().into_rgba8();
     assert_eq!(image.dimensions(), (340, 150));
     assert_eq!(*image.get_pixel(150, 50), Rgba([0, 0, 0, 0]));
+}
+
+#[test]
+fn mosaic_redaction_is_opaque_and_independent_of_the_hidden_content() {
+    let mut renders = Vec::new();
+    for base in [BASE, Rgba([0, 0, 0, 255])] {
+        let mut e = Editor::new(Document::new(Arc::new(RgbaImage::from_pixel(72, 64, base))));
+        e.choose(Tool::Redact);
+        draw(&mut e, Tool::Redact, Pt::from_xy(68.9, 45.2), Pt::from_xy(1.6, 3.2));
+        let result = e.picture().render().unwrap();
+        assert_ne!(result.get_pixel(2, 4), result.get_pixel(14, 4));
+        let mut mask = Vec::new();
+        for (x, y, pixel) in result.enumerate_pixels() {
+            if (1..69).contains(&x) && (3..46).contains(&y) {
+                assert_eq!(pixel[3], 255);
+                mask.push(*pixel);
+            } else {
+                assert_eq!(*pixel, base);
+            }
+        }
+        renders.push(mask);
+    }
+    assert_eq!(renders[0], renders[1]);
+}
+
+#[test]
+fn repeated_tool_shortcuts_cycle_the_shapes_and_preserve_the_lit_center() {
+    for tool in [Tool::Arrow, Tool::Rectangle, Tool::Ellipse, Tool::Spotlight] {
+        let count = match tool {
+            Tool::Spotlight => 3,
+            Tool::Arrow => 4,
+            _ => 2,
+        };
+        let mut frames = Vec::new();
+        for style in 0..count {
+            let mut e = editor();
+            for _ in 0..style {
+                e.choose(tool);
+            }
+            draw(&mut e, tool, Pt::from_xy(20., 20.), Pt::from_xy(140., 100.));
+            let frame = e.picture().render().unwrap();
+            if tool == Tool::Spotlight {
+                assert_eq!(*frame.get_pixel(80, 60), BASE);
+                assert_ne!(*frame.get_pixel(0, 0), BASE);
+            }
+            assert!(!frames.contains(&frame));
+            frames.push(frame);
+        }
+    }
 }
