@@ -1190,6 +1190,69 @@ fn a_directory_with_its_own_models_is_not_sent_through_the_choice_of_models() {
 }
 
 #[test]
+fn an_empty_catalog_keeps_the_terminal_on_the_selected_harness() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let lab = Lab::with_script(json!({"models": []}));
+    let program = lab.directory.join("agy");
+    fs::write(
+        &program,
+        "#!/bin/sh\nif [ \"$1\" = --version ]; then echo 1.5.29; exit 0; fi\nexec \"$STUB\" --script \"$SCRIPT\"\n",
+    )
+    .unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let added = lab.run(
+        &[
+            "harnesses",
+            "add",
+            "work",
+            "antigravity",
+            program.to_str().unwrap(),
+            "--env",
+            &format!("STUB={}", stub_harness()),
+            "--env",
+            &format!("SCRIPT={}", lab.directory.join("script.json").display()),
+        ],
+        "",
+    );
+    assert_eq!(added.status, 0, "{added:?}");
+    let listed = lab.run(&["models", "--harness", "work"], "");
+    assert_eq!(listed.status, 0, "{listed:?}");
+    assert!(listed.err.contains("crowbar-agent login --harness work"), "{listed:?}");
+    assert!(!listed.err.contains("free-models"), "{listed:?}");
+    let piped = lab.run(&["--harness", "work"], "1\nhello\n");
+    assert_eq!(piped.status, 1, "{piped:?}");
+    assert!(piped.err.contains("crowbar-agent login --harness work"), "{piped:?}");
+    assert!(!piped.err.contains("free-models"), "{piped:?}");
+    let (_keys, screen) = terminal();
+    let mut cmd = lab.agent(&["--harness", "work"]);
+    cmd.stdin(Stdio::from(screen));
+    let mut running = Running::start(cmd);
+    running.wait_for_err("crowbar-agent login --harness work");
+    assert_eq!(running.ended(), 1);
+    assert!(!running.err.lock().unwrap().contains("Choice [1/2]"));
+    assert_eq!(lab.run(&["free-models"], "").out, "Free hosted Models: off.\n");
+}
+
+#[test]
+fn a_changed_harness_cannot_take_a_choice_from_an_earlier_prompt() {
+    for choice in ["1", "2"] {
+        let lab = Lab::with_script(json!({"no_models_when_free_disabled": true}));
+        let (mut keys, screen) = terminal();
+        let mut cmd = lab.agent(&[]);
+        cmd.stdin(Stdio::from(screen));
+        let mut running = Running::start(cmd);
+        running.wait_for_err("Choice [1/2]: ");
+        let changed = lab.run(&["harnesses", "set", "opencode", "--name", "Other"], "");
+        assert_eq!(changed.status, 0, "{changed:?}");
+        writeln!(keys, "{choice}").unwrap();
+        running.wait_for_err("harness settings changed");
+        assert_eq!(running.ended(), 1);
+        assert_eq!(lab.run(&["free-models"], "").out, "Free hosted Models: off.\n");
+    }
+}
+
+#[test]
 fn choice_of_free_models_model_selection_and_login_work_from_the_terminal() {
     let lab = Lab::with_script(json!({
         "no_models_when_free_disabled": true,

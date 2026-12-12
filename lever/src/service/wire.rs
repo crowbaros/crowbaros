@@ -46,9 +46,6 @@ pub(super) const UNSAVED_MESSAGE: &str = "Lever could not save all of this turn.
 /// What a turn failed with when the database did not take the session the
 /// harness gave its thread.
 pub(super) const UNSAVED_SESSION_MESSAGE: &str = "Lever could not save this thread's session.";
-/// What Lever says when free hosted Models are off and no provider is signed in.
-pub(super) const NO_MODEL_MESSAGE: &str =
-    "No Model is available. Run `crowbar-agent free-models on` or `crowbar-agent login`.";
 /// The note a thread gets when its harness session could not be picked up
 /// again, and what Lever keeps as that note's source.
 pub(super) const NEW_SESSION_NOTE: &str = "The harness could not pick this thread's session up again. It began a new one, which has none of the turns before.";

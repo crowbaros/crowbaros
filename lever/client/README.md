@@ -68,11 +68,15 @@ crowbar-agent status                   # Lever's status, what works, and what wa
 - **Choosing Models before the first turn.** Until the person chooses, Lever
   starts OpenCode with its free hosted Models switched off, and a message with
   no signed-in provider is refused with the reason. Running `crowbar-agent`
-  interactively with no Models available offers the choice: enable OpenCode's
-  free hosted Models, or run `opencode auth login`. `crowbar-agent free-models
-  on|off` changes that choice later.
+  interactively on an OpenCode instance with no Models available and free
+  hosted Models off offers to enable them or sign in to a provider. Both
+  choices apply to that instance. If its settings change at the prompt,
+  run the command again. `crowbar-agent free-models --harness ID on|off`
+  changes that choice later. For another harness, an empty list points to
+  its own sign-in command or to Lever Settings.
 - **Sign-in stays with the harness.** `crowbar-agent login [--harness ID]` runs
-  the chosen harness instance's own sign-in command (OpenCode, Claude Code or Codex)
+  the chosen harness instance's own sign-in command (OpenCode, Claude Code,
+  Codex or Antigravity)
   with that instance's config folder directly in the terminal, then asks Lever
   to re-check instances and refresh Models. Lever holds no credential and relays
   none.

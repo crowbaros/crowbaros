@@ -278,7 +278,9 @@ historical behavior evidence, not a current Fedora workflow.
   shell. It sends messages and `stop` for the thread, streams the answer,
   each act, notes, desktop context, and stopped/failed/interrupted states,
   refuses a message with an explanation when no Model is available, and
-  shows when no harness is configured. Putting the drawer away stops nothing.
+  shows when no harness is configured. For an empty Model list, the drawer
+  suggests sign-in or free hosted Models only when the selected instance
+  offers that choice. Putting the drawer away stops nothing.
   A transient history-read failure preserves the selected thread. If the next
   send finds that turn still working, the client reads its history again and
   rejoins its events; it never sends the message a second time. A delayed

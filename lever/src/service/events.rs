@@ -5,9 +5,9 @@
 use super::slots::Held;
 use super::turns::TurnDispatch;
 use super::wire::{
-    ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, NO_MODEL_MESSAGE, PeerReply, ThreadChange,
-    TurnEnd, UNSAVED_MESSAGE, UNSAVED_SESSION_MESSAGE, commands_wire, default_cwd, efforts_reply, error_reply,
-    models_reply, store_failed, thread_moved, thread_updated, turn_ended, turn_failed,
+    ACTIVITY, Broadcast, Effects, NEW_SESSION_NOTE, NEW_SESSION_SOURCE, PeerReply, ThreadChange, TurnEnd,
+    UNSAVED_MESSAGE, UNSAVED_SESSION_MESSAGE, commands_wire, default_cwd, efforts_reply, error_reply, models_reply,
+    store_failed, thread_moved, thread_updated, turn_ended, turn_failed,
 };
 use super::{HarnessKey, Service};
 use crate::handoff;
@@ -802,11 +802,12 @@ impl Service {
                 default_model: None,
                 modes: Vec::new(),
             };
-            if let Some(inst_id) = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string())) {
-                let dir = self.thread_models_dir(thread_id, &inst_id);
-                self.apply_model_catalog(&inst_id, &dir, empty, true, log, &mut effects);
+            let instance = self.slot_instance_id(&HarnessKey::Thread(thread_id.to_string()));
+            if let Some(id) = instance.as_deref() {
+                let dir = self.thread_models_dir(thread_id, id);
+                self.apply_model_catalog(id, &dir, empty, true, log, &mut effects);
             }
-            NO_MODEL_MESSAGE.to_string()
+            self.no_model_message(instance.as_deref())
         } else {
             message
         };
@@ -818,7 +819,7 @@ impl Service {
             effects.broadcasts.extend(self.end_title_runs_for(thread_id, log));
             effects
                 .broadcasts
-                .extend(self.delete_record(thread_id, Some(NO_MODEL_MESSAGE), log).broadcasts);
+                .extend(self.delete_record(thread_id, Some(&display), log).broadcasts);
         }
         effects
     }

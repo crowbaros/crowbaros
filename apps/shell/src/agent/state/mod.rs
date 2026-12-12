@@ -1090,9 +1090,23 @@ impl AgentState {
     }
 
     pub(crate) fn report_no_models_available(&mut self) {
-        let harness = self.active_harness_name();
-        self.missing_model = Some(format!(
-            "No Model is available. Turn on {harness}'s free hosted Models or sign in to a provider."
-        ));
+        let target = self
+            .last_pick_instance()
+            .and_then(|id| self.instances.iter().find(|i| i.config.id == id))
+            .map(|i| &i.config);
+        let hint = match target {
+            Some(i) if i.can_enable_free_models() => {
+                format!("Turn on {}'s free hosted Models or sign in to a provider.", i.name)
+            }
+            Some(i) if i.kind.offers_signin() => {
+                format!(
+                    "Sign in to {} if needed, then refresh Models in Lever Settings.",
+                    i.name
+                )
+            }
+            Some(i) => format!("Check Models for {} in Lever Settings.", i.name),
+            None => "Check the harness in Lever Settings.".to_string(),
+        };
+        self.missing_model = Some(format!("No Model is available. {hint}"));
     }
 }

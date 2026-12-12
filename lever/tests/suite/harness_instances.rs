@@ -1571,6 +1571,37 @@ fn antigravity_preserves_other_session_and_startup_errors() {
 }
 
 #[test]
+fn an_empty_catalog_names_the_target_on_a_failed_first_turn_and_a_cached_refusal() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({"new_session_error": {"code": -32603, "message": "No models are available"}}),
+    );
+    let mut lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    let request = json!({"op": "send", "instance": "work", "text": "hello", "cwd": dir.0});
+    let sent = ask_lever(&mut peer, request.clone());
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    let failed = events.last().unwrap();
+    assert_eq!(failed["event"], "failed", "{failed}");
+    let message = failed["message"].as_str().unwrap();
+    assert!(message.contains("crowbar-agent login --harness work"), "{message}");
+    assert!(!message.contains("free-models"), "{message}");
+    let deleted = read_until(&mut peer, |f| f["event"] == "deleted");
+    assert_eq!(deleted["warning"], message);
+    let models = ask_lever(&mut peer, json!({"op": "models", "instance": "work", "cwd": dir.0}));
+    assert_eq!(models["models"], json!([]), "{models}");
+    let refused = ask_lever(&mut peer, request);
+    assert_eq!(refused["code"], "no-model", "{refused}");
+    assert_eq!(refused["message"], message);
+    assert_eq!(ask_lever(&mut peer, json!({"op": "list"}))["threads"], json!([]));
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn antigravity_uses_its_profile_and_translates_modes_in_both_directions() {
     let dir = TempDir::new();
     let script = write_script(

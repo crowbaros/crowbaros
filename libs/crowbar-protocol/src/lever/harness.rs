@@ -396,7 +396,27 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
     expand_tilde_from(raw, std::env::var_os("HOME").as_deref())
 }
 
+/// Terminal guidance for the instance whose Model list is empty.
+pub fn model_setup_hint(target: Option<&HarnessInstanceConfig>) -> String {
+    let Some(target) = target.filter(|i| i.enabled && is_valid_instance_id(&i.id)) else {
+        return "Check the harness in Lever Settings.".into();
+    };
+    let id = &target.id;
+    if target.can_enable_free_models() {
+        format!("Run `crowbar-agent free-models --harness {id} on` or `crowbar-agent login --harness {id}`.")
+    } else if target.kind.offers_signin() {
+        format!("If needed, sign in with `crowbar-agent login --harness {id}`.")
+    } else {
+        format!("Check Models for {id} in Lever Settings.")
+    }
+}
+
 impl HarnessInstanceConfig {
+    /// Whether this instance can turn on free hosted Models.
+    pub fn can_enable_free_models(&self) -> bool {
+        self.enabled && self.kind.supports_free_hosted_models() && !self.free_hosted_models
+    }
+
     pub fn validate_launch(&self) -> Result<(), String> {
         if self.kind == HarnessKind::Antigravity {
             if self.env.contains_key("GEMINI_HOME")

@@ -6762,6 +6762,41 @@ fn move_tightens_mode_uses_current_mode_after_explicit_mode_change_on_pending_mo
 }
 
 #[test]
+fn a_missing_model_points_to_the_selected_harness_even_with_opencode_first() {
+    let mut state = AgentState::new(true);
+    state.set_connected_for_test(true);
+    state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![
+                harness_instance("other", "opencode", "Other"),
+                harness_instance("work", "antigravity", "Work"),
+                harness_instance("local", "acp", "Local"),
+            ],
+            ..Default::default()
+        }),
+        true,
+    );
+    for (id, message) in [
+        (
+            "work",
+            "No Model is available. Sign in to Work if needed, then refresh Models in Lever Settings.",
+        ),
+        (
+            "local",
+            "No Model is available. Check Models for Local in Lever Settings.",
+        ),
+        (
+            "other",
+            "No Model is available. Turn on Other's free hosted Models or sign in to a provider.",
+        ),
+    ] {
+        state.pick_instance_model(id, "one");
+        state.report_no_models_available();
+        assert_eq!(state.missing_model(), Some(message));
+    }
+}
+
+#[test]
 fn the_drawer_does_not_show_full_access_for_an_antigravity_draft() {
     let mut state = AgentState::new(true);
     state.set_connected_for_test(true);
