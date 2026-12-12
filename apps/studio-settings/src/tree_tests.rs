@@ -293,7 +293,7 @@ mod tests {
             &paths,
             &crowbar_actions::appearance::AppearancePreferences::default(),
             &None,
-            false,
+            crowbar_actions::appearance::BuiltinSelection::Unchanged,
             &NoAnimations,
         )
         .expect("seed saved appearance preferences");

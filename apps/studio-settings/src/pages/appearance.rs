@@ -5,11 +5,10 @@ use crate::Settings;
 use crate::pages::common::{tab_focus, toggled};
 use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::{self, Palette};
+use crowbar_actions::ActionError;
 use crowbar_actions::appearance::{
-    self, AppearancePaths, AppearancePreferences as Preferences, NoAnimations, SaveResult, Theme, Wallpaper,
+    self, AppearancePaths, AppearancePreferences as Preferences, BuiltinSelection, NoAnimations, Theme, Wallpaper,
 };
-use crowbar_actions::watch::AppearanceSnapshot;
-use crowbar_theme::ActiveTheme;
 use crowbar_theme::store::{ShellAssetName, builtin_background_path};
 use crowbar_ui::{divider, toggle_pill};
 use gpui::{Context, Div, FocusHandle, FontWeight, ObjectFit, Role, Stateful, Window, div, img, prelude::*, px, rgb};
@@ -24,13 +23,40 @@ pub(crate) struct AppearanceState {
     pub(crate) paths: AppearancePaths,
     pub(crate) saved: Option<Preferences>,
     pub(crate) draft: Preferences,
-    pub(crate) builtin_wallpaper_selected: bool,
-    pub(crate) live_theme: ActiveTheme,
+    selection: BuiltinSelection,
+    live_theme: theme::LiveTheme,
     pub(crate) previewing: bool,
     pub(crate) load_error: bool,
     pub(crate) error: Option<String>,
     pub(crate) busy: bool,
     pub(crate) status: String,
+}
+
+struct PendingSave {
+    paths: AppearancePaths,
+    expected: Option<Preferences>,
+    draft: Preferences,
+    selection: BuiltinSelection,
+}
+
+struct SavedAppearance {
+    draft: Preferences,
+    live_theme: theme::LiveTheme,
+    custom_wallpaper_warning: Option<String>,
+    theme_sync_warning: Option<String>,
+}
+
+impl PendingSave {
+    fn run(self) -> Result<SavedAppearance, String> {
+        let saved = appearance::save_checked(&self.paths, &self.draft, &self.expected, self.selection, &NoAnimations)
+            .map_err(|e| e.message)?;
+        Ok(SavedAppearance {
+            draft: self.draft,
+            live_theme: theme::LiveTheme::from_active(&self.paths, saved.active_theme),
+            custom_wallpaper_warning: saved.custom_wallpaper_warning,
+            theme_sync_warning: saved.theme_sync_warning,
+        })
+    }
 }
 
 impl AppearanceState {
@@ -39,12 +65,12 @@ impl AppearanceState {
         let error = loaded.as_ref().err().map(|e| e.message.clone());
         let saved = loaded.unwrap_or_default();
         let draft = saved.clone().unwrap_or_default();
-        let live_theme = appearance::load_active_theme(&paths);
+        let live_theme = theme::LiveTheme::from_active(&paths, appearance::load_active_theme(&paths));
         Self {
             paths,
             saved,
             draft,
-            builtin_wallpaper_selected: false,
+            selection: BuiltinSelection::Unchanged,
             live_theme,
             previewing: false,
             load_error: error.is_some(),
@@ -55,15 +81,18 @@ impl AppearanceState {
     }
 
     pub(crate) fn active_palette(&self) -> Palette {
-        theme::resolve_palette(&self.live_theme, &self.draft, self.previewing)
+        self.live_theme.resolve(
+            self.previewing.then_some(&self.draft),
+            self.selection != BuiltinSelection::Unchanged,
+        )
     }
 
     pub(crate) fn dirty(&self) -> bool {
-        self.builtin_wallpaper_selected || self.saved.as_ref() != Some(&self.draft)
+        self.selection != BuiltinSelection::Unchanged || self.saved.as_ref() != Some(&self.draft)
     }
 
     pub(crate) fn has_unsaved_edits(&self) -> bool {
-        self.builtin_wallpaper_selected || (self.dirty() && self.draft != self.saved.clone().unwrap_or_default())
+        self.selection != BuiltinSelection::Unchanged || self.draft != self.saved.clone().unwrap_or_default()
     }
 
     pub(crate) fn can_save(&self) -> bool {
@@ -75,6 +104,13 @@ impl AppearanceState {
             return false;
         }
         self.draft.theme = theme;
+        if self.selection != BuiltinSelection::Wallpaper {
+            self.selection = if self.live_theme.id == theme.theme_id() {
+                BuiltinSelection::Unchanged
+            } else {
+                BuiltinSelection::Theme
+            };
+        }
         self.mark_changed();
         true
     }
@@ -84,7 +120,7 @@ impl AppearanceState {
             return false;
         }
         self.draft.wallpaper = wallpaper;
-        self.builtin_wallpaper_selected = true;
+        self.selection = BuiltinSelection::Wallpaper;
         self.mark_changed();
         true
     }
@@ -115,34 +151,34 @@ impl AppearanceState {
         }
     }
 
-    pub(crate) fn begin_save(&mut self) -> Option<(AppearancePaths, Option<Preferences>, Preferences, bool)> {
+    fn begin_save(&mut self) -> Option<PendingSave> {
         if !self.can_save() {
             return None;
         }
         self.busy = true;
         self.error = None;
         self.status = "Saving…".into();
-        Some((
-            self.paths.clone(),
-            self.saved.clone(),
-            self.draft.clone(),
-            self.builtin_wallpaper_selected,
-        ))
+        Some(PendingSave {
+            paths: self.paths.clone(),
+            expected: self.saved.clone(),
+            draft: self.draft.clone(),
+            selection: self.selection,
+        })
     }
 
-    pub(crate) fn finish_save(&mut self, draft: Preferences, result: Result<SaveResult, String>) -> bool {
+    fn finish_save(&mut self, result: Result<SavedAppearance, String>) -> bool {
         self.busy = false;
         match result {
             Ok(saved) => {
-                self.live_theme = saved.active_theme;
+                self.live_theme = saved.live_theme;
                 self.previewing = false;
-                self.saved = Some(draft);
+                self.saved = Some(saved.draft);
                 if let Some(ref warning) = saved.theme_sync_warning {
                     log::warn!("STUDIO event=theme-sync-failed {warning}");
                 }
                 match (saved.custom_wallpaper_warning, saved.theme_sync_warning) {
                     (None, None) => {
-                        self.builtin_wallpaper_selected = false;
+                        self.selection = BuiltinSelection::Unchanged;
                         self.status = "Saved.".into();
                     }
                     (Some(wallpaper_warn), None) => {
@@ -150,7 +186,7 @@ impl AppearanceState {
                         self.status = "Appearance saved; wallpaper unchanged.".into();
                     }
                     (None, Some(theme_warn)) => {
-                        self.builtin_wallpaper_selected = false;
+                        self.selection = BuiltinSelection::Unchanged;
                         self.error = Some(theme_warn);
                         self.status = "Appearance saved; theme files not synced.".into();
                     }
@@ -174,7 +210,7 @@ impl AppearanceState {
             return false;
         }
         self.draft = self.saved.clone().unwrap_or_default();
-        self.builtin_wallpaper_selected = false;
+        self.selection = BuiltinSelection::Unchanged;
         self.previewing = false;
         self.status = "Preview reset.".into();
         if !self.load_error {
@@ -191,8 +227,9 @@ impl AppearanceState {
             Ok(saved) => {
                 self.saved = saved;
                 self.draft = self.saved.clone().unwrap_or_default();
-                self.builtin_wallpaper_selected = false;
-                self.live_theme = appearance::load_active_theme(&self.paths);
+                self.selection = BuiltinSelection::Unchanged;
+                self.live_theme =
+                    theme::LiveTheme::from_active(&self.paths, appearance::load_active_theme(&self.paths));
                 self.previewing = false;
                 self.error = None;
                 self.load_error = false;
@@ -212,13 +249,12 @@ impl AppearanceState {
     /// or the Agent).
     pub(crate) fn apply_external_snapshot(
         &mut self,
-        snapshot: AppearanceSnapshot,
-        appearance_unsaved: bool,
-        any_busy: bool,
+        preferences: Result<Option<Preferences>, ActionError>,
+        live_theme: theme::LiveTheme,
     ) {
-        self.live_theme = snapshot.active_theme;
-        if !self.previewing && !appearance_unsaved && !any_busy {
-            match snapshot.preferences {
+        self.live_theme = live_theme;
+        if !self.previewing && !self.has_unsaved_edits() && !self.busy {
+            match preferences {
                 Ok(reloaded) => {
                     let changed = reloaded != self.saved;
                     self.saved = reloaded;
@@ -316,7 +352,8 @@ impl AppearancePage {
         window: &Window,
         cx: &Context<Settings>,
     ) -> Stateful<Div> {
-        let selected = self.state.draft.theme == theme;
+        let selected = self.state.draft.theme == theme
+            && (self.state.selection != BuiltinSelection::Unchanged || self.state.live_theme.id == theme.theme_id());
         let preview = theme::palette_for_preferences(&Preferences {
             theme,
             studio: self.state.draft.studio,
@@ -560,20 +597,17 @@ impl SettingsPage for AppearancePage {
     }
 
     fn save(&mut self, cx: &mut Context<Settings>) -> bool {
-        let Some((paths, expected, draft, builtin_wallpaper_selected)) = self.state.begin_save() else {
+        let Some(save) = self.state.begin_save() else {
             return false;
         };
         cx.notify();
-        let task = cx.background_executor().spawn(async move {
-            let result = appearance::save_checked(&paths, &draft, &expected, builtin_wallpaper_selected, &NoAnimations)
-                .map_err(|e| e.message);
-            (draft, result)
-        });
+        let task = cx.background_executor().spawn(async move { save.run() });
         cx.spawn(async move |this, cx| {
-            let (draft, result) = task.await;
+            let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 match &result {
-                    Ok(_) => {
+                    Ok(saved) => {
+                        let draft = &saved.draft;
                         log::info!(
                             "STUDIO event=saved theme={:?} studio={} reduced_motion={} wallpaper={:?}",
                             draft.theme,
@@ -586,7 +620,7 @@ impl SettingsPage for AppearancePage {
                         log::warn!("STUDIO event=save-failed {error}");
                     }
                 }
-                if this.pages.appearance.state.finish_save(draft, result) {
+                if this.pages.appearance.state.finish_save(result) {
                     this.close_guard.keep_editing();
                 }
                 cx.notify();
@@ -817,6 +851,7 @@ mod tests {
 
         assert!(state.select_theme(Theme::Light));
         assert!(state.previewing);
+        assert!(!state.active_palette().is_dark);
         assert!(state.has_unsaved_edits());
         assert_eq!(state.footer_status(), "Preview · not saved");
 
@@ -833,14 +868,11 @@ mod tests {
         assert!(state.select_theme(Theme::WarmPaper));
         assert!(state.select_wallpaper(Wallpaper::Nightwatch));
 
-        let (paths, expected, draft, builtin_selected) = state.begin_save().unwrap();
+        let save = state.begin_save().unwrap();
         assert!(state.busy);
         assert!(!state.select_theme(Theme::Light), "edits locked while saving");
 
-        let motion = NoAnimations;
-        let result =
-            appearance::save_checked(&paths, &draft, &expected, builtin_selected, &motion).map_err(|e| e.message);
-        assert!(state.finish_save(draft, result));
+        assert!(state.finish_save(save.run()));
         assert!(!state.busy);
         assert!(!state.dirty());
         assert!(!state.has_unsaved_edits());
@@ -851,6 +883,72 @@ mod tests {
         assert!(state.reload());
         assert_eq!(state.draft.theme, Theme::WarmPaper);
         assert_eq!(state.footer_status(), "Reloaded saved preferences.");
+    }
+
+    #[test]
+    fn explicitly_selecting_dark_replaces_a_different_dark_theme() {
+        let fx = TempAppearance::new("select-dark");
+        let store = fx.paths.theme_store();
+        store.apply_theme("tokyo-night", None, Some(false)).unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.select_theme(Theme::Dark));
+        assert!(state.can_save());
+        assert!(state.has_unsaved_edits());
+        assert_eq!(state.active_palette().canvas, 0x080d12);
+        assert!(state.undo());
+        assert_eq!(state.active_palette().canvas, 0x1a1b26);
+        assert!(!state.has_unsaved_edits());
+        assert!(state.select_theme(Theme::Dark));
+        assert!(state.toggle_reduced_motion());
+        save_and_reload(&mut state);
+        assert_eq!(store.load_active().theme_id, "nullkeel-dark");
+    }
+
+    #[test]
+    fn motion_and_studio_edits_preview_and_keep_the_installed_theme() {
+        let fx = TempAppearance::new("custom-preview");
+        let store = fx.paths.theme_store();
+        let backgrounds = [Wallpaper::Nightwatch, Wallpaper::QuietSignal].map(|w| wallpaper_path(w).unwrap());
+        let theme = store
+            .save_custom_theme(
+                "Harbor",
+                crowbar_theme::builtin::nord().colors,
+                crowbar_theme::Appearance::Dark,
+                &backgrounds,
+            )
+            .unwrap();
+        let active = store
+            .apply_theme(&theme.id, Some(&theme.backgrounds[1]), Some(false))
+            .unwrap();
+        let palette = Palette::from_theme(&theme);
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.toggle_reduced_motion());
+        assert_eq!(state.active_palette(), palette);
+        save_and_reload(&mut state);
+        assert!(!state.draft.reduced_motion);
+        assert_eq!(store.load_active(), active);
+
+        assert!(state.toggle_studio());
+        assert_eq!(state.active_palette(), Palette::studio_neutral());
+        save_and_reload(&mut state);
+        assert!(state.draft.studio);
+        assert_eq!(store.load_active().theme_id, theme.id);
+        assert!(state.toggle_studio());
+        assert_eq!(state.active_palette(), palette);
+        save_and_reload(&mut state);
+        let restored = store.load_active();
+        assert_eq!(restored.theme_id, theme.id);
+        assert_eq!(restored.colors, theme.colors);
+        assert_eq!(restored.background, active.background);
+        assert!(!restored.studio);
+        assert!(!state.draft.reduced_motion);
+    }
+
+    fn save_and_reload(state: &mut AppearanceState) {
+        let save = state.begin_save().unwrap();
+        assert!(state.finish_save(save.run()));
+        assert!(state.error.is_none());
+        assert!(state.reload());
     }
 
     #[test]
@@ -873,7 +971,10 @@ mod tests {
         let snapshot = rx
             .recv_timeout(Duration::from_secs(2))
             .expect("watcher should deliver external appearance change");
-        state.apply_external_snapshot(snapshot, false, false);
+        state.apply_external_snapshot(
+            snapshot.preferences,
+            theme::LiveTheme::from_active(&fx.paths, snapshot.active_theme),
+        );
         assert_eq!(state.draft.theme, Theme::Light);
         assert_eq!(state.draft.wallpaper, Wallpaper::QuietSignal);
         assert!(!state.draft.reduced_motion);
@@ -891,10 +992,8 @@ mod tests {
         assert!(state.select_theme(Theme::Light));
         assert!(state.select_wallpaper(Wallpaper::Nightwatch));
         assert!(state.toggle_reduced_motion());
-        let (paths, expected, draft, builtin_selected) = state.begin_save().unwrap();
-        let motion = NoAnimations;
-        let res = appearance::save_checked(&paths, &draft, &expected, builtin_selected, &motion).map_err(|e| e.message);
-        assert!(state.finish_save(draft, res));
+        let save = state.begin_save().unwrap();
+        assert!(state.finish_save(save.run()));
 
         appearance::set(
             &fx_cli.paths,
@@ -926,29 +1025,24 @@ mod tests {
 
         let mut state = AppearanceState::load(fx.paths.clone());
         assert!(state.select_theme(Theme::Light));
-        let (paths, expected, draft, builtin_selected) = state.begin_save().unwrap();
-        let motion = NoAnimations;
-        let res = appearance::save_checked(&paths, &draft, &expected, builtin_selected, &motion).map_err(|e| e.message);
-        assert!(state.finish_save(draft.clone(), res));
+        let save = state.begin_save().unwrap();
+        let draft = save.draft.clone();
+        assert!(state.finish_save(save.run()));
         assert_eq!(state.saved, Some(draft.clone()));
         assert!(!state.has_unsaved_edits());
         assert!(state.error.is_some());
 
-        let echo = crowbar_actions::watch::AppearanceSnapshot {
-            preferences: Ok(Some(draft.clone())),
-            appearance: Ok(crowbar_actions::appearance::Appearance::from_preferences(&draft, false)),
-            active_theme: appearance::load_active_theme(&fx.paths),
-        };
-        state.apply_external_snapshot(echo, false, false);
+        let live = theme::LiveTheme::from_active(&fx.paths, appearance::load_active_theme(&fx.paths));
+        state.apply_external_snapshot(Ok(Some(draft)), live);
         assert!(
             state.error.is_some(),
             "watcher self-echo must not clear post-commit warning banner"
         );
 
         assert!(state.select_theme(Theme::WarmPaper));
-        let (paths2, expected2, draft2, builtin2) = state.begin_save().unwrap();
-        let res2 = appearance::save_checked(&paths2, &draft2, &expected2, builtin2, &motion).map_err(|e| e.message);
-        assert!(state.finish_save(draft2.clone(), res2));
+        let next = state.begin_save().unwrap();
+        let draft2 = next.draft.clone();
+        assert!(state.finish_save(next.run()));
         assert_eq!(state.saved, Some(draft2));
         assert!(!state.has_unsaved_edits());
     }

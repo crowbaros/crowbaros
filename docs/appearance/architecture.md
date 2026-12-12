@@ -12,8 +12,8 @@ only three built-in choices. Two different dark themes can compare equal.
 
 The [Settings save](../../apps/studio-settings/src/pages/appearance.rs)
 uses [`save_checked`](../../libs/crowbar-actions/src/appearance/store.rs)
-with built-in synchronization. An edit to reduced motion can replace a
-custom palette. [Catalog apply](../../libs/crowbar-actions/src/appearance/themes.rs)
+to distinguish an explicit built-in selection from a motion or Studio Mode
+edit. [Catalog apply](../../libs/crowbar-actions/src/appearance/themes.rs)
 operates outside that lock. [Viewer](../../apps/viewer/src/wallpaper.rs)
 and catalog apply both populate `wallpaper.rgba`. Its presence alone
 does not establish who chose the picture.

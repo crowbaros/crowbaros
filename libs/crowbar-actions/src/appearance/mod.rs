@@ -11,7 +11,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub use store::{get, load_active_theme, load_preferences, save_checked, set, set_with_motion};
+pub use store::{BuiltinSelection, get, load_active_theme, load_preferences, save_checked, set, set_with_motion};
 pub use themes::{apply_theme, cycle_background};
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceGetArgs, AppearancePaths, AppearancePreferences,

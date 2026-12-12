@@ -63,6 +63,18 @@ enum ThemeSyncMode {
     SkipIfPresent,
 }
 
+impl ThemeSyncMode {
+    fn for_edit(builtin_selected: bool, studio_changed: bool) -> Self {
+        if builtin_selected {
+            Self::ApplyBuiltin
+        } else if studio_changed {
+            Self::PreserveCustomTheme
+        } else {
+            Self::SkipIfPresent
+        }
+    }
+}
+
 /// Apply a partial appearance update (`appearance set`) with an explicit
 /// [`Motion`] adapter.
 pub fn set_with_motion(
@@ -76,13 +88,7 @@ pub fn set_with_motion(
         ));
     }
     let clear_custom_wallpaper = args.wallpaper.is_some();
-    let theme_sync = if args.theme.is_some() || args.wallpaper.is_some() {
-        ThemeSyncMode::ApplyBuiltin
-    } else if args.studio.is_some() {
-        ThemeSyncMode::PreserveCustomTheme
-    } else {
-        ThemeSyncMode::SkipIfPresent
-    };
+    let theme_sync = ThemeSyncMode::for_edit(args.theme.is_some() || clear_custom_wallpaper, args.studio.is_some());
     commit_preferences(
         paths,
         None,
@@ -108,24 +114,43 @@ pub fn set_with_motion(
     )
 }
 
+/// An explicit built-in choice can replace an installed theme even when
+/// the saved appearance category and wallpaper name stay the same.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BuiltinSelection {
+    #[default]
+    Unchanged,
+    Theme,
+    Wallpaper,
+}
+
 /// Save a complete [`AppearancePreferences`] draft with optimistic concurrency
 /// checking against `expected` (used by Studio Settings' explicit Save/Undo).
 pub fn save_checked(
     paths: &AppearancePaths,
     draft: &AppearancePreferences,
     expected: &Option<AppearancePreferences>,
-    clear_custom_wallpaper: bool,
+    selection: BuiltinSelection,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, ActionError> {
     if draft.schema_version != APPEARANCE_SCHEMA_VERSION {
         return Err(ActionError::invalid_input("Unsupported settings version."));
     }
+    let theme_sync = match expected {
+        Some(saved) => ThemeSyncMode::for_edit(
+            selection != BuiltinSelection::Unchanged
+                || saved.theme != draft.theme
+                || saved.wallpaper != draft.wallpaper,
+            saved.studio != draft.studio,
+        ),
+        None => ThemeSyncMode::ApplyBuiltin,
+    };
     commit_preferences(
         paths,
         Some(expected),
         |_| draft.clone(),
-        clear_custom_wallpaper,
-        ThemeSyncMode::ApplyBuiltin,
+        selection == BuiltinSelection::Wallpaper,
+        theme_sync,
         motion,
     )
 }

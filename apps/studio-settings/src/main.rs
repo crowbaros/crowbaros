@@ -53,34 +53,31 @@ impl Settings {
     fn new(paths: AppearancePaths, backends: Backends, window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.set_window_title("Studio Settings");
         let (tx, rx) = async_channel::unbounded();
-        let watch_handle =
-            match AppearanceWatcher::spawn_with(paths.clone(), move |snapshot| tx.send_blocking(snapshot).is_ok()) {
-                Ok(handle) => {
-                    cx.spawn(async move |this, cx| {
-                        while let Ok(snapshot) = rx.recv().await {
-                            let updated = this.update(cx, |this, cx| {
-                                let appearance_unsaved = this.pages.appearance.state.has_unsaved_edits();
-                                let appearance_busy = this.pages.appearance.state.busy;
-                                this.pages.appearance.state.apply_external_snapshot(
-                                    snapshot,
-                                    appearance_unsaved,
-                                    appearance_busy,
-                                );
-                                cx.notify();
-                            });
-                            if updated.is_err() {
-                                break;
-                            }
+        let watch_paths = paths.clone();
+        let watch_handle = match AppearanceWatcher::spawn_with(paths.clone(), move |snapshot| {
+            let live = theme::LiveTheme::from_active(&watch_paths, snapshot.active_theme);
+            tx.send_blocking((snapshot.preferences, live)).is_ok()
+        }) {
+            Ok(handle) => {
+                cx.spawn(async move |this, cx| {
+                    while let Ok((preferences, live)) = rx.recv().await {
+                        let updated = this.update(cx, |this, cx| {
+                            this.pages.appearance.state.apply_external_snapshot(preferences, live);
+                            cx.notify();
+                        });
+                        if updated.is_err() {
+                            break;
                         }
-                    })
-                    .detach();
-                    Some(handle)
-                }
-                Err(err) => {
-                    log::warn!("STUDIO event=appearance-watch-failed {err}");
-                    None
-                }
-            };
+                    }
+                })
+                .detach();
+                Some(handle)
+            }
+            Err(err) => {
+                log::warn!("STUDIO event=appearance-watch-failed {err}");
+                None
+            }
+        };
         let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
         let (input_tx, input_rx) = async_channel::unbounded();
         let input_watch_handle =

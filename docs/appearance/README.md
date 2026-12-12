@@ -33,12 +33,12 @@ The [theme library](../../libs/crowbar-theme/README.md) and
 an image and saves a theme. The [shell](../../apps/shell/README.md) can
 switch installed themes and cycle backgrounds. [Studio Settings](../../apps/studio-settings/README.md)
 and the [appearance actions](../../libs/crowbar-actions/src/describe/settings.rs)
-can name only Dark, Light and Warm Paper. The two ways to save can disagree
-even when the person only changes reduced motion.
+can name only Dark, Light and Warm Paper. Studio Settings keeps other
+installed themes through reduced motion edits and Studio Mode.
 
-Start by keeping a custom theme intact through that save. Then make all
-callers agree on its identity, allow a temporary preview and prove that
-Undo survives a restart. The [first acceptance journey](roadmap.md#1-foundation)
+The next steps are to make all callers agree on the theme's identity,
+allow a temporary preview and prove that Undo survives a restart.
+The [first acceptance journey](roadmap.md#1-foundation)
 ties those changes together. The rest of these pages describe the target.
 Proposed commands, manifest fields and shortcuts need implementation before use.
 

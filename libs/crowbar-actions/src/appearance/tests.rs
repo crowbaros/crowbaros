@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::BuiltinSelection::Unchanged;
 use super::*;
 use crate::error::ErrorKind;
 use std::cell::Cell;
@@ -247,7 +248,7 @@ fn failed_motion_leaves_disk_unchanged_and_optimistic_conflict_is_reported() {
         reduced: Cell::new(true),
         fail: true,
     };
-    let err = save_checked(&fx.paths, &AppearancePreferences::default(), &None, false, &failing).unwrap_err();
+    let err = save_checked(&fx.paths, &AppearancePreferences::default(), &None, Unchanged, &failing).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Unavailable);
     assert!(!fx.paths.appearance_path().exists());
 
@@ -256,14 +257,14 @@ fn failed_motion_leaves_disk_unchanged_and_optimistic_conflict_is_reported() {
         fail: false,
     };
     let first = AppearancePreferences::default();
-    save_checked(&fx.paths, &first, &None, false, &ok_motion).unwrap();
+    save_checked(&fx.paths, &first, &None, Unchanged, &ok_motion).unwrap();
     assert!(ok_motion.reduced.get());
 
     let second = AppearancePreferences {
         theme: Theme::Light,
         ..first.clone()
     };
-    let err = save_checked(&fx.paths, &second, &None, false, &ok_motion).unwrap_err();
+    let err = save_checked(&fx.paths, &second, &None, Unchanged, &ok_motion).unwrap_err();
     assert_eq!(err.kind, ErrorKind::Conflict);
     assert_eq!(load_preferences(&fx.paths).unwrap(), Some(first));
 }
@@ -294,7 +295,7 @@ fn failed_rename_restores_previous_motion() {
         reduced: Cell::new(false),
         calls: Cell::new(0),
     };
-    let err = save_checked(&fx.paths, &AppearancePreferences::default(), &None, false, &motion).unwrap_err();
+    let err = save_checked(&fx.paths, &AppearancePreferences::default(), &None, Unchanged, &motion).unwrap_err();
     assert!(err.message.contains("motion was restored"));
     assert!(!motion.reduced.get());
     assert_eq!(motion.calls.get(), 2);
@@ -307,7 +308,7 @@ fn a_save_with_expected_preferences_waits_out_a_brief_hold_on_the_lock() {
         theme: Theme::Light,
         ..AppearancePreferences::default()
     };
-    save_checked(&fx.paths, &first, &None, false, &NoAnimations).unwrap();
+    save_checked(&fx.paths, &first, &None, Unchanged, &NoAnimations).unwrap();
 
     let held = OpenOptions::new()
         .read(true)
@@ -324,7 +325,7 @@ fn a_save_with_expected_preferences_waits_out_a_brief_hold_on_the_lock() {
         theme: Theme::WarmPaper,
         ..first.clone()
     };
-    let saved = save_checked(&fx.paths, &second, &Some(first), false, &NoAnimations).unwrap();
+    let saved = save_checked(&fx.paths, &second, &Some(first), Unchanged, &NoAnimations).unwrap();
     release.join().unwrap();
     assert_eq!(saved.appearance.theme, Theme::WarmPaper);
 }
@@ -339,7 +340,7 @@ fn theme_sync_failure_after_commit_returns_ok_with_warning_and_allows_subsequent
         theme: Theme::Light,
         ..AppearancePreferences::default()
     };
-    let saved = save_checked(&fx.paths, &first, &None, false, &NoAnimations).unwrap();
+    let saved = save_checked(&fx.paths, &first, &None, Unchanged, &NoAnimations).unwrap();
     assert_eq!(saved.appearance.theme, Theme::Light);
     assert!(saved.theme_sync_warning.is_some());
     assert_eq!(load_preferences(&fx.paths).unwrap(), Some(first.clone()));
@@ -348,7 +349,7 @@ fn theme_sync_failure_after_commit_returns_ok_with_warning_and_allows_subsequent
         theme: Theme::WarmPaper,
         ..first.clone()
     };
-    let saved2 = save_checked(&fx.paths, &second, &Some(first), false, &NoAnimations).unwrap();
+    let saved2 = save_checked(&fx.paths, &second, &Some(first), Unchanged, &NoAnimations).unwrap();
     assert_eq!(saved2.appearance.theme, Theme::WarmPaper);
     assert!(saved2.theme_sync_warning.is_some());
     assert_eq!(load_preferences(&fx.paths).unwrap(), Some(second));
@@ -515,6 +516,36 @@ fn save_own_themes(fx: &Fixture) {
 fn wallpaper_pixels(fx: &Fixture) -> Option<Vec<u8>> {
     let bytes = fs::read(fx.paths.custom_wallpaper_path()).ok()?;
     Some(crowbar_theme::wallpaper::decode(&bytes).unwrap().1.to_vec())
+}
+
+#[test]
+fn checked_motion_save_keeps_the_installed_theme_and_its_second_background() {
+    let fx = Fixture::new("checked-motion");
+    save_own_themes(&fx);
+    let active = apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+    let saved = load_preferences(&fx.paths).unwrap();
+    let mut draft = saved.clone().unwrap();
+    draft.reduced_motion = false;
+
+    let result = save_checked(&fx.paths, &draft, &saved, Unchanged, &NoAnimations).unwrap();
+
+    assert_eq!(result.active_theme.theme_id, "fixture");
+    assert_eq!(load_active_theme(&fx.paths), active);
+    assert_eq!(wallpaper_pixels(&fx), Some(vec![200, 100, 10, 255]));
+    assert_eq!(load_preferences(&fx.paths).unwrap().as_ref(), Some(&draft));
+
+    for studio in [true, false] {
+        let expected = Some(draft.clone());
+        draft.studio = studio;
+        let result = save_checked(&fx.paths, &draft, &expected, Unchanged, &NoAnimations).unwrap();
+        assert!(result.theme_sync_warning.is_none());
+        assert_eq!(result.active_theme.studio, studio);
+        assert_eq!(result.active_theme.theme_id, active.theme_id);
+        assert_eq!(result.active_theme.background, active.background);
+        assert_eq!(wallpaper_pixels(&fx), Some(vec![200, 100, 10, 255]));
+    }
+    assert_eq!(load_active_theme(&fx.paths).colors, active.colors);
+    assert_eq!(load_preferences(&fx.paths).unwrap(), Some(draft));
 }
 
 #[test]

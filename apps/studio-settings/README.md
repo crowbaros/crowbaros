@@ -35,6 +35,11 @@ Settings keeps the reduced-motion preference for other desktops and says it
 has no effect here. The desktop check covers Save, Undo, and the theme kept
 across a reboot.
 
+Changing reduced motion keeps the active theme and background, including a
+theme made in Theme Studio. Studio Mode temporarily shows neutral grays.
+Turn it off to preview the original colors again. Choosing Dark, Light or
+Warm Paper explicitly replaces the installed theme when you save.
+
 ## Storage & Snapshots
 
 Open **Storage** to see mounted disks, free space, the Btrfs root and its
