@@ -14,15 +14,38 @@ use agent_client_protocol_schema::v1::{
 };
 use serde_json::Value;
 
+fn prompt_steer_result(steer: u64, value: &Value) -> HarnessEvent {
+    if value["error"].is_null() && value["result"]["stopReason"] == "end_turn" {
+        HarnessEvent::SteerAnswered { steer, taken: Ok(()) }
+    } else {
+        HarnessEvent::SteerUncertain { steer }
+    }
+}
+
 impl AcpHarness {
     pub(super) fn handle_response(&mut self, value: Value, events: &mut Vec<HarnessEvent>) {
         let Some(id) = value.get("id").and_then(Value::as_i64) else {
             return;
         };
-        let Some(pending) = self.pending.remove(&id) else {
+        let Some(mut pending) = self.pending.remove(&id) else {
+            if let Some(steer) = self.pending.values_mut().find_map(|rpc| match rpc {
+                PendingRpc::Prompt { steer, .. } if steer.as_ref().is_some_and(|s| s.previous == id) => steer.take(),
+                _ => None,
+            }) {
+                events.push(prompt_steer_result(steer.steer, &value));
+            }
             return;
         };
 
+        if let PendingRpc::Prompt { steer, .. } = &mut pending
+            && let Some(steer) = steer.take()
+        {
+            events.push(prompt_steer_result(steer.steer, &value));
+            if !value["error"].is_null() {
+                self.pending.insert(steer.previous, pending);
+                return;
+            }
+        }
         if let PendingRpc::Prompt { question_calls, .. } = &pending {
             for handle in question_calls.values().filter_map(|call| call.handle) {
                 self.withdraw_permission(handle, events);
@@ -256,6 +279,7 @@ impl AcpHarness {
                     prompt_images: resp.agent_capabilities.prompt_capabilities.image,
                     embedded_context: resp.agent_capabilities.prompt_capabilities.embedded_context,
                     steering: self.dialect.steering_supported(resp.meta.as_ref()),
+                    prompt_steering: self.dialect.steers_with_prompt(resp.agent_info.as_ref()),
                 };
                 self.dialect
                     .on_initialize(resp.agent_info.as_ref().map(|info| info.name.as_str()));

@@ -216,6 +216,7 @@ pub(super) enum PendingRpc {
         thread_id: String,
         turn: u64,
         question_calls: HashMap<String, QuestionCall>,
+        steer: Option<PromptSteer>,
     },
     Steer {
         thread_id: String,
@@ -236,6 +237,11 @@ pub(super) struct PendingSubagentCall {
 pub(super) enum PromptFrom {
     Launcher,
     Stream,
+}
+
+pub(super) struct PromptSteer {
+    previous: i64,
+    steer: u64,
 }
 
 #[derive(Default)]
@@ -275,6 +281,7 @@ struct AcpCapabilities {
     close_session: bool,
     delete_session: bool,
     steering: bool,
+    prompt_steering: bool,
     prompt_images: bool,
     embedded_context: bool,
 }
@@ -475,6 +482,36 @@ impl AcpHarness {
         Ok(harness)
     }
 
+    fn steerable_prompt(&self, session_id: &str) -> Option<i64> {
+        let thread = self.session_to_thread.get(session_id)?;
+        self.pending.iter().find_map(|(&id, rpc)| match rpc {
+            PendingRpc::Prompt {
+                thread_id, steer: None, ..
+            } if thread_id == thread => Some(id),
+            _ => None,
+        })
+    }
+
+    fn prompt_request(
+        &mut self,
+        session_id: &str,
+        context: Option<&str>,
+        attachments: crate::harness::PromptAttachments<'_>,
+        text: &str,
+    ) -> i64 {
+        let req = PromptRequest::new(
+            SessionId::new(session_id.to_string()),
+            prompt_blocks(
+                context,
+                attachments.images,
+                attachments.documents,
+                self.caps.embedded_context,
+                text,
+            ),
+        );
+        self.transport.send_request(AGENT_METHOD_NAMES.session_prompt, &req)
+    }
+
     /// Routes one message from the harness: a request to answer, a
     /// notification, or the response to a request of Lever's own.
     fn handle_message(&mut self, value: Value, events: &mut Vec<HarnessEvent>) {
@@ -584,7 +621,8 @@ impl Harness for AcpHarness {
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
             supports_modes: self.mode_config_id.is_some() || self.dialect.requires_mode_confirmation(),
-            supports_steering: self.initialized && self.caps.steering && self.dialect.steering_method().is_some(),
+            supports_steering: self.initialized
+                && (self.caps.prompt_steering || (self.caps.steering && self.dialect.steering_method().is_some())),
             supports_list_sessions: self.initialized && self.caps.list_sessions,
             supports_load_session: self.initialized && self.caps.load_session,
             supports_delete_session: self.initialized && self.caps.delete_session,
@@ -824,26 +862,28 @@ impl Harness for AcpHarness {
         text: &str,
     ) {
         self.transport_failures.remove(thread_id);
-        let req = PromptRequest::new(
-            SessionId::new(session_id.to_string()),
-            prompt_blocks(
-                context,
-                attachments.images,
-                attachments.documents,
-                self.caps.embedded_context,
-                text,
-            ),
-        );
-        let id = self.transport.send_request(AGENT_METHOD_NAMES.session_prompt, &req);
+        let id = self.prompt_request(session_id, context, attachments, text);
         self.pending.insert(
             id,
             PendingRpc::Prompt {
                 thread_id: thread_id.to_string(),
                 turn,
                 question_calls: HashMap::new(),
+                steer: None,
             },
         );
         let _ = self.transport.process.on_writable();
+    }
+
+    fn requires_steer_confirmation(&self) -> bool {
+        self.caps.prompt_steering
+    }
+
+    fn can_steer(&self, session_id: &str) -> bool {
+        if !self.caps.prompt_steering {
+            return self.capabilities().supports_steering;
+        }
+        self.initialized && self.permissions.is_empty() && self.steerable_prompt(session_id).is_some()
     }
 
     fn steer(
@@ -855,6 +895,21 @@ impl Harness for AcpHarness {
         attachments: crate::harness::PromptAttachments<'_>,
         text: &str,
     ) {
+        if self.caps.prompt_steering {
+            let Some(previous) = self.steerable_prompt(session_id) else {
+                return;
+            };
+            let Some(mut pending) = self.pending.remove(&previous) else {
+                return;
+            };
+            if let PendingRpc::Prompt { steer: slot, .. } = &mut pending {
+                *slot = Some(PromptSteer { previous, steer });
+            }
+            let id = self.prompt_request(session_id, context, attachments, text);
+            self.pending.insert(id, pending);
+            let _ = self.transport.process.on_writable();
+            return;
+        }
         if !self.initialized || !self.caps.steering {
             return;
         }

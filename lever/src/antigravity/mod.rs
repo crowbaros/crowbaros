@@ -7,7 +7,7 @@ use crate::harness::{
 };
 use crate::keyring::Keyring;
 use agent_client_protocol_schema::v1::{
-    Error as AcpError, ErrorCode, PermissionOption, ToolCallUpdateFields, ToolKind,
+    Error as AcpError, ErrorCode, Implementation, PermissionOption, ToolCallUpdateFields, ToolKind,
 };
 use crowbar_protocol::lever::{
     ANTIGRAVITY_INHERITED_ENV, ANTIGRAVITY_INSTANCE_ID, DEFAULT_ANTIGRAVITY_PROGRAM, HarnessInstanceConfig,
@@ -119,6 +119,18 @@ impl AcpDialect for AntigravityDialect {
 
     fn requires_mode_confirmation(&self) -> bool {
         true
+    }
+
+    fn steers_with_prompt(&self, agent: Option<&Implementation>) -> bool {
+        let Some(info) = agent.filter(|info| info.name == "Antigravity ACP Server") else {
+            return false;
+        };
+        let version = info.version.trim();
+        let version = version.strip_prefix("agy_acp_server_").unwrap_or(version);
+        let version = version.strip_prefix('v').unwrap_or(version);
+        version
+            .strip_prefix("1.5.")
+            .is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit()))
     }
 
     fn question_forms(&self) -> Option<&dyn acp::QuestionForms> {
