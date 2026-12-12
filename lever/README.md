@@ -156,7 +156,9 @@ Harness instances are never passed on Lever's command line.
 - **Antigravity modes.** Lever shows only recognized modes from the
   session. Ask first maps to `default`, Accept edits to `accept-edits`,
   Auto to `auto` and Plan to `plan`. The CLI enforces its permission settings.
-  Lever waits for the selected mode before sending a prompt. Plan alone
+  Lever waits for the selected mode before sending a prompt. A separate
+  session for writing a title must report Ask first or Lever keeps the
+  existing title. Plan alone
   gives no OS guarantee of read-only access. See the
   [ACP compatibility checks](../docs/development/antigravity-acp-2026-12-11.md).
 - **Codex.** Use Codex CLI 0.177.x. The protocol and experimental features

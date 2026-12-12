@@ -1531,3 +1531,35 @@ fn antigravity_does_not_send_a_prompt_when_the_harness_cannot_confirm_the_mode()
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
+
+#[test]
+fn antigravity_does_not_send_a_title_prompt_in_an_unattended_auto_session() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "modes": true,
+            "mode_values": ["auto", "default"],
+            "models": [{"id": "example", "name": "Example"}],
+            "turns": [{"steps": [{"kind": "text", "text": "An answer"}]}]
+        }),
+    );
+    let mut lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","text":"hello","mode":"ask-first"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    assert_eq!(text_of(&events), "An answer", "{events:?}");
+    let requested = ask_lever(&mut peer, json!({"op":"regenerate-title","thread":thread}));
+    assert_eq!(requested["reply"], "ok");
+    wait_until("the title run to finish", || {
+        ask_lever(&mut peer, json!({"op":"list"}))["threads"][0]["titling"] != true
+    });
+    assert_eq!(stub_prompts(&dir.0.join("stub.log")).len(), 1);
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}

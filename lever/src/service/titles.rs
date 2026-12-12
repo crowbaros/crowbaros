@@ -679,6 +679,10 @@ impl Service {
             run.outcome = Some(Err("The harness opened no session.".to_string()));
             return;
         };
+        if !run.harness.can_prompt_for_title(&session) {
+            run.outcome = Some(Err("The harness did not confirm Ask first for the title.".into()));
+            return;
+        }
         run.phase = Phase::Writing;
         run.harness.send_prompt(
             &run.name,

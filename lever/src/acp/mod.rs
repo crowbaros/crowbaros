@@ -586,6 +586,10 @@ impl Harness for AcpHarness {
         self.session_modes.get(session_id).map(String::as_str)
     }
 
+    fn can_prompt_for_title(&self, session_id: &str) -> bool {
+        !self.dialect.requires_mode_confirmation() || self.session_current_mode(session_id) == Some("ask-first")
+    }
+
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector> {
         self.session_efforts.get(session_id)
     }

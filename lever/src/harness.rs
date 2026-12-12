@@ -625,6 +625,10 @@ pub trait Harness {
     /// Current effort selector of `session_id`, if its Model exposes efforts.
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector>;
 
+    fn can_prompt_for_title(&self, _session_id: &str) -> bool {
+        true
+    }
+
     fn bridge_requires_confirmation(&self) -> Option<bool> {
         None
     }
