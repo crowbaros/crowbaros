@@ -5,6 +5,12 @@ use crate::{
     model::ids::{ClientId, SurfaceId},
 };
 
+#[derive(Clone, Copy)]
+pub(crate) enum ScreenshotOutput {
+    Capture(u64),
+    Preview(u64),
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub(crate) struct Placement {
     pub(crate) size: (u32, u32),

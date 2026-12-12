@@ -471,6 +471,28 @@ fn screenshot_layer_stays_on_its_prepared_fractionally_scaled_output() {
         )
         .unwrap();
     assert_eq!(overlay.size, (720, 480));
+    shell
+        .request(overlay.layer_surface, zwlr_layer_surface_v1::Request::Destroy)
+        .unwrap();
+    let preview = shell
+        .open_layer(
+            LayerRequest {
+                namespace: "crowbaros-capture-notice",
+                layer: OVERLAY,
+                anchor: BOTTOM | RIGHT,
+                size: (368, 82),
+                exclusive_zone: -1,
+                keyboard: 0,
+            },
+            0xff66aaee,
+        )
+        .unwrap();
+    assert_eq!(preview.size, (368, 82));
+    let secondary = compositor.screen(1);
+    assert_eq!(
+        secondary.pixel(secondary.width - 5, secondary.height - 5),
+        Some(0xff66aaee)
+    );
 }
 
 #[test]

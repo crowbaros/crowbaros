@@ -6,7 +6,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use super::{Frame, document::Document, open};
 use crate::{
     model::{Model, close_active_popover},
-    ui::{icon, layer, with_margin},
+    ui::{CAPTURE_NOTICE_LAYER, icon, layer, with_margin},
 };
 
 pub(super) struct Saved {
@@ -260,7 +260,7 @@ pub(super) fn notice(model: &Entity<Model>, saved: Option<Saved>, cx: &mut App) 
     if let Ok(view) = cx.open_window(
         with_margin(
             layer(
-                "capture-notice",
+                CAPTURE_NOTICE_LAYER,
                 Layer::Overlay,
                 Anchor::BOTTOM | Anchor::RIGHT,
                 368.,

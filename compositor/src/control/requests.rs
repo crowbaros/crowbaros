@@ -8,6 +8,7 @@ use crate::{
     lock::LOCK_SHOWN_WITHIN,
     model::{
         ids::{SurfaceId, parse_window_id, window_id},
+        layer::ScreenshotOutput,
         workspaces::WORKSPACES,
     },
 };
@@ -327,7 +328,7 @@ impl State {
             .filter(|r| !r.is_empty())
             .map(|r| format!("[{},{},{},{}]", r.x - bounds.x, r.y - bounds.y, r.width, r.height))
             .collect();
-        self.screenshot_output = Some(number);
+        self.screenshot_output = Some(ScreenshotOutput::Capture(number));
         Ok(format!(
             r#"{{"reply":"screenshot","output":{},"width":{},"height":{},"scale_120":{},"windows":[{}]}}"#,
             quote(&output.name),
