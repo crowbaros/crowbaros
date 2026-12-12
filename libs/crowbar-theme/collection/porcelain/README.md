@@ -1,7 +1,7 @@
 # Porcelain
 
 Porcelain 1.0.0 is a standalone [v2 family](../../../../docs/appearance/theme-spec.md).
-Daylight is the default and opens on **First Light**. A cobalt focus ring
+Daylight is the default and opens on **Sunlit Clay**. A cobalt focus ring
 stands apart from teal actions on warm white surfaces.
 Dark opens on **Inlay**. It pairs blue-black surfaces with ivory text, a pale
 blue focus ring and celadon actions. Each variant has 16 terminal inks.
@@ -15,8 +15,8 @@ The [manifest](theme.json) credits the family and each work separately.
 
 | Study | Composition | Seed | Bytes |
 | --- | --- | ---: | ---: |
-| [First Light](wallpapers/first-light.webp) | Signature · Window light falls across a painted vase and a bowl of tea | 33891 | 205,954 |
-| [Still Water](wallpapers/still-water.webp) | Landscape · A sail crosses the reflection of ink-wash hills | 44373 | 415,108 |
+| [Sunlit Clay](wallpapers/sunlit-clay.webp) | Signature · Window light falls across a painted vase and a bowl of tea | 33891 | 205,954 |
+| [Paper Skiff](wallpapers/paper-skiff.webp) | Landscape · A sail crosses the reflection of ink-wash hills | 44373 | 415,108 |
 | [Slip](wallpapers/slip.webp) | Abstract · One gilt edge separates folds of ivory and blue glaze | 95331 | 331,154 |
 | [Steep](wallpapers/steep.webp) | Minimal · A window reflected in tea, seen from above | 75687 | 193,492 |
 | [Inlay](wallpapers/inlay.webp) | Branded · A single line of CrowbarOS Ice (`#49d7e8`) circles a fluted lamp | 25937 | 187,188 |

@@ -8,12 +8,12 @@
   "credits": "Porcelain · Original Daylight and Dark palettes by CrowbarOS contributors",
   "default_variant": "daylight",
   "defaults": {
-    "wallpapers": ["first-light", "still-water", "slip", "steep", "inlay"]
+    "wallpapers": ["sunlit-clay", "paper-skiff", "slip", "steep", "inlay"]
   },
   "variants": {
     "daylight": {
       "appearance": "light",
-      "default_wallpaper": "first-light",
+      "default_wallpaper": "sunlit-clay",
       "colors": {
         "canvas": "#faf6ee",
         "surface": "#f0ebdf",
@@ -61,17 +61,17 @@
     }
   },
   "wallpapers": {
-    "first-light": {
-      "file": "first-light.webp",
+    "sunlit-clay": {
+      "file": "sunlit-clay.webp",
       "author": "CrowbarOS contributors",
       "license": "MIT",
-      "credits": "First Light · Original Porcelain still life by CrowbarOS contributors"
+      "credits": "Sunlit Clay · Original Porcelain still life by CrowbarOS contributors"
     },
-    "still-water": {
-      "file": "still-water.webp",
+    "paper-skiff": {
+      "file": "paper-skiff.webp",
       "author": "CrowbarOS contributors",
       "license": "MIT",
-      "credits": "Still Water · Original Porcelain landscape by CrowbarOS contributors"
+      "credits": "Paper Skiff · Original Porcelain landscape by CrowbarOS contributors"
     },
     "slip": {
       "file": "slip.webp",

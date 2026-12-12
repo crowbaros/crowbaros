@@ -197,7 +197,7 @@ def vase_details(pen, rng):
     sprig(pen, rng, (branch(right, 0.55), (1844, 397), (1863, 332)), 2.5, 4)
 
 
-def first_light(rng):
+def sunlit_clay(rng):
     image = window_light(rng)
     scale, left, top = 0.89, 12, 119
     x, y = (X - left) / scale, (Y - top) / scale
@@ -315,7 +315,7 @@ def sailboat(pen, rng):
         oval(pen, rng.normal(0, 32), 3 + rng.exponential(11), rng.uniform(2, 24), 0.9, "313e43", 0.24)
 
 
-def still_water(rng):
+def paper_skiff(rng):
     sun_x, sun_y = 1070, 390
     sun_distance = np.hypot(X - sun_x, Y - sun_y)
     sky = mix(rgb("a8bcc0"), rgb("ffedce"), smooth((Y + 296) / 981))
@@ -517,8 +517,8 @@ if __name__ == "__main__":
     parser.add_argument("output", type=Path)
     args = parser.parse_args()
     args.output.mkdir(parents=True, exist_ok=True)
-    render("first-light", first_light, 33891, args.output)
-    render("still-water", still_water, 44373, args.output)
+    render("sunlit-clay", sunlit_clay, 33891, args.output)
+    render("paper-skiff", paper_skiff, 44373, args.output)
     render("slip", slip, 95331, args.output)
     render("steep", steep, 75687, args.output)
     render("inlay", inlay, 25937, args.output)

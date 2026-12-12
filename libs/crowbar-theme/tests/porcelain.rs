@@ -8,7 +8,7 @@ use crowbar_theme::{
 use image::{ImageFormat, ImageReader};
 use std::{fs, io::Cursor, path::Path, sync::LazyLock};
 
-const WALLPAPERS: [&str; 5] = ["first-light", "still-water", "slip", "steep", "inlay"];
+const WALLPAPERS: [&str; 5] = ["sunlit-clay", "paper-skiff", "slip", "steep", "inlay"];
 
 static PORCELAIN: LazyLock<ResolvedBundle> = LazyLock::new(|| {
     let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("collection/porcelain");
@@ -26,7 +26,7 @@ fn porcelain_resolves_offline_with_daylight_first_and_a_distinct_dark_default() 
     assert_eq!(report.default_variant, "daylight");
     assert_eq!(report.variants, ["dark", "daylight"]);
     for (id, appearance, wallpaper) in [
-        ("daylight", Appearance::Light, "first-light"),
+        ("daylight", Appearance::Light, "sunlit-clay"),
         ("dark", Appearance::Dark, "inlay"),
     ] {
         let variant = &PORCELAIN.variants[id];
