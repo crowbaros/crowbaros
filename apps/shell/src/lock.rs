@@ -385,9 +385,9 @@ impl Render for LockScreen {
                                                         .when(can_submit, |btn| {
                                                             btn.bg(rgb(accent))
                                                                 .cursor_pointer()
-                                                                .hover(move |s| {
-                                                                    s.border_1().border_color(rgb(on_accent))
-                                                                })
+                                                                .border_1()
+                                                                .border_color(rgb(accent))
+                                                                .hover(move |s| s.border_color(rgb(on_accent)))
                                                                 .child(icon("arrow", on_accent, 18.))
                                                         })
                                                         .when(!can_submit, |btn| {

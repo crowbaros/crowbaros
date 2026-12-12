@@ -225,11 +225,13 @@ impl ThemeStore {
         }
 
         refuse_symlink_ancestors(&theme_dir)?;
+        let active = self.load_active();
+        if active.theme_id == theme_id && is_builtin_id(theme_id) {
+            return Err("Switch away from the personal override before removing it.".into());
+        }
         fs::remove_dir_all(&theme_dir).map_err(|e| format!("Failed to delete theme '{theme_id}': {e}"))?;
 
-        if let Some(active) = self.read_current_theme()
-            && active.theme_id == theme_id
-        {
+        if active.theme_id == theme_id {
             let _ = self.apply_theme("nullkeel-dark", None, Some(active.studio));
         }
 

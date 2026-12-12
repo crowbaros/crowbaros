@@ -1042,10 +1042,11 @@ fn deleting_an_active_override_restores_the_installed_palette_and_pixels_togethe
         }
         let before = apply_theme(&fx.paths, id, None).unwrap();
         assert_eq!(wallpaper_pixels(&fx), Some(vec![10, 100, 200, 255]));
+        assert!(store.delete_custom_theme(id).is_err());
         let replacement = installed.join("backgrounds").join(name);
         fs::write(&replacement, b"broken").unwrap();
         assert!(delete_custom_theme(&fx.paths, id).is_err());
-        assert_eq!(store.load_active(), before);
+        assert!(store.load_active() == before);
         assert!(personal.is_dir());
         assert_eq!(wallpaper_pixels(&fx), Some(vec![10, 100, 200, 255]));
         fs::write(&replacement, ONE_ORANGE_PIXEL_PNG).unwrap();
@@ -1059,6 +1060,33 @@ fn deleting_an_active_override_restores_the_installed_palette_and_pixels_togethe
         assert!(!personal.exists());
         assert!(installed.is_dir());
         assert!(delete_custom_theme(&fx.paths, id).is_err());
-        assert_eq!(store.load_active(), after);
+        assert!(store.load_active() == after);
     }
+}
+
+#[test]
+fn deleting_an_inactive_override_cannot_overwrite_a_newer_choice_in_preferences() {
+    let fx = Fixture::new("stale-override");
+    let store = fx.paths.theme_store();
+    let mut personal = crowbar_theme::builtin::nord();
+    personal.id = "nullkeel-dark".into();
+    let folder = store.user_themes_dir().join(&personal.id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("theme.json"), serde_json::to_vec(&personal).unwrap()).unwrap();
+    store.apply_theme(&personal.id, None, None).unwrap();
+    let saved = AppearancePreferences {
+        theme: Theme::WarmPaper,
+        ..Default::default()
+    };
+    fs::write(store.appearance_path(), serde_json::to_vec(&saved).unwrap()).unwrap();
+    fs::File::open(store.current_theme_path())
+        .unwrap()
+        .set_modified(UNIX_EPOCH)
+        .unwrap();
+    let active = store.load_active();
+    assert_eq!(active.theme_id, "warm-paper");
+    delete_custom_theme(&fx.paths, &personal.id).unwrap();
+    assert!(store.load_active() == active);
+    assert_eq!(load_preferences(&fx.paths).unwrap(), Some(saved));
+    assert!(!folder.exists());
 }
