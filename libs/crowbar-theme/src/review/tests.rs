@@ -289,16 +289,36 @@ fn nullkeel_and_studio_meet_every_review_target() {
 }
 
 #[test]
-fn studio_and_authored_mono_have_no_tinted_roles() {
-    for colors in [
-        ThemeColors::studio_neutral(),
-        crate::builtin_theme("nullkeel-mono").unwrap().colors,
+fn studio_keeps_status_and_terminal_hues_while_mono_is_fully_neutral() {
+    let c = ThemeColors::studio_neutral();
+    for value in [
+        c.canvas,
+        c.surface,
+        c.surface_elevated,
+        c.text,
+        c.muted,
+        c.line,
+        c.accent,
+        c.focus,
+        c.on_accent,
     ] {
-        for pair in checks(&colors) {
-            for value in [pair.foreground, pair.background] {
-                let (r, g, b) = crate::rgb_components(value);
-                assert!(r == g && g == b, "{pair:?}");
-            }
+        let (r, g, b) = crate::rgb_components(value);
+        assert!(r == g && g == b);
+    }
+    for red in [c.danger, c.ansi[1], c.ansi[9]] {
+        let (r, g, b) = crate::rgb_components(red);
+        assert!(r > g && r > b, "{red:06x}");
+    }
+    for green in [c.success, c.ansi[2], c.ansi[10]] {
+        let (r, g, b) = crate::rgb_components(green);
+        assert!(g > r && g > b, "{green:06x}");
+    }
+    let (r, g, b) = crate::rgb_components(c.warning);
+    assert!(r > g && g > b);
+    for pair in checks(&crate::builtin_theme("nullkeel-mono").unwrap().colors) {
+        for value in [pair.foreground, pair.background] {
+            let (r, g, b) = crate::rgb_components(value);
+            assert!(r == g && g == b, "{pair:?}");
         }
     }
 }

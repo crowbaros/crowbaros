@@ -177,7 +177,7 @@ The five Nullkeel brand colors retain their established names and values. Suppor
 
 ### Neutral
 
-**Void** and **Abyss** separate the Dark content plane from chrome and controls. **Frost** and **Secondary Text** supply readable text. **Steel** remains an approved decorative brand color; native Studio Settings does not use it for text. The Light and Paper palettes retain distinct cool and warm grounds. Studio uses only the neutral gray family throughout the native window, including schematic previews.
+**Void** and **Abyss** separate the Dark content plane from chrome and controls. **Frost** and **Secondary Text** supply readable text. **Steel** remains an approved decorative brand color; native Studio Settings does not use it for text. The Light and Paper palettes retain distinct cool and warm grounds. Studio keeps window chrome and schematic previews gray. Muted status hues and terminal inks preserve error, success and diff cues. Nullkeel Mono uses grayscale for every role.
 
 | Native field | Dark | Light | Warm Paper | Studio override |
 | --- | --- | --- | --- | --- |
@@ -216,7 +216,7 @@ The content scrolls vertically as space tightens. The titlebar, sidebar and foot
 
 The native surface authors no shadows, blur, translucent layers or entrance animation. Canvas/surface contrast and quiet one-pixel dividers establish depth. Two-pixel control borders communicate interactive state. Native window framing belongs to the compositor; the rounded, shadowed windows in the brand studies do not establish an app-authored frame here.
 
-Hover feedback is immediate: enabled buttons use 85% opacity, theme choices 86%, and setting rows switch to the surface color. Disabled buttons use 50% opacity. No duration or easing token is implemented in this app. Reduced motion is a real preference for compositor window/workspace animation, applied on Save; it is not an authored animation inside the settings page. The separate viewer's existing shadows and reduced-motion-aware entrance remain governed by its own design record.
+Enabled buttons underline their labels on hover and keep the fill and label opaque. Theme choices use 86% opacity on hover and setting rows switch to the surface color. Disabled buttons use 50% opacity. No duration or easing token is implemented in this app. Reduced motion is a real preference for compositor window/workspace animation, applied on Save; it is not an authored animation inside the settings page. The separate viewer's existing shadows and reduced-motion-aware entrance remain governed by its own design record.
 
 ## Shapes
 

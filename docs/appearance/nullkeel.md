@@ -20,8 +20,14 @@ choice keeps its name, ID and background order. Paper has a separate ink
 and ivory palette. Black pairs Ice with a pure black canvas and a solid black default.
 Choose Quiet Signal for a restrained cyan slash. Mono uses
 grays for every role and has its own wallpaper. Studio Mode covers any
-choice with the same neutral palette and plain canvas. Switching it off
+choice with the same gray chrome and plain canvas. Muted terminal and
+status hues preserve error, warning, success and diff cues. Switching it off
 restores the catalog ID, palette and background revision.
+
+A personal design that shares a catalog ID takes precedence. Deleting it
+in Theme Studio reveals the built-in design. The three wallpaper controls
+in Studio Settings belong to its three theme choices. To change artwork
+and stay on Black, Paper or Mono, use the shell’s Quick Theme Switcher.
 
 ## Color roles
 
@@ -31,6 +37,9 @@ The [native mapping](../../DESIGN.md#colors) strengthens control edges and
 separates focus from the fill. Teal takes the place of Ice on pale controls
 so that Waiting rings and filled buttons stand out against pale chrome.
 The Agent's mark retains its state words, dots, rings and pointer.
+The folder button uses a dashed on-accent focus border. Button labels
+stay opaque on hover. The shell checks the password caret against Void
+and the unlock label against the resulting fill.
 
 The [Editor](../../apps/editor/src/appearance.rs) uses focus for keywords,
 functions and types, success for strings, warning for numbers and booleans,
@@ -61,21 +70,21 @@ match the three wallpaper masters and four mark exports pixel for pixel.
 The kit assigns no blanket artwork license. Confirm redistribution terms
 with the owner before publishing a pack. Keep v1 export restrictions.
 
-The three contour studies use original curves and strokes drawn by
-[nullkeel.py](nullkeel.py) without input images. Run
-`python3 docs/appearance/nullkeel.py` with Pycairo to regenerate the PNGs.
-The script carries the project's [MIT license](../../LICENSE). No renderer
-or download is needed at runtime. No separate artwork grant is recorded.
+The solid fill and three contour studies use original geometry drawn by
+[nullkeel.py](nullkeel.py) without input images. The renderer and those four
+PNGs use the project's [MIT license](../../LICENSE). Keep the copyright and
+permission notice with copies or substantial portions. Two runs of
+`python3 docs/appearance/nullkeel.py` with Pycairo 1.29.2 and Cairo 1.18.6
+produced identical bytes. No renderer or download is needed at runtime.
 
 The six manifests occupy 5,003 bytes. The three studies and solid black
-fill total 4,373,910 bytes.
-[Base's install loop](../../base/host/image.sh) copies all three shared
-images into every theme directory, including choices that list only a
-subset. That adds 4,784,668 bytes per directory. The six directories
-therefore account for 33,086,921 bytes, an increase of 18,730,388 over
-the three original directories. These are logical file sizes, excluding
-the separate shell copy, binaries, filesystem overhead and compression.
-No Base image was built for this calculation.
+fill total 4,373,910 bytes. The six theme folders total 4,378,913 bytes.
+[Base](../../base/host/image.sh) installs the three shared images once
+in the shell's asset directory, adding 4,784,668 bytes. Including the
+other four installed manifests, all ten theme folders and the shared
+wallpapers total 9,166,844 bytes. These are logical file sizes, excluding
+binaries, filesystem overhead and compression. No Base image was built
+for this calculation.
 
 The [bundled type](../../libs/crowbar-ui/fonts/) totals 428,024 bytes.
 Manrope Regular, SemiBold and Bold are static instances from the Manrope

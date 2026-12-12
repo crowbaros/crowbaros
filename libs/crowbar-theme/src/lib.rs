@@ -113,7 +113,7 @@ impl ThemeColors {
         ensure_contrast(self.text, self.line, 4.5)
     }
 
-    /// CrowbarOS neutral monochrome palette used when Studio Mode is enabled.
+    /// CrowbarOS neutral palette with muted status and terminal hues used when Studio Mode is enabled.
     pub const fn studio_neutral() -> Self {
         builtin::studio_neutral_colors()
     }

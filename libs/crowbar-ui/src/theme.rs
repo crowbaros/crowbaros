@@ -65,7 +65,7 @@ impl UiPalette {
         Self::from_colors(&theme.colors, theme.appearance.is_dark())
     }
 
-    /// CrowbarOS neutral monochrome palette used when Studio Mode is enabled.
+    /// CrowbarOS neutral palette with muted status and terminal hues used when Studio Mode is enabled.
     pub const fn studio_neutral() -> Self {
         let neutral = ThemeColors::studio_neutral();
         Self::from_colors(&neutral, true)

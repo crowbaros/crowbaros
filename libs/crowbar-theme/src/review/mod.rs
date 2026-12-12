@@ -207,7 +207,7 @@ pub fn overlays(c: &ThemeColors) -> [Overlay; 5] {
     ]
 }
 
-/// Measure authored colors unchanged, including dark ANSI inks and quiet lines used as control edges.
+/// Measure the colors in the scenes, including the terminal’s adjusted selection ink.
 pub fn checks(c: &ThemeColors) -> Vec<Contrast> {
     let mut results = Vec::new();
     for (ground, background, selected, editor) in [

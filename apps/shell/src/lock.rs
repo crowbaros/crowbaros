@@ -71,6 +71,11 @@ pub(crate) fn nightwatch_size(viewport_w: f32, viewport_h: f32) -> Option<(f32, 
     Some((viewport_h * NIGHTWATCH_RATIO, viewport_h))
 }
 
+fn lock_controls(accent: u32, on_accent: u32) -> (u32, u32) {
+    let fill = crowbar_theme::ensure_contrast(accent, LOCK_VOID, 3.0);
+    (fill, crowbar_theme::ensure_contrast(on_accent, fill, 4.5))
+}
+
 fn visible_password_dots(password: &str) -> usize {
     password.chars().count().min(MAX_VISIBLE_DOTS)
 }
@@ -190,7 +195,7 @@ impl Render for LockScreen {
         let m = self.model.read(cx);
         let p = m.palette();
         let studio = m.preferences.studio;
-        let accent = p.accent;
+        let (accent, on_accent) = lock_controls(p.accent, p.on_accent);
         let lock_time = m.lock_time.clone();
         let lock_date = m.lock_date.clone();
         let person = m.person.clone();
@@ -380,8 +385,10 @@ impl Render for LockScreen {
                                                         .when(can_submit, |btn| {
                                                             btn.bg(rgb(accent))
                                                                 .cursor_pointer()
-                                                                .hover(|s| s.opacity(0.85))
-                                                                .child(icon("arrow", p.on_accent, 18.))
+                                                                .hover(move |s| {
+                                                                    s.border_1().border_color(rgb(on_accent))
+                                                                })
+                                                                .child(icon("arrow", on_accent, 18.))
                                                         })
                                                         .when(!can_submit, |btn| {
                                                             btn.child(icon("arrow", LOCK_STEEL, 18.))
@@ -436,16 +443,16 @@ impl Render for LockScreen {
                                                 .justify_between()
                                                 .rounded(px(10.))
                                                 .bg(rgb(accent))
-                                                .text_color(rgb(p.on_accent))
+                                                .text_color(rgb(on_accent))
                                                 .cursor_pointer()
-                                                .hover(|s| s.opacity(0.85))
+                                                .hover(move |s| s.border_1().border_color(rgb(on_accent)))
                                                 .child(
                                                     div()
                                                         .text_size(px(14.))
                                                         .font_weight(FontWeight::SEMIBOLD)
                                                         .child("Unlock"),
                                                 )
-                                                .child(icon("arrow", p.on_accent, 18.))
+                                                .child(icon("arrow", on_accent, 18.))
                                                 .on_click(cx.listener(|this, _, _, cx| this.submit(cx))),
                                         )
                                         .child(
@@ -557,12 +564,17 @@ mod tests {
     }
 
     #[test]
-    fn nullkeel_accents_keep_the_caret_visible_on_the_fixed_password_field() {
-        for (id, palette) in crate::theme::nullkeel_palettes() {
+    fn the_caret_and_unlock_label_stay_visible_with_dark_and_light_accents() {
+        let accents = crate::theme::nullkeel_palettes()
+            .map(|(_, p)| (p.accent, p.on_accent))
+            .chain([(0x333537, 0xffffff), (0x080d12, 0x111111)]);
+        for (accent, ink) in accents {
+            let (fill, label) = super::lock_controls(accent, ink);
             assert!(
-                crowbar_theme::contrast_ratio(palette.accent, super::LOCK_VOID) >= 3.0,
-                "{id}"
+                crowbar_theme::contrast_ratio(fill, super::LOCK_VOID) >= 3.0,
+                "{accent:06x}"
             );
+            assert!(crowbar_theme::contrast_ratio(label, fill) >= 4.5, "{accent:06x}");
         }
     }
 

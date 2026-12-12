@@ -206,6 +206,26 @@ fn embedded_art_resolves_and_shared_backgrounds_keep_the_settings_order() {
 }
 
 #[test]
+fn a_new_builtin_id_does_not_turn_a_personal_design_into_a_system_theme() {
+    let fx = TestFixture::new("personal-design");
+    for id in ["nullkeel-black", "nullkeel-paper", "nullkeel-mono"] {
+        let original = builtin_theme(id).unwrap();
+        let folder = fx.store.user_themes_dir().join(id);
+        fs::create_dir_all(&folder).unwrap();
+        let mut personal = original.clone();
+        personal.name = "My design".into();
+        personal.colors = builtin::nord().colors;
+        fs::write(folder.join("theme.json"), serde_json::to_vec(&personal).unwrap()).unwrap();
+        let selected = fx.store.get_theme(id).unwrap();
+        assert!(!selected.builtin);
+        assert_eq!(selected.colors, personal.colors);
+        fx.store.delete_custom_theme(id).unwrap();
+        assert_eq!(fx.store.get_theme(id), Some(original));
+        assert!(fx.store.delete_custom_theme(id).is_err());
+    }
+}
+
+#[test]
 fn custom_theme_save_list_and_delete() {
     let fx = TestFixture::new("custom-crud");
     let bg1 = fx.write_stub_png("Ocean Wave.png", b"ocean");

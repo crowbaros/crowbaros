@@ -60,7 +60,7 @@ pub fn builtin_theme(id: &str) -> Option<Theme> {
     }
 }
 
-/// Neutral monochrome palette used when CrowbarOS Studio Mode is enabled.
+/// Neutral palette with muted status and terminal hues used when CrowbarOS Studio Mode is enabled.
 pub const fn studio_neutral_colors() -> ThemeColors {
     ThemeColors {
         canvas: 0x111111,
@@ -72,12 +72,12 @@ pub const fn studio_neutral_colors() -> ThemeColors {
         accent: 0xe5e5e5,
         on_accent: 0x111111,
         focus: 0xe5e5e5,
-        danger: 0xffffff,
-        warning: 0xd5d5d5,
-        success: 0xbcbcbc,
+        danger: 0xeb858d,
+        warning: 0xe5c07b,
+        success: 0x98c379,
         ansi: [
-            0x858585, 0xbbbbbb, 0xcccccc, 0xd5d5d5, 0x999999, 0xb0b0b0, 0xc5c5c5, 0xe5e5e5, 0x959595, 0xc8c8c8,
-            0xd8d8d8, 0xe0e0e0, 0xa6a6a6, 0xbcbcbc, 0xd0d0d0, 0xffffff,
+            0x858585, 0xd46a6a, 0x7cb885, 0xd4b66a, 0x7a9ec2, 0xb084b8, 0x6fb3b8, 0xc8c8c8, 0x959595, 0xe88787,
+            0x98d1a1, 0xe8cd87, 0x99bae0, 0xc9a0d1, 0x8fd1d6, 0xe5e5e5,
         ],
     }
 }

@@ -130,6 +130,12 @@ pub(crate) fn render_mark_pill(mark: agent::Mark, highlight: bool, p: theme::Pal
     }
 }
 
+fn yolo_fills(warning: u32, canvas: u32) -> (u32, u32) {
+    let amber = crowbar_theme::ensure_contrast(warning, canvas, 4.5);
+    let hover = crowbar_theme::mix(amber, canvas, 0.18);
+    (amber, crowbar_theme::ensure_contrast(hover, canvas, 4.5))
+}
+
 /// What the mark shows of root beside its state. YOLO mode is a
 /// filled amber `YOLO ✕` that turns it off in one click; a thread's root
 /// allowance is a quiet amber-ringed `Root`, turned off in its thread.
@@ -138,7 +144,7 @@ pub(crate) fn render_root_sign(
     p: theme::Palette,
     track: Option<(std::sync::Arc<std::sync::Mutex<agent::AgentViewSnapshot>>, f32, f32)>,
 ) -> Stateful<Div> {
-    let amber = crowbar_theme::ensure_contrast(p.warning(), p.canvas, 3.0);
+    let (amber, hover) = yolo_fills(p.warning(), p.canvas);
     let pill = div()
         .h(px(18.))
         .px(px(6.))
@@ -149,29 +155,27 @@ pub(crate) fn render_root_sign(
         .text_size(px(10.5))
         .font_weight(FontWeight::BOLD);
     match sign {
-        agent::RootSign::Yolo => {
-            let hover = crowbar_theme::mix(amber, p.canvas, 0.18);
-            pill.id("agent-mark-yolo")
-                .relative()
-                .bg(rgb(amber))
-                .text_color(rgb(p.canvas))
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgb(hover)))
-                .child("YOLO")
-                .child(icon("close", p.canvas, 10.))
-                .when_some(track, |d, (view, ox, oy)| {
-                    d.child(
-                        canvas(
-                            move |bounds, _, _| record_mark_bounds(view.clone(), ox, oy, bounds, MarkControl::Yolo),
-                            |_, (), _, _| {},
-                        )
-                        .absolute()
-                        .top_0()
-                        .left_0()
-                        .size_full(),
+        agent::RootSign::Yolo => pill
+            .id("agent-mark-yolo")
+            .relative()
+            .bg(rgb(amber))
+            .text_color(rgb(p.canvas))
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(hover)))
+            .child("YOLO")
+            .child(icon("close", p.canvas, 10.))
+            .when_some(track, |d, (view, ox, oy)| {
+                d.child(
+                    canvas(
+                        move |bounds, _, _| record_mark_bounds(view.clone(), ox, oy, bounds, MarkControl::Yolo),
+                        |_, (), _, _| {},
                     )
-                })
-        }
+                    .absolute()
+                    .top_0()
+                    .left_0()
+                    .size_full(),
+                )
+            }),
         agent::RootSign::Allowance => pill
             .id("agent-mark-root")
             .bg(rgb(p.surface))
@@ -310,16 +314,28 @@ mod tests {
             }
             assert!(contrast_ratio(p.focus, p.surface) >= 3.0, "{name} working");
             assert!(contrast_ratio(p.accent, p.surface) >= 3.0, "{name} waiting");
+            let (amber, hover) = super::yolo_fills(p.warning(), p.canvas);
             for (label, ink, ground) in [
                 ("state", p.text, p.surface),
                 ("highlight", p.on_accent, p.accent),
                 ("Stop", p.danger(), p.surface),
                 ("Stop hover", p.danger(), mix(p.surface, p.danger(), 0.16)),
                 ("Root", p.warning(), p.surface),
-                ("YOLO", p.canvas, p.warning()),
-                ("YOLO hover", p.canvas, mix(p.warning(), p.canvas, 0.18)),
+                ("YOLO", p.canvas, amber),
+                ("YOLO hover", p.canvas, hover),
             ] {
                 assert!(contrast_ratio(ink, ground) >= 4.5, "{name} {label}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_yolo_label_keeps_its_contrast_on_hover_with_pale_canvases() {
+        for (warning, canvas) in [(0x795414, 0xe5e5e2), (0x7a5900, 0xf7ede2)] {
+            let (base, hover) = super::yolo_fills(warning, canvas);
+            assert_ne!(base, hover);
+            for fill in [base, hover] {
+                assert!(crowbar_theme::contrast_ratio(canvas, fill) >= 4.5, "{fill:06x}");
             }
         }
     }

@@ -54,6 +54,10 @@ pub(crate) fn layout_for(width: f32) -> Layout {
     }
 }
 
+pub(crate) fn primary_focus(p: Palette) -> u32 {
+    p.on_accent
+}
+
 /// A colour `t` of the way from `a` to `b`.
 pub(crate) fn mix(a: u32, b: u32, t: f32) -> u32 {
     crowbar_theme::mix(a, b, f64::from(t))
@@ -316,6 +320,14 @@ pub(crate) fn state_dot(color: u32) -> Div {
 #[cfg(test)]
 mod tests {
     use super::{Layout, ago, layout_for, middle_ellipsis, mix, thread_matches};
+
+    #[test]
+    fn primary_focus_is_visible_inside_the_folder_button() {
+        for (id, palette) in crate::theme::nullkeel_palettes() {
+            let ink = super::primary_focus(palette);
+            assert!(crowbar_theme::contrast_ratio(ink, palette.accent) >= 3.0, "{id}");
+        }
+    }
 
     #[test]
     fn a_thread_is_found_by_any_words_of_its_title_or_folder() {

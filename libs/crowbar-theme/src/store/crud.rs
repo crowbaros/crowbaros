@@ -206,7 +206,7 @@ impl ThemeStore {
             colors,
             backgrounds,
             root_dir: Some(theme_dir.clone()),
-            builtin: is_builtin_id(&slug),
+            builtin: false,
         };
 
         write_theme_json(&theme_dir, &theme)?;
@@ -216,12 +216,11 @@ impl ThemeStore {
     /// Delete a user-created custom theme. Refuses to delete built-in themes.
     pub fn delete_custom_theme(&self, theme_id: &str) -> Result<(), String> {
         validate_slug(theme_id)?;
-        if is_builtin_id(theme_id) {
-            return Err(format!("Cannot delete built-in theme '{theme_id}'."));
-        }
-
         let theme_dir = self.user_themes_dir().join(theme_id);
-        if !theme_dir.exists() {
+        if !self
+            .get_theme(theme_id)
+            .is_some_and(|theme| !theme.builtin && theme.root_dir.as_ref() == Some(&theme_dir))
+        {
             return Err(format!("Custom theme '{theme_id}' not found."));
         }
 

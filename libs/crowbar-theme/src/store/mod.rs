@@ -8,7 +8,7 @@ pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path}
 
 use crate::{
     ActiveTheme, SCHEMA_VERSION, Theme, ThemeColors,
-    builtin::{builtin_order, builtin_themes, is_builtin_id, nullkeel_dark},
+    builtin::{builtin_order, builtin_themes, nullkeel_dark},
     preferences::{AppearanceIdentity, AppearancePreferences, ArrayOrder, Leniency, UnnamedFields, WallpaperText},
     validate_filename, validate_slug, wallpaper,
 };
@@ -139,8 +139,7 @@ impl ThemeStore {
             by_id.insert(theme.id.clone(), theme);
         }
 
-        for mut theme in scan_theme_dir(&self.user_themes_dir()) {
-            theme.builtin = is_builtin_id(&theme.id);
+        for theme in scan_theme_dir(&self.user_themes_dir()) {
             by_id.insert(theme.id.clone(), theme);
         }
 

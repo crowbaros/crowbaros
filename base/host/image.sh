@@ -171,11 +171,6 @@ install -m 644 "$DESKTOP/com.crowbaros.AgentSignIn.desktop" "$R/usr/share/applic
 install -D -m 644 "$REPO_ROOT/apps/files/packaging/com.crowbaros.Files.svg" "$R/usr/share/icons/hicolor/scalable/apps/com.crowbaros.Files.svg"
 install -d "$R/usr/share/crowbaros/themes"
 cp -a "$DESKTOP/themes/." "$R/usr/share/crowbaros/themes/"
-for theme in "$R"/usr/share/crowbaros/themes/*; do
-    install -d "$theme/backgrounds"
-    install -m 644 "$REPO_ROOT/apps/shell/assets/wallpaper.png" "$theme/backgrounds/signal-feather.png"
-    install -m 644 "$REPO_ROOT/apps/shell/assets/nightwatch.png" "$REPO_ROOT/apps/shell/assets/quiet-signal.png" "$theme/backgrounds/"
-done
 install -m 644 "$REPO_ROOT/libs/crowbar-ui/fonts/IBMPlexMono-Regular.ttf" "$REPO_ROOT"/libs/crowbar-ui/fonts/Manrope-*.ttf "$R/usr/share/fonts/crowbaros/"
 chroot "$R" fc-cache -f
 # Void ships libc-locales commented out; uncomment and generate LANG from locale.conf so glibc apps do not warn.
