@@ -42,7 +42,8 @@ crowbar-agent harnesses remove ID      # remove a custom harness instance
 crowbar-agent harnesses reset ID       # reset a built-in harness instance
 crowbar-agent models [--harness ID]    # list the Models a harness offers
 crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
-crowbar-agent commands [--harness ID]  # list the slash commands a harness offers
+crowbar-agent commands [--harness ID]  # list the commands and skills an instance offers
+crowbar-agent commands --resume ID     # list this thread’s controls and reported usage
 crowbar-agent waits                    # list what the threads wait on
 crowbar-agent end-wait W               # end wait W
 crowbar-agent free-models [--harness ID] [on|off]
@@ -81,12 +82,19 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   and says when it has none. `--resume ID --effort E` sets a thread's effort
   from its next turn. A new thread starts at its Model's own effort: the
   client sets one only on a thread that exists.
-- **The harness's slash commands.** `crowbar-agent commands` lists the slash
-  commands the harness offers, each as it is typed, with the harness's
-  description. One is
-  sent as a request that begins with `/` and its name, as
-  `crowbar-agent "/review"`, or at the prompt. The harness takes it for a
-  command or for words: the client and Lever only pass it on.
+- **Commands and skills.** `crowbar-agent commands --resume ID` lists the
+  commands a thread offers. Read the list without sending a message. To
+  pick a skill, include its `$name` in the message. At a shell prompt,
+  single-quote the message so the shell leaves the name intact, as in
+  `crowbar-agent --resume ID 'Use $check on this change'`.
+- **Codex controls.** Use these in the thread or send one as a message, as
+  in `crowbar-agent --resume ID /compact`. Each control depends on what
+  Codex offers. `/context` shows the last reported token use in this thread.
+  `/limits` shows account usage and reset times when available. `/compact`
+  asks Codex to summarize its context and keeps Lever’s record intact.
+  `/plan on` and `/plan off` switch planning independently of access. The
+  thread follows the configured speed until you send `/fast on` or
+  `/fast off` for a Model that supports Fast. Fast can use more credits.
 - **Waits.** `crowbar-agent waits` lists every wait that outlasts its turn,
   each with its ID, its thread, what it waits on, and how it stands: held,
   came, when a schedule next comes, or once. `crowbar-agent end-wait W` ends
