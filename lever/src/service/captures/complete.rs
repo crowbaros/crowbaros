@@ -1,5 +1,5 @@
 use super::super::Service;
-use super::super::ops::{CapturedSend, SendOrigin};
+use super::super::ops::CapturedSend;
 use super::super::shares::{
     AnswerShareCtx, AttachedShareImage, CaptureSite, PendingInputOp, PostInputOutcome, WaitingShare, ZoomRegion,
     act_failed_text, format_input_refusal, format_mcp_capture, format_mcp_unchanged, share_kind_noun,
@@ -159,14 +159,11 @@ impl Service {
                     }
                 }
                 PendingCaptureKind::SendAttach {
-                    peer_id,
-                    is_person,
+                    client,
                     request,
-                    from_queue,
                     thread_id,
                     mut pre_attached,
                     visual_shares,
-                    lifts_hold,
                 } => {
                     let now = unix_now();
                     let mut failed_outcome: Option<RequestOutcome> = None;
@@ -237,14 +234,9 @@ impl Service {
                     send(
                         self,
                         CapturedSend {
-                            origin: SendOrigin {
-                                peer_id,
-                                is_person,
-                                from_queue,
-                            },
+                            client,
                             request: *request,
                             thread_id,
-                            lifts_hold,
                             attached: pre_attached,
                             refused: failed_outcome,
                         },
@@ -368,9 +360,9 @@ impl Service {
                     });
                 }
             }
-            PendingCaptureKind::SendAttach { peer_id, .. } => {
+            PendingCaptureKind::SendAttach { client, .. } => {
                 effects.replies.push(PeerReply {
-                    peer_id,
+                    peer_id: client.peer_id,
                     message: error_reply(ErrorCode::Cancelled, reason),
                     subscribe: None,
                 });

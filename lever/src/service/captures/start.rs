@@ -1,7 +1,7 @@
 use super::super::Service;
 use super::super::coords::map_capture_rect;
 use super::super::decode::SendRequest;
-use super::super::ops::SendOrigin;
+use super::super::ops::SendClient;
 use super::super::shares::{
     AnswerShareCtx, AttachedSharePayload, CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion,
     act_failed_text, describe_input_done, format_input_refusal, format_mcp_capture, format_mcp_unchanged,
@@ -563,17 +563,12 @@ impl Service {
     /// populated in `pre_attached`.
     pub(in super::super) fn start_send_visual_captures(
         &mut self,
-        origin: SendOrigin,
+        client: SendClient,
         request: SendRequest,
         thread_id: String,
         pre_attached: AttachedSharePayload,
         visual_shares: Vec<SendShare>,
     ) -> RequestOutcome {
-        let SendOrigin {
-            peer_id,
-            is_person,
-            from_queue,
-        } = origin;
         if !self.fulcrum.is_configured() {
             return error_outcome(
                 ErrorCode::ShareFailed,
@@ -652,18 +647,14 @@ impl Service {
                 thread: Some(fulcrum_key.to_string()),
             });
         }
-        let lifts_hold = !from_queue && !self.request_from_thread();
         if let Err(err) = self.submit_capture_job(
             specs,
             PendingCaptureKind::SendAttach {
-                peer_id,
-                is_person,
+                client,
                 request: Box::new(request),
-                from_queue,
                 thread_id,
                 pre_attached,
                 visual_shares,
-                lifts_hold,
             },
             ephemeral,
         ) {
