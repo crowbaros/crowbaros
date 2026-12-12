@@ -161,6 +161,15 @@ fn disconnect_clears_in_flight_submitted_so_later_draft_is_not_wiped() {
     assert_eq!(ctrl.current_draft(), "hello");
 }
 
+fn opencode_needs_sign_in(ctrl: &mut AgentController) {
+    let mut instance = crate::agent::tests::harness_instance("opencode", "opencode", "OpenCode");
+    instance.state = crowbar_protocol::lever::InstanceState::NotSignedIn;
+    let _ = ctrl.handle_event(AgentEvent::Instances(crowbar_protocol::lever::InstancesSnapshot {
+        instances: vec![instance],
+        ..Default::default()
+    }));
+}
+
 #[test]
 fn onboarding_focuses_surface_handles_sign_in_and_moves_focus_to_composer_when_ready() {
     let mut ctrl = AgentController::new(true);
@@ -170,6 +179,7 @@ fn onboarding_focuses_surface_handles_sign_in_and_moves_focus_to_composer_when_r
         preserved_thread: None,
         resume_error: None,
     });
+    opencode_needs_sign_in(&mut ctrl);
     assert!(ctrl.state().needs_model_choice());
 
     let effects = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -183,16 +193,19 @@ fn onboarding_focuses_surface_handles_sign_in_and_moves_focus_to_composer_when_r
     assert!(!ctrl.state().sign_in_launched());
     assert_eq!(ctrl.state().error(), Some("no terminal available"));
 
-    let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::ChooseFreeModels(true)));
-    assert!(has_command(&effects, |cmd| matches!(
-        cmd,
-        AgentCommand::SetFreeModels {
-            instance: None,
+    let effects = ctrl.handle_intent(AgentIntent::ModelPickerFreeModels {
+        instance: "opencode".into(),
+        enabled: true,
+    });
+    assert!(
+        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels {
+            instance: "opencode".into(),
             enabled: true,
-        }
-    )));
+        }))
+    );
 
     let effects = ctrl.handle_event(AgentEvent::FreeModels {
+        instance: Some("opencode".into()),
         enabled: true,
         models_chosen: Some(true),
     });
@@ -901,6 +914,7 @@ fn sign_in_completion_returns_keyboard_focus_to_open_drawer() {
         preserved_thread: None,
         resume_error: None,
     });
+    opencode_needs_sign_in(&mut ctrl);
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
 
     let launch = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn));
@@ -1022,6 +1036,13 @@ fn controller_scopes_catalog_fetches_to_active_thread_instance() {
         preserved_thread: None,
         resume_error: None,
     });
+    let _ = ctrl.handle_event(AgentEvent::Instances(crowbar_protocol::lever::InstancesSnapshot {
+        instances: vec![
+            crate::agent::tests::harness_instance("inst-a", "opencode", "Inst A"),
+            crate::agent::tests::harness_instance("inst-b", "antigravity", "Inst B"),
+        ],
+        ..Default::default()
+    }));
     let mut effects = ctrl.handle_intent(AgentIntent::DrawerOpened);
     effects.extend(ctrl.handle_intent(AgentIntent::PickerOpened));
     assert!(
@@ -4002,14 +4023,14 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
         "expected Send with chosen instance and model: {send_effects:?}"
     );
 
-    let free_effects = ctrl.handle_intent(AgentIntent::ModelPickerFreeModels(false));
-    assert!(
-        free_effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels {
-            enabled: false,
-            instance: Some("opencode".into()),
-        })),
-        "{free_effects:?}"
-    );
+    let free_effects = ctrl.handle_intent(AgentIntent::ModelPickerFreeModels {
+        instance: "acp-1".into(),
+        enabled: false,
+    });
+    assert!(!has_command(&free_effects, |cmd| matches!(
+        cmd,
+        AgentCommand::SetFreeModels { .. }
+    )));
 }
 
 #[test]
@@ -4228,43 +4249,92 @@ fn picking_settings_from_slash_menu_clears_slash_draft() {
 }
 
 #[test]
+fn an_empty_offer_cannot_switch_on_free_models_for_another_harness() {
+    use crate::agent::slash::{self, Resolve, Run};
+    use crowbar_protocol::lever::{InstancesSnapshot, NewThreadStart};
+
+    for kind in ["antigravity", "acp"] {
+        let mut ctrl = connected_controller();
+        let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![
+                crate::agent::tests::harness_instance("other", "opencode", "Other"),
+                crate::agent::tests::harness_instance("work", kind, "Work"),
+            ],
+            new_thread: NewThreadStart {
+                instance: Some("work".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }));
+        let _ = ctrl.handle_event(AgentEvent::Offer(Offer {
+            instance: Some("work".into()),
+            models: vec![],
+            default_model: None,
+            free_hosted_models: false,
+            ..sample_offer()
+        }));
+        assert_eq!(ctrl.state().active_instance(), Some("work"));
+        assert_eq!(ctrl.state().offer_models("work"), Some([].as_slice()));
+        assert!(ctrl.state().active_free_models_instance().is_none(), "{kind}");
+        let shown = ctrl.state().picker_instance(Some("work")).unwrap();
+        assert!(ctrl.state().free_models_instance(&shown.config.id).is_none());
+        for draft in ["/model ", "/model work:", "/model work"] {
+            assert_eq!(
+                slash::menu(draft, ctrl.state(), None).unwrap().free_models_instance,
+                None
+            );
+        }
+        let commands = slash::menu("/", ctrl.state(), None).unwrap();
+        assert!(!commands.items.iter().any(|i| i.label == "/free-models"));
+        let offers_sign_in = kind == "antigravity";
+        assert_eq!(commands.items.iter().any(|i| i.label == "/sign-in"), offers_sign_in);
+        assert_eq!(
+            matches!(slash::resolve("/sign-in", ctrl.state()), Resolve::Run(Run::SignIn)),
+            offers_sign_in
+        );
+        let sign_in = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn));
+        assert_eq!(
+            sign_in.contains(&AgentEffect::LaunchSignIn(Some("work".into()))),
+            offers_sign_in
+        );
+        assert!(!sign_in.contains(&AgentEffect::LaunchSignIn(None)));
+        for intent in [
+            AgentIntent::ModelPickerFreeModels {
+                instance: "work".into(),
+                enabled: true,
+            },
+            AgentIntent::Pick(Run::SetFreeModels {
+                instance: "work".into(),
+                enabled: true,
+            }),
+        ] {
+            let effects = ctrl.handle_intent(intent);
+            assert!(
+                !has_command(&effects, |cmd| matches!(cmd, AgentCommand::SetFreeModels { .. })),
+                "{effects:?}"
+            );
+        }
+        assert!(matches!(
+            slash::resolve("/free-models on", ctrl.state()),
+            Resolve::Refuse(_)
+        ));
+    }
+}
+
+#[test]
 fn two_opencode_instances_keep_free_models_switch_display_and_target_aligned() {
-    use crowbar_protocol::lever::{
-        HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig, InstanceState,
-        InstancesSnapshot, NewThreadStart,
-    };
+    use crate::agent::slash::{self, Run};
+    use crate::agent::tests::harness_instance;
+    use crowbar_protocol::lever::{InstancesSnapshot, NewThreadStart};
 
-    let make_oc = |id: &str, free: bool| HarnessInstanceStatus {
-        config: HarnessInstanceConfig {
-            id: id.into(),
-            kind: HarnessKind::OpenCode,
-            name: id.into(),
-            accent: "#6e9cd8".into(),
-            enabled: true,
-            program: "/usr/local/bin/opencode".into(),
-            config_dir: None,
-            args: vec!["acp".into()],
-            env: Default::default(),
-            sensitive_env: Vec::new(),
-            free_hosted_models: free,
-            models: InstanceModelsConfig::default(),
-            watch_paths: Vec::new(),
-        },
-        builtin: false,
-        installed: true,
-        state: InstanceState::SignedIn,
-        version: None,
-        signed_in_as: None,
-        state_detail: None,
-        sensitive_env_set: Vec::new(),
-        keyring_locked: false,
-    };
-
+    let mut a = harness_instance("oc-a", "opencode", "A");
+    a.config.free_hosted_models = true;
+    let b = harness_instance("oc-b", "opencode", "B");
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::New));
     let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
-        instances: vec![make_oc("oc-a", true), make_oc("oc-b", false)],
+        instances: vec![a.clone(), b.clone()],
         new_thread: NewThreadStart {
             instance: Some("oc-b".into()),
             ..Default::default()
@@ -4275,16 +4345,56 @@ fn two_opencode_instances_keep_free_models_switch_display_and_target_aligned() {
         titles: Default::default(),
     }));
 
-    assert_eq!(ctrl.state().opencode_instance_id(), Some("oc-b"));
-    assert!(!ctrl.state().opencode_free_hosted_models());
-    let effects = ctrl.handle_intent(AgentIntent::ModelPickerFreeModels(true));
+    let chosen = &ctrl.state().active_free_models_instance().unwrap().config;
+    assert_eq!(chosen.id, "oc-b");
+    assert!(!chosen.free_hosted_models);
+    let effects = ctrl.handle_intent(AgentIntent::ModelPickerFreeModels {
+        instance: chosen.id.clone(),
+        enabled: true,
+    });
     assert!(
         effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels {
             enabled: true,
-            instance: Some("oc-b".into()),
+            instance: "oc-b".into(),
         })),
         "{effects:?}"
     );
+
+    let menu = slash::menu("/model oc-a:", ctrl.state(), None).unwrap();
+    assert_eq!(menu.free_models_instance.as_deref(), Some("oc-a"));
+    assert!(
+        slash::menu("/model ", ctrl.state(), None)
+            .unwrap()
+            .free_models_instance
+            .is_none()
+    );
+    let shown = ctrl.state().picker_instance(Some("oc-a")).unwrap();
+    let browsed = &ctrl.state().free_models_instance(&shown.config.id).unwrap().config;
+    let toggle = Run::SetFreeModels {
+        instance: browsed.id.clone(),
+        enabled: !browsed.free_hosted_models,
+    };
+    let effects = ctrl.handle_intent(AgentIntent::Pick(toggle.clone()));
+    assert!(
+        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels {
+            enabled: false,
+            instance: "oc-a".into(),
+        }))
+    );
+    assert_eq!(ctrl.state().active_instance(), Some("oc-b"));
+
+    a.config.enabled = false;
+    for instances in [vec![a, b.clone()], vec![b]] {
+        let _ = ctrl.handle_event(AgentEvent::Instances(InstancesSnapshot {
+            instances,
+            ..Default::default()
+        }));
+        let stale = ctrl.handle_intent(AgentIntent::Pick(toggle.clone()));
+        assert!(!has_command(&stale, |cmd| matches!(
+            cmd,
+            AgentCommand::SetFreeModels { .. }
+        )));
+    }
 }
 
 #[test]

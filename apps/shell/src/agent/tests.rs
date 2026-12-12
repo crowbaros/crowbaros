@@ -3144,7 +3144,7 @@ fn selecting_new_thread_clears_the_previous_threads_work_and_mode() {
     );
 }
 
-fn harness_instance(id: &str, kind: &str, name: &str) -> crowbar_protocol::lever::HarnessInstanceStatus {
+pub(super) fn harness_instance(id: &str, kind: &str, name: &str) -> crowbar_protocol::lever::HarnessInstanceStatus {
     serde_json::from_value(serde_json::json!({
         "id": id, "kind": kind, "name": name, "program": "harness", "state": "signed-in",
     }))
@@ -3619,6 +3619,7 @@ fn a_thread_s_model_keeps_its_name_while_its_harness_s_offer_is_fetched_again() 
 
     state.apply(
         AgentEvent::FreeModels {
+            instance: None,
             enabled: true,
             models_chosen: None,
         },
@@ -4573,6 +4574,7 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
 
     state.apply(
         AgentEvent::FreeModels {
+            instance: None,
             enabled: true,
             models_chosen: Some(true),
         },
@@ -4585,6 +4587,7 @@ fn first_summon_choice_blocks_sending_until_free_models_or_sign_in_catalog_arriv
 
     state.apply(
         AgentEvent::FreeModels {
+            instance: None,
             enabled: false,
             models_chosen: Some(false),
         },
@@ -6762,6 +6765,97 @@ fn move_tightens_mode_uses_current_mode_after_explicit_mode_change_on_pending_mo
 }
 
 #[test]
+fn a_free_models_change_invalidates_only_its_own_offer_and_efforts() {
+    for frame in ["reply", "event"] {
+        for active in ["work", "other"] {
+            let mut state = connected_state(false);
+            let mut snapshot = InstancesSnapshot {
+                instances: vec![
+                    harness_instance("work", "antigravity", "Work"),
+                    harness_instance("other", "opencode", "Other"),
+                ],
+                new_thread: NewThreadStart {
+                    instance: Some(active.into()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            snapshot.instances[1].config.free_hosted_models = false;
+            state.apply(AgentEvent::Instances(snapshot.clone()), true);
+            for id in ["work", "other"] {
+                state.apply(
+                    AgentEvent::Offer(Offer {
+                        instance: Some(id.into()),
+                        free_hosted_models: false,
+                        ..offer()
+                    }),
+                    true,
+                );
+                state.apply(
+                    AgentEvent::Efforts {
+                        instance: Some(id.into()),
+                        model: "acme/small".into(),
+                        efforts: levels(&["low"]),
+                    },
+                    true,
+                );
+            }
+            assert_eq!(state.active_instance(), Some(active));
+            assert!(!state.models().is_empty());
+            let msg = serde_json::json!({
+                (frame): "free-models", "instance": "other", "enabled": true, "models_chosen": true
+            });
+            state.apply(parse_agent_event(&msg).unwrap(), true);
+            assert_eq!(state.models().is_empty(), active == "other", "{frame}");
+            assert!(state.has_efforts_for_instance(Some("work"), "acme/small"));
+            snapshot.instances[1].config.free_hosted_models = true;
+            state.apply(AgentEvent::Instances(snapshot), true);
+            assert_eq!(state.offer_models("work"), Some(offer().models.as_slice()));
+            assert!(state.has_efforts_for_instance(Some("work"), "acme/small"));
+            assert!(state.offer_models("other").is_none());
+            assert!(!state.has_efforts_for_instance(Some("other"), "acme/small"));
+        }
+    }
+}
+
+#[test]
+fn an_unavailable_threads_model_menu_only_offers_setup_for_an_explicit_harness() {
+    let mut state = connected_state(false);
+    let mut work = harness_instance("work", "antigravity", "Work");
+    work.config.enabled = false;
+    state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![work, harness_instance("other", "opencode", "Other")],
+            ..Default::default()
+        }),
+        true,
+    );
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("other".into()),
+            models: Vec::new(),
+            default_model: None,
+            free_hosted_models: false,
+            ..offer()
+        }),
+        true,
+    );
+    state.set_thread_for_test(Some("t-1".into()));
+    for id in ["work", "removed"] {
+        state.set_thread_instance_for_test(Some(id.into()));
+        let plain = crate::agent::slash::menu("/model ", &state, None).unwrap();
+        assert_eq!(plain.free_models_instance, None);
+        assert_eq!(
+            plain.note.as_deref(),
+            Some("No Model is available. Check the harness in Lever Settings.")
+        );
+        let scoped = crate::agent::slash::menu("/model other:", &state, None).unwrap();
+        assert_eq!(scoped.free_models_instance.as_deref(), Some("other"));
+        assert!(scoped.note.as_deref().unwrap().contains("Other's free hosted Models"));
+    }
+}
+
+#[test]
 fn a_missing_model_points_to_the_selected_harness_even_with_opencode_first() {
     let mut state = AgentState::new(true);
     state.set_connected_for_test(true);
@@ -6776,6 +6870,29 @@ fn a_missing_model_points_to_the_selected_harness_even_with_opencode_first() {
         }),
         true,
     );
+    for id in ["other", "work", "local"] {
+        state.apply(
+            AgentEvent::Offer(Offer {
+                instance: Some(id.into()),
+                models: Vec::new(),
+                default_model: None,
+                free_hosted_models: false,
+                ..offer()
+            }),
+            true,
+        );
+    }
+    state.report_no_models_available();
+    let work = crate::agent::slash::menu("/model work:", &state, None).unwrap();
+    assert!(
+        work.note.as_deref().unwrap().contains("Sign in to Work"),
+        "{:?}",
+        work.note
+    );
+    assert!(work.free_models_instance.is_none());
+    let all = crate::agent::slash::menu("/model ", &state, None).unwrap();
+    assert!(!all.note.as_deref().unwrap().contains("Other"));
+    assert!(all.free_models_instance.is_none());
     for (id, message) in [
         (
             "work",
@@ -6791,6 +6908,7 @@ fn a_missing_model_points_to_the_selected_harness_even_with_opencode_first() {
         ),
     ] {
         state.pick_instance_model(id, "one");
+        assert_eq!(state.missing_model(), None);
         state.report_no_models_available();
         assert_eq!(state.missing_model(), Some(message));
     }

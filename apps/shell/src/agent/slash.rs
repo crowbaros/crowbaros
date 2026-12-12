@@ -98,6 +98,8 @@ impl Own {
     /// Whether the list offers the command at all, as the thread now is.
     fn offered(self, state: &AgentState) -> bool {
         match self {
+            Own::FreeModels => state.active_free_models_instance().is_some(),
+            Own::SignIn => state.sign_in_instance().is_some(),
             Own::Stop => state.can_stop(),
             Own::Project | Own::Archive | Own::Delete => state.thread().is_some(),
             _ => true,
@@ -113,6 +115,10 @@ impl Own {
         match self {
             Own::Model | Own::Effort | Own::Mode | Own::FreeModels | Own::SignIn if state.no_harness() => {
                 Some("No harness is available.".into())
+            }
+            Own::SignIn if state.sign_in_instance().is_none() => Some("Check the harness in Lever Settings.".into()),
+            Own::FreeModels if state.active_free_models_instance().is_none() => {
+                Some("Free hosted Models are unavailable for this harness.".into())
             }
             Own::Model | Own::Effort | Own::Mode if state.mode_locked() => Some(WORKING.into()),
             Own::Effort => {
@@ -198,7 +204,7 @@ pub(crate) enum Run {
     PickEffort(String),
     PickMode(String),
     PickDefaultMode(String),
-    SetFreeModels(bool),
+    SetFreeModels { instance: String, enabled: bool },
     SignIn,
     Settings,
     New,
@@ -241,6 +247,7 @@ pub(crate) struct Menu {
     /// The providers beside a list of Models, and the one whose Models show.
     pub(crate) rail: Vec<Provider>,
     pub(crate) provider: Option<String>,
+    pub(crate) free_models_instance: Option<String>,
     /// What the drawer must ask Lever for before the list is whole.
     pub(crate) wants: Option<Wants>,
 }
@@ -269,6 +276,7 @@ impl Menu {
             note: None,
             rail: Vec::new(),
             provider: None,
+            free_models_instance: None,
             wants: None,
         }
     }
@@ -392,6 +400,7 @@ fn skills(prefix: &str, query: &str, state: &AgentState) -> Option<Menu> {
         items,
         rail: Vec::new(),
         provider: None,
+        free_models_instance: None,
         wants: None,
     })
 }
@@ -490,6 +499,7 @@ fn commands(query: &str, state: &AgentState) -> Menu {
         items,
         rail: Vec::new(),
         provider: None,
+        free_models_instance: None,
         wants: None,
     }
 }
@@ -577,21 +587,30 @@ fn models(query: &str, state: &AgentState, provider: Option<&str>) -> Menu {
         None => ordered,
     };
 
+    let single = match scoped.as_slice() {
+        [inst] if target_inst.is_some() || Some(inst.config.id.as_str()) == state.last_pick_instance() => {
+            Some(inst.config.id.as_str())
+        }
+        _ => None,
+    };
+    menu.free_models_instance = single
+        .and_then(|id| state.free_models_instance(id))
+        .map(|inst| inst.config.id.clone());
+
     let any_known = scoped.iter().any(|i| state.offer_models(&i.config.id).is_some());
     let any_models = scoped
         .iter()
         .any(|i| state.offer_models(&i.config.id).is_some_and(|m| !m.is_empty()));
     if !any_models {
-        if !any_known {
-            menu.note = Some(state.modes_error().unwrap_or("Reading the Models…").to_string());
+        menu.note = Some(if !any_known {
+            state
+                .modes_error()
+                .filter(|_| single == state.last_pick_instance())
+                .unwrap_or("Reading the Models…")
+                .to_string()
         } else {
-            menu.note = Some(
-                state
-                    .missing_model()
-                    .unwrap_or("The harness offers no Model right now.")
-                    .to_string(),
-            );
-        }
+            state.no_models_message(single)
+        });
         return menu;
     }
 
@@ -853,27 +872,34 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
 }
 
 fn free_models(query: &str, state: &AgentState) -> Menu {
-    let harness = state.active_harness_name();
-    let heading = format!("{harness} free hosted Models");
-    let mut menu = Menu::of(MenuKind::FreeModels, &heading);
+    let mut menu = Menu::of(MenuKind::FreeModels, "Free hosted Models");
     if let Some(why) = Own::FreeModels.refusal(state) {
         menu.note = Some(why);
         return menu;
     }
+    let Some(inst) = state.active_free_models_instance() else {
+        return menu;
+    };
+    let harness = &inst.config.name;
+    menu.title = Some(format!("{harness} free hosted Models"));
+    let pick = |enabled| Run::SetFreeModels {
+        instance: inst.config.id.clone(),
+        enabled,
+    };
     let items = vec![
         choice(
             "on",
             "On".into(),
-            format!("Use {harness}'s free hosted Models (requests go to {harness}'s makers)"),
-            state.free_hosted_models(),
-            Run::SetFreeModels(true),
+            format!("Use {harness}'s free hosted Models (requests go to OpenCode's makers)"),
+            inst.config.free_hosted_models,
+            pick(true),
         ),
         choice(
             "off",
             "Off".into(),
             "Use only providers you signed in to".into(),
-            !state.free_hosted_models(),
-            Run::SetFreeModels(false),
+            !inst.config.free_hosted_models,
+            pick(false),
         ),
     ];
     menu.items = narrowed(items, query, false);
@@ -1052,6 +1078,20 @@ mod tests {
         state
     }
 
+    fn with_opencode(free: bool) -> AgentState {
+        let mut state = ready();
+        let mut inst = crate::agent::tests::harness_instance("oc", "opencode", "OpenCode");
+        inst.config.free_hosted_models = free;
+        state.apply(
+            crate::agent::AgentEvent::Instances(crowbar_protocol::lever::InstancesSnapshot {
+                instances: vec![inst],
+                ..Default::default()
+            }),
+            true,
+        );
+        state
+    }
+
     fn labels(menu: &Menu) -> Vec<&str> {
         menu.items.iter().map(|item| item.label.as_str()).collect()
     }
@@ -1085,7 +1125,7 @@ mod tests {
 
     #[test]
     fn a_slash_lists_the_drawers_commands_and_then_the_harness_s() {
-        let state = ready();
+        let state = with_opencode(false);
         let menu = menu("/", &state, None).unwrap();
         assert_eq!(menu.kind, MenuKind::Commands);
         assert_eq!(
@@ -1121,7 +1161,7 @@ mod tests {
 
     #[test]
     fn typing_narrows_the_list_by_name_first_and_then_by_what_a_command_does() {
-        let state = ready();
+        let state = with_opencode(false);
         let found = |text: &str| -> Vec<String> {
             menu(text, &state, None)
                 .unwrap()
@@ -1417,24 +1457,30 @@ mod tests {
 
     #[test]
     fn free_models_and_sign_in_commands_list_and_resolve() {
-        let mut state = ready();
+        let state = with_opencode(false);
         let list = menu("/free-models ", &state, None).unwrap();
         assert_eq!(list.kind, MenuKind::FreeModels);
         assert_eq!(labels(&list), ["On", "Off"]);
         assert_eq!(list.start(), 1);
         assert_eq!(
             resolve("/free-models on", &state),
-            Resolve::Run(Run::SetFreeModels(true))
+            Resolve::Run(Run::SetFreeModels {
+                instance: "oc".into(),
+                enabled: true
+            })
         );
         assert_eq!(
             resolve("/free-models off", &state),
-            Resolve::Run(Run::SetFreeModels(false))
+            Resolve::Run(Run::SetFreeModels {
+                instance: "oc".into(),
+                enabled: false
+            })
         );
         assert_eq!(resolve("/sign-in", &state), Resolve::Run(Run::SignIn));
         assert!(is_drawer_command("/free-models on"));
         assert!(is_drawer_command("/sign-in"));
 
-        state.set_free_hosted_models_for_test(true);
+        let mut state = with_opencode(true);
         assert_eq!(menu("/free-models ", &state, None).unwrap().start(), 0);
 
         state.set_no_harness_for_test(true);

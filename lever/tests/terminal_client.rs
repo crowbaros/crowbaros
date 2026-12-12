@@ -1295,7 +1295,8 @@ fn choice_of_free_models_model_selection_and_login_work_from_the_terminal() {
     {
         let err = running.err.lock().unwrap();
         assert!(err.contains("1. Use OpenCode's free hosted Models"), "{err}");
-        assert!(err.contains("2. Sign in to a provider"), "{err}");
+        assert!(err.contains("crowbar-agent login --harness opencode"), "{err}");
+        assert!(!err.contains("opencode auth login"), "{err}");
     }
     keys.write_all(b"1\n").unwrap();
     keys.flush().unwrap();

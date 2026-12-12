@@ -740,13 +740,11 @@ impl AgentController {
                     effects.push(AgentEffect::OpenFile(path));
                 }
             }
-            AgentIntent::ModelPickerFreeModels(enabled) => {
-                self.set_composer_text("", &mut effects);
-                if !self.apply_action(ThreadAction::ChooseFreeModels(enabled), &mut effects) {
-                    self.reconcile_ui(&mut effects);
-                    effects.push(AgentEffect::SyncAgentView);
-                    effects.push(AgentEffect::NotifyDrawer);
-                }
+            AgentIntent::ModelPickerFreeModels { instance, enabled } => {
+                self.run(
+                    crate::agent::slash::Run::SetFreeModels { instance, enabled },
+                    &mut effects,
+                );
             }
             AgentIntent::PickerOpened => {
                 self.fetches.picker_opened();

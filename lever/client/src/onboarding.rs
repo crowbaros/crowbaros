@@ -259,7 +259,7 @@ pub(crate) fn empty_catalog_target(
     lever: &mut Connection,
     instance: Option<&str>,
 ) -> Result<Option<HarnessInstanceConfig>> {
-    let Some(id) = instance else {
+    let Some(id) = instance.filter(|id| crowbar_protocol::lever::is_valid_instance_id(id)) else {
         return Ok(None);
     };
     let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
@@ -319,9 +319,12 @@ pub(crate) fn ensure_model_choice(
     };
     let resolved_instance = Some(target.id.clone());
 
-    eprintln!("No Model is available yet. Choose how to connect:");
+    eprintln!("No Model is available yet. Choose how to connect {}:", target.id);
     eprintln!("  1. Use OpenCode's free hosted Models (requests go to OpenCode's makers)");
-    eprintln!("  2. Sign in to a provider (`opencode auth login`)");
+    eprintln!(
+        "  2. Sign in to a provider (`crowbar-agent login --harness {}`)",
+        target.id
+    );
     eprint!("Choice [1/2]: ");
     let _ = stderr().flush();
 

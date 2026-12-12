@@ -194,66 +194,13 @@ impl AgentState {
         self.thread_commands.as_deref().unwrap_or(&self.commands)
     }
 
-    /// Restores a saved unsent new-thread draft's harness instance and Model selection.
-    pub(crate) fn restore_new_thread_pick(&mut self, instance: Option<&str>, model: Option<&str>) {
-        if self.thread.is_some() {
-            return;
-        }
-        match (instance, model) {
-            (Some(inst), Some(m)) => {
-                let _ = self.pick_instance_model(inst, m);
-            }
-            (None, Some(m)) => {
-                let _ = self.pick_model(m);
-            }
-            (Some(inst), None) => {
-                let switched = self.active_instance() != Some(inst);
-                if switched {
-                    self.pending_mode = None;
-                }
-                self.pending_instance = Some(inst.to_string());
-                if let Some(offer) = self.instance_offers.get(inst).cloned() {
-                    self.offer_instance = Some(inst.to_string());
-                    self.models = offer.models;
-                    self.modes = offer.modes;
-                    self.default_model = offer.default_model;
-                    self.steering = offer.steering;
-                    self.offer_known = true;
-                    self.offer_unsupported = !offer.supported;
-                } else if switched {
-                    self.modes.clear();
-                    self.offer_known = false;
-                }
-                if switched {
-                    self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
-                }
-            }
-            (None, None) => {}
-        }
-    }
-
-    /// The person picked a Model from a specific enabled harness instance.
-    pub(crate) fn pick_instance_model(&mut self, instance: &str, model: &str) -> SettingPick {
-        if self.mode_locked() {
-            return SettingPick::Refused;
-        }
-        if let Some(thread) = &self.thread {
-            return SettingPick::SetThread {
-                thread: thread.clone(),
-                instance: Some(instance.to_string()),
-                value: model.to_string(),
-            };
-        }
-        let switched = self.active_instance() != Some(instance);
-        if switched {
-            self.pending_mode = None;
-        }
-        self.pending_instance = Some(instance.to_string());
+    pub(super) fn apply_draft_offer(&mut self, instance: &str, model: Option<&str>, switched: bool) {
         if let Some(offer) = self.instance_offers.get(instance).cloned() {
             self.offer_instance = Some(instance.to_string());
             self.models = offer.models;
             self.modes = offer.modes;
-            if !self.modes.is_empty()
+            if model.is_some()
+                && !self.modes.is_empty()
                 && self
                     .pending_mode
                     .as_deref()
@@ -272,13 +219,15 @@ impl AgentState {
         if switched {
             self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
         }
+        let Some(model) = model else {
+            return;
+        };
         if switched || self.last_model.as_deref() != Some(model) {
             self.last_effort = None;
             self.pending_effort = None;
         }
         self.last_model = Some(model.to_string());
         self.pending_model = Some(model.to_string());
-        SettingPick::Pending
     }
 
     /// The person picked a Model for the thread.
@@ -490,25 +439,16 @@ impl AgentState {
             .or_else(|| self.enabled_instance_ids.first().cloned());
     }
 
-    pub(super) fn reset_catalog_for_instance_switch(&mut self, prev_active: Option<String>) {
-        let next_active = self.active_instance().map(str::to_string);
-        let offer_mismatched =
-            self.offer_instance.is_some() && next_active.is_some() && self.offer_instance != next_active;
-        let active_switched = prev_active.is_some() && next_active.is_some() && prev_active != next_active;
-        if !(offer_mismatched || active_switched) {
+    pub(super) fn refresh_instance_catalog(&mut self, next: &str, switched: bool) {
+        if !switched && self.offer_instance.as_deref().is_none_or(|id| id == next) {
             return;
-        }
-        if active_switched {
-            self.pending_mode = None;
         }
         self.commands.clear();
         self.thread_commands = None;
         self.modes_loading = false;
         self.modes_error = None;
-        if let Some(ref next_id) = next_active
-            && let Some(offer) = self.instance_offers.get(next_id).cloned()
-        {
-            self.offer_instance = Some(next_id.clone());
+        if let Some(offer) = self.instance_offers.get(next).cloned() {
+            self.offer_instance = Some(next.to_string());
             self.models = offer.models;
             self.modes = offer.modes;
             self.default_model = offer.default_model;

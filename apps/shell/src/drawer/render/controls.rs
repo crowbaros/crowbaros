@@ -68,8 +68,6 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
             agent::CopyWhat::Thread => "thread-menu:copy-thread".into(),
             agent::CopyWhat::Id => "thread-menu:copy-id".into(),
         },
-        ThreadAction::ChooseFreeModels(true) => "choose-free-models".into(),
-        ThreadAction::ChooseFreeModels(false) => "disable-free-models".into(),
         ThreadAction::SignIn => "sign-in".into(),
         ThreadAction::OpenSettings { .. } => "open-lever-settings".into(),
         ThreadAction::Act(id) => format!("act:{id}"),

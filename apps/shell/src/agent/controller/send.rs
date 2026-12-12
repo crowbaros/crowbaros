@@ -187,12 +187,21 @@ impl AgentController {
                     effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetDefaultMode { mode }));
                 }
             }
-            Run::SetFreeModels(enabled) => {
+            Run::SetFreeModels { instance, enabled } => {
+                if !self.state.connected() || self.state.free_models_instance(&instance).is_none() {
+                    return self.refuse("Free hosted Models are unavailable for this harness.".into(), effects);
+                }
                 if typed {
                     self.set_composer_text("", effects);
                 }
-                if self.apply_action(ThreadAction::ChooseFreeModels(enabled), effects) {
-                    return;
+                if self.state.configured() {
+                    if self.state.last_pick_instance() == Some(&instance) {
+                        self.state.begin_choosing_free_models(enabled);
+                    }
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::SetFreeModels {
+                        instance,
+                        enabled,
+                    }));
                 }
             }
             Run::SignIn => {

@@ -268,14 +268,12 @@ historical behavior evidence, not a current Fedora workflow.
   framing, waits for Lever's initial `status` (and restores the active thread,
   or after a fresh start the one waiting for the person, else the working or
   newest one, via `list` and `resume`) before reporting connected, then sends
-  `watch`. On first summon, when Lever reports `models_chosen` false and there
-  are no existing threads, the drawer asks where Models come from — offering
-  **Use free hosted Models** (`set-free-models`) and **Sign in** (launching
-  Base's `com.crowbaros.AgentSignIn.desktop` through the launcher service, which
-  runs `crowbar-agent login` in `foot`) — and sends nothing until a choice is
-  made. When sign-in finishes or the setting changes, Lever's `models` and
-  `free-models` events update the drawer live with no restart of Lever or the
-  shell. It sends messages and `stop` for the thread, streams the answer,
+  `watch`. When no harness is on or ready and there are no threads, the
+  drawer offers **Open Lever Settings**. The person can turn on a harness
+  and set up its Models there. Lever's `instances`, `models` and
+  `free-models` events keep the drawer up to date. A change to another
+  instance's free hosted Models leaves the active Model list in place.
+  The drawer sends messages and `stop` for the thread, streams the answer,
   each act, notes, desktop context, and stopped/failed/interrupted states,
   refuses a message with an explanation when no Model is available, and
   shows when no harness is configured. For an empty Model list, the drawer
@@ -368,8 +366,8 @@ historical behavior evidence, not a current Fedora workflow.
   and Down move through the list, Enter or Tab takes a row, a click does too,
   and Escape closes the list and keeps what was typed. The drawer's own
   commands come first: `/model`, `/effort`, `/mode`, `/default-mode`,
-  `/free-models`, `/sign-in`, `/new`, `/threads`, and, where they apply,
-  `/stop`, `/archive`, and `/delete`. One
+  `/settings`, `/new`, `/threads` and, where they apply, `/free-models`,
+  `/sign-in`, `/project`, `/stop`, `/archive` and `/delete`. One
   the thread cannot take now, as `/mode` while a turn works, is shown with
   the reason, and taking it changes nothing.
 - A command that needs a choice lists the choices in the same place: `/mode`
@@ -377,8 +375,10 @@ historical behavior evidence, not a current Fedora workflow.
   and requests each allows. Switching harnesses clears an incompatible pick.
   Choose access before continuing a terminal Codex thread or moving between
   harnesses whose restrictions Lever cannot compare. Use `/default-mode` to choose
-  how new threads start, `/free-models` to switch free hosted Models on or
-  off, `/effort` to choose effort and `/model` to pick a Model.
+  how new threads start, `/effort` to choose effort and `/model` to pick a
+  Model. On an enabled OpenCode instance, `/free-models` switches its free
+  hosted Models on or off. When the active harness offers sign-in,
+  `/sign-in` opens that instance's sign-in command in a terminal.
   The list starts on the choice the thread is at. A command typed whole, as
   `/mode plan`, needs no list. What a list needs is asked of Lever when the
   list opens, with `models` and `efforts`, since that starts the harness.
@@ -386,7 +386,9 @@ historical behavior evidence, not a current Fedora workflow.
   Models from sit on a rail beside the Models of the one picked, and Left and
   Right move between providers; when more than one harness is on, `/model`
   fetches offers for every enabled harness, tags each row with its harness, and
-  supports `<instance>:<model>` or `<harness> <model>` disambiguation.
+  supports `<instance>:<model>` or `<harness> <model>` disambiguation. A list
+  scoped to one OpenCode instance shows that instance's free hosted Models
+  switch. A search across harnesses has no such switch.
   Picking a Model sends `set-model` (with `instance`, moving an idle thread to
   that harness when it differs), and where the Model has effort levels the
   drawer lists them next. A thread keeps its Model and effort, and the drawer
@@ -445,9 +447,10 @@ historical behavior evidence, not a current Fedora workflow.
   states the short reason, and the controls row either keeps a muted clickable
   harness chip (`Claude Work (Off)`, `Gemini CLI (Removed)`) with a subtle
   **Lever Settings** link when fixable there, or replaces the picker with a
-  compact **Open Lever Settings** button when no harness is on. Beside these are the effort levels of the
-  thread's Model, the modes, a switch for free hosted Models, and **Sign
-  in**. A harness's icon is the mark of its kind in the mark's own colour,
+  compact **Open Lever Settings** button when no harness is on. The picker
+  includes the effort levels of the thread's Model, the modes and **Lever
+  Settings**. The free hosted Models switch belongs to the OpenCode instance
+  selected on the rail. A harness's icon is the mark of its kind in the mark's own colour,
   with the instance's accent colour at its corner where the person has two
   of that kind, and a harness with no mark shows its letters on its accent.
   The thread list shows the same icon on each row. A pick there sets the thread as `/model`, `/effort`, and `/mode` do,
@@ -573,8 +576,8 @@ historical behavior evidence, not a current Fedora workflow.
   `picker-model:<id>` (in a search, `picker-model:<instance>:<id>` for a
   Model of a harness the rail is not on), `picker-effort:<id>`, and
   `picker-mode:<id>`, and, of an open list, `command:<name>`, `choice:<value>`, and
-  `provider:<id>`. A thread adds `root-allowance`. Model-source controls add `choose-free-models`,
-  `disable-free-models`, `toggle-free-models`, `sign-in`, and `refresh-models`.
+  `provider:<id>`. A thread adds `root-allowance`. Model setup controls add
+  `open-lever-settings`, `picker-settings` and, on OpenCode, `toggle-free-models`.
   Thread navigation adds `new-thread`, `threads`,
   `thread:<id>`, `cancel-delete`, and `confirm-delete`. A row's menu adds
   `thread-menu:rename`, `thread-menu:regenerate-title`,

@@ -396,7 +396,7 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
     expand_tilde_from(raw, std::env::var_os("HOME").as_deref())
 }
 
-/// Terminal guidance for the instance whose Model list is empty.
+/// Setup guidance for the instance whose Model list is empty.
 pub fn model_setup_hint(target: Option<&HarnessInstanceConfig>) -> String {
     let Some(target) = target.filter(|i| i.enabled && is_valid_instance_id(&i.id)) else {
         return "Check the harness in Lever Settings.".into();

@@ -286,7 +286,10 @@ pub(super) fn start_with_stream_clone(
                         effort,
                     },
                 },
-                AgentCommand::SetFreeModels { instance, enabled } => ClientRequest::SetFreeModels { instance, enabled },
+                AgentCommand::SetFreeModels { instance, enabled } => ClientRequest::SetFreeModels {
+                    instance: Some(instance),
+                    enabled,
+                },
                 AgentCommand::FetchInstances => ClientRequest::Instances,
                 AgentCommand::FetchModes { instance, refresh } => ClientRequest::Models {
                     instance,

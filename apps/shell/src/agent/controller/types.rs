@@ -173,7 +173,6 @@ pub(crate) enum ThreadAction {
         thread: String,
         what: CopyWhat,
     },
-    ChooseFreeModels(bool),
     SignIn,
     OpenSettings {
         page: Option<String>,
@@ -633,7 +632,10 @@ pub(crate) enum AgentIntent {
     },
     AnswerWaiting(usize),
     Action(ThreadAction),
-    ModelPickerFreeModels(bool),
+    ModelPickerFreeModels {
+        instance: String,
+        enabled: bool,
+    },
     /// The picker of Model, effort, and mode came up from the message box:
     /// what it lists is asked of Lever.
     PickerOpened,
