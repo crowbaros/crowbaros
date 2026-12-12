@@ -656,7 +656,9 @@ fetches no assets and writes nothing. The same action is
 Success reports the bundle schema version, ID, variants, default variant
 and any release and parent pin. V1 uses its appearance as its variant name.
 `warnings` lists readability problems with both field paths, the measured
-contrast ratio and the minimum. `export_restrictions` lists attribution
+contrast ratio and the minimum. Human output rounds ratios down to three
+decimal places so a warning cannot appear to meet the minimum. JSON keeps
+the full measurement. `export_restrictions` lists attribution
 and license information to check before sharing. Neither changes the exit
 status or any colors. A structural error names the field in the standard
 `invalid-input` response and exits with code 2.

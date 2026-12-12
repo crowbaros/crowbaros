@@ -61,17 +61,6 @@ fn published_schema_and_complete_palette_have_the_same_version_roles_and_limits(
 }
 
 #[test]
-fn documentation_examples_match_the_validated_bundles() {
-    let spec = include_str!("../../../../docs/appearance/theme-spec.md");
-    let mut examples = spec.split("```json\n").skip(1);
-    for name in ["harbor", "harbor-amber"] {
-        let example = examples.next().unwrap().split_once("```").unwrap().0;
-        let manifest = fixture(&format!("valid/{name}/theme.json"));
-        assert_eq!(example, fs::read_to_string(manifest).unwrap());
-    }
-}
-
-#[test]
 fn complete_and_derived_examples_pass_and_low_contrast_is_only_a_warning() {
     let base = fixture("valid/harbor");
     let parent = validate_bundle(&base, None).unwrap();
@@ -274,6 +263,11 @@ fn validation_refuses_linked_directories_even_with_a_trailing_separator_or_dot()
         let real = PathBuf::from(format!("{}{suffix}", base.display()));
         assert!(validate_bundle(&real, None).is_ok());
         assert!(validate_bundle(&child, Some(&real)).is_ok());
+        if !suffix.is_empty() {
+            let file = PathBuf::from(format!("{}/theme.json{suffix}", base.display()));
+            rejected(validate_bundle(&file, None), "theme.json");
+            rejected(validate_bundle(&child, Some(&file)), "parent");
+        }
     }
 }
 

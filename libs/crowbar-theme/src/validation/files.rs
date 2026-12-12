@@ -22,12 +22,16 @@ pub(super) struct Bundle<'a> {
 
 impl<'a> Bundle<'a> {
     pub(super) fn open(path: &'a Path, prefix: &str) -> Result<Self> {
+        let raw = path.as_os_str();
         let path = path.components().as_path();
         crowbar_fs::refuse_symlink_ancestors(path)
             .map_err(|_| ValidationError::invalid(prefix, "symbolic links are not allowed"))?;
         let (root, name) = if path.is_dir() {
             (path, Path::new("theme.json"))
         } else {
+            if raw != path.as_os_str() {
+                return Err(ValidationError::invalid(prefix, "expected a local bundle directory"));
+            }
             let name = path
                 .file_name()
                 .ok_or_else(|| ValidationError::invalid(prefix, "expected a local bundle path"))?;

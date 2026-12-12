@@ -91,6 +91,7 @@ TEST_READ_PREFIXES = {
 
 # Documents a crate's tests read: a change to one is a change to what those tests check.
 DOCS_TESTS_READ = {
+    b"docs/appearance/theme-spec.md": ("crowbar-theme",),
     b"lever/README.md": ("crowbar-lever",),
 }
 

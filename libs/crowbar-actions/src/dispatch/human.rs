@@ -56,9 +56,10 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     lines.push(format!("parent: {parent}"));
                 }
                 for warning in report.warnings {
+                    let ratio = (warning.ratio * 1_000.).floor() / 1_000.;
                     lines.push(format!(
-                        "warning: {} on {} measures {:.2}:1 (minimum {}:1)",
-                        warning.path, warning.against, warning.ratio, warning.minimum
+                        "warning: {} on {} measures {:.3}:1 (minimum {}:1)",
+                        warning.path, warning.against, ratio, warning.minimum
                     ));
                 }
                 for restriction in report.export_restrictions {

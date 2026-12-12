@@ -426,7 +426,14 @@ fn parse_theme_validate_flags(flags: &[String]) -> Result<Value, ActionError> {
         if value.is_empty() || args.contains_key(key) {
             return Err(usage());
         }
-        let path = std::path::absolute(value).map_err(|e| ActionError::io(format!("Cannot resolve {key}: {e}")))?;
+        let path = std::path::Path::new(value);
+        let path = if path.is_absolute() {
+            path.to_owned()
+        } else {
+            std::env::current_dir()
+                .map_err(|e| ActionError::io(format!("Cannot resolve {key}: {e}")))?
+                .join(path)
+        };
         let text = path
             .to_str()
             .ok_or_else(|| ActionError::invalid_input(format!("{key}: expected a UTF-8 path")))?;

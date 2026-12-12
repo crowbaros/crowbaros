@@ -45,10 +45,29 @@ fn theme_validate_accepts_a_local_parent_by_flags_or_stdin_and_distinguishes_war
     let text = String::from_utf8(out.stdout).unwrap();
     assert!(text.contains("Valid theme dim@1.0.0"), "{text}");
     assert!(
-        text.contains("warning: variants.dark.colors.text on variants.dark.colors.canvas measures 1.00:1"),
+        text.contains("warning: variants.dark.colors.text on variants.dark.colors.canvas measures 1.000:1"),
         "{text}"
     );
     assert!(!home.xdg_config.exists());
+}
+
+#[test]
+fn contrast_warnings_do_not_round_up_to_the_target() {
+    let home = TempHome::new("contrast-warning");
+    let base = Path::new(EXAMPLES).join("valid/harbor/theme.json");
+    let mut manifest: Value = serde_json::from_slice(&fs::read(base).unwrap()).unwrap();
+    let colors = &mut manifest["variants"]["dark"]["colors"];
+    colors["text"] = json!("#767776");
+    colors["canvas"] = json!("#ffffff");
+    let path = home.root.join("theme.json");
+    fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+    let out = home.run(&["theme", "validate", path.to_str().unwrap()], None);
+    assert!(out.status.success());
+    let text = String::from_utf8(out.stdout).unwrap();
+    assert!(
+        text.contains("variants.dark.colors.text on variants.dark.colors.canvas measures 4.496:1"),
+        "{text}"
+    );
 }
 
 #[test]
@@ -80,6 +99,7 @@ fn a_structural_error_names_the_field_and_never_changes_the_installed_theme() {
     let parent = installed.to_str().unwrap();
     for (args, reason) in [
         (vec![&amber[..]], "harbor@1.0.0 (dark)"),
+        (vec!["theme.json/."], "expected a local bundle directory"),
         (
             vec![&bad, "--parent", parent],
             "variants.dark.colors.accent: duplicate key",
