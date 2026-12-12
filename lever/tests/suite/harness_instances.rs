@@ -1601,6 +1601,10 @@ fn an_empty_catalog_names_the_target_on_a_failed_first_turn_and_a_cached_refusal
     assert_eq!(lever.wait().code(), Some(0));
 }
 
+fn question_thread_title() -> Value {
+    json!({"kind":"title","title":"Choosing fruit and colors"})
+}
+
 fn question_call() -> Value {
     json!({"kind":"unknown","update":{
         "sessionUpdate":"tool_call","toolCallId":"ask","kind":"other","name":"ask_question",
@@ -1661,7 +1665,7 @@ fn antigravity_asks_each_question_once_and_receives_choices_or_custom_text() {
             &dir.0,
             &json!({
                 "modes":true,"mode_values":["default"],
-                "turns":[{"steps":[question_call(),question_form(),question_form()]}]
+                "turns":[{"steps":[question_thread_title(),question_call(),question_form(),question_form()]}]
             }),
         );
         let mut lever = start_antigravity_stub(&dir, &script);
@@ -1718,7 +1722,7 @@ fn antigravity_questions_stay_open_across_partial_updates_to_the_same_call() {
     for initially_pending in [true, false] {
         let dir = TempDir::new();
         let mut call = question_call();
-        let mut steps = Vec::new();
+        let mut steps = vec![question_thread_title()];
         if !initially_pending {
             call["update"]["status"] = json!("in_progress");
         }
@@ -1794,7 +1798,7 @@ fn antigravity_questions_cancel_on_skip_stop_withdrawal_or_an_ended_prompt_or_ca
             &dir.0,
             &json!({
                 "modes": true, "mode_values":["default"],
-                "turns":[{"match":"ask","steps":[question_call(),form],"stall":how=="stop"},
+                "turns":[{"match":"ask","steps":[question_thread_title(),question_call(),form],"stall":how=="stop"},
                          {"steps":[{"kind":"text","text":"Ready"}]}]
             }),
         );
@@ -1830,6 +1834,8 @@ fn antigravity_questions_cancel_on_skip_stop_withdrawal_or_an_ended_prompt_or_ca
         assert_eq!(ask_lever(&mut peer, skip)["code"], "no-request");
         let (_, turn) = send(&mut peer, Some(thread), "again");
         assert_eq!(text_of(&turn_events(&mut peer, thread, turn)), "Ready");
+        assert_eq!(resume(&mut peer, thread)["title"], "Choosing fruit and colors", "{how}");
+        assert_eq!(stub_prompts(&dir.0.join("stub.log")), ["ask", "again"], "{how}");
         let frames = question_frames(&dir);
         let results: Vec<_> = frames.iter().filter_map(|f| f.get("result")).collect();
         assert_eq!(results, [&json!({"action":"cancel"})], "{how}");
@@ -1858,6 +1864,7 @@ fn antigravity_declines_unrelated_private_or_unsupported_forms_without_recording
     completed["update"]["sessionUpdate"] = json!("tool_call_update");
     completed["update"]["status"] = json!("completed");
     let steps = [
+        question_thread_title(),
         unrecognized,
         question_form(),
         question_call(),
