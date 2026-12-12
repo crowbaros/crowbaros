@@ -1,0 +1,94 @@
+{
+  "schema_version": 2,
+  "id": "ember",
+  "name": "Ember",
+  "version": "1.0.0",
+  "author": "CrowbarOS contributors",
+  "license": "MIT",
+  "credits": "Original Ember palettes for CrowbarOS",
+  "default_variant": "dark",
+  "variants": {
+    "dark": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#08080a",
+        "surface": "#141416",
+        "surface_elevated": "#1f1e22",
+        "text": "#faf7f4",
+        "muted": "#c2bcc1",
+        "line": "#985f4b",
+        "accent": "#ff632b",
+        "on_accent": "#200c05",
+        "focus": "#c6caff",
+        "danger": "#ffa2c1",
+        "warning": "#ffd161",
+        "success": "#79deb1",
+        "ansi": [
+          "#87838c", "#f86c87", "#61bf91", "#eeb254",
+          "#82abef", "#ca8beb", "#52becb", "#d8d1d0",
+          "#aaa4ad", "#ff9ba8", "#95eabc", "#ffe182",
+          "#b0ccff", "#e7b6ff", "#8fe3e1", "#faf7f4"
+        ]
+      },
+      "wallpapers": ["open-vein", "caldera", "lava-glass", "ash-isle", "blue-vent"],
+      "default_wallpaper": "open-vein"
+    },
+    "daylight": {
+      "appearance": "light",
+      "colors": {
+        "canvas": "#eeedec",
+        "surface": "#f8f7f5",
+        "surface_elevated": "#fffefd",
+        "text": "#141318",
+        "muted": "#544f59",
+        "line": "#ad7460",
+        "accent": "#b73408",
+        "on_accent": "#fffaf5",
+        "focus": "#29285c",
+        "danger": "#7b0036",
+        "warning": "#765000",
+        "success": "#00644a",
+        "ansi": [
+          "#141318", "#8a2034", "#15523b", "#624300",
+          "#1d4382", "#683272", "#105660", "#585156",
+          "#4c4850", "#b61742", "#006b4c", "#825300",
+          "#2159ad", "#9235a2", "#026d79", "#6e676c"
+        ]
+      },
+      "wallpapers": ["ash-isle", "caldera", "open-vein", "lava-glass", "blue-vent"],
+      "default_wallpaper": "ash-isle"
+    }
+  },
+  "wallpapers": {
+    "open-vein": {
+      "file": "open-vein.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Ember · Open Vein · molten rock breaking through a basalt crust"
+    },
+    "caldera": {
+      "file": "caldera.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Ember · Caldera · an eruption at dusk"
+    },
+    "lava-glass": {
+      "file": "lava-glass.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Ember · Lava Glass · red reflections in obsidian"
+    },
+    "ash-isle": {
+      "file": "ash-isle.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Ember · Ash Isle · a sea stack in morning mist"
+    },
+    "blue-vent": {
+      "file": "blue-vent.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Ember · Blue Vent · a sulfur flame in CrowbarOS Ice and Frost"
+    }
+  }
+}
