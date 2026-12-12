@@ -48,6 +48,25 @@ pub fn render_foot_ini(active: &ActiveTheme) -> String {
     out
 }
 
+pub(crate) fn render_ghostty(active: &ActiveTheme) -> String {
+    let c = &active.colors;
+    let mut out = String::new();
+    for (name, color) in [
+        ("background", c.canvas),
+        ("foreground", c.text),
+        ("cursor-color", c.accent),
+        ("cursor-text", c.on_accent),
+        ("selection-background", c.line),
+        ("selection-foreground", c.text),
+    ] {
+        let _ = writeln!(out, "{name} = {}", hex(color));
+    }
+    for (index, &color) in c.ansi.iter().enumerate() {
+        let _ = writeln!(out, "palette = {index}={}", hex(color));
+    }
+    out
+}
+
 /// Render `<xdg_config>/gtk-3.0/colors.css` and `<xdg_config>/gtk-4.0/colors.css`.
 pub fn render_gtk_css(active: &ActiveTheme) -> String {
     let c = &active.colors;

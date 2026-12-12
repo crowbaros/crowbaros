@@ -13,7 +13,7 @@ use crowbar_ipc::root_helper::RootAct;
 
 use crate::format::appimage;
 use crate::output::Output;
-use crate::store::{Home, Record};
+use crate::store::{AppImageVersion, Home, Record};
 use crate::{desktop_entry, is_systems_root, machine, version, void};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::root_helper;
@@ -99,7 +99,14 @@ pub(super) fn record_version(cx: &Context, name: &str, record: Option<&Record>) 
 /// entry gives, read from the AppImage as it is now.
 pub(super) fn reported_version(cx: &Context, name: &str, record: &Record) -> Result<String, String> {
     if let Some(image) = &record.appimage {
-        return appimage::version(&cx.home.app(name).join(&image.file), &image.entry);
+        let path = cx.home.app(name).join(&image.file);
+        return match &image.version {
+            AppImageVersion::Entry(entry) => appimage::version(&path, entry),
+            AppImageVersion::Release(tag) => {
+                appimage::check_dwarfs(&path)?;
+                Ok(tag.clone())
+            }
+        };
     }
     let (program, args) = record
         .version

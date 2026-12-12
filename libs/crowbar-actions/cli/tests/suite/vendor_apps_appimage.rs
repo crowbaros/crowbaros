@@ -78,12 +78,16 @@ fn appimage_with(version: &str, sizes: &[u32]) -> Vec<u8> {
         .unwrap();
     let mut squashfs = Cursor::new(Vec::new());
     writer.write(&mut squashfs).unwrap();
+    image_with_payload(&squashfs.into_inner())
+}
+
+fn image_with_payload(payload: &[u8]) -> Vec<u8> {
     let mut file = vec![0; 64];
     file[..4].copy_from_slice(b"\x7fELF");
     file[4..7].copy_from_slice(&[2, 1, 1]);
     file[8..11].copy_from_slice(b"AI\x02");
     file[0x28..0x30].copy_from_slice(&64u64.to_le_bytes());
-    file.extend(squashfs.into_inner());
+    file.extend_from_slice(payload);
     file
 }
 
@@ -147,19 +151,23 @@ impl StandIn {
     /// Publishes this AppImage as the latest release. With `digest`,
     /// GitHub's digest says that in place of the file's own.
     fn publish(&self, file: Vec<u8>, digest: Option<&str>) {
+        self.publish_asset("pingdotgg/t3code", asset(), file, digest);
+    }
+
+    fn publish_asset(&self, repo: &str, asset: &str, file: Vec<u8>, digest: Option<&str>) {
         let sha: String = Sha256::digest(&file).iter().map(|b| format!("{b:02x}")).collect();
         let release = serde_json::json!({
             "tag_name": "v0.1.13",
             "assets": [{
-                "name": asset(),
-                "browser_download_url": format!("{}/download/v0.1.13/{}", self.api(), asset()),
+                "name": asset,
+                "browser_download_url": format!("{}/download/v0.1.13/{}", self.api(), asset),
                 "digest": format!("sha256:{}", digest.unwrap_or(&sha)),
             }],
         });
         let mut routes = self.routes.lock().unwrap();
-        routes.insert(format!("/download/v0.1.13/{}", asset()), file);
+        routes.insert(format!("/download/v0.1.13/{asset}"), file);
         routes.insert(
-            "/repos/pingdotgg/t3code/releases/latest".into(),
+            format!("/repos/{repo}/releases/latest"),
             serde_json::to_vec(&release).unwrap(),
         );
     }
@@ -575,4 +583,54 @@ fn remove_leaves_a_link_of_the_person_s_at_a_launcher_place() {
     assert_eq!(std::fs::read_link(person.at(ICON_64)).unwrap(), theirs);
     assert_eq!(std::fs::read_to_string(&theirs).unwrap(), "the person's");
     assert!(!person.at(ENTRY).exists());
+}
+
+#[test]
+fn ghostty_installs_as_a_terminal_without_running_the_image_or_reading_its_filesystem() {
+    let person = Person::new();
+    let recipe = include_str!("../../../recipes/ghostty.toml")
+        .replace("[origin]", &format!("[origin]\napi = \"{}\"", person.stand_in.api()));
+    std::fs::write(person.root.join("shipped/ghostty.toml"), recipe).unwrap();
+    let asset = format!("Ghostty-0.1.13-{}.AppImage", std::env::consts::ARCH);
+    let publish = |payload: &[u8]| {
+        person.stand_in.publish_asset(
+            "pkgforge-dev/ghostty-appimage",
+            &asset,
+            image_with_payload(payload),
+            None,
+        );
+    };
+    let kept = person.at(".local/share/crowbaros/apps/ghostty/ghostty.AppImage");
+    let launcher = person.at(".local/share/applications/ghostty.desktop");
+    let install = ["vendor-apps", "install", "ghostty"];
+    let png = include_bytes!("../../../recipes/ghostty.png");
+    let source = person.root.join("shipped/ghostty.png");
+    let icon = person.at(".local/share/icons/hicolor/256x256/apps/ghostty.png");
+    std::fs::write(&source, png).unwrap();
+    publish(b"invalid");
+    assert!(!person.run(&install).status.success());
+    assert!(!kept.exists() && !launcher.exists());
+    publish(b"DWARFS\x02\x05");
+    std::fs::write(&source, b"invalid").unwrap();
+    assert!(Person::said(&person.run(&install)).contains("square PNG"));
+    assert!(!kept.exists() && !launcher.exists() && !icon.exists());
+    std::fs::write(&source, png).unwrap();
+    assert!(person.ok(&install).contains("and 1 icon in"));
+    assert_eq!(std::fs::read(&icon).unwrap(), png);
+    let entry = std::fs::read_to_string(&launcher).unwrap();
+    assert!(entry.contains("\nIcon=ghostty\n"));
+    assert!(entry.contains("\nStartupWMClass=com.mitchellh.ghostty\n"));
+    assert!(entry.contains("Name=Ghostty\n"));
+    assert!(entry.contains("Categories=System;TerminalEmulator;\n"));
+    assert!(entry.contains(&format!("\nExec={}\n", kept.display())));
+    assert!(
+        person
+            .ok(&["vendor-apps", "list"])
+            .contains("ghostty  installed (v0.1.13)")
+    );
+    assert!(person.ok(&["vendor-apps", "update"]).contains("ghostty is up to date"));
+    person.ok(&["vendor-apps", "remove", "ghostty"]);
+    assert!(!icon.exists());
+    assert!(source.is_file());
+    assert!(!kept.exists() && !launcher.exists());
 }

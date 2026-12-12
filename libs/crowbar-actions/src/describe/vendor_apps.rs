@@ -206,6 +206,9 @@ fn vendor_app_save_input_schema() -> Value {
                         "description": "Launcher entry and icon extraction settings for appimage or deb.",
                         "properties": {
                             "entry": { "type": "string", "description": "Desktop entry filename (e.g. 't3code.desktop')." },
+                            "app_id": { "type": "string", "description": "Wayland application ID for matching windows to a generated terminal launcher." },
+                            "icon_file": { "type": "string", "description": "Square PNG filename beside an AppImage recipe to supply its launcher icon." },
+                            "terminal": { "type": "string", "description": "Display name for a DwarFS terminal AppImage without self-updates. Use instead of entry." },
                             "icons": { "type": "string", "description": "For deb only: relative icon path pattern containing {size}." }
                         },
                         "additionalProperties": false

@@ -235,7 +235,10 @@ where
         }
     } else {
         match sync_theme_store(&theme_store, &draft, prior_custom_theme) {
-            Ok(active) => (active, None),
+            Ok(active) => {
+                super::ghostty::reload(paths);
+                (active, None)
+            }
             Err(error) => (
                 theme_store.load_active(),
                 Some(format!(

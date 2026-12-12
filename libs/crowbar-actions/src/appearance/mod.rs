@@ -3,6 +3,7 @@
 //! and reduced motion atomically across `appearance.json` and `crowbar-theme`,
 //! and applying a theme from the person's catalog with its background.
 
+mod ghostty;
 mod store;
 mod themes;
 mod types;

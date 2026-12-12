@@ -700,3 +700,38 @@ fn apply_theme_leaves_a_gtk_settings_file_over_the_limit_alone() {
 
     assert_eq!(gtk_settings(&fx), large);
 }
+
+#[test]
+fn ghostty_starts_with_nullkeel_and_only_its_palette_follows_theme_changes() {
+    let fx = TestFixture::new("ghostty");
+    let dir = fx.store.xdg_config_dir().join("ghostty");
+    fs::create_dir_all(&dir).unwrap();
+    let config = dir.join("config");
+    let defaults = include_str!("../../../base/desktop/ghostty/config");
+    let include = defaults
+        .lines()
+        .find_map(|line| line.strip_prefix("config-file = "))
+        .unwrap();
+    let palette = dir.join(include);
+    let personal = format!("{defaults}\nfont-size = 13\n");
+    fs::write(&config, &personal).unwrap();
+    fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
+    assert_eq!(
+        fs::read_to_string(&palette).unwrap(),
+        include_str!("../../../base/desktop/ghostty/ghostty.conf")
+    );
+
+    for studio in [false, true] {
+        let active = fx.store.apply_theme("nullkeel-light", None, Some(studio)).unwrap();
+        let colors = fs::read_to_string(&palette).unwrap();
+        assert!(colors.contains(if studio {
+            "background = #111111"
+        } else {
+            "background = #f4f7f9"
+        }));
+        for (index, color) in active.colors.ansi.iter().enumerate() {
+            assert!(colors.contains(&format!("palette = {index}={}\n", hex(*color))));
+        }
+        assert_eq!(fs::read_to_string(&config).unwrap(), personal);
+    }
+}

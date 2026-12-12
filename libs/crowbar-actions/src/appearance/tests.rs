@@ -113,6 +113,11 @@ fn set_writes_appearance_current_theme_foot_and_gtk_and_roundtrips() {
     assert!(!active.studio);
     assert!(ts.current_theme_path().is_file());
     assert!(ts.xdg_config_dir().join("foot/theme.ini").is_file());
+    assert!(
+        fs::read_to_string(ts.config_dir().join("ghostty.conf"))
+            .unwrap()
+            .contains("background = #f4f7f9")
+    );
     assert!(ts.xdg_config_dir().join("gtk-3.0/colors.css").is_file());
     assert!(ts.xdg_config_dir().join("gtk-4.0/colors.css").is_file());
 

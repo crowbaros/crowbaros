@@ -70,6 +70,20 @@ fn payload_offset(head: &[u8]) -> Result<u64, String> {
         .ok_or_else(|| "the AppImage's runtime has a broken header".to_string())
 }
 
+pub(crate) fn check_dwarfs(path: &Path) -> Result<(), String> {
+    use std::os::unix::fs::FileExt;
+    let file = File::open(path).map_err(|e| e.to_string())?;
+    let mut head = [0; 64];
+    file.read_exact_at(&mut head, 0).map_err(|e| e.to_string())?;
+    let mut magic = [0; 6];
+    file.read_exact_at(&mut magic, payload_offset(&head)?)
+        .map_err(|e| e.to_string())?;
+    if &magic != b"DWARFS" {
+        return Err("expected a DwarFS AppImage for the terminal launcher".into());
+    }
+    Ok(())
+}
+
 impl AppImage {
     pub(crate) fn open(path: &Path) -> Result<AppImage, String> {
         let mut file = File::open(path).map_err(|e| format!("cannot open {}: {e}", path.display()))?;
@@ -282,6 +296,21 @@ fn png_square_edge(bytes: &[u8]) -> Option<u32> {
     let width = u32::from_be_bytes(bytes[16..20].try_into().ok()?);
     let height = u32::from_be_bytes(bytes[20..24].try_into().ok()?);
     (width == height && (1..=1024).contains(&width)).then_some(width)
+}
+
+pub(crate) fn recipe_icon(recipe: &Path, name: &str) -> Result<Icon, String> {
+    let folder = recipe.parent().ok_or("the recipe has no parent folder")?;
+    let limit = MAX_ICON_BYTES as u64;
+    let (file, _) = crowbar_fs::open_regular_beneath_nofollow(folder, Path::new(name), Some(limit))
+        .map_err(|e| format!("cannot open launcher icon {name}: {e}"))?;
+    let mut bytes = Vec::new();
+    file.take(limit + 1)
+        .read_to_end(&mut bytes)
+        .map_err(|e| format!("cannot read launcher icon {name}: {e}"))?;
+    let edge = png_square_edge(&bytes)
+        .filter(|_| bytes.len() <= MAX_ICON_BYTES)
+        .ok_or_else(|| format!("launcher icon {name} must be a square PNG up to 1024 pixels and {limit} bytes"))?;
+    Ok(png_at_its_size(Some(edge), bytes))
 }
 
 #[cfg(test)]

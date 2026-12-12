@@ -61,6 +61,9 @@ pub fn apply_theme(paths: &AppearancePaths, id: &str, background: Option<&str>) 
         })
         .transpose()?;
     let active = store.apply_theme(id, selected.as_deref(), None)?;
+    if previous.colors != active.colors {
+        super::ghostty::reload(paths);
+    }
     let path = paths.custom_wallpaper_path();
     if let Some(bytes) = payload {
         replace_wallpaper(&path, &bytes)?;

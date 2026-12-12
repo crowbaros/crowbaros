@@ -197,6 +197,33 @@ impl Recipe {
                 }
             }
         }
+        if let Some(desktop) = &self.desktop
+            && let Some(name) = &desktop.terminal
+        {
+            if self.format != Format::Appimage || self.updates_itself || desktop.entry.is_some() {
+                return Err("`desktop.terminal` requires an AppImage without self-updates or `desktop.entry`".into());
+            }
+            if name.trim().is_empty() || name.chars().any(|c| c.is_control() || c == '\\') {
+                return Err("`desktop.terminal` must be a single display name".into());
+            }
+        }
+        if let Some(desktop) = &self.desktop
+            && let Some(id) = &desktop.app_id
+            && (desktop.terminal.is_none()
+                || id.is_empty()
+                || !id.chars().all(|c| c.is_ascii_alphanumeric() || "._-".contains(c)))
+        {
+            return Err(
+                "`desktop.app_id` requires a terminal and an ID made of letters, digits, dots, underscores or hyphens"
+                    .into(),
+            );
+        }
+        if let Some(file) = self.desktop.as_ref().and_then(|d| d.icon_file.as_deref()) {
+            check_file_name(file).map_err(|e| format!("`desktop.icon_file`: {e}"))?;
+            if self.format != Format::Appimage || !file.ends_with(".png") {
+                return Err("`desktop.icon_file` must name a PNG beside an AppImage recipe".into());
+            }
+        }
         if let Some(entry) = self.desktop.as_ref().and_then(|d| d.entry.as_deref()) {
             check_file_name(entry).map_err(|e| format!("`desktop.entry`: {e}"))?;
             if !entry.ends_with(".desktop") {

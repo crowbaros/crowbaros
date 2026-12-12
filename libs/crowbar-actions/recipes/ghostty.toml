@@ -1,0 +1,18 @@
+description = "Ghostty terminal emulator, packaged by the pkgforge community"
+format = "appimage"
+updates_itself = false
+
+[origin]
+github = "pkgforge-dev/ghostty-appimage"
+
+[assets]
+x86_64 = "Ghostty-{version-no-v}-x86_64.AppImage"
+aarch64 = "Ghostty-{version-no-v}-aarch64.AppImage"
+
+[checksum]
+source = "github-digest"
+
+[desktop]
+terminal = "Ghostty"
+app_id = "com.mitchellh.ghostty"
+icon_file = "ghostty.png"

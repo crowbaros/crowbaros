@@ -86,6 +86,12 @@ rm -f "$SV/agetty-tty2"
 chroot "$R" useradd -m -u 1000 -G _seatd crowbar-compositor
 chroot "$R" useradd -m -u 1001 crowbar-shell
 chroot "$R" useradd -m -u "$PERSON_UID" -G netdev,wheel,audio,bluetooth,socklog -s /bin/bash -c "$PERSON_FULL_NAME" "$PERSON"
+config="$R/home/$PERSON/.config"
+install -d -m 700 -o "$PERSON_UID" -g "$PERSON_UID" "$config" "$config/ghostty" "$config/crowbaros"
+if [ ! -e "$config/ghostty/config" ] && [ ! -e "$config/ghostty/config.ghostty" ]; then
+  install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/config" "$config/ghostty/config"
+fi
+install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/ghostty.conf" "$config/crowbaros/ghostty.conf"
 for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps; do
   install -D -m 755 "$DESKTOP/$service-run" "$R/etc/sv/crowbar-$service/run"
   install -D -m 755 "$DESKTOP/log-run" "$R/etc/sv/crowbar-$service/log/run"
@@ -99,6 +105,8 @@ install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"
 install -D -m 644 "$OPENCODE_LICENSE" "$R/usr/share/licenses/opencode/LICENSE"
 install -d "$R/usr/share/crowbaros/recipes"
 install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.toml "$R/usr/share/crowbaros/recipes/"
+install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.png "$R/usr/share/crowbaros/recipes/"
+install -m 644 "$REPO_ROOT"/libs/crowbar-actions/recipes/*.LICENSE "$R/usr/share/crowbaros/recipes/"
 for helper in unlock shell-connect ctrl-alt-del snapshots root-helper boot-kernel; do
   ln -sfn crowbar-helpers "$R/usr/local/bin/crowbar-$helper"
 done

@@ -22,9 +22,9 @@ pub(crate) fn release(recipe: &Recipe, url: &str) -> Result<Release, String> {
     // Include both asset and checksum files so Release.assets mirrors GitHub releases.
     let mut names: Vec<String> = recipe
         .assets
-        .values()
-        .map(|file| with_version(file, &version))
-        .collect();
+        .keys()
+        .map(|machine| recipe.asset_of(machine, &version))
+        .collect::<Result<_, _>>()?;
     match &recipe.checksum {
         Checksum::Sums { file } | Checksum::Manifest { file, .. } => names.push(with_version(file, &version)),
         Checksum::GithubDigest {} | Checksum::Apt {} | Checksum::Manifests {} => {}
@@ -102,6 +102,7 @@ url = "https://example.org/releases/"
 tag = "1.2.3"
 [assets]
 x86_64 = "{version}/linux-x64/tool"
+aarch64 = "tool-{version-no-v}-arm64"
 [checksum]
 source = "manifest"
 file = "{version}/manifest.json"
@@ -112,6 +113,11 @@ tool = "tool"
         )
         .unwrap();
         let release = release(&recipe, recipe.origin.url.as_deref().unwrap()).unwrap();
+        let asset = recipe.asset_of("aarch64", &release.tag).unwrap();
+        assert_eq!(
+            release.asset(&asset).unwrap().url,
+            "https://example.org/releases/tool-1.2.3-arm64"
+        );
         assert_eq!(release.tag, "1.2.3");
         assert_eq!(release.origin, "https://example.org/releases");
         assert_eq!(

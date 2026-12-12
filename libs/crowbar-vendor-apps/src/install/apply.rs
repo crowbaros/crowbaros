@@ -1,3 +1,4 @@
+use std::fmt::Write as _;
 use std::path::Path;
 
 use super::{Context, check_home, kept_appimage, kept_program, refuse_systems_root, reported_version, run_root_acts};
@@ -5,7 +6,7 @@ use crate::format::appimage::{self, AppImage};
 use crate::journal::{self, Journal};
 use crate::origin::{self, Release};
 use crate::output::Output;
-use crate::store::{AppImageRecord, Lock, Record, STAGED};
+use crate::store::{AppImageRecord, AppImageVersion, Lock, Record, STAGED};
 use crate::{checksum, desktop_entry, digest, fetch, format, launcher, step, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::VendorAppInstallResult;
@@ -138,7 +139,13 @@ struct StagedAppImage {
 /// Moves the checked AppImage into the staged app folder under its fixed
 /// name, runnable, and reads its launcher entry and icons out of it. The
 /// entry is made to start the AppImage where it will be kept.
-fn stage_appimage(cx: &Context, found: &Found, download: &Path, staged: &Path) -> Result<StagedAppImage, String> {
+fn stage_appimage(
+    cx: &Context,
+    found: &Found,
+    tag: &str,
+    download: &Path,
+    staged: &Path,
+) -> Result<StagedAppImage, String> {
     use std::os::unix::fs::PermissionsExt;
     let name = &found.name;
     let file = appimage::file_name(name);
@@ -147,15 +154,38 @@ fn stage_appimage(cx: &Context, found: &Found, download: &Path, staged: &Path) -
     std::fs::rename(download, &path).map_err(|e| format!("cannot move the download into place: {e}"))?;
     std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755))
         .map_err(|e| format!("cannot make the AppImage runnable: {e}"))?;
-    let image = AppImage::open(&path)?;
-    let named = found.recipe.desktop.as_ref().and_then(|d| d.entry.as_deref());
-    let (entry, text) = image.entry(named)?;
-    let icons = desktop_entry::value(&text, "Icon").map_or_else(Vec::new, |icon| image.icons(icon));
+    let desktop = found.recipe.desktop.as_ref();
+    let supplied = desktop
+        .and_then(|d| d.icon_file.as_deref())
+        .map(|file| appimage::recipe_icon(&found.path, file))
+        .transpose()?;
+    let (version, text, icons) = if let Some(terminal) = desktop.and_then(|d| d.terminal.as_deref()) {
+        appimage::check_dwarfs(&path)?;
+        let mut text = format!(
+            "[Desktop Entry]\nType=Application\nName={terminal}\nExec=AppRun\nIcon=utilities-terminal\nCategories=System;TerminalEmulator;\n"
+        );
+        if let Some(id) = desktop.and_then(|d| d.app_id.as_deref()) {
+            let _ = writeln!(text, "StartupWMClass={id}");
+        }
+        (
+            AppImageVersion::Release(tag.to_owned()),
+            text,
+            supplied.into_iter().collect(),
+        )
+    } else {
+        let image = AppImage::open(&path)?;
+        let (entry, text) = image.entry(desktop.and_then(|d| d.entry.as_deref()))?;
+        let icons = match supplied {
+            Some(icon) => vec![icon],
+            None => desktop_entry::value(&text, "Icon").map_or_else(Vec::new, |icon| image.icons(icon)),
+        };
+        (AppImageVersion::Entry(entry), text, icons)
+    };
     let icon = (!icons.is_empty()).then_some(name.as_str());
     let rewritten = desktop_entry::rewrite(&text, &kept_appimage(cx, name), icon)
-        .map_err(|e| format!("the AppImage's launcher entry {entry} is refused: {e}"))?;
+        .map_err(|e| format!("the AppImage's launcher entry for {name} is refused: {e}"))?;
     Ok(StagedAppImage {
-        record: AppImageRecord { file, entry },
+        record: AppImageRecord { file, version },
         files: launcher::files(&cx.home, name, rewritten, icons),
     })
 }
@@ -231,7 +261,7 @@ pub(super) fn put_in_place(
 
     let staged = staging.path.join(STAGED);
     let (appimage, desktop) = if recipe.format == Format::Appimage {
-        let staged = stage_appimage(cx, found, &download, &staged)?;
+        let staged = stage_appimage(cx, found, &release.tag, &download, &staged)?;
         (Some(staged.record), staged.files)
     } else {
         format::unpack(recipe.format, &download, &asset.name, &staged)?;
@@ -354,11 +384,10 @@ pub(super) fn put_in_place(
         let icons = desktop_paths.iter().filter(|p| launcher::is_icon(&cx.home, p)).count();
         let entry = launcher::shown_entry(&cx.home, &desktop_paths).unwrap_or_default();
         match icons {
-            0 => out.out_line(&format!(
-                "Wrote its launcher entry {entry}. The release holds no icon for it."
-            )),
+            0 => out.out_line(&format!("Wrote its launcher entry {entry}. No icon was installed.")),
             n => out.out_line(&format!(
-                "Wrote its launcher entry {entry}, and {n} icons in {}.",
+                "Wrote its launcher entry {entry}, and {n} {} in {}.",
+                if n == 1 { "icon" } else { "icons" },
                 cx.home.show(&cx.home.icons())
             )),
         }
