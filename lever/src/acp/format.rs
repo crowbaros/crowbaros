@@ -392,6 +392,7 @@ pub(super) fn harness_commands(commands: Vec<AvailableCommand>) -> Vec<HarnessCo
         .into_iter()
         .filter(|command| !command.name.trim().is_empty())
         .map(|command| HarnessCommand {
+            kind: Default::default(),
             name: command.name,
             description: command.description,
             hint: match command.input {

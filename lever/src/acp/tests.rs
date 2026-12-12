@@ -186,16 +186,19 @@ fn a_command_keeps_its_name_what_the_harness_says_of_it_and_its_hint() {
         harness_commands(update.available_commands),
         [
             HarnessCommand {
+                kind: Default::default(),
                 name: "review".into(),
                 description: "review changes".into(),
                 hint: Some("commit, branch, or pr".into()),
             },
             HarnessCommand {
+                kind: Default::default(),
                 name: "compact".into(),
                 description: "Compact the session".into(),
                 hint: None,
             },
             HarnessCommand {
+                kind: Default::default(),
                 name: "init".into(),
                 description: String::new(),
                 hint: None,

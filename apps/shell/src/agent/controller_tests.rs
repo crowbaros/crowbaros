@@ -313,6 +313,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
         thread: None,
         instance: None,
         commands: vec![CommandInfo {
+            kind: Default::default(),
             name: "review".into(),
             description: "Review changes".into(),
             hint: None,
@@ -697,6 +698,7 @@ fn sending_dismissed_slash_command_keeps_menu_and_composer_in_sync() {
         thread: None,
         instance: None,
         commands: vec![CommandInfo {
+            kind: Default::default(),
             name: "review".into(),
             description: "Review changes".into(),
             hint: None,
@@ -7665,6 +7667,7 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
         thread: Some("t-cmd".into()),
         instance: Some("opencode".into()),
         commands: vec![CommandInfo {
+            kind: Default::default(),
             name: "compact".into(),
             description: "Compact session".into(),
             hint: None,
@@ -7715,6 +7718,7 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
         thread: Some("t-cmd".into()),
         instance: Some("opencode".into()),
         commands: vec![CommandInfo {
+            kind: Default::default(),
             name: "stale".into(),
             description: "Stale from opencode".into(),
             hint: None,

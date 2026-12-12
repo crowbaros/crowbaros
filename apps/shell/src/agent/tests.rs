@@ -3370,6 +3370,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     let review = CommandInfo {
+        kind: Default::default(),
         name: "review".into(),
         description: "review changes".into(),
         hint: Some("commit, branch, or pr".into()),
@@ -3882,6 +3883,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
 #[test]
 fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
     let named = |name: &str| CommandInfo {
+        kind: Default::default(),
         name: name.into(),
         description: String::new(),
         hint: None,

@@ -2024,6 +2024,7 @@ mod tests {
             thread: None,
             instance: None,
             commands: vec![CommandInfo {
+                kind: Default::default(),
                 name: "review".into(),
                 description: "Review changes".into(),
                 hint: None,
@@ -2059,6 +2060,7 @@ mod tests {
             thread: None,
             instance: None,
             commands: vec![CommandInfo {
+                kind: Default::default(),
                 name: "review".into(),
                 description: "Review changes".into(),
                 hint: None,

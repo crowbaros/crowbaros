@@ -972,11 +972,13 @@ mod tests {
         state.set_default_model_for_test(Some("acme/small".into()));
         state.set_commands_for_test(vec![
             CommandInfo {
+                kind: Default::default(),
                 name: "review".into(),
                 description: "review changes".into(),
                 hint: None,
             },
             CommandInfo {
+                kind: Default::default(),
                 name: "compact".into(),
                 description: "Compact the session".into(),
                 hint: None,
@@ -1140,11 +1142,13 @@ mod tests {
         state.set_thread_for_test(Some("t-1".into()));
         state.set_thread_commands_for_test(Some(vec![
             CommandInfo {
+                kind: Default::default(),
                 name: "deploy".into(),
                 description: String::new(),
                 hint: Some("where to".into()),
             },
             CommandInfo {
+                kind: Default::default(),
                 name: "new".into(),
                 description: "the harness's".into(),
                 hint: None,

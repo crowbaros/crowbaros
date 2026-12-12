@@ -182,15 +182,7 @@ impl EffortSelector {
     }
 }
 
-/// One slash command a harness offers the person, to send as a message that
-/// begins with `/` and its name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HarnessCommand {
-    pub name: String,
-    pub description: String,
-    /// What the harness says to type after the name, when it says.
-    pub hint: Option<String>,
-}
+pub use crowbar_protocol::lever::CommandInfo as HarnessCommand;
 
 /// The Models and modes a harness offers.
 #[derive(Debug, Clone, PartialEq, Eq)]

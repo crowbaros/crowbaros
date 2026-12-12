@@ -684,9 +684,35 @@ impl EffortInfo {
     }
 }
 
-/// A slash command offered by the harness.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum CommandKind {
+    Skill,
+    Compact,
+    Planning,
+    Speed,
+    Context,
+    Limits,
+    #[default]
+    #[serde(other)]
+    Slash,
+}
+
+impl CommandKind {
+    pub fn prefix(self) -> char {
+        if self == Self::Skill { '$' } else { '/' }
+    }
+
+    fn is_slash(&self) -> bool {
+        *self == Self::Slash
+    }
+}
+
+/// A composer command offered by a harness instance or a thread.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct CommandInfo {
+    #[serde(default, skip_serializing_if = "CommandKind::is_slash")]
+    pub kind: CommandKind,
     pub name: String,
     #[serde(default)]
     pub description: String,

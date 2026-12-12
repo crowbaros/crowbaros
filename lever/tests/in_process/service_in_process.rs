@@ -619,6 +619,7 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
         HarnessEvent::Commands {
             thread_id: None,
             commands: vec![HarnessCommand {
+                kind: Default::default(),
                 name: "compact".into(),
                 description: "Compact thread".into(),
                 hint: None,
