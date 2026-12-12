@@ -308,7 +308,10 @@ fn offer_from_catalog(
         .iter()
         .map(|m| ModeInfo {
             id: m.clone(),
-            name: harness::mode_name(m).unwrap_or(m).to_string(),
+            name: wire::AccessMode::parse(m).map_or_else(
+                || harness::mode_name(m).unwrap_or(m).to_string(),
+                wire::AccessMode::display_name,
+            ),
         })
         .collect();
     Offer {

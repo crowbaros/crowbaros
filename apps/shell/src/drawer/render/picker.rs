@@ -153,6 +153,12 @@ pub(crate) fn model_matches(model: &agent::types::ModelInfo, harness: Option<&st
     has(model.label()) || has(&model.id) || model.provider_name.as_deref().is_some_and(has) || harness.is_some_and(has)
 }
 
+fn unrestricted_writes(id: &str) -> bool {
+    id == "full-access"
+        || crowbar_protocol::lever::AccessMode::parse(id)
+            .is_some_and(|m| m.writes == crowbar_protocol::lever::WriteScope::Unrestricted)
+}
+
 /// Subtle footer line shown in the Model picker when browsing another harness's
 /// Models on an existing idle thread.
 pub(crate) fn picker_move_hint(
@@ -175,7 +181,9 @@ pub(crate) fn picker_move_hint(
         return Some(format!("Picking a Model keeps this thread on {target_name}"));
     }
     let mut text = format!("Picking a Model moves this thread to {target_name}");
-    if state.move_tightens_mode(target_id) {
+    if state.configured_access(Some(target_id)) || state.configured_access(state.thread_instance()) {
+        text.push_str(" · Choose access before sending");
+    } else if state.move_tightens_mode(target_id) {
         text.push_str(" · Mode will change to Ask first");
     }
     Some(text)
@@ -682,7 +690,7 @@ impl AgentSurface {
             runs_on.push_str(compact_label);
         }
         let mode = state.shown_mode();
-        let full_access = mode.as_deref() == Some("full-access");
+        let full_access = mode.as_deref().is_some_and(unrestricted_writes);
         let harness = state
             .active_instance()
             .and_then(|id| state.instances().iter().find(|inst| inst.config.id == id))
@@ -1272,18 +1280,19 @@ impl AgentSurface {
         }
 
         let mode = state.shown_mode();
-        let offered: Vec<(String, String)> = if state.modes().is_empty() {
-            agent::DEFAULT_MODES
-                .iter()
-                .map(|id| (id.to_string(), agent::mode_name(id, state.modes())))
-                .collect()
-        } else {
-            state
-                .modes()
-                .iter()
-                .map(|m| (m.id.clone(), agent::mode_name(&m.id, state.modes())))
-                .collect()
-        };
+        let offered: Vec<(String, String)> =
+            if state.modes().is_empty() && !state.configured_access(state.active_instance()) {
+                agent::DEFAULT_MODES
+                    .iter()
+                    .map(|id| (id.to_string(), agent::mode_name(id, state.modes())))
+                    .collect()
+            } else {
+                state
+                    .modes()
+                    .iter()
+                    .map(|m| (m.id.clone(), agent::mode_name(&m.id, state.modes())))
+                    .collect()
+            };
         let mut modes = div()
             .flex()
             .flex_wrap()
@@ -1296,7 +1305,7 @@ impl AgentSurface {
                 format!("picker-mode:{id}"),
                 name,
                 mode.as_deref() == Some(id.as_str()),
-                id == "full-access",
+                unrestricted_writes(&id),
                 Run::PickMode(id.clone()),
                 cx,
             ));
@@ -1398,7 +1407,18 @@ impl AgentSurface {
                     .border_t_1()
                     .border_color(rgb(rule))
                     .when(locked, |d| d.opacity(0.55))
-                    .child(modes),
+                    .child(modes)
+                    .when_some(
+                        mode.as_deref().and_then(crowbar_protocol::lever::AccessMode::parse),
+                        |row, policy| {
+                            row.child(
+                                div()
+                                    .text_size(px(style::SMALL))
+                                    .text_color(rgb(p.muted))
+                                    .child(policy.description()),
+                            )
+                        },
+                    ),
             )
             .when(locked, |d| {
                 d.child(

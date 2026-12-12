@@ -57,7 +57,6 @@ impl Service {
         if !self
             .thread_harness(input.thread_id)
             .is_some_and(|h| h.can_steer(session_id))
-            || self.catalog.is_thread_control(input.thread_id, input.text)
             || self.turns.has_waiting_subagent_request(input.thread_id)
         {
             return self.queue_message(peer_id, is_person, input, log);

@@ -836,6 +836,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
             assert_eq!(ver, json!({ "version": 1 }));
             write_framed(&mut stream, &json!({ "version": 1 }));
 
+            if matches!(turn_case, 4..=7) {
+                assert_eq!(read_framed(&mut stream)["op"], "models");
+                write_framed(&mut stream, &reply_models);
+            }
             let req = read_framed(&mut stream);
             let op = req["op"].as_str().expect("op").to_string();
             assert!(server_ops.contains(&op), "client sent undocumented op {op:?}");
@@ -1958,6 +1962,11 @@ fn ctrl_d_at_a_request_after_its_turn_failed_leaves_with_the_failure() {
         let (mut stream, _) = listener.accept().expect("crowbar-agent connects");
         assert_eq!(read_framed(&mut stream), json!({ "version": 1 }));
         write_framed(&mut stream, &json!({ "version": 1 }));
+        assert_eq!(read_framed(&mut stream)["op"], "models");
+        write_framed(
+            &mut stream,
+            &json!({ "reply": "models", "supported": false, "models": [], "free_hosted_models": false, "modes": [] }),
+        );
         assert_eq!(read_framed(&mut stream)["op"], "send");
         write_framed(&mut stream, &json!({ "reply": "sent", "thread": "t-1", "turn": 1 }));
         write_framed(

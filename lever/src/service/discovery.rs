@@ -872,7 +872,11 @@ impl Service {
         };
         let live_own: HashSet<String> = self.harnesses.own_session_ids_of_peers(&peers).collect();
         let harness_name = self.instance_config(instance_id).map(|c| c.name.clone());
-        let default_mode = self.default_mode();
+        let default_mode = if self.configured_access(instance_id) {
+            crowbar_protocol::lever::CHOOSE_ACCESS.to_string()
+        } else {
+            self.start_access(instance_id)
+        };
         let now = unix_now();
         let mut broadcasts = Vec::new();
         let mut create_failed = false;

@@ -822,7 +822,7 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
     let items: Vec<(Item, String)> = state
         .modes()
         .iter()
-        .filter(|mode| !starting || agent::DEFAULT_MODES.contains(&mode.id.as_str()))
+        .filter(|mode| !starting || crowbar_protocol::lever::starting_mode(&mode.id))
         .map(|mode| {
             let name = agent::mode_name(&mode.id, state.modes());
             let run = if starting {
@@ -833,7 +833,7 @@ fn modes(query: &str, state: &AgentState, starting: bool) -> Menu {
             let (item, _) = choice(
                 &mode.id,
                 name.clone(),
-                mode_says(&mode.id).into(),
+                mode_says(&mode.id),
                 Some(&mode.id) == current.as_ref(),
                 run,
             );
@@ -883,15 +883,8 @@ fn free_models(query: &str, state: &AgentState) -> Menu {
 }
 
 /// What a mode does, in a few words, for the modes the drawer knows.
-fn mode_says(id: &str) -> &'static str {
-    match id {
-        "ask-first" => "Asks before a command or an edit",
-        "accept-edits" => "Accepts file edits, asks for commands",
-        "auto" => "Decides what needs asking",
-        "full-access" => "Asks nothing your account can do",
-        "plan" => "Reads and plans, and changes nothing",
-        _ => "",
-    }
+fn mode_says(id: &str) -> String {
+    crowbar_protocol::lever::mode_description(id)
 }
 
 /// What Enter does with the message box when no list has a row to take.

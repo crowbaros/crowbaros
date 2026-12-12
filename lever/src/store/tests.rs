@@ -1211,6 +1211,31 @@ fn begin_thread(store: &Store, id: &str, title: &str) -> u64 {
         .unwrap()
 }
 
+#[test]
+fn effective_access_survives_restart_and_a_new_choice_replaces_the_ceiling() {
+    let dir = std::env::temp_dir().join(format!("crowbar-lever-access-{}", crate::sys::random_hex(8)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.db");
+    let store = Store::open(&db, 1).unwrap();
+    let turn = begin_thread(&store, "t-access", "Access");
+    store
+        .set_effective_access("t-access", turn, "read-only", "workspace-write", "/tmp")
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&db, 2).unwrap();
+    let thread = store.get_thread("t-access").unwrap().unwrap();
+    assert_eq!(thread.mode, "read-only");
+    assert_eq!(thread.turns[0].mode.as_deref(), Some("read-only"));
+    assert_eq!(
+        store.access_config("t-access").unwrap(),
+        Some(("workspace-write".into(), "/tmp".into()))
+    );
+    store.set_thread_mode("t-access", "workspace-write", 3).unwrap();
+    assert_eq!(store.access_config("t-access").unwrap(), None);
+    store.close().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 fn summary_of(store: &Store, id: &str) -> ThreadSummary {
     store
         .list_threads()

@@ -176,6 +176,16 @@ impl Service {
         value: &Value,
         log: &mut Log,
     ) -> wire::RequestOutcome {
+        if self.request_from_thread()
+            && matches!(
+                request,
+                ClientRequest::SetMode { .. }
+                    | ClientRequest::SetDefaultMode { .. }
+                    | ClientRequest::SetNewThread { .. }
+            )
+        {
+            return error_outcome(ErrorCode::InvalidMode, "Only the person can choose access.");
+        }
         match request {
             ClientRequest::Answer {
                 thread,
@@ -328,7 +338,20 @@ impl Service {
             ClientRequest::RemoveInstanceSecret { instance, name } => {
                 self.handle_remove_instance_secret(&instance, &name, log)
             }
-            ClientRequest::SetNewThread { new_thread } => self.handle_set_new_thread(new_thread, log),
+            ClientRequest::SetNewThread { new_thread } => {
+                if let Some(mode) = new_thread
+                    .mode
+                    .as_deref()
+                    .map(str::trim)
+                    .filter(|mode| !mode.is_empty())
+                    && let Some(id) = new_thread.instance.as_deref().map(str::trim)
+                    && self.instance_config(id).is_some()
+                    && let Err(outcome) = self.check_mode(Some(id), None, mode)
+                {
+                    return outcome;
+                }
+                self.handle_set_new_thread(new_thread, log)
+            }
             ClientRequest::SetLastPick { last_pick } => self.handle_set_last_pick(last_pick, log),
             ClientRequest::TerminalText {
                 scope,

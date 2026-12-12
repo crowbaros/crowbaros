@@ -332,6 +332,14 @@ impl AgentController {
         if !self.state.can_send() || !self.state.configured() {
             return;
         }
+        if self.state.shown_mode().as_deref() == Some(crowbar_protocol::lever::CHOOSE_ACCESS)
+            || self.state.thread().is_none()
+                && self.state.configured_access(self.state.active_instance())
+                && self.state.shown_mode().is_none()
+        {
+            self.refuse("Choose access from the available modes before sending.".into(), effects);
+            return;
+        }
         let staged_image_count: usize =
             staged_quotes.iter().map(|q| q.images.len()).sum::<usize>() + staged_images.len();
         if staged_image_count > crate::agent::types::MAX_SEND_IMAGES {

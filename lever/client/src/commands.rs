@@ -277,6 +277,46 @@ pub(crate) fn default_mode(lever: &mut Connection, mode: Option<&str>) -> Result
     Ok(Ended::Done)
 }
 
+pub(crate) fn modes(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
+    let reply = lever.request(&ClientRequest::Models {
+        instance: instance.map(str::to_string),
+        cwd: crate::connection::current_cwd(),
+        refresh: true,
+        include_hidden: false,
+    })?;
+    if refused(&reply).is_some() {
+        return Ok(Ended::Failed);
+    }
+    let Reply::Models(offer) = reply else {
+        return Ok(Ended::Failed);
+    };
+    let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
+        return Ok(Ended::Failed);
+    };
+    let start = crate::onboarding::effective_access(&offer, &snapshot, None);
+    let start = start.as_deref().unwrap_or_else(|| {
+        snapshot
+            .new_thread
+            .mode
+            .as_deref()
+            .filter(|m| crowbar_protocol::lever::STARTING_MODES.contains(m))
+            .unwrap_or("ask-first")
+    });
+    for mode in &offer.modes {
+        let mark = if mode.id == start { " (default)" } else { "" };
+        println!(
+            "{}  {}{mark}  {}",
+            plain(&mode.id),
+            plain(&mode.name),
+            mode.description()
+        );
+    }
+    if offer.modes.is_empty() {
+        eprintln!("The harness offered no modes for this folder.");
+    }
+    Ok(Ended::Done)
+}
+
 /// `crowbar-agent models [--harness ID]`: list the Models the harness offers.
 pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<Ended> {
     let reply = lever.request(&ClientRequest::Models {
@@ -296,6 +336,9 @@ pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<E
         return Ok(Ended::Done);
     }
     if offer.models.is_empty() {
+        if crate::onboarding::no_models(lever, offer.instance.as_deref())? {
+            return Ok(Ended::Failed);
+        }
         eprintln!("No Models are available. Run `crowbar-agent free-models on` or `crowbar-agent login`.");
         return Ok(Ended::Done);
     }

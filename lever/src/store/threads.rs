@@ -1497,10 +1497,46 @@ impl Store {
         })
     }
 
+    pub(crate) fn access_config(&self, thread_id: &str) -> Result<Option<(String, String)>, String> {
+        self.conn
+            .query_row(
+                "SELECT access_config, access_cwd FROM threads WHERE id = ?1 AND access_config IS NOT NULL",
+                params![thread_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("could not read thread access: {e}"))
+    }
+
+    pub(crate) fn set_effective_access(
+        &self,
+        thread_id: &str,
+        turn: u64,
+        mode: &str,
+        configured: &str,
+        cwd: &str,
+    ) -> Result<(), String> {
+        self.all_or_none("record thread access", || {
+            self.conn
+                .execute(
+                    "UPDATE threads SET mode = ?1, access_config = ?2, access_cwd = ?3 WHERE id = ?4",
+                    params![mode, configured, cwd, thread_id],
+                )
+                .map_err(|e| e.to_string())?;
+            self.conn
+                .execute(
+                    "UPDATE turns SET mode = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
+                    params![mode, thread_id, turn as i64],
+                )
+                .map_err(|e| e.to_string())?;
+            Ok(())
+        })
+    }
+
     pub fn set_thread_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE threads SET mode = ?1, updated_at = ?2 WHERE id = ?3",
+                "UPDATE threads SET mode = ?1, updated_at = ?2, access_config = NULL, access_cwd = NULL WHERE id = ?3",
                 params![mode, now, thread_id],
             )
             .map_err(|e| format!("could not update thread mode: {e}"))?;
