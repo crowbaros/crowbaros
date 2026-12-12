@@ -6761,6 +6761,30 @@ fn move_tightens_mode_uses_current_mode_after_explicit_mode_change_on_pending_mo
 }
 
 #[test]
+fn the_drawer_does_not_show_full_access_for_an_antigravity_draft() {
+    let mut state = AgentState::new(true);
+    state.set_connected_for_test(true);
+    state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![
+                harness_instance("work", "antigravity", "Work"),
+                harness_instance("other", "opencode", "Other"),
+            ],
+            new_thread: NewThreadStart {
+                mode: Some("full-access".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        true,
+    );
+    state.pick_instance_model("work", "one");
+    assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
+    state.pick_instance_model("other", "two");
+    assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
+}
+
+#[test]
 fn the_drawer_uses_only_the_current_instances_access_and_its_own_explicit_pick() {
     let mut state = AgentState::new(true);
     state.set_connected_for_test(true);

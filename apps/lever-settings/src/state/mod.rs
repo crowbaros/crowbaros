@@ -474,6 +474,11 @@ impl LeverSettingsState {
                 .into_iter()
                 .flatten()
                 .any(|id| self.instance(id).is_some_and(|i| i.config.kind.configured_access()))
+                || instance.as_deref().and_then(|id| self.instance(id)).is_some_and(|i| {
+                    next.mode
+                        .as_deref()
+                        .is_some_and(|mode| !i.config.kind.permits_mode(mode))
+                })
             {
                 next.mode = None;
             }

@@ -37,8 +37,12 @@ fn continuation_key(instance: &HarnessInstanceConfig, home: &Path) -> String {
         || instance_home_dir(instance, home).join(".gemini"),
         |dir| expand_tilde_from(dir, Some(home.as_os_str())),
     );
-    let digest = Sha256::digest(canonicalize_best_effort(&folder).as_os_str().as_encoded_bytes());
-    format!("antigravity:{}:{digest:x}", instance.id)
+    store_key(&instance.id, &folder)
+}
+
+fn store_key(id: &str, folder: &Path) -> String {
+    let digest = Sha256::digest(canonicalize_best_effort(folder).as_os_str().as_encoded_bytes());
+    format!("antigravity:{id}:{digest:x}")
 }
 
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
@@ -57,7 +61,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
         )?))
     },
     continuation_key,
-    known_modes: &["ask-first", "accept-edits", "auto", "plan"],
+    known_modes: crowbar_protocol::lever::ANTIGRAVITY_MODES,
     ..acp::HARNESS_SPEC
 };
 
@@ -76,6 +80,15 @@ impl AcpDialect for AntigravityDialect {
         let (env, mut remove) = acp::GenericAcpDialect.prepare_discovery_env(config);
         remove.extend_from_slice(ANTIGRAVITY_INHERITED_ENV);
         (env, remove)
+    }
+
+    fn session_store_key(&self, config: &HarnessConfig, home: &Path) -> Option<String> {
+        let folder = config
+            .args
+            .windows(2)
+            .find(|pair| pair[0] == "--gemini-dir")
+            .map_or_else(|| home.join(".gemini"), |pair| std::path::PathBuf::from(&pair[1]));
+        Some(store_key(&config.id, &folder))
     }
 
     fn requires_mode_confirmation(&self) -> bool {

@@ -462,6 +462,14 @@ impl Service {
             );
         }
         let mut next = prev.clone();
+        if let Some(instance) = nt.instance.as_deref().and_then(|id| next.instance(id))
+            && nt.mode.as_deref().is_some_and(|mode| !instance.kind.permits_mode(mode))
+        {
+            return error_outcome(
+                ErrorCode::InvalidMode,
+                "Choose a starting mode available on the harness.",
+            );
+        }
         next.new_thread = nt.clone();
         if let Err(err) = self.instances.settings.save(next) {
             return error_outcome(ErrorCode::StorageError, &err);

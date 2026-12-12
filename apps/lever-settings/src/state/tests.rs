@@ -1081,6 +1081,10 @@ fn antigravity_offers_terminal_sign_in_without_claiming_an_account() {
     assert!(!can_install(added));
     assert!(state.sign_in("work", &backend));
     assert_eq!(backend.inner.lock().unwrap().sign_ins, ["work"]);
+    assert!(state.set_new_thread_instance(Some("opencode".into()), &backend));
+    assert!(state.set_new_thread_mode(Some("full-access".into()), &backend));
+    assert!(state.set_new_thread_instance(Some("work".into()), &backend));
+    assert_eq!(state.new_thread.mode, None);
 }
 
 #[test]

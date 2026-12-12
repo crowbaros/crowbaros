@@ -151,6 +151,8 @@ Harness instances are never passed on Lever's command line.
   added instance defaults to `~/.config/crowbaros/harnesses/<id>`. Lever
   passes the folder as `--gemini-dir`. Separate folders can still share a
   desktop keyring. Check which account the CLI uses before sending work.
+  Changing an instance's folder prevents it from loading sessions saved
+  in the old folder. Restore that folder to resume those sessions.
   Keep the launch arguments empty or use `acp` with optional `--stdio`,
   `--disable-telemetry` and `--sandbox`. Use **Config folder** for the path.
 - **Antigravity modes.** Lever shows only recognized modes from the
@@ -158,8 +160,8 @@ Harness instances are never passed on Lever's command line.
   Auto to `auto` and Plan to `plan`. The CLI enforces its permission settings.
   Lever waits for the selected mode before sending a prompt. A separate
   session for writing a title must report Ask first or Lever keeps the
-  existing title. Plan alone
-  gives no OS guarantee of read-only access. See the
+  existing title. New threads inherit Ask first when the global default
+  is Full access. Plan alone gives no OS guarantee of read-only access. See the
   [ACP compatibility checks](../docs/development/antigravity-acp-2026-12-11.md).
 - **Codex.** Use Codex CLI 0.177.x. The protocol and experimental features
   were checked against 0.177.1 and 0.177.3 using the generated app-server

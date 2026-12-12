@@ -31,6 +31,15 @@ impl AgentState {
                 self.default_mode
                     .clone()
                     .filter(|id| crowbar_protocol::lever::STARTING_MODES.contains(&id.as_str()))
+                    .map(|mode| {
+                        if self.instances.iter().any(|i| {
+                            self.active_instance() == Some(i.config.id.as_str()) && !i.config.kind.permits_mode(&mode)
+                        }) {
+                            "ask-first".into()
+                        } else {
+                            mode
+                        }
+                    })
             })
         }
     }

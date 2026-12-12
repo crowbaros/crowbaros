@@ -256,6 +256,7 @@ struct AcpCapabilities {
 pub(crate) struct AcpHarness {
     transport: AcpTransport,
     dialect: Box<dyn AcpDialect>,
+    session_store_key: Option<String>,
     initialized: bool,
     caps: AcpCapabilities,
     /// Tool call IDs known to be clipboard/selection share pulls whose raw
@@ -347,6 +348,25 @@ impl AcpHarness {
         options: HarnessLaunchOptions,
         dialect: Box<dyn AcpDialect>,
     ) -> Result<Self, HarnessSpawnError> {
+        let home = config
+            .env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "HOME")
+            .map(|(_, v)| PathBuf::from(v))
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| std::env::var("HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/"));
+
+        let session_store_key = dialect.session_store_key(config, &home);
+        if let (Some(saved), Some(current)) = (&options.session_continuation_key, &session_store_key)
+            && saved != current
+        {
+            return Err(HarnessSpawnError::Harness(format!(
+                "The settings folder for {} has changed. Restore the original folder or move the thread to another harness.",
+                config.name
+            )));
+        }
         let cgroup_dir = options.cgroup_dir.clone();
         // Unsaved runs (e.g. title generation) do not pass ENV_THREAD_ID.
         let thread_id = options.thread_id.clone().filter(|_| !options.unsaved);
@@ -365,16 +385,6 @@ impl AcpHarness {
         }
         let cmd = config.command(&config.args, &env_set, &env_remove);
         let transport = AcpTransport::new(HarnessProcess::launch(&config.name, cmd, cgroup_dir.as_deref())?);
-        let home = config
-            .env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == "HOME")
-            .map(|(_, v)| PathBuf::from(v))
-            .filter(|p| !p.as_os_str().is_empty())
-            .or_else(|| std::env::var("HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from("/"));
-
         let mut capabilities = ClientCapabilities::new().subagents(SubagentCapabilities::new());
         if let Some(meta) = dialect.initialize_client_meta() {
             capabilities = capabilities.meta(meta);
@@ -386,6 +396,7 @@ impl AcpHarness {
         let mut harness = Self {
             transport,
             dialect,
+            session_store_key,
             initialized: false,
             caps: AcpCapabilities::default(),
             share_tool_calls: HashSet::new(),
@@ -576,6 +587,10 @@ impl Harness for AcpHarness {
 
     fn retired_turn_of(&self, child_session_id: &str) -> Option<u64> {
         self.child_retired_turn.get(child_session_id).copied()
+    }
+
+    fn session_continuation_key(&self) -> Option<&str> {
+        self.session_store_key.as_deref()
     }
 
     fn session_current_model(&self, session_id: &str) -> Option<&str> {

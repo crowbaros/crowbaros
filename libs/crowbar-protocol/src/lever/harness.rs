@@ -71,6 +71,7 @@ pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 /// another: where the `claude-code` recipe links it, under the person's home.
 pub const DEFAULT_CLAUDE_CODE_PROGRAM: &str = "~/.local/bin/claude";
 
+pub const ANTIGRAVITY_MODES: &[&str] = &["ask-first", "accept-edits", "auto", "plan"];
 pub const ANTIGRAVITY_INSTANCE_ID: &str = "builtin-antigravity";
 pub const DEFAULT_ANTIGRAVITY_PROGRAM: &str = "agy";
 pub const ANTIGRAVITY_INHERITED_ENV: &[&str] = &[
@@ -228,6 +229,13 @@ impl HarnessKind {
         match self {
             Self::ClaudeCode => true,
             Self::OpenCode | Self::Codex | Self::Antigravity | Self::Acp => false,
+        }
+    }
+
+    pub fn permits_mode(self, mode: &str) -> bool {
+        match self {
+            Self::Antigravity => ANTIGRAVITY_MODES.contains(&mode),
+            _ => true,
         }
     }
 

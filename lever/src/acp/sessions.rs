@@ -58,6 +58,9 @@ impl AcpHarness {
         session_id: &str,
         options: Option<&[SessionConfigOption]>,
     ) -> Option<ModeSelector> {
+        if self.dialect.requires_mode_confirmation() {
+            self.session_modes.remove(session_id);
+        }
         let selector = options.and_then(|opts| extract_modes(opts, self.dialect.as_ref()))?;
         self.mode_config_id = Some(selector.config_id.clone());
         match &selector.current {
