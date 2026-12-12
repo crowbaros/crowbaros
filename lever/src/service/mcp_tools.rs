@@ -407,10 +407,10 @@ impl Service {
         }
 
         let caller_session = caller_session_id.as_deref();
-        if let Some(check) = self
-            .thread_harness(&thread_id)
-            .and_then(crate::harness::Harness::bridge_requires_confirmation)
-        {
+        let Some(harness) = self.thread_harness(&thread_id) else {
+            return mcp_error("No active harness session for this tool call.");
+        };
+        if let Some(check) = harness.bridge_requires_confirmation() {
             if self.mcp.thread_for_session_token(session) != Some(thread_id.as_str()) {
                 return mcp_error("The tool session has ended.");
             }
@@ -430,7 +430,10 @@ impl Service {
                         Err(msg) => return mcp_error(&msg),
                     };
                 let detail = arguments.to_string();
-                if detail.len() > 16384 || self.mcp.confirmations.contains_key(&peer_id) {
+                if detail.len() > 16384
+                    || fulcrum::strip_share_fences(&detail) != detail
+                    || self.mcp.confirmations.contains_key(&peer_id)
+                {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
                 let answers = [("once".into(), "Allow once".into()), ("no".into(), "Decline".into())];

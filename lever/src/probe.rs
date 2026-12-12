@@ -372,8 +372,13 @@ fn unsupported_version(instance: &HarnessInstanceConfig, version: Option<&str>) 
         if parsed.is_some_and(|v| v >= min && (v.0, v.1) == (min.0, min.1)) {
             return None;
         }
+        let remedy = if parsed.is_some_and(|v| v < min) {
+            "Update the program in Packages or select a compatible program in Lever Settings."
+        } else {
+            "Select a compatible program in Lever Settings."
+        };
         return Some(format!(
-            "{} needs {} {}.{}.x. Update the program in Packages or select a compatible program in Lever Settings.",
+            "{} needs {} {}.{}.x. {remedy}",
             instance.name,
             instance.kind.label(),
             min.0,

@@ -344,6 +344,7 @@ fn the_shipped_codex_recipe_reads_and_is_supported() {
     let recipe = parse(CODEX).unwrap();
     recipe.check_supported().unwrap();
     assert_eq!(recipe.origin.github.as_deref(), Some("openai/codex"));
+    assert_eq!(recipe.origin.tag.as_deref(), Some("rust-v0.177.3"));
     assert_eq!(recipe.checksum, Checksum::GithubDigest {});
     assert!(!recipe.updates_itself);
     assert_eq!(
