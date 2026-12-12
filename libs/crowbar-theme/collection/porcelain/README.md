@@ -4,13 +4,15 @@ Porcelain 1.0.0 is a standalone [v2 family](../../../../docs/appearance/theme-sp
 Daylight is the default and opens on **Sunlit Clay**. A cobalt focus ring
 stands apart from teal actions on warm white surfaces.
 Dark opens on **Inlay**. It pairs blue-black surfaces with ivory text, a pale
-blue focus ring and celadon actions. Each variant has 16 terminal inks.
+blue focus ring and celadon actions. Both variants reserve leaf green for
+success messages. Each variant has 16 terminal inks.
 Dark lifts both black slots to gray. Daylight uses warm, dark neutrals for
 both white slots.
 
 ## Artwork and rights
 
-These are static 2560 × 1440 sRGB WebPs in the order offered by both variants.
+These are static 2560 × 1440 sRGB WebPs in Daylight order. Dark puts Inlay
+first and keeps the other four in the same order.
 The [manifest](theme.json) credits the family and each work separately.
 
 | Study | Composition | Seed | Bytes |
@@ -21,8 +23,8 @@ The [manifest](theme.json) credits the family and each work separately.
 | [Steep](wallpapers/steep.webp) | Minimal · A window reflected in tea, seen from above | 75687 | 193,492 |
 | [Inlay](wallpapers/inlay.webp) | Branded · A single line of CrowbarOS Ice (`#49d7e8`) circles a fluted lamp | 25937 | 187,188 |
 
-The five images total **1,332,896 bytes**. With the 2,899-byte manifest, the
-offline payload is **1,335,795 bytes**. This counts file contents before
+The five images total **1,332,896 bytes**. With the 2,977-byte manifest, the
+offline payload is **1,335,873 bytes**. This counts file contents before
 packaging. The renderer and this guide stay with the source. The family is
 unregistered and has no measured Base image cost.
 

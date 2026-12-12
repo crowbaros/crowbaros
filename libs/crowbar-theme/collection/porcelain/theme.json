@@ -26,7 +26,7 @@
         "focus": "#153562",
         "danger": "#a1363d",
         "warning": "#804f0b",
-        "success": "#246047",
+        "success": "#38640c",
         "ansi": [
           "#0e1925", "#94363b", "#275e40", "#775116",
           "#244977", "#71446e", "#205b61", "#4d463e",
@@ -38,6 +38,7 @@
     "dark": {
       "appearance": "dark",
       "default_wallpaper": "inlay",
+      "wallpapers": ["inlay", "sunlit-clay", "paper-skiff", "slip", "steep"],
       "colors": {
         "canvas": "#0d151d",
         "surface": "#161f29",
@@ -50,7 +51,7 @@
         "focus": "#b1d5ff",
         "danger": "#ff9a92",
         "warning": "#efc17b",
-        "success": "#91d8ae",
+        "success": "#b3db76",
         "ansi": [
           "#888e93", "#e47d78", "#76b38f", "#d8a862",
           "#78a4da", "#c18cbe", "#68b6b7", "#dad2c5",

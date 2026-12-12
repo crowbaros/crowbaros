@@ -2,7 +2,7 @@
 #![cfg(feature = "validation")]
 
 use crowbar_theme::{
-    Appearance, review,
+    Appearance, review, rgb_components,
     validation::{Attribution, LocalCatalog, ResolvedBundle, resolve_bundle},
 };
 use image::{ImageFormat, ImageReader};
@@ -25,14 +25,18 @@ fn porcelain_resolves_offline_with_daylight_first_and_a_distinct_dark_default() 
     assert!(report.extends.is_none());
     assert_eq!(report.default_variant, "daylight");
     assert_eq!(report.variants, ["dark", "daylight"]);
-    for (id, appearance, wallpaper) in [
-        ("daylight", Appearance::Light, "sunlit-clay"),
-        ("dark", Appearance::Dark, "inlay"),
+    for (id, appearance, order) in [
+        ("daylight", Appearance::Light, WALLPAPERS),
+        (
+            "dark",
+            Appearance::Dark,
+            ["inlay", "sunlit-clay", "paper-skiff", "slip", "steep"],
+        ),
     ] {
         let variant = &PORCELAIN.variants[id];
         assert_eq!(variant.appearance, appearance);
-        assert_eq!(variant.wallpapers, WALLPAPERS);
-        assert_eq!(variant.default_wallpaper.as_deref(), Some(wallpaper));
+        assert_eq!(variant.wallpapers, order);
+        assert_eq!(variant.default_wallpaper.as_deref(), Some(order[0]));
     }
 }
 
@@ -42,8 +46,12 @@ fn both_palettes_pass_the_shared_scene_checks_with_dedicated_focus_ink() {
     for (id, variant) in &PORCELAIN.variants {
         let colors = &variant.colors;
         assert_ne!(colors.focus, colors.accent);
+        let (r, g, b) = rgb_components(colors.success);
+        assert!(g > r && r > b, "{id} · use leaf green for success");
+        let (r, g, b) = rgb_components(colors.accent);
+        assert!(r < g && r < b, "{id} · keep the teal action distinct");
         let pairs = review::checks(colors);
-        assert!(pairs.len() >= 76, "{id} · incomplete review");
+        assert_eq!(pairs.len(), 76, "{id} · incomplete review");
         for pair in pairs {
             assert!(pair.passes(), "{id} · {pair}");
         }
