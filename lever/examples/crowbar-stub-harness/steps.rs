@@ -189,6 +189,25 @@ pub(super) fn ask(
     Asked::Went
 }
 
+pub(super) fn elicit(writer: &Writer, session_id: &SessionId, asking: &Asking<'_>, params: &Value, withdraw: bool) {
+    let n = asking.next_request.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = std::sync::mpsc::channel();
+    asking.replies.lock().unwrap().insert(n.to_string(), tx);
+    let mut params = params.clone();
+    if params.get("sessionId").is_none() && params.get("requestId").is_none() {
+        params["sessionId"] = json!(session_id);
+    }
+    writer.send(&json!({
+        "jsonrpc": "2.0", "id": n, "method": CLIENT_METHOD_NAMES.elicitation_create, "params": params
+    }));
+    if withdraw {
+        writer.send(&json!({
+            "jsonrpc": "2.0", "method": PROTOCOL_LEVEL_METHOD_NAMES.cancel_request, "params": {"requestId": n}
+        }));
+    }
+    rx.recv_timeout(Duration::from_secs(5)).unwrap();
+}
+
 pub(super) fn emit_step(
     writer: &Writer,
     session_id: &SessionId,
@@ -325,6 +344,7 @@ pub(super) fn emit_step(
             }
         }
         Step::Ask(_)
+        | Step::Elicit { .. }
         | Step::AwaitSteer { .. }
         | Step::ModeChange { .. }
         | Step::SubagentStart { .. }

@@ -389,6 +389,11 @@ pub(super) enum Step {
     /// An act that asks first when the session's agent asks for its
     /// permission, and is carried out at once otherwise.
     Ask(AskStep),
+    Elicit {
+        params: Value,
+        #[serde(default)]
+        withdraw: bool,
+    },
     /// Starts `sleep 600` (or `command` via `sh -c` when set) as a child of the
     /// stub and writes its process ID to `pid_file`. With `detach`, a shell
     /// starts it and ends at once, so it is a child of no process of the

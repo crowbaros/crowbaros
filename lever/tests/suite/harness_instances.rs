@@ -1601,6 +1601,104 @@ fn an_empty_catalog_names_the_target_on_a_failed_first_turn_and_a_cached_refusal
     assert_eq!(lever.wait().code(), Some(0));
 }
 
+fn question_call() -> Value {
+    json!({"kind":"unknown","update":{
+        "sessionUpdate":"tool_call","toolCallId":"ask","kind":"other","name":"ask_question",
+        "title":"Run ask_question","status":"pending"
+    }})
+}
+
+fn question_form() -> Value {
+    json!({"kind":"elicit","params":{
+        "mode":"form","message":"The agent has 2 questions.","toolCallId":"ask",
+        "requestedSchema":{"type":"object","properties":{
+            "q1":{"type":"string","title":"Pick a fruit","oneOf":[
+                {"const":"1","title":"Apple"},{"const":"2","title":"Pear"}
+            ]},
+            "q1_other":{"type":"string","title":"Other","description":"Optional free-form answer to: Pick a fruit"},
+            "q2":{"type":"array","title":"Choose colors","items":{"anyOf":[
+                {"const":"1","title":"Red"},{"const":"2","title":"Green"},{"const":"3","title":"Blue"}
+            ]}},
+            "q2_other":{"type":"string","title":"Other"}
+        }}
+    }})
+}
+
+fn question_frames(dir: &TempDir) -> Vec<Value> {
+    std::fs::read_to_string(dir.0.join("stub.log"))
+        .unwrap()
+        .lines()
+        .map(|line| serde_json::from_str(line).unwrap())
+        .collect()
+}
+
+#[test]
+fn antigravity_asks_each_question_once_and_receives_choices_or_custom_text() {
+    for (responses, content, summary) in [
+        (
+            json!({"q1":"Pear","q2":"Red, Blue"}),
+            json!({"q1":"2","q2":["1","3"]}),
+            "Pick a fruit: Pear; Choose colors: Red, Blue",
+        ),
+        (
+            json!({"q1":"Peach","q2":"Teal, Gold"}),
+            json!({"q1_other":"Peach","q2_other":"Teal, Gold"}),
+            "Pick a fruit: Peach; Choose colors: Teal, Gold",
+        ),
+    ] {
+        let dir = TempDir::new();
+        let script = write_script(
+            &dir.0,
+            &json!({
+                "modes":true,"mode_values":["default"],
+                "turns":[{"steps":[question_call(),question_form()]}]
+            }),
+        );
+        let mut lever = start_antigravity_stub(&dir, &script);
+        let mut peer = handshake(&lever.person);
+        let sent = ask_lever(
+            &mut peer,
+            json!({"op":"send","instance":"work","text":"ask","mode":"ask-first"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let thread = sent["thread"].as_str().unwrap();
+        let ask = read_until(&mut peer, |f| {
+            matches!(f["event"].as_str(), Some("request" | "done" | "failed"))
+        });
+        assert_eq!(ask["kind"], "question", "{ask}");
+        assert_eq!(ask["answers"], json!([{"answer":"no","name":"Skip"}]));
+        let questions = ask["questions"].as_array().unwrap();
+        assert_eq!(questions.len(), 2);
+        assert_eq!(questions[0]["prompt"], "Pick a fruit");
+        assert_eq!(questions[0]["options"][1]["label"], "Pear");
+        assert_eq!(questions[1]["multi_select"], true);
+        assert_eq!(questions[1]["options"][2]["label"], "Blue");
+        let mut answer = json!({"op":"answer","thread":thread,"request":ask["request"],"answer":"once"});
+        assert_eq!(ask_lever(&mut peer, answer.clone())["code"], "invalid-answer");
+        answer["answer"] = json!("reply");
+        answer["responses"] = json!({"q1":"Apple"});
+        assert_eq!(ask_lever(&mut peer, answer.clone())["code"], "invalid-answer");
+        answer["responses"] = responses;
+        assert_eq!(ask_lever(&mut peer, answer)["reply"], "ok");
+        assert_eq!(turn_events(&mut peer, thread, 1).last().unwrap()["event"], "done");
+        let frames = question_frames(&dir);
+        let init = frames.iter().find(|f| f["method"] == "initialize").unwrap();
+        assert_eq!(init["params"]["clientCapabilities"]["elicitation"], json!({"form":{}}));
+        assert!(
+            frames
+                .iter()
+                .any(|f| f["result"] == json!({"action":"accept","content":content}))
+        );
+        let saved = ask_lever(&mut peer, json!({"op":"resume","thread":thread}));
+        let requests = saved["turns"][0]["requests"].as_array().unwrap();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0]["questions"], ask["questions"]);
+        assert_eq!(requests[0]["answer"], summary);
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
 #[test]
 fn antigravity_shows_the_command_and_the_warning_on_the_choice_that_carries_it() {
     for (name, choice, option_id, end) in [
