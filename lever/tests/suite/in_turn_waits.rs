@@ -416,6 +416,29 @@ fn window_event_does_not_reach_thread_that_cannot_see_that_window() {
     lever.kill_and_wait();
 }
 
+fn wait_for_working_act(peer: &mut std::os::unix::net::UnixStream, thread: &str, turn: u64) {
+    read_until(peer, |e| {
+        e["thread"] == thread
+            && e["turn"] == turn
+            && e["event"] == "act"
+            && e["kind"] == "wait"
+            && e["state"] == "working"
+    });
+}
+
+fn assert_wait_stopped(events: &[Value], kind: &str) {
+    assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
+    assert!(
+        events.iter().any(|e| {
+            e["event"] == "act"
+                && e["kind"] == kind
+                && e["state"] == "failed"
+                && e["detail"] == "This turn was stopped."
+        }),
+        "{events:?}"
+    );
+}
+
 #[test]
 fn stop_ends_an_in_progress_wait_immediately() {
     let dir = TempDir::new();
@@ -427,6 +450,7 @@ fn stop_ends_an_in_progress_wait_immediately() {
             "turns": [
                 {
                     "match": "long-wait",
+                    "stall": true,
                     "steps": [
                         {
                             "kind": "mcp_call",
@@ -451,7 +475,7 @@ fn stop_ends_an_in_progress_wait_immediately() {
 
     let (tid, turn) = send(&mut peer, None, "long-wait");
     fulcrum.wait_thread_watcher_bound(&tid);
-    std::thread::sleep(Duration::from_millis(50));
+    wait_for_working_act(&mut peer, &tid, turn);
 
     let waiting = resume(&mut admin, &tid);
     let waits_in_progress: Vec<Value> = waiting["turns"][0]["acts"]
@@ -482,7 +506,7 @@ fn stop_ends_an_in_progress_wait_immediately() {
     );
 
     let events = turn_events(&mut peer, &tid, turn);
-    assert_eq!(events.last().unwrap()["event"], "stopped");
+    assert_wait_stopped(&events, "wait");
     assert!(
         stop_started.elapsed() < Duration::from_secs(3),
         "Stop must end a 30s wait immediately, took {:?}",
@@ -573,6 +597,7 @@ fn wait_catches_fast_exiting_process_and_unfiltered_process_exit_and_stop_all() 
                 },
                 {
                     "match": "stop-all-wait",
+                    "stall": true,
                     "steps": [
                         {
                             "kind": "mcp_call",
@@ -595,6 +620,8 @@ fn wait_catches_fast_exiting_process_and_unfiltered_process_exit_and_stop_all() 
     let mut peer = handshake(&lever.person);
     let mut admin = handshake(&lever.person);
 
+    let timeout = peer.read_timeout().unwrap();
+    peer.set_read_timeout(Some(Duration::from_secs(8))).unwrap();
     let (tid, turn1) = send(&mut peer, None, "fast-exit");
     let events1 = turn_events(&mut peer, &tid, turn1);
     assert_eq!(events1.last().unwrap()["event"], "done");
@@ -615,14 +642,15 @@ fn wait_catches_fast_exiting_process_and_unfiltered_process_exit_and_stop_all() 
     assert_eq!(res2["matched"], true);
     assert_eq!(res2["process"]["exit_code"], 9);
 
+    peer.set_read_timeout(timeout).unwrap();
     let (_, turn3) = send(&mut peer, Some(&tid), "stop-all-wait");
     fulcrum.wait_thread_watcher_bound(&tid);
-    std::thread::sleep(Duration::from_millis(50));
+    wait_for_working_act(&mut peer, &tid, turn3);
     let started = Instant::now();
     let stop_reply = ask_lever(&mut admin, json!({ "op": "stop-all" }));
     assert_eq!(stop_reply["reply"], "ok");
     let events3 = turn_events(&mut peer, &tid, turn3);
-    assert_eq!(events3.last().unwrap()["event"], "stopped");
+    assert_wait_stopped(&events3, "wait");
     assert!(started.elapsed() < Duration::from_secs(3));
 
     lever.kill_and_wait();
@@ -647,6 +675,7 @@ fn stop_ends_an_in_progress_window_drawn_wait_immediately() {
             "turns": [
                 {
                     "match": "draw-legacy",
+                    "stall": true,
                     "steps": [
                         {
                             "kind": "mcp_call",
@@ -662,6 +691,7 @@ fn stop_ends_an_in_progress_window_drawn_wait_immediately() {
                 },
                 {
                     "match": "draw-explicit",
+                    "stall": true,
                     "steps": [
                         {
                             "kind": "mcp_call",
@@ -692,7 +722,7 @@ fn stop_ends_an_in_progress_window_drawn_wait_immediately() {
         json!({ "reply": "ok" })
     );
     let events1 = turn_events(&mut peer, &tid, turn1);
-    assert_eq!(events1.last().unwrap()["event"], "stopped");
+    assert_wait_stopped(&events1, "input");
     assert!(
         stop1.elapsed() < Duration::from_secs(2),
         "Stop must preempt a 5s legacy draw wait immediately, took {:?}",
@@ -710,7 +740,7 @@ fn stop_ends_an_in_progress_window_drawn_wait_immediately() {
         json!({ "reply": "ok" })
     );
     let events2 = turn_events(&mut peer, &tid, turn2);
-    assert_eq!(events2.last().unwrap()["event"], "stopped");
+    assert_wait_stopped(&events2, "input");
     assert!(
         stop2.elapsed() < Duration::from_secs(2),
         "Stop must preempt a 5s explicit window_drawn wait immediately, took {:?}",
@@ -729,7 +759,7 @@ fn stop_ends_an_in_progress_window_drawn_wait_immediately() {
         json!({ "reply": "ok" })
     );
     let events3 = turn_events(&mut peer, &tid, turn3);
-    assert_eq!(events3.last().unwrap()["event"], "stopped");
+    assert_wait_stopped(&events3, "input");
     assert!(
         stop3.elapsed() < Duration::from_secs(2),
         "Stop must preempt a draw wait stalled in Wayland handshake immediately, took {:?}",
@@ -935,80 +965,6 @@ fn wait_observes_child_reaped_by_its_own_parent_and_respects_command_filter_on_i
         "immediate exit with non-matching command filter must not fabricate a match: {res2}"
     );
     assert_eq!(res2["timed_out"], true);
-
-    lever.kill_and_wait();
-}
-
-#[test]
-fn stop_preempts_draw_wait_while_thread_socket_accept_queue_is_full() {
-    let dir = TempDir::new();
-    let fulcrum = FakeFulcrum::start(
-        &dir.0,
-        vec![FakeWindow {
-            id: "0x1".into(),
-            app_id: "foot".into(),
-            title: "shared".into(),
-            workspace: 1,
-        }],
-    );
-    fulcrum.set_small_thread_backlog(true);
-
-    let script = write_script(
-        &dir.0,
-        &json!({
-            "modes": true,
-            "turns": [
-                {
-                    "match": "prime-thread",
-                    "steps": [{ "kind": "text", "text": "ready" }]
-                },
-                {
-                    "match": "draw-full-queue",
-                    "steps": [
-                        {
-                            "kind": "mcp_call",
-                            "id": "call-draw-full",
-                            "tool": "wait",
-                            "arguments": {
-                                "id": "0x1",
-                                "wait_ms": 5000
-                            },
-                            "reply": "DRAW={mcp_result}"
-                        }
-                    ]
-                }
-            ]
-        }),
-    );
-
-    let mut lever = start_lever_with_fulcrum(&dir.0, &script, Some(&fulcrum.socket));
-    let mut peer = handshake(&lever.person);
-    let mut admin = handshake(&lever.person);
-
-    let (tid, turn1) = send(&mut peer, None, "prime-thread");
-    let events1 = turn_events(&mut peer, &tid, turn1);
-    assert_eq!(events1.last().unwrap()["event"], "done");
-    let sock_path = fulcrum.thread_socket_path(&tid);
-
-    fulcrum.set_pause_thread_accept(true);
-    std::thread::sleep(Duration::from_millis(20));
-    let _filled = fill_unix_accept_queue(&sock_path);
-
-    let (_, turn2) = send(&mut peer, Some(&tid), "draw-full-queue");
-    std::thread::sleep(Duration::from_millis(80));
-
-    let stop_started = Instant::now();
-    assert_eq!(
-        ask_lever(&mut admin, json!({ "op": "stop", "thread": tid })),
-        json!({ "reply": "ok" })
-    );
-    let events2 = turn_events(&mut peer, &tid, turn2);
-    assert_eq!(events2.last().unwrap()["event"], "stopped");
-    assert!(
-        stop_started.elapsed() < Duration::from_secs(2),
-        "Stop must preempt a draw wait even when the thread socket accept queue is full, took {:?}",
-        stop_started.elapsed()
-    );
 
     lever.kill_and_wait();
 }

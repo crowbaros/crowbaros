@@ -39,6 +39,7 @@ sha2 = { workspace = true }
 zbus = { workspace = true, features = ["async-io"] }
 
 [dev-dependencies]
+rustix = { workspace = true, features = ["net"] }
 crowbar-agent = { path = "client" }
 crowbar-lever = { path = ".", features = ["test-support"] }
 crowbar-protocol = { path = "../libs/crowbar-protocol", features = ["test-support"] }
