@@ -298,6 +298,33 @@ mod tests {
     }
 
     #[test]
+    fn nullkeel_keeps_agent_states_stop_and_root_labels_legible() {
+        use crate::agent::Mark;
+        use crowbar_theme::{contrast_ratio, mix};
+
+        for (name, p) in crate::theme::nullkeel_palettes() {
+            for state in [Mark::Working, Mark::Looking, Mark::Using, Mark::Waiting, Mark::Done] {
+                for highlight in [false, true] {
+                    assert!(super::render_mark_pill(state, highlight, p).is_some());
+                }
+            }
+            assert!(contrast_ratio(p.focus, p.surface) >= 3.0, "{name} working");
+            assert!(contrast_ratio(p.accent, p.surface) >= 3.0, "{name} waiting");
+            for (label, ink, ground) in [
+                ("state", p.text, p.surface),
+                ("highlight", p.on_accent, p.accent),
+                ("Stop", p.danger(), p.surface),
+                ("Stop hover", p.danger(), mix(p.surface, p.danger(), 0.16)),
+                ("Root", p.warning(), p.surface),
+                ("YOLO", p.canvas, p.warning()),
+                ("YOLO hover", p.canvas, mix(p.warning(), p.canvas, 0.18)),
+            ] {
+                assert!(contrast_ratio(ink, ground) >= 4.5, "{name} {label}");
+            }
+        }
+    }
+
+    #[test]
     fn yolo_modes_state_and_a_root_allowance_draw_as_their_own_pills() {
         let palette = crate::theme::Palette::default();
         for sign in [crate::agent::RootSign::Yolo, crate::agent::RootSign::Allowance] {

@@ -101,6 +101,18 @@ impl Default for Palette {
 }
 
 #[cfg(test)]
+pub(crate) fn nullkeel_palettes() -> impl Iterator<Item = (String, Palette)> {
+    crowbar_theme::builtin_themes()
+        .into_iter()
+        .filter(|theme| theme.id.starts_with("nullkeel-") || theme.id == "warm-paper")
+        .map(|theme| (theme.id, Palette::from_colors(&theme.colors)))
+        .chain([(
+            "Studio Mode".into(),
+            Palette::from_colors(&crowbar_theme::ThemeColors::studio_neutral()),
+        )])
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 

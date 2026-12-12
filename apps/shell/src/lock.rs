@@ -557,6 +557,16 @@ mod tests {
     }
 
     #[test]
+    fn nullkeel_accents_keep_the_caret_visible_on_the_fixed_password_field() {
+        for (id, palette) in crate::theme::nullkeel_palettes() {
+            assert!(
+                crowbar_theme::contrast_ratio(palette.accent, super::LOCK_VOID) >= 3.0,
+                "{id}"
+            );
+        }
+    }
+
+    #[test]
     fn lock_layout_matches_brand_proportions_at_1600x900() {
         let layout = LockLayout::for_viewport(1600., 900.);
         assert!((layout.left_pad - 131.2).abs() < 1.0);

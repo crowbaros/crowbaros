@@ -277,7 +277,7 @@ class Changes(unittest.TestCase):
                     )
                     self.assertTrue(named, f'{reader} no longer reads {directory}')
                     before = self.git('rev-parse', 'HEAD')
-                    head = self.commit({f'{directory}/changed/theme.json': '{}\n'})
+                    head = self.commit({f'{directory}/{reader}/theme.json': '{}\n'})
                     needs = self.needs(base=before, head=head)
                     self.assertIn(reader, needs['rust_packages'].split())
 

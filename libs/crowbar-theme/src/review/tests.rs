@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crate::{ActiveTheme, BUILTIN_THEME_IDS, builtin, render_foot_ini};
+use crate::{ActiveTheme, Appearance, BUILTIN_THEME_IDS, builtin, render_foot_ini};
 
 #[test]
 fn the_same_fixed_workspace_covers_the_apps_shell_and_interaction_states() {
@@ -258,5 +258,62 @@ fn each_overlay_is_measured_after_compositing_and_falls_back_independently() {
             high_contrast: true,
         };
         assert_eq!(combined.sample("High contrast", &c), contrast);
+    }
+}
+
+#[test]
+fn nullkeel_and_studio_meet_every_review_target() {
+    assert_eq!(builtin::nullkeel_black().colors.canvas, 0);
+    let mut palettes = Vec::new();
+    for (id, tone) in [
+        ("nullkeel-dark", Appearance::Dark),
+        ("nullkeel-light", Appearance::Light),
+        ("nullkeel-black", Appearance::Dark),
+        ("nullkeel-paper", Appearance::WarmPaper),
+        ("nullkeel-mono", Appearance::Dark),
+        ("warm-paper", Appearance::WarmPaper),
+    ] {
+        let theme = crate::builtin_theme(id).unwrap_or_else(|| panic!("Missing {id}"));
+        assert_eq!(theme.appearance, tone);
+        assert!(variants().any(|(name, colors)| name == theme.name && colors == theme.colors));
+        assert!(!palettes.contains(&theme.colors));
+        palettes.push(theme.colors);
+    }
+    let studio = ThemeColors::studio_neutral();
+    assert!(!palettes.contains(&studio));
+    palettes.push(studio);
+    for c in palettes {
+        let gaps: Vec<_> = checks(&c).into_iter().filter(|pair| !pair.passes()).collect();
+        assert!(gaps.is_empty(), "{c:?}: {gaps:?}");
+    }
+}
+
+#[test]
+fn studio_and_authored_mono_have_no_tinted_roles() {
+    for colors in [
+        ThemeColors::studio_neutral(),
+        crate::builtin_theme("nullkeel-mono").unwrap().colors,
+    ] {
+        for pair in checks(&colors) {
+            for value in [pair.foreground, pair.background] {
+                let (r, g, b) = crate::rgb_components(value);
+                assert!(r == g && g == b, "{pair:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn first_boot_foot_colors_match_the_generated_default() {
+    let dark = ActiveTheme::fallback();
+    let foot = include_str!("../../../../base/desktop/foot.ini");
+    for row in render_foot_ini(&dark)
+        .split_once("[colors-dark]\n")
+        .unwrap()
+        .1
+        .lines()
+        .take_while(|line| !line.is_empty())
+    {
+        assert!(foot.lines().any(|line| line == row), "{row}");
     }
 }

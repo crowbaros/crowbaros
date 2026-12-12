@@ -208,7 +208,11 @@ fn sample(row: Sample, c: &ThemeColors, ground: u32) -> Div {
                 .child(StyledText::new(code).with_highlights(highlights))
         }
         Sample::Terminal(text) => div().font_family(FONT_MONO).child(text),
-        Sample::TerminalSelection(text) => div().font_family(FONT_MONO).bg(rgb(c.line)).child(text),
+        Sample::TerminalSelection(text) => div()
+            .font_family(FONT_MONO)
+            .bg(rgb(c.line))
+            .text_color(rgb(c.terminal_selection_text()))
+            .child(text),
         Sample::Ansi => div()
             .grid()
             .grid_cols(8)

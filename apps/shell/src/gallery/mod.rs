@@ -682,6 +682,10 @@ mod tests {
             assert_eq!(catalog.themes.len(), crowbar_theme::BUILTIN_THEME_IDS.len());
             assert_eq!(catalog.active.theme_id, id);
             assert_eq!(catalog.active.background.as_deref(), Some("signal-feather.png"));
+            assert_eq!(
+                catalog.shipped_backgrounds,
+                ["signal-feather.png", "nightwatch.png", "quiet-signal.png"]
+            );
         }
     }
 

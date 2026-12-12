@@ -371,11 +371,7 @@ mod tests {
         use super::accent_ink;
         use crate::theme::{Palette, Preferences, Theme};
 
-        for theme in [Theme::Dark, Theme::Light, Theme::WarmPaper] {
-            let p = Palette::for_preferences(&Preferences {
-                theme,
-                ..Preferences::default()
-            });
+        for (theme, p) in crate::theme::nullkeel_palettes() {
             let ink = accent_ink(p);
             let chip_bg = mix(p.surface, ink, if p.is_dark() { 0.14 } else { 0.09 });
             let row_bg = mix(p.elevated(), ink, if p.is_dark() { 0.10 } else { 0.08 });
@@ -394,10 +390,12 @@ mod tests {
             }
         }
 
-        let light = Palette::for_preferences(&Preferences {
+        let mut light = Palette::for_preferences(&Preferences {
             theme: Theme::Light,
             ..Preferences::default()
         });
+        light.ui.accent = 0x49d7e8;
         assert!(crowbar_theme::contrast_ratio(light.accent, light.elevated()) < 4.5);
+        assert!(crowbar_theme::contrast_ratio(accent_ink(light), light.elevated()) >= 4.5);
     }
 }

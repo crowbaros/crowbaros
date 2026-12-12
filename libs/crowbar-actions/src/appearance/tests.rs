@@ -965,3 +965,61 @@ fn paths_in_a_folder_keep_the_per_app_theme_files_where_a_theme_store_does() {
         assert_eq!(moved.config_dir().as_os_str(), config_dir.as_os_str());
     }
 }
+
+#[test]
+fn studio_mode_restores_every_nullkeel_choice_and_its_artwork() {
+    let fx = Fixture::new("studio-nullkeel");
+    let paths = AppearancePaths::in_dir(
+        fx.paths.config_dir().to_owned(),
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../base/desktop/themes"),
+    );
+    let store = paths.theme_store();
+    for id in [
+        "nullkeel-dark",
+        "nullkeel-light",
+        "nullkeel-black",
+        "nullkeel-paper",
+        "nullkeel-mono",
+        "warm-paper",
+    ] {
+        let theme = store.get_theme(id).unwrap();
+        assert!(theme.root_dir.is_some());
+        let selected = apply_theme(&paths, id, None).unwrap();
+        let original = load_identity(&paths).unwrap();
+        assert_eq!(
+            original.selected_background(),
+            theme.backgrounds.first().map(String::as_str)
+        );
+        assert!(selected.background_revision.is_some());
+        if id == "nullkeel-black" {
+            let bytes = fs::read(paths.custom_wallpaper_path()).unwrap();
+            assert_eq!(crowbar_theme::wallpaper::decode(&bytes).unwrap().1, [0, 0, 0, 255]);
+        }
+        assert_eq!(selected.colors, theme.colors);
+        for studio in [true, false] {
+            set(
+                &paths,
+                &AppearanceSetArgs {
+                    studio: Some(studio),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let current = store.load_active();
+            assert_eq!(current.studio, studio);
+            assert_eq!(current.theme_id, id);
+            assert_eq!(current.appearance, theme.appearance);
+            assert_eq!(load_identity(&paths).unwrap(), original);
+            let expected = if studio {
+                crowbar_theme::ThemeColors::studio_neutral()
+            } else {
+                theme.colors.clone()
+            };
+            assert_eq!(current.colors, expected);
+            assert_eq!(
+                fs::read_to_string(store.xdg_config_dir().join("foot/theme.ini")).unwrap(),
+                crowbar_theme::render_foot_ini(&current)
+            );
+        }
+    }
+}

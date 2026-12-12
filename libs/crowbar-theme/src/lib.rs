@@ -108,6 +108,11 @@ pub struct ThemeColors {
 }
 
 impl ThemeColors {
+    /// Selection ink for terminal text on the palette's control boundary.
+    pub fn terminal_selection_text(&self) -> u32 {
+        ensure_contrast(self.text, self.line, 4.5)
+    }
+
     /// CrowbarOS neutral monochrome palette used when Studio Mode is enabled.
     pub const fn studio_neutral() -> Self {
         builtin::studio_neutral_colors()

@@ -80,8 +80,10 @@ def theme_studio_check(session, appearance):
         )
         session.check('the unlock authority cannot change the desktop theme', '"reply":"error"' in reply)
         themes = json.loads(session.run(prefix + '--list-themes'))
-        session.check('Theme Studio discovers seven built-in bundles',
-                      len(themes) == 7 and all(len(t['backgrounds']) >= 2 for t in themes))
+        shipped = {'nullkeel-dark', 'nullkeel-light', 'nullkeel-black', 'nullkeel-paper', 'nullkeel-mono',
+                   'warm-paper', 'catppuccin-mocha', 'tokyo-night', 'nord', 'gruvbox-dark'}
+        session.check('Theme Studio discovers the built-in bundles and their backgrounds',
+                      shipped <= {t['id'] for t in themes if len(t['backgrounds']) >= 2})
         for theme in ['nord', 'nullkeel-light', 'nullkeel-dark']:
             offset = len(session.shell_log())
             session.run(prefix + '--apply-theme ' + theme)

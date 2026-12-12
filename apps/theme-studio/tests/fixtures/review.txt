@@ -1,48 +1,16 @@
 Automated contrast checks · 17 sample scenes · visual review still required
 
-Nullkeel Dark · 6 of 76 pairs below target
-  Control boundary on canvas · 2.087:1 (target 3.0:1)
-  Control boundary on surface · 1.743:1 (target 3.0:1)
-  Control boundary on elevated · 1.503:1 (target 3.0:1)
-  Terminal selection on canvas · 2.087:1 (target 3.0:1)
-  ANSI 00 black on terminal · 1.080:1 (target 4.5:1)
-  ANSI 08 bright black on terminal · 2.978:1 (target 4.5:1)
+Nullkeel Dark · 0 of 76 pairs below target
 
-Nullkeel Light · 14 of 76 pairs below target
-  Control boundary on canvas · 1.700:1 (target 3.0:1)
-  Filled control on canvas · 1.604:1 (target 3.0:1)
-  Control boundary on surface · 1.590:1 (target 3.0:1)
-  Filled control on surface · 1.500:1 (target 3.0:1)
-  Number on surface · 4.267:1 (target 4.5:1)
-  Warning on surface · 4.267:1 (target 4.5:1)
-  Control boundary on elevated · 1.829:1 (target 3.0:1)
-  Filled control on elevated · 1.725:1 (target 3.0:1)
-  Terminal selection on canvas · 1.700:1 (target 3.0:1)
-  ANSI 09 bright red on terminal · 3.969:1 (target 4.5:1)
-  ANSI 10 bright green on terminal · 3.539:1 (target 4.5:1)
-  ANSI 11 bright yellow on terminal · 3.419:1 (target 4.5:1)
-  ANSI 12 bright blue on terminal · 4.409:1 (target 4.5:1)
-  ANSI 14 bright cyan on terminal · 3.950:1 (target 4.5:1)
+Nullkeel Light · 0 of 76 pairs below target
 
-Warm Paper · 18 of 76 pairs below target
-  Control boundary on canvas · 1.860:1 (target 3.0:1)
-  Filled control on canvas · 1.546:1 (target 3.0:1)
-  Number on canvas · 4.494:1 (target 4.5:1)
-  Warning on canvas · 4.494:1 (target 4.5:1)
-  Control boundary on surface · 1.627:1 (target 3.0:1)
-  Filled control on surface · 1.353:1 (target 3.0:1)
-  Keyword on surface · 4.426:1 (target 4.5:1)
-  Number on surface · 3.932:1 (target 4.5:1)
-  Warning on surface · 3.932:1 (target 4.5:1)
-  Control boundary on elevated · 1.974:1 (target 3.0:1)
-  Filled control on elevated · 1.641:1 (target 3.0:1)
-  Meter on track · 2.718:1 (target 3.0:1)
-  Terminal selection on canvas · 1.860:1 (target 3.0:1)
-  ANSI 03 yellow on terminal · 4.494:1 (target 4.5:1)
-  ANSI 09 bright red on terminal · 3.994:1 (target 4.5:1)
-  ANSI 10 bright green on terminal · 3.778:1 (target 4.5:1)
-  ANSI 11 bright yellow on terminal · 3.347:1 (target 4.5:1)
-  ANSI 14 bright cyan on terminal · 3.737:1 (target 4.5:1)
+Nullkeel Black · 0 of 76 pairs below target
+
+Nullkeel Paper · 0 of 76 pairs below target
+
+Nullkeel Mono · 0 of 76 pairs below target
+
+Warm Paper · 0 of 76 pairs below target
 
 Catppuccin Mocha · 10 of 76 pairs below target
   Control boundary on canvas · 2.456:1 (target 3.0:1)
@@ -106,11 +74,4 @@ Gruvbox Dark · 19 of 76 pairs below target
   ANSI 08 bright black on terminal · 4.016:1 (target 4.5:1)
   ANSI 09 bright red on terminal · 4.285:1 (target 4.5:1)
 
-Studio Mode · 7 of 76 pairs below target
-  Control boundary on canvas · 2.532:1 (target 3.0:1)
-  Control boundary on surface · 2.159:1 (target 3.0:1)
-  Control boundary on elevated · 1.899:1 (target 3.0:1)
-  Danger on elevated · 4.430:1 (target 4.5:1)
-  Terminal selection on canvas · 2.532:1 (target 3.0:1)
-  ANSI 00 black on terminal · 1.000:1 (target 4.5:1)
-  ANSI 08 bright black on terminal · 2.532:1 (target 4.5:1)
+Studio Mode · 0 of 76 pairs below target
