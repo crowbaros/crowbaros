@@ -33,6 +33,7 @@ actions!(
         SelectFirst,
         SelectLast,
         OpenSelected,
+        AcceptPicker,
         QuickPreview,
         GoUp,
         GoBack,
@@ -147,7 +148,9 @@ fn key_bindings(picking: bool) -> Vec<KeyBinding> {
         KeyBinding::new("space", QuickPreview, Some("FilesOverlay")),
         KeyBinding::new("ctrl-q", Quit, Some("FilesOverlay")),
     ];
-    if !picking {
+    if picking {
+        keys.push(KeyBinding::new("ctrl-enter", AcceptPicker, Some("FilesBrowser")));
+    } else {
         keys.extend([
             KeyBinding::new("ctrl-c", CopyItem, Some("FilesBrowser")),
             KeyBinding::new("ctrl-x", CutItem, Some("FilesBrowser")),
@@ -258,6 +261,20 @@ mod tests {
         assert_eq!(layout::grid_columns(28. + 124. * 7. + 60.), 7);
         assert_eq!(layout::grid_columns(0.), 1);
         assert_eq!(layout::grid_columns(60.), 1);
+    }
+
+    #[test]
+    fn picker_can_confirm_a_folder_without_navigating_into_it() {
+        for picking in [false, true] {
+            assert_eq!(
+                key_bindings(picking).iter().any(|binding| {
+                    binding.action().partial_eq(&AcceptPicker)
+                        && binding.predicate().is_some_and(|p| p.to_string() == "FilesBrowser")
+                        && binding.keystrokes()[0].unparse(gpui::OperatingSystem::Linux) == "ctrl-enter"
+                }),
+                picking
+            );
+        }
     }
 
     #[test]

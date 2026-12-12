@@ -455,7 +455,7 @@ fn stale_cut_paste_is_refused_and_path_prompt_resolves_off_thread() {
     let PromptSubmitAction::ResolvePath(resolve_job) = ctrl.submit_prompt("sub".into()) else {
         panic!("expected PathResolveJob");
     };
-    let pane_job = ctrl.apply_path_resolve(resolve_job.run()).unwrap();
+    let pane_job = ctrl.apply_path_resolve(resolve_job.run(false)).unwrap();
     assert!(ctrl.apply_pane_load(pane_job.run()));
     assert_eq!(ctrl.pane().location, Location::Directory(sub.clone()));
 
@@ -640,6 +640,38 @@ fn returning_to_grid_does_not_decode_replaced_animated_webp_before_reprobe() {
 }
 
 #[test]
+fn picker_path_rejects_remote_hosts_and_preserves_spaces() {
+    let dir = temp_dir();
+    let local = dir.path().join("report");
+    let spaced = dir.path().join(" report ");
+    fs::write(&local, "local").unwrap();
+    fs::write(&spaced, "spaced").unwrap();
+    let (mut ctrl, init, _) = FilesController::new(
+        dir.path().to_owned(),
+        SavedState::default(),
+        dir.path().to_owned(),
+        MockLauncher::ok(),
+    );
+    ctrl.apply_initial_open(init.run());
+    for (text, expected) in [
+        (format!("file://server{}", local.display()), None),
+        (" report ".into(), Some(spaced.as_path())),
+        (format!("file://localhost{}", local.display()), Some(local.as_path())),
+    ] {
+        ctrl.begin_prompt(PromptMode::Path);
+        let PromptSubmitAction::ResolvePath(job) = ctrl.submit_prompt(text) else {
+            panic!("expected path job")
+        };
+        let result = job.run(true);
+        assert_eq!(ctrl.resolved_file(&result), expected);
+        if expected.is_none() {
+            assert!(ctrl.apply_path_resolve(result).is_none());
+            assert!(ctrl.error.is_some());
+        }
+    }
+}
+
+#[test]
 fn older_path_resolve_cannot_close_newer_prompt() {
     let dir = temp_dir();
     let sub = dir.path().join("sub");
@@ -660,12 +692,12 @@ fn older_path_resolve_cannot_close_newer_prompt() {
         panic!("expected PathResolveJob");
     };
 
-    let stale = resolve_job.run();
+    let stale = resolve_job.run(false);
     ctrl.begin_prompt(PromptMode::Path);
     let PromptSubmitAction::ResolvePath(job) = ctrl.submit_prompt("keep.txt".into()) else {
         panic!("expected PathResolveJob");
     };
-    let resolved = job.run();
+    let resolved = job.run(true);
     assert_eq!(ctrl.resolved_file(&resolved), Some(file.as_path()));
     ctrl.begin_prompt(PromptMode::Rename(file.clone()));
     assert!(ctrl.resolved_file(&resolved).is_none());

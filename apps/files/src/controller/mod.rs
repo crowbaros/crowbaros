@@ -815,6 +815,10 @@ impl FilesController {
             PathResolveOutcome::File { parent, file } => {
                 Some(self.navigate_active(Location::Directory(parent), Some(file)))
             }
+            PathResolveOutcome::Invalid(message) => {
+                self.error = Some(message);
+                None
+            }
             PathResolveOutcome::Missing(resolved) => {
                 self.error = Some(format!("Path does not exist: {}", resolved.display()));
                 None

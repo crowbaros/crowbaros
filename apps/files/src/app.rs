@@ -696,8 +696,9 @@ impl FilesApp {
         match action {
             PromptSubmitAction::None => {}
             PromptSubmitAction::ResolvePath(job) => {
+                let picking = self.picker.is_some();
                 self.run_bg(
-                    move || job.run(),
+                    move || job.run(picking),
                     |this, result, cx| {
                         if let Ok(result) = result {
                             if this.picker.as_ref().is_some_and(|spec| !spec.directory)
@@ -1249,6 +1250,7 @@ impl FilesApp {
             .on_action(cx.listener(Self::on_select_first))
             .on_action(cx.listener(Self::on_select_last))
             .on_action(cx.listener(Self::on_open_selected))
+            .on_action(cx.listener(|this, _: &crate::AcceptPicker, _, cx| this.accept_picker(cx)))
             .on_action(cx.listener(|this, _: &QuickPreview, _, cx| this.open_quick_preview(cx)))
             .on_action(cx.listener(Self::on_go_up))
             .on_action(cx.listener(Self::on_go_back))

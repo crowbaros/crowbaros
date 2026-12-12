@@ -99,13 +99,24 @@ pub(crate) fn expand_path(raw: &str, home: &Path, current: &Path) -> PathBuf {
     if let Some(uri_path) = crowbar_fs::parse_file_uri_lenient(OsStr::new(trimmed)) {
         return normalize_path(&uri_path);
     }
-    if trimmed.is_empty() || trimmed == "~" {
+    expand_literal(trimmed, home, current)
+}
+
+pub(crate) fn picker_path(raw: &str, home: &Path, current: &Path) -> Result<PathBuf, crowbar_fs::FileUriError> {
+    match crowbar_fs::parse_file_uri(OsStr::new(raw))? {
+        Some(path) => Ok(normalize_path(&path)),
+        None => Ok(expand_literal(raw, home, current)),
+    }
+}
+
+fn expand_literal(raw: &str, home: &Path, current: &Path) -> PathBuf {
+    if raw.is_empty() || raw == "~" {
         return home.to_path_buf();
     }
-    if let Some(rest) = trimmed.strip_prefix("~/") {
+    if let Some(rest) = raw.strip_prefix("~/") {
         return normalize_path(&home.join(rest));
     }
-    let p = Path::new(trimmed);
+    let p = Path::new(raw);
     if p.is_absolute() {
         normalize_path(p)
     } else {

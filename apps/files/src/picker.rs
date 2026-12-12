@@ -83,6 +83,12 @@ impl FilesApp {
                     .child(summary),
             )
             .child(
+                div()
+                    .text_size(px(TEXT_BODY))
+                    .text_color(rgb(p.muted))
+                    .child("Ctrl+Enter"),
+            )
+            .child(
                 button(
                     "picker-cancel",
                     None,

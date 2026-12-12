@@ -135,6 +135,7 @@ pub(crate) enum PathResolveOutcome {
     Directory(PathBuf),
     File { parent: PathBuf, file: PathBuf },
     Missing(PathBuf),
+    Invalid(String),
 }
 
 pub(crate) struct PathResolveResult {
@@ -144,21 +145,30 @@ pub(crate) struct PathResolveResult {
 }
 
 impl PathResolveJob {
-    pub(crate) fn run(self) -> PathResolveResult {
-        let resolved = fs_model::expand_path(&self.raw, &self.home, &self.current);
-        let outcome = if resolved.is_dir() {
-            PathResolveOutcome::Directory(resolved)
-        } else if resolved.is_file() {
-            if let Some(parent) = resolved.parent() {
-                PathResolveOutcome::File {
-                    parent: parent.to_path_buf(),
-                    file: resolved,
-                }
-            } else {
-                PathResolveOutcome::Missing(resolved)
-            }
+    pub(crate) fn run(self, picking: bool) -> PathResolveResult {
+        let path = if picking {
+            fs_model::picker_path(&self.raw, &self.home, &self.current)
         } else {
-            PathResolveOutcome::Missing(resolved)
+            Ok(fs_model::expand_path(&self.raw, &self.home, &self.current))
+        };
+        let outcome = match path {
+            Err(error) => PathResolveOutcome::Invalid(error.to_string()),
+            Ok(resolved) => {
+                if resolved.is_dir() {
+                    PathResolveOutcome::Directory(resolved)
+                } else if resolved.is_file() {
+                    if let Some(parent) = resolved.parent() {
+                        PathResolveOutcome::File {
+                            parent: parent.to_path_buf(),
+                            file: resolved,
+                        }
+                    } else {
+                        PathResolveOutcome::Missing(resolved)
+                    }
+                } else {
+                    PathResolveOutcome::Missing(resolved)
+                }
+            }
         };
         PathResolveResult {
             pane_id: self.pane_id,
