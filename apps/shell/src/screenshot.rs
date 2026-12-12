@@ -108,6 +108,9 @@ pub(crate) fn start(model: &Entity<Model>, cx: &mut App) {
         return;
     }
     let compositor = m.compositor.clone();
+    if m.screenshot_editor.is_some() {
+        model.update(cx, |m, _| m.screenshot_editor = None);
+    }
     close_active_popover(model, cx);
     close_notice(model, cx);
     let work = cx

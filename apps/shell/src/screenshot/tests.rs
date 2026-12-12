@@ -1182,11 +1182,16 @@ fn clipboard_history_can_open_over_an_edit_and_leave_the_label_and_history_intac
     win.simulate_click(point(px(250.), px(180.)), Default::default());
     win.run_until_parked();
     win.simulate_input("Draft");
-    for _ in 0..2 {
+    for open in [true, false] {
         cx.update(|cx| {
             crate::handle_events(&model, vec![Event::Picker(Kind::History)], cx);
         });
         cx.run_until_parked();
+        assert_eq!(
+            model.read_with(cx, |m, _| m.popover::<crate::clipboard_picker::Picker>().is_some()),
+            open
+        );
+        assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_some()));
     }
     assert_eq!(editing(&mut window(&model, cx)), view);
     win.simulate_keystrokes("enter ctrl-z");
@@ -1321,4 +1326,53 @@ fn duplicating_a_marker_numbers_the_copy_and_offsets_it_at_display_scale() {
     assert_eq!(e.picture().layers[1].start, at + Pt::from_xy(24., 24.));
     e.history(false);
     assert_eq!(e.picture().layers.len(), 1);
+}
+
+#[gpui::test]
+fn losing_the_editors_display_does_not_block_a_capture_on_another_display(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = edit_region(&model, cx);
+    win.update(|w, _| w.remove_window());
+    cx.run_until_parked();
+    cx.update(|cx| super::start(&model, cx));
+    cx.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_none()));
+    cx.update(|cx| super::close_notice(&model, cx));
+    let mut fresh = edit_region(&model, cx);
+    fresh.simulate_keystrokes("ctrl-c");
+    assert_eq!(
+        image::load_from_memory(&clipboard(cx)).unwrap().into_rgba8(),
+        pixels(240, 180)
+    );
+}
+
+#[gpui::test]
+fn cancelling_a_reopened_draft_returns_the_exact_preview_without_the_new_changes(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = edit_region(&model, cx);
+    win.simulate_keystrokes("d");
+    drag(&mut win, (380., 280.), (420., 320.));
+    win.simulate_keystrokes("escape");
+    let (compositor, reply) = scripted(vec![(
+        r#"{"op":"prepare_screenshot"}"#,
+        &[r#"{"reply":"screenshot","output":"Virtual-1","width":800,"height":600,"scale_120":180,"windows":[]}"#],
+    )]);
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
+    });
+    let handle = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let mut notice = VisualTestContext::from_window(handle, cx);
+    notice.run_until_parked();
+    click(&mut notice, "Edit");
+    reply.join().unwrap();
+    let mut reopened = window(&model, cx);
+    reopened.simulate_keystrokes("ctrl-z");
+    click(&mut reopened, "Cancel");
+    assert!(cx.read_from_clipboard().is_none());
+    let handle = model.read_with(cx, |m, _| m.screenshot_notice.expect("original draft"));
+    let mut previous = VisualTestContext::from_window(handle, cx);
+    previous.run_until_parked();
+    click(&mut previous, "Copy");
+    let png = image::load_from_memory(&clipboard(cx)).unwrap().into_rgba8();
+    assert_eq!(*png.get_pixel(120, 90), Rgba([0, 0, 0, 255]));
 }

@@ -808,9 +808,10 @@ editor cannot open, the preview stays available for another try.
 
 Escape deselects a mark first. With edits and nothing selected, Escape keeps
 a draft in memory without saving or copying. Its preview waits for **Edit**,
-**Save** or **Copy**. **Cancel** discards the edit immediately. Closing the
-preview, starting another capture, or locking the desktop also discards a
-draft. Clipboard history can open over the editor while you type a label.
+**Save** or **Copy**. **Cancel** discards the current changes and returns to
+the preview you opened, if any. Closing the preview, starting another capture
+or locking the desktop discards a draft. Clipboard history can open over the
+editor while you type a label.
 
 Drawing tools stay active so you can add several marks in a row. Press
 `V` or right-click to return to Select.

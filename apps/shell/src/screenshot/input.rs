@@ -54,8 +54,11 @@ pub(super) enum Action {
 
 impl Overlay {
     pub(super) fn discard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.busy {
+        if !self.busy && self.active(w, cx) {
             self.close(w, cx);
+            if let Some(previous) = self.previous.take() {
+                super::notice(&self.model, Some(*previous), cx);
+            }
         }
     }
 
@@ -89,13 +92,11 @@ impl Overlay {
                     cx.notify();
                     return;
                 }
-                if let Some(mut saved) = self
-                    .previous
-                    .take_if(|saved| editor.document.picture == saved.document.picture)
+                if let Some(saved) = &mut self.previous
+                    && editor.document.picture == saved.document.picture
                 {
                     saved.document = editor.document.clone();
-                    self.close(w, cx);
-                    super::notice(&self.model, Some(*saved), cx);
+                    self.discard(w, cx);
                     return;
                 }
                 if editor.document.can_undo() || editor.document.can_redo() {
