@@ -6389,6 +6389,57 @@ fn queued_share_cleared_across_lever_restart_adds_explicit_note_instead_of_silen
 }
 
 #[test]
+fn a_drawer_send_on_an_idle_thread_in_the_reconnect_cycle_waits_for_a_fresh_socket() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let first = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "look" }), &mut log);
+    let reply = first.reply.unwrap();
+    let tid = reply["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, tid, "s-1", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, tid, 1);
+    handle.take_calls();
+
+    drop(fulcrum);
+    let _restarted = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    svc.frames_on_fulcrum_wayland_readable();
+    let sent = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "again" }),
+        &mut log,
+    );
+    assert_eq!(sent.reply.unwrap()["reply"], "sent");
+    assert!(svc.fulcrum_wayland_fd().is_some());
+    assert!(
+        !handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+    );
+    assert!(!svc.harness_poll_fds().iter().any(|fd| fd.key.thread_id() == Some(tid)));
+    drive_init_and_session(&mut svc, &handle, &mut log, tid, "s-1", "ask-first");
+    assert_eq!(
+        handle
+            .wayland_displays()
+            .iter()
+            .filter(|(thread, display)| {
+                thread.as_deref() == Some(tid) && display.as_ref().is_some_and(|path| path.exists())
+            })
+            .count(),
+        2
+    );
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { text, .. } if text == "again"))
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn a_drawer_send_before_the_next_reconnect_gets_a_socket_from_the_restarted_fulcrum() {
     let dir = TempDir::new();
     let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
