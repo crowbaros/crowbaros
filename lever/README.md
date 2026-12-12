@@ -1097,9 +1097,13 @@ ACP today:
   starts with a message Lever writes: what the wait waited on, the event as
   the in-turn `wait` tool returns it, and whether the wait goes on. The turn
   is recorded with `"origin":"wait"`, and its `message` event carries
-  `"origin":"wait"` and the wait's ID (`"wait"`). It is a turn like any other:
-  it starts the thread's harness when none runs, shows in the mark, and runs in
-  the thread's mode, Model, and effort. Before sleeping, Lever checks for
+  `"origin":"wait"` and the wait's ID (`"wait"`). One transaction saves
+  the turn with its origin and ends the wait or sets it to wait again.
+  If the write fails, the event stays pending through a restart. After
+  the write, a restart marks an unfinished turn interrupted and never
+  sends the event again. The turn starts the thread's harness when none
+  runs, shows in the mark and uses the thread's mode, Model and effort.
+  Before sleeping, Lever checks for
   events it read after it last checked the waits. A wait can then start a
   turn without waiting for another event to wake Lever. `on` is one of:
   - `window_opened` or `window_closed`, with at least one of `app_id`,

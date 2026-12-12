@@ -451,6 +451,10 @@ impl<'a> Recorder<'a> {
             .begin_turn_with_attachments(thread_id, new_thread, message, mode, attachments, now)
     }
 
+    pub(super) fn wait_turn_begun(&mut self, wait: &WaitRecord, message: &str, now: i64) -> Result<u64, String> {
+        self.store.begin_wait_turn(wait, message, now)
+    }
+
     /// Opens the turn that work a harness began on its own is recorded in:
     /// the thread's newest, when the harness began it and it ended done,
     /// unless `afresh`, and a new one otherwise. Err when the store begins
