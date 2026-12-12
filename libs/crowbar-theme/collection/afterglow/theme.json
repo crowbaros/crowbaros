@@ -1,0 +1,94 @@
+{
+  "schema_version": 2,
+  "id": "afterglow",
+  "name": "Afterglow",
+  "version": "1.0.0",
+  "author": "CrowbarOS contributors",
+  "license": "MIT",
+  "credits": "Original Afterglow palettes for CrowbarOS",
+  "default_variant": "dark",
+  "variants": {
+    "dark": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#181416",
+        "surface": "#231e20",
+        "surface_elevated": "#2b2426",
+        "text": "#fff7ed",
+        "muted": "#d6bfb5",
+        "line": "#7f6e68",
+        "accent": "#ffa673",
+        "on_accent": "#32190e",
+        "focus": "#b2e3ff",
+        "danger": "#ff889b",
+        "warning": "#ffdc76",
+        "success": "#92dcaa",
+        "ansi": [
+          "#95827a", "#ee7886", "#80be90", "#e8b95f",
+          "#81b2ea", "#d891c4", "#69c2c1", "#d9c4bb",
+          "#b59e96", "#ffa1aa", "#afedbb", "#ffe295",
+          "#b2dcff", "#fbb3dc", "#9cebea", "#fff7ed"
+        ]
+      },
+      "wallpapers": ["last-light", "dry-river", "fold", "salt", "vesper"],
+      "default_wallpaper": "last-light"
+    },
+    "daylight": {
+      "appearance": "light",
+      "colors": {
+        "canvas": "#f7ede2",
+        "surface": "#fff8f0",
+        "surface_elevated": "#fffefb",
+        "text": "#24191b",
+        "muted": "#65514b",
+        "line": "#968278",
+        "accent": "#a34317",
+        "on_accent": "#fffcf5",
+        "focus": "#003950",
+        "danger": "#ad153e",
+        "warning": "#7a5900",
+        "success": "#216644",
+        "ansi": [
+          "#24191b", "#96233b", "#225d3c", "#715000",
+          "#284e85", "#824279", "#13616b", "#675249",
+          "#604e50", "#ba1641", "#09744b", "#895904",
+          "#245fb3", "#993c8d", "#00727a", "#79645a"
+        ]
+      },
+      "wallpapers": ["salt", "dry-river", "last-light", "fold", "vesper"],
+      "default_wallpaper": "salt"
+    }
+  },
+  "wallpapers": {
+    "last-light": {
+      "file": "last-light.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Afterglow · Last Light · procedural sunset"
+    },
+    "dry-river": {
+      "file": "dry-river.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Afterglow · Dry River · procedural landscape"
+    },
+    "fold": {
+      "file": "fold.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Afterglow · Fold · procedural sandstone"
+    },
+    "salt": {
+      "file": "salt.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Afterglow · Salt · procedural dunes"
+    },
+    "vesper": {
+      "file": "vesper.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Afterglow · Vesper · Ice meteor over a twilight valley"
+    }
+  }
+}
