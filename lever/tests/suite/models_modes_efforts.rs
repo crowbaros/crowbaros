@@ -1949,14 +1949,16 @@ fn a_harness_that_never_answers_a_stopped_turns_mode_is_ended_and_the_thread_is_
     let mut peer = handshake(&lever.person);
     let (thread, _) = send(&mut peer, None, "hello");
     read_until(&mut peer, |f| f["event"] == "done");
-    ask_lever(
+    let sent = ask_lever(
         &mut peer,
-        json!({ "op": "set-mode", "thread": thread, "mode": "full-access" }),
+        json!({ "op": "send", "thread": thread, "text": "hello again", "mode": "full-access" }),
     );
-    send(&mut peer, Some(&thread), "hello again");
+    assert_eq!(sent["reply"], "sent", "{sent}");
     wait_until("Lever asks for Full access", || stub_modes_set(&stub_log) == ["build"]);
+    assert!(!lever.log_text().contains("did not answer a change of mode"));
     ask_lever(&mut peer, json!({ "op": "stop", "thread": thread }));
-    read_until(&mut peer, |f| f["event"] == "stopped");
+    let events = turn_events(&mut peer, &thread, sent["turn"].as_u64().unwrap());
+    assert_eq!(events.last().unwrap()["event"], "stopped", "{events:?}");
 
     wait_until("the thread is free", || {
         ask_lever(
@@ -1970,6 +1972,7 @@ fn a_harness_that_never_answers_a_stopped_turns_mode_is_ended_and_the_thread_is_
         "{}",
         lever.log_text()
     );
+    assert_eq!(stub_prompts(&stub_log), ["hello"]);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
