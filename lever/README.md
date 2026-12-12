@@ -229,6 +229,11 @@ Harness instances are never passed on Lever's command line.
   stored credentials in the keyring. Lever binds a session to its instance,
   store and the user and workspace identifiers Codex reports. If they change,
   switch back to the original instance and account before continuing.
+  Codex [shares the MCP session ID with its native subagents](../docs/development/lever-review-harnesses-2026-12-12.md#who-made-the-call).
+  Lever requires the caller's `_meta.threadId` on every Codex tool call to
+  the CrowbarOS bridge. A request from a working subagent appears on that
+  subagent's row. A missing, unknown or finished caller cannot raise a
+  request in the parent's name.
 - **Access in Codex.** New threads use the instance and folder configuration,
   including configured Full access, unless the person sets a Codex default
   or picks a mode for that thread. Read only can run commands. Look at the

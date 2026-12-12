@@ -62,8 +62,14 @@ pub const ENV_MCP_AUTH: &str = "CROWBAR_MCP_AUTH";
 pub const ENV_MCP_SESSION: &str = "CROWBAR_MCP_SESSION";
 /// Optional environment variable naming a harness-specific `_meta` key on MCP
 /// `tools/call` params that carries the caller's native session ID (for
-/// harnesses that share one MCP server across sessions).
+/// harnesses that share one MCP server across sessions). The `only:` prefix
+/// disables fallback to the generic session fields.
 pub const ENV_MCP_META_SESSION_KEY: &str = "CROWBAR_MCP_META_SESSION_KEY";
+const ONLY_META_KEY: &str = "only:";
+
+pub(crate) fn only_meta_session_key(key: &str) -> (String, String) {
+    (ENV_MCP_META_SESSION_KEY.into(), format!("{ONLY_META_KEY}{key}"))
+}
 
 /// Supported MCP protocol versions, newest first. During `initialize`, if the
 /// client proposes one of these, Lever echoes it; otherwise Lever responds with
@@ -826,20 +832,18 @@ pub fn tool_definitions() -> Value {
 }
 
 /// Extracts a caller harness-session hint from MCP `tools/call` params `_meta`,
-/// checking an adapter-declared `extra_key` first and then generic session keys.
+/// respecting the adapter's choice of exclusive or preferred session key.
 pub fn extract_meta_session(params: &Value, extra_key: Option<&str>) -> Option<String> {
     let meta = params.get("_meta")?.as_object()?;
-    if let Some(key) = extra_key
-        && let Some(val) = meta.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
-    {
-        return Some(val.to_string());
+    let session = |key: &str| meta.get(key).and_then(Value::as_str).filter(|s| !s.is_empty());
+    if let Some(key) = extra_key.and_then(|key| key.strip_prefix(ONLY_META_KEY)) {
+        return session(key).map(str::to_owned);
     }
-    for key in ["sessionId", "session_id"] {
-        if let Some(val) = meta.get(key).and_then(Value::as_str).filter(|s| !s.is_empty()) {
-            return Some(val.to_string());
-        }
-    }
-    None
+    extra_key
+        .into_iter()
+        .chain(["sessionId", "session_id"])
+        .find_map(session)
+        .map(str::to_owned)
 }
 
 /// Formats a human-readable detail line for a `make_project` tool call request
@@ -1167,6 +1171,20 @@ fn call_lever_tool_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preferred_caller_keys_keep_both_session_fallbacks() {
+        for key in ["sessionId", "session_id"] {
+            let params = json!({"_meta":{key:"main"}});
+            assert_eq!(extract_meta_session(&params, None).as_deref(), Some("main"));
+            assert_eq!(
+                extract_meta_session(&params, Some("vendor/sessionID")).as_deref(),
+                Some("main")
+            );
+            let (_, exclusive) = only_meta_session_key("caller");
+            assert_eq!(extract_meta_session(&params, Some(&exclusive)), None);
+        }
+    }
 
     #[test]
     fn calls_waiting_for_a_person_keep_the_long_reply_deadline() {

@@ -414,8 +414,8 @@ impl Service {
             if self.mcp.thread_for_session_token(session) != Some(thread_id.as_str()) {
                 return mcp_error("The tool session has ended.");
             }
-            if tool == mcp::TOOL_MAKE_PROJECT && meta_session.is_none() {
-                return mcp_error("Only an identified main session may make a project.");
+            if meta_session.is_none() {
+                return mcp_error("Could not identify the calling thread for this tool call.");
             }
             self.refresh_actions();
             let changes = matches!(tool, mcp::TOOL_SET_WAIT | mcp::TOOL_END_WAIT | mcp::TOOL_MAKE_PROJECT)
