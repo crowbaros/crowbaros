@@ -73,16 +73,8 @@ impl HarnessMark {
         self.art().map(|art| art.path)
     }
 
-    fn art(&self) -> Option<crowbar_ui::harness_marks::HarnessMarkArt> {
+    pub(crate) fn art(&self) -> Option<crowbar_ui::harness_marks::HarnessMarkArt> {
         crowbar_ui::harness_marks::for_kind(self.kind?)
-    }
-
-    /// The colour a mark is drawn in: its own, which for OpenCode is ink
-    /// that reads on the theme.
-    pub(crate) fn colour(&self, dark: bool) -> u32 {
-        self.art()
-            .and_then(|art| art.fill(dark))
-            .unwrap_or(if dark { 0xf1ecec } else { 0x211e1e })
     }
 
     /// The accent to show beside a mark: only where a mark alone would not
@@ -751,12 +743,24 @@ mod tests {
         let list = instances();
         let claude = instance_mark(&list[1], &list);
         assert_eq!(claude.asset(), Some(crowbar_ui::harness_marks::CLAUDE_CODE.path));
-        assert_eq!(claude.colour(true), 0xd97757);
-        assert_eq!(claude.colour(false), 0xd97757, "Claude's orange on any theme");
+        assert_eq!(claude.art().unwrap().fill(true), Some(0xd97757));
+        assert_eq!(
+            claude.art().unwrap().fill(false),
+            Some(0xd97757),
+            "Claude's orange on any theme"
+        );
         let opencode = instance_mark(&list[0], &list);
         assert_eq!(opencode.asset(), Some(crowbar_ui::harness_marks::OPENCODE.path));
-        assert_eq!(opencode.colour(true), 0xf1ecec, "light ink on a dark theme");
-        assert_eq!(opencode.colour(false), 0x211e1e, "dark ink on a light one");
+        assert_eq!(
+            opencode.art().unwrap().fill(true),
+            Some(0xf1ecec),
+            "light ink on a dark theme"
+        );
+        assert_eq!(
+            opencode.art().unwrap().fill(false),
+            Some(0x211e1e),
+            "dark ink on a light one"
+        );
         for mark in [&claude, &opencode] {
             let bytes = gpui::AssetSource::load(&crate::ui::Assets, mark.asset().unwrap()).unwrap();
             assert!(bytes.is_some_and(|bytes| bytes.starts_with(b"<svg")), "{}", mark.name);

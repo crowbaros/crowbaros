@@ -556,10 +556,12 @@ mod tests {
     fn the_kinds_with_a_mark_are_drawn_as_it_and_a_command_keeps_its_letters() {
         assert!(harness_marks::for_kind(HarnessKind::ClaudeCode).is_some());
         assert!(harness_marks::for_kind(HarnessKind::OpenCode).is_some());
-        assert_eq!(
-            harness_marks::for_kind(HarnessKind::Antigravity),
-            Some(harness_marks::ANTIGRAVITY)
-        );
+        let picture = harness_marks::for_kind(HarnessKind::Antigravity).unwrap();
+        assert_eq!(picture.path, harness_marks::ANTIGRAVITY.path);
+        let bytes = gpui::AssetSource::load(&harness_marks::HarnessMarkAssets, picture.path)
+            .unwrap()
+            .unwrap();
+        assert!(bytes.starts_with(b"\x89PNG"));
         assert!(harness_marks::for_kind(HarnessKind::Acp).is_none());
         assert_eq!(harness_monogram(HarnessKind::Acp), "ACP");
     }

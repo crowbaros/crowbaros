@@ -441,7 +441,9 @@ historical behavior evidence, not a current Fedora workflow.
   by 1px rules appears in the timeline (`Moved` directly before the turn that
   committed the move, `Move failed` in danger tone only on move/handoff
   failure, and `Move pending` at the foot of the thread before the next turn
-  runs), showing each harness's mark in its accent colour, Model names with
+  runs). A single-colour mark takes the instance's accent. Antigravity
+  keeps its own colours, with an accent dot when two instances share its
+  mark. The divider shows Model names with
   `<InstanceName> · <ModelName>` tooltips, and a muted `· Mode: Ask first`
   suffix only when the mode tightened. When a thread's target harness is off,
   removed, not installed, not signed in, locked, or unsupported, or when no

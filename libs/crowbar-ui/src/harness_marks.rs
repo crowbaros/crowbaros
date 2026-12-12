@@ -11,7 +11,7 @@
 use crate::FONT_MONO;
 use crowbar_protocol::lever::HarnessKind;
 use crowbar_theme::contrast_fg;
-use gpui::{AssetSource, Div, FontWeight, SharedString, div, img, prelude::*, px, rgb, svg};
+use gpui::{AnyElement, AssetSource, Div, FontWeight, SharedString, div, img, prelude::*, px, rgb, svg};
 use std::borrow::Cow;
 
 /// How a mark is coloured.
@@ -42,6 +42,39 @@ impl HarnessMarkArt {
             MarkColour::Fill { light, dark: on_dark } => Some(if dark { on_dark } else { light }),
             MarkColour::Own => None,
         }
+    }
+
+    fn element(self, size_px: f32, dark: bool) -> AnyElement {
+        match self.fill(dark) {
+            Some(fill) => svg()
+                .path(self.path)
+                .size(px(size_px))
+                .text_color(rgb(fill))
+                .into_any_element(),
+            None => img(self.path).size(px(size_px)).into_any_element(),
+        }
+    }
+
+    pub fn icon(self, size_px: f32, dark: bool, badge: Option<u32>, ground: u32) -> Div {
+        let dot = (size_px * 0.4).max(6.0);
+        div()
+            .relative()
+            .flex_none()
+            .size(px(size_px))
+            .child(self.element(size_px, dark))
+            .when_some(badge, |icon, accent| {
+                icon.child(
+                    div()
+                        .absolute()
+                        .right(px(-2.0))
+                        .bottom(px(-2.0))
+                        .size(px(dot))
+                        .rounded_full()
+                        .bg(rgb(accent))
+                        .border_1()
+                        .border_color(rgb(ground)),
+                )
+            })
     }
 }
 
@@ -135,7 +168,8 @@ pub fn for_kind(kind: HarnessKind) -> Option<HarnessMarkArt> {
         HarnessKind::ClaudeCode => Some(CLAUDE_CODE),
         HarnessKind::Codex => Some(CODEX),
         HarnessKind::OpenCode => Some(OPENCODE),
-        HarnessKind::Antigravity | HarnessKind::Acp => None,
+        HarnessKind::Antigravity => Some(ANTIGRAVITY),
+        HarnessKind::Acp => None,
     }
 }
 
@@ -194,33 +228,7 @@ pub fn harness_icon(kind: HarnessKind, accent: &str, twin: bool, size_px: f32, g
             .justify_center()
             .child(monogram(kind));
     };
-    let art = match mark.fill(dark) {
-        Some(fill) => svg()
-            .path(mark.path)
-            .size(px(size_px))
-            .text_color(rgb(fill))
-            .into_any_element(),
-        None => img(mark.path).size(px(size_px)).into_any_element(),
-    };
-    let dot = (size_px * 0.4).max(6.0);
-    div()
-        .relative()
-        .flex_none()
-        .size(px(size_px))
-        .child(art)
-        .when(twin, |icon| {
-            icon.child(
-                div()
-                    .absolute()
-                    .right(px(-2.0))
-                    .bottom(px(-2.0))
-                    .size(px(dot))
-                    .rounded_full()
-                    .bg(rgb(accent_color_for(kind, accent)))
-                    .border_1()
-                    .border_color(rgb(ground)),
-            )
-        })
+    mark.icon(size_px, dark, twin.then(|| accent_color_for(kind, accent)), ground)
 }
 
 /// The bytes of the mark at `path`.
@@ -279,6 +287,16 @@ mod tests {
         assert_eq!(OPENCODE.fill(true), Some(0xf1ecec));
         assert_eq!(OPENCODE.fill(false), Some(0x211e1e));
         assert_eq!(ANTIGRAVITY.fill(true), None);
+    }
+
+    #[test]
+    fn a_picture_keeps_its_colours_while_a_single_fill_mark_uses_the_theme() {
+        for dark in [false, true] {
+            let mut picture = ANTIGRAVITY.element(14., dark);
+            assert!(picture.downcast_mut::<gpui::Img>().is_some());
+            let mut vector = OPENCODE.element(14., dark);
+            assert!(vector.downcast_mut::<gpui::Svg>().is_some());
+        }
     }
 
     #[test]

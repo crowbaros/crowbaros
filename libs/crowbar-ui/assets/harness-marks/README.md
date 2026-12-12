@@ -17,4 +17,4 @@ Each SVG is one fill, `black`, which the app replaces with the mark's own colour
 | `acp-registry.svg` | ACP Registry | black, white on a dark theme |
 | `antigravity.png` | Antigravity | its own colours: a 128×128 picture, the only mark that is not one fill |
 
-Lever runs Claude Code, OpenCode, and Agent Client Protocol commands. The other marks wait for their harnesses.
+Lever Settings and the drawer show the marks for Antigravity, Claude Code, Codex and OpenCode. A generic Agent Client Protocol command keeps the letters ACP. When two instances share a mark, a dot in each instance's accent tells them apart.
