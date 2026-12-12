@@ -587,8 +587,7 @@ current directory, Git branch and status, and a cyan `❯` that turns into `✗`
 after a failed command. Edit `~/.config/starship.toml` to customize it.
 The [Omarchy prompt](https://github.com/basecamp/omarchy/blob/master/config/starship.toml)
 uses [the MIT license](desktop/starship.LICENSE). CrowbarOS uses `!` for
-modified files, `=` for conflicts and `ok` for an up-to-date branch so the
-status works without a Nerd Font.
+modified files and `=` for conflicts so the status works without a Nerd Font.
 Linux text consoles and shells without Starship keep Void’s Bash prompt.
 
 Foot remains the default terminal. Install the community Ghostty AppImage
