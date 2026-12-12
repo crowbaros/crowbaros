@@ -791,12 +791,14 @@ impl Service {
                 let Some(action) = self.actions.get(other).cloned() else {
                     return mcp_error(&format!("Unknown tool: {other}"));
                 };
-                if let Err(msg) =
-                    self.recorded()
+                let turn =
+                    match self
+                        .recorded()
                         .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
-                {
-                    return mcp_error(&msg);
-                }
+                    {
+                        Ok((turn, _)) => turn,
+                        Err(msg) => return mcp_error(&msg),
+                    };
                 // Root-mutating actions gate on an interactive root ask over the Agent's surface (#566).
                 if action.needs_root && action.mutates {
                     let args = match arguments {
@@ -804,11 +806,6 @@ impl Service {
                         Value::Object(_) => arguments.clone(),
                         _ => return mcp_error(&format!("{} arguments must be a JSON object.", action.tool_name)),
                     };
-                    let turn = caller_session
-                        .filter(|_| is_subagent)
-                        .and_then(|sid| self.recorded().subagent_turn_in_session(sid))
-                        .or_else(|| self.recorded().working_turn_number(&thread_id))
-                        .unwrap_or(1);
                     let act = crowbar_ipc::root_helper::RootAct::Action {
                         thing: action.thing.clone(),
                         act: action.act.clone(),
@@ -826,11 +823,10 @@ impl Service {
                 // Run every action with the thread's own Wayland socket so Fulcrum attributes it to this thread.
                 let wayland_display = self.thread_wayland_socket(&thread_id, log);
                 self.sync_fulcrum_wayland_generation();
-                let turn = self.recorded().working_turn_number(&thread_id);
                 self.pending_actions.spawn(super::ActionInvocationRequest {
                     peer_id,
                     thread_id,
-                    turn,
+                    turn: Some(turn),
                     bin,
                     action,
                     arguments: arguments.clone(),
