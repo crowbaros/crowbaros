@@ -10,7 +10,7 @@ use agent_client_protocol_schema::v1::{
     Annotations, AvailableCommand, AvailableCommandInput, BlobResourceContents, ContentBlock, EmbeddedResource,
     EmbeddedResourceResource, EnvVariable, ImageContent, McpServer, McpServerStdio, ResourceLink, Role,
     SessionConfigKind, SessionConfigOption, SessionConfigOptionCategory, SessionConfigSelect,
-    SessionConfigSelectOptions, TextContent, TextResourceContents, ToolCallContent, ToolCallStatus,
+    SessionConfigSelectOptions, SessionUpdate, TextContent, TextResourceContents, ToolCallContent, ToolCallStatus,
     ToolCallUpdateFields, ToolKind,
 };
 
@@ -457,6 +457,30 @@ pub(super) fn user_message_chunk_text(block: &ContentBlock) -> Option<String> {
         ContentBlock::ResourceLink(link) => Some(format!("[resource: {}]", link.name)),
         _ => None,
     }
+}
+
+pub(super) fn session_update(raw: &Value, dialect: &dyn AcpDialect) -> Result<SessionUpdate, serde_json::Error> {
+    let mut update = serde_json::from_value(raw.clone())?;
+    match &mut update {
+        SessionUpdate::ToolCall(call) => {
+            if let Some((title, brief)) = dialect.tool_description(raw) {
+                call.title = title;
+                if let Some(brief) = brief
+                    && call.content.is_empty()
+                    && call.raw_output.as_ref().and_then(raw_output_to_detail).is_none()
+                {
+                    call.content.push(ToolCallContent::from(ContentBlock::from(brief)));
+                }
+            }
+        }
+        SessionUpdate::ToolCallUpdate(call) => {
+            if let Some((title, _)) = dialect.tool_description(raw) {
+                call.fields.title = Some(title);
+            }
+        }
+        _ => {}
+    }
+    Ok(update)
 }
 
 pub(super) fn tool_detail(

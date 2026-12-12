@@ -1,7 +1,9 @@
 //! ACP `session/load` history replay accumulator into [`SessionHistory`].
 
 use super::dialect::AcpDialect;
-use super::format::{content_block_text, map_tool_kind, map_tool_status, tool_detail, user_message_chunk_text};
+use super::format::{
+    content_block_text, map_tool_kind, map_tool_status, session_update, tool_detail, user_message_chunk_text,
+};
 use crate::harness::{ImportedAct, ImportedSubagent, ImportedTurn, SessionHistory};
 use agent_client_protocol_schema::MaybeUndefined;
 use agent_client_protocol_schema::v1::{IdleStopReason, SessionUpdate, StateUpdate, ToolCallStatus};
@@ -65,7 +67,7 @@ impl HistoryBuilder {
 
     pub(crate) fn push_update(&mut self, raw_update: &Value, dialect: &dyn AcpDialect) {
         let msg_id = raw_update.get("messageId").and_then(Value::as_str).map(str::to_string);
-        match serde_json::from_value::<SessionUpdate>(raw_update.clone()) {
+        match session_update(raw_update, dialect) {
             Ok(SessionUpdate::UserMessageChunk(chunk)) => {
                 if let Some(text) = user_message_chunk_text(&chunk.content) {
                     // Consecutive distinct user messages without an answer start separate turns.

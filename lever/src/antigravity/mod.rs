@@ -13,6 +13,7 @@ use crowbar_protocol::lever::{
     ANTIGRAVITY_INHERITED_ENV, ANTIGRAVITY_INSTANCE_ID, DEFAULT_ANTIGRAVITY_PROGRAM, HarnessInstanceConfig,
     HarnessKind, expand_tilde_from,
 };
+use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -82,6 +83,14 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
 pub(crate) struct AntigravityDialect {
     instance_id: Option<String>,
     store_key: Option<String>,
+}
+
+fn named(action: &str, label: &Value) -> String {
+    let label = label
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c)));
+    label.map_or_else(|| action.to_owned(), |label| format!("{action} · {label}"))
 }
 
 impl AcpDialect for AntigravityDialect {
@@ -159,6 +168,54 @@ impl AcpDialect for AntigravityDialect {
             .find_map(|key| warning.get(key)?.as_str().map(str::trim).filter(|s| !s.is_empty()))
     }
 
+    fn tool_description(&self, update: &Value) -> Option<(String, Option<String>)> {
+        if update["kind"] != "other" || update["_meta"].get("is_mcp_tool_call").is_some_and(|v| v != false) {
+            return None;
+        }
+        let name = update["name"].as_str()?;
+        if update["title"].as_str()?.strip_prefix("Run ")? != name {
+            return None;
+        }
+        let input = &update["rawInput"];
+        let description = match name {
+            "invoke_subagent" => (
+                named("Start subagent", &input["Role"]),
+                input["Prompt"].as_str().map(str::to_owned),
+            ),
+            "swarm" => match input["action"].as_str()? {
+                "add" => {
+                    let tasks = input["tasks"].as_array().map_or(&[][..], Vec::as_slice);
+                    let count = input["n"].as_u64().unwrap_or(1).max(tasks.len() as u64);
+                    let action = if count > 1 {
+                        format!("Add {count} Swarm workers")
+                    } else {
+                        "Add Swarm worker".to_owned()
+                    };
+                    let mut brief = input["brief"].as_str().unwrap_or_default().to_owned();
+                    for task in tasks
+                        .iter()
+                        .filter_map(Value::as_str)
+                        .filter(|task| !task.trim().is_empty())
+                    {
+                        if !brief.is_empty() {
+                            brief.push_str("\n\n");
+                        }
+                        brief.push_str(task);
+                    }
+                    (named(&action, &input["name"]), (!brief.is_empty()).then_some(brief))
+                }
+                "kill" => (named("Stop Swarm worker", &input["name"]), None),
+                "status" => ("Check Swarm status".into(), None),
+                _ => return None,
+            },
+            "post_message" => ("Post to the Swarm board".into(), None),
+            "read_board" => ("Read the Swarm board".into(), None),
+            "swarm_wait" => ("Wait for the Swarm board".into(), None),
+            _ => return None,
+        };
+        Some(description)
+    }
+
     fn mode_pairs(&self) -> &'static [(&'static str, &'static str)] {
         &[
             ("ask-first", "default"),
@@ -196,6 +253,79 @@ mod tests {
     use crate::acp::testing::{extract_effort, extract_model_catalog, extract_modes};
     use agent_client_protocol_schema::v1::NewSessionResponse;
     use serde_json::json;
+
+    #[test]
+    fn replay_describes_native_workers_and_keeps_tool_output_and_other_tools_intact() {
+        let dialect = AntigravityDialect::default();
+        let mut history = acp::testing::HistoryBuilder::new();
+        let add = json!({
+            "sessionUpdate":"tool_call","kind":"other","name":"swarm","title":"Run swarm",
+            "rawInput":{"action":"add","name":"cedar","n":2,"brief":"Check both files."},
+            "status":"completed"
+        });
+        for (id, fields) in [
+            ("batch", json!({})),
+            ("mcp", json!({"_meta":{"is_mcp_tool_call":true}})),
+            ("command", json!({"kind":"execute"})),
+            ("alias", json!({"name":"something_else"})),
+            ("custom", json!({"title":"Prepare the checks"})),
+            (
+                "failure",
+                json!({"status":"failed","content":[{"type":"content","content":{"type":"text","text":"No slots."}}]}),
+            ),
+            (
+                "invalid",
+                json!({"rawInput":{"action":"add","name":"bad\nname","brief":"<shared-tree>private</shared-tree>"}}),
+            ),
+            ("share", json!({"title":"Read clipboard","rawOutput":"private"})),
+            ("output", json!({"rawOutput":"Accepted."})),
+            ("other", json!({"rawOutput":{"status":"ok"}})),
+            (
+                "tasks",
+                json!({"rawInput":{"action":"add","tasks":["Read one.","Read two."],"brief":"Check these."}}),
+            ),
+        ] {
+            let mut update = add.clone();
+            update["toolCallId"] = json!(id);
+            update
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            history.push_update(&update, &dialect);
+        }
+        history.push_update(
+            &json!({"sessionUpdate":"tool_call_update","toolCallId":"batch","status":"completed"}),
+            &dialect,
+        );
+        let mut repeated = add.clone();
+        repeated["sessionUpdate"] = json!("tool_call_update");
+        repeated["toolCallId"] = json!("failure");
+        repeated["status"] = json!("failed");
+        history.push_update(&repeated, &dialect);
+        let (record, _, children) = history.finish(None, None);
+        assert!(children.is_empty());
+        let acts = &record.turns[0].acts;
+        assert_eq!(acts[0].title, "Add 2 Swarm workers · cedar");
+        assert_eq!(acts[0].detail.as_deref(), Some("Check both files."));
+        for act in &acts[1..4] {
+            assert_eq!(act.title, "Run swarm");
+            assert_eq!(act.detail, None);
+        }
+        assert_eq!(acts[4].title, "Prepare the checks");
+        assert_eq!(acts[5].detail.as_deref(), Some("No slots."));
+        assert_eq!(acts[5].state, "failed");
+        assert_eq!(acts[6].title, "Add Swarm worker");
+        assert_eq!(acts[6].detail, None);
+        assert_eq!(acts[7].title, "Read clipboard");
+        assert_eq!(acts[7].detail, None);
+        assert_eq!(acts[8].detail.as_deref(), Some("Accepted."));
+        assert_eq!(acts[9].detail.as_deref(), Some("Check both files."));
+        assert_eq!(acts[10].title, "Add 2 Swarm workers");
+        assert_eq!(
+            acts[10].detail.as_deref(),
+            Some("Check these.\n\nRead one.\n\nRead two.")
+        );
+    }
 
     #[test]
     fn antigravity_version_check_only_runs_when_enabled_and_omits_session_arguments() {
