@@ -11,15 +11,17 @@ use super::wire::{
     resumed_reply, store_failed, thread_summary_wire, thread_updated, turn_wire, unix_now,
 };
 use super::{HarnessKey, SendCaller, SendClient, Service};
+use crate::attachments::{self, PreparedDocument, PreparedImage};
 use crate::handoff;
-use crate::harness::{ModelCatalog, SessionHistory};
+use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory};
 use crate::log::Log;
 use crate::store::{HandoffKind, NewThread, ThreadMeta, ThreadRecord};
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
-    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ErrorCode, Event as WireEvent, HarnessInstanceConfig, QueuedState,
-    Reply as WireReply, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnState, TurnsWire,
+    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, DocumentAttachmentWire, ErrorCode, Event as WireEvent,
+    HarnessInstanceConfig, ImageAttachmentWire, QueuedState, Reply as WireReply, SendShare, SubagentState, TextName,
+    TextSliceWire, ThreadSummary, TurnState, TurnsWire,
 };
 use std::collections::HashSet;
 
@@ -172,6 +174,81 @@ struct SendTarget {
     /// The Model the thread took without asking gave way to its directory's
     /// default, which is no pick of the person's.
     model_gave_way: bool,
+}
+
+struct PreparedTurn<'a> {
+    origin: SendOrigin,
+    request: &'a SendRequest,
+    target: SendTarget,
+    attached: AttachedSharePayload,
+    access: Option<String>,
+    pre_resolved_cfg: Option<HarnessConfig>,
+    files: TurnFiles,
+    started_at: i64,
+}
+
+struct RecordedTurn<'a> {
+    prepared: PreparedTurn<'a>,
+    turn: u64,
+}
+
+struct TurnFiles {
+    images: Vec<ImageAttachmentWire>,
+    documents: Vec<DocumentAttachmentWire>,
+}
+
+impl TurnFiles {
+    fn save(
+        dir: Option<&std::path::Path>,
+        request: &SendRequest,
+        images: &[PreparedImage],
+        documents: &[PreparedDocument],
+    ) -> Result<Self, String> {
+        let turn_images = if images.is_empty() {
+            request.pre_saved_images.clone()
+        } else {
+            if let Some(dir) = dir {
+                attachments::save_attachments(dir, images)?;
+            }
+            images.iter().map(PreparedImage::to_wire).collect()
+        };
+        let turn_documents = if documents.is_empty() {
+            request.pre_saved_documents.clone()
+        } else if let Some(dir) = dir {
+            attachments::save_document_attachments(dir, documents).inspect_err(|_| {
+                if !images.is_empty() {
+                    attachments::remove_attachments(dir, &turn_images);
+                }
+            })?
+        } else {
+            documents.iter().map(|doc| doc.to_wire(None)).collect()
+        };
+        Ok(Self {
+            images: turn_images,
+            documents: turn_documents,
+        })
+    }
+
+    fn remove_fresh(&self, dir: &std::path::Path, request: &SendRequest) {
+        if !request.images.is_empty() {
+            attachments::remove_attachments(dir, &self.images);
+        }
+        if !request.documents.is_empty() {
+            attachments::remove_document_attachments(dir, &self.documents);
+        }
+    }
+
+    fn title(&self, text: &str) -> String {
+        if !text.trim().is_empty() {
+            return initial_title(text);
+        }
+        let label = self
+            .images
+            .first()
+            .and_then(|img| img.label.as_deref())
+            .or_else(|| self.documents.first().map(|doc| doc.name.as_str()));
+        label.map_or_else(|| "Quoted image".to_string(), initial_title)
+    }
 }
 
 impl Service {
@@ -1471,9 +1548,30 @@ impl Service {
         pre_thread_id: Option<String>,
         log: &mut Log,
     ) -> RequestOutcome {
+        let prepared = match self.prepare_turn(origin, request, queued_share, pre_thread_id, log) {
+            Ok(prepared) => prepared,
+            Err(outcome) => return outcome,
+        };
+        match self.record_turn(prepared, log) {
+            Ok(recorded) => self.launch_recorded_turn(recorded, log),
+            Err(outcome) => outcome,
+        }
+    }
+
+    fn prepare_turn<'a>(
+        &mut self,
+        origin: SendOrigin,
+        request: &'a SendRequest,
+        queued_share: Option<AttachedSharePayload>,
+        pre_thread_id: Option<String>,
+        log: &mut Log,
+    ) -> Result<PreparedTurn<'a>, RequestOutcome> {
         let parsed = ParsedSend::of(request);
         if parsed.requested_mode.is_some() && !origin.can_choose_access() {
-            return error_outcome(ErrorCode::InvalidMode, "Only the person can choose a thread's access.");
+            return Err(error_outcome(
+                ErrorCode::InvalidMode,
+                "Only the person can choose a thread's access.",
+            ));
         }
 
         // Refuse new turns while the previous turn's ending is still unsaved in SQLite.
@@ -1481,36 +1579,30 @@ impl Service {
         if let Some(tid) = parsed.requested_thread
             && self.recorded().end_unsaved(tid)
         {
-            return error_outcome(
+            return Err(error_outcome(
                 ErrorCode::StorageError,
                 "Lever is still saving how this thread's last turn ended.",
-            );
+            ));
         }
 
-        let plan = match self.plan_send_target(origin, request, &parsed, queued_share.clone(), pre_thread_id, log) {
-            Ok(plan) => plan,
-            Err(outcome) => return outcome,
-        };
+        let plan = self.plan_send_target(origin, request, &parsed, queued_share.clone(), pre_thread_id, log)?;
         if self.any_free_models_stale_for(plan.instance_id()) {
-            return error_outcome(
+            return Err(error_outcome(
                 ErrorCode::Working,
                 "Lever is restarting the harness after its settings changed; try again when active turns finish.",
-            );
+            ));
         }
         if self.offers_no_model(plan.instance_id(), plan.cwd()) {
-            return self.no_model(plan.instance_id());
+            return Err(self.no_model(plan.instance_id()));
         }
         if !plan.new_thread()
             && parsed.requested_instance.is_some()
             && let Some(model) = parsed.requested_model
-            && let Err(outcome) = self.check_cached_model(plan.instance_id(), plan.cwd(), model)
         {
-            return outcome;
+            self.check_cached_model(plan.instance_id(), plan.cwd(), model)?;
         }
-        if let Some(effort) = parsed.requested_effort
-            && let Err(outcome) = self.check_effort(Some(plan.instance_id()), plan.desired_model(), effort)
-        {
-            return outcome;
+        if let Some(effort) = parsed.requested_effort {
+            self.check_effort(Some(plan.instance_id()), plan.desired_model(), effort)?;
         }
 
         let attached = if let Some(pre) = queued_share {
@@ -1519,46 +1611,30 @@ impl Service {
             && client.from_surface
             && !parsed.shares.is_empty()
         {
-            if let Err(outcome) = self.validate_send_shares(&parsed.shares, plan.new_thread()) {
-                return outcome;
-            }
-            match self.prepare_attached_shares(plan.thread_id(), &parsed.shares, log) {
-                Ok(super::shares::PreparedAttachedShares::Ready(attached)) => attached,
-                Ok(super::shares::PreparedAttachedShares::NeedsVisuals {
+            self.validate_send_shares(&parsed.shares, plan.new_thread())?;
+            match self.prepare_attached_shares(plan.thread_id(), &parsed.shares, log)? {
+                super::shares::PreparedAttachedShares::Ready(attached) => attached,
+                super::shares::PreparedAttachedShares::NeedsVisuals {
                     pre_attached,
                     visual_shares,
-                }) => {
-                    return self.start_send_visual_captures(
+                } => {
+                    return Err(self.start_send_visual_captures(
                         client,
                         request.clone(),
                         plan.thread_id().to_string(),
                         pre_attached,
                         visual_shares,
-                    );
+                    ));
                 }
-                Err(outcome) => return outcome,
             }
         } else {
             AttachedSharePayload::default()
         };
 
-        let prepared_images = if !request.images.is_empty() {
-            match crate::attachments::prepare_send_images(&request.images) {
-                Ok(prepared) => prepared,
-                Err(err) => return error_outcome(ErrorCode::InvalidRequest, &err),
-            }
-        } else {
-            Vec::new()
-        };
-        let prepared_documents = if !request.documents.is_empty() {
-            match crate::attachments::prepare_send_documents(&request.documents) {
-                Ok(prepared) => prepared,
-                Err(err) => return error_outcome(ErrorCode::InvalidRequest, &err),
-            }
-        } else {
-            Vec::new()
-        };
-
+        let prepared_images = attachments::prepare_send_images(&request.images)
+            .map_err(|err| error_outcome(ErrorCode::InvalidRequest, &err))?;
+        let prepared_documents = attachments::prepare_send_documents(&request.documents)
+            .map_err(|err| error_outcome(ErrorCode::InvalidRequest, &err))?;
         let thread_key = HarnessKey::Thread(plan.thread_id().to_string());
         let needs_spawn = self.harness_would_start(&thread_key, plan.instance_id());
         let pre_resolved_cfg = if needs_spawn
@@ -1576,21 +1652,17 @@ impl Service {
                 }
                 Err(crate::keyring::KeyringError::Locked(msg)) => {
                     self.request_keyring_probe();
-                    return error_outcome(ErrorCode::Locked, &msg);
+                    return Err(error_outcome(ErrorCode::Locked, &msg));
                 }
                 Err(crate::keyring::KeyringError::Failed(msg)) => {
-                    return error_outcome(ErrorCode::KeyringError, &msg);
+                    return Err(error_outcome(ErrorCode::KeyringError, &msg));
                 }
             }
         } else {
             None
         };
 
-        let target = match self.apply_send_target(plan, &parsed, log) {
-            Ok(target) => target,
-            Err(outcome) => return outcome,
-        };
-
+        let mut target = self.apply_send_target(plan, &parsed, log)?;
         let access = if self.configured_access(&target.instance_id) {
             let requested = if target.new_thread && target.mode == CONFIGURED_ACCESS {
                 self.model_catalog(&target.instance_id, &target.cwd)
@@ -1603,12 +1675,12 @@ impl Service {
                 match self.recorded().access_config(&target.thread_id) {
                     Ok(Some((baseline, cwd))) if cwd == target.cwd => format!("{baseline}/{}", target.mode),
                     Ok(None) if origin.can_choose_access() => format!("choose:{}", target.mode),
-                    Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+                    Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
                     _ => {
-                        return error_outcome(
+                        return Err(error_outcome(
                             ErrorCode::InvalidMode,
                             "Choose access for this folder before continuing.",
-                        );
+                        ));
                     }
                 }
             };
@@ -1616,125 +1688,105 @@ impl Service {
         } else {
             None
         };
-        let now = unix_now();
-        let title = if parsed.text.trim().is_empty() {
-            prepared_images
-                .first()
-                .and_then(|img| img.label.as_deref())
-                .or_else(|| request.pre_saved_images.first().and_then(|img| img.label.as_deref()))
-                .or_else(|| prepared_documents.first().map(|doc| doc.name.as_str()))
-                .or_else(|| request.pre_saved_documents.first().map(|doc| doc.name.as_str()))
-                .map_or_else(
-                    || {
-                        if !prepared_documents.is_empty() || !request.pre_saved_documents.is_empty() {
-                            "Attached document".to_string()
-                        } else {
-                            "Quoted image".to_string()
-                        }
-                    },
-                    initial_title,
-                )
-        } else {
-            initial_title(parsed.text)
-        };
 
-        // Persist a new thread's requested Model only after the harness accepts it so a rejected model never sticks.
-        let thread = target.new_thread.then_some(NewThread {
-            title: &title,
-            cwd: &target.cwd,
-            harness_instance: Some(target.instance_id.as_str()),
-            harness_name: Some(target.harness_name.as_str()),
-            mode: &target.mode,
-        });
-        let mut broadcasts = target.pre_turn_broadcasts;
+        let started_at = unix_now();
         if let (Some(tid), Some(turn)) = (parsed.requested_thread, target.woken) {
-            broadcasts.extend(self.end_harness_turn(tid, turn, log));
+            target.pre_turn_broadcasts.extend(self.end_harness_turn(tid, turn, log));
             if self.recorded().turn_end_unsaved(tid) {
                 let mut outcome = error_outcome(
                     ErrorCode::StorageError,
                     "Lever is still saving how this thread's last turn ended.",
                 );
-                outcome.broadcasts = broadcasts;
-                return outcome;
+                outcome.broadcasts = target.pre_turn_broadcasts;
+                return Err(outcome);
             }
         }
-        let turn_images: Vec<crowbar_protocol::lever::ImageAttachmentWire> = if !prepared_images.is_empty() {
-            if let Some(dir) = self.recorded().attachments_dir(&target.thread_id)
-                && let Err(err) = crate::attachments::save_attachments(&dir, &prepared_images)
-            {
-                store_failed(log, &err);
-                let mut outcome = error_outcome(ErrorCode::StorageError, &err);
-                outcome.broadcasts = broadcasts;
-                return outcome;
-            }
-            prepared_images
-                .iter()
-                .map(crate::attachments::PreparedImage::to_wire)
-                .collect()
-        } else {
-            request.pre_saved_images.clone()
+        let files = match TurnFiles::save(
+            self.recorded().attachments_dir(&target.thread_id).as_deref(),
+            request,
+            &prepared_images,
+            &prepared_documents,
+        ) {
+            Ok(files) => files,
+            Err(err) => return Err(turn_write_failed(target.pre_turn_broadcasts, &err, log)),
         };
-        let turn_documents: Vec<crowbar_protocol::lever::DocumentAttachmentWire> = if !prepared_documents.is_empty() {
-            match self.recorded().attachments_dir(&target.thread_id) {
-                Some(dir) => match crate::attachments::save_document_attachments(&dir, &prepared_documents) {
-                    Ok(wires) => wires,
-                    Err(err) => {
-                        if !prepared_images.is_empty() {
-                            crate::attachments::remove_attachments(&dir, &turn_images);
-                        }
-                        store_failed(log, &err);
-                        let mut outcome = error_outcome(ErrorCode::StorageError, &err);
-                        outcome.broadcasts = broadcasts;
-                        return outcome;
-                    }
-                },
-                None => prepared_documents.iter().map(|doc| doc.to_wire(None)).collect(),
-            }
-        } else {
-            request.pre_saved_documents.clone()
-        };
-        let images_json = (!turn_images.is_empty())
-            .then(|| serde_json::to_string(&turn_images).ok())
+        Ok(PreparedTurn {
+            origin,
+            request,
+            target,
+            attached,
+            access,
+            pre_resolved_cfg,
+            files,
+            started_at,
+        })
+    }
+
+    fn record_turn<'a>(
+        &mut self,
+        prepared: PreparedTurn<'a>,
+        log: &mut Log,
+    ) -> Result<RecordedTurn<'a>, RequestOutcome> {
+        let target = &prepared.target;
+        let request = prepared.request;
+        let files = &prepared.files;
+        let title = target.new_thread.then(|| files.title(&request.text));
+        let thread = title.as_deref().map(|title| NewThread {
+            title,
+            cwd: &target.cwd,
+            harness_instance: Some(&target.instance_id),
+            harness_name: Some(&target.harness_name),
+            mode: &target.mode,
+        });
+        let images_json = (!files.images.is_empty())
+            .then(|| serde_json::to_string(&files.images).ok())
             .flatten();
-        let documents_json = (!turn_documents.is_empty())
-            .then(|| serde_json::to_string(&turn_documents).ok())
+        let documents_json = (!files.documents.is_empty())
+            .then(|| serde_json::to_string(&files.documents).ok())
             .flatten();
-        let turn = match self.record().turn_begun(
+        match self.record().turn_begun(
             &target.thread_id,
             thread,
-            parsed.text,
-            parsed.requested_mode.filter(|_| !target.new_thread),
+            &request.text,
+            request.mode.as_deref().filter(|_| !target.new_thread),
             crate::store::TurnAttachments {
                 images: images_json.as_deref(),
                 documents: documents_json.as_deref(),
             },
-            now,
+            prepared.started_at,
         ) {
-            Ok(turn) => turn,
+            Ok(turn) => Ok(RecordedTurn { prepared, turn }),
             Err(err) => {
                 if let Some(dir) = self.recorded().attachments_dir(&target.thread_id) {
-                    if !prepared_images.is_empty() {
-                        crate::attachments::remove_attachments(&dir, &turn_images);
-                    }
-                    if !prepared_documents.is_empty() {
-                        crate::attachments::remove_document_attachments(&dir, &turn_documents);
-                    }
+                    files.remove_fresh(&dir, request);
                 }
-                store_failed(log, &err);
-                let mut outcome = error_outcome(ErrorCode::StorageError, &err);
-                outcome.broadcasts = broadcasts;
-                return outcome;
+                Err(turn_write_failed(prepared.target.pre_turn_broadcasts, &err, log))
             }
-        };
+        }
+    }
 
+    fn launch_recorded_turn(&mut self, recorded: RecordedTurn<'_>, log: &mut Log) -> RequestOutcome {
+        let RecordedTurn { prepared, turn } = recorded;
+        let PreparedTurn {
+            origin,
+            request,
+            mut target,
+            attached,
+            access,
+            pre_resolved_cfg,
+            files,
+            ..
+        } = prepared;
+        let mut broadcasts = std::mem::take(&mut target.pre_turn_broadcasts);
+        let thread_key = HarnessKey::Thread(target.thread_id.clone());
         let msg_event = WireEvent::Message {
             thread: target.thread_id.clone(),
             turn,
-            text: parsed.text.to_string(),
+            text: request.text.clone(),
             context: None,
             origin: None,
-            images: turn_images.clone(),
-            documents: turn_documents.clone(),
+            images: files.images.clone(),
+            documents: files.documents.clone(),
         }
         .into();
         if target.mode_changed {
@@ -1750,29 +1802,7 @@ impl Service {
         if target.effort_changed {
             broadcasts.extend(self.save_effort(&target.thread_id, target.desired_effort.as_deref(), log));
         }
-        if target.new_thread && !target.model_gave_way {
-            self.update_last_pick(
-                Some(&target.instance_id),
-                target.desired_model.as_deref(),
-                target.desired_effort.as_deref().map(Some),
-                log,
-            );
-        } else if parsed.requested_instance.is_some()
-            || parsed.requested_model.is_some()
-            || parsed.requested_effort.is_some()
-        {
-            let pick_model = if parsed.requested_instance.is_some() && !target.model_gave_way {
-                target.desired_model.as_deref()
-            } else {
-                parsed.requested_model
-            };
-            let pick_effort = if parsed.requested_instance.is_some() && !target.model_gave_way {
-                Some(target.desired_effort.as_deref())
-            } else {
-                parsed.requested_effort.map(Some)
-            };
-            self.update_last_pick(Some(&target.instance_id), pick_model, pick_effort, log);
-        }
+        self.remember_send_pick(&target, request, log);
         broadcasts.push(Broadcast {
             thread_id: target.thread_id.clone(),
             message: msg_event,
@@ -1785,7 +1815,7 @@ impl Service {
             ));
         }
 
-        let is_slash = handoff::is_harness_slash_command(parsed.text);
+        let is_slash = handoff::is_harness_slash_command(&request.text);
         let handoff_prompt = if target.new_thread || is_slash {
             None
         } else if let Some(ref mc) = target.move_commit {
@@ -1840,7 +1870,7 @@ impl Service {
             target.thread_id.clone(),
             WorkingTurn {
                 turn,
-                message: parsed.text.to_string(),
+                message: request.text.clone(),
                 from_surface: origin.uses_surface(),
                 handoff_prompt,
                 handoff_pending,
@@ -1848,11 +1878,11 @@ impl Service {
                 share_prompt: attached.prompt,
                 share_images: attached.images,
                 share_audits: attached.audits,
-                user_images: turn_images,
-                user_documents: turn_documents,
+                user_images: files.images,
+                user_documents: files.documents,
                 cwd: target.cwd,
                 existing_session_id: target.existing_session_id,
-                model_inherited: target.new_thread && parsed.requested_model.is_none(),
+                model_inherited: target.new_thread && request.model.is_none(),
                 desired_model: target.desired_model,
                 model_before_switch: None,
                 desired_effort: target.desired_effort,
@@ -1867,20 +1897,7 @@ impl Service {
 
         if let Err(err) = harness_start {
             broadcasts.extend(self.fail_turn(&target.thread_id, turn, &err, log));
-            return RequestOutcome {
-                reply: Some(
-                    WireReply::Sent {
-                        thread: target.thread_id.clone(),
-                        turn,
-                    }
-                    .into(),
-                ),
-                subscribe: Some(target.thread_id),
-                broadcasts,
-            };
-        }
-
-        if self
+        } else if self
             .thread_harness(&target.thread_id)
             .is_some_and(crate::harness::Harness::is_initialized)
         {
@@ -1899,4 +1916,34 @@ impl Service {
             broadcasts,
         }
     }
+
+    fn remember_send_pick(&mut self, target: &SendTarget, request: &SendRequest, log: &mut Log) {
+        if target.new_thread && !target.model_gave_way {
+            self.update_last_pick(
+                Some(&target.instance_id),
+                target.desired_model.as_deref(),
+                target.desired_effort.as_deref().map(Some),
+                log,
+            );
+        } else if request.instance.is_some() || request.model.is_some() || request.effort.is_some() {
+            let pick_model = if request.instance.is_some() && !target.model_gave_way {
+                target.desired_model.as_deref()
+            } else {
+                request.model.as_deref()
+            };
+            let pick_effort = if request.instance.is_some() && !target.model_gave_way {
+                Some(target.desired_effort.as_deref())
+            } else {
+                request.effort.as_deref().map(Some)
+            };
+            self.update_last_pick(Some(&target.instance_id), pick_model, pick_effort, log);
+        }
+    }
+}
+
+fn turn_write_failed(broadcasts: Vec<Broadcast>, err: &str, log: &mut Log) -> RequestOutcome {
+    store_failed(log, err);
+    let mut outcome = error_outcome(ErrorCode::StorageError, err);
+    outcome.broadcasts = broadcasts;
+    outcome
 }
