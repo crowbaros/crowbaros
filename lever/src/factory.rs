@@ -250,7 +250,9 @@ mod tests {
             serde_json::from_str(&oc_env.iter().find(|(k, _)| k == "OPENCODE_CONFIG_CONTENT").unwrap().1).unwrap();
         assert_eq!(oc_cfg["mcp"]["crowbar"]["codemode"], false);
         assert!(oc.include_acp_mcp_server(&spec), "non-opencode harness still uses ACP");
-        oc.on_initialize(Some("opencode"));
+        oc.on_initialize(Some(&agent_client_protocol_schema::v1::Implementation::new(
+            "opencode", "1",
+        )));
         assert!(
             !oc.include_acp_mcp_server(&spec),
             "real opencode must not re-add crowbar via ACP and clobber codemode: false"

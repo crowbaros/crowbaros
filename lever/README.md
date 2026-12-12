@@ -196,10 +196,26 @@ Harness instances are never passed on Lever's command line.
   subagent, adds or stops a Swarm worker, checks Swarm status, or reads,
   posts to or waits for the board. Open a launch act to read the
   assignment or the CLI's output if it supplied one.
-  A completed launch means the CLI finished starting the
-  worker. The worker can still be busy. The CLI replays launches when
-  Lever imports a terminal session and can omit the worker's own acts.
-  See the [worker checks](../docs/development/antigravity-workers-2026-12-12.md).
+  A completed launch means the CLI finished starting the worker.
+  The worker can still be busy.
+
+  During a live turn with Antigravity 1.5.x, Lever matches each launch
+  against the CLI's local records in that instance's config folder.
+  Open the subagent in the thread to see the assignment, acts, requests
+  and report. You can answer a worker's questions and see the exact
+  command it wants to run. Stop applies to the whole turn, including
+  its workers.
+
+  A worker stays open until the parent prompt ends. Done means Lever
+  found a report to the parent or a new post by that worker on the
+  Swarm board. If the turn ends without a visible report, the row says
+  so. When Lever cannot match a launch, the acts and requests stay
+  with the parent. If [a worker returns on a later turn](../docs/development/antigravity-returning-worker-2026-12-12.md),
+  its acts appear on the current turn and its requests say “Worker
+  from an earlier turn”. The earlier row stays closed. The CLI can
+  omit worker activity when Lever imports a terminal session. See the
+  [launch checks](../docs/development/antigravity-workers-2026-12-12.md)
+  and [worker requests and reports](../docs/development/antigravity-worker-rows-2026-12-12.md).
 - **Codex.** Use Codex CLI 0.177.x. The protocol and experimental features
   were checked against 0.177.1 and 0.177.3 using the generated app-server
   schemas. The install recipe selects 0.177.3. Update
@@ -1981,7 +1997,8 @@ after a restart. Check the thread before sending it again.
 A message waits behind the turn when the harness cannot steer or refuses
 the message, a subagent is asking a question, or the harness has yet to
 receive the turn's prompt. For Antigravity it also waits while a question,
-permission request, write to the CLI or prompt handoff is outstanding.
+permission request, worker lookup, write to the CLI or prompt handoff
+is outstanding.
 An unanswered steer to a harness other than Codex or Antigravity waits
 when the harness exits. A message for a thread with messages waiting
 waits behind them, whether or not a turn works. The reply is `queued`,

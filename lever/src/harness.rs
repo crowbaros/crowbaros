@@ -560,7 +560,7 @@ pub trait Harness {
     fn start_time(&self) -> Option<u64> {
         None
     }
-    /// Readable file descriptor for `poll(2)`, when backed by an OS pipe/socket.
+    /// Readable file descriptor that tells `poll(2)` when to call `on_readable`.
     fn stdout_fd(&self) -> Option<RawFd>;
     /// Writable file descriptor for `poll(2)` when buffered writes wait to flush.
     fn stdin_fd(&self) -> Option<RawFd>;
@@ -577,8 +577,8 @@ pub trait Harness {
     fn off_protocol(&self) -> Option<OffProtocolTail> {
         None
     }
-    /// Non-blocking check for whether the underlying harness process itself has
-    /// exited (even when a surviving descendant still holds its stdout pipe open).
+    /// Whether the process has exited and the adapter can finish draining its
+    /// input, even when a descendant still holds the output pipe open.
     fn has_exited(&mut self) -> bool {
         false
     }

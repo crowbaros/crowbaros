@@ -1368,7 +1368,9 @@ fn transport_retry_failure_triggers_only_for_repeated_transport_errors() {
 fn child_title_prefix_and_opencode_subagent_metadata_are_normalized() {
     let oc = OpenCodeAcpDialect::default();
     let mut oc_initialized = OpenCodeAcpDialect::default();
-    oc_initialized.on_initialize(Some("opencode"));
+    oc_initialized.on_initialize(Some(&agent_client_protocol_schema::v1::Implementation::new(
+        "opencode", "1",
+    )));
     assert_eq!(
         oc.strip_child_title_prefix("Inspect files: Read .env", Some("Inspect files")),
         "Read .env"
@@ -1444,7 +1446,9 @@ fn child_title_prefix_and_opencode_subagent_metadata_are_normalized() {
 #[test]
 fn history_builder_reconstructs_multi_turn_replay_with_acts_and_subagents() {
     let mut oc = OpenCodeAcpDialect::default();
-    oc.on_initialize(Some("opencode"));
+    oc.on_initialize(Some(&agent_client_protocol_schema::v1::Implementation::new(
+        "opencode", "1",
+    )));
     let mut b = HistoryBuilder::new();
     b.push_update(
         &json!({ "sessionUpdate": "user_message_chunk", "content": { "type": "text", "text": "Hello " } }),

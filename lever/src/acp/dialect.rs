@@ -50,6 +50,25 @@ pub(crate) trait QuestionForms {
     fn answer(&self, questions: &[RequestQuestion], responses: &BTreeMap<String, String>) -> ElicitationAction;
 }
 
+pub(crate) struct Worker {
+    pub(crate) session_id: String,
+    pub(crate) title: String,
+    pub(crate) prompt: String,
+}
+
+pub(crate) type ReadReports = Box<dyn FnOnce() -> BTreeMap<String, String> + Send>;
+
+pub(crate) struct WorkerBatch {
+    pub(crate) members: Vec<Worker>,
+    pub(crate) reports: ReadReports,
+}
+
+pub(crate) type ReadLaunch = Box<dyn FnOnce() -> Option<WorkerBatch> + Send>;
+
+pub(crate) trait WorkerLinks {
+    fn launch(&mut self, update: &Value) -> Option<ReadLaunch>;
+}
+
 /// Per-harness ACP dialect hooks, handed to the ACP adapter by whoever starts it.
 pub(crate) trait AcpDialect: Send + Sync {
     /// Builds `(env_set, env_remove)` for spawning the long-lived ACP child.
@@ -66,7 +85,15 @@ pub(crate) trait AcpDialect: Send + Sync {
     }
 
     /// Records the agent identity reported in the ACP `initialize` response.
-    fn on_initialize(&mut self, _agent_name: Option<&str>) {}
+    fn on_initialize(&mut self, _agent: Option<&Implementation>) {}
+
+    fn worker_links(&self, _session_id: &str) -> Option<Box<dyn WorkerLinks>> {
+        None
+    }
+
+    fn worker_caller<'a>(&self, _call_id: &'a str) -> Option<&'a str> {
+        None
+    }
 
     /// Optional `_meta` map attached to `ClientCapabilities` in `initialize`.
     fn initialize_client_meta(&self) -> Option<Map<String, Value>> {

@@ -3,16 +3,24 @@
 use crate::harness_process::HarnessProcess;
 use agent_client_protocol_schema::v1::{Error as AcpError, JsonRpcMessage, Notification, Request, RequestId, Response};
 use serde_json::Value;
+use std::collections::VecDeque;
 
 /// Non-blocking stdio JSON-RPC 2.0 transport owning the harness child process.
 pub(super) struct AcpTransport {
     pub(super) process: HarnessProcess,
     next_id: i64,
+    pub(super) inbox: VecDeque<Value>,
+    pub(super) eof: bool,
 }
 
 impl AcpTransport {
     pub(super) fn new(process: HarnessProcess) -> Self {
-        Self { process, next_id: 1 }
+        Self {
+            process,
+            next_id: 1,
+            inbox: VecDeque::new(),
+            eof: false,
+        }
     }
 
     pub(super) fn send_request<P: serde::Serialize>(&mut self, method: &str, params: &P) -> i64 {
