@@ -644,18 +644,18 @@ impl Store {
         })
     }
 
-    /// A thread's queued messages in the order sent, each with the turn it
-    /// waits behind: those that wait, and with `dropped` those a Stop dropped.
-    pub fn queued_of(&self, thread_id: &str, dropped: bool) -> Result<Vec<(u64, QueuedRecord)>, String> {
+    /// Waiting messages in send order. The thread record also includes dropped
+    /// messages and those with uncertain delivery.
+    pub fn queued_of(&self, thread_id: &str, include_history: bool) -> Result<Vec<(u64, QueuedRecord)>, String> {
         let mut stmt = self
             .conn
             .prepare(
                 "SELECT turn_number, id, text, context, from_surface, had_shares, state, images, documents FROM queued \
-                 WHERE thread_id = ?1 AND (state = 'queued' OR (?2 AND state = 'dropped')) ORDER BY seq ASC",
+                 WHERE thread_id = ?1 AND (state = 'queued' OR (?2 AND state IN ('dropped','uncertain'))) ORDER BY seq ASC",
             )
             .map_err(|e| format!("could not prepare queued query: {e}"))?;
         let rows = stmt
-            .query_map(params![thread_id, dropped], |r| {
+            .query_map(params![thread_id, include_history], |r| {
                 let raw_context: Option<String> = r.get(3)?;
                 let raw_images: Option<String> = r.get(7)?;
                 let raw_documents: Option<String> = r.get(8)?;

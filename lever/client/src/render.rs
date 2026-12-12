@@ -384,9 +384,14 @@ pub(crate) fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str
             plain(thread),
             plain(&queued.id)
         ),
+        QueuedState::Uncertain => format!("[delivery uncertain, no retry] {}", plain(&queued.text)),
         QueuedState::Dropped => format!("[not sent] {}", plain(&queued.text)),
         QueuedState::Removed => format!("[taken back] {}", plain(&queued.text)),
-        QueuedState::Steering | QueuedState::Going | QueuedState::Sent | QueuedState::Other(_) => return Ok(()),
+        QueuedState::Confirming
+        | QueuedState::Steering
+        | QueuedState::Going
+        | QueuedState::Sent
+        | QueuedState::Other(_) => return Ok(()),
     };
     answer.make_way()?;
     eprintln!("{line}");

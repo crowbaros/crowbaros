@@ -527,17 +527,13 @@ impl<'a> Recorder<'a> {
         self.store.insert_queued(message)
     }
 
-    /// A message on its way into a turn was not taken into it: it waits
-    /// behind the turn, or is dropped with it, as `to` says. Says whether
-    /// it was still on its way.
-    pub(super) fn steered_not_taken(
+    pub(super) fn settle_steer(
         &mut self,
         thread_id: &str,
-        queued_id: &str,
+        queued: &QueuedRecord,
         to: &QueuedState,
     ) -> Result<bool, String> {
-        self.store
-            .set_queued_state(thread_id, queued_id, &QueuedState::Steering, to)
+        self.store.set_queued_state(thread_id, &queued.id, &queued.state, to)
     }
 
     /// Forgets a message that waited, once it went as a turn of its own or

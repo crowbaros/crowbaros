@@ -377,7 +377,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     .map_err(|e| format!("could not mark interrupted subagents: {e}"))?;
     conn.execute("UPDATE requests SET state = 'withdrawn' WHERE state = 'waiting'", [])
         .map_err(|e| format!("could not withdraw waiting requests: {e}"))?;
-    // Re-queue unconfirmed steering messages left in flight across a crash.
+    conn.execute("UPDATE queued SET state = 'uncertain' WHERE state = 'confirming'", [])
+        .map_err(|e| format!("could not mark messages with uncertain delivery: {e}"))?;
     conn.execute("UPDATE queued SET state = 'queued' WHERE state = 'steering'", [])
         .map_err(|e| format!("could not keep steered messages: {e}"))?;
 

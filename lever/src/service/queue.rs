@@ -172,6 +172,9 @@ impl Service {
         // Persist steering reservation before RPC so store errors never dispatch; drain recomputes ambient context via from_surface.
         let has_explicit_shares =
             attached.prompt.is_some() || !attached.images.is_empty() || !attached.audits.is_empty();
+        let requires_confirmation = self
+            .thread_harness(thread_id)
+            .is_some_and(crate::harness::Harness::requires_steer_confirmation);
         let queued = match self.record().queued(crate::store::NewQueuedTurn {
             thread_id,
             turn_number: turn,
@@ -181,7 +184,11 @@ impl Service {
             had_shares: has_explicit_shares,
             images: images_json.as_deref(),
             documents: documents_json.as_deref(),
-            state: QueuedState::Steering,
+            state: if requires_confirmation {
+                QueuedState::Confirming
+            } else {
+                QueuedState::Steering
+            },
             now: unix_now(),
         }) {
             Ok(queued) => queued,
@@ -440,10 +447,14 @@ impl Service {
         }
     }
 
-    /// A message the harness did not take into its turn, or had yet to say
-    /// it took when it ended, waits behind that turn. Its turn stopped, it is
-    /// dropped.
-    pub(super) fn queue_untaken(&mut self, pending: PendingSteer, log: &mut Log) -> Effects {
+    pub(super) fn steer_uncertain(&mut self, steer: u64, log: &mut Log) -> Effects {
+        let Some(pending) = self.turns.take_pending_steer(steer) else {
+            return Effects::default();
+        };
+        self.finish_untaken(pending, true, log)
+    }
+
+    fn finish_untaken(&mut self, pending: PendingSteer, uncertain: bool, log: &mut Log) -> Effects {
         let PendingSteer {
             peer_id,
             thread_id,
@@ -455,7 +466,9 @@ impl Service {
             mut queued,
             ..
         } = pending;
-        let to = if stopped {
+        let to = if uncertain {
+            QueuedState::Uncertain
+        } else if stopped {
             QueuedState::Dropped
         } else {
             QueuedState::Queued
@@ -464,7 +477,7 @@ impl Service {
         if !share_images.is_empty() {
             self.drop_thread_capture_sessions(&thread_id);
         }
-        if let Err(err) = self.record().steered_not_taken(&thread_id, &queued.id, &to) {
+        if let Err(err) = self.record().settle_steer(&thread_id, &queued, &to) {
             store_failed(log, &err);
             return Effects {
                 broadcasts: Vec::new(),
@@ -479,7 +492,7 @@ impl Service {
             };
         }
         let is_archived = self.recorded().archived(&thread_id).unwrap_or(true);
-        if !stopped
+        if to == QueuedState::Queued
             && !is_archived
             && (share_prompt.is_some() || !share_images.is_empty() || !pre_strip_shares.is_empty())
         {
@@ -498,14 +511,13 @@ impl Service {
         self.announce_queued(peer_id, &thread_id, turn, &queued)
     }
 
-    /// Each message steered into a thread's turn that its harness, now gone,
-    /// had yet to answer waits behind that turn, or is dropped with it.
-    pub(super) fn queue_untaken_of(&mut self, tid: &str, log: &mut Log) -> Effects {
+    pub(super) fn settle_unanswered_steers(&mut self, tid: &str, log: &mut Log) -> Effects {
         let mut untaken = Effects::default();
         let mut remaining_steers = Vec::new();
         for pending in self.turns.take_pending_steers() {
             if pending.thread_id == tid {
-                let effects = self.queue_untaken(pending, log);
+                let uncertain = pending.queued.state == QueuedState::Confirming;
+                let effects = self.finish_untaken(pending, uncertain, log);
                 untaken.replies.extend(effects.replies);
                 untaken.broadcasts.extend(effects.broadcasts);
             } else {
@@ -600,12 +612,15 @@ impl Service {
             replies: peer_id
                 .map(|peer_id| PeerReply {
                     peer_id,
-                    message: WireReply::Queued {
-                        thread: thread_id.to_string(),
-                        turn,
-                        queued: queued.id.clone(),
-                    }
-                    .into(),
+                    message: if queued.state == QueuedState::Uncertain {
+                        error_reply(ErrorCode::HarnessError, "The harness may have received the message. Lever won't resend it. Check the thread before sending again.")
+                    } else {
+                        WireReply::Queued {
+                            thread: thread_id.to_string(),
+                            turn,
+                            queued: queued.id.clone(),
+                        }.into()
+                    },
                     subscribe: Some(thread_id.to_string()),
                 })
                 .into_iter()
@@ -706,7 +721,7 @@ impl Service {
             return Effects::default();
         };
         if taken.is_err() {
-            return self.queue_untaken(pending, log);
+            return self.finish_untaken(pending, false, log);
         }
         let thread_id = pending.thread_id;
         if let Some((seq, snapshot)) = pending.ambient_snapshot {

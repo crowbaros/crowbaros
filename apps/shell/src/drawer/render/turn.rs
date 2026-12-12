@@ -1294,6 +1294,8 @@ impl AgentSurface {
                 .text_color(rgb(p.muted))
                 .child(if waits {
                     "Waiting for the turn to end"
+                } else if queued.state == crowbar_protocol::lever::QueuedState::Uncertain {
+                    "Delivery uncertain. Lever won't resend this message."
                 } else {
                     "Not sent: the turn was stopped"
                 });

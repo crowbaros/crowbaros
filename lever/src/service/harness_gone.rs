@@ -66,7 +66,7 @@ impl Service {
         self.cancel_thread_captures(tid, why);
         replies.extend(self.drain_peer_replies());
 
-        let untaken = self.queue_untaken_of(tid, log);
+        let untaken = self.settle_unanswered_steers(tid, log);
         replies.extend(untaken.replies);
         broadcasts.extend(untaken.broadcasts);
 

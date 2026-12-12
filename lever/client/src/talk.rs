@@ -270,6 +270,10 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
                 thread: tid, queued, ..
             } if tid == thread && queued.id == queued_id => match queued.state {
                 QueuedState::Sent => went = true,
+                QueuedState::Uncertain => {
+                    eprintln!("Delivery uncertain. Lever won't resend this message.");
+                    return Ok(None);
+                }
                 QueuedState::Dropped => {
                     eprintln!("Not sent: the turn before it was stopped.");
                     return Ok(None);
@@ -278,7 +282,11 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
                     eprintln!("Taken back.");
                     return Ok(None);
                 }
-                QueuedState::Queued | QueuedState::Steering | QueuedState::Going | QueuedState::Other(_) => {}
+                QueuedState::Queued
+                | QueuedState::Confirming
+                | QueuedState::Steering
+                | QueuedState::Going
+                | QueuedState::Other(_) => {}
             },
             Event::Message { thread: tid, turn, .. } if went && tid == thread => return Ok(Some(turn)),
             _ => {}

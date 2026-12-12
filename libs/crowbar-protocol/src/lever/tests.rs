@@ -1422,7 +1422,16 @@ fn every_share_request_state_keeps_its_word_and_an_unknown_one_is_carried_throug
 
 #[test]
 fn every_queued_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
-    let words = ["queued", "steering", "going", "dropped", "sent", "removed"];
+    let words = [
+        "queued",
+        "steering",
+        "confirming",
+        "uncertain",
+        "going",
+        "dropped",
+        "sent",
+        "removed",
+    ];
     words_keep_their_wire_form(QueuedState::KNOWN, &words);
     for state in words.into_iter().chain(["a-word-of-a-later-build"]) {
         let frame = format!(r#"{{"queued":"q-1","text":"and then","state":"{state}"}}"#);
