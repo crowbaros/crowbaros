@@ -100,8 +100,13 @@ fn supported_server(agent: Option<&Implementation>) -> bool {
         .is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit()))
 }
 
+fn native_metadata(update: &Value) -> bool {
+    let meta = &update["_meta"];
+    meta.is_null() || (meta.is_object() && meta.get("is_mcp_tool_call").is_none_or(|v| v == false))
+}
+
 fn native_tool(update: &Value) -> Option<&str> {
-    if update["kind"] != "other" || update["_meta"].get("is_mcp_tool_call").is_some_and(|v| v != false) {
+    if update["kind"] != "other" || !native_metadata(update) {
         return None;
     }
     let name = update["name"].as_str()?;
@@ -149,7 +154,7 @@ impl AcpDialect for AntigravityDialect {
     }
 
     fn worker_caller<'a>(&self, call: &'a str) -> Option<&'a str> {
-        workers::caller(call)
+        self.worker_links.then(|| workers::caller(call)).flatten()
     }
 
     fn worker_links(&self, session_id: &str) -> Option<Box<dyn acp::WorkerLinks>> {

@@ -23,7 +23,7 @@ impl Service {
             if self.harnesses.holds(&key) {
                 effects.extend(self.drain_harness_readable_only(&key, log));
             }
-            if self.harnesses.holds(&key) {
+            if self.harnesses.has_exited(&key) {
                 effects.extend(self.on_harness_exited_for(&key, log));
             }
         }

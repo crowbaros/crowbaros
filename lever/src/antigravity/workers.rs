@@ -53,7 +53,7 @@ fn when(message: &Value) -> Option<Time> {
     let s = message["timestamp"].as_str()?;
     let seconds = parse_rfc3339_unix(s)?;
     let fraction = s.strip_suffix('Z')?.split_once('.').map_or("", |(_, f)| f);
-    if fraction.len() > 9 {
+    if fraction.len() > 9 || !fraction.bytes().all(|b| b.is_ascii_digit()) {
         return None;
     }
     let nanos = fraction
@@ -175,7 +175,6 @@ impl Records {
             }
         }
         let (id, start) = found?;
-        let seen = self.ids(&self.root, "messages")?;
         Some(WorkerBatch {
             members: vec![Worker {
                 session_id: id.clone(),
@@ -183,18 +182,15 @@ impl Records {
                 prompt,
             }],
             reports: Box::new(move || {
-                self.inbox(&id, start, &seen)
+                self.inbox(&id, start)
                     .map_or_default(|text| BTreeMap::from([(id, text)]))
             }),
         })
     }
 
-    fn inbox(&self, child: &str, start: Time, seen: &[String]) -> Option<String> {
+    fn inbox(&self, child: &str, start: Time) -> Option<String> {
         let mut lines = Vec::new();
         for id in self.ids(&self.root, "messages")? {
-            if seen.contains(&id) {
-                continue;
-            }
             let Some(msg) = self.message(&self.root, &id) else {
                 continue;
             };
@@ -373,7 +369,7 @@ impl WorkerLinks for Links {
                 .is_none_or(|t| t.as_str().and_then(|s| s.strip_prefix("Run ")) == Some(name.as_str()))
             && update.get("kind").is_none_or(|k| k == "other")
             && update.get("rawInput").is_none_or(|i| i == args)
-            && update["_meta"].get("is_mcp_tool_call").is_none_or(|m| m == false)
+            && super::native_metadata(update)
         {
             return None;
         }

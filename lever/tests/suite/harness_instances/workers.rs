@@ -246,6 +246,9 @@ fn antigravity_keeps_unverified_commands_on_the_parent_and_still_asks() {
         "mcp",
         "partial_conflict",
         "no_start",
+        "bad_start",
+        "bad_completion",
+        "unrecognized_session",
     ] {
         let dir = TempDir::new();
         let args = json!({"Role":"checker","TypeName":"self","Prompt":"Check."});
@@ -280,6 +283,8 @@ fn antigravity_keeps_unverified_commands_on_the_parent_and_still_asks() {
                 }
                 steps.insert(2, middle);
             }
+            "bad_start" => steps[1]["update"]["_meta"] = json!("invalid"),
+            "bad_completion" => steps[2]["update"]["_meta"] = json!("invalid"),
             "other_kind" => steps[1]["update"]["kind"] = json!("execute"),
             "mcp" => steps[2]["update"]["_meta"] = json!({"is_mcp_tool_call":true}),
             "no_start" => {
@@ -292,6 +297,9 @@ fn antigravity_keeps_unverified_commands_on_the_parent_and_still_asks() {
         }
         steps.push(ask_worker());
         let mut setup = script(steps);
+        if fault == "unrecognized_session" {
+            setup["session_id"] = json!("another-session");
+        }
         if fault == "old_version" {
             setup["agent_info"]["version"] = json!("1.4.9");
         }
@@ -299,7 +307,10 @@ fn antigravity_keeps_unverified_commands_on_the_parent_and_still_asks() {
             setup["agent_info"]["name"] = json!("Example");
         }
         let (mut lever, mut peer, thread) = start(&dir, &setup);
-        let req = read_until(&mut peer, |f| f["event"] == "request");
+        let req = read_until(&mut peer, |f| {
+            matches!(f["event"].as_str(), Some("request" | "stopped" | "done" | "failed"))
+        });
+        assert_eq!(req["event"], "request", "{fault}");
         assert!(req["subagent"].is_null(), "{fault}");
         assert_eq!(req["detail"], "printf oak");
         assert_eq!(

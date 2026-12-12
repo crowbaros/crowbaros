@@ -31,28 +31,33 @@ impl AcpHarness {
         })
     }
 
-    fn child_for_tool(&self, thread: &str, tool: &Value) -> Result<Option<(String, Option<String>)>, ()> {
+    fn active_workers(&self, thread: &str) -> Option<&super::WorkerTurn> {
+        self.pending.values().find_map(|rpc| match rpc {
+            PendingRpc::Prompt {
+                thread_id,
+                workers: Some(workers),
+                ..
+            } if thread_id == thread && self.thread_to_session.get(thread) == Some(&workers.root) => {
+                Some(workers.as_ref())
+            }
+            _ => None,
+        })
+    }
+
+    fn child_for_tool(&self, thread: &str, tool: &Value) -> Option<(String, Option<String>)> {
         if let Some(child) = self.dialect.extract_child_meta(tool) {
-            return Ok(Some(child));
+            return Some(child);
         }
-        let Some(id) = tool["toolCallId"]
-            .as_str()
-            .and_then(|call| self.dialect.worker_caller(call))
-        else {
-            return Ok(None);
-        };
-        if !self.is_prompt_worker(id) {
-            return Ok(None);
-        }
-        if !self.pending.values().any(|rpc| {
-            matches!(rpc,
-                PendingRpc::Prompt { thread_id, workers: Some(workers), .. }
-                    if thread_id == thread && self.thread_to_session.get(thread) == Some(&workers.root) && workers.contains(id)
-            )
-        }) {
-            return Err(());
-        }
-        Ok(Some((id.to_owned(), self.child_titles.get(id).cloned())))
+        let id = self.dialect.worker_caller(tool["toolCallId"].as_str()?)?;
+        (self.is_prompt_worker(id) && self.active_workers(thread)?.contains(id))
+            .then(|| (id.to_owned(), self.child_titles.get(id).cloned()))
+    }
+
+    fn earlier_worker(&self, thread: &str, call: &str) -> bool {
+        self.dialect.worker_caller(call).is_some_and(|id| {
+            self.thread_subagent_ids.get(thread).is_some_and(|ids| ids.contains(id))
+                && !self.active_workers(thread).is_some_and(|workers| workers.contains(id))
+        })
     }
 
     pub(super) fn attach_workers(&mut self, thread: &str, batch: super::WorkerBatch, events: &mut Vec<HarnessEvent>) {
@@ -123,7 +128,7 @@ impl AcpHarness {
             } else {
                 (
                     "failed",
-                    Some("The turn ended without a report from this worker.".to_owned()),
+                    Some("Lever found no report from this worker before the turn ended.".to_owned()),
                 )
             };
             events.push(HarnessEvent::SubagentUpdated {
@@ -157,7 +162,17 @@ impl AcpHarness {
                 return None;
             }
             let owner = self.session_to_thread.get(sid).cloned()?;
-            if let Some((child_sid, child_title)) = self.child_for_tool(&owner, &params?["toolCall"]).ok()? {
+            let call = r.tool_call.tool_call_id.0.as_ref();
+            if self.dialect.worker_caller(call).is_some()
+                && (self.thread_to_session.get(&owner)?.as_str() != sid
+                    || !self
+                        .pending
+                        .values()
+                        .any(|rpc| matches!(rpc, PendingRpc::Prompt { thread_id, .. } if thread_id == &owner)))
+            {
+                return None;
+            }
+            if let Some((child_sid, child_title)) = self.child_for_tool(&owner, &params?["toolCall"]) {
                 let effective_title = child_title.or_else(|| self.child_titles.get(&child_sid).cloned());
                 Some((owner, Some(child_sid), effective_title))
             } else {
@@ -238,6 +253,8 @@ impl AcpHarness {
         let title = if harness_subagent_id.is_some() {
             self.dialect
                 .strip_child_title_prefix(&raw_title, subagent_title.as_deref())
+        } else if self.earlier_worker(&thread_id, &call_id) {
+            format!("Worker from an earlier turn · {raw_title}")
         } else {
             raw_title
         };
@@ -250,9 +267,7 @@ impl AcpHarness {
                 request: PendingRequest::Tool(options),
             },
         );
-        if harness_subagent_id
-            .as_deref()
-            .is_some_and(|id| self.is_prompt_worker(id))
+        if self.dialect.worker_caller(&call_id).is_some()
             && let Some(workers) = self.workers_mut(&thread_id)
         {
             workers.requests.push(handle);
@@ -299,13 +314,13 @@ impl AcpHarness {
         };
         let session = scope.session_id.0.as_ref();
         let thread_id = self.session_to_thread.get(session)?.clone();
-        let call = scope.tool_call_id?.0.to_string();
+        let call_id = scope.tool_call_id?.0.to_string();
         if self.thread_to_session.get(&thread_id)? != session || self.thread_loading(&thread_id) {
             return None;
         }
         let mut questions = self.dialect.question_forms()?.questions(&form.requested_schema)?;
         let handle = self.next_permission;
-        let call = Self::question_calls(&mut self.pending, &thread_id)?.get_mut(&call)?;
+        let call = Self::question_calls(&mut self.pending, &thread_id)?.get_mut(&call_id)?;
         if !call.pending || call.handle.is_some() {
             return None;
         }
@@ -326,6 +341,16 @@ impl AcpHarness {
         for option in questions.iter_mut().flat_map(|q| &mut q.options) {
             option.id.clone_from(&option.label);
         }
+        let title = if request.message.trim().is_empty() {
+            "Question".into()
+        } else {
+            request.message
+        };
+        let title = if self.earlier_worker(&thread_id, &call_id) {
+            format!("Worker from an earlier turn · {title}")
+        } else {
+            title
+        };
         Some(HarnessEvent::PermissionRequested {
             thread_id,
             harness_subagent_id,
@@ -333,11 +358,7 @@ impl AcpHarness {
             handle,
             harness_call_id: String::new(),
             kind: Some("question".into()),
-            title: if request.message.trim().is_empty() {
-                "Question".into()
-            } else {
-                request.message
-            },
+            title,
             detail: None,
             path: None,
             answers: vec![("no".into(), "Skip".into())],
@@ -889,10 +910,7 @@ impl AcpHarness {
             Some("tool_call" | "tool_call_update")
         );
         let child = if is_tool {
-            let Ok(child) = self.child_for_tool(&thread_id, raw_update) else {
-                return;
-            };
-            child
+            self.child_for_tool(&thread_id, raw_update)
         } else {
             self.dialect.extract_child_meta(raw_update)
         };
@@ -919,14 +937,17 @@ impl AcpHarness {
             self.handle_child_session_update(&thread_id, &child_sid, child_title.as_deref(), raw_update, events);
             return;
         }
-        if is_tool
-            && let Some(workers) = self.workers_mut(&thread_id)
+        let update = session_update(raw_update, self.dialect.as_ref());
+        if matches!(
+            &update,
+            Ok(SessionUpdate::ToolCall(_) | SessionUpdate::ToolCallUpdate(_))
+        ) && let Some(workers) = self.workers_mut(&thread_id)
             && workers.root == session_id
         {
             workers.observe(raw_update);
         }
 
-        match session_update(raw_update, self.dialect.as_ref()) {
+        match update {
             Ok(SessionUpdate::AgentMessageChunk(chunk)) => {
                 if let Some(text) = content_block_text(&chunk.content) {
                     events.push(HarnessEvent::TextChunk { thread_id, text });
@@ -1082,6 +1103,7 @@ impl AcpHarness {
                     return;
                 }
                 if let MaybeUndefined::Value(rec) = msg.recipient_session_id
+                    && !self.is_prompt_worker(rec.0.as_ref())
                     && self.child_to_thread.get(rec.0.as_ref()).map(String::as_str) == Some(thread_id.as_str())
                 {
                     let cid = rec.0.as_ref().to_string();
@@ -1094,6 +1116,7 @@ impl AcpHarness {
                         text,
                     });
                 } else if let MaybeUndefined::Value(snd) = msg.sender_session_id
+                    && !self.is_prompt_worker(snd.0.as_ref())
                     && self.child_to_thread.get(snd.0.as_ref()).map(String::as_str) == Some(thread_id.as_str())
                 {
                     let cid = snd.0.as_ref().to_string();

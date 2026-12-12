@@ -5,6 +5,7 @@ use rustix::time::{
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, mpsc};
 use std::task::Poll;
 use std::time::Duration;
@@ -12,6 +13,25 @@ use std::time::Duration;
 enum Found {
     Launch(Option<WorkerBatch>),
     Reports(BTreeMap<String, String>),
+}
+
+static AVAILABLE_READERS: AtomicUsize = AtomicUsize::new(32);
+
+struct Reader<'a>(&'a AtomicUsize);
+
+impl<'a> Reader<'a> {
+    fn take(available: &'a AtomicUsize) -> Option<Self> {
+        available
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_sub(1))
+            .ok()?;
+        Some(Self(available))
+    }
+}
+
+impl Drop for Reader<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_add(1, Ordering::Relaxed);
+    }
 }
 
 struct Lookup {
@@ -30,6 +50,7 @@ fn arm(timer: &OwnedFd, delay: Duration) -> Option<()> {
 
 impl Lookup {
     fn start(read: impl FnOnce() -> Found + Send + 'static) -> Option<Self> {
+        let reader = Reader::take(&AVAILABLE_READERS)?;
         let timer = Arc::new(
             timerfd_create(
                 TimerfdClockId::Monotonic,
@@ -43,7 +64,9 @@ impl Lookup {
         std::thread::Builder::new()
             .name("worker-records".into())
             .spawn(move || {
-                let _ = tx.send(read());
+                let found = read();
+                drop(reader);
+                let _ = tx.send(found);
                 arm(&wake, Duration::from_nanos(1));
             })
             .ok()?;
@@ -143,6 +166,15 @@ impl WorkerTurn {
 mod tests {
     use super::*;
     use rustix::event::{PollFd, PollFlags, poll};
+
+    #[test]
+    fn a_reader_counts_against_the_limit_until_it_finishes() {
+        let available = AtomicUsize::new(1);
+        let first = Reader::take(&available).unwrap();
+        assert!(Reader::take(&available).is_none());
+        drop(first);
+        assert!(Reader::take(&available).is_some());
+    }
 
     #[test]
     fn worker_lookups_release_the_stream_when_the_record_is_slow_or_missing() {
