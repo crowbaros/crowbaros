@@ -14,7 +14,7 @@ use crowbar_protocol::lever::{
     HarnessKind, expand_tilde_from,
 };
 use sha2::{Digest, Sha256};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const KIND: HarnessKind = HarnessKind::Antigravity;
@@ -48,6 +48,14 @@ fn continuation_key(instance: &HarnessInstanceConfig, home: &Path) -> String {
 fn store_key(id: &str, folder: &Path) -> String {
     let digest = Sha256::digest(canonicalize_best_effort(folder).as_os_str().as_encoded_bytes());
     format!("antigravity:{id}:{digest:x}")
+}
+
+fn session_folder(config: &HarnessConfig, home: &Path) -> PathBuf {
+    config
+        .args
+        .windows(2)
+        .find(|pair| pair[0] == "--gemini-dir")
+        .map_or_else(|| home.join(".gemini"), |pair| PathBuf::from(&pair[1]))
 }
 
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
@@ -92,11 +100,7 @@ impl AcpDialect for AntigravityDialect {
     }
 
     fn bind_session_store(&mut self, config: &HarnessConfig, home: &Path) {
-        let folder = config
-            .args
-            .windows(2)
-            .find(|pair| pair[0] == "--gemini-dir")
-            .map_or_else(|| home.join(".gemini"), |pair| std::path::PathBuf::from(&pair[1]));
+        let folder = session_folder(config, home);
         self.instance_id = Some(config.id.clone());
         self.store_key = Some(store_key(&config.id, &folder));
     }
@@ -170,9 +174,12 @@ pub(crate) fn discoverer(
     keyring: Option<Arc<dyn Keyring>>,
     sensitive_env: Vec<String>,
 ) -> Option<Box<dyn SessionDiscoverer>> {
-    let paths = watch_specs_from_paths(&config.watch_paths);
+    let mut paths = watch_specs_from_paths(&config.watch_paths);
     if paths.is_empty() {
-        return None;
+        paths.push(crowbar_fs::dir_watcher::Target {
+            dir: session_folder(config, &config.home_dir()).join("antigravity-cli/conversations"),
+            filenames: Vec::new(),
+        });
     }
     Some(Box::new(acp::make_discoverer(
         config,
@@ -280,6 +287,30 @@ mod tests {
         assert_eq!(modes.current.as_deref(), Some("ask-first"));
         assert_eq!(modes.modes, ["ask-first", "plan"]);
         assert_eq!(dialect.harness_mode("full-access"), None);
+    }
+
+    #[test]
+    fn antigravity_watches_the_session_folder_used_for_launch_unless_paths_are_explicit() {
+        let mut instance = builtin_instance();
+        let watched = |instance: &HarnessInstanceConfig| {
+            let config = crate::settings::to_harness_config(instance);
+            let paths = discoverer(&config, None, Vec::new()).unwrap().watch_specs();
+            assert_eq!(paths.len(), 1);
+            assert!(paths[0].filenames.is_empty());
+            paths[0].dir.clone()
+        };
+        let home = crowbar_protocol::lever::expand_tilde("~");
+        let conversations = "antigravity-cli/conversations";
+        assert_eq!(watched(&instance), home.join(".gemini").join(conversations));
+        instance.env.insert("HOME".into(), "/home/person".into());
+        assert_eq!(
+            watched(&instance),
+            Path::new("/home/person/.gemini").join(conversations)
+        );
+        instance.config_dir = Some("~/work profile".into());
+        assert_eq!(watched(&instance), home.join("work profile").join(conversations));
+        instance.watch_paths = vec!["~/custom watch".into()];
+        assert_eq!(watched(&instance), home.join("custom watch"));
     }
 
     #[test]

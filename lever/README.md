@@ -164,6 +164,10 @@ Harness instances are never passed on Lever's command line.
   account in Antigravity before sending work to another instance.
   Changing an instance's folder prevents it from loading sessions saved
   in the old folder. Restore that folder to resume those sessions.
+  With the built-in instance enabled, a conversation started by running
+  `agy` in a terminal appears as a thread. Open it to load its history
+  or send a message to continue it in the same project. See the
+  [terminal session checks](../docs/development/antigravity-discovery-2026-12-12.md).
   Keep the launch arguments empty or use `acp` with optional `--stdio`,
   `--disable-telemetry` and `--sandbox`. Use **Config folder** for the path.
 - **Antigravity modes.** Lever shows only recognized modes from the
@@ -1202,6 +1206,10 @@ ACP today:
     pointed elsewhere while Lever runs, the watch moves to where it leads now.
     Additional watch directories can be configured per instance via
     `watch_paths` in `~/.config/crowbaros/lever.json` for any ACP harness.
+    Antigravity watches `antigravity-cli/conversations` inside the CLI's
+    folder (`~/.gemini` by default) unless the instance has explicit
+    `watch_paths`. A change tells Lever to ask the CLI for its sessions
+    with `session/list`. Only the CLI reads its conversation databases.
   - **Listing without keeping the harness running.** After a short debounce
     (`--discovery-debounce-ms`, default `400` ms, and never more than 2 s after
     the first change while the store keeps changing), a background worker runs
