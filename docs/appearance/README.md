@@ -47,12 +47,12 @@ Proposed commands, manifest fields and shortcuts need implementation before use.
 - A theme describes a visual design. It cannot change key bindings, window
   behavior, workspace layout, resolution, scaling, permissions, software,
   the Agent's behavior or the person's choice of Model.
-- The person can reach the same actions by hand, keyboard, terminal or
-  through the Agent. Choosing and creating themes works offline without a Model.
+- The person can reach the same actions with a pointer, keyboard, terminal
+  or the Agent. They can choose and create themes offline without a Model.
 - Trusted asks and the confirm gesture stay under Fulcrum's control.
   Recovery must work even with an unreadable theme.
-- A theme can carry artwork. Personal files, history and machine-specific
-  preferences stay local unless the person chooses what to share.
+- A theme can carry artwork the person chooses to share. History and
+  machine-specific preferences stay local.
 - New code follows the [repository rules](../../AGENTS.md). The plan leaves
   existing validation records intact. An implementation that changes a
   durable boundary amends the plan of record in the same pull request.

@@ -179,9 +179,23 @@ revision before changing any existing response shape.
 | `theme install`, `theme update` | Validated local bundle or pinned source | Installed identity or update comparison, with activation separate |
 | `profile apply`, `profile save` | Profile ID or named combination | Applied revision or saved definition |
 
-Use `appearance set` for common fields such as accent and style. Provide
-convenient CLI spellings through that action. Give new operations such as
-rule editing and pinning the same typed coverage as their controls. Mark
+For example, these proposed CLI commands let a person compare two themes,
+keep one, adjust it and take back just the accent edit.
+
+```sh
+crowbar theme list
+crowbar theme preview nord
+crowbar theme preview tokyo-night
+crowbar theme apply tokyo-night
+crowbar appearance set --accent '#ff8c42'
+crowbar theme undo
+```
+
+A second preview from the same terminal replaces its first trial. Bind
+a trial to the invoking client context and verify ownership on replacement,
+Apply or Cancel. Applying a different selection resolves it afresh.
+Use `appearance set` for common fields such as accent and style. Give new operations
+such as rule editing and pinning the same typed coverage as their controls. Mark
 queries read-only and changes, including temporary trials, as mutating.
 Personal appearance changes require no root. Never let a package request
 installation of software. Return structured invalid-input, conflict,
