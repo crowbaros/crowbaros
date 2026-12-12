@@ -35,9 +35,11 @@ impl State {
             1,
             ObjectKind::KdeDecoration(surface),
         )?;
-        client.send(
+        self.kde_decoration_request(
+            client_id,
             id.0,
-            decoration::Event::Mode {
+            surface,
+            decoration::Request::RequestMode {
                 mode: decoration::mode::SERVER,
             },
         );
@@ -70,6 +72,10 @@ impl State {
                     SERVER
                 };
                 target.kde_client_frame = (mode != SERVER).then_some(object);
+                if let Some(xdg) = self.find_xdg_mut(surface) {
+                    xdg.client_frame = false;
+                    xdg.drop_frame = false;
+                }
                 self.dispatching_client(client_id)
                     .send(object, decoration::Event::Mode { mode });
             }
