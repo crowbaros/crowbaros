@@ -227,27 +227,30 @@ for line in sys.stdin:
             done("planned")
         elif text == "wait":
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
-        elif text in ("set a wait", "private wait", "child wait", "stale wait", "unknown wait",
+        elif text in ("set a wait", "private wait", "child wait", "child project", "stale wait", "unknown wait",
                       "missing wait", "empty wait", "invalid wait", "no metadata"):
-            if text == "child wait":
+            child_call = text in ("child wait", "child project")
+            if child_call:
                 emit("thread/started", thread={"id": "worker", "parentThreadId": sid, "agentNickname": "Helper"})
                 emit("turn/started", threadId="worker", turn={"id": "work"})
                 while (home / "hold-child").exists():
                     time.sleep(.01)
-            callers = {"child wait": "worker", "stale wait": "worker", "unknown wait": "other",
+            callers = {"stale wait": "worker", "unknown wait": "other",
                        "empty wait": "", "invalid wait": 42}
             request = {"id": 1, "jsonrpc": "2.0", "method": "tools/call",
                        "params": {"name": "set_wait", "arguments": {"on": "time", "in_minutes": 20}}}
+            if text == "child project":
+                request["params"] = {"name": "make_project", "arguments": {"name": "sample"}}
             if text != "no metadata":
                 meta = {"sessionId": sid}
                 if text != "missing wait":
-                    meta["threadId"] = callers.get(text, sid)
+                    meta["threadId"] = "worker" if child_call else callers.get(text, sid)
                 request["params"]["_meta"] = meta
             if text == "private wait":
                 request["params"]["arguments"]["nested"] = ["<shared-tree>do-not-store</shared-tree>"]
             output = subprocess.check_output([bridge["command"], *bridge["args"]],
                 env={**os.environ, **bridge["env"]}, input=json.dumps(request)+"\n", text=True)
-            if text == "child wait":
+            if child_call:
                 emit("turn/completed", threadId="worker", turn={"id": "work", "status": "completed"})
             done("declined" if json.loads(output)["result"]["isError"] else "scheduled")
         elif text == "with history":

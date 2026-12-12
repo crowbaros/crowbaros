@@ -255,6 +255,20 @@ fn assert_bridge_refused(peer: &mut UnixStream, tid: &str, turn: u64) {
 }
 
 #[test]
+fn bridge_refuses_a_resumed_subagents_main_only_call_before_asking() {
+    let dir = TempDir::new();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "answered");
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (_, turn) = send(&mut peer, Some(&tid), "child project");
+    assert_bridge_refused(&mut peer, &tid, turn);
+}
+
+#[test]
 fn bridge_calls_without_a_known_caller_never_raise_a_request_for_the_parent() {
     let dir = TempDir::new();
     let lever = start(&dir.0);
