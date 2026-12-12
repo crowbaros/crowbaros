@@ -15,29 +15,29 @@ use crate::attachments::{self, PreparedDocument, PreparedImage};
 use crate::handoff;
 use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory};
 use crate::log::Log;
-use crate::store::{HandoffKind, NewThread, ThreadMeta, ThreadRecord};
+use crate::store::{HandoffKind, NewThread, ThreadMeta, ThreadRecord, WaitRecord};
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, DocumentAttachmentWire, ErrorCode, Event as WireEvent,
     HarnessInstanceConfig, ImageAttachmentWire, QueuedState, Reply as WireReply, SendShare, SubagentState, TextName,
-    TextSliceWire, ThreadSummary, TurnState, TurnsWire,
+    TextSliceWire, ThreadSummary, TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
 
 #[derive(Clone, Copy)]
-enum SendOrigin {
+enum SendOrigin<'a> {
     Client(SendClient),
     Queued { from_surface: bool },
-    Wait,
+    Wait(&'a WaitRecord),
 }
 
-impl SendOrigin {
+impl SendOrigin<'_> {
     fn uses_surface(self) -> bool {
         match self {
             Self::Client(client) => client.from_surface,
             Self::Queued { from_surface } => from_surface,
-            Self::Wait => false,
+            Self::Wait(_) => false,
         }
     }
 
@@ -177,7 +177,7 @@ struct SendTarget {
 }
 
 struct PreparedTurn<'a> {
-    origin: SendOrigin,
+    origin: SendOrigin<'a>,
     request: &'a SendRequest,
     target: SendTarget,
     attached: AttachedSharePayload,
@@ -479,22 +479,18 @@ impl Service {
         broadcasts
     }
 
-    /// Looks at what every wait that outlasts its turn waits on, and starts
-    /// the turn of each that came, when its thread is free: the wait is
-    /// taken from the record, its message is sent, and the wait is told how
-    /// that went.
     pub(super) fn run_later_waits(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let (mut broadcasts, due) = self.look_at_later_waits(log);
         let mut started_threads = HashSet::new();
         for id in due {
-            let Some(start) = self.take_later_turn(&id, &started_threads, &mut broadcasts, log) else {
+            let Some(start) = self.prepare_later_turn(&id, &started_threads, &mut broadcasts, log) else {
                 continue;
             };
-            let outcome = match SendRequest::to_thread(start.thread_id(), start.text()) {
-                Ok(request) => self.send_message(SendOrigin::Wait, &request, None, None, log),
+            let outcome = match SendRequest::to_thread(&start.record.thread_id, &start.text) {
+                Ok(request) => self.send_message(SendOrigin::Wait(&start.record), &request, None, None, log),
                 Err(outcome) => outcome,
             };
-            if let Some(thread_id) = self.later_turn_sent(start, outcome, &mut broadcasts, log) {
+            if let Some(thread_id) = self.later_turn_sent(start.record, outcome, &mut broadcasts) {
                 started_threads.insert(thread_id);
             }
         }
@@ -978,7 +974,7 @@ impl Service {
 
     fn plan_send_target(
         &mut self,
-        origin: SendOrigin,
+        origin: SendOrigin<'_>,
         request: &SendRequest,
         parsed: &ParsedSend<'_>,
         queued_share: Option<AttachedSharePayload>,
@@ -1545,7 +1541,7 @@ impl Service {
 
     fn send_message(
         &mut self,
-        origin: SendOrigin,
+        origin: SendOrigin<'_>,
         request: &SendRequest,
         queued_share: Option<AttachedSharePayload>,
         pre_thread_id: Option<String>,
@@ -1563,7 +1559,7 @@ impl Service {
 
     fn prepare_turn<'a>(
         &mut self,
-        origin: SendOrigin,
+        origin: SendOrigin<'a>,
         request: &'a SendRequest,
         queued_share: Option<AttachedSharePayload>,
         pre_thread_id: Option<String>,
@@ -1743,17 +1739,21 @@ impl Service {
         let documents_json = (!files.documents.is_empty())
             .then(|| serde_json::to_string(&files.documents).ok())
             .flatten();
-        match self.record().turn_begun(
-            &target.thread_id,
-            thread,
-            &request.text,
-            request.mode.as_deref().filter(|_| !target.new_thread),
-            crate::store::TurnAttachments {
-                images: images_json.as_deref(),
-                documents: documents_json.as_deref(),
-            },
-            prepared.started_at,
-        ) {
+        let written = match prepared.origin {
+            SendOrigin::Wait(wait) => self.record().wait_turn_begun(wait, &request.text, prepared.started_at),
+            _ => self.record().turn_begun(
+                &target.thread_id,
+                thread,
+                &request.text,
+                request.mode.as_deref().filter(|_| !target.new_thread),
+                crate::store::TurnAttachments {
+                    images: images_json.as_deref(),
+                    documents: documents_json.as_deref(),
+                },
+                prepared.started_at,
+            ),
+        };
+        match written {
             Ok(turn) => Ok(RecordedTurn { prepared, files, turn }),
             Err(err) => {
                 if let Some(dir) = dir {
@@ -1777,16 +1777,26 @@ impl Service {
         } = prepared;
         let mut broadcasts = std::mem::take(&mut target.pre_turn_broadcasts);
         let thread_key = HarnessKey::Thread(target.thread_id.clone());
-        let msg_event = WireEvent::Message {
-            thread: target.thread_id.clone(),
-            turn,
-            text: request.text.clone(),
-            context: None,
-            origin: None,
-            images: files.images.clone(),
-            documents: files.documents.clone(),
-        }
-        .into();
+        let msg_event = match origin {
+            SendOrigin::Wait(wait) => EventFrame::WaitMessage(WaitMessage {
+                thread: target.thread_id.clone(),
+                turn,
+                text: request.text.clone(),
+                context: None,
+                origin: TurnOrigin::Wait,
+                wait: wait.id.clone(),
+            }),
+            _ => WireEvent::Message {
+                thread: target.thread_id.clone(),
+                turn,
+                text: request.text.clone(),
+                context: None,
+                origin: None,
+                images: files.images.clone(),
+                documents: files.documents.clone(),
+            }
+            .into(),
+        };
         if target.mode_changed {
             broadcasts.push(thread_updated(
                 &target.thread_id,

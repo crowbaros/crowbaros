@@ -12583,6 +12583,53 @@ fn a_failed_wait_turn_commit_keeps_the_event_for_exactly_one_turn_after_restart(
 }
 
 #[test]
+fn a_stop_before_the_wait_turn_retry_outlasts_a_restart() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db_path) = build_service(&dir, full_capabilities(), None);
+    let tid = set_wait_between_turns(
+        &mut svc,
+        &handle,
+        &mut log,
+        &dir.0,
+        json!({"on":"notification_arrived","repeat":true}),
+    );
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    refuse_turn_commit(&db);
+    notify(&mut svc, &mut log, "Editor");
+    let woke = svc.on_wake(&mut log);
+    assert!(!woke.broadcasts.iter().any(|b| b.message["event"] == "message"));
+    let stop = svc.handle_request(1, false, false, &json!({"op":"stop","thread":tid}), &mut log);
+    assert_eq!(stop.reply.unwrap()["reply"], "ok");
+    drop(svc);
+    db.execute_batch("DROP TRIGGER refuse_turn").unwrap();
+
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    svc.on_wake(&mut log);
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+    assert_eq!(handle.spawns(), 0);
+    let sent = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({"op":"send","thread":tid,"text":"continue"}),
+        &mut log,
+    );
+    assert_eq!(sent.reply.unwrap()["turn"], 2);
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "watch", "full-access");
+    finish_turn(&mut svc, &handle, &mut log, &tid, 2);
+    svc.on_wake(&mut log);
+    let calls = handle.take_calls();
+    let texts: Vec<_> = calls
+        .iter()
+        .filter_map(|c| match c {
+            RecordedCall::SendPrompt { text, .. } => Some(text.as_str()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(texts, ["continue"]);
+}
+
+#[test]
 fn a_wait_follows_queued_input_and_carries_its_origin_on_insert() {
     let dir = TempDir::new();
     let mut caps = full_capabilities();

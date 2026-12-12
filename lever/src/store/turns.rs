@@ -3,7 +3,7 @@
 use super::Store;
 use super::records::*;
 use crate::sys;
-use crowbar_protocol::lever::{ActState, QueuedState, RequestState, TurnState};
+use crowbar_protocol::lever::{ActState, QueuedState, RequestState, TurnOrigin, TurnState};
 use rusqlite::{OptionalExtension, params};
 
 pub use crowbar_protocol::lever::ANSWER_BREAK;
@@ -92,7 +92,7 @@ impl Store {
                 )
                 .map_err(|e| format!("could not set thread mode: {e}"))?;
         }
-        let turn = self.create_turn(thread_id, message, context, now)?;
+        let turn = self.create_turn(thread_id, message, context, None, now)?;
         all.commit().map_err(|e| format!("could not begin a turn: {e}"))?;
         Ok(turn)
     }
@@ -123,7 +123,7 @@ impl Store {
                 )
                 .map_err(|e| format!("could not set thread mode: {e}"))?;
         }
-        let turn = self.create_turn(thread_id, message, None, now)?;
+        let turn = self.create_turn(thread_id, message, None, None, now)?;
         if let Some(images) = attachments.images {
             self.set_turn_images(thread_id, turn, images)?;
         }
@@ -138,19 +138,9 @@ impl Store {
     /// person: what it says after a turn of the thread ended is kept apart
     /// from that turn.
     pub fn begin_harness_turn(&self, thread_id: &str, now: i64) -> Result<u64, String> {
-        let all = self
-            .conn
-            .unchecked_transaction()
-            .map_err(|e| format!("could not begin a turn: {e}"))?;
-        let turn = self.create_turn(thread_id, "", None, now)?;
-        self.conn
-            .execute(
-                "UPDATE turns SET origin = 'harness' WHERE thread_id = ?1 AND turn_number = ?2",
-                params![thread_id, turn as i64],
-            )
-            .map_err(|e| format!("could not mark the turn the harness began: {e}"))?;
-        all.commit().map_err(|e| format!("could not begin a turn: {e}"))?;
-        Ok(turn)
+        self.all_or_none("begin a turn", || {
+            self.create_turn(thread_id, "", None, Some(TurnOrigin::Harness), now)
+        })
     }
 
     /// Makes a turn the harness began, and Lever ended as done when the
@@ -198,7 +188,14 @@ impl Store {
             .map_err(|e| format!("could not query the newest turn: {e}"))
     }
 
-    fn create_turn(&self, thread_id: &str, message: &str, context: Option<&str>, now: i64) -> Result<u64, String> {
+    pub(super) fn create_turn(
+        &self,
+        thread_id: &str,
+        message: &str,
+        context: Option<&str>,
+        origin: Option<TurnOrigin>,
+        now: i64,
+    ) -> Result<u64, String> {
         let next: i64 = self
             .conn
             .query_row(
@@ -209,9 +206,16 @@ impl Store {
             .map_err(|e| format!("could not compute next turn number: {e}"))?;
         self.conn
             .execute(
-                "INSERT INTO turns (thread_id, turn_number, message, context, answer, state, mode, created_at) \
-                 VALUES (?1, ?2, ?3, ?4, '', 'working', (SELECT mode FROM threads WHERE id = ?1), ?5)",
-                params![thread_id, next, message, context, now],
+                "INSERT INTO turns (thread_id, turn_number, message, context, answer, state, mode, created_at, origin) \
+                 VALUES (?1, ?2, ?3, ?4, '', 'working', (SELECT mode FROM threads WHERE id = ?1), ?5, ?6)",
+                params![
+                    thread_id,
+                    next,
+                    message,
+                    context,
+                    now,
+                    origin.as_ref().map(TurnOrigin::as_str)
+                ],
             )
             .map_err(|e| format!("could not insert turn: {e}"))?;
         self.conn

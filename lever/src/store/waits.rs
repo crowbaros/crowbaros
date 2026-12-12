@@ -2,6 +2,7 @@
 //! thread, through a restart of Lever or the machine, until it ends.
 
 use super::Store;
+use crowbar_protocol::lever::TurnOrigin;
 use rusqlite::{OptionalExtension, Row, params};
 
 /// One wait that outlasts its turn, as the record keeps it.
@@ -207,18 +208,6 @@ impl Store {
         Ok(())
     }
 
-    /// Puts back what a wait was, after a turn it was to start did not.
-    pub fn restore_wait(&self, wait: &WaitRecord) -> Result<(), String> {
-        let fired = serde_json::to_string(&wait.fired).unwrap_or_else(|_| "[]".to_string());
-        self.conn
-            .execute(
-                "UPDATE waits SET pending = ?2, fired = ?3, turns = ?4, next_at = ?5 WHERE id = ?1",
-                params![wait.id, wait.pending, fired, wait.turns as i64, wait.next_at],
-            )
-            .map_err(|e| format!("could not put the wait back: {e}"))?;
-        Ok(())
-    }
-
     /// Sets when a wait on the clock next comes.
     pub fn set_wait_next_at(&self, id: &str, next_at: Option<i64>) -> Result<(), String> {
         self.conn
@@ -227,21 +216,40 @@ impl Store {
         Ok(())
     }
 
-    /// Notes that a wait started a turn: when, and when it next comes.
-    pub fn note_wait_started_turn(
-        &self,
-        id: &str,
-        fired: &[i64],
-        next_at: Option<i64>,
-    ) -> Result<Option<WaitRecord>, String> {
-        let fired = serde_json::to_string(fired).unwrap_or_else(|_| "[]".to_string());
-        self.conn
-            .execute(
-                "UPDATE waits SET fired = ?2, turns = turns + 1, next_at = ?3, pending = NULL WHERE id = ?1",
-                params![id, fired, next_at],
-            )
-            .map_err(|e| format!("could not note the wait's turn: {e}"))?;
-        self.wait(id)
+    pub(crate) fn begin_wait_turn(&self, wait: &WaitRecord, message: &str, now: i64) -> Result<u64, String> {
+        const READY: &str = "id = ?1 AND thread_id = ?2 AND pending = ?3 AND turns = ?4 AND held IS NULL \
+             AND EXISTS (SELECT 1 FROM threads WHERE id = ?2 AND waits_stopped = 0 AND archived = 0) \
+             AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id = ?2 AND state = 'queued') \
+             AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id = ?2 AND state = 'working')";
+        self.all_or_none("begin a wait turn", || {
+            let taken = if wait.repeat {
+                let fired = serde_json::to_string(&wait.fired).map_err(|e| e.to_string())?;
+                self.conn.execute(
+                    &format!(
+                        "UPDATE waits SET fired = ?5, turns = turns + 1, next_at = ?6, pending = NULL \
+                              WHERE repeat = 1 AND {READY}"
+                    ),
+                    params![
+                        wait.id,
+                        wait.thread_id,
+                        wait.pending,
+                        wait.turns as i64,
+                        fired,
+                        wait.next_at
+                    ],
+                )
+            } else {
+                self.conn.execute(
+                    &format!("DELETE FROM waits WHERE repeat = 0 AND {READY}"),
+                    params![wait.id, wait.thread_id, wait.pending, wait.turns as i64],
+                )
+            }
+            .map_err(|e| format!("could not consume the pending wait: {e}"))?;
+            if taken != 1 {
+                return Err("The wait is no longer ready.".into());
+            }
+            self.create_turn(&wait.thread_id, message, None, Some(TurnOrigin::Wait), now)
+        })
     }
 
     /// Notes that the person stopped a thread, or every thread: no wait is
@@ -271,16 +279,5 @@ impl Store {
             .map_err(|e| format!("could not read stopped threads: {e}"))?;
         rows.collect::<Result<Vec<_>, _>>()
             .map_err(|e| format!("could not read a stopped thread: {e}"))
-    }
-
-    /// Marks a turn as one a wait started.
-    pub fn mark_turn_from_wait(&self, thread_id: &str, turn: u64) -> Result<(), String> {
-        self.conn
-            .execute(
-                "UPDATE turns SET origin = 'wait' WHERE thread_id = ?1 AND turn_number = ?2",
-                params![thread_id, turn as i64],
-            )
-            .map_err(|e| format!("could not mark the turn a wait started: {e}"))?;
-        Ok(())
     }
 }
