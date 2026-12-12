@@ -71,6 +71,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::EndWait { .. } => SURFACE_AND_PERSON,
         ClientRequest::AddInstance { .. }
         | ClientRequest::UpdateInstance { .. }
+        | ClientRequest::InstanceRevision { .. }
         | ClientRequest::UpdateInstanceIfUnchanged { .. }
         | ClientRequest::RemoveInstance { .. }
         | ClientRequest::ResetInstance { .. }
@@ -225,9 +226,12 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::UpdateInstance {
             instance: an_instance(),
         },
+        ClientRequest::InstanceRevision {
+            instance: an_instance(),
+        },
         ClientRequest::UpdateInstanceIfUnchanged {
             instance: an_instance(),
-            expected: Box::new(an_instance()),
+            revision: "example".into(),
         },
         ClientRequest::RemoveInstance {
             id: "no-such-instance".into(),

@@ -18,7 +18,7 @@ use crowbar_protocol::lever::{
     expand_tilde,
 };
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 
@@ -506,6 +506,7 @@ pub struct SettingsManager {
     settings: LeverSettings,
     error: Option<String>,
     last_raw: Option<Vec<u8>>,
+    revisions: HashMap<String, String>,
 }
 
 impl SettingsManager {
@@ -525,6 +526,7 @@ impl SettingsManager {
             settings,
             error,
             last_raw,
+            revisions: HashMap::new(),
         }
     }
 
@@ -538,6 +540,7 @@ impl SettingsManager {
             settings,
             error: None,
             last_raw: None,
+            revisions: HashMap::new(),
         }
     }
 
@@ -580,7 +583,7 @@ impl SettingsManager {
             ReadSettings::Missing => {
                 let defaults = LeverSettings::default();
                 let changed = self.settings != defaults || self.error.is_some() || self.last_raw.is_some();
-                self.settings = defaults;
+                self.activate(defaults);
                 self.error = None;
                 self.last_raw = None;
                 if changed {
@@ -594,7 +597,7 @@ impl SettingsManager {
                     return ReloadOutcome::Unchanged;
                 }
                 let changed = self.settings != next || self.error.is_some();
-                self.settings = next;
+                self.activate(next);
                 self.error = None;
                 self.last_raw = Some(raw);
                 if changed {
@@ -605,6 +608,7 @@ impl SettingsManager {
             }
             ReadSettings::Error(err) => {
                 let changed = self.error.as_deref() != Some(err.as_str());
+                self.revisions.clear();
                 self.error = Some(err.clone());
                 self.last_raw = None;
                 if changed {
@@ -616,7 +620,31 @@ impl SettingsManager {
         }
     }
 
-    pub(crate) fn backing_file_unchanged(&self) -> bool {
+    fn activate(&mut self, next: LeverSettings) {
+        self.revisions.retain(|id, _| {
+            next.instance(id)
+                .is_some_and(|instance| self.settings.instance(id) == Some(instance))
+        });
+        self.settings = next;
+    }
+
+    pub(crate) fn instance_revision(&mut self, expected: &HarnessInstanceConfig) -> Option<String> {
+        if self.settings.instance(&expected.id) != Some(expected) || !self.backing_file_unchanged() {
+            return None;
+        }
+        Some(
+            self.revisions
+                .entry(expected.id.clone())
+                .or_insert_with(|| crate::sys::random_hex(16))
+                .clone(),
+        )
+    }
+
+    pub(crate) fn matches_revision(&self, id: &str, revision: &str) -> bool {
+        self.revisions.get(id).is_some_and(|current| current == revision) && self.backing_file_unchanged()
+    }
+
+    fn backing_file_unchanged(&self) -> bool {
         let Some(path) = self.path() else {
             return true;
         };
@@ -638,7 +666,7 @@ impl SettingsManager {
             let raw = write_settings_file(path, &next)?;
             self.last_raw = Some(raw);
         }
-        self.settings = next;
+        self.activate(next);
         self.error = None;
         Ok(())
     }
@@ -714,6 +742,39 @@ mod tests {
         assert_eq!(mgr.settings().instance(CODEX_INSTANCE_ID), Some(&builtin_codex()));
         assert!(!builtin_codex().enabled);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_revision_expires_on_removal_recreation_or_restart() {
+        let dir = temp_dir("revision");
+        let path = dir.join("lever.json");
+        let mut mgr = SettingsManager::from_file(path.clone());
+        let mut config = builtin_codex();
+        config.id = "other".into();
+        let mut added = mgr.settings().clone();
+        added.instances.push(normalize_instance(config));
+        mgr.save(added.clone()).unwrap();
+        let other = added.instance("other").unwrap();
+        let revision = mgr.instance_revision(other).unwrap();
+        assert!(mgr.matches_revision("other", &revision));
+        assert!(!mgr.matches_revision(CODEX_INSTANCE_ID, &revision));
+        let restarted = SettingsManager::from_file(path.clone());
+        assert!(!restarted.matches_revision("other", &revision));
+
+        mgr.save(LeverSettings::default()).unwrap();
+        mgr.save(added.clone()).unwrap();
+        assert!(!mgr.matches_revision("other", &revision));
+        let restored = mgr.instance_revision(other).unwrap();
+        assert_ne!(restored, revision);
+        let mut changed = added.clone();
+        changed.instance_mut("other").unwrap().name = "New name".into();
+        write_settings_file(&path, &changed).unwrap();
+        assert!(!mgr.matches_revision("other", &restored));
+        assert_eq!(mgr.reload_now(), ReloadOutcome::Updated);
+        write_settings_file(&path, &added).unwrap();
+        assert_eq!(mgr.reload_now(), ReloadOutcome::Updated);
+        assert!(!mgr.matches_revision("other", &restored));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

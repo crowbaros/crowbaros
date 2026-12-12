@@ -77,10 +77,11 @@ pub(crate) trait LeverBackend: Send + Sync {
     fn update_instance(&self, instance: HarnessInstanceConfig) -> Result<HarnessInstanceStatus, BackendError> {
         self.save_instance(instance, None)
     }
+    fn instance_revision(&self, instance: &HarnessInstanceConfig) -> Result<String, BackendError>;
     fn save_instance(
         &self,
         instance: HarnessInstanceConfig,
-        expected: Option<Box<HarnessInstanceConfig>>,
+        revision: Option<String>,
     ) -> Result<HarnessInstanceStatus, BackendError>;
     fn remove_instance(&self, id: &str) -> Result<(), BackendError>;
     fn reset_instance(&self, id: &str) -> Result<HarnessInstanceStatus, BackendError>;
@@ -400,19 +401,30 @@ impl LeverBackend for LiveLeverBackend {
         }
     }
 
+    fn instance_revision(&self, instance: &HarnessInstanceConfig) -> Result<String, BackendError> {
+        match self.request(&ClientRequest::InstanceRevision {
+            instance: instance.clone(),
+        })? {
+            Reply::InstanceRevision { revision } => Ok(revision),
+            _ => Err(BackendError::Transport(
+                "Could not confirm the harness settings.".into(),
+            )),
+        }
+    }
+
     fn save_instance(
         &self,
         instance: HarnessInstanceConfig,
-        expected: Option<Box<HarnessInstanceConfig>>,
+        revision: Option<String>,
     ) -> Result<HarnessInstanceStatus, BackendError> {
-        let request = match expected {
-            Some(expected) => ClientRequest::UpdateInstanceIfUnchanged { instance, expected },
+        let request = match revision {
+            Some(revision) => ClientRequest::UpdateInstanceIfUnchanged { instance, revision },
             None => ClientRequest::UpdateInstance { instance },
         };
         match self.request(&request)? {
             Reply::Instance { instance } => Ok(instance),
             other => Err(BackendError::Transport(format!(
-                "Unexpected reply to update-instance: {other:?}"
+                "Unexpected reply while saving a harness instance: {other:?}"
             ))),
         }
     }

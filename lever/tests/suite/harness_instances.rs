@@ -64,40 +64,57 @@ fn wait_for_request(peer: &mut std::os::unix::net::UnixStream, thread: &str) -> 
 }
 
 #[test]
-fn an_instance_update_can_require_the_same_settings_the_person_confirmed() {
+fn an_instance_update_can_require_the_same_revision_the_person_confirmed() {
     let dir = TempDir::new();
     let settings_path = dir.0.join("cfg/crowbaros/lever.json");
     let extra = vec!["--settings".into(), settings_path.to_str().unwrap().into()];
     let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
     let mut person = handshake(&lever.person);
+    let mut other = handshake(&lever.person);
     let id = "builtin-antigravity";
-    write_frame(&mut person, &json!({"op": "instances"})).unwrap();
-    let original = find_instance(&read_reply(&mut person), id).clone();
-    let mut edited = original.clone();
-    edited["program"] = json!("/opt/tools/agy");
-    write_frame(&mut person, &json!({"op": "update-instance", "instance": edited})).unwrap();
-    assert_eq!(read_reply(&mut person)["reply"], "instance");
-    let saved = std::fs::read(&settings_path).unwrap();
+    let snapshot = ask_lever(&mut person, json!({"op":"instances"}));
+    let original = find_instance(&snapshot, id);
+    let check = json!({"op":"instance-revision","instance":original});
+    let confirmed = ask_lever(&mut person, check.clone());
+    assert_eq!(confirmed["reply"], "instance-revision");
     let mut installed = original.clone();
     installed["program"] = json!("~/.local/bin/agy");
     installed["enabled"] = json!(true);
     let mut request = json!({"op": "update-instance-if-unchanged", "instance": installed});
-    write_frame(&mut person, &request).unwrap();
-    assert_eq!(read_reply(&mut person)["code"], "invalid-request");
-    request["expected"] = original;
-    write_frame(&mut person, &request).unwrap();
-    assert_eq!(read_reply(&mut person)["code"], "refused");
+    assert_eq!(ask_lever(&mut person, request.clone())["code"], "invalid-request");
+    request["revision"] = confirmed["revision"].clone();
+
+    let mut edited = original.clone();
+    edited["enabled"] = json!(true);
+    let update = |instance: &Value| json!({"op":"update-instance", "instance":instance});
+    assert_eq!(ask_lever(&mut other, update(&edited))["reply"], "instance");
+    assert_eq!(ask_lever(&mut person, check.clone())["code"], "refused");
+    assert_eq!(ask_lever(&mut other, update(original))["reply"], "instance");
+    let saved = std::fs::read(&settings_path).unwrap();
+    assert_eq!(ask_lever(&mut person, request.clone())["code"], "refused");
     assert_eq!(std::fs::read(&settings_path).unwrap(), saved);
-    write_frame(&mut person, &json!({"op": "instances"})).unwrap();
-    let current = find_instance(&read_reply(&mut person), id).clone();
-    assert_eq!(current["program"], "/opt/tools/agy");
-    assert_eq!(current["enabled"], false);
-    request["expected"] = current;
-    write_frame(&mut person, &request).unwrap();
-    let reply = read_reply(&mut person);
+
+    let confirmed = ask_lever(&mut person, check.clone());
+    assert_ne!(confirmed["revision"], request["revision"]);
+    request["revision"] = confirmed["revision"].clone();
+    edited["program"] = json!("/opt/tools/agy");
+    assert_eq!(ask_lever(&mut other, update(&edited))["reply"], "instance");
+    assert_eq!(ask_lever(&mut person, request.clone())["code"], "refused");
+    let snapshot = ask_lever(&mut person, json!({"op":"instances"}));
+    assert_eq!(find_instance(&snapshot, id)["program"], "/opt/tools/agy");
+
+    assert_eq!(ask_lever(&mut other, update(original))["reply"], "instance");
+    request["revision"] = ask_lever(&mut person, check)["revision"].clone();
+    let mut unrelated = find_instance(&snapshot, "claude-code").clone();
+    unrelated["name"] = json!("Other");
+    assert_eq!(ask_lever(&mut other, update(&unrelated))["reply"], "instance");
+    let reply = ask_lever(&mut person, request.clone());
     assert_eq!(reply["reply"], "instance", "{reply}");
     assert_eq!(reply["instance"]["program"], "~/.local/bin/agy");
     assert_eq!(reply["instance"]["enabled"], true);
+    assert_eq!(ask_lever(&mut person, request)["code"], "refused");
+    let snapshot = ask_lever(&mut person, json!({"op":"instances"}));
+    assert_eq!(find_instance(&snapshot, "claude-code")["name"], "Other");
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }

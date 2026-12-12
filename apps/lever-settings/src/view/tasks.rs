@@ -188,9 +188,6 @@ impl LeverSettingsView {
         .detach();
     }
 
-    /// Runs the confirmed install on a thread of its own, since a download
-    /// takes minutes, and shows its output as it comes. A finished install
-    /// switches the instance on and asks Lever to look at it again.
     pub(crate) fn spawn_install(&mut self, cx: &mut Context<Self>) {
         let Some(run) = self.state.install.clone() else {
             return;

@@ -79,10 +79,18 @@ impl LeverSettingsState {
                     self.notice = Some(format!("{} is already installed.", expected.name));
                     return false;
                 }
+                let instance_revision = match backend.instance_revision(&expected) {
+                    Ok(revision) => revision,
+                    Err(err) => {
+                        self.handle_backend_error(err);
+                        return false;
+                    }
+                };
                 self.refusal_error = None;
                 self.notice = None;
                 self.install = Some(InstallRun {
                     expected,
+                    instance_revision,
                     recipe,
                     revision,
                     latest: None,

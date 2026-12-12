@@ -167,6 +167,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Commands { .. }
         | ClientRequest::SetMode { .. }
         | ClientRequest::Instances
+        | ClientRequest::InstanceRevision { .. }
         | ClientRequest::CheckInstances { .. }
         | ClientRequest::SetLastPick { .. }
         | ClientRequest::Waits { .. }
@@ -508,7 +509,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::SetDefaultMode { mode: mode.to_string() }
         }
         "add-instance" => {
-            let instance = instance(value, "instance")?;
+            let instance = instance(value)?;
             let secrets: BTreeMap<String, SecretValue> = match value.get("secrets") {
                 None | Some(Value::Null) => BTreeMap::new(),
                 Some(raw) => match serde_json::from_value(raw.clone()) {
@@ -519,12 +520,21 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::AddInstance { instance, secrets }
         }
         "update-instance" => ClientRequest::UpdateInstance {
-            instance: instance(value, "instance")?,
+            instance: instance(value)?,
         },
-        "update-instance-if-unchanged" => ClientRequest::UpdateInstanceIfUnchanged {
-            instance: instance(value, "instance")?,
-            expected: Box::new(instance(value, "expected")?),
+        "instance-revision" => ClientRequest::InstanceRevision {
+            instance: instance(value)?,
         },
+        "update-instance-if-unchanged" => {
+            let instance = instance(value)?;
+            let Some(revision) = non_empty(value, "revision") else {
+                return refused("Expected a non-empty string revision field.");
+            };
+            ClientRequest::UpdateInstanceIfUnchanged {
+                instance,
+                revision: revision.to_string(),
+            }
+        }
         "remove-instance" => ClientRequest::RemoveInstance {
             id: instance_id(value)?,
         },
@@ -661,9 +671,9 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
     })
 }
 
-fn instance(value: &Value, field: &str) -> Decoded<HarnessInstanceConfig> {
-    let Some(raw) = value.get(field) else {
-        return refused(&format!("Expected an {field} object."));
+fn instance(value: &Value) -> Decoded<HarnessInstanceConfig> {
+    let Some(raw) = value.get("instance") else {
+        return refused("Expected an instance object.");
     };
     match serde_json::from_value(raw.clone()) {
         Ok(instance) => Ok(instance),
@@ -1087,9 +1097,12 @@ mod tests {
             ClientRequest::UpdateInstance {
                 instance: an_instance(),
             },
+            ClientRequest::InstanceRevision {
+                instance: an_instance(),
+            },
             ClientRequest::UpdateInstanceIfUnchanged {
                 instance: an_instance(),
-                expected: Box::new(an_instance()),
+                revision: "example".into(),
             },
             ClientRequest::RemoveInstance { id: "added".into() },
             ClientRequest::ResetInstance { id: "added".into() },

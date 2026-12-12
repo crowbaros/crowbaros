@@ -9,6 +9,7 @@ use crowbar_protocol::lever::expand_tilde;
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct InstallRun {
     pub(crate) expected: Box<HarnessInstanceConfig>,
+    pub(crate) instance_revision: String,
     pub(crate) recipe: String,
     pub(crate) revision: RecipeRevision,
     pub(crate) latest: Option<String>,
@@ -298,9 +299,6 @@ impl LeverSettingsState {
         run.partial = rest;
     }
 
-    /// Ends the install. A failure says what went wrong and switches
-    /// nothing on. A finished install switches the instance on. Returns
-    /// whether Lever is then to look at every instance again.
     pub(crate) fn apply_install_result(&mut self, res: Result<(), BackendError>, backend: &dyn LeverBackend) -> bool {
         let Some(run) = self.install.take() else {
             return false;
@@ -336,7 +334,7 @@ impl LeverSettingsState {
         let mut next = current.config.clone();
         next.program = target.program;
         next.enabled = true;
-        match backend.save_instance(next, Some(run.expected)) {
+        match backend.save_instance(next, Some(run.instance_revision)) {
             Ok(status) => self.upsert_status(status, false),
             Err(err) => {
                 self.handle_backend_error(err);

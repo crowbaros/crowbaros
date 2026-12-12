@@ -76,10 +76,14 @@ impl LeverBackend for GalleryBackend {
         })
     }
 
+    fn instance_revision(&self, _instance: &HarnessInstanceConfig) -> Result<String, BackendError> {
+        Ok("gallery".into())
+    }
+
     fn save_instance(
         &self,
         instance: HarnessInstanceConfig,
-        _expected: Option<Box<HarnessInstanceConfig>>,
+        _revision: Option<String>,
     ) -> Result<HarnessInstanceStatus, BackendError> {
         Ok(HarnessInstanceStatus {
             config: instance,

@@ -113,11 +113,12 @@ pub fn install(name: &str, on_output: impl FnMut(OutputStream, &str)) -> Result<
     install_at(&root_helper::default_socket_path(), name, on_output)
 }
 
-/// Identifies the recipe text shown to the person before an install.
+/// Identifies the recipe from which an install confirmation was prepared.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct RecipeRevision([u8; 32]);
 
 impl RecipeRevision {
+    /// Uses the exact TOML returned by [`show`].
     pub fn of(toml: &str) -> Self {
         Self(Sha256::digest(toml).into())
     }

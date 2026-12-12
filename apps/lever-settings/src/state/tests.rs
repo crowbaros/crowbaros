@@ -87,6 +87,7 @@ struct FakeInner {
     sign_ins: Vec<String>,
     checks: usize,
     writes: usize,
+    revisions: BTreeMap<String, u64>,
     titles_sent: Vec<TitleModel>,
     next_refusal: Option<(String, String)>,
     details_asked: Vec<String>,
@@ -188,6 +189,7 @@ impl FakeBackend {
                 sign_ins: vec![],
                 checks: 0,
                 writes: 0,
+                revisions: BTreeMap::new(),
                 titles_sent: vec![],
                 next_refusal: None,
                 details_asked: vec![],
@@ -299,28 +301,46 @@ impl LeverBackend for FakeBackend {
         Ok(status)
     }
 
+    fn instance_revision(&self, instance: &HarnessInstanceConfig) -> Result<String, BackendError> {
+        let inner = self.inner.lock().unwrap();
+        if !inner.snapshot.instances.iter().any(|i| &i.config == instance) {
+            return Err(BackendError::Refused {
+                code: "refused".into(),
+                message: "Harness settings changed.".into(),
+            });
+        }
+        Ok(inner
+            .revisions
+            .get(&instance.id)
+            .copied()
+            .unwrap_or_default()
+            .to_string())
+    }
+
     fn save_instance(
         &self,
         instance: HarnessInstanceConfig,
-        expected: Option<Box<HarnessInstanceConfig>>,
+        revision: Option<String>,
     ) -> Result<HarnessInstanceStatus, BackendError> {
         let mut inner = self.inner.lock().unwrap();
         Self::take_refusal(&mut inner)?;
+        let current = inner.revisions.get(&instance.id).copied().unwrap_or_default();
+        if revision.is_some_and(|revision| revision != current.to_string()) {
+            return Err(BackendError::Refused {
+                code: "refused".into(),
+                message: "Harness settings changed.".into(),
+            });
+        }
         let Some(slot) = inner.snapshot.instances.iter_mut().find(|i| i.config.id == instance.id) else {
             return Err(BackendError::Refused {
                 code: "no-instance".into(),
                 message: format!("There is no harness instance '{}'.", instance.id),
             });
         };
-        if expected.is_some_and(|config| *config != slot.config) {
-            return Err(BackendError::Refused {
-                code: "refused".into(),
-                message: "Harness settings changed.".into(),
-            });
-        }
         slot.config = instance;
         look(slot);
         let status = slot.clone();
+        inner.revisions.insert(status.config.id.clone(), current + 1);
         inner.writes += 1;
         Ok(status)
     }
@@ -897,6 +917,21 @@ fn an_antigravity_download_does_not_enable_a_program_chosen_during_the_install()
 }
 
 #[test]
+fn confirmation_checks_the_saved_instance_before_downloading_even_with_a_late_watch() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let recipe = state.request_install(id).unwrap();
+    state.apply_install_details(id, backend.vendor_app(&recipe));
+    let mut config = state.instance(id).unwrap().config.clone();
+    config.program = "/opt/tools/agy".into();
+    backend.update_instance(config).unwrap();
+    assert!(!state.execute_confirm(&backend));
+    assert!(state.install.is_none());
+    assert!(state.refusal_error.as_deref().unwrap().contains("settings changed"));
+    assert!(backend.inner.lock().unwrap().installs.is_empty());
+}
+
+#[test]
 fn a_late_watch_does_not_let_installation_overwrite_a_new_program() {
     let (backend, mut state) = missing_antigravity();
     let id = ANTIGRAVITY_INSTANCE_ID;
@@ -911,6 +946,24 @@ fn a_late_watch_does_not_let_installation_overwrite_a_new_program() {
     assert_eq!(state.instance(id).unwrap().config, config);
     assert!(!state.instance(id).unwrap().installed);
     assert_eq!(backend.inner.lock().unwrap().writes, 1);
+}
+
+#[test]
+fn switching_an_instance_on_and_off_elsewhere_cancels_activation_even_before_watch() {
+    let (backend, mut state) = missing_antigravity();
+    let id = ANTIGRAVITY_INSTANCE_ID;
+    let recipe = state.request_install(id).unwrap();
+    state.apply_install_details(id, backend.vendor_app(&recipe));
+    assert!(state.execute_confirm(&backend));
+    let original = state.instance(id).unwrap().config.clone();
+    let mut enabled = original.clone();
+    enabled.enabled = true;
+    backend.update_instance(enabled).unwrap();
+    backend.update_instance(original.clone()).unwrap();
+    assert!(run_install(&mut state, &backend));
+    state.apply_snapshot(backend.instances().unwrap());
+    assert_eq!(state.instance(id).unwrap().config, original);
+    assert_eq!(backend.inner.lock().unwrap().writes, 2);
 }
 
 #[test]
@@ -1181,6 +1234,7 @@ fn a_late_recipe_lookup_replaces_no_other_confirm() {
 fn install_output_splits_carriage_returns_into_lines() {
     let mut state = LeverSettingsState::new(PageId::Harnesses);
     state.install = Some(InstallRun {
+        instance_revision: "0".into(),
         expected: Box::new(missing_builtin(HarnessKind::ClaudeCode, "claude-code").config),
         recipe: "claude-code".into(),
         revision: RecipeRevision::of(recipe_details("claude-code").toml.as_deref().unwrap()),
@@ -1347,6 +1401,7 @@ fn an_install_confirm_goes_once_lever_sees_the_program() {
 fn install_output_shows_its_latest_line_while_it_runs() {
     let mut state = LeverSettingsState::new(PageId::Harnesses);
     state.install = Some(InstallRun {
+        instance_revision: "0".into(),
         expected: Box::new(missing_builtin(HarnessKind::ClaudeCode, "claude-code").config),
         recipe: "claude-code".into(),
         revision: RecipeRevision::of(recipe_details("claude-code").toml.as_deref().unwrap()),
