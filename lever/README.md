@@ -144,14 +144,15 @@ Harness instances are never passed on Lever's command line.
   `PATH`, switch it on and choose **Sign in**. The terminal equivalent is
   `crowbar-agent login --harness builtin-antigravity`. Substitute your
   instance's ID if it differs. Both run `agy acp --login` with the same
-  folder as a turn. The CLI lists terminal login in `agy acp --help`.
-  A complete sign-in through Lever still needs verification.
+  folder as a turn. Lever can use an existing CLI sign-in. Starting a new
+  sign-in through Lever has been checked up to the browser link.
   **Installed** means Lever found the program. Antigravity handles sign-in
   and can still ask for authentication when Lever requests Models.
 - **Antigravity folders.** The built-in uses the CLI's usual folder. Each
   added instance defaults to `~/.config/crowbaros/harnesses/<id>`. Lever
-  passes the folder as `--gemini-dir`. Separate folders can still share a
-  desktop keyring. Check which account the CLI uses before sending work.
+  passes the folder as `--gemini-dir`. The folders keep separate session
+  lists and can share a sign-in through the desktop keyring. Check the
+  account in Antigravity before sending work to another instance.
   Changing an instance's folder prevents it from loading sessions saved
   in the old folder. Restore that folder to resume those sessions.
   Keep the launch arguments empty or use `acp` with optional `--stdio`,
@@ -159,12 +160,15 @@ Harness instances are never passed on Lever's command line.
 - **Antigravity modes.** Lever shows only recognized modes from the
   session. Ask first maps to `default`, Accept edits to `accept-edits`,
   Auto to `auto` and Plan to `plan`. The CLI enforces its permission settings.
-  We have yet to verify which actions Auto approves without asking.
+  Auto can run shell commands without asking. In a live check, Accept
+  edits changed a file without asking and requested permission for a
+  shell command.
   Lever waits for the selected mode before sending a prompt. A separate
   session for writing a title must report Ask first or Lever keeps the
   existing title. New threads inherit Ask first when the global default
   is Full access. Plan alone gives no OS guarantee of read-only access. See the
-  [ACP compatibility checks](../docs/development/antigravity-acp-2026-12-11.md).
+  [ACP compatibility checks](../docs/development/antigravity-acp-2026-12-11.md)
+  and [signed-in checks](../docs/development/antigravity-authenticated-2026-12-12.md).
 - **Codex.** Use Codex CLI 0.177.x. The protocol and experimental features
   were checked against 0.177.1 and 0.177.3 using the generated app-server
   schemas. The install recipe selects 0.177.3. Update

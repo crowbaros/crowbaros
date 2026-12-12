@@ -8,6 +8,7 @@ The [Fedora workflow](../archive/fedora-workflow/README.md) is archived.
 | --- | --- |
 | [local-vms.md](local-vms.md) | Current Void environments, direct Cargo builds, and remaining integration tasks |
 | [gpu-vulkan.md](gpu-vulkan.md) | Graphics evidence and boundaries for Void qualification |
+| [Antigravity through Lever](antigravity-authenticated-2026-12-12.md) | CLI sign-in, session folders, permission requests, MCP and Stop following the [ACP checks](antigravity-acp-2026-12-11.md) |
 | [Void desktop acceptance](void-desktop-smoke-2026-11-15.md) | 37 passing checks for the desktop and Settings, as they were on that date |
 | [Desktop services record](desktop-services-validation-2026-11-29.md) | An Electron desktop app from a vendor on Base, with each earlier failure now passing: the session bus, the keyring, notifications, the portal's appearance, and an attached picker |
 | [Vendor apps on Base](vendor-apps-on-base-2026-11-30.md) | The three shipped recipes, Codex, Claude Code, and T3 Code, installed, started, listed, and removed in the graphical guest with `crowbar-install`, the command `crowbar vendor-apps` has since replaced; a second run shows Codex starting once its recipe takes Codex's package |

@@ -1073,6 +1073,10 @@ fn antigravity_offers_terminal_sign_in_without_claiming_an_account() {
     assert_eq!(wizard.program, "agy");
     assert_eq!(wizard.args, ["acp"]);
     assert_eq!(wizard.config_dir, "~/.config/crowbaros/harnesses/work");
+    assert_eq!(
+        config_folder_hint(wizard.kind),
+        "Separate folders can still share a sign-in."
+    );
     assert!(state.finish_add_wizard(&backend));
     let added = state.instance("work").unwrap();
     assert_eq!(added.state, InstanceState::Ready);
@@ -1879,6 +1883,10 @@ fn add_wizard_defaults_and_accent_match_each_harness_kind() {
     wizard.set_name("Work OpenCode".into());
     assert_eq!(wizard.id, "work-opencode");
     assert_eq!(wizard.config_dir, "~/.config/crowbaros/harnesses/work-opencode");
+    assert_eq!(
+        config_folder_hint(wizard.kind),
+        "Leave blank for this instance's default folder."
+    );
 
     wizard.select_kind(HarnessKind::ClaudeCode);
     assert_eq!(wizard.accent, "#D97757");

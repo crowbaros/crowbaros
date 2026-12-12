@@ -59,8 +59,10 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 - **Antigravity** starts off. Install the CLI separately and pick its
   program if Lever cannot find `agy`. Switch it on and choose **Sign in**
   to open its login in a terminal. **Installed** reports that Lever found
-  the CLI. The CLI checks sign-in when you request Models. Added instances
-  have separate settings folders and may share the desktop keyring.
+  the CLI. The CLI checks sign-in when you request Models. The **Config
+  folder** hint warns that separate folders can share a sign-in. Check the
+  account in Antigravity before sending work to another instance. See the
+  [signed-in checks](../../docs/development/antigravity-authenticated-2026-12-12.md).
 - **Codex** starts off. Choose its installed program or install it, then
   use **Sign in** to open Codex's login. Choose separate config folders
   for personal and work accounts. Each is that instance's `CODEX_HOME`.

@@ -580,11 +580,14 @@ state kept inside its part.
   folder, and install recipe) is a method on `HarnessKind` in
   `crowbar_protocol::lever`, so the shell, Lever Settings, `crowbar-ui`, and
   the terminal client ask the kind and do not branch on it.
-  An instance supplies the same launch arguments to Antigravity's ACP
-  session and terminal login, with `--login` appended for sign-in. The
-  session's mode selector must confirm the requested mode before Lever
-  sends a prompt. Antigravity enforces its own permissions. Lever scopes
-  continuation to the instance and folder. Neither identifies an account.
+  Lever sends Antigravity prompts to the CLI through `agy acp`. The CLI
+  owns authentication and every Model call. An instance supplies the same
+  launch arguments to its ACP session and terminal login, with `--login`
+  appended for sign-in. The session's mode selector must confirm the
+  requested mode before Lever sends a prompt. Antigravity enforces its
+  own permissions. Lever scopes continuation to the instance and folder.
+  Neither identifies an account. Separate settings folders can use the
+  same sign-in through the desktop keyring.
   Codex runs one private app-server per active thread. Its process group,
   control group and Fulcrum connection belong to that thread. The adapter
   talks JSON lines over pipes. Codex owns its sessions, Model calls, tools

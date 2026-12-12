@@ -380,7 +380,7 @@ pub(super) fn render_add_wizard(
                     .child(hairline(palette))
                     .child(flat_input_row(
                         "Config folder",
-                        "Separate folder keeps its sign-in and sessions apart.",
+                        crate::state::config_folder_hint(wizard.kind),
                         view.wiz_config_dir_input.clone(),
                         palette,
                     ))

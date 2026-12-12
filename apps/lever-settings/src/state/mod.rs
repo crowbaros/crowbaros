@@ -662,6 +662,14 @@ pub(crate) fn default_accent_for(kind: HarnessKind) -> &'static str {
     kind.default_accent()
 }
 
+pub(crate) fn config_folder_hint(kind: HarnessKind) -> &'static str {
+    if kind.can_share_signin_across_folders() {
+        "Separate folders can still share a sign-in."
+    } else {
+        "Leave blank for this instance's default folder."
+    }
+}
+
 pub(crate) fn state_label(status: &HarnessInstanceStatus) -> String {
     match status.state {
         InstanceState::Off if !status.installed => "Off, not installed".into(),
