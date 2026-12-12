@@ -144,7 +144,8 @@ Harness instances are never passed on Lever's command line.
   `PATH`, switch it on and choose **Sign in**. The terminal equivalent is
   `crowbar-agent login --harness builtin-antigravity`. Substitute your
   instance's ID if it differs. Both run `agy acp --login` with the same
-  folder as a turn.
+  folder as a turn. The CLI lists terminal login in `agy acp --help`.
+  A complete sign-in through Lever still needs verification.
   **Installed** means Lever found the program. Antigravity handles sign-in
   and can still ask for authentication when Lever requests Models.
 - **Antigravity folders.** The built-in uses the CLI's usual folder. Each
@@ -158,6 +159,7 @@ Harness instances are never passed on Lever's command line.
 - **Antigravity modes.** Lever shows only recognized modes from the
   session. Ask first maps to `default`, Accept edits to `accept-edits`,
   Auto to `auto` and Plan to `plan`. The CLI enforces its permission settings.
+  We have yet to verify which actions Auto approves without asking.
   Lever waits for the selected mode before sending a prompt. A separate
   session for writing a title must report Ask first or Lever keeps the
   existing title. New threads inherit Ask first when the global default

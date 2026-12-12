@@ -772,6 +772,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     assert!(!calm_turn_error("Lever is still saving how this thread's last turn ended.").contains("Lever"));
     for auth_err in [
         "HTTP 401 Unauthorized",
+        "Authentication required",
         r#"{"type":"error","error":{"type":"authentication_error","message":"invalid x-api-key"}}"#,
         "API key not valid. Please pass a valid API key.",
     ] {

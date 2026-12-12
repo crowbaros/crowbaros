@@ -96,6 +96,7 @@ fn is_auth_error(lower: &str) -> bool {
         || lower.contains("api key not valid")
         || lower.contains("invalid api key")
         || lower.contains("authentication failed")
+        || lower.contains("authentication required")
 }
 
 /// Computes the composer contents after `Sent` acknowledges `submitted`.
