@@ -20,7 +20,7 @@ fn record(dir: &TempDir, session: &str, path: &str, data: &Value) {
 fn message(from: &str, to: &str, call: &str, name: &str, args: &Value) -> Value {
     json!({
         "id":MESSAGE,"sender":from,"recipient":to,"content":"internal text",
-        "sourceMetadata":{"conversationId":from,"tool":{"conversationId":from,"toolCall":{
+        "timestamp":"2026-01-02T04:05:06.000011Z","sourceMetadata":{"rootConversationId":ROOT,"conversationId":from,"tool":{"conversationId":from,"toolCall":{
             "id":call,"name":name,"argumentsJson":args.to_string(),"thinkingSignature":"internal signature"
         }}}
     })
@@ -72,7 +72,7 @@ fn script(steps: Vec<Value>) -> Value {
 }
 
 fn ask_worker() -> Value {
-    json!({"kind":"ask","id":format!("{OAK}:call_print"),"title":"Print a word",
+    json!({"kind":"ask","id":format!("{OAK}:call_456"),"title":"Print a word",
         "options":[{"kind":"allow_once","optionId":"once","name":"Allow once"},{"kind":"reject_once","optionId":"reject","name":"Deny"}],
         "raw_input":{"CommandLine":"printf oak"},"output":"oak"})
 }
@@ -83,6 +83,18 @@ fn antigravity_links_a_workers_command_and_request_only_to_its_own_row() {
         let dir = TempDir::new();
         let args = json!({"Role":"checker","TypeName":"self","Prompt":"Check the index.\n<shared-selection>internal share</shared-selection>"});
         worker(&dir, OAK, "checker", "invoke_subagent", &args);
+        let stale = "55555555-5555-4555-8555-555555555555";
+        let mut old = message(
+            OAK,
+            ROOT,
+            "call_12",
+            "send_message",
+            &json!({"Recipient":ROOT,"Message":"stale"}),
+        );
+        old["id"] = json!(stale);
+        old["content"] = json!("stale");
+        old["timestamp"] = json!("2026-01-02T04:05:05.000000Z");
+        record(&dir, ROOT, &format!("messages/{stale}.json"), &old);
         let mut steps = launch("invoke_subagent", &args);
         steps.push(ask_worker());
         steps.push(json!({"kind":"text","text":"Finished."}));
@@ -108,11 +120,12 @@ fn antigravity_links_a_workers_command_and_request_only_to_its_own_row() {
             let mut report = message(
                 OAK,
                 ROOT,
-                "call_reply",
+                "call_678",
                 "send_message",
                 &json!({"Recipient":ROOT,"Message":"Clear."}),
             );
             report["content"] = json!("Clear.");
+            report["timestamp"] = json!("2026-01-02T04:05:08.000011Z");
             record(&dir, ROOT, &format!("messages/{MESSAGE}.json"), &report);
             json!({"op":"answer","thread":thread,"request":req["request"],"answer":"once"})
         };
@@ -145,7 +158,7 @@ fn antigravity_links_a_workers_command_and_request_only_to_its_own_row() {
             assert_eq!(turn["subagents"][0]["acts"][0]["state"], "done");
             assert_eq!(turn["requests"][0]["answer"], "once");
         }
-        for hidden in [ROOT, OAK, CALL, "internal"] {
+        for hidden in [ROOT, OAK, CALL, "internal", "stale"] {
             assert!(!json!([req, waiting, events, saved]).to_string().contains(hidden));
         }
         let (_, turn) = send(&mut peer, Some(&thread), "again");
@@ -210,4 +223,99 @@ fn antigravity_matches_swarm_reports_to_the_worker_in_a_batch() {
     }
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_keeps_unverified_commands_on_the_parent_and_still_asks() {
+    for fault in [
+        "old_version",
+        "other_server",
+        "wrong_root",
+        "wrong_args",
+        "wrong_id",
+        "other_profile",
+        "ambiguous",
+        "link",
+        "hard_link",
+        "too_large",
+        "failed",
+        "reused",
+        "other_kind",
+        "mcp",
+        "partial_conflict",
+        "no_start",
+    ] {
+        let dir = TempDir::new();
+        let args = json!({"Role":"checker","TypeName":"self","Prompt":"Check."});
+        let name = "invoke_subagent";
+        worker(&dir, OAK, "checker", name, &args);
+        let mut steps = launch(name, &args);
+        let file = generated(&dir, OAK).join(format!("messages/{MESSAGE}.json"));
+        let other = dir.0.join("another-profile.json");
+        let mut msg = message(ROOT, OAK, CALL, name, &args);
+        match fault {
+            "wrong_root" => msg["sourceMetadata"]["rootConversationId"] = json!(PINE),
+            "wrong_args" => msg["sourceMetadata"]["tool"]["toolCall"]["argumentsJson"] = json!("{}"),
+            "wrong_id" => msg["id"] = json!(PINE),
+            "other_profile" => {
+                std::fs::rename(generated(&dir, OAK), dir.0.join("different")).unwrap();
+            }
+            "ambiguous" => worker(&dir, PINE, "checker", name, &args),
+            "link" => {
+                std::fs::rename(&file, &other).unwrap();
+                std::os::unix::fs::symlink(&other, &file).unwrap();
+            }
+            "hard_link" => std::fs::hard_link(&file, &other).unwrap(),
+            "too_large" => msg["content"] = json!("x".repeat(140 * 1024)),
+            "failed" | "reused" | "partial_conflict" => {
+                let mut middle = steps[2].clone();
+                match fault {
+                    "failed" => middle["update"]["status"] = json!("failed"),
+                    "reused" => middle = steps[1].clone(),
+                    _ => {
+                        middle["update"] = json!({"sessionUpdate":"tool_call_update","toolCallId":CALL,"name":"other"})
+                    }
+                }
+                steps.insert(2, middle);
+            }
+            "other_kind" => steps[1]["update"]["kind"] = json!("execute"),
+            "mcp" => steps[2]["update"]["_meta"] = json!({"is_mcp_tool_call":true}),
+            "no_start" => {
+                steps.remove(1);
+            }
+            _ => {}
+        }
+        if matches!(fault, "wrong_root" | "wrong_args" | "wrong_id" | "too_large") {
+            record(&dir, OAK, &format!("messages/{MESSAGE}.json"), &msg);
+        }
+        steps.push(ask_worker());
+        let mut setup = script(steps);
+        if fault == "old_version" {
+            setup["agent_info"]["version"] = json!("1.4.9");
+        }
+        if fault == "other_server" {
+            setup["agent_info"]["name"] = json!("Example");
+        }
+        let (mut lever, mut peer, thread) = start(&dir, &setup);
+        let req = read_until(&mut peer, |f| f["event"] == "request");
+        assert!(req["subagent"].is_null(), "{fault}");
+        assert_eq!(req["detail"], "printf oak");
+        assert_eq!(
+            ask_lever(
+                &mut peer,
+                json!({"op":"answer","thread":thread,"request":req["request"],"answer":"no"})
+            )["reply"],
+            "ok"
+        );
+        let _ = turn_events(&mut peer, &thread, 1);
+        let saved = resume(&mut peer, &thread);
+        assert!(
+            saved["turns"][0]["subagents"].as_array().is_none_or(Vec::is_empty),
+            "{fault}"
+        );
+        assert_eq!(saved["turns"][0]["requests"][0]["answer"], "no");
+        assert!(!saved.to_string().contains("internal"));
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
 }
