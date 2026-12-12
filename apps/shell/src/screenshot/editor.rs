@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: MIT
+use std::sync::Arc;
+
+use crowbar_ui::TextInput;
+use gpui::Entity;
+use tiny_skia::{Point, Rect};
+
+use super::document::{Arrow, Document, Mark, Picture, Shape};
+use crate::capture::PixelRect;
+
+pub(super) const COLORS: [u32; 8] = [
+    0xff375f, 0xff9f0a, 0xffd60a, 0x30d158, 0x0a84ff, 0xbf5af2, 0x000000, 0xffffff,
+];
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum Tool {
+    Select,
+    Arrow,
+    Line,
+    Pen,
+    Highlighter,
+    Number,
+    Rectangle,
+    Ellipse,
+    Spotlight,
+    Redact,
+    Text,
+    Crop,
+    Sample,
+}
+
+pub(super) const TOOLS: [(Tool, &str, &str); 13] = [
+    (Tool::Select, "Select", "v"),
+    (Tool::Arrow, "Arrow", "a"),
+    (Tool::Line, "Line", "l"),
+    (Tool::Pen, "Pen", "f"),
+    (Tool::Highlighter, "Highlight", "h"),
+    (Tool::Number, "Number", "c"),
+    (Tool::Rectangle, "Rectangle", "r"),
+    (Tool::Ellipse, "Ellipse", "e"),
+    (Tool::Spotlight, "Spotlight", "s"),
+    (Tool::Redact, "Redact", "d"),
+    (Tool::Text, "Text", "t"),
+    (Tool::Crop, "Crop", "x"),
+    (Tool::Sample, "Sample", "i"),
+];
+
+pub(super) struct Label {
+    pub input: Entity<TextInput>,
+    pub point: Point,
+    pub index: Option<usize>,
+}
+
+#[derive(Clone, Copy)]
+pub(super) struct Viewport {
+    pub origin: Point,
+    pub scale: f32,
+    pub crop: PixelRect,
+}
+
+pub(super) fn times(mut v: Point, factor: f32) -> Point {
+    v.scale(factor);
+    v
+}
+
+impl Viewport {
+    pub(super) fn image(self, position: Point) -> Point {
+        let distance = times(position - self.origin, self.scale.recip());
+        Point::from_xy(self.crop.x as f32 + distance.x, self.crop.y as f32 + distance.y)
+    }
+
+    pub(super) fn screen(self, p: Point) -> Point {
+        self.origin + times(p - Point::from_xy(self.crop.x as f32, self.crop.y as f32), self.scale)
+    }
+
+    pub(super) fn size(self) -> Point {
+        times(
+            Point::from_xy(self.crop.width as f32, self.crop.height as f32),
+            self.scale,
+        )
+    }
+
+    pub(super) fn contains(self, pos: Point) -> bool {
+        let p = pos - self.origin;
+        let size = self.size();
+        (0.0..size.x).contains(&p.x) && (0.0..size.y).contains(&p.y)
+    }
+}
+
+enum Drag {
+    Draw,
+    Move(usize),
+    Resize { index: usize, origin: Point },
+    Endpoint { index: usize, start: bool },
+    Crop,
+    Pan(Point),
+}
+
+struct Gesture {
+    kind: Drag,
+    start: Point,
+    end: Point,
+    draft: Picture,
+}
+
+pub(super) struct Editor {
+    pub document: Document,
+    pub tool: Tool,
+    pub selected: Option<usize>,
+    pub color: u32,
+    pub width: f32,
+    pub arrow: Arrow,
+    pub filled: bool,
+    pub pill: bool,
+    pub label: Option<Label>,
+    pub zoom: f32,
+    pub pan: Point,
+    gesture: Option<Gesture>,
+}
+
+impl Editor {
+    pub(super) fn new(document: Document) -> Self {
+        Self {
+            document,
+            tool: Tool::Select,
+            selected: None,
+            color: COLORS[0],
+            width: 4.,
+            arrow: Arrow::Standard,
+            filled: false,
+            pill: true,
+            label: None,
+            zoom: 1.,
+            pan: Point::zero(),
+            gesture: None,
+        }
+    }
+
+    pub(super) fn picture(&self) -> &Picture {
+        self.gesture.as_ref().map_or(&self.document.picture, |g| &g.draft)
+    }
+
+    pub(super) fn viewport(&self, window: Point) -> Viewport {
+        let crop = self.document.picture.crop;
+        let size = Point::from_xy(crop.width as f32, crop.height as f32);
+        let area = Point::from_xy((window.x - 48.).max(1.), (window.y - 176.).max(1.));
+        let scale = (area.x / size.x).min(area.y / size.y).min(2.) * self.zoom;
+        let drawn = times(size, scale);
+        let limit = times(drawn + area, 0.5) - Point::from_xy(32., 32.);
+        let pan = Point::from_xy(
+            self.pan.x.clamp(-limit.x.max(0.), limit.x.max(0.)),
+            self.pan.y.clamp(-limit.y.max(0.), limit.y.max(0.)),
+        );
+        let origin = times(window - drawn, 0.5) + pan;
+        Viewport { origin, scale, crop }
+    }
+
+    pub(super) fn zoom_at(&mut self, window: Point, at: Point, factor: f32) {
+        let before = self.viewport(window).image(at);
+        self.zoom = (self.zoom * factor).clamp(0.25, 16.);
+        self.pan += at - self.viewport(window).screen(before);
+    }
+
+    pub(super) fn fit(&mut self) {
+        self.zoom = 1.;
+        self.pan = Point::zero();
+    }
+
+    pub(super) fn choose(&mut self, tool: Tool) {
+        if tool == self.tool {
+            match tool {
+                Tool::Arrow => {
+                    self.arrow = match self.arrow {
+                        Arrow::Standard => Arrow::Pointed,
+                        Arrow::Pointed => Arrow::Curved,
+                        Arrow::Curved => Arrow::Double,
+                        Arrow::Double => Arrow::Standard,
+                    }
+                }
+                Tool::Rectangle | Tool::Ellipse => self.filled = !self.filled,
+                Tool::Text => self.pill = !self.pill,
+                _ => {}
+            }
+        }
+        self.tool = tool;
+        self.selected = None;
+        self.gesture = None;
+    }
+
+    pub(super) fn color(&mut self, color: u32) {
+        self.color = color;
+        if let Some(index) = self.selected {
+            let mut picture = self.document.picture.clone();
+            if picture.layers[index].color != color {
+                picture.layers[index].color = color;
+                self.document.commit(picture);
+            }
+        }
+    }
+
+    pub(super) fn change_size(&mut self, up: bool) {
+        if let Some(index) = self.selected {
+            let mut picture = self.document.picture.clone();
+            let mark = &mut picture.layers[index];
+            let Some(rect) = mark.bounds() else { return };
+            let center = Point::from_xy(rect.left().midpoint(rect.right()), rect.top().midpoint(rect.bottom()));
+            let factor = if up { 1.1 } else { 1. / 1.1 };
+            if (up && rect.width().max(rect.height()) < 32_768.) || (!up && rect.width().max(rect.height()) > 3.) {
+                mark.scale(center, Point::from_xy(factor, factor));
+                self.document.commit(picture);
+            }
+        } else {
+            self.width = (self.width + if up { 1. } else { -1. }).clamp(1., 24.);
+        }
+    }
+
+    pub(super) fn delete(&mut self) {
+        if let Some(index) = self.selected.take() {
+            let mut picture = self.document.picture.clone();
+            picture.layers.remove(index);
+            self.document.commit(picture);
+        }
+    }
+
+    pub(super) fn nudge(&mut self, delta: Point, duplicate: bool) {
+        if let Some(index) = self.selected {
+            let mut picture = self.document.picture.clone();
+            let mut layer = picture.layers[index].clone();
+            layer.translate(delta);
+            if duplicate {
+                self.selected = Some(picture.layers.len());
+                picture.layers.push(layer);
+            } else {
+                picture.layers[index] = layer;
+            }
+            self.document.commit(picture);
+        } else if !duplicate {
+            self.pan += delta;
+        }
+    }
+
+    pub(super) fn history(&mut self, redo: bool) {
+        self.gesture = None;
+        self.selected = None;
+        let crop = self.document.picture.crop;
+        if redo {
+            self.document.redo();
+        } else {
+            self.document.undo();
+        }
+        if self.document.picture.crop != crop {
+            self.fit();
+        }
+    }
+
+    pub(super) fn handles(&self) -> Vec<Point> {
+        let Some(mark) = self.selected.and_then(|idx| self.picture().layers.get(idx)) else {
+            return Vec::new();
+        };
+        if matches!(mark.shape, Shape::Line | Shape::Arrow(_)) {
+            return vec![mark.start, mark.end];
+        }
+        let Some(r) = mark.bounds() else { return Vec::new() };
+        vec![
+            Point::from_xy(r.left(), r.top()),
+            Point::from_xy(r.right(), r.bottom()),
+            Point::from_xy(r.right(), r.top()),
+            Point::from_xy(r.left(), r.bottom()),
+        ]
+    }
+
+    fn handle_at(&self, point: Point, tolerance: f32) -> Option<Drag> {
+        let index = self.selected?;
+        let handles = self.handles();
+        let which = handles.iter().position(|handle| point.distance(*handle) <= tolerance)?;
+        Some(if handles.len() == 2 {
+            Drag::Endpoint {
+                index,
+                start: which == 0,
+            }
+        } else {
+            Drag::Resize {
+                index,
+                origin: handles[which ^ 1],
+            }
+        })
+    }
+
+    pub(super) fn begin(&mut self, point: Point, tolerance: f32) {
+        let mut draft = self.document.picture.clone();
+        let kind = match self.tool {
+            Tool::Select => {
+                if let Some(drag) = self.handle_at(point, tolerance) {
+                    drag
+                } else {
+                    self.selected = draft.hit(point, tolerance);
+                    let Some(index) = self.selected else { return };
+                    self.color = draft.layers[index].color;
+                    Drag::Move(index)
+                }
+            }
+            Tool::Crop => Drag::Crop,
+            Tool::Sample => {
+                if let Some(pixel) = draft.source.get_pixel_checked(point.x as u32, point.y as u32) {
+                    let [r, g, b, _] = pixel.0;
+                    self.color = u32::from_be_bytes([0, r, g, b]);
+                }
+                self.choose(Tool::Select);
+                return;
+            }
+            Tool::Text => return,
+            tool => {
+                let shape = match tool {
+                    Tool::Line => Shape::Line,
+                    Tool::Arrow => Shape::Arrow(self.arrow),
+                    Tool::Pen => Shape::Pen(Arc::new(vec![point])),
+                    Tool::Highlighter => Shape::Highlighter(Arc::new(vec![point])),
+                    Tool::Rectangle => Shape::Rectangle { filled: self.filled },
+                    Tool::Ellipse => Shape::Ellipse { filled: self.filled },
+                    Tool::Redact => Shape::Redact,
+                    Tool::Spotlight => Shape::Spotlight,
+                    Tool::Number => Shape::Number(draft.next_number()),
+                    _ => return,
+                };
+                draft.layers.push(Mark {
+                    shape,
+                    start: point,
+                    end: point,
+                    color: self.color,
+                    width: self.width,
+                });
+                Drag::Draw
+            }
+        };
+        self.gesture = Some(Gesture {
+            kind,
+            start: point,
+            end: point,
+            draft,
+        });
+    }
+
+    pub(super) fn pan_from(&mut self, position: Point) {
+        self.gesture = Some(Gesture {
+            kind: Drag::Pan(self.pan),
+            start: position,
+            end: position,
+            draft: self.document.picture.clone(),
+        });
+    }
+
+    pub(super) fn dragging(&self) -> bool {
+        self.gesture.is_some()
+    }
+
+    pub(super) fn panning(&self) -> bool {
+        matches!(self.gesture.as_ref().map(|g| &g.kind), Some(Drag::Pan(_)))
+    }
+
+    pub(super) fn crop_box(&self) -> Option<Rect> {
+        let gesture = self.gesture.as_ref()?;
+        if !matches!(gesture.kind, Drag::Crop) {
+            return None;
+        }
+        super::document::between(gesture.start, gesture.end)
+    }
+
+    pub(super) fn motion(&mut self, point: Point, shift: bool, alt: bool) -> bool {
+        let Some(g) = &mut self.gesture else { return false };
+        g.end = point;
+        match g.kind {
+            Drag::Pan(origin) => {
+                self.pan = origin + point - g.start;
+                return false;
+            }
+            Drag::Crop => return false,
+            Drag::Draw => {
+                if let Some(layer) = g.draft.layers.last_mut() {
+                    layer.start = g.start;
+                    layer.set_end(point, shift, alt);
+                }
+            }
+            Drag::Move(index) => {
+                let mut layer = self.document.picture.layers[index].clone();
+                layer.translate(point - g.start);
+                g.draft.layers[index] = layer;
+            }
+            Drag::Resize { index, origin } => {
+                let mut layer = self.document.picture.layers[index].clone();
+                let start = g.start - origin;
+                let end = point - origin;
+                let ratio = |a: f32, b: f32| if a.abs() < 1. { 1. } else { (b / a).clamp(0.05, 32.) };
+                let mut factor = Point::from_xy(ratio(start.x, end.x), ratio(start.y, end.y));
+                if shift || matches!(layer.shape, Shape::Number(_) | Shape::Text { .. }) {
+                    factor.y = factor.x;
+                }
+                layer.scale(origin, factor);
+                g.draft.layers[index] = layer;
+            }
+            Drag::Endpoint { index, start } => {
+                if start {
+                    g.draft.layers[index].start = point;
+                } else {
+                    g.draft.layers[index].end = point;
+                }
+            }
+        }
+        true
+    }
+
+    pub(super) fn finish(&mut self) {
+        let Some(mut g) = self.gesture.take() else { return };
+        match g.kind {
+            Drag::Pan(_) => return,
+            Drag::Crop => {
+                let Some(crop) = g.draft.recrop(g.start, g.end) else {
+                    return;
+                };
+                if crop == g.draft.crop {
+                    return;
+                }
+                g.draft.crop = crop;
+                self.fit();
+                self.choose(Tool::Select);
+            }
+            Drag::Draw => {
+                if !g.draft.layers.last().is_some_and(Mark::drawable) {
+                    return;
+                }
+                self.choose(Tool::Select);
+            }
+            _ if g.draft.layers == self.document.picture.layers => return,
+            _ => {}
+        }
+        self.document.commit(g.draft);
+    }
+
+    pub(super) fn cancel(&mut self) {
+        if let Some(Gesture {
+            kind: Drag::Pan(origin),
+            ..
+        }) = self.gesture.take()
+        {
+            self.pan = origin;
+        }
+        self.choose(Tool::Select);
+    }
+}

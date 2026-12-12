@@ -2,9 +2,10 @@
 //! Select pixels from the same frozen output the screenshot overlay shows.
 
 use image::{ExtendedColorType, GenericImageView, ImageEncoder, ImageResult, RgbaImage, codecs::png::PngEncoder};
+use std::sync::Arc;
 
 /// Positions are in logical pixels relative to this output's top-left corner.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) enum Selection {
     Region {
         start: (f64, f64),
@@ -17,6 +18,12 @@ pub(crate) enum Selection {
     Display,
 }
 
+pub(crate) struct LastRegion {
+    pub(crate) output: String,
+    pub(crate) size: (i32, i32),
+    pub(crate) selection: Selection,
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) struct PixelRect {
     pub(crate) x: u32,
@@ -27,15 +34,19 @@ pub(crate) struct PixelRect {
 
 /// A single capture in display orientation, taken before opening the overlay.
 pub(crate) struct FrozenOutput {
-    frame: RgbaImage,
+    frame: Arc<RgbaImage>,
     logical_size: (f64, f64),
 }
 
 impl FrozenOutput {
     pub(crate) fn new(frame: RgbaImage, logical_size: (f64, f64)) -> Option<Self> {
         let (w, h) = logical_size;
-        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && frame.width() > 0 && frame.height() > 0)
-            .then_some(Self { frame, logical_size })
+        (w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0 && frame.width() > 0 && frame.height() > 0).then_some(
+            Self {
+                frame: Arc::new(frame),
+                logical_size,
+            },
+        )
     }
 
     /// Shared by the live dimension label and final crop. Include partially
@@ -59,21 +70,22 @@ impl FrozenOutput {
         Some(PixelRect { x, y, width, height })
     }
 
-    /// Encode once so the clipboard and saved file can use identical bytes.
-    pub(crate) fn png(&self, selection: Selection) -> ImageResult<Option<Vec<u8>>> {
-        let Some(rect) = self.pixel_rect(selection) else {
-            return Ok(None);
-        };
-        let mut png = Vec::new();
-        let encoder = PngEncoder::new(&mut png);
+    pub(crate) fn pixels(&self, selection: Selection) -> Option<Arc<RgbaImage>> {
+        let rect = self.pixel_rect(selection)?;
         if (rect.width, rect.height) == self.frame.dimensions() {
-            encoder.write_image(self.frame.as_raw(), rect.width, rect.height, ExtendedColorType::Rgba8)?;
+            Some(self.frame.clone())
         } else {
-            let crop = self.frame.view(rect.x, rect.y, rect.width, rect.height).to_image();
-            encoder.write_image(crop.as_raw(), rect.width, rect.height, ExtendedColorType::Rgba8)?;
+            Some(Arc::new(
+                self.frame.view(rect.x, rect.y, rect.width, rect.height).to_image(),
+            ))
         }
-        Ok(Some(png))
     }
+}
+
+pub(crate) fn png(image: &RgbaImage) -> ImageResult<Vec<u8>> {
+    let mut png = Vec::new();
+    PngEncoder::new(&mut png).write_image(image.as_raw(), image.width(), image.height(), ExtendedColorType::Rgba8)?;
+    Ok(png)
 }
 
 fn pixel_span(a: f64, b: f64, logical_extent: f64, pixels: u32) -> Option<(u32, u32)> {
@@ -102,7 +114,7 @@ mod tests {
     }
 
     fn decoded(selection: Selection) -> RgbaImage {
-        let png = output().png(selection).unwrap().unwrap();
+        let png = png(&output().pixels(selection).unwrap()).unwrap();
         image::load_from_memory_with_format(&png, ImageFormat::Png)
             .unwrap()
             .into_rgba8()
@@ -141,7 +153,7 @@ mod tests {
 
     #[test]
     fn display_preserves_every_pixel() {
-        assert_eq!(decoded(Selection::Display), output().frame);
+        assert_eq!(decoded(Selection::Display), *output().frame);
     }
 
     #[test]
@@ -151,7 +163,7 @@ mod tests {
             ((9.0, 4.0), (12.0, 5.0)),
             ((f64::NAN, 0.0), (1.0, 1.0)),
         ] {
-            assert!(output().png(Selection::Region { start, end }).unwrap().is_none());
+            assert!(output().pixels(Selection::Region { start, end }).is_none());
         }
     }
 }

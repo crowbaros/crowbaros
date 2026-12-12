@@ -673,10 +673,10 @@ mod tests {
     };
     use std::time::{Duration, Instant};
 
-    struct TempSocketDir(PathBuf);
+    pub(super) struct TempSocketDir(PathBuf);
 
     impl TempSocketDir {
-        fn new(prefix: &str) -> (Self, PathBuf) {
+        pub(super) fn new(prefix: &str) -> (Self, PathBuf) {
             static NEXT: AtomicU32 = AtomicU32::new(0);
             let dir = PathBuf::from("/tmp").join(format!(
                 "crowbaros-shell-{prefix}-{}-{}",
@@ -695,7 +695,7 @@ mod tests {
         }
     }
 
-    fn test_model(launcher_client: LauncherClient, cx: &mut gpui::TestAppContext) -> Entity<Model> {
+    pub(super) fn test_model(launcher_client: LauncherClient, cx: &mut gpui::TestAppContext) -> Entity<Model> {
         let (tx, _rx) = events::channel();
         let controller = AgentController::new(false);
         let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
