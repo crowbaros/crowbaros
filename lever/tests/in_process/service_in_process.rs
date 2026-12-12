@@ -12691,6 +12691,98 @@ fn a_cancelled_capture_send_leaves_nothing_a_threads_message_could_lift_a_stop_w
     drop(fulcrum);
 }
 
+fn thread_send_after_stop(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, String) {
+    let (mut svc, handle, mut log, db_path) = build_service(dir, full_capabilities(), None);
+    let out = svc.handle_request(1, true, false, &json!({"op":"send", "text":"first"}), &mut log);
+    let tid = out.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "session", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, &tid, 1);
+    stop_with_hourly_wait(&mut svc, &mut log, &db_path, &tid);
+    let sender = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: Some(1),
+    };
+    let send = json!({"op":"send", "thread":tid, "text":"from a thread"});
+    let reply = svc
+        .handle_request_from(2, true, false, Some(sender), &send, &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(reply["reply"], "sent", "{reply}");
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+    (svc, handle, log, tid)
+}
+
+#[test]
+fn a_threads_message_cannot_release_the_hold_on_harness_requests() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, tid) = thread_send_after_stop(&dir);
+    handle.push_event(HarnessEvent::PermissionRequested {
+        thread_id: tid,
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle: 42,
+        harness_call_id: "call-perm".into(),
+        kind: Some("command".into()),
+        title: "Run tests".into(),
+        detail: None,
+        path: None,
+        answers: vec![("once".into(), "Allow once".into())],
+        questions: Vec::new(),
+    });
+    let effects = svc.on_harness_readable(&mut log);
+    assert!(!effects.broadcasts.iter().any(|b| b.message["event"] == "request"));
+    assert!(handle.take_calls().iter().any(|c| matches!(
+        c,
+        RecordedCall::AnswerPermission {
+            handle: 42,
+            answer: None
+        }
+    )));
+}
+
+#[test]
+fn only_an_accepted_message_from_the_person_lifts_a_hold_when_steering() {
+    for taken in [true, false] {
+        for stopped in [false, true] {
+            let dir = TempDir::new();
+            let (mut svc, handle, mut log, tid) = thread_send_after_stop(&dir);
+            let send = json!({"op":"send","thread":tid,"text":"continue"});
+            let sender = crowbar_lever::channel::PeerProcess {
+                pid: std::process::id(),
+                start_time: Some(1),
+            };
+            for peer in [Some(sender), None] {
+                let out = svc.handle_request_from(3, true, false, peer, &send, &mut log);
+                assert!(out.reply.is_none());
+                let steer = handle
+                    .take_calls()
+                    .into_iter()
+                    .find_map(|c| match c {
+                        RecordedCall::Steer { steer, .. } => Some(steer),
+                        _ => None,
+                    })
+                    .expect("steer");
+                assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+                if stopped && peer.is_none() {
+                    svc.handle_request(1, true, false, &json!({"op":"stop","thread":tid}), &mut log);
+                }
+                let accepted = taken || peer.is_some();
+                handle.push_event(HarnessEvent::SteerAnswered {
+                    steer,
+                    taken: if accepted { Ok(()) } else { Err("busy".into()) },
+                });
+                let effects = svc.on_harness_readable(&mut log);
+                let reply = effects.replies.iter().find(|r| r.peer_id == 3).unwrap();
+                assert_eq!(reply.message["reply"], if accepted { "steered" } else { "queued" });
+                assert_eq!(
+                    first_wait_held(&mut svc, &mut log).is_null(),
+                    peer.is_none() && !stopped
+                );
+            }
+        }
+    }
+}
+
 #[test]
 fn a_send_that_waits_for_history_and_then_a_capture_keeps_the_original_caller() {
     let dir = TempDir::new();
