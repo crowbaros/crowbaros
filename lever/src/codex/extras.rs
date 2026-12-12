@@ -27,6 +27,78 @@ pub(super) enum SettingsChange {
 }
 
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+enum StepStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+#[derive(Deserialize)]
+struct Step {
+    step: String,
+    status: StepStatus,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Plan {
+    turn_id: String,
+    explanation: Option<String>,
+    plan: Vec<Step>,
+}
+
+pub(super) fn plan_update(thread: &str, sid: &str, child: bool, params: &Value) -> Option<HarnessEvent> {
+    let Plan {
+        turn_id,
+        explanation,
+        plan,
+    } = Plan::deserialize(params).ok()?;
+    let total = plan.len();
+    let mut complete = 0;
+    let mut lines = explanation.into_iter().collect::<Vec<_>>();
+    for step in plan {
+        let status = match step.status {
+            StepStatus::Pending => "Pending",
+            StepStatus::InProgress => "Working",
+            StepStatus::Completed => {
+                complete += 1;
+                "Done"
+            }
+        };
+        lines.push(format!("{status} · {}", step.step));
+    }
+    let thread_id = thread.to_string();
+    let harness_call_id = format!("plan:{turn_id}");
+    let title = Some(format!("Plan · {complete} of {total} complete"));
+    let detail = Some(lines.join("\n").chars().take(16384).collect());
+    let state = Some(if complete == total { "done" } else { "working" }.into());
+    let kind = Some("plan".into());
+    Some(if child {
+        HarnessEvent::SubagentAct {
+            thread_id,
+            harness_subagent_id: sid.into(),
+            subagent_title: None,
+            harness_call_id,
+            kind,
+            title,
+            state,
+            detail,
+        }
+    } else {
+        HarnessEvent::Act {
+            thread_id,
+            harness_call_id,
+            is_new: true,
+            kind,
+            title,
+            state,
+            detail,
+        }
+    })
+}
+
+#[derive(Deserialize)]
 struct Skill {
     name: String,
     path: String,
@@ -84,11 +156,17 @@ impl Extras {
         self.limits = None;
     }
 
+    pub(super) fn select_model(&mut self, model: Option<&str>) {
+        self.model = model.map(str::to_owned);
+    }
+
     pub(super) fn observe(&mut self, method: &str, payload: &Value, thread_id: Option<&str>) -> Option<HarnessEvent> {
         match method {
             "config/read" => {
                 let config = &payload["config"];
-                if let Some(model) = config["model"].as_str() {
+                if (thread_id.is_none() || self.model.is_none())
+                    && let Some(model) = config["model"].as_str()
+                {
                     self.model = Some(model.to_owned());
                 }
                 self.tier = config["service_tier"].as_str().map(str::to_owned);
@@ -198,7 +276,10 @@ impl Extras {
         }
         matches!(
             method,
-            "thread/start"
+            "skills/list"
+                | "collaborationMode/list"
+                | "account/rateLimits/read"
+                | "thread/start"
                 | "thread/resume"
                 | "thread/settings/updated"
                 | "thread/tokenUsage/updated"
@@ -385,6 +466,50 @@ fn toggle(arg: &str, current: bool, command: &str) -> Result<bool, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn successful_probes_publish_each_control_without_waiting_on_limits() {
+        let mut extras = Extras::default();
+        let skill = json!({"data":[{"skills":[{"name":"check","path":"SKILL.md","enabled":true}]}]});
+        let modes = json!({"data":[{"mode":"plan"},{"mode":"default"}]});
+        for (method, payload, expected) in [
+            ("skills/list", skill, CommandKind::Skill),
+            ("collaborationMode/list", modes, CommandKind::Planning),
+        ] {
+            let Some(HarnessEvent::Commands { commands, .. }) = extras.observe(method, &payload, None) else {
+                panic!("expected commands from {method}")
+            };
+            assert!(commands.iter().any(|command| command.kind == expected));
+        }
+    }
+
+    #[test]
+    fn child_plans_show_only_normalized_steps_and_explanation() {
+        let mut params = json!({"threadId":"child","turnId":"native","explanation":"Next steps","plan":[
+            {"step":"Read","status":"completed"},
+            {"step":"Check","status":"inProgress"},
+            {"step":"Report","status":"pending"}
+        ]});
+        let Some(HarnessEvent::SubagentAct {
+            harness_subagent_id,
+            title,
+            state,
+            detail,
+            ..
+        }) = plan_update("local", "child", true, &params)
+        else {
+            panic!("expected child plan")
+        };
+        assert_eq!(harness_subagent_id, "child");
+        assert_eq!(title.as_deref(), Some("Plan · 1 of 3 complete"));
+        assert_eq!(state.as_deref(), Some("working"));
+        assert_eq!(
+            detail.as_deref(),
+            Some("Next steps\nDone · Read\nWorking · Check\nPending · Report")
+        );
+        params["plan"][1]["status"] = json!("unknown");
+        assert!(plan_update("local", "child", true, &params).is_none());
+    }
 
     #[test]
     fn limits_use_the_signed_in_accounts_windows_and_context_uses_only_the_latest_turn() {
