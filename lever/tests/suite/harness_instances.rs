@@ -1664,6 +1664,83 @@ fn an_empty_catalog_names_the_target_on_a_failed_first_turn_and_a_cached_refusal
     assert_eq!(lever.wait().code(), Some(0));
 }
 
+#[test]
+fn antigravity_names_worker_launches_and_board_actions_without_claiming_the_workers_finished() {
+    let dir = TempDir::new();
+    let mut steps = vec![json!({"kind":"title","title":"Two checks"})];
+    for (id, name, input) in [
+        (
+            "launch-one",
+            "invoke_subagent",
+            json!({"Role":"checker","TypeName":"self","Prompt":"Check the outline."}),
+        ),
+        (
+            "launch-two",
+            "swarm",
+            json!({
+                "action":"add","name":"cedar","brief":"Check the table.\n<shared-selection>private text</shared-selection>",
+                "internal":"private field"
+            }),
+        ),
+        ("post", "post_message", json!({"text":"Ready."})),
+        ("read", "read_board", json!({"since":1})),
+        ("wait", "swarm_wait", json!({"mentions_only":true})),
+        ("check", "swarm", json!({"action":"status"})),
+        ("end", "swarm", json!({"action":"kill","name":"cedar"})),
+    ] {
+        for (update, status) in [("tool_call", "in_progress"), ("tool_call_update", "completed")] {
+            steps.push(json!({"kind":"unknown","update":{
+                "sessionUpdate":update,"toolCallId":id,"kind":"other","name":name,
+                "title":format!("Run {name}"),"rawInput":input,"status":status
+            }}));
+        }
+    }
+    steps.push(json!({"kind":"text","text":"Ready."}));
+    let script = write_script(
+        &dir.0,
+        &json!({"modes":true,"mode_values":["default"],"turns":[{"steps":steps}]}),
+    );
+    let mut lever = start_antigravity_stub(&dir, &script);
+    let mut peer = handshake(&lever.person);
+    let sent = ask_lever(&mut peer, json!({"op":"send","instance":"work","text":"Check both."}));
+    let thread = sent["thread"].as_str().unwrap();
+    let events = turn_events(&mut peer, thread, 1);
+    let record = resume(&mut peer, thread);
+    let turn = &record["turns"][0];
+    assert_eq!(turn["answer"], "Ready.");
+    let expected = [
+        "Start subagent · checker",
+        "Add Swarm worker · cedar",
+        "Post to the Swarm board",
+        "Read the Swarm board",
+        "Wait for the Swarm board",
+        "Check Swarm status",
+        "Stop Swarm worker · cedar",
+    ];
+    let acts = turn["acts"].as_array().unwrap();
+    assert_eq!(acts.len(), expected.len());
+    for (act, title) in acts.iter().zip(expected) {
+        assert_eq!(act["title"], title);
+        assert_eq!(act["state"], "done");
+        for state in ["working", "done"] {
+            assert!(
+                events
+                    .iter()
+                    .any(|e| e["event"] == "act" && e["title"] == title && e["state"] == state)
+            );
+        }
+    }
+    assert_eq!(acts[0]["detail"], "Check the outline.");
+    assert_eq!(acts[1]["detail"], "Check the table.");
+    assert!(!events.iter().any(|e| e["event"] == "subagent"));
+    for hidden in ["private", "launch-one", "launch-two"] {
+        assert!(!record.to_string().contains(hidden));
+        assert!(!json!(events).to_string().contains(hidden));
+    }
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
 fn prompt_steering_script() -> Value {
     json!({
         "agent_info":{"name":"Antigravity ACP Server","version":"1.5.29"},

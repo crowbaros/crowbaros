@@ -198,6 +198,61 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn replay_describes_native_workers_and_keeps_tool_output_and_other_tools_intact() {
+        let dialect = AntigravityDialect::default();
+        let mut history = acp::testing::HistoryBuilder::new();
+        let add = json!({
+            "sessionUpdate":"tool_call","kind":"other","name":"swarm","title":"Run swarm",
+            "rawInput":{"action":"add","name":"cedar","count":2,"brief":"Check both files."},
+            "status":"completed"
+        });
+        for (id, fields) in [
+            ("batch", json!({})),
+            ("mcp", json!({"_meta":{"is_mcp_tool_call":true}})),
+            ("command", json!({"kind":"execute"})),
+            ("alias", json!({"name":"something_else"})),
+            ("custom", json!({"title":"Prepare the checks"})),
+            (
+                "failure",
+                json!({"status":"failed","content":[{"type":"content","content":{"type":"text","text":"No slots."}}]}),
+            ),
+            (
+                "invalid",
+                json!({"rawInput":{"action":"add","name":"bad\nname","brief":"<shared-tree>private</shared-tree>"}}),
+            ),
+            ("share", json!({"title":"Read clipboard","rawOutput":"private"})),
+        ] {
+            let mut update = add.clone();
+            update["toolCallId"] = json!(id);
+            update
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            history.push_update(&update, &dialect);
+        }
+        history.push_update(
+            &json!({"sessionUpdate":"tool_call_update","toolCallId":"batch","status":"completed"}),
+            &dialect,
+        );
+        let (record, _, children) = history.finish(None, None);
+        assert!(children.is_empty());
+        let acts = &record.turns[0].acts;
+        assert_eq!(acts[0].title, "Add 2 Swarm workers · cedar");
+        assert_eq!(acts[0].detail.as_deref(), Some("Check both files."));
+        for act in &acts[1..4] {
+            assert_eq!(act.title, "Run swarm");
+            assert_eq!(act.detail, None);
+        }
+        assert_eq!(acts[4].title, "Prepare the checks");
+        assert_eq!(acts[5].detail.as_deref(), Some("No slots."));
+        assert_eq!(acts[5].state, "failed");
+        assert_eq!(acts[6].title, "Add Swarm worker");
+        assert_eq!(acts[6].detail, None);
+        assert_eq!(acts[7].title, "Read clipboard");
+        assert_eq!(acts[7].detail, None);
+    }
+
+    #[test]
     fn antigravity_version_check_only_runs_when_enabled_and_omits_session_arguments() {
         let mut instance = builtin_instance();
         assert_eq!((HARNESS_SPEC.version_args)(&instance), None);
