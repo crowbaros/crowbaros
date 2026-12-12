@@ -8,7 +8,7 @@ use super::{ASK_FIRST_AGENT, build_discovery_env, build_harness_env_with_mcp, pe
 use crate::acp::{AcpDialect, ChildUpdateBody, ChildUpdateEnvelope};
 use crate::harness::{HarnessConfig, HarnessLaunchOptions};
 use crate::mcp::{self, McpServerSpec};
-use agent_client_protocol_schema::v1::ToolKind;
+use agent_client_protocol_schema::v1::{Implementation, ToolKind};
 use serde_json::{Map, Value, json};
 
 /// OpenCode's own request that steers a message into a session's running prompt.
@@ -92,8 +92,8 @@ impl AcpDialect for OpenCodeAcpDialect {
         build_discovery_env(config)
     }
 
-    fn on_initialize(&mut self, agent_name: Option<&str>) {
-        self.is_opencode_agent = agent_name.is_some_and(|name| name.eq_ignore_ascii_case("opencode"));
+    fn on_initialize(&mut self, agent: Option<&Implementation>) {
+        self.is_opencode_agent = agent.is_some_and(|info| info.name.eq_ignore_ascii_case("opencode"));
     }
 
     fn initialize_client_meta(&self) -> Option<Map<String, Value>> {

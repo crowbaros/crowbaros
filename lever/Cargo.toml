@@ -31,7 +31,7 @@ jpeg-encoder = "0.7"
 libc = { workspace = true }
 png = "0.18"
 rusqlite = { version = "0.40", features = ["bundled"] }
-rustix = { workspace = true, features = ["event", "fs", "pipe"] }
+rustix = { workspace = true, features = ["event", "fs", "pipe", "time"] }
 serde = { workspace = true }
 serde_json = { workspace = true, features = ["preserve_order"] }
 sha2 = { workspace = true }

@@ -144,12 +144,6 @@ fn antigravity_links_a_workers_command_and_request_only_to_its_own_row() {
         assert_eq!(turn["subagents"][0]["state"], state);
         if stop {
             assert_eq!(turn["requests"][0]["state"], "withdrawn");
-            let cancels: Vec<_> = rpc_sent(&dir.0.join("stub.log"))
-                .into_iter()
-                .filter(|rpc| rpc["method"] == "session/cancel")
-                .map(|rpc| rpc["params"]["sessionId"].clone())
-                .collect();
-            assert_eq!(cancels, [ROOT]);
         } else {
             assert_eq!(
                 turn["subagents"][0]["messages"][1],
@@ -163,6 +157,14 @@ fn antigravity_links_a_workers_command_and_request_only_to_its_own_row() {
         }
         let (_, turn) = send(&mut peer, Some(&thread), "again");
         assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Ready.");
+        if stop {
+            let cancels: Vec<_> = rpc_sent(&dir.0.join("stub.log"))
+                .into_iter()
+                .filter(|rpc| rpc["method"] == "session/cancel")
+                .map(|rpc| rpc["params"]["sessionId"].clone())
+                .collect();
+            assert_eq!(cancels, [ROOT]);
+        }
         lever.signal(libc::SIGTERM);
         assert_eq!(lever.wait().code(), Some(0));
     }
@@ -273,7 +275,7 @@ fn antigravity_keeps_unverified_commands_on_the_parent_and_still_asks() {
                     "failed" => middle["update"]["status"] = json!("failed"),
                     "reused" => middle = steps[1].clone(),
                     _ => {
-                        middle["update"] = json!({"sessionUpdate":"tool_call_update","toolCallId":CALL,"name":"other"})
+                        middle["update"] = json!({"sessionUpdate":"tool_call_update","toolCallId":CALL,"name":"other"});
                     }
                 }
                 steps.insert(2, middle);
@@ -318,4 +320,177 @@ fn antigravity_keeps_unverified_commands_on_the_parent_and_still_asks() {
         lever.signal(libc::SIGTERM);
         assert_eq!(lever.wait().code(), Some(0));
     }
+}
+
+#[test]
+fn antigravity_keeps_the_worker_through_steering_and_requires_a_new_report() {
+    let dir = TempDir::new();
+    let args = json!({"Role":"checker","TypeName":"self","Prompt":"Check again."});
+    worker(&dir, OAK, "checker", "invoke_subagent", &args);
+    let mut steps = launch("invoke_subagent", &args);
+    steps.push(json!({"kind":"text","text":"Looking."}));
+    let mut setup = script(steps);
+    setup["turns"][0]["wait_for_prompt"] = json!(true);
+    setup["turns"][1]["steps"] = json!([ask_worker()]);
+    let (mut lever, mut peer, thread) = start(&dir, &setup);
+    read_until(&mut peer, |f| f["text"] == "Looking.");
+    let mut sender = handshake(&lever.person);
+    assert_eq!(
+        ask_lever(&mut sender, json!({"op":"send","thread":thread,"text":"again"}))["reply"],
+        "steered"
+    );
+    let req = read_until(&mut peer, |f| f["event"] == "request");
+    assert!(req["subagent"].is_string());
+    let mut report = message(
+        OAK,
+        ROOT,
+        "call_123",
+        "send_message",
+        &json!({"Recipient":ROOT,"Message":"hidden"}),
+    );
+    report["content"] = json!("hidden");
+    report["timestamp"] = json!("2026-01-02T04:05:07Z");
+    report["hideFromUser"] = json!(true);
+    record(&dir, ROOT, &format!("messages/{MESSAGE}.json"), &report);
+    assert_eq!(
+        ask_lever(
+            &mut sender,
+            json!({"op":"answer","thread":thread,"request":req["request"],"answer":"once"})
+        )["reply"],
+        "ok"
+    );
+    let events = turn_events(&mut peer, &thread, 1);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    let saved = resume(&mut peer, &thread);
+    assert_eq!(saved["turns"].as_array().unwrap().len(), 1);
+    let worker = &saved["turns"][0]["subagents"][0];
+    assert_eq!(worker["subagent"], req["subagent"]);
+    assert_eq!(worker["state"], "failed");
+    assert_eq!(worker["messages"].as_array().unwrap().len(), 1);
+    assert_eq!(worker["acts"][0]["state"], "done");
+    assert!(!json!([events, saved]).to_string().contains("hidden"));
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_requires_the_same_board_and_roster_to_show_a_worker_reply() {
+    for fault in ["replaced", "sequence", "roster", "coordinator", "notice", "share"] {
+        let dir = TempDir::new();
+        let args = json!({"action":"add","name":"tree","brief":"Check."});
+        worker(&dir, OAK, "Swarm Worker (tree)", "swarm", &args);
+        let mut roster = json!({"members":{"coordinator":{"conversation_id":ROOT},"tree":{"conversation_id":OAK}}});
+        record(&dir, ROOT, "swarm/members.json", &roster);
+        let board = generated(&dir, ROOT).join("swarm/board.jsonl");
+        let mut first = json!({"agent":"coordinator","kind":"brief","seq":1,"text":"Check."});
+        write_atomic(&board, format!("{first}\n").as_bytes());
+        let mut steps = launch("swarm", &args);
+        steps.push(ask_worker());
+        let (mut lever, mut peer, thread) = start(&dir, &script(steps));
+        let req = read_until(&mut peer, |f| f["event"] == "request");
+        assert!(req["subagent"].is_string(), "{fault}");
+        let mut reply = json!({"agent":"tree","seq":2,"text":"internal"});
+        match fault {
+            "replaced" => first["text"] = json!("Other."),
+            "sequence" => reply["seq"] = json!(1),
+            "roster" => roster["members"]["tree"]["conversation_id"] = json!(PINE),
+            "coordinator" => roster["members"]["coordinator"]["conversation_id"] = json!(PINE),
+            "notice" => reply["kind"] = json!("brief"),
+            "share" => reply["text"] = json!("<shared-tree>internal</shared-tree>"),
+            _ => unreachable!(),
+        }
+        record(&dir, ROOT, "swarm/members.json", &roster);
+        write_atomic(&board, format!("{first}\n{reply}\n").as_bytes());
+        assert_eq!(
+            ask_lever(
+                &mut peer,
+                json!({"op":"answer","thread":thread,"request":req["request"],"answer":"once"})
+            )["reply"],
+            "ok"
+        );
+        let events = turn_events(&mut peer, &thread, 1);
+        assert_eq!(events.last().unwrap()["event"], "done");
+        let saved = resume(&mut peer, &thread);
+        let row = &saved["turns"][0]["subagents"][0];
+        assert_eq!(row["state"], "failed", "{fault}");
+        assert_eq!(row["messages"].as_array().unwrap().len(), 1);
+        assert!(!json!([events, saved]).to_string().contains("internal"));
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn antigravity_attaches_a_workers_question_to_the_worker() {
+    for stop in [false, true] {
+        let dir = TempDir::new();
+        let args = json!({"Role":"checker","TypeName":"self","Prompt":"Check with the person."});
+        worker(&dir, OAK, "checker", "invoke_subagent", &args);
+        let mut steps = launch("invoke_subagent", &args);
+        let mut call = question_call();
+        let mut form = question_form();
+        call["update"]["toolCallId"] = json!(format!("{OAK}:call_341"));
+        form["params"]["toolCallId"] = call["update"]["toolCallId"].clone();
+        steps.extend([call, form]);
+        let mut setup = script(steps);
+        setup["turns"][0]["stall"] = json!(stop);
+        setup["turns"][0]["cancel_with_error"] = json!(stop);
+        let (mut lever, mut peer, thread) = start(&dir, &setup);
+        let req = read_until(&mut peer, |f| {
+            matches!(f["event"].as_str(), Some("request" | "done" | "failed"))
+        });
+        assert_eq!(req["event"], "request");
+        assert!(req["subagent"].is_string());
+        assert_eq!(req["questions"][0]["prompt"], "Pick a fruit");
+        let command = if stop {
+            json!({"op":"stop","thread":thread})
+        } else {
+            json!({"op":"answer","thread":thread,"request":req["request"],"answer":"reply","responses":{"q1":"Pear","q2":"Green"}})
+        };
+        assert_eq!(ask_lever(&mut peer, command)["reply"], "ok");
+        let events = turn_events(&mut peer, &thread, 1);
+        assert_eq!(events.last().unwrap()["event"], if stop { "stopped" } else { "done" });
+        let saved = resume(&mut peer, &thread);
+        assert_eq!(saved["turns"][0]["subagents"][0]["subagent"], req["subagent"]);
+        assert_eq!(
+            saved["turns"][0]["requests"][0]["state"],
+            if stop { "withdrawn" } else { "answered" }
+        );
+        let action = if stop {
+            json!({"action":"cancel"})
+        } else {
+            json!({"action":"accept","content":{"q1":"2","q2":["2"]}})
+        };
+        assert_eq!(
+            question_frames(&dir).iter().filter(|f| f["result"] == action).count(),
+            1
+        );
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn antigravity_rejects_a_request_that_reuses_an_earlier_turns_worker() {
+    let dir = TempDir::new();
+    let args = json!({"Role":"checker","TypeName":"self","Prompt":"Check."});
+    worker(&dir, OAK, "checker", "invoke_subagent", &args);
+    let launch = launch("invoke_subagent", &args);
+    let mut setup = script(launch.clone());
+    setup["turns"][1]["steps"] = json!([launch[1], launch[2], ask_worker()]);
+    let (mut lever, mut peer, thread) = start(&dir, &setup);
+    assert_eq!(turn_events(&mut peer, &thread, 1).last().unwrap()["event"], "done");
+    let first = resume(&mut peer, &thread)["turns"][0]["subagents"][0].clone();
+    assert_eq!(first["state"], "failed");
+    send(&mut peer, Some(&thread), "again");
+    let last = read_until(&mut peer, |f| {
+        matches!(f["event"].as_str(), Some("request" | "done" | "failed" | "stopped"))
+    });
+    assert_ne!(last["event"], "request");
+    let saved = resume(&mut peer, &thread);
+    assert_eq!(saved["turns"][0]["subagents"][0], first);
+    assert!(saved["turns"][1]["subagents"].as_array().is_none_or(Vec::is_empty));
+    assert_eq!(stub_heard(&dir.0.join("stub.log")), ["cancelled"]);
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
 }

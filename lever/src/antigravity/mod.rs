@@ -1,4 +1,5 @@
 mod questions;
+mod workers;
 
 use crate::acp::{self, AcpDialect, AcpHarness};
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
@@ -83,14 +84,42 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
 pub(crate) struct AntigravityDialect {
     instance_id: Option<String>,
     store_key: Option<String>,
+    folder: Option<PathBuf>,
+    worker_links: bool,
 }
 
-fn named(action: &str, label: &Value) -> String {
-    let label = label
+fn supported_server(agent: Option<&Implementation>) -> bool {
+    let Some(info) = agent.filter(|info| info.name == "Antigravity ACP Server") else {
+        return false;
+    };
+    let version = info.version.trim();
+    let version = version.strip_prefix("agy_acp_server_").unwrap_or(version);
+    let version = version.strip_prefix('v').unwrap_or(version);
+    version
+        .strip_prefix("1.5.")
+        .is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit()))
+}
+
+fn native_tool(update: &Value) -> Option<&str> {
+    if update["kind"] != "other" || update["_meta"].get("is_mcp_tool_call").is_some_and(|v| v != false) {
+        return None;
+    }
+    let name = update["name"].as_str()?;
+    if update["title"].as_str()?.strip_prefix("Run ")? != name {
+        return None;
+    }
+    Some(name)
+}
+
+fn label(value: &Value) -> Option<&str> {
+    value
         .as_str()
         .map(str::trim)
-        .filter(|s| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c)));
-    label.map_or_else(|| action.to_owned(), |label| format!("{action} · {label}"))
+        .filter(|s| !s.is_empty() && s.len() <= 64 && s.chars().all(|c| c.is_alphanumeric() || " ._-".contains(c)))
+}
+
+fn named(action: &str, value: &Value) -> String {
+    label(value).map_or_else(|| action.to_owned(), |label| format!("{action} · {label}"))
 }
 
 impl AcpDialect for AntigravityDialect {
@@ -112,6 +141,22 @@ impl AcpDialect for AntigravityDialect {
         let folder = session_folder(config, home);
         self.instance_id = Some(config.id.clone());
         self.store_key = Some(store_key(&config.id, &folder));
+        self.folder = Some(folder);
+    }
+
+    fn on_initialize(&mut self, agent: Option<&Implementation>) {
+        self.worker_links = supported_server(agent);
+    }
+
+    fn worker_caller<'a>(&self, call: &'a str) -> Option<&'a str> {
+        workers::caller(call)
+    }
+
+    fn worker_links(&self, session_id: &str) -> Option<Box<dyn acp::WorkerLinks>> {
+        if !self.worker_links {
+            return None;
+        }
+        workers::follow(self.folder.as_deref()?, session_id)
     }
 
     fn session_store_key(&self) -> Option<&str> {
@@ -135,15 +180,7 @@ impl AcpDialect for AntigravityDialect {
     }
 
     fn steers_with_prompt(&self, agent: Option<&Implementation>) -> bool {
-        let Some(info) = agent.filter(|info| info.name == "Antigravity ACP Server") else {
-            return false;
-        };
-        let version = info.version.trim();
-        let version = version.strip_prefix("agy_acp_server_").unwrap_or(version);
-        let version = version.strip_prefix('v').unwrap_or(version);
-        version
-            .strip_prefix("1.5.")
-            .is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit()))
+        supported_server(agent)
     }
 
     fn question_forms(&self) -> Option<&dyn acp::QuestionForms> {
@@ -169,13 +206,7 @@ impl AcpDialect for AntigravityDialect {
     }
 
     fn tool_description(&self, update: &Value) -> Option<(String, Option<String>)> {
-        if update["kind"] != "other" || update["_meta"].get("is_mcp_tool_call").is_some_and(|v| v != false) {
-            return None;
-        }
-        let name = update["name"].as_str()?;
-        if update["title"].as_str()?.strip_prefix("Run ")? != name {
-            return None;
-        }
+        let name = native_tool(update)?;
         let input = &update["rawInput"];
         let description = match name {
             "invoke_subagent" => (

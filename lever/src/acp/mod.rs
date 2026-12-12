@@ -22,11 +22,15 @@ mod responses;
 mod sessions;
 mod transport;
 mod updates;
+mod workers;
 
 #[cfg(test)]
 mod tests;
 
-pub(crate) use dialect::{AcpDialect, ChildUpdateBody, ChildUpdateEnvelope, GenericAcpDialect, QuestionForms};
+pub(crate) use dialect::{
+    AcpDialect, ChildUpdateBody, ChildUpdateEnvelope, GenericAcpDialect, QuestionForms, ReadLaunch, Worker,
+    WorkerBatch, WorkerLinks,
+};
 pub(crate) use discovery::AcpSessionDiscoverer;
 
 #[cfg(test)]
@@ -63,6 +67,7 @@ use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use transport::AcpTransport;
+use workers::WorkerTurn;
 
 fn detect_acp_signin(_env: &[(String, String)], _sensitive_env_set: &[String]) -> Option<Option<String>> {
     None
@@ -217,6 +222,7 @@ pub(super) enum PendingRpc {
         turn: u64,
         mode: Option<String>,
         question_calls: HashMap<String, QuestionCall>,
+        workers: Option<Box<WorkerTurn>>,
         steer: Option<PromptSteer>,
     },
     Steer {
@@ -238,6 +244,7 @@ pub(super) struct PendingSubagentCall {
 pub(super) enum PromptFrom {
     Launcher,
     Stream,
+    Worker,
 }
 
 pub(super) struct PromptSteer {
@@ -247,6 +254,7 @@ pub(super) struct PromptSteer {
 
 #[derive(Default)]
 pub(super) struct QuestionCall {
+    worker: Option<String>,
     pending: bool,
     handle: Option<u64>,
 }
@@ -475,8 +483,59 @@ impl AcpHarness {
         Ok(harness)
     }
 
+    fn worker_fd(&self) -> Option<RawFd> {
+        self.pending.values().find_map(|rpc| match rpc {
+            PendingRpc::Prompt {
+                workers: Some(workers), ..
+            } => workers.fd(),
+            _ => None,
+        })
+    }
+
+    fn poll_workers(&mut self, events: &mut Vec<HarnessEvent>) -> bool {
+        for rpc in self.pending.values_mut() {
+            if let PendingRpc::Prompt {
+                thread_id,
+                workers: Some(workers),
+                ..
+            } = rpc
+            {
+                match workers.poll() {
+                    std::task::Poll::Pending => return false,
+                    std::task::Poll::Ready(Some(batch)) => {
+                        let thread = thread_id.clone();
+                        if self.thread_to_session.get(&thread) != Some(&workers.root) {
+                            return true;
+                        }
+                        let owned = self.own_session_ids();
+                        if batch.members.iter().all(|worker| !owned.contains(&worker.session_id)) {
+                            self.attach_workers(&thread, batch, events);
+                        }
+                        break;
+                    }
+                    std::task::Poll::Ready(None) => {}
+                }
+            }
+        }
+        true
+    }
+
+    fn drain_messages(&mut self, events: &mut Vec<HarnessEvent>) -> bool {
+        while let Some(msg) = self.transport.inbox.pop_front() {
+            self.handle_message(msg, events);
+            if self.worker_fd().is_some() {
+                return false;
+            }
+        }
+        true
+    }
+
     fn steerable_prompt(&self, session_id: &str) -> Option<i64> {
-        if !self.initialized || !self.permissions.is_empty() || self.transport.process.wants_write() {
+        if !self.initialized
+            || !self.permissions.is_empty()
+            || self.transport.process.wants_write()
+            || self.worker_fd().is_some()
+        {
             return None;
         }
         let thread = self.session_to_thread.get(session_id)?;
@@ -562,7 +621,7 @@ impl Harness for AcpHarness {
     }
 
     fn stdout_fd(&self) -> Option<RawFd> {
-        Some(self.transport.process.stdout_fd())
+        self.worker_fd().or_else(|| Some(self.transport.process.stdout_fd()))
     }
 
     fn stdin_fd(&self) -> Option<RawFd> {
@@ -583,12 +642,20 @@ impl Harness for AcpHarness {
 
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
         let mut events = std::mem::take(&mut self.session_modes.failures);
-        let mut messages = Vec::new();
-        let exited = self.transport.process.read_messages(|msg| messages.push(msg));
-        for msg in messages {
-            self.handle_message(msg, &mut events);
+        if !self.poll_workers(&mut events) {
+            return events;
         }
-        if exited {
+        if !self.drain_messages(&mut events) {
+            return events;
+        }
+        if !self.transport.eof {
+            let inbox = &mut self.transport.inbox;
+            self.transport.eof = self.transport.process.read_messages(|msg| inbox.push_back(msg));
+            if !self.drain_messages(&mut events) {
+                return events;
+            }
+        }
+        if self.transport.eof {
             events.push(HarnessEvent::Exited);
         }
         events
@@ -603,7 +670,7 @@ impl Harness for AcpHarness {
     }
 
     fn has_exited(&mut self) -> bool {
-        self.transport.process.has_exited()
+        self.worker_fd().is_none() && self.transport.process.has_exited()
     }
 
     fn kill_tree(self: Box<Self>, keep_pids: &[u32]) {
@@ -647,7 +714,7 @@ impl Harness for AcpHarness {
     }
 
     fn is_subagent_session(&self, session_id: &str) -> bool {
-        self.child_to_thread.contains_key(session_id)
+        self.child_to_thread.contains_key(session_id) && !self.is_prompt_worker(session_id)
     }
 
     fn own_session_ids(&self) -> Vec<String> {
@@ -870,6 +937,10 @@ impl Harness for AcpHarness {
                 turn,
                 mode: self.session_current_mode(session_id).map(str::to_owned),
                 question_calls: HashMap::new(),
+                workers: self
+                    .dialect
+                    .worker_links(session_id)
+                    .map(|links| WorkerTurn::new(session_id, links)),
                 steer: None,
             },
         );
@@ -945,6 +1016,9 @@ impl Harness for AcpHarness {
     }
 
     fn cancel_session(&mut self, session_id: &str) {
+        if self.is_prompt_worker(session_id) && !self.session_to_thread.contains_key(session_id) {
+            return;
+        }
         if let Some(thread_id) = self.session_to_thread.get(session_id).cloned() {
             self.transport_failures.remove(&thread_id);
         }

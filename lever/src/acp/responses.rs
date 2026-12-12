@@ -67,6 +67,24 @@ impl AcpHarness {
                 self.withdraw_permission(handle, events);
             }
         }
+        if let PendingRpc::Prompt {
+            thread_id,
+            workers: Some(workers),
+            ..
+        } = &mut pending
+        {
+            let stopped = prompt_stop(&value) == Some(StopReason::Cancelled)
+                || AcpError::deserialize(&value["error"]).is_ok_and(|error| error.code == ErrorCode::RequestCancelled);
+            for handle in workers.requests.drain(..) {
+                self.withdraw_permission(handle, events);
+            }
+            if !stopped && workers.read_reports() {
+                self.pending.insert(id, pending);
+                self.transport.inbox.push_front(value);
+                return;
+            }
+            self.finish_workers(thread_id, workers, stopped, events);
+        }
         if let PendingRpc::SetModel { session_id, .. }
         | PendingRpc::SetMode { session_id, .. }
         | PendingRpc::SetEffort { session_id, .. } = &pending
@@ -297,8 +315,7 @@ impl AcpHarness {
                     steering: self.dialect.steering_supported(resp.meta.as_ref()),
                     prompt_steering: self.dialect.steers_with_prompt(resp.agent_info.as_ref()),
                 };
-                self.dialect
-                    .on_initialize(resp.agent_info.as_ref().map(|info| info.name.as_str()));
+                self.dialect.on_initialize(resp.agent_info.as_ref());
                 events.push(HarnessEvent::Initialized);
             }
             Ok(_) => events.push(HarnessEvent::InitializeFailed {
