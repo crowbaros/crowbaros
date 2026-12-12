@@ -865,3 +865,82 @@ fn kde_server_mode_restores_the_bar_after_xdg_decoration_is_destroyed() {
     .unwrap();
     assert_eq!(last_configure(&mut app, &window).1, 766);
 }
+
+#[test]
+fn xdg_decoration_overrides_an_existing_kde_client_frame_and_later_requests() {
+    use fulcrum_wire::protocol::{
+        server_decoration::{org_kde_kwin_server_decoration as kde, org_kde_kwin_server_decoration_manager as manager},
+        xdg_decoration_unstable_v1::{zxdg_decoration_manager_v1 as xdg_manager, zxdg_toplevel_decoration_v1 as xdg},
+    };
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let xdg_manager = app.bind(xdg_manager::NAME, 1).unwrap();
+    let manager = app.bind(manager::NAME, 1).unwrap();
+    let id = app.new_id(kde::NAME);
+    let xdg_id = app.new_id(xdg::NAME);
+    let request = || kde::Request::RequestMode {
+        mode: kde::mode::CLIENT,
+    };
+    app.open_toplevel_then("app", "test.app", (200, 100), COLOUR, |c, w| {
+        c.request(
+            manager,
+            manager::Request::Create {
+                id,
+                surface: ObjectId(w.surface),
+            },
+        )?;
+        c.request(id.0, request())?;
+        c.request(
+            xdg_manager,
+            xdg_manager::Request::GetToplevelDecoration {
+                id: xdg_id,
+                toplevel: ObjectId(w.toplevel),
+            },
+        )?;
+        c.request(id.0, request())?;
+        c.request(w.toplevel, xdg_toplevel::Request::SetMaximized)
+    })
+    .unwrap();
+    for mode in [
+        kde::mode::SERVER,
+        kde::mode::CLIENT,
+        kde::mode::SERVER,
+        kde::mode::SERVER,
+    ] {
+        assert!(matches!(app.take_event(id.0, "mode").unwrap().args.as_slice(), [Arg::Uint(value)] if *value == mode));
+    }
+    assert_eq!(rect(&compositor).y, 32);
+}
+
+#[test]
+fn releasing_an_older_kde_decoration_keeps_the_current_client_frame() {
+    use fulcrum_wire::protocol::server_decoration::{
+        org_kde_kwin_server_decoration as kde, org_kde_kwin_server_decoration_manager as manager,
+    };
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let manager = app.bind(manager::NAME, 1).unwrap();
+    let older = app.new_id(kde::NAME);
+    let current = app.new_id(kde::NAME);
+    app.open_toplevel_then("app", "test.app", (200, 100), COLOUR, |c, w| {
+        for id in [older, current] {
+            c.request(
+                manager,
+                manager::Request::Create {
+                    id,
+                    surface: ObjectId(w.surface),
+                },
+            )?;
+            c.request(
+                id.0,
+                kde::Request::RequestMode {
+                    mode: kde::mode::CLIENT,
+                },
+            )?;
+        }
+        c.request(older.0, kde::Request::Release)?;
+        c.request(w.toplevel, xdg_toplevel::Request::SetMaximized)
+    })
+    .unwrap();
+    assert_eq!(rect(&compositor).y, 2);
+}

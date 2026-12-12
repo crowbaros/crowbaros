@@ -76,6 +76,9 @@ impl State {
             1,
             ObjectKind::Decoration(surface),
         )?;
+        if let Some(object) = self.surface_mut(surface).kde_client_frame {
+            self.kde_server_mode(client_id, object, surface);
+        }
         let xdg = self.xdg_mut(surface);
         xdg.decoration = Some(id.0);
         xdg.client_frame = false;

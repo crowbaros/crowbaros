@@ -35,15 +35,19 @@ impl State {
             1,
             ObjectKind::KdeDecoration(surface),
         )?;
+        self.kde_server_mode(client_id, id.0, surface);
+        Ok(())
+    }
+
+    pub(crate) fn kde_server_mode(&mut self, client_id: ClientId, object: u32, surface: SurfaceId) {
         self.kde_decoration_request(
             client_id,
-            id.0,
+            object,
             surface,
             decoration::Request::RequestMode {
                 mode: decoration::mode::SERVER,
             },
         );
-        Ok(())
     }
 
     pub(crate) fn kde_decoration_request(
