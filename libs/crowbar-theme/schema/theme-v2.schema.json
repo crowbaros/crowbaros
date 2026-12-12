@@ -1,0 +1,158 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "CrowbarOS theme, version 2",
+  "description": "A local theme.json. Use crowbar theme validate to check duplicate keys, parent and asset references, and contrast.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["schema_version", "id", "name", "version", "default_variant", "variants"],
+  "properties": {
+    "schema_version": { "type": "integer", "const": 2 },
+    "id": { "$ref": "#/$defs/slug" },
+    "name": { "$ref": "#/$defs/label" },
+    "version": { "$ref": "#/$defs/release" },
+    "author": { "$ref": "#/$defs/label" },
+    "license": { "$ref": "#/$defs/label" },
+    "credits": { "$ref": "#/$defs/label" },
+    "extends": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["id", "version", "variant"],
+      "properties": {
+        "id": { "$ref": "#/$defs/slug" },
+        "version": { "$ref": "#/$defs/release" },
+        "variant": { "$ref": "#/$defs/slug" }
+      }
+    },
+    "default_variant": { "$ref": "#/$defs/slug" },
+    "variants": {
+      "type": "object",
+      "minProperties": 1,
+      "maxProperties": 16,
+      "propertyNames": { "$ref": "#/$defs/slug" },
+      "additionalProperties": {
+        "if": { "required": ["file"] },
+        "then": { "$ref": "#/$defs/variantFile" },
+        "else": { "$ref": "#/$defs/variant" }
+      }
+    },
+    "wallpapers": { "$ref": "#/$defs/artwork" },
+    "previews": { "$ref": "#/$defs/artwork" }
+  },
+  "if": { "not": { "required": ["extends"] } },
+  "then": {
+    "properties": {
+      "variants": {
+        "additionalProperties": {
+          "if": { "not": { "required": ["file"] } },
+          "then": { "$ref": "#/$defs/completeVariant" }
+        }
+      }
+    }
+  },
+  "$defs": {
+    "slug": {
+      "type": "string",
+      "maxLength": 64,
+      "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$"
+    },
+    "label": {
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "\\S",
+      "not": { "pattern": "[\\u0000-\\u001f\\u007f-\\u009f]" }
+    },
+    "release": {
+      "description": "An exact SemVer release, including any prerelease and build identifiers.",
+      "type": "string",
+      "maxLength": 128,
+      "pattern": "^(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)\\.(0|[1-9][0-9]*)(-(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*)(\\.(0|[1-9][0-9]*|[0-9]*[a-zA-Z-][0-9a-zA-Z-]*))*)?(\\+[0-9a-zA-Z-]+(\\.[0-9a-zA-Z-]+)*)?$"
+    },
+    "color": {
+      "type": "string",
+      "minLength": 7,
+      "maxLength": 7,
+      "pattern": "^#[0-9a-fA-F]{6}$"
+    },
+    "colors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "canvas": { "$ref": "#/$defs/color" },
+        "surface": { "$ref": "#/$defs/color" },
+        "surface_elevated": { "$ref": "#/$defs/color" },
+        "text": { "$ref": "#/$defs/color" },
+        "muted": { "$ref": "#/$defs/color" },
+        "line": { "$ref": "#/$defs/color" },
+        "accent": { "$ref": "#/$defs/color" },
+        "on_accent": { "$ref": "#/$defs/color" },
+        "focus": { "$ref": "#/$defs/color" },
+        "danger": { "$ref": "#/$defs/color" },
+        "warning": { "$ref": "#/$defs/color" },
+        "success": { "$ref": "#/$defs/color" },
+        "ansi": {
+          "type": "array",
+          "minItems": 16,
+          "maxItems": 16,
+          "items": { "$ref": "#/$defs/color" }
+        }
+      }
+    },
+    "variant": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "appearance": { "enum": ["dark", "light", "warm-paper"] },
+        "colors": { "$ref": "#/$defs/colors" },
+        "wallpapers": {
+          "type": "array",
+          "maxItems": 16,
+          "uniqueItems": true,
+          "items": { "$ref": "#/$defs/slug" }
+        },
+        "default_wallpaper": { "$ref": "#/$defs/slug" }
+      }
+    },
+    "completeVariant": {
+      "$ref": "#/$defs/variant",
+      "required": ["appearance", "colors"],
+      "properties": {
+        "colors": {
+          "required": [
+            "canvas", "surface", "surface_elevated", "text", "muted", "line",
+            "accent", "on_accent", "focus", "danger", "warning", "success", "ansi"
+          ]
+        }
+      }
+    },
+    "filename": {
+      "type": "string",
+      "maxLength": 255,
+      "pattern": "^[^.].*$",
+      "not": { "pattern": "\\.\\.|[/\\\\:\\u0000-\\u001f\\u007f-\\u009f]" }
+    },
+    "variantFile": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["file"],
+      "properties": {
+        "file": { "$ref": "#/$defs/filename", "pattern": "\\.json$" }
+      }
+    },
+    "artwork": {
+      "type": "object",
+      "maxProperties": 16,
+      "propertyNames": { "$ref": "#/$defs/slug" },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["file"],
+        "properties": {
+          "file": { "$ref": "#/$defs/filename", "pattern": "\\.(png|jpe?g|webp|bmp|gif|tiff?)$" },
+          "author": { "$ref": "#/$defs/label" },
+          "license": { "$ref": "#/$defs/label" },
+          "credits": { "$ref": "#/$defs/label" }
+        }
+      }
+    }
+  }
+}

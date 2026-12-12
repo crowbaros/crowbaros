@@ -1,0 +1,13 @@
+{
+  "schema_version": 2,
+  "id": "harbor-amber",
+  "name": "Harbor Amber",
+  "version": "1.0.0",
+  "extends": { "id": "harbor", "version": "1.0.0", "variant": "dark" },
+  "default_variant": "dark",
+  "variants": {
+    "dark": {
+      "colors": { "accent": "#ffffff", "accent": "#ffb454", "focus": "#ffb454" }
+    }
+  }
+}
