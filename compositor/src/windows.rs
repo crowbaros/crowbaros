@@ -39,10 +39,11 @@ impl State {
     pub(crate) fn tiled_peers(&self, surface: SurfaceId) -> impl Iterator<Item = &crate::model::windows::Window> {
         let workspace = self.workspace_of(surface);
         let output = self.output_for_toplevel(surface);
+        let agent = workspace.is_some_and(crate::agent_workspaces::is_agent_workspace);
         self.window_stack().iter().filter(move |w| {
             Some(w.workspace) == workspace
                 && matches!(w.mode, Mode::Left | Mode::Right)
-                && self.output_of_window(w.surface) == output
+                && (agent || self.output_of_window(w.surface) == output)
         })
     }
 

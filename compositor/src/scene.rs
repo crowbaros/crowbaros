@@ -805,44 +805,21 @@ impl State {
         };
         if !elements.is_empty() {
             let bounds = Rect::new(0, 0, scene.size.0, scene.size.1);
-            elements.retain(|element| match element {
-                Element::Surface { rect, .. } => intersects(rect, &bounds),
-                Element::Solid { .. }
-                | Element::Cursor { .. }
-                | Element::Icon { .. }
-                | Element::AgentPointer { .. }
-                | Element::Scrim { .. }
-                | Element::Ask { .. } => true,
-            });
-            // Only the compositor's own cursor may cover a frame or ask card.
-            let covered: Vec<Rect> = elements
-                .iter()
-                .filter_map(|element| match element {
-                    Element::Surface { rect, .. } => Some(*rect),
-                    Element::Solid { .. }
-                    | Element::Cursor { .. }
-                    | Element::Icon { .. }
-                    | Element::AgentPointer { .. }
-                    | Element::Scrim { .. }
-                    | Element::Ask { .. } => None,
-                })
-                .collect();
-            elements.extend(
-                scene
-                    .elements
-                    .iter()
-                    .filter(|element| match element {
-                        Element::Solid { rect, .. } | Element::Ask { rect, .. } => {
-                            covered.iter().any(|cursor| intersects(cursor, rect))
-                        }
-                        Element::Surface { .. }
-                        | Element::Cursor { .. }
-                        | Element::Icon { .. }
-                        | Element::AgentPointer { .. }
-                        | Element::Scrim { .. } => false,
-                    })
-                    .copied(),
-            );
+            let mut clipped = Vec::new();
+            for element in elements {
+                let Element::Surface { surface, rect, .. } = element else {
+                    continue;
+                };
+                let inside = rect.intersection(&bounds);
+                if !inside.is_empty() {
+                    clipped.extend(cursor_clips(scene, inside).into_iter().map(|clip| Element::Surface {
+                        surface,
+                        rect,
+                        clip: Some(clip),
+                    }));
+                }
+            }
+            elements = clipped;
         }
         (elements, own_shape)
     }
@@ -1094,6 +1071,36 @@ pub(crate) fn scale_rect(rect: Rect, scale_120: u32) -> Rect {
     let right = pixel(i64::from(rect.x) + i64::from(rect.width));
     let bottom = pixel(i64::from(rect.y) + i64::from(rect.height));
     Rect::new(left, top, right - left, bottom - top)
+}
+
+fn cursor_clips(scene: &Scene, bounds: Rect) -> Vec<Rect> {
+    let mut pending = vec![bounds];
+    let mut visible = Vec::new();
+    let mut next = Vec::new();
+    for element in scene.elements.iter().rev() {
+        let show = match element {
+            Element::Surface { .. } => true,
+            Element::Solid { .. } | Element::Ask { .. } => false,
+            _ => continue,
+        };
+        let cover = element.visible_rect();
+        if !cover.overlaps(&bounds) {
+            continue;
+        }
+        for piece in pending.drain(..) {
+            let overlap = piece.intersection(&cover);
+            if show && !overlap.is_empty() {
+                visible.push(overlap);
+            }
+            subtract_rect(piece, cover, &mut next);
+        }
+        std::mem::swap(&mut pending, &mut next);
+        if pending.is_empty() || pending.len() + visible.len() > 64 {
+            return visible;
+        }
+    }
+    visible.extend(pending);
+    visible
 }
 
 fn push_titlebar(elements: &mut Vec<Element>, window: &Window, bar: Rect, hover: Option<crate::model::frame::Part>) {
