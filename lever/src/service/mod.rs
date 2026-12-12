@@ -131,6 +131,19 @@ pub struct HarnessPollFd {
     pub stdin_fd: Option<RawFd>,
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum SendCaller {
+    Person,
+    Thread,
+}
+
+#[derive(Clone, Copy)]
+struct SendClient {
+    peer_id: u64,
+    caller: SendCaller,
+    from_surface: bool,
+}
+
 pub struct Service {
     store: Store,
     instances: instances::InstanceCoordinator,

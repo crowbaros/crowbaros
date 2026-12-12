@@ -10,7 +10,7 @@ use super::wire::{
     THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title, queued_event,
     resumed_reply, store_failed, thread_summary_wire, thread_updated, turn_wire, unix_now,
 };
-use super::{HarnessKey, Service};
+use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::handoff;
 use crate::harness::{ModelCatalog, SessionHistory};
 use crate::log::Log;
@@ -22,19 +22,6 @@ use crowbar_protocol::lever::{
     Reply as WireReply, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnState, TurnsWire,
 };
 use std::collections::HashSet;
-
-#[derive(Clone, Copy, PartialEq, Eq)]
-pub(super) enum SendCaller {
-    Person,
-    Thread,
-}
-
-#[derive(Clone, Copy)]
-pub(super) struct SendClient {
-    pub(super) peer_id: u64,
-    pub(super) caller: SendCaller,
-    pub(super) from_surface: bool,
-}
 
 #[derive(Clone, Copy)]
 enum SendOrigin {
@@ -623,12 +610,12 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let mut outcome = self.send_message(SendOrigin::Client(client), request, attached, pre_thread_id, log);
-        if client.caller == SendCaller::Person
-            && let Some(
-                WireReply::Sent { thread, .. } | WireReply::Steered { thread, .. } | WireReply::Queued { thread, .. },
-            ) = outcome.reply.as_ref().and_then(ReplyFrame::as_reply)
+        if let Some(WireReply::Sent { thread, .. } | WireReply::Queued { thread, .. }) =
+            outcome.reply.as_ref().and_then(ReplyFrame::as_reply)
         {
-            outcome.broadcasts.extend(self.lift_waits(thread, log));
+            outcome
+                .broadcasts
+                .extend(self.message_accepted(thread, client.caller, log));
         }
         outcome
     }

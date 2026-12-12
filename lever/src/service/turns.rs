@@ -166,6 +166,7 @@ pub(super) struct WorkingSubagent {
 pub(super) struct PendingSteer {
     /// Lever's number for it, which the harness's answer comes with.
     pub(super) steer: u64,
+    pub(super) caller: super::SendCaller,
     /// Peer waiting for the reply, or `None` if it went away.
     pub(super) peer_id: Option<u64>,
     pub(super) thread_id: String,

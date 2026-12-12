@@ -12742,16 +12742,16 @@ fn a_threads_message_cannot_release_the_hold_on_harness_requests() {
 
 #[test]
 fn only_an_accepted_message_from_the_person_lifts_a_hold_when_steering() {
-    for taken in [true, false] {
-        for stopped in [false, true] {
-            let dir = TempDir::new();
-            let (mut svc, handle, mut log, tid) = thread_send_after_stop(&dir);
-            let send = json!({"op":"send","thread":tid,"text":"continue"});
-            let sender = crowbar_lever::channel::PeerProcess {
-                pid: std::process::id(),
-                start_time: Some(1),
-            };
-            for peer in [Some(sender), None] {
+    let sender = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: Some(1),
+    };
+    for peer in [Some(sender), None] {
+        for expected in ["steered", "queued", "error"] {
+            for stopped in [false, true] {
+                let dir = TempDir::new();
+                let (mut svc, handle, mut log, tid) = thread_send_after_stop(&dir);
+                let send = json!({ "op": "send", "thread": tid, "text": "continue" });
                 let out = svc.handle_request_from(3, true, false, peer, &send, &mut log);
                 assert!(out.reply.is_none());
                 let steer = handle
@@ -12763,20 +12763,28 @@ fn only_an_accepted_message_from_the_person_lifts_a_hold_when_steering() {
                     })
                     .expect("steer");
                 assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
-                if stopped && peer.is_none() {
-                    svc.handle_request(1, true, false, &json!({"op":"stop","thread":tid}), &mut log);
+                if stopped {
+                    svc.handle_request(1, true, false, &json!({ "op": "stop", "thread": tid }), &mut log);
                 }
-                let accepted = taken || peer.is_some();
-                handle.push_event(HarnessEvent::SteerAnswered {
-                    steer,
-                    taken: if accepted { Ok(()) } else { Err("busy".into()) },
+                handle.push_event(match expected {
+                    "steered" => HarnessEvent::SteerAnswered { steer, taken: Ok(()) },
+                    "queued" => HarnessEvent::SteerAnswered {
+                        steer,
+                        taken: Err("busy".into()),
+                    },
+                    _ => HarnessEvent::SteerUncertain { steer },
                 });
                 let effects = svc.on_harness_readable(&mut log);
                 let reply = effects.replies.iter().find(|r| r.peer_id == 3).unwrap();
-                assert_eq!(reply.message["reply"], if accepted { "steered" } else { "queued" });
+                assert_eq!(reply.message["reply"], expected);
+                let lifted = peer.is_none() && !stopped && expected != "error";
+                assert_eq!(first_wait_held(&mut svc, &mut log).is_null(), lifted);
                 assert_eq!(
-                    first_wait_held(&mut svc, &mut log).is_null(),
-                    peer.is_none() && !stopped
+                    effects
+                        .broadcasts
+                        .iter()
+                        .any(|b| b.message["event"] == "wait" && b.message["state"] == "waiting"),
+                    lifted
                 );
             }
         }

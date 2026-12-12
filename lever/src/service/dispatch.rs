@@ -2,12 +2,11 @@
 //! request is routed to the part of the service that answers it, above every
 //! one of those parts.
 
-use super::Service;
 use super::decode::{self, McpCall, SendRequest, ThreadEnd};
-use super::ops::{SendCaller, SendClient};
 use super::shares::ShareAnswer;
 use super::titles::refused_for_thread;
 use super::wire::{self, error_outcome, refusal_about};
+use super::{SendCaller, SendClient, Service};
 use crate::channel::PeerProcess;
 use crate::log::Log;
 use crowbar_protocol::lever::{ClientRequest, ErrorCode, TextName};

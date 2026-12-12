@@ -1,13 +1,13 @@
 //! Active-turn steering and queued-message drain.
 
-use super::Service;
-use super::ops::{PendingTurnInput, SendClient};
+use super::ops::PendingTurnInput;
 use super::shares::AttachedSharePayload;
 use super::turns::{PendingSteer, TurnDispatch};
 use super::wire::{
     Broadcast, Effects, PeerReply, RequestOutcome, STEER_CHANGES_MESSAGE, error_outcome, error_reply, ok_reply,
     queued_event, store_failed, to_wire, unix_now,
 };
+use super::{SendCaller, SendClient, Service};
 use crate::log::Log;
 use crate::store::QueuedRecord;
 use crowbar_protocol::lever::{
@@ -27,6 +27,14 @@ pub(super) struct QueuedMessage<'a> {
 }
 
 impl Service {
+    pub(super) fn message_accepted(&mut self, thread_id: &str, caller: SendCaller, log: &mut Log) -> Vec<Broadcast> {
+        if caller != SendCaller::Person {
+            return Vec::new();
+        }
+        self.turns.lift_held_stop(thread_id);
+        self.lift_waits(thread_id, log)
+    }
+
     /// The person's turn a message sent now could be steered into, with its
     /// session: one whose prompt the harness is working on, that the person
     /// has not asked to stop, on a session Lever is changing nothing of.
@@ -276,6 +284,7 @@ impl Service {
         };
         self.turns.push_pending_steer(PendingSteer {
             steer,
+            caller: client.caller,
             peer_id: Some(client.peer_id),
             thread_id: thread_id.to_string(),
             session_id: session_id.to_string(),
@@ -446,6 +455,7 @@ impl Service {
 
     fn finish_untaken(&mut self, pending: PendingSteer, uncertain: bool, log: &mut Log) -> Effects {
         let PendingSteer {
+            caller,
             peer_id,
             thread_id,
             turn,
@@ -498,7 +508,13 @@ impl Service {
             );
         }
         queued.state = to;
-        self.announce_queued(peer_id, &thread_id, turn, &queued)
+        let mut effects = self.announce_queued(peer_id, &thread_id, turn, &queued);
+        if queued.state == QueuedState::Queued && !is_archived {
+            effects
+                .broadcasts
+                .extend(self.message_accepted(&thread_id, caller, log));
+        }
+        effects
     }
 
     pub(super) fn settle_unanswered_steers(&mut self, tid: &str, log: &mut Log) -> Effects {
@@ -757,11 +773,15 @@ impl Service {
             },
         }
         .into();
+        let mut broadcasts = vec![Broadcast {
+            thread_id: thread_id.clone(),
+            message: event,
+        }];
+        if !pending.stopped {
+            broadcasts.extend(self.message_accepted(&thread_id, pending.caller, log));
+        }
         Effects {
-            broadcasts: vec![Broadcast {
-                thread_id: thread_id.clone(),
-                message: event,
-            }],
+            broadcasts,
             replies: pending
                 .peer_id
                 .map(|peer_id| PeerReply {

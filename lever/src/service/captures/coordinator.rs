@@ -41,7 +41,7 @@ pub(super) enum PendingCaptureKind {
         answer_share: Option<AnswerShareCtx>,
     },
     SendAttach {
-        client: super::super::ops::SendClient,
+        client: super::super::SendClient,
         request: Box<SendRequest>,
         thread_id: String,
         pre_attached: AttachedSharePayload,

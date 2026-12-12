@@ -442,10 +442,9 @@ impl<'a> Recorder<'a> {
         self.journal.flush(self.store);
     }
 
-    /// Begins a turn with the person's message and attachment metadata in one
+    /// Begins a turn with a message and attachment metadata in one
     /// SQLite transaction, on a thread that begins with it when `new_thread`
-    /// says what the thread is. A Stop that held until their next message
-    /// holds no longer.
+    /// says what the thread is.
     pub(super) fn turn_begun(
         &mut self,
         thread_id: &str,
@@ -455,11 +454,8 @@ impl<'a> Recorder<'a> {
         attachments: crate::store::TurnAttachments<'_>,
         now: i64,
     ) -> Result<u64, String> {
-        let turn = self
-            .store
-            .begin_turn_with_attachments(thread_id, new_thread, message, mode, attachments, now)?;
-        self.turns.lift_held_stop(thread_id);
-        Ok(turn)
+        self.store
+            .begin_turn_with_attachments(thread_id, new_thread, message, mode, attachments, now)
     }
 
     /// Opens the turn that work a harness began on its own is recorded in:

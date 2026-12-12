@@ -1,7 +1,7 @@
+use super::super::SendClient;
 use super::super::Service;
 use super::super::coords::map_capture_rect;
 use super::super::decode::SendRequest;
-use super::super::ops::SendClient;
 use super::super::shares::{
     AnswerShareCtx, AttachedSharePayload, CaptureSite, PostInputOutcome, VisualCaptureRequest, ZoomRegion,
     act_failed_text, describe_input_done, format_input_refusal, format_mcp_capture, format_mcp_unchanged,

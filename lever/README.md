@@ -1175,10 +1175,12 @@ ACP today:
   person or the Agent ends it. The waits are kept. The person's next message
   to the thread lifts the hold on that thread's waits, and only those, whether
   it came from the Agent's surface or a terminal, and whether it goes as a
-  turn, into one, or behind one. One that carries a capture lifts it once
-  it goes with the capture, and not if the capture fails or a Stop comes
-  first. A
-  message whose sender (`SO_PEERCRED`, with the start time Lever read when it
+  turn, into one, or behind one. A steer lifts the hold when the harness
+  takes it or Lever queues it. Uncertain delivery and answers after another
+  Stop leave the hold in place. A message with a capture lifts it only
+  after the capture succeeds and the message goes through. Lever keeps
+  the original caller through both a history read and a capture.
+  A message whose sender (`SO_PEERCRED`, with the start time Lever read when it
   connected) is in a thread's control group, or in a thread's process group
   where control groups are not there, goes as any message does, and lifts no
   hold, so a thread cannot undo the person's Stop. So does one whose sender is

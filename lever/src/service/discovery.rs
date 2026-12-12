@@ -38,7 +38,7 @@ enum StoreSeen {
 }
 
 pub(super) struct PendingSend {
-    pub(super) client: super::ops::SendClient,
+    pub(super) client: super::SendClient,
     pub(super) thread_id: String,
     pub(super) request: SendRequest,
     pub(super) stopped: bool,
@@ -262,7 +262,7 @@ impl DiscoveryCoordinator {
     }
 
     /// Keeps a message until its thread's history is read.
-    pub(super) fn hold_send(&mut self, client: super::ops::SendClient, thread_id: &str, request: SendRequest) {
+    pub(super) fn hold_send(&mut self, client: super::SendClient, thread_id: &str, request: SendRequest) {
         self.pending_sends.push(PendingSend {
             client,
             thread_id: thread_id.to_string(),
