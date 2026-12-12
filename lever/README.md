@@ -567,22 +567,21 @@ ACP today:
   person sends one as a message that begins with `/` and its name. Lever does
   nothing with such a message but send it: the harness takes it for a slash
   command or for words.
-- **Steering.** A harness that says it can take a message into a turn under
-  way is sent the person's message while its turn works, and says whether it
-  took it. Lever records a message it took with that turn, at the place in
-  the answer it had come to when the harness said so. One the harness did
-  not take, or had yet to say it took when it ended, waits behind the turn,
-  as a message to a harness that cannot steer does (see `send`). Lever asks
-  this of a harness that has said it can, and of no other: the ACP adapter
-  asks any harness whose `initialize` answer says it as OpenCode does. Each
-  adapter steers in
-  its harness's own way. ACP's first version has no steering; OpenCode adds
-  its own: its `initialize` answer says `_meta.steering.supported`, and a
-  `_session/steering` request with the session and the message, as a prompt
-  carries them, is answered `injected` when the running prompt takes it, at
-  its next step, and `promptRequired` when no prompt runs. OpenCode says
-  nothing more of the message: the Model's next call has it, and the turn's
-  prompt goes on to its end with the answer to it.
+- **Steering.** A person can send another message while a turn works.
+  When the harness takes it into the turn, Lever records the message at
+  the place the answer had reached. Otherwise the message waits behind
+  the turn, or stays visible with delivery uncertain (see `send`).
+  ACP's first version leaves steering to the harness.
+  - OpenCode advertises `_meta.steering.supported` at `initialize`. It
+    replies to `_session/steering` with `injected` when it takes the message
+    at the next step, or `promptRequired` when no prompt runs.
+  - When `initialize` identifies Antigravity ACP Server 1.5.x, Lever sends
+    another `session/prompt` on the same session. The CLI ends the earlier
+    prompt with `end_turn` and continues work under the latest prompt.
+    Lever keeps the answer, acts and questions together on one turn.
+    Stop cancels the session's running prompt. Lever steers only while
+    the session still confirms the mode the turn started in. Other
+    server versions queue messages.
 - **An update that comes after its turn ended goes to the thread's newest
   turn.** ACP gives an update no turn. Lever takes what the harness has said
   before it hears a peer, so an update that is already there when the next
@@ -1954,19 +1953,24 @@ reply waits on the harness's answer. When it took the message, the reply is
 {"reply":"steered","thread":"t-01a2b3c4d5e6","turn":1}
 ```
 
-Codex confirms a steer by returning the ID of the turn Lever named. If it
-disconnects, the turn ends without an answer, or its reply leaves delivery
-in doubt, Lever replies with `harness-error` and records the message as
+Codex confirms a steer by returning the ID of the turn Lever named.
+Antigravity's CLI gives no separate receipt. Lever treats the earlier
+prompt's `end_turn` after the new prompt has been written as a handoff.
+The same reply can also mean the earlier prompt finished on its own.
+If either harness disconnects before confirmation or leaves delivery in
+doubt, Lever replies with `harness-error` and records the message as
 `uncertain`. It stays visible in the thread. Lever never resends it, even
 after a restart. Check the thread before sending it again.
 
 A message waits behind the turn when the harness cannot steer or refuses
 the message, a subagent is asking a question, or the harness has yet to
-receive the turn's prompt. An unanswered steer to a harness other than
-Codex also waits when the harness exits. A message for a thread with
-messages waiting waits behind them, whether or not a turn works. The reply
-is `queued`, with Lever's ID for the message and the turn it waits behind,
-and a `queued` event follows:
+receive the turn's prompt. For Antigravity it also waits while a question,
+permission request, write to the CLI or prompt handoff is outstanding.
+An unanswered steer to a harness other than Codex or Antigravity waits
+when the harness exits. A message for a thread with messages waiting
+waits behind them, whether or not a turn works. The reply is `queued`,
+with Lever's ID for the message and the turn it waits behind, and a
+`queued` event follows:
 
 ```json
 {"reply":"queued","thread":"t-01a2b3c4d5e6","turn":1,"queued":"q-01a2b3c4d5e6"}
@@ -1977,9 +1981,10 @@ turn, with the desktop context it was sent with, in the thread's mode, Model,
 and effort as they are when it goes. One goes when the turn before it ends
 `done` or `failed`, and nothing of the thread works, asks, or waits on the
 harness to say whether it took a message: one it had yet to answer keeps its
-place ahead of those sent after it. A Stop drops all that waits on the
-thread, and one the harness had yet to say it took, and they stay in the
-record as `dropped`: nothing runs after the person said stop. A message the
+place ahead of those sent after it. Stop drops the messages waiting
+on the thread and keeps them in the record as `dropped`. A message
+already on its way to Codex or Antigravity can still be `uncertain`
+if Stop interrupts its confirmation. Lever never retries it. A message the
 person sends lifts the hold a Stop put on the thread's waits, as
 [the harness](#the-harness) says. What waits behind a turn that was interrupted, or stopped without
 the person's Stop, waits for the person: their next message goes behind it,

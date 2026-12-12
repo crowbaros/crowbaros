@@ -1601,6 +1601,213 @@ fn an_empty_catalog_names_the_target_on_a_failed_first_turn_and_a_cached_refusal
     assert_eq!(lever.wait().code(), Some(0));
 }
 
+fn prompt_steering_script() -> Value {
+    json!({
+        "agent_info":{"name":"Antigravity ACP Server","version":"1.5.29"},
+        "modes":true,"mode_values":["default"],"load_session":true,
+        "turns":[
+            {"match":"first task","wait_for_prompt":true,"steps":[{"kind":"text","text":"One. "}]},
+            {"match":"second task","wait_for_prompt":true,"steps":[{"kind":"text","text":"Two. "}]},
+            {"match":"third task","steps":[{"kind":"text","text":"Three."}]},
+            {"match":"keep working","steps":[{"kind":"text","text":"Working"}],"stall":true},
+            {"match":"follow up","steps":[{"kind":"text","text":"Ready"}]}
+        ]
+    })
+}
+
+fn start_prompt_steering(dir: &TempDir, script: &Value) -> (RunningLever, std::os::unix::net::UnixStream, String) {
+    let path = write_script(&dir.0, script);
+    let lever = start_antigravity_stub(dir, &path);
+    let mut peer = handshake(&lever.person);
+    let sent = ask_lever(
+        &mut peer,
+        json!({"op":"send","instance":"work","text":"first task","mode":"ask-first"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let thread = sent["thread"].as_str().unwrap().to_owned();
+    read_until(&mut peer, |f| f["text"] == "One. ");
+    assert_eq!(
+        ask_lever(&mut peer, json!({"op":"rename","thread":thread,"title":"Tasks"}))["reply"],
+        "ok"
+    );
+    (lever, peer, thread)
+}
+
+#[test]
+fn antigravity_steers_two_messages_into_one_turn_and_ends_only_on_the_last_prompt() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, thread) = start_prompt_steering(&dir, &prompt_steering_script());
+    let mut sender = handshake(&lever.person);
+    for text in ["second task", "third task"] {
+        let reply = ask_lever(&mut sender, json!({"op":"send","thread":thread,"text":text}));
+        assert_eq!(reply, json!({"reply":"steered","thread":thread,"turn":1}));
+    }
+    let events = turn_events(&mut peer, &thread, 1);
+    let pieces: Vec<_> = events.iter().filter_map(|e| e["text"].as_str()).collect();
+    assert_eq!(pieces, ["second task", "Two. ", "third task", "Three."]);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    let record = resume(&mut peer, &thread);
+    let turns = record["turns"].as_array().unwrap();
+    assert_eq!(turns.len(), 1);
+    assert_eq!(turns[0]["answer"], "One. Two. Three.");
+    assert_eq!(
+        turns[0]["steered"],
+        json!([{"text":"second task","at":5},{"text":"third task","at":10}])
+    );
+    let calls = rpc_sent(&dir.0.join("stub.log"));
+    let prompts: Vec<_> = calls.iter().filter(|f| f["method"] == "session/prompt").collect();
+    assert_eq!(prompts.len(), 3);
+    assert!(
+        prompts
+            .iter()
+            .all(|f| f["params"]["sessionId"] == prompts[0]["params"]["sessionId"])
+    );
+    assert!(
+        calls
+            .iter()
+            .all(|f| f["method"] != "_session/steering" && f["method"] != "session/cancel")
+    );
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_can_finish_asking_a_question_across_a_prompt_handoff() {
+    let dir = TempDir::new();
+    let mut script = prompt_steering_script();
+    script["turns"][0]["steps"] = json!([question_call(), {"kind":"text","text":"One. "}]);
+    script["turns"][1] = json!({"match":"second task","steps":[question_form()]});
+    let (mut lever, mut peer, thread) = start_prompt_steering(&dir, &script);
+    let mut sender = handshake(&lever.person);
+    let reply = ask_lever(&mut sender, json!({"op":"send","thread":thread,"text":"second task"}));
+    assert_eq!(reply["reply"], "steered", "{reply}");
+    let request = wait_for_request(&mut peer, &thread);
+    let answer = json!({"op":"answer","thread":thread,"request":request,"answer":"reply",
+        "responses":{"q1":"Pear","q2":"Green"}});
+    assert_eq!(ask_lever(&mut sender, answer)["reply"], "ok");
+    assert_eq!(turn_events(&mut peer, &thread, 1).last().unwrap()["event"], "done");
+    assert!(
+        question_frames(&dir)
+            .iter()
+            .any(|f| { f["result"] == json!({"action":"accept","content":{"q1":"2","q2":["2"]}}) })
+    );
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_stop_reaches_the_prompt_that_took_over_a_turn_and_the_thread_can_continue() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, thread) = start_prompt_steering(&dir, &prompt_steering_script());
+    let mut sender = handshake(&lever.person);
+    let reply = ask_lever(&mut sender, json!({"op":"send","thread":thread,"text":"keep working"}));
+    assert_eq!(reply["reply"], "steered", "{reply}");
+    read_until(&mut peer, |f| f["text"] == "Working");
+    assert_eq!(
+        ask_lever(&mut sender, json!({"op":"stop","thread":thread}))["reply"],
+        "ok"
+    );
+    assert_eq!(turn_events(&mut peer, &thread, 1).last().unwrap()["event"], "stopped");
+    let (_, turn) = send(&mut peer, Some(&thread), "follow up");
+    assert_eq!(turn, 2);
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Ready");
+    let calls = rpc_sent(&dir.0.join("stub.log"));
+    assert_eq!(calls.iter().filter(|f| f["method"] == "session/cancel").count(), 1);
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_keeps_an_unconfirmed_message_without_sending_it_again_after_restart() {
+    let dir = TempDir::new();
+    let mut script = prompt_steering_script();
+    script["steer_exits"] = json!(true);
+    let (mut lever, mut peer, thread) = start_prompt_steering(&dir, &script);
+    let reply = ask_lever(&mut peer, json!({"op":"send","thread":thread,"text":"second task"}));
+    assert_eq!(reply["code"], "harness-error", "{reply}");
+    assert_eq!(
+        resume(&mut peer, &thread)["turns"][0]["queued"][0]["state"],
+        "uncertain"
+    );
+    lever.kill_and_wait();
+    let mut lever = start_antigravity_stub(&dir, &write_script(&dir.0, &script));
+    let mut peer = handshake(&lever.person);
+    let record = resume(&mut peer, &thread);
+    assert_eq!(record["turns"][0]["queued"][0]["state"], "uncertain");
+    let (_, turn) = send(&mut peer, Some(&thread), "follow up");
+    assert_eq!(turn, 2);
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Ready");
+    assert_eq!(
+        stub_prompts(&dir.0.join("stub.log")),
+        ["first task", "second task", "follow up"]
+    );
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_queues_messages_when_the_runtime_cannot_steer_or_the_person_has_a_request() {
+    for case in ["older", "unknown", "changed", "unconfirmed", "question", "permission"] {
+        let dir = TempDir::new();
+        let mut script = prompt_steering_script();
+        match case {
+            "older" => script["agent_info"]["version"] = json!("1.4.9"),
+            "unknown" => script["agent_info"]["name"] = json!("Other"),
+            "unconfirmed" | "changed" => {
+                let update = if case == "unconfirmed" {
+                    json!({"sessionUpdate":"current_mode_update","currentModeId":"auto"})
+                } else {
+                    json!({"sessionUpdate":"config_option_update","configOptions":[{
+                        "id":"mode","name":"Mode","type":"select","category":"mode","currentValue":"auto",
+                        "options":[{"value":"default","name":"Default"},{"value":"auto","name":"Auto"}]
+                    }]})
+                };
+                script["turns"][0]["steps"] = json!([
+                    {"kind":"unknown","update":update},{"kind":"text","text":"One. "}
+                ]);
+            }
+            "question" => {
+                script["turns"][0] = json!({
+                    "steps":[question_call(),question_form()],"stall":true
+                });
+            }
+            _ => {
+                script["turns"][0] = json!({
+                    "steps":[{"kind":"ask","id":"cmd","title":"Print an answer","options":[
+                        {"optionId":"allow","kind":"allow_once","name":"Allow"},
+                        {"optionId":"deny","kind":"reject_once","name":"Deny"}
+                    ]}],"stall":true
+                });
+            }
+        }
+        let path = write_script(&dir.0, &script);
+        let mut lever = start_antigravity_stub(&dir, &path);
+        let mut peer = handshake(&lever.person);
+        let sent = ask_lever(
+            &mut peer,
+            json!({"op":"send","instance":"work","text":"first task","mode":"ask-first"}),
+        );
+        let thread = sent["thread"].as_str().unwrap();
+        if matches!(case, "question" | "permission") {
+            wait_for_request(&mut peer, thread);
+        } else {
+            read_until(&mut peer, |f| f["text"] == "One. ");
+        }
+        let mut sender = handshake(&lever.person);
+        let queued = ask_lever(&mut sender, json!({"op":"send","thread":thread,"text":"second task"}));
+        assert_eq!(queued["reply"], "queued", "{case}: {queued}");
+        assert_eq!(
+            ask_lever(&mut sender, json!({"op":"stop","thread":thread}))["reply"],
+            "ok"
+        );
+        assert_eq!(turn_events(&mut peer, thread, 1).last().unwrap()["event"], "stopped");
+        assert_eq!(resume(&mut peer, thread)["turns"][0]["queued"][0]["state"], "dropped");
+        assert_eq!(stub_prompts(&dir.0.join("stub.log")), ["first task"]);
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
 fn question_thread_title() -> Value {
     json!({"kind":"title","title":"Choosing fruit and colors"})
 }

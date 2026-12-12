@@ -12,17 +12,56 @@ use agent_client_protocol_schema::v1::{
     ListSessionsResponse, LoadSessionResponse, NewSessionResponse, PromptResponse, SessionConfigId, SessionId,
     SetSessionConfigOptionRequest, SetSessionConfigOptionResponse, StopReason,
 };
+use serde::Deserialize;
 use serde_json::Value;
+
+fn prompt_stop(value: &Value) -> Option<StopReason> {
+    if !value["error"].is_null() {
+        return None;
+    }
+    PromptResponse::deserialize(&value["result"])
+        .ok()
+        .map(|response| response.stop_reason)
+}
+
+fn prompt_steer_result(steer: u64, stop: Option<StopReason>) -> HarnessEvent {
+    if stop == Some(StopReason::EndTurn) {
+        HarnessEvent::SteerAnswered { steer, taken: Ok(()) }
+    } else {
+        HarnessEvent::SteerUncertain { steer }
+    }
+}
 
 impl AcpHarness {
     pub(super) fn handle_response(&mut self, value: Value, events: &mut Vec<HarnessEvent>) {
         let Some(id) = value.get("id").and_then(Value::as_i64) else {
             return;
         };
-        let Some(pending) = self.pending.remove(&id) else {
+        let Some(mut pending) = self.pending.remove(&id) else {
+            if let Some(steer) = self.pending.values_mut().find_map(|rpc| match rpc {
+                PendingRpc::Prompt { steer, .. } if steer.as_ref().is_some_and(|s| s.previous == id) => steer.take(),
+                _ => None,
+            }) {
+                let stop = if self.transport.process.wants_write() {
+                    None
+                } else {
+                    prompt_stop(&value)
+                };
+                events.push(prompt_steer_result(steer.number, stop));
+            }
             return;
         };
 
+        if let PendingRpc::Prompt { steer, .. } = &mut pending
+            && let Some(steer) = steer.take()
+        {
+            let stop = prompt_stop(&value);
+            events.push(prompt_steer_result(steer.number, stop));
+            if stop.is_none() {
+                self.pending.insert(steer.previous, pending);
+                return;
+            }
+        }
         if let PendingRpc::Prompt { question_calls, .. } = &pending {
             for handle in question_calls.values().filter_map(|call| call.handle) {
                 self.withdraw_permission(handle, events);
@@ -256,6 +295,7 @@ impl AcpHarness {
                     prompt_images: resp.agent_capabilities.prompt_capabilities.image,
                     embedded_context: resp.agent_capabilities.prompt_capabilities.embedded_context,
                     steering: self.dialect.steering_supported(resp.meta.as_ref()),
+                    prompt_steering: self.dialect.steers_with_prompt(resp.agent_info.as_ref()),
                 };
                 self.dialect
                     .on_initialize(resp.agent_info.as_ref().map(|info| info.name.as_str()));

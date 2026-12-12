@@ -180,7 +180,10 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   --resume ID --unqueue Q` does from another terminal. A client that follows
   the thread shows it as `[waiting] <request>`, with how to take it back, and
   a Stop of the turn before it drops it: `[not sent] <request>`, here and in
-  `--resume ID`. The line-at-a-time mode takes no message while a turn works.
+  `--resume ID`. When Codex or Antigravity leaves delivery in doubt,
+  `--resume ID` shows `[delivery uncertain, no retry]`. Check the answer
+  before sending that message again. The line-at-a-time mode takes no
+  message while a turn works.
 - **A thread starts with its first message**, in the terminal's current working
   directory. `crowbar-agent` with no argument asks for a line, sends it, writes
   the answer, and asks again. Ctrl-D leaves, and stops nothing: a turn another

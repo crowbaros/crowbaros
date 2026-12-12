@@ -7,7 +7,7 @@ use crate::harness::{
 };
 use crate::keyring::Keyring;
 use agent_client_protocol_schema::v1::{
-    Error as AcpError, ErrorCode, PermissionOption, ToolCallUpdateFields, ToolKind,
+    Error as AcpError, ErrorCode, Implementation, PermissionOption, ToolCallUpdateFields, ToolKind,
 };
 use crowbar_protocol::lever::{
     ANTIGRAVITY_INHERITED_ENV, ANTIGRAVITY_INSTANCE_ID, DEFAULT_ANTIGRAVITY_PROGRAM, HarnessInstanceConfig,
@@ -121,6 +121,18 @@ impl AcpDialect for AntigravityDialect {
         true
     }
 
+    fn steers_with_prompt(&self, agent: Option<&Implementation>) -> bool {
+        let Some(info) = agent.filter(|info| info.name == "Antigravity ACP Server") else {
+            return false;
+        };
+        let version = info.version.trim();
+        let version = version.strip_prefix("agy_acp_server_").unwrap_or(version);
+        let version = version.strip_prefix('v').unwrap_or(version);
+        version
+            .strip_prefix("1.5.")
+            .is_some_and(|patch| !patch.is_empty() && patch.bytes().all(|b| b.is_ascii_digit()))
+    }
+
     fn question_forms(&self) -> Option<&dyn acp::QuestionForms> {
         Some(self)
     }
@@ -184,6 +196,21 @@ mod tests {
         assert_eq!((HARNESS_SPEC.version_args)(&instance), None);
         instance.enabled = true;
         assert_eq!((HARNESS_SPEC.version_args)(&instance), Some([].as_slice()));
+    }
+
+    #[test]
+    fn only_the_recognized_server_and_stable_1_5_versions_steer_with_prompts() {
+        let dialect = AntigravityDialect::default();
+        assert!(!dialect.steers_with_prompt(None));
+        assert!(!dialect.steers_with_prompt(Some(&Implementation::new("Other", "1.5.29"))));
+        for version in ["1.5.0", "1.5.29", "v1.5.28", "agy_acp_server_1.5.28"] {
+            let server = Implementation::new("Antigravity ACP Server", version);
+            assert!(dialect.steers_with_prompt(Some(&server)), "{version}");
+        }
+        for version in ["", "1.4.99", "1.5", "1.5.", "1.5.1-dev", "1.5.0.0", "1.6.0", "11.5.29"] {
+            let server = Implementation::new("Antigravity ACP Server", version);
+            assert!(!dialect.steers_with_prompt(Some(&server)), "{version}");
+        }
     }
 
     #[test]

@@ -9,7 +9,8 @@
 use crate::harness::{HarnessConfig, HarnessLaunchOptions};
 use crate::mcp::McpServerSpec;
 use agent_client_protocol_schema::v1::{
-    ElicitationAction, ElicitationSchema, Error as AcpError, PermissionOption, ToolCallUpdateFields, ToolKind,
+    ElicitationAction, ElicitationSchema, Error as AcpError, Implementation, PermissionOption, ToolCallUpdateFields,
+    ToolKind,
 };
 use crowbar_protocol::lever::RequestQuestion;
 use serde_json::{Map, Value};
@@ -111,6 +112,10 @@ pub(crate) trait AcpDialect: Send + Sync {
 
     fn question_forms(&self) -> Option<&dyn QuestionForms> {
         None
+    }
+
+    fn steers_with_prompt(&self, _agent: Option<&Implementation>) -> bool {
+        false
     }
 
     /// Custom JSON-RPC method used for active-turn steering, if any.

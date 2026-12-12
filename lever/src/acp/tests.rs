@@ -480,6 +480,121 @@ fn strict_acp_modes_reject_unmapped_values_and_forget_failed_changes() {
 }
 
 #[test]
+fn prompt_steering_keeps_one_owner_across_reversed_failed_and_duplicate_replies() {
+    let config = HarnessConfig {
+        id: "prompt".into(),
+        name: "Prompt".into(),
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::Acp,
+    };
+    let mut harness =
+        AcpHarness::spawn_with_dialect(&config, HarnessLaunchOptions::default(), Box::new(GenericAcpDialect)).unwrap();
+    harness.initialized = true;
+    harness.caps.prompt_steering = true;
+    assert!(harness.bind_session("t", "s"));
+    harness.session_modes.confirmed.insert("s".into(), "ask-first".into());
+    assert!(harness.requires_steer_confirmation());
+    let done = json!({"stopReason":"end_turn"});
+    let mut events = Vec::new();
+    for (i, case) in [
+        "new first",
+        "new cancelled",
+        "new error",
+        "new malformed",
+        "old error",
+        "old cancelled",
+        "old malformed",
+        "unsent",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let turn = i as u64 + 1;
+        assert!(!harness.can_steer("s"));
+        harness.send_prompt("t", turn, "s", None, Default::default(), "go");
+        assert!(harness.can_steer("s"));
+        assert!(!harness.can_steer("other"));
+        let old = harness.steerable_prompt("s").unwrap();
+        harness.steer("another", 41, "s", None, Default::default(), "wrong thread");
+        assert_eq!(harness.steerable_prompt("s"), Some(old));
+        let text = if case == "unsent" {
+            "x".repeat(1024 * 1024)
+        } else {
+            "more".into()
+        };
+        harness.steer("t", 42, "s", None, Default::default(), &text);
+        assert!(!harness.can_steer("s"));
+        let new = *harness.pending.keys().max().unwrap();
+        assert!(new > old);
+        let (first, last) = if case.starts_with("new") {
+            (new, old)
+        } else {
+            (old, new)
+        };
+        let reply = match case {
+            "new error" | "old error" => json!({"id":first,"error":{"code":-32603,"message":"Could not send"}}),
+            "new malformed" | "old malformed" => json!({"id":first,"result":{}}),
+            "new cancelled" | "old cancelled" => json!({"id":first,"result":{"stopReason":"cancelled"}}),
+            _ => json!({"id":first,"result":done}),
+        };
+        if case == "unsent" {
+            assert!(harness.wants_write());
+        }
+        harness.handle_response(reply.clone(), &mut events);
+        if case == "new first" {
+            assert!(matches!(
+                events.first(),
+                Some(HarnessEvent::SteerAnswered {
+                    steer: 42,
+                    taken: Ok(())
+                })
+            ));
+            events.remove(0);
+        } else if case == "new cancelled" {
+            assert!(matches!(
+                events.first(),
+                Some(HarnessEvent::SteerUncertain { steer: 42 })
+            ));
+            events.remove(0);
+        } else {
+            assert!(
+                matches!(events.as_slice(), [HarnessEvent::SteerUncertain { steer: 42 }]),
+                "{case}: {events:?}"
+            );
+            events.clear();
+        }
+        if case == "unsent" {
+            assert!(!harness.can_steer("s"));
+        }
+        harness.handle_response(reply, &mut events);
+        harness.handle_response(json!({"id":last,"result":done}), &mut events);
+        let [
+            HarnessEvent::PromptFinished {
+                thread_id,
+                turn: ended,
+                outcome,
+            },
+        ] = events.as_slice()
+        else {
+            panic!("{case}: {events:?}");
+        };
+        assert_eq!(thread_id, "t");
+        assert_eq!(*ended, turn);
+        let expected = if case == "new cancelled" {
+            crate::harness::TurnOutcome::Stopped
+        } else {
+            crate::harness::TurnOutcome::Done
+        };
+        assert_eq!(*outcome, expected);
+        events.clear();
+    }
+    Box::new(harness).kill_tree(&[]);
+}
+
+#[test]
 fn generic_acp_dialect_maps_canonical_modes_and_declines_steer_cleanly() {
     let generic = GenericAcpDialect;
     let options_with_modes: Vec<SessionConfigOption> = serde_json::from_value(json!([

@@ -437,6 +437,7 @@ fn run(options: Options) -> Result<(), String> {
     let stdin = io::stdin();
     let reader = BufReader::new(stdin.lock());
     let mut workers = Vec::new();
+    let mut awaiting_prompt = HashMap::<String, RequestId>::new();
     let mut delete_failed_once: std::collections::HashSet<String> = std::collections::HashSet::new();
 
     for line in reader.lines() {
@@ -468,13 +469,13 @@ fn run(options: Options) -> Result<(), String> {
             if method == AGENT_METHOD_NAMES.session_cancel
                 && let Some(params) = raw.get("params")
                 && let Ok(cancel) = serde_json::from_value::<CancelNotification>(params.clone())
-                && let Some(flag) = active_cancels
-                    .lock()
-                    .unwrap()
-                    .get(cancel.session_id.0.as_ref())
-                    .cloned()
             {
-                flag.cancel();
+                let session = cancel.session_id.0.as_ref();
+                if let Some(previous) = awaiting_prompt.remove(session) {
+                    writer.send_result(previous, PromptResponse::new(StopReason::Cancelled));
+                } else if let Some(flag) = active_cancels.lock().unwrap().get(session).cloned() {
+                    flag.cancel();
+                }
             }
             continue;
         }
@@ -505,7 +506,12 @@ fn run(options: Options) -> Result<(), String> {
                         .session_capabilities(session_caps);
                     let resp = InitializeResponse::new(ProtocolVersion::V1)
                         .agent_capabilities(caps)
-                        .agent_info(Implementation::new("crowbar-stub-harness", "0.1.0"));
+                        .agent_info(
+                            script
+                                .agent_info
+                                .clone()
+                                .unwrap_or_else(|| Implementation::new("crowbar-stub-harness", "0.1.0")),
+                        );
                     let mut resp = serde_json::to_value(resp).expect("serialize initialize response");
                     if script.steering {
                         // Attach steering capability in _meta to match OpenCode 2.4.1.
@@ -1079,6 +1085,19 @@ fn run(options: Options) -> Result<(), String> {
             let turn_script = picker.lock().unwrap().pick(&text);
             let cancel = Arc::new(CancelFlag::new());
             let sid_key = prompt_req.session_id.0.as_ref().to_string();
+            if let Some(previous) = awaiting_prompt.remove(&sid_key) {
+                if script.steer_exits {
+                    return Ok(());
+                }
+                writer.send_result(previous, PromptResponse::new(StopReason::EndTurn));
+            }
+            if turn_script.wait_for_prompt {
+                awaiting_prompt.insert(sid_key, id);
+                for step in &turn_script.steps {
+                    emit_step(&writer, &prompt_req.session_id, step, None, None);
+                }
+                continue;
+            }
             let model = session_models.lock().unwrap().get(&sid_key).cloned();
             let effort = session_efforts.lock().unwrap().get(&sid_key).cloned();
             let session_cwd = session_cwds.lock().unwrap().get(&sid_key).cloned().unwrap_or_default();
