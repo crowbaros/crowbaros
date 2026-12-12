@@ -383,14 +383,6 @@ impl TurnTracker {
         self.working_subagents.get(subagent_id)
     }
 
-    /// The working subagent that runs in a harness session, unless the
-    /// person asked to stop it.
-    pub(super) fn unstopped_subagent_of_session(&self, harness_session_id: &str) -> Option<&WorkingSubagent> {
-        self.working_subagents
-            .values()
-            .find(|s| s.harness_session_id == harness_session_id && s.stop_asked.is_none())
-    }
-
     /// A thread's working subagent that runs in a harness session.
     pub(super) fn working_subagent_of_session(
         &self,

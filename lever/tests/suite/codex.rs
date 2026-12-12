@@ -13,9 +13,7 @@ fn start_with_instances(dir: &Path, instances: Vec<Value>) -> RunningLever {
 
 fn start_in(dir: &Path, home: &Path, mut instances: Vec<Value>) -> RunningLever {
     let file = dir.join("settings.json");
-    let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite/codex_stub.py");
-    instances.push(json!({"id":"fixture","kind":"codex","name":"Fixture","enabled":true,
-        "program":"/usr/bin/python3","args":[stub],"config_dir":home}));
+    instances.push(codex_instance("fixture", "Fixture", home));
     let settings = json!({"version":1,"instances":instances,"new_thread":{}});
     std::fs::write(&file, settings.to_string()).unwrap();
     RunningLever::start_raw(
@@ -25,6 +23,12 @@ fn start_in(dir: &Path, home: &Path, mut instances: Vec<Value>) -> RunningLever 
         &["--settings".into(), file.display().to_string()],
         &[],
     )
+}
+
+fn codex_instance(id: &str, name: &str, home: &Path) -> Value {
+    let stub = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/suite/codex_stub.py");
+    json!({"id":id,"kind":"codex","name":name,"enabled":true,
+        "program":"/usr/bin/python3","args":[stub],"config_dir":home})
 }
 
 fn call(peer: &mut UnixStream, request: Value) -> Value {
@@ -162,12 +166,122 @@ fn bridge_confirmation_is_required_on_both_start_and_resume() {
         let req = read_until(&mut peer, |v| v["event"] == "request" || v["event"] == "failed");
         assert_eq!(req["title"], "set_wait", "{req}");
         assert_eq!(req["thread"], thread);
+        assert!(req["subagent"].is_null(), "{req}");
         let answer = json!({"op":"answer","thread":thread,"request":req["request"],"answer":answer});
         assert_eq!(call(&mut peer, answer.clone())["reply"], "ok");
         assert_eq!(text_of(&turn_events(&mut peer, &thread, n)), expected);
         assert_eq!(call(&mut peer, answer)["code"], "no-request");
         tid = Some(thread);
         lever.kill_and_wait();
+    }
+}
+
+#[test]
+fn bridge_callers_with_the_same_native_id_stay_with_their_own_instance() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("other", "Other", &other.0)]);
+    let mut calls = Vec::new();
+    for (instance, home) in [("fixture", &dir.0), ("other", &other.0)] {
+        std::fs::write(home.join("hold-child"), "").unwrap();
+        let mut peer = handshake(&lever.person);
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","instance":instance,"cwd":"/tmp","text":"child wait"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let child = read_until(&mut peer, |v| {
+            matches!(v["event"].as_str(), Some("subagent" | "failed" | "done"))
+        });
+        assert_eq!(child["state"], "working", "{child}");
+        calls.push((peer, child, home));
+    }
+    assert_ne!(calls[0].1["subagent"], calls[1].1["subagent"]);
+    let mut requests = Vec::new();
+    for (peer, child, home) in &mut calls {
+        std::fs::remove_file(home.join("hold-child")).unwrap();
+        let req = read_until(peer, |v| {
+            matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+        });
+        assert_eq!(req["thread"], child["thread"], "{req}");
+        assert_eq!(req["subagent"], child["subagent"], "{req}");
+        requests.push(req);
+    }
+    for ((mut peer, child, _), req) in calls.into_iter().zip(requests) {
+        let tid = child["thread"].as_str().unwrap();
+        let answer = json!({"op":"answer","thread":tid,"request":req["request"],"answer":"no"});
+        assert_eq!(call(&mut peer, answer)["reply"], "ok");
+        assert_eq!(text_of(&turn_events(&mut peer, tid, 1)), "declined");
+    }
+}
+
+#[test]
+fn bridge_requests_follow_the_native_caller_even_with_a_shared_session_id() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send(&mut peer, None, "child wait");
+    let child = read_until(&mut peer, |v| {
+        matches!(v["event"].as_str(), Some("subagent" | "request" | "failed"))
+    });
+    assert_eq!(child["state"], "working", "{child}");
+    let sub = child["subagent"].as_str().unwrap();
+    let req = read_until(&mut peer, |v| {
+        matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+    });
+    assert_eq!(req["title"], "set_wait", "{req}");
+    assert_eq!(req["subagent"], sub, "{req}");
+    let answer = json!({"op":"answer","thread":tid,"request":req["request"],"answer":"no"});
+    assert_eq!(call(&mut peer, answer)["reply"], "ok");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "declined");
+    let record = resume(&mut peer, &tid);
+    assert_eq!(record["turns"][0]["requests"][0]["subagent"], sub);
+    assert_eq!(record["turns"][0]["subagents"][0]["state"], "done");
+    let (_, turn) = send(&mut peer, Some(&tid), "stale wait");
+    assert_bridge_refused(&mut peer, &tid, turn);
+}
+
+fn assert_bridge_refused(peer: &mut UnixStream, tid: &str, turn: u64) {
+    let event = read_until(peer, |v| {
+        matches!(v["event"].as_str(), Some("text" | "request" | "failed" | "done"))
+    });
+    assert_eq!(event["text"], "declined", "{event}");
+    assert_eq!(turn_events(peer, tid, turn).last().unwrap()["event"], "done");
+    let record = resume(peer, tid);
+    assert_eq!(
+        record["turns"].as_array().unwrap().last().unwrap()["requests"],
+        json!([])
+    );
+}
+
+#[test]
+fn bridge_refuses_a_resumed_subagents_main_only_call_before_asking() {
+    let dir = TempDir::new();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "answered");
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (_, turn) = send(&mut peer, Some(&tid), "child project");
+    assert_bridge_refused(&mut peer, &tid, turn);
+}
+
+#[test]
+fn bridge_calls_without_a_known_caller_never_raise_a_request_for_the_parent() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    for text in [
+        "missing wait",
+        "empty wait",
+        "invalid wait",
+        "unknown wait",
+        "no metadata",
+    ] {
+        let (tid, turn) = send(&mut peer, None, text);
+        assert_bridge_refused(&mut peer, &tid, turn);
     }
 }
 

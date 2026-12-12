@@ -173,7 +173,8 @@ impl<'a> Recorded<'a> {
     ) -> Result<(u64, Option<String>), String> {
         if is_subagent {
             return session
-                .and_then(|sid| self.turns.unstopped_subagent_of_session(sid))
+                .and_then(|sid| self.turns.working_subagent_of_session(thread_id, sid))
+                .filter(|sub| sub.stop_asked.is_none())
                 .map(|sub| (sub.turn, Some(sub.subagent_id.clone())))
                 .ok_or_else(|| "Could not identify an active subagent for this tool call.".to_string());
         }
@@ -197,14 +198,6 @@ impl<'a> Recorded<'a> {
         self.turns
             .working_subagent_of_session(owner, session)
             .map(|sub| sub.thread_id.clone())
-    }
-
-    /// The turn of a working subagent that runs in a harness session.
-    pub(super) fn subagent_turn_in_session(&self, session: &str) -> Option<u64> {
-        self.turns
-            .working_subagents()
-            .find(|sub| sub.harness_session_id == session)
-            .map(|sub| sub.turn)
     }
 
     /// Whether a subagent of a thread works.

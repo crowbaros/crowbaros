@@ -627,7 +627,10 @@ impl Codex {
             params["config"] = json!({"mcp_servers":{},"features.hooks":false});
         } else {
             for server in servers {
-                let env: BTreeMap<_, _> = server.env.iter().cloned().collect();
+                let mut env: BTreeMap<_, _> = server.env.iter().cloned().collect();
+                if server.name == mcp::MCP_SERVER_NAME {
+                    env.extend([mcp::only_meta_session_key("threadId")]);
+                }
                 params["config"][format!("mcp_servers.{}", server.name)] = json!({
                     "command":server.command,"args":server.args,"env":env,
                     "tool_timeout_sec":mcp::BRIDGE_LONG_CALL_TIMEOUT.as_secs()+5,
