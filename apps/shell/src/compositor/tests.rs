@@ -683,6 +683,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
         let _ = compositor.prepare_screenshot();
         compositor.focus_workspace(2).unwrap();
         compositor.focus_window("0x1").unwrap();
+        compositor.window_icon("0x1", "").unwrap();
         compositor.minimize_window("0x1").unwrap();
         compositor.move_window("0x1", 3).unwrap();
         compositor.close_window("0x1").unwrap();
@@ -788,6 +789,7 @@ fn each_request_is_written_with_its_op_first_and_its_fields_in_the_contracts_ord
             r#"{"op":"prepare_screenshot"}"#,
             r#"{"op":"focus_workspace","id":2}"#,
             r#"{"op":"focus_window","id":"0x1"}"#,
+            r#"{"op":"window_icon","id":"0x1","rgba":""}"#,
             r#"{"op":"minimize_window","id":"0x1"}"#,
             r#"{"op":"move_window","id":"0x1","workspace":3}"#,
             r#"{"op":"close_window","id":"0x1"}"#,
@@ -1188,7 +1190,10 @@ fn every_reply_fixture_is_read_with_its_exact_outcome() {
     );
     covered.insert("error.reply.json".to_string());
 
-    let ack_cases: [(&str, ReplyCall); 26] = [
+    let ack_cases: [(&str, ReplyCall); 27] = [
+        ("window_icon.reply.json", |c| {
+            c.window_icon("0x1", "").map(|()| String::new())
+        }),
         ("ask_root_allowance.reply.json", |c| {
             c.ask_root_allowance("t-0123456789ab").map(|()| String::new())
         }),

@@ -481,6 +481,10 @@ impl State {
         self.window_actions.an_app_is_starting() && self.person_is_typing()
     }
 
+    pub(crate) fn pointer_grab(&self) -> Option<Grab> {
+        self.grab
+    }
+
     /// Whether a window is being resized, for its configure's states.
     pub(crate) fn resizing(&self, window: SurfaceId) -> bool {
         matches!(self.grab, Some(Grab::Resize { window: grabbed, .. }) if grabbed == window)

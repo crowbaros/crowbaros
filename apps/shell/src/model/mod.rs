@@ -173,6 +173,7 @@ pub(crate) struct Model {
     pub(crate) dock_menu_for: Option<String>,
     /// The icons the apps' entries name, drawn by Base's launcher service.
     pub(crate) icons: Icons,
+    pub(crate) window_icons: crate::icons::WindowIcons,
     pub(crate) tx: events::Sender,
     pub(crate) compositor: compositor::CompositorClient,
     pub(crate) launcher_client: launcher_client::LauncherClient,
@@ -238,6 +239,7 @@ impl Model {
             dock_launching: HashMap::new(),
             dock_menu_for: None,
             icons: Default::default(),
+            window_icons: crate::icons::WindowIcons::new(&init.compositor),
             tx: init.tx,
             compositor: init.compositor,
             launcher_client: init.launcher_client,

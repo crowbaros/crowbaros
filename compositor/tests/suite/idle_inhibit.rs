@@ -42,6 +42,21 @@ fn first_output(compositor: &Compositor) -> u64 {
 }
 
 #[test]
+fn a_tiled_video_only_keeps_the_display_its_tile_is_on_awake() {
+    let compositor = Compositor::start();
+    compositor.with(|s| s.add_output("TEST-2", (1280, 800), 60_000));
+    compositor.pointer(100, 100);
+    let mut client = compositor.app();
+    let window = client
+        .open_toplevel("video", "test.video", (900, 400), 0xff80_0000)
+        .unwrap();
+    compositor.click(100, 100);
+    compositor.chord(&[KEY_SUPER, 106]);
+    inhibit(&mut client, window.surface);
+    assert_eq!(inhibited(&compositor), [first_output(&compositor)]);
+}
+
+#[test]
 fn a_shown_window_keeps_its_output_from_idling_until_its_inhibitor_goes() {
     let compositor = Compositor::start();
     let mut client = compositor.app();

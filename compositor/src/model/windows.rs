@@ -2,12 +2,16 @@ use crate::{geometry::Rect, model::ids::SurfaceId};
 
 pub(crate) struct Window {
     pub surface: SurfaceId,
+    pub(crate) icon: crate::image::Image,
+    pub(crate) icon_serial: u64,
     /// Where the window geometry's top-left corner is on the desktop.
     pub location: (i32, i32),
     /// The workspace it is on, from 1 to 9.
     pub workspace: u32,
     pub mode: crate::model::modes::Mode,
     pub minimized: bool,
+    pub(crate) split: Option<(i32, i32)>,
+    pub(crate) resize_anchor: Option<(u32, u32, Rect)>,
     /// Where it floated, to go back to when it leaves its mode.
     pub floating: Option<Rect>,
     /// The size to tell it once, as it goes back to floating.
@@ -22,6 +26,15 @@ pub(crate) struct Window {
     /// The thread whose program opened it on that thread's Wayland socket,
     /// or none for the person's window (`agent_workspaces.rs`).
     pub thread: Option<String>,
+}
+
+impl Window {
+    pub(crate) fn tile(&self) -> Option<Rect> {
+        match self.mode {
+            crate::model::modes::Mode::Left | crate::model::modes::Mode::Right => self.fitted,
+            _ => None,
+        }
+    }
 }
 
 /// The colour behind everything, until the shell's wallpaper covers it:

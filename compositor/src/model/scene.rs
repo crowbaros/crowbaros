@@ -15,7 +15,11 @@ pub const FRAME_UNFOCUSED: u32 = 0xff36_4957;
 pub enum Element {
     /// A surface, drawn into `rect` at the size it is shown, in the output's
     /// pixels.
-    Surface { surface: SurfaceId, rect: Rect },
+    Surface {
+        surface: SurfaceId,
+        rect: Rect,
+        clip: Option<Rect>,
+    },
     /// A rectangle of one opaque colour: part of a frame.
     Solid { rect: Rect, colour: u32 },
     /// The cursor theme's image of a shape at `scale_120`, drawn into `rect`
@@ -23,10 +27,32 @@ pub enum Element {
     Cursor { shape: u32, scale_120: u32, rect: Rect },
     /// The compositor-drawn Agent's pointer sprite, tinted with `accent`.
     AgentPointer { rect: Rect, accent: u32 },
+    Icon {
+        rect: Rect,
+        surface: SurfaceId,
+        serial: u64,
+    },
     /// A semi-transparent premultiplied backdrop scrim (for trusted asks).
     Scrim { rect: Rect, colour: u32 },
     /// Fulcrum's self-rendered, unthemed ask card.
     Ask { rect: Rect, serial: u64 },
+}
+
+impl Element {
+    pub(crate) fn visible_rect(&self) -> Rect {
+        match self {
+            Element::Surface {
+                rect, clip: Some(clip), ..
+            } => rect.intersection(clip),
+            Element::Surface { rect, .. }
+            | Element::Solid { rect, .. }
+            | Element::Cursor { rect, .. }
+            | Element::Icon { rect, .. }
+            | Element::AgentPointer { rect, .. }
+            | Element::Scrim { rect, .. }
+            | Element::Ask { rect, .. } => *rect,
+        }
+    }
 }
 
 #[doc(hidden)]

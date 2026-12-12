@@ -121,16 +121,15 @@ components:
     typography: "{typography.supporting}"
     padding: "12px 24px"
   window-titlebar:
-    backgroundColor: "{colors.abyss}"
-    textColor: "{colors.frost}"
-    typography: "{typography.label}"
-    padding: "0 16px"
-    height: "48px"
-  window-control:
-    textColor: "{colors.secondary-text}"
-    rounded: "{rounded.theme-preview}"
-    width: "30px"
+    backgroundColor: "#2B2C30"
+    textColor: "#D6D7DA"
+    padding: "0 10px"
     height: "30px"
+  window-control:
+    textColor: "#D6D7DA"
+    rounded: "0px"
+    width: "20px"
+    height: "20px"
 ---
 
 # Design System: CrowbarOS
@@ -193,7 +192,7 @@ The native hierarchy uses the title role for page headings, section for setting 
 
 ## Layout
 
-Studio Settings opens at 980 × 720 logical pixels and has an 800 × 640 minimum. A fixed-height titlebar (48px) sits above a sidebar (176px) and flexible content column. The sidebar uses 16px padding; the content uses 24px padding. The three theme choices share available width equally with 12px gaps. Section spacing uses 20px, while related labels and supporting copy use the smaller steps in the frontmatter. These are observed native measurements, not a universal desktop-window template.
+Studio Settings opens at 980 × 720 logical pixels and has an 800 × 640 minimum. Fulcrum’s 30px titlebar sits above a sidebar (176px) and flexible content column. The sidebar uses 16px padding; the content uses 24px padding. The three theme choices share available width equally with 12px gaps. Section spacing uses 20px, while related labels and supporting copy use the smaller steps in the frontmatter. These are observed native measurements, not a universal desktop-window template.
 
 The content scrolls vertically as space tightens. The titlebar, sidebar and footer remain outside that scrolling plane; the error band sits immediately above the footer when needed. The app retains its desktop composition at minimum size rather than shrinking the type or adopting a mobile navigation model. No web breakpoint or iOS/Android layout is implied.
 
@@ -221,14 +220,11 @@ Appearance and About reuse these controls in the sidebar; the active destination
 
 ### Window titlebar and controls
 
-Every standalone CrowbarOS default app shares the uniform 48px `crowbar_ui::titlebar`: `surface` fill, a 1px `line` bottom divider, and 16px horizontal padding. The title area drags the window on a single left-click (`start_window_move`) and toggles maximize on double-click (`zoom_window`). Apps may place leading controls (such as navigation and breadcrumbs in Files, or Open in Viewer), custom draggable title content (such as Lever Settings' breadcrumb), or trailing app actions (such as Theme Studio's Refresh button, separated from the window controls by a 1px × 16px vertical `line` hairline) without breaking the 48px height or drag region.
+Fulcrum draws the same 30px titlebar over floating, snapped and maximized windows, including the popped-out Agent’s surface. Fullscreen hides the bar. A 16px app icon sits at the left. The right end holds Minimize, Maximize, Tile and Close. Tile becomes Restore when the window is snapped or maximized. The controls are 20px squares, spaced 8px apart, with 10px at each end of the bar. The icons have no button fill until hover. Close hovers red. On exceptionally narrow windows the rightmost controls take priority.
 
-Right-aligned window controls (`crowbar_ui::window_controls`) appear in **Minimize**, **Maximize / Restore**, **Close** order with a 4px gap:
+Drag the bar to move the window or double-click to toggle maximize. The resize cursor follows the edges and corners of a floating window and the divider between snapped windows. A drag on that divider adjusts both tiles. If the visible apps’ size limits conflict, the divider keeps enough space for both titlebars where possible. A tile moved to another workspace joins the split there. The dock restores minimized windows.
 
-- **Geometry:** 30 × 30px quiet icon buttons with 6px radius (`theme-preview`) and 12 × 12px geometric vector strokes (1.5px stroke width): a centered horizontal rule for Minimize, a square outline for Maximize, an overlapping double-square for Restore when the window is maximized (`window.is_maximized()`), and a cross for Close.
-- **States:** Resting controls use a transparent fill and `muted` ink. Hovering Minimize or Maximize/Restore applies a subtle 9% `text`-on-`surface` wash with `text` ink; hovering Close fills `danger` with high-contrast `on_danger` ink. Keyboard focus draws a 2px dashed `focus` border and lifts the icon to `text` ink, keeping focus distinct from hover under the State Separation Rule. A disabled Close control (such as during an in-flight save) renders at 50% opacity.
-- **Accessibility:** Each control publishes `Role::Button` with the accessible name `"Minimize"`, `"Maximize"` (or `"Restore"` when maximized), or `"Close"`, and activates on pointer click or unmodified `Enter`/`Space`.
-- **Popped-out Agent's surface:** When popped out into a window, the Agent's surface adds matching Minimize and Maximize/Restore controls beside Dock and Close.
+App toolbars keep their commands and navigation beneath the bar. On a desktop that requests client decorations, `crowbar_ui::titlebar` supplies a fallback with keyboard-accessible controls.
 
 ### Minimized window cues in the bar and dock
 

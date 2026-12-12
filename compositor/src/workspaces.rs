@@ -114,7 +114,14 @@ impl State {
         let left = window.workspace;
         window.workspace = workspace;
         let crossed = crate::agent_workspaces::is_agent_workspace(left) || agent;
-        if crossed {
+        let snapped = matches!(
+            window.mode,
+            crate::model::modes::Mode::Left | crate::model::modes::Mode::Right
+        );
+        if snapped {
+            self.join_tile_split(surface);
+        }
+        if crossed || snapped {
             self.fit_moved_window(surface);
         }
         if crate::agent_workspaces::is_agent_workspace(left) {

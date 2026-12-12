@@ -1,5 +1,6 @@
 """Base's Chromium wrapper gives a thread's Chromium a profile of its own and
 the flag that puts a page in its tree, and the person's own neither."""
+import json
 import os
 from pathlib import Path
 import stat
@@ -39,6 +40,34 @@ class ChromiumWrapper(unittest.TestCase):
             self.assertEqual(result.returncode, 0, result.stderr)
             self.assertEqual(result.stdout.splitlines(), BASE_FLAGS + ['https://example.org'])
         self.assertFalse(self.threads.exists())
+
+    def test_new_browser_windows_use_the_system_titlebar_and_keep_later_choices(self):
+        for thread, profile in (
+            (None, self.home / '.config/chromium'),
+            ('t-0123456789ab', self.threads / 't-0123456789ab/chromium'),
+        ):
+            with self.subTest(thread=thread):
+                self.assertEqual(self.start(thread=thread).returncode, 0)
+                prefs = profile / 'Default/Preferences'
+                self.assertEqual(json.loads(prefs.read_text()), {'browser': {'custom_chrome_frame': False}})
+                self.assertEqual(stat.S_IMODE(prefs.stat().st_mode), 0o600)
+                saved = '{"browser":{"custom_chrome_frame":true},"other":"keep"}'
+                prefs.write_text(saved)
+                self.assertEqual(self.start(thread=thread).returncode, 0)
+                self.assertEqual(prefs.read_text(), saved)
+
+    def test_an_existing_named_profile_does_not_gain_a_default_profile(self):
+        profile = self.home / '.config/chromium'
+        (profile / 'Profile 1').mkdir(parents=True)
+        (profile / 'Local State').write_text('{"profile":{"last_used":"Profile 1"}}')
+        self.assertEqual(self.start().returncode, 0)
+        self.assertFalse((profile / 'Default').exists())
+
+    def test_a_custom_profile_does_not_create_a_default_profile(self):
+        custom = self.home / 'custom'
+        self.assertEqual(self.start(f'--user-data-dir={custom}').returncode, 0)
+        self.assertFalse((self.home / '.config/chromium').exists())
+        self.assertFalse(custom.exists())
 
     def test_a_threads_chromium_gets_its_own_profile_and_the_flag(self):
         result = self.start('data:text/html,page', thread='t-0123456789ab')

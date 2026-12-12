@@ -142,6 +142,21 @@ fn super_and_the_right_button_resize_from_the_nearest_corner() {
 }
 
 #[test]
+fn super_right_drag_on_the_titlebar_resizes_the_nearest_corner() {
+    let compositor = Compositor::start();
+    let (mut client, win) = window(&compositor);
+    compositor.pointer(100, 33);
+    compositor.key(KEY_SUPER, true);
+    button(&compositor, BTN_RIGHT, true);
+    compositor.pointer(80, 23);
+    let (width, height, states) = last_configure(&mut client, &win);
+    assert_eq!((width, height), (220, 110));
+    assert!(states.contains(&xdg_toplevel::state::RESIZING));
+    button(&compositor, BTN_RIGHT, false);
+    compositor.key(KEY_SUPER, false);
+}
+
+#[test]
 fn a_resize_from_the_left_keeps_the_right_edge_where_it_was() {
     let compositor = Compositor::start();
     let (mut client, window) = window(&compositor);
@@ -188,6 +203,79 @@ fn a_resize_stays_within_the_size_the_client_can_take() {
 
     let (width, height, _) = last_configure(&mut client, &window);
     assert_eq!((width, height), (150, 80));
+}
+
+#[test]
+fn dragging_a_fitted_titlebar_keeps_the_restored_bar_under_the_pointer() {
+    for key in [106, 103] {
+        let compositor = Compositor::start();
+        let (mut client, win) = window(&compositor);
+        compositor.click(100, 100);
+        compositor.chord(&[KEY_SUPER, key]);
+        client.roundtrip().unwrap();
+        client.redraw(&win, (1, 1), COLOUR).unwrap();
+        compositor.pointer(900, 17);
+        button(&compositor, BTN_LEFT, true);
+        compositor.pointer(400, 130);
+        button(&compositor, BTN_LEFT, false);
+        client.roundtrip().unwrap();
+        client.redraw(&win, (1, 1), COLOUR).unwrap();
+        let restored = rect(&compositor);
+        assert_eq!((restored.width, restored.height), (200, 100));
+        assert_eq!(restored.y, 145);
+        assert!((restored.x..restored.x + restored.width).contains(&400), "{restored:?}");
+    }
+}
+
+#[test]
+fn unplugging_a_display_during_resize_keeps_the_pending_commit_on_screen() {
+    let compositor = Compositor::start();
+    let extra = compositor.with(|s| s.add_output("TEST-2", (1600, 1000), 60_000));
+    compositor.pointer(1600, 100);
+    let (mut client, win) = window(&compositor);
+    let before = rect(&compositor);
+    assert!(before.x >= 1280);
+    compositor.pointer(before.x + before.width, before.y + 50);
+    button(&compositor, BTN_LEFT, true);
+    compositor.pointer(before.x + before.width + 40, before.y + 50);
+    let (width, height, states) = last_configure(&mut client, &win);
+    assert!(states.contains(&xdg_toplevel::state::RESIZING));
+    compositor.with(move |s| s.remove_output(extra));
+    let pending = client.shm_buffer((width, height), COLOUR).unwrap();
+    client.show(win.surface, Some(&pending)).unwrap();
+    let (_, _, states) = last_configure(&mut client, &win);
+    let after = rect(&compositor);
+    assert!(after.x >= 0 && after.x + after.width <= 1280, "{after:?}");
+    assert!(!states.contains(&xdg_toplevel::state::RESIZING));
+    button(&compositor, BTN_LEFT, false);
+}
+
+#[test]
+fn unplugging_a_display_moves_the_tile_and_its_controls_to_the_surviving_split() {
+    let compositor = Compositor::start();
+    let (mut left, a) = window(&compositor);
+    compositor.click(200, 33);
+    left.roundtrip().unwrap();
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    drag_split(&compositor, 640, 580);
+    left.roundtrip().unwrap();
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    let extra = compositor.with(|s| s.add_output("TEST-2", (1600, 1000), 60_000));
+    compositor.pointer(1600, 100);
+    let (mut client, win) = window(&compositor);
+    compositor.click(1400, 110);
+    compositor.chord(&[KEY_SUPER, 106]);
+    assert_eq!(last_configure(&mut client, &win).0, 796);
+    client.redraw(&win, (1, 1), COLOUR).unwrap();
+    compositor.with(move |s| s.remove_output(extra));
+    assert_eq!(last_configure(&mut client, &win).0, 696);
+    client.redraw(&win, (1, 1), COLOUR).unwrap();
+    assert_eq!(compositor.screen(0).pixel(600, 100), Some(COLOUR));
+    compositor.click(1230, 17);
+    assert_eq!(last_configure(&mut client, &win).0, 200);
+    client.redraw(&win, (1, 1), COLOUR).unwrap();
+    let restored = compositor.with(|s| *s.window_rects().last().unwrap());
+    assert!(restored.x >= 0 && restored.x + restored.width <= 1280);
 }
 
 #[test]
@@ -256,4 +344,433 @@ fn stationary_move_click_keeps_maximized_window_maximized_until_dragged_past_thr
     button(&compositor, BTN_LEFT, false);
     assert_eq!((width, height), (200, 100));
     assert!(!states.contains(&xdg_toplevel::state::MAXIMIZED), "{states:?}");
+}
+
+#[test]
+fn frame_edges_and_corners_resize_without_forwarding_the_press() {
+    for (x, y, w, h) in [
+        (47, 90, 180, 100),
+        (257, 90, 220, 100),
+        (90, 16, 200, 90),
+        (90, 148, 200, 110),
+        (39, 9, 180, 90),
+        (248, 17, 220, 90),
+        (47, 149, 180, 110),
+        (253, 153, 220, 110),
+    ] {
+        let compositor = Compositor::start();
+        let (mut client, window) = window(&compositor);
+        compositor.pointer(x, y);
+        button(&compositor, BTN_LEFT, true);
+        compositor.pointer(x + 20, y + 10);
+        let (width, height, states) = last_configure(&mut client, &window);
+        assert_eq!((width, height), (w, h), "{x}, {y}");
+        assert!(states.contains(&xdg_toplevel::state::RESIZING));
+        client.redraw(&window, (1, 1), COLOUR).unwrap();
+        button(&compositor, BTN_LEFT, false);
+        assert_eq!(
+            rect(&compositor),
+            Rect::new(if w == 180 { 68 } else { 48 }, if h == 90 { 58 } else { 48 }, w, h)
+        );
+        assert!(!client.take_pointer_events().unwrap().iter().any(|e| e.name == "button"));
+    }
+}
+
+#[test]
+fn a_clients_input_band_keeps_its_buttons_outside_the_geometry() {
+    use fulcrum_wire::protocol::xdg_shell::xdg_surface;
+    let compositor = Compositor::start();
+    let mut client = compositor.app();
+    client.listen_to_pointer().unwrap();
+    let window = client
+        .open_toplevel_then("app", "app", (220, 120), COLOUR, |c, w| {
+            c.request(
+                w.xdg_surface,
+                xdg_surface::Request::SetWindowGeometry {
+                    x: 10,
+                    y: 10,
+                    width: 200,
+                    height: 100,
+                },
+            )
+        })
+        .unwrap();
+    for x in [39, 48, 247, 251] {
+        compositor.click(x, 90);
+        let events = client.take_pointer_events().unwrap();
+        assert_eq!(events.iter().filter(|e| e.name == "button").count(), 2);
+    }
+    assert!(
+        !last_configure(&mut client, &window)
+            .2
+            .contains(&xdg_toplevel::state::RESIZING)
+    );
+}
+
+#[test]
+fn frame_controls_use_the_clients_normal_close_and_restore_the_floating_geometry() {
+    let compositor = Compositor::start();
+    let (mut client, window) = window(&compositor);
+    let screen = compositor.screen(0);
+    assert_eq!(screen.pixel(120, 18), Some(0xff2b_2c30));
+    assert_eq!(screen.pixel(120, 47), Some(0xff2b_2c30));
+    assert_eq!(screen.pixel(120, 48), Some(COLOUR));
+    assert_eq!(screen.pixel(144, 33), Some(0xffd6_d7da));
+    compositor.click(172, 33);
+    let (width, height, states) = last_configure(&mut client, &window);
+    assert!(states.contains(&xdg_toplevel::state::MAXIMIZED));
+    client.redraw(&window, (1, 1), COLOUR).unwrap();
+    assert_eq!(rect(&compositor), Rect::new(2, 32, width, height));
+    compositor.pointer(1, 100);
+    button(&compositor, BTN_LEFT, true);
+    compositor.pointer(100, 100);
+    button(&compositor, BTN_LEFT, false);
+    assert_eq!(rect(&compositor), Rect::new(2, 32, width, height));
+    compositor.click(width + 2 - 48, 17);
+    assert_eq!(last_configure(&mut client, &window).0, 200);
+    client.redraw(&window, (1, 1), COLOUR).unwrap();
+    assert_eq!(rect(&compositor), Rect::new(48, 48, 200, 100));
+    compositor.pointer(228, 33);
+    button(&compositor, BTN_LEFT, true);
+    compositor.pointer(100, 70);
+    button(&compositor, BTN_LEFT, false);
+    client.roundtrip().unwrap();
+    assert!(client.take_event(window.toplevel, "close").is_none());
+    compositor.click(228, 33);
+    client.roundtrip().unwrap();
+    assert!(client.take_event(window.toplevel, "close").is_some());
+    compositor.click(144, 33);
+    assert!(compositor.with(|s| s.window_rects().is_empty()));
+}
+
+#[test]
+fn dragging_the_tile_seam_resizes_both_clients_and_keeps_them_tiled() {
+    let compositor = Compositor::start();
+    let (mut left, a) = window(&compositor);
+    compositor.click(200, 33);
+    assert!(
+        last_configure(&mut left, &a)
+            .2
+            .contains(&xdg_toplevel::state::TILED_LEFT)
+    );
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    let (mut right, b) = window(&compositor);
+    compositor.click(100, 100);
+    compositor.key(KEY_SUPER, true);
+    compositor.key(106, true);
+    compositor.key(106, false);
+    compositor.key(KEY_SUPER, false);
+    assert!(
+        last_configure(&mut right, &b)
+            .2
+            .contains(&xdg_toplevel::state::TILED_RIGHT)
+    );
+    right.redraw(&b, (1, 1), COLOUR).unwrap();
+    left.take_pointer_events().unwrap();
+    compositor.click(635, 200);
+    assert_eq!(
+        left.take_pointer_events()
+            .unwrap()
+            .iter()
+            .filter(|e| e.name == "button")
+            .count(),
+        2
+    );
+    compositor.pointer(640, 200);
+    button(&compositor, BTN_LEFT, true);
+    compositor.pointer(730, 200);
+    button(&compositor, BTN_LEFT, false);
+    for (client, w, expected, side) in [
+        (&mut left, &a, 726, xdg_toplevel::state::TILED_LEFT),
+        (&mut right, &b, 546, xdg_toplevel::state::TILED_RIGHT),
+    ] {
+        let (width, _, states) = last_configure(client, w);
+        assert!(states.contains(&side));
+        assert_eq!(width, expected);
+        client.redraw(w, (1, 1), COLOUR).unwrap();
+    }
+    let mut rects = compositor.with(|s| s.window_rects());
+    rects.sort_by_key(|r| r.x);
+    assert_eq!(rects, [Rect::new(2, 32, 726, 766), Rect::new(732, 32, 546, 766)]);
+
+    use fulcrum_wire::protocol::wayland::{wl_compositor, wl_region, wl_surface};
+    let global = right.bind(wl_compositor::NAME, 6).unwrap();
+    let region = right.new_id(wl_region::NAME);
+    right
+        .request(global, wl_compositor::Request::CreateRegion { id: region })
+        .unwrap();
+    right
+        .request(
+            b.surface,
+            wl_surface::Request::SetInputRegion {
+                region: Some(ObjectId(region.0)),
+            },
+        )
+        .unwrap();
+    right.request(b.surface, wl_surface::Request::Commit).unwrap();
+    right.roundtrip().unwrap();
+    drag_split(&compositor, 735, 755);
+    assert_eq!(last_configure(&mut left, &a).0, 746);
+}
+
+#[test]
+fn a_client_drawing_past_its_tile_cannot_cover_the_divider_or_the_next_tile() {
+    let compositor = Compositor::start();
+    let (mut left, a) = window(&compositor);
+    compositor.click(200, 33);
+    assert_eq!(last_configure(&mut left, &a).0, 636);
+    let wide = left.shm_buffer((800, 766), COLOUR).unwrap();
+    left.show(a.surface, Some(&wide)).unwrap();
+    left.roundtrip().unwrap();
+    let (mut right, b) = window(&compositor);
+    compositor.click(100, 100);
+    compositor.chord(&[KEY_SUPER, 106]);
+    assert_eq!(last_configure(&mut right, &b).0, 636);
+    let blue = 0xff20_30c0;
+    right.redraw(&b, (1, 1), blue).unwrap();
+    drag_split(&compositor, 640, 660);
+    assert_eq!(last_configure(&mut left, &a).0, 656);
+    assert_eq!(last_configure(&mut right, &b).0, 616);
+    right.redraw(&b, (1, 1), blue).unwrap();
+    compositor.click(300, 200);
+    assert_eq!(compositor.screen(0).pixel(720, 200), Some(blue));
+    drag_split(&compositor, 660, 640);
+    assert_eq!(last_configure(&mut left, &a).0, 636);
+    assert_eq!(last_configure(&mut right, &b).0, 636);
+}
+
+#[test]
+fn dragging_off_a_control_does_not_highlight_another_action() {
+    let compositor = Compositor::start();
+    let (_client, _) = window(&compositor);
+    compositor.pointer(144, 33);
+    button(&compositor, BTN_LEFT, true);
+    compositor.pointer(228, 33);
+    assert_eq!(compositor.screen(0).pixel(220, 25), Some(0xff2b_2c30));
+    button(&compositor, BTN_LEFT, false);
+    assert_eq!(compositor.screen(0).pixel(220, 25), Some(0xffbf_3844));
+}
+
+#[test]
+fn restoring_after_tile_then_maximize_requests_the_original_floating_size() {
+    let compositor = Compositor::start();
+    let (mut client, win) = window(&compositor);
+    for (x, y, expected) in [(200, 33, (636, 766)), (562, 17, (1276, 766)), (1230, 17, (200, 100))] {
+        compositor.click(x, y);
+        let (width, height, _) = last_configure(&mut client, &win);
+        assert_eq!((width, height), expected);
+        client.redraw(&win, (1, 1), COLOUR).unwrap();
+    }
+    assert_eq!(rect(&compositor), Rect::new(48, 48, 200, 100));
+}
+
+fn drag_split(compositor: &Compositor, from: i32, to: i32) {
+    compositor.pointer(from, 200);
+    button(compositor, BTN_LEFT, true);
+    compositor.pointer(to, 200);
+    button(compositor, BTN_LEFT, false);
+}
+
+#[test]
+fn the_only_split_that_fits_both_tiles_is_respected() {
+    let compositor = Compositor::start();
+    let (mut left, a) = window(&compositor);
+    compositor.click(200, 33);
+    left.request(
+        a.toplevel,
+        xdg_toplevel::Request::SetMinSize {
+            width: 700,
+            height: 200,
+        },
+    )
+    .unwrap();
+    left.roundtrip().unwrap();
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    let (mut right, b) = window(&compositor);
+    compositor.click(100, 100);
+    compositor.chord(&[KEY_SUPER, 106]);
+    right
+        .request(
+            b.toplevel,
+            xdg_toplevel::Request::SetMinSize {
+                width: 572,
+                height: 200,
+            },
+        )
+        .unwrap();
+    right.roundtrip().unwrap();
+    right.redraw(&b, (1, 1), COLOUR).unwrap();
+    drag_split(&compositor, 640, 800);
+    assert_eq!(last_configure(&mut left, &a).0, 700);
+    assert_eq!(last_configure(&mut right, &b).0, 572);
+}
+
+#[test]
+fn the_split_moves_when_native_minimums_conflict_and_ignores_minimized_constraints() {
+    let compositor = Compositor::start();
+    let (mut left, a) = window(&compositor);
+    compositor.click(200, 33);
+    left.request(
+        a.toplevel,
+        xdg_toplevel::Request::SetMinSize {
+            width: 800,
+            height: 640,
+        },
+    )
+    .unwrap();
+    assert_eq!(last_configure(&mut left, &a).0, 636);
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    let (mut right, b) = window(&compositor);
+    compositor.click(100, 100);
+    compositor.chord(&[KEY_SUPER, 106]);
+    right
+        .request(
+            b.toplevel,
+            xdg_toplevel::Request::SetMinSize {
+                width: 780,
+                height: 500,
+            },
+        )
+        .unwrap();
+    assert_eq!(last_configure(&mut right, &b).0, 636);
+    right.redraw(&b, (1, 1), COLOUR).unwrap();
+    drag_split(&compositor, 640, 720);
+    assert_eq!(last_configure(&mut left, &a).0, 716);
+    assert_eq!(last_configure(&mut right, &b).0, 556);
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    right.redraw(&b, (1, 1), COLOUR).unwrap();
+    right.request(b.toplevel, xdg_toplevel::Request::SetMinimized).unwrap();
+    right.roundtrip().unwrap();
+    drag_split(&compositor, 720, 750);
+    assert_eq!(last_configure(&mut left, &a).0, 800);
+}
+
+#[test]
+fn a_tile_moved_to_another_workspace_joins_its_existing_split() {
+    let compositor = Compositor::start();
+    let (mut right, b) = window(&compositor);
+    compositor.click(90, 80);
+    compositor.chord(&[KEY_SUPER, 106]);
+    assert_eq!(last_configure(&mut right, &b).0, 636);
+    right.redraw(&b, (1, 1), COLOUR).unwrap();
+    drag_split(&compositor, 640, 580);
+    assert_eq!(last_configure(&mut right, &b).0, 696);
+    right.redraw(&b, (1, 1), COLOUR).unwrap();
+    compositor.chord(&[KEY_SUPER, 3]);
+    let (mut left, a) = window(&compositor);
+    compositor.click(100, 100);
+    compositor.chord(&[KEY_SUPER, 105]);
+    assert_eq!(last_configure(&mut left, &a).0, 636);
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    drag_split(&compositor, 640, 730);
+    assert_eq!(last_configure(&mut left, &a).0, 726);
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    compositor.chord(&[KEY_SUPER, 42, 2]);
+    compositor.chord(&[KEY_SUPER, 2]);
+    assert_eq!(last_configure(&mut left, &a).0, 576);
+    left.redraw(&a, (1, 1), COLOUR).unwrap();
+    let mut rects = compositor.with(|s| s.window_rects());
+    rects.sort_by_key(|r| r.x);
+    assert_eq!(rects, [Rect::new(2, 32, 576, 766), Rect::new(582, 32, 696, 766)]);
+}
+
+#[test]
+fn requesting_a_decoration_negotiates_one_server_frame_before_configure() {
+    use fulcrum_wire::protocol::xdg_decoration_unstable_v1::{
+        zxdg_decoration_manager_v1 as manager, zxdg_toplevel_decoration_v1 as decoration,
+    };
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let manager = app.bind(manager::NAME, 1).unwrap();
+    let id = app.new_id(decoration::NAME);
+    let window = app
+        .open_toplevel_then("app", "app", (200, 100), COLOUR, |c, w| {
+            c.request(
+                manager,
+                manager::Request::GetToplevelDecoration {
+                    id,
+                    toplevel: ObjectId(w.toplevel),
+                },
+            )?;
+            c.request(
+                id.0,
+                decoration::Request::SetMode {
+                    mode: decoration::mode::CLIENT_SIDE,
+                },
+            )
+        })
+        .unwrap();
+    let event = app.take_event(id.0, "configure").unwrap();
+    assert!(matches!(
+        event.args.as_slice(),
+        [Arg::Uint(decoration::mode::SERVER_SIDE)]
+    ));
+    app.request(id.0, decoration::Request::Destroy).unwrap();
+    app.request(window.toplevel, xdg_toplevel::Request::Destroy).unwrap();
+    app.roundtrip().unwrap();
+}
+
+#[test]
+fn the_final_resize_commit_after_release_keeps_the_opposite_corner_fixed() {
+    let compositor = Compositor::start();
+    let (mut client, window) = window(&compositor);
+    compositor.pointer(47, 17);
+    button(&compositor, BTN_LEFT, true);
+    compositor.pointer(27, 7);
+    button(&compositor, BTN_LEFT, false);
+    let (width, height, states) = last_configure(&mut client, &window);
+    assert_eq!((width, height), (220, 110));
+    assert!(!states.contains(&xdg_toplevel::state::RESIZING));
+    client.redraw(&window, (1, 1), COLOUR).unwrap();
+    assert_eq!(rect(&compositor), Rect::new(28, 38, 220, 110));
+}
+
+#[test]
+fn the_bar_moves_on_drag_and_maximizes_on_double_click() {
+    let compositor = Compositor::start();
+    let (mut client, window) = window(&compositor);
+    compositor.pointer(100, 30);
+    button(&compositor, BTN_LEFT, true);
+    compositor.pointer(150, 80);
+    button(&compositor, BTN_LEFT, false);
+    assert_eq!(rect(&compositor), Rect::new(98, 98, 200, 100));
+    client.take_pointer_events().unwrap();
+    compositor.click(150, 80);
+    compositor.click(150, 80);
+    assert!(client.take_pointer_events().unwrap().iter().any(|e| e.name == "enter"));
+    assert!(
+        last_configure(&mut client, &window)
+            .2
+            .contains(&xdg_toplevel::state::MAXIMIZED)
+    );
+}
+
+#[test]
+fn fullscreen_has_no_bar_or_resize_grab() {
+    let compositor = Compositor::start();
+    let (mut client, window) = window(&compositor);
+    client
+        .request(window.toplevel, xdg_toplevel::Request::SetFullscreen { output: None })
+        .unwrap();
+    client.roundtrip().unwrap();
+    client.redraw(&window, (1, 1), COLOUR).unwrap();
+    assert_eq!(compositor.screen(0).pixel(80, 17), Some(COLOUR));
+    compositor.pointer(1, 100);
+    button(&compositor, BTN_LEFT, true);
+    compositor.pointer(100, 120);
+    button(&compositor, BTN_LEFT, false);
+    assert!(
+        last_configure(&mut client, &window)
+            .2
+            .contains(&xdg_toplevel::state::FULLSCREEN)
+    );
+    assert_eq!(
+        client
+            .take_pointer_events()
+            .unwrap()
+            .iter()
+            .filter(|e| e.name == "button")
+            .count(),
+        2
+    );
 }

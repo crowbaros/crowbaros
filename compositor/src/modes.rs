@@ -14,10 +14,69 @@ use crate::{
 };
 
 impl State {
+    pub(crate) fn resize_split(&mut self, surface: SurfaceId, rect: crate::geometry::Rect, dx: i32) {
+        use crate::model::scene::FRAME_WIDTH;
+        let Some((area, _)) = self.toplevel_area(surface) else {
+            return;
+        };
+        let start = if self.mode_of(surface) == Mode::Left {
+            rect.x + rect.width + FRAME_WIDTH
+        } else {
+            rect.x - FRAME_WIDTH
+        };
+        let peers: Vec<_> = self.tiled_peers(surface).map(|w| w.surface).collect();
+        let minimum = (crate::model::frame::MIN_TILE_WIDTH + 2 * FRAME_WIDTH).min(area.width / 2);
+        let mut low = minimum;
+        let mut high = area.width - minimum;
+        for &id in &peers {
+            if self.is_minimized(id) {
+                continue;
+            }
+            let Some(xdg) = self.xdg_surface(id) else { continue };
+            let min = xdg.toplevel.min_size.0.max(1).saturating_add(2 * FRAME_WIDTH);
+            let max = match xdg.toplevel.max_size.0 {
+                0 => area.width,
+                n => n.saturating_add(2 * FRAME_WIDTH),
+            };
+            if self.mode_of(id) == Mode::Left {
+                low = low.max(min);
+                high = high.min(max);
+            } else {
+                low = low.max(area.width - max);
+                high = high.min(area.width - min);
+            }
+        }
+        if high < low {
+            (low, high) = (minimum, area.width - minimum);
+        }
+        let split = (start - area.x + dx).clamp(low, high);
+        for id in peers {
+            let Some(w) = self.window_mut(id) else { continue };
+            w.split = Some((split, area.width));
+            if w.minimized {
+                continue;
+            }
+            let mode = w.mode;
+            let Some(next) = self.toplevel_mode_rect(id, mode) else {
+                continue;
+            };
+            let Some(w) = self.window_mut(id) else { continue };
+            if w.fitted != Some(next) {
+                w.location = (next.x, next.y);
+                w.fitted = Some(next);
+                self.configure(id);
+                self.queue_redraw_for(id);
+            }
+        }
+    }
+
     /// Puts a mapped window into a mode, and tells it.
     pub(crate) fn set_mode(&mut self, surface: SurfaceId, mode: Mode) {
         if self.toplevel_area(surface).is_none() {
             return;
+        }
+        if matches!(mode, Mode::Left | Mode::Right) {
+            self.join_tile_split(surface);
         }
         let target = self.toplevel_mode_rect(surface, mode);
         let current = self
@@ -38,6 +97,7 @@ impl State {
         if old == Mode::Floating {
             window.floating = Some(rect);
         }
+        window.resize_anchor = None;
         window.mode = mode;
         window.fitted = target;
         match target {
@@ -72,7 +132,7 @@ impl State {
             if self.output_of_window(surface) != Some(output) {
                 continue;
             }
-            let Some(rect) = self.mode_rect(output, mode) else {
+            let Some(rect) = self.toplevel_mode_rect(surface, mode) else {
                 continue;
             };
             let Some(window) = self.window_mut(surface) else {

@@ -40,6 +40,8 @@ pub(crate) enum ObjectKind {
     Pool(crate::model::ids::PoolId),
     Buffer(crate::model::ids::BufferId),
     XdgWmBase,
+    DecorationManager,
+    Decoration(crate::model::ids::SurfaceId),
     Positioner(crate::model::ids::PositionerId),
     /// An `xdg_surface`, for the surface it is made for.
     XdgSurface(crate::model::ids::SurfaceId),

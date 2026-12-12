@@ -107,6 +107,33 @@ flowchart TD
     harness --> bridge
 ```
 
+### Window frames
+
+Fulcrum owns the titlebar and resize edges of ordinary windows. It offers
+`zxdg_decoration_manager_v1` version 1 to desktop clients and chooses
+server-side decoration. A window that never negotiates gets the same frame.
+Fullscreen, popups and shell layers have no titlebar. The client geometry,
+input coordinates, window captures and accessibility tree describe the app
+inside the frame. The shell can supply a 16px launcher icon over its control
+channel. Fulcrum decodes a fixed number of pixels and opens no path the app
+or shell names.
+
+Only the person’s pointer operates the frame. The Agent’s virtual pointer
+and the app’s accessibility tree stop at the client boundary. The person
+can use Super+M to minimize, Super+Up to maximize, Super+Down to restore,
+Super+Left or Right to snap and Super+W to close. Lever’s window commands
+let the Agent minimize, unminimize or close a window it can act on.
+
+The app keeps its own toolbar and answers the normal Wayland close request,
+including any prompt to save. Fulcrum handles the frame buttons, movement,
+floating resize and the split between snapped windows. A snapped window’s
+assigned tile bounds its frame, clipped surface tree and desktop input
+even if the app commits a larger buffer. Popups may cross the divider.
+A resize starts in the frame or up to eight logical pixels beyond it
+where the client has no input. The
+[design system](../DESIGN.md#window-titlebar-and-controls) gives
+the measurements.
+
 ### The sockets
 
 Every arrow goes from the program that connects to the program that listens.

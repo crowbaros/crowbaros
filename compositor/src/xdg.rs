@@ -16,6 +16,9 @@ use std::borrow::Cow;
 
 use fulcrum_wire::{
     ObjectId,
+    protocol::xdg_decoration_unstable_v1::{
+        zxdg_decoration_manager_v1 as manager, zxdg_toplevel_decoration_v1 as decoration,
+    },
     protocol::xdg_shell::{xdg_popup, xdg_positioner, xdg_surface, xdg_toplevel, xdg_wm_base},
 };
 
@@ -34,6 +37,89 @@ use crate::{
 pub(crate) const XDG_WM_BASE_VERSION: u32 = 6;
 
 impl State {
+    pub(crate) fn decoration_manager_request(
+        &mut self,
+        client_id: ClientId,
+        object: u32,
+        request: manager::Request,
+    ) -> Result<(), ProtocolError> {
+        let manager::Request::GetToplevelDecoration { id, toplevel } = request else {
+            return Ok(());
+        };
+        let ObjectKind::Toplevel(surface) = self.clients[&client_id].objects[&toplevel.0].kind else {
+            unreachable!("dispatch checks the toplevel interface")
+        };
+        let fail = |code, message: &str| ProtocolError {
+            object,
+            code,
+            message: message.into(),
+        };
+        let Some(xdg) = self.xdg_surface(surface) else {
+            return Err(fail(decoration::error::ORPHANED, "missing toplevel"));
+        };
+        if xdg.decoration.is_some() {
+            return Err(fail(decoration::error::ALREADY_CONSTRUCTED, "duplicate decoration"));
+        }
+        if self
+            .surface(surface)
+            .is_none_or(|s| s.current.content.is_some() || s.pending.buffer.flatten().is_some())
+        {
+            return Err(fail(
+                decoration::error::UNCONFIGURED_BUFFER,
+                "decoration requested after buffer",
+            ));
+        }
+        self.dispatching_client(client_id).create(
+            id,
+            Cow::Borrowed(decoration::NAME),
+            Some(&decoration::INFO),
+            1,
+            ObjectKind::Decoration(surface),
+        )?;
+        let xdg = self.xdg_mut(surface);
+        xdg.decoration = Some(id.0);
+        xdg.client_frame = false;
+        xdg.drop_frame = false;
+        xdg.configure_decoration = true;
+        if xdg.initial_commit {
+            self.configure(surface);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn decoration_request(
+        &mut self,
+        object: u32,
+        surface: SurfaceId,
+        request: decoration::Request,
+    ) -> Result<(), ProtocolError> {
+        let Some(xdg) = self.find_xdg_mut(surface) else {
+            return Ok(());
+        };
+        match request {
+            decoration::Request::Destroy => {
+                xdg.decoration = None;
+                xdg.drop_frame = true;
+            }
+            decoration::Request::SetMode { mode }
+                if !matches!(mode, decoration::mode::CLIENT_SIDE | decoration::mode::SERVER_SIDE) =>
+            {
+                return Err(ProtocolError {
+                    object,
+                    code: decoration::error::INVALID_MODE,
+                    message: "invalid decoration mode".into(),
+                });
+            }
+            decoration::Request::SetMode { .. } | decoration::Request::UnsetMode => {
+                xdg.configure_decoration = true;
+                if xdg.initial_commit {
+                    self.configure(surface);
+                }
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn wm_base_request(
         &mut self,
         client_id: ClientId,
@@ -101,6 +187,10 @@ impl State {
                         wm_base: object,
                         role: XdgRole::None,
                         toplevel: ToplevelRequests::default(),
+                        decoration: None,
+                        client_frame: false,
+                        drop_frame: false,
+                        configure_decoration: false,
                         pending_geometry: None,
                         geometry: None,
                         sent: Vec::new(),
@@ -307,6 +397,13 @@ impl State {
         };
         match request {
             xdg_toplevel::Request::Destroy => {
+                if let Some(object) = self.xdg_surface(surface).and_then(|x| x.decoration) {
+                    return Err(ProtocolError {
+                        object,
+                        code: decoration::error::ORPHANED,
+                        message: "decoration outlived its toplevel".into(),
+                    });
+                }
                 self.unmap_xdg(surface);
                 self.forget_foreign_toplevel(surface);
                 if let Some(xdg) = self.find_xdg_mut(surface) {
@@ -343,7 +440,16 @@ impl State {
                 }
             }
             xdg_toplevel::Request::SetTitle { title } => self.xdg_mut(surface).toplevel.title = title,
-            xdg_toplevel::Request::SetAppId { app_id } => self.xdg_mut(surface).toplevel.app_id = app_id,
+            xdg_toplevel::Request::SetAppId { app_id } => {
+                if self.xdg[&surface].toplevel.app_id != app_id {
+                    if let Some(w) = self.window_mut(surface) {
+                        w.icon = crate::model::frame::icon(&app_id);
+                        w.icon_serial += 1;
+                        self.queue_redraw_for(surface);
+                    }
+                    self.xdg_mut(surface).toplevel.app_id = app_id;
+                }
+            }
             xdg_toplevel::Request::SetMaxSize { width, height }
             | xdg_toplevel::Request::SetMinSize { width, height }
                 if width < 0 || height < 0 =>
@@ -498,6 +604,10 @@ impl State {
         }
         let has_buffer = self.surfaces[&surface].current.content.is_some();
         let xdg = self.xdg_mut(surface);
+        let drop_frame = std::mem::take(&mut xdg.drop_frame);
+        if drop_frame {
+            xdg.client_frame = true;
+        }
         if !xdg.initial_commit {
             if has_buffer {
                 return Err(ProtocolError {
@@ -521,6 +631,10 @@ impl State {
             return Ok(());
         }
         let mapped = xdg.mapped;
+        if drop_frame && mapped && has_buffer {
+            self.fit_moved_window(surface);
+            self.queue_redraw_for(surface);
+        }
         self.anchor_resized(surface);
         match (has_buffer, mapped) {
             (true, false) => self.map_xdg(surface),

@@ -61,6 +61,7 @@ impl State {
             GlobalKind::Compositor => ObjectKind::Compositor,
             GlobalKind::Subcompositor => ObjectKind::Subcompositor,
             GlobalKind::Shm => ObjectKind::Shm,
+            GlobalKind::DecorationManager => ObjectKind::DecorationManager,
             GlobalKind::XdgWmBase => ObjectKind::XdgWmBase,
             GlobalKind::LayerShell => ObjectKind::LayerShell,
             GlobalKind::Seat => ObjectKind::Seat,

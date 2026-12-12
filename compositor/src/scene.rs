@@ -160,12 +160,14 @@ impl State {
                     && let Some(icon) = self.surface(icon_surface)
                 {
                     let (dx, dy) = icon.current.drag_offset;
+                    let mut icon_elements = Vec::new();
                     self.push_tree(
                         icon_surface,
                         (at.0.saturating_add(dx), at.1.saturating_add(dy)),
-                        elements,
+                        &mut icon_elements,
                         0,
                     );
+                    elements.extend(clip_cursor_surfaces(elements, output_bounds, icon_elements));
                 }
                 let pointer_rect = Rect::new(
                     at.0.saturating_sub(AGENT_POINTER_HOTSPOT.0),
@@ -298,6 +300,7 @@ impl State {
                 .is_some_and(|s| matches!(s.current.content, Some(crate::model::surface::Content::Gpu(_)))),
             Element::Solid { .. }
             | Element::Cursor { .. }
+            | Element::Icon { .. }
             | Element::AgentPointer { .. }
             | Element::Scrim { .. }
             | Element::Ask { .. } => false,
@@ -468,6 +471,7 @@ impl State {
                 Element::Surface { rect: r, .. }
                 | Element::Solid { rect: r, .. }
                 | Element::Cursor { rect: r, .. }
+                | Element::Icon { rect: r, .. }
                 | Element::AgentPointer { rect: r, .. }
                 | Element::Scrim { rect: r, .. }
                 | Element::Ask { rect: r, .. } => {
@@ -480,6 +484,7 @@ impl State {
                 Element::Surface { rect, .. }
                 | Element::Solid { rect, .. }
                 | Element::Cursor { rect, .. }
+                | Element::Icon { rect, .. }
                 | Element::AgentPointer { rect, .. }
                 | Element::Scrim { rect, .. }
                 | Element::Ask { rect, .. } => rect,
@@ -503,10 +508,14 @@ impl State {
         scene.size = output.size;
         if output.scale_120 != crate::model::output::SCALE_ONE {
             for element in &mut scene.elements {
+                if let Element::Surface { clip: Some(clip), .. } = element {
+                    *clip = scale_rect(*clip, output.scale_120);
+                }
                 match element {
                     Element::Surface { rect, .. }
                     | Element::Solid { rect, .. }
                     | Element::Cursor { rect, .. }
+                    | Element::Icon { rect, .. }
                     | Element::AgentPointer { rect, .. }
                     | Element::Scrim { rect, .. }
                     | Element::Ask { rect, .. } => {
@@ -538,19 +547,42 @@ impl State {
         } else {
             self.theme_colors[1]
         };
-        let rect = self.window_rect(window);
+        let tile = window.tile();
+        let rect = tile.unwrap_or_else(|| self.window_rect(window));
         let (x, y) = to_output((rect.x, rect.y));
         let rect = Rect::new(x, y, rect.width, rect.height);
         let fullscreen = window.mode == Mode::Fullscreen;
         let agent_owner = include_agent_overlays
             .then(|| self.window_owner(window.surface))
             .flatten();
-        if !fullscreen {
-            for side in frame_outside(rect) {
-                elements.push(Element::Solid { rect: side, colour });
+        let first = elements.len();
+        self.push_tree(window.surface, to_output(self.window_origin(window)), elements, 0);
+        if tile.is_some() {
+            for element in &mut elements[first..] {
+                if let Element::Surface { clip, .. } = element {
+                    *clip = Some(rect);
+                }
             }
         }
-        self.push_tree(window.surface, to_output(self.window_origin(window)), elements, 0);
+        if !fullscreen {
+            let height = self.bar_height(window.surface);
+            let outer = crate::model::frame::outer(rect, height);
+            for side in frame_outside(outer) {
+                elements.push(Element::Solid { rect: side, colour });
+            }
+            if height > 0 {
+                let bar = Rect::new(outer.x, outer.y, outer.width, height);
+                let (px, py) = self.pointer_at();
+                let hover = if include_agent_overlays && bar.contains(px as i32 - origin.0, py as i32 - origin.1) {
+                    self.frame_under_pointer()
+                        .filter(|(id, _)| *id == window.surface)
+                        .map(|(_, part)| part)
+                } else {
+                    None
+                };
+                push_titlebar(elements, window, bar, hover);
+            }
+        }
         for popup in &self.popups {
             if self.toplevel_of(*popup) != Some(window.surface) || !self.xdg[popup].mapped {
                 continue;
@@ -636,6 +668,7 @@ impl State {
                 elements.push(Element::Surface {
                     surface: id,
                     rect: Rect::new(at.0, at.1, width, height),
+                    clip: None,
                 });
             } else if depth < MAX_SUBSURFACE_DEPTH
                 && let Some(child) = self.surface(*member)
@@ -659,15 +692,20 @@ impl State {
         image.fill(Rect::new(0, 0, scene.size.0, scene.size.1), scene.background);
         for element in &scene.elements {
             match element {
-                Element::Surface { surface, rect } => {
+                Element::Surface { surface, rect, clip } => {
                     if let Some(surface) = self.surface(*surface) {
-                        surface.current.draw_into(&mut image, *rect);
+                        surface.current.draw_into(&mut image, *rect, clip.unwrap_or(*rect));
                     }
                 }
                 Element::Solid { rect, colour } => image.fill(*rect, *colour),
                 Element::Cursor { shape, scale_120, rect } => {
                     if let Some(cursor) = self.cursor_image_at_scale(*shape, *scale_120) {
                         image.draw_scaled(&cursor.image, *rect);
+                    }
+                }
+                Element::Icon { rect, surface, .. } => {
+                    if let Some(w) = self.window_stack().iter().find(|w| w.surface == *surface) {
+                        image.draw_scaled(&w.icon, *rect);
                     }
                 }
                 Element::AgentPointer { rect, accent } => {
@@ -755,7 +793,7 @@ impl State {
             );
         }
         let own_shape = match self.client_cursor() {
-            None => Some(crate::xcursor::DEFAULT_SHAPE),
+            None => Some(self.own_cursor_shape()),
             Some(Cursor::Shape(shape)) => Some(shape),
             Some(Cursor::Hidden) => None,
             Some(Cursor::Surface { surface, hotspot }) => {
@@ -767,44 +805,8 @@ impl State {
                 None
             }
         };
-        if !elements.is_empty() {
-            let bounds = Rect::new(0, 0, scene.size.0, scene.size.1);
-            elements.retain(|element| match element {
-                Element::Surface { rect, .. } => intersects(rect, &bounds),
-                Element::Solid { .. }
-                | Element::Cursor { .. }
-                | Element::AgentPointer { .. }
-                | Element::Scrim { .. }
-                | Element::Ask { .. } => true,
-            });
-            // Only the compositor's own cursor may cover a frame or ask card.
-            let covered: Vec<Rect> = elements
-                .iter()
-                .filter_map(|element| match element {
-                    Element::Surface { rect, .. } => Some(*rect),
-                    Element::Solid { .. }
-                    | Element::Cursor { .. }
-                    | Element::AgentPointer { .. }
-                    | Element::Scrim { .. }
-                    | Element::Ask { .. } => None,
-                })
-                .collect();
-            elements.extend(
-                scene
-                    .elements
-                    .iter()
-                    .filter(|element| match element {
-                        Element::Solid { rect, .. } | Element::Ask { rect, .. } => {
-                            covered.iter().any(|cursor| intersects(cursor, rect))
-                        }
-                        Element::Surface { .. }
-                        | Element::Cursor { .. }
-                        | Element::AgentPointer { .. }
-                        | Element::Scrim { .. } => false,
-                    })
-                    .copied(),
-            );
-        }
+        let bounds = Rect::new(0, 0, scene.size.0, scene.size.1);
+        let elements = clip_cursor_surfaces(&scene.elements, bounds, elements);
         (elements, own_shape)
     }
 
@@ -830,7 +832,7 @@ impl State {
             );
         }
         let own_shape = match self.client_cursor() {
-            None => Some(crate::xcursor::DEFAULT_SHAPE),
+            None => Some(self.own_cursor_shape()),
             Some(Cursor::Shape(shape)) => Some(shape),
             Some(Cursor::Hidden) => None,
             Some(Cursor::Surface { surface, hotspot }) => {
@@ -849,6 +851,7 @@ impl State {
             Element::Surface { rect, .. }
             | Element::Solid { rect, .. }
             | Element::Cursor { rect, .. }
+            | Element::Icon { rect, .. }
             | Element::AgentPointer { rect, .. }
             | Element::Scrim { rect, .. }
             | Element::Ask { rect, .. } => intersects(rect, &bounds),
@@ -876,7 +879,7 @@ impl State {
         let Some(pos) = showing.iter().position(|w| w.surface == surface) else {
             return true;
         };
-        let rect = self.window_rect(showing[pos]);
+        let rect = showing[pos].tile().unwrap_or_else(|| self.window_rect(showing[pos]));
         if rect.width <= 0 || rect.height <= 0 {
             return true;
         }
@@ -896,7 +899,14 @@ impl State {
             if !self.surface(cover.surface).is_some_and(|s| s.current.content.is_some()) {
                 continue;
             }
-            let cover_rect = self.window_rect(cover);
+            let cover_rect = if cover.mode == Mode::Fullscreen {
+                self.window_rect(cover)
+            } else {
+                crate::model::frame::outer(
+                    cover.tile().unwrap_or_else(|| self.window_rect(cover)),
+                    self.bar_height(cover.surface),
+                )
+            };
             if cover_rect.is_empty() {
                 continue;
             }
@@ -1047,6 +1057,113 @@ pub(crate) fn scale_rect(rect: Rect, scale_120: u32) -> Rect {
     let right = pixel(i64::from(rect.x) + i64::from(rect.width));
     let bottom = pixel(i64::from(rect.y) + i64::from(rect.height));
     Rect::new(left, top, right - left, bottom - top)
+}
+
+fn clip_cursor_surfaces(scene: &[Element], bounds: Rect, elements: Vec<Element>) -> Vec<Element> {
+    let mut clipped = Vec::new();
+    for element in elements {
+        let Element::Surface { surface, rect, .. } = element else {
+            continue;
+        };
+        let inside = rect.intersection(&bounds);
+        if !inside.is_empty() {
+            clipped.extend(cursor_clips(scene, inside).into_iter().map(|clip| Element::Surface {
+                surface,
+                rect,
+                clip: Some(clip),
+            }));
+        }
+    }
+    clipped
+}
+
+fn cursor_clips(scene: &[Element], bounds: Rect) -> Vec<Rect> {
+    let mut pending = vec![bounds];
+    let mut visible = Vec::new();
+    let mut next = Vec::new();
+    for element in scene.iter().rev() {
+        let show = match element {
+            Element::Surface { .. } => true,
+            Element::Solid { .. } | Element::Ask { .. } => false,
+            _ => continue,
+        };
+        let cover = element.visible_rect();
+        if !cover.overlaps(&bounds) {
+            continue;
+        }
+        for piece in pending.drain(..) {
+            let overlap = piece.intersection(&cover);
+            if show && !overlap.is_empty() {
+                visible.push(overlap);
+            }
+            subtract_rect(piece, cover, &mut next);
+        }
+        std::mem::swap(&mut pending, &mut next);
+        if pending.is_empty() || pending.len() + visible.len() > 64 {
+            return visible;
+        }
+    }
+    visible.extend(pending);
+    visible
+}
+
+fn push_titlebar(elements: &mut Vec<Element>, window: &Window, bar: Rect, hover: Option<crate::model::frame::Part>) {
+    use crate::model::frame::{Part, buttons};
+    const BACK: u32 = 0xff2b_2c30;
+    const INK: u32 = 0xffd6_d7da;
+    elements.push(Element::Solid {
+        rect: bar,
+        colour: BACK,
+    });
+    if buttons(bar, window.mode).all(|(_, r)| r.x >= bar.x + 32) && bar.width >= 36 {
+        elements.push(Element::Icon {
+            rect: Rect::new(bar.x + 10, bar.y + 7, 16, 16),
+            surface: window.surface,
+            serial: window.icon_serial,
+        });
+    }
+    for (part, rect) in buttons(bar, window.mode) {
+        let fill = if hover != Some(part) {
+            BACK
+        } else if part == Part::Close {
+            0xffbf_3844
+        } else {
+            0xff49_4c51
+        };
+        if fill != BACK {
+            elements.push(Element::Solid { rect, colour: fill });
+        }
+        let mut line = |x, y, width, height, colour| {
+            elements.push(Element::Solid {
+                rect: Rect::new(rect.x + x, rect.y + y, width, height),
+                colour,
+            });
+        };
+        match part {
+            Part::Minimize => line(5, 10, 10, 1, INK),
+            Part::Maximize | Part::Tile => {
+                line(5, 5, 10, 10, INK);
+                line(6, 6, 8, 8, fill);
+                if part == Part::Tile {
+                    line(9, 6, 1, 8, INK);
+                    line(10, 9, 4, 1, INK);
+                }
+            }
+            Part::Restore => {
+                for (x, y) in [(7, 4), (4, 7)] {
+                    line(x, y, 9, 9, INK);
+                    line(x + 1, y + 1, 7, 7, fill);
+                }
+            }
+            Part::Close => {
+                for i in 0..10 {
+                    line(5 + i, 5 + i, 1, 1, INK);
+                    line(14 - i, 5 + i, 1, 1, INK);
+                }
+            }
+            Part::Move | Part::Resize(_) => {}
+        }
+    }
 }
 
 fn frame_outside(rect: Rect) -> [Rect; 4] {

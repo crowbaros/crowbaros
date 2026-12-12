@@ -106,7 +106,7 @@ fn each_window_is_maximized_and_says_when_it_gains_the_keyboard_again() {
     let rects = compositor.with(|state| state.window_rects());
     for rect in rects {
         assert!(
-            rect.width >= OUTPUT_SIZE.0 - 16 && rect.height >= OUTPUT_SIZE.1 - 16,
+            rect.width == OUTPUT_SIZE.0 - 4 && rect.height == OUTPUT_SIZE.1 - 34,
             "a window does not fill the output: {rect:?}"
         );
     }

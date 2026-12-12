@@ -522,12 +522,16 @@ impl Titlebar {
 }
 
 impl RenderOnce for Titlebar {
-    fn render(self, _: &mut Window, _: &mut App) -> impl IntoElement {
+    fn render(self, window: &mut Window, _: &mut App) -> impl IntoElement {
+        let server = matches!(window.window_decorations(), gpui::Decorations::Server);
+        if server && self.leading.is_none() && self.trailing.is_none() {
+            return div().into_any_element();
+        }
         let on_drag = self.on_drag;
         let on_double_click = self.on_double_click;
         let show_title = self.title_content.is_none() && !self.title.is_empty();
-        let drag_region = div()
-            .id("titlebar-drag")
+        let title = div()
+            .id(if server { "toolbar-title" } else { "titlebar-drag" })
             .flex_1()
             .min_w(px(24.))
             .h_full()
@@ -537,12 +541,14 @@ impl RenderOnce for Titlebar {
             .text_size(px(TEXT_LABEL))
             .font_weight(FontWeight::SEMIBOLD)
             .text_color(rgb(self.palette.text))
-            .on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
-                if event.click_count >= 2 {
-                    on_double_click(window, cx);
-                } else {
-                    on_drag(window, cx);
-                }
+            .when(!server, |d| {
+                d.on_mouse_down(MouseButton::Left, move |event: &MouseDownEvent, window, cx| {
+                    if event.click_count >= 2 {
+                        on_double_click(window, cx);
+                    } else {
+                        on_drag(window, cx);
+                    }
+                })
             })
             .when_some(self.title_content, gpui::ParentElement::child)
             .when(show_title, |d| {
@@ -550,7 +556,7 @@ impl RenderOnce for Titlebar {
             });
 
         div()
-            .id("window-titlebar")
+            .id(if server { "app-toolbar" } else { "window-titlebar" })
             .h(px(TITLEBAR_HEIGHT))
             .flex_shrink_0()
             .px_4()
@@ -561,19 +567,22 @@ impl RenderOnce for Titlebar {
             .border_b_1()
             .border_color(rgb(self.palette.line))
             .when_some(self.leading, gpui::ParentElement::child)
-            .child(drag_region)
+            .child(title)
             .when_some(self.trailing, |d, trailing| {
                 d.child(div().flex_none().flex().items_center().gap_2().child(trailing))
-                    .child(
-                        div()
-                            .flex_none()
-                            .mx(px(4.))
-                            .w(px(1.))
-                            .h(px(16.))
-                            .bg(rgb(self.palette.line)),
-                    )
+                    .when(!server, |d| {
+                        d.child(
+                            div()
+                                .flex_none()
+                                .mx(px(4.))
+                                .w(px(1.))
+                                .h(px(16.))
+                                .bg(rgb(self.palette.line)),
+                        )
+                    })
             })
-            .child(self.controls)
+            .when(!server, |d| d.child(self.controls))
+            .into_any_element()
     }
 }
 
@@ -945,6 +954,9 @@ mod tests {
                 .size_full()
                 .flex()
                 .flex_col()
+                .when(matches!(window.window_decorations(), gpui::Decorations::Server), |d| {
+                    d.child(titlebar("", div(), p).title_content(div().child("Page")))
+                })
                 .child(
                     titlebar("Sample App", controls, p)
                         .trailing(refresh)
@@ -977,6 +989,19 @@ mod tests {
             trailing_hits: trailing_hits.clone(),
         });
 
+        let report = crate::assert_window_tree(cx);
+        assert!(report.find(Role::Button, "Close").is_none());
+        let refresh = report.find(Role::Button, "Refresh").unwrap();
+        let server_scale = cx.update(|w, _| w.scale_factor());
+        assert!(refresh.bounds.unwrap().y1 <= f64::from(server_scale) * f64::from(TITLEBAR_HEIGHT));
+        let handle = cx.update(|w, _| w.window_handle());
+        cx.simulate_window_decorations_change(
+            handle,
+            gpui::Decorations::Client {
+                tiling: Default::default(),
+            },
+        );
+        cx.update(|w, _| w.refresh());
         let report = crate::assert_window_tree(cx);
         let min_ctrl = report.find(Role::Button, "Minimize").expect("Minimize control");
         let max_ctrl = report.find(Role::Button, "Maximize").expect("Maximize control");

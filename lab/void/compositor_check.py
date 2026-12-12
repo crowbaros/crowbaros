@@ -62,7 +62,7 @@ AS_CLIENT = f"{AS_APP} WAYLAND_DISPLAY={APPS_SOCKET}"
 EVERY_CLIENT = {"wl_compositor", "wl_data_device_manager", "wl_output", "wl_seat", "wl_shm",
                 "wl_subcompositor", "wp_cursor_shape_manager_v1", "wp_fractional_scale_manager_v1",
                 "zwlr_screencopy_manager_v1", "wp_presentation", "wp_viewporter", "xdg_wm_base", "zwp_idle_inhibit_manager_v1",
-                "zwp_primary_selection_device_manager_v1", "zxdg_exporter_v2", "zxdg_importer_v2",
+                "zwp_primary_selection_device_manager_v1", "zxdg_decoration_manager_v1", "zxdg_exporter_v2", "zxdg_importer_v2",
                 "zxdg_output_manager_v1"}
 GPU = {"wp_linux_drm_syncobj_manager_v1", "zwp_linux_dmabuf_v1"}
 APP_ROW = EVERY_CLIENT | GPU

@@ -388,6 +388,18 @@ mod tests {
         );
         assert!(report.find(Role::Button, "Undo").unwrap().disabled);
         assert!(report.find(Role::Button, "Save changes").unwrap().disabled);
+        for label in ["Minimize", "Maximize", "Close"] {
+            assert!(report.find(Role::Button, label).is_none());
+        }
+        let handle = cx.update(|w, _| w.window_handle());
+        cx.simulate_window_decorations_change(
+            handle,
+            gpui::Decorations::Client {
+                tiling: Default::default(),
+            },
+        );
+        cx.update(|w, _| w.refresh());
+        let report = assert_window_tree(cx);
         assert!(!report.find(Role::Button, "Minimize").unwrap().disabled);
         assert!(!report.find(Role::Button, "Maximize").unwrap().disabled);
         assert!(!report.find(Role::Button, "Close").unwrap().disabled);

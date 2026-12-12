@@ -4,6 +4,12 @@ export GOOGLE_API_KEY="no"
 export GOOGLE_DEFAULT_CLIENT_ID="no"
 export GOOGLE_DEFAULT_CLIENT_SECRET="no"
 set -- --ozone-platform=wayland --no-first-run --no-default-browser-check "$@"
+system_frame=true
+for arg do
+  case "$arg" in
+    --user-data-dir|--user-data-dir=*|--profile-directory|--profile-directory=*) system_frame=false ;;
+  esac
+done
 thread=${CROWBAR_THREAD_ID:-}
 if [ -n "$thread" ]; then
   case "$thread" in
@@ -18,5 +24,17 @@ if [ -n "$thread" ]; then
   profile="$HOME/.local/state/crowbaros/threads/$thread/chromium"
   (umask 077 && mkdir -p "$profile") || exit 1
   set -- --user-data-dir="$profile" --force-renderer-accessibility "$@"
+elif [ -n "${HOME:-}" ] && [ -z "${CHROME_USER_DATA_DIR:-}" ]; then
+  profile="${CHROME_CONFIG_HOME:-${XDG_CONFIG_HOME:-$HOME/.config}}/chromium"
+else
+  system_frame=false
+fi
+if "$system_frame" && [ ! -e "$profile/Local State" ] && [ ! -e "$profile/Default" ]; then
+  (
+    umask 077
+    mkdir -p "$profile" && mkdir "$profile/Default" || exit 0
+    set -C
+    printf '%s\n' '{"browser":{"custom_chrome_frame":false}}' > "$profile/Default/Preferences"
+  )
 fi
 exec /usr/bin/chromium "$@"

@@ -113,6 +113,25 @@ impl State {
                 }
                 Ok(ok_reply())
             }),
+            "window_icon" => only(&["id", "rgba"], &request).and_then(|()| {
+                let surface = self.control_window_id(&request)?;
+                let Some(Value::String(text)) = request.get("rgba") else {
+                    return Err("missing icon".into());
+                };
+                let icon = if text.is_empty() {
+                    crate::model::frame::icon(&self.xdg_surface(surface).ok_or("missing window")?.toplevel.app_id)
+                } else {
+                    crate::model::frame::decode_icon(text).ok_or("invalid icon")?
+                };
+                if let Some(window) = self.window_mut(surface)
+                    && window.icon != icon
+                {
+                    window.icon = icon;
+                    window.icon_serial += 1;
+                    self.queue_redraw_for(surface);
+                }
+                Ok(ok_reply())
+            }),
             "minimize_window" => only(&["id"], &request).and_then(|()| {
                 if self.locked() {
                     return Err("the desktop is locked".to_string());

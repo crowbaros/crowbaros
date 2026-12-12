@@ -466,7 +466,7 @@ fn fullscreen_uncovers_bar_and_output_unplug_refits_restored_windows() {
         (rmw, rmh),
         (
             OUTPUT_SIZE.0 - 2 * FRAME_WIDTH,
-            OUTPUT_SIZE.1 - BAR_HEIGHT - 2 * FRAME_WIDTH
+            OUTPUT_SIZE.1 - BAR_HEIGHT - 2 * FRAME_WIDTH - 30
         )
     );
 
@@ -478,7 +478,7 @@ fn fullscreen_uncovers_bar_and_output_unplug_refits_restored_windows() {
     assert!(!fstates.contains(&xdg_toplevel::state::MAXIMIZED));
     assert!(rfw > 0 && rfw <= OUTPUT_SIZE.0 - 2 * FRAME_WIDTH, "rfw={rfw}");
     assert!(
-        rfh > 0 && rfh <= OUTPUT_SIZE.1 - BAR_HEIGHT - 2 * FRAME_WIDTH,
+        rfh > 0 && rfh <= OUTPUT_SIZE.1 - BAR_HEIGHT - 2 * FRAME_WIDTH - 30,
         "rfh={rfh}"
     );
 }

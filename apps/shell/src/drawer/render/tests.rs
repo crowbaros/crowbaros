@@ -1729,6 +1729,22 @@ fn popped_out_agent_window_exposes_minimize_maximize_and_close_controls(cx: &mut
     let (_, popped_cx) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(popped_model, "Virtual-1".into(), 0., 1280., true, cx));
     popped_cx.run_until_parked();
+    let server_buttons = buttons(popped_cx);
+    assert!(server_buttons.iter().any(|b| b == "Back to the drawer (Ctrl+O)"));
+    assert!(
+        !server_buttons
+            .iter()
+            .any(|b| matches!(b.as_str(), "Minimize" | "Maximize" | "Close"))
+    );
+    let handle = popped_cx.update(|w, _| w.window_handle());
+    popped_cx.simulate_window_decorations_change(
+        handle,
+        gpui::Decorations::Client {
+            tiling: Default::default(),
+        },
+    );
+    popped_cx.update(|w, _| w.refresh());
+    popped_cx.run_until_parked();
     let popped_buttons = buttons(popped_cx);
     for label in ["Back to the drawer (Ctrl+O)", "Minimize", "Maximize", "Close"] {
         assert!(

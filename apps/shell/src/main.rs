@@ -129,6 +129,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 let locked = s.locked;
                 let lock_changes = lock::lock_screen_changes(&s, model.read(cx).lock.is_some());
                 let effects = model.update(cx, |m, _| {
+                    m.window_icons.update(&s.clients, &m.apps, &m.icons);
                     m.snapshot = s.clone();
                     model::reconcile_dock(m);
                     let displays = m.displays.clone();
@@ -300,7 +301,9 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 let gone = model.update(cx, |m, _| {
                     m.apps = catalog.apps;
                     model::reconcile_dock(m);
-                    icons::next_icons(&mut m.icons, catalog.icons)
+                    let gone = icons::next_icons(&mut m.icons, catalog.icons);
+                    m.window_icons.update(&m.snapshot.clients, &m.apps, &m.icons);
+                    gone
                 });
                 for image in gone {
                     cx.drop_image(image, None);

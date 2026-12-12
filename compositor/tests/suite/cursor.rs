@@ -116,6 +116,38 @@ fn a_null_surface_hides_the_pointer_until_it_leaves() {
 }
 
 #[test]
+fn a_cursor_straddling_the_bar_leaves_its_icon_and_controls_intact() {
+    let compositor = Compositor::start();
+    let (mut client, _window, pointer) = window(&compositor);
+    compositor.pointer(110, 49);
+    let before = compositor.screen(0);
+    set_cursor(&mut client, pointer, RED);
+    let after = screen(&compositor);
+    assert_eq!(after.pixel(110, 49), Some(RED));
+    for y in 18..48 {
+        for x in 48..248 {
+            assert_eq!(after.pixel(x, y), before.pixel(x, y), "{x},{y}");
+        }
+    }
+}
+
+#[test]
+fn a_cursor_above_a_covered_titlebar_keeps_the_foreground_window_visible() {
+    let compositor = Compositor::start();
+    let (_below, _, _) = window(&compositor);
+    let (mut client, _, pointer) = window(&compositor);
+    compositor.pointer(100, 65);
+    compositor.with(|s| s.pointer_button(0x110, true, 0));
+    compositor.pointer(100, 15);
+    compositor.with(|s| s.pointer_button(0x110, false, 0));
+    compositor.pointer(115, 40);
+    set_cursor(&mut client, pointer, RED);
+    let image = screen(&compositor);
+    assert_eq!(image.pixel(115, 40), Some(RED));
+    assert_eq!(image.pixel(160, 40), Some(GREEN));
+}
+
+#[test]
 fn a_cursor_image_covers_no_frame() {
     let compositor = Compositor::start();
     let (mut client, _window, pointer) = window(&compositor);

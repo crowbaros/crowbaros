@@ -19,6 +19,9 @@ Six more ops of this channel carry the settings bridge: `outputs`,
 [`settings-bridge/`](../settings-bridge/README.md), and are not written
 again here.
 
+The `window_icon` request carries 16 × 16 straight RGBA pixels in row order,
+two hexadecimal digits per byte. Empty text selects the built-in icon.
+
 ## The desk
 
 The replies and events that say what the desktop holds are written for one

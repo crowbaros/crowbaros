@@ -54,6 +54,24 @@ impl State {
         self.cursor_theme.image_at_scale(shape, scale_120)
     }
 
+    pub(crate) fn own_cursor_shape(&self) -> u32 {
+        use crate::model::{
+            frame::{self, Part},
+            grabs::Grab,
+        };
+        use fulcrum_wire::protocol::cursor_shape_v1::wp_cursor_shape_device_v1::shape;
+        match self.pointer_grab() {
+            Some(Grab::Control { .. }) => shape::POINTER,
+            Some(Grab::Resize { edges, .. }) => frame::cursor(edges),
+            Some(_) => crate::xcursor::DEFAULT_SHAPE,
+            None => match self.frame_under_pointer() {
+                Some((_, Part::Resize(edges))) => frame::cursor(edges),
+                Some((_, Part::Move)) | None => crate::xcursor::DEFAULT_SHAPE,
+                Some(_) => shape::POINTER,
+            },
+        }
+    }
+
     /// The pointer on one output, as a cursor plane would show it.
     pub(crate) fn pointer_image(&self, output: u64) -> PointerImage {
         let Some(output) = self.outputs().iter().find(|o| o.number == output) else {
@@ -63,7 +81,7 @@ impl State {
             return PointerImage::Composited;
         }
         let shape = match self.client_cursor() {
-            None => crate::xcursor::DEFAULT_SHAPE,
+            None => self.own_cursor_shape(),
             Some(Cursor::Shape(shape)) => shape,
             Some(Cursor::Hidden) => return PointerImage::None,
             Some(Cursor::Surface { .. }) => return PointerImage::Composited,

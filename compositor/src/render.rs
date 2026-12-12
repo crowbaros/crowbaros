@@ -31,6 +31,7 @@ impl Renderer {
         Renderer {
             gles,
             textures: HashMap::new(),
+            icons: HashMap::new(),
             cursors: HashMap::new(),
             agent_pointer: None,
             ask_scrim: None,
@@ -89,9 +90,24 @@ impl Renderer {
                 Err(error) => crate::log::warning!("could not upload the Agent's pointer: {error}"),
             }
         }
+        self.icons
+            .retain(|id, _| state.window_stack().iter().any(|w| w.surface == *id));
         let mut has_ask = false;
         for element in &scene.elements {
             match element {
+                Element::Icon { surface, serial, .. } => {
+                    if self.icons.get(surface).is_some_and(|(cached, _)| cached == serial) {
+                        continue;
+                    }
+                    if let Some(w) = state.window_stack().iter().find(|w| w.surface == *surface) {
+                        match self.gles.upload(w.icon.width, w.icon.height, &w.icon.pixels) {
+                            Ok(texture) => {
+                                self.icons.insert(*surface, (*serial, texture));
+                            }
+                            Err(error) => crate::log::warning!("could not upload window icon: {error}"),
+                        }
+                    }
+                }
                 Element::Scrim { colour, .. } => {
                     if self.ask_scrim.as_ref().is_some_and(|(cached, _)| cached == colour) {
                         continue;
@@ -197,8 +213,13 @@ impl Renderer {
             frame.clear(clip_box, scene.background);
             for element in &scene.elements {
                 match element {
-                    Element::Surface { surface: id, rect } => {
-                        if !rect.overlaps(clip) {
+                    Element::Surface {
+                        surface: id,
+                        rect,
+                        clip: tile,
+                    } => {
+                        let visible = tile.map_or(*clip, |tile| tile.intersection(clip));
+                        if visible.is_empty() || !rect.overlaps(&visible) {
                             continue;
                         }
                         let Some(surface) = state.surface(*id) else {
@@ -221,7 +242,7 @@ impl Renderer {
                             texture,
                             surface.current.source_in_buffer(),
                             (rect.x, rect.y, rect.width, rect.height),
-                            clip_box,
+                            (visible.x, visible.y, visible.width, visible.height),
                             false,
                             1.0,
                         );
@@ -244,6 +265,22 @@ impl Renderer {
                             false,
                             1.0,
                         );
+                    }
+                    Element::Icon { rect, surface, serial } => {
+                        if let Some((_, texture)) = self
+                            .icons
+                            .get(surface)
+                            .filter(|(cached, _)| cached == serial && rect.overlaps(clip))
+                        {
+                            frame.draw(
+                                texture,
+                                (0., 0., texture.width as f32, texture.height as f32),
+                                (rect.x, rect.y, rect.width, rect.height),
+                                clip_box,
+                                false,
+                                1.,
+                            );
+                        }
                     }
                     Element::AgentPointer { rect, accent } => {
                         let Some((_, texture)) = self

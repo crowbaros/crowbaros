@@ -94,6 +94,7 @@ impl State {
             (None, Some(output)) => (self.usable_area(output), self.placement_bounds(output)),
             (None, None) => return false,
         };
+        let bounds = self.content_bounds(surface, bounds);
         let size = self.window_geometry(surface);
         let client = self.live_surface(surface).client;
         let centred = agent.is_none()
@@ -106,7 +107,7 @@ impl State {
                     return false;
                 };
                 let (room, bounds) = match self.room_beside_drawer(output, size.width) {
-                    Some(room) => room,
+                    Some((room, bounds)) => (room, self.content_bounds(surface, bounds)),
                     None => {
                         if self.drawer_on(output).is_some() {
                             crate::log::info!("lever settings wants the drawer's room");
@@ -153,6 +154,10 @@ impl State {
             minimized: false,
             floating: None,
             restore,
+            icon: crate::model::frame::icon(&requests.app_id),
+            icon_serial: 0,
+            split: None,
+            resize_anchor: None,
             fitted: None,
             requested: None,
             attention: false,
@@ -255,7 +260,7 @@ impl State {
             .find(|output| output.rect().contains(center_x, center_y))
             .or_else(|| self.outputs().first())?
             .number;
-        let bounds = self.placement_bounds(output);
+        let bounds = self.content_bounds(surface, self.placement_bounds(output));
         let size = self.window_geometry(surface);
         let desired = (center_x - size.width / 2, center_y - size.height / 2);
         let location = clamp_location(desired, (size.width, size.height), bounds);

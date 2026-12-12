@@ -15,6 +15,7 @@ in its `<copyright>` element. `fulcrum-codegen` turns them into
 | `presentation-time.xml` | wayland-protocols 1.49, `stable/presentation-time/` |
 | `idle-inhibit-unstable-v1.xml` | wayland-protocols 1.49, `unstable/idle-inhibit/` |
 | `primary-selection-unstable-v1.xml` | wayland-protocols 1.49, `unstable/primary-selection/` |
+| `xdg-decoration-unstable-v1.xml` | wayland-protocols 1.50, `unstable/xdg-decoration/`. Fulcrum offers version 1 |
 | `xdg-foreign-unstable-v2.xml` | wayland-protocols 1.49, `unstable/xdg-foreign/` |
 | `cursor-shape-v1.xml` | wayland-protocols 1.49, `staging/cursor-shape/`. Its tablet request names `zwp_tablet_tool_v2`, which Fulcrum does not speak: no client is offered tablets, so none holds a tool to name |
 | `ext-foreign-toplevel-list-v1.xml` | wayland-protocols 1.50, `staging/ext-foreign-toplevel-list/`. Offered only on a thread's Wayland socket, filtered to windows that thread may see |

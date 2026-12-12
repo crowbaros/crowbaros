@@ -101,6 +101,13 @@ impl State {
         if let Some(first) = self.outputs.first().map(|output| output.number) {
             let area = self.usable_area(first);
             let bounds: Vec<_> = self.outputs.iter().map(Output::rect).collect();
+            let splits: std::collections::HashMap<_, _> = self
+                .windows
+                .iter()
+                .filter(|w| w.tile().is_some() && bounds[0].contains(w.location.0, w.location.1))
+                .map(|w| (w.workspace, w.split))
+                .collect();
+            let mut relocated = Vec::new();
             for window in &mut self.windows {
                 // Agent workspaces need no display and move together below.
                 if crate::agent_workspaces::is_agent_workspace(window.workspace) {
@@ -114,6 +121,20 @@ impl State {
                         area.x + crate::windows::NEW_WINDOW_OFFSET.0,
                         area.y + crate::windows::NEW_WINDOW_OFFSET.1,
                     );
+                    if window.tile().is_some()
+                        && let Some(split) = splits.get(&window.workspace)
+                    {
+                        window.split = *split;
+                    }
+                    relocated.push(window.surface);
+                }
+            }
+            for surface in relocated {
+                let resizing = self.resizing(surface);
+                self.cancel_grab_for(surface);
+                self.fit_moved_window(surface);
+                if resizing && self.mode_of(surface) == crate::model::modes::Mode::Floating {
+                    self.configure(surface);
                 }
             }
         }

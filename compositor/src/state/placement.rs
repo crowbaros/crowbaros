@@ -15,11 +15,16 @@ use crate::{
 };
 
 impl State {
-    /// Where a mode puts a window's geometry on an output, or `None` for
-    /// floating.
-    pub(crate) fn mode_rect(&self, output: u64, mode: Mode) -> Option<Rect> {
-        let full = self.outputs.iter().find(|o| o.number == output)?.rect();
-        mode_rect_in(self.usable_area(output), full, mode)
+    pub(crate) fn bar_height(&self, surface: SurfaceId) -> i32 {
+        if self.xdg.get(&surface).is_some_and(|x| x.client_frame) {
+            0
+        } else {
+            crate::model::frame::HEIGHT
+        }
+    }
+
+    pub(crate) fn content_bounds(&self, surface: SurfaceId, bounds: Rect) -> Rect {
+        crate::model::frame::reserve(bounds, self.bar_height(surface))
     }
 
     /// The room a toplevel's mode fills, and the rectangle fullscreen
@@ -37,7 +42,13 @@ impl State {
     /// Where a mode puts a toplevel's geometry, or `None` for floating.
     pub(crate) fn toplevel_mode_rect(&self, surface: SurfaceId, mode: Mode) -> Option<Rect> {
         let (usable, full) = self.toplevel_area(surface)?;
-        mode_rect_in(usable, full, mode)
+        let split = self.windows.iter().find(|w| w.surface == surface).and_then(|w| w.split);
+        let rect = mode_rect_in(usable, full, mode, split)?;
+        Some(if mode == Mode::Fullscreen {
+            rect
+        } else {
+            self.content_bounds(surface, rect)
+        })
     }
 
     /// The output a new window opens on: the one the pointer is on, or the

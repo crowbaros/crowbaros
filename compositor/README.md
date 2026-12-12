@@ -119,10 +119,14 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   left button to move or the right button to resize from the nearest corner.
   No client hears the pointer while it drives a window. A resize keeps within
   the size the client can take, and the edge it did not grab stays put.
-- **A frame around every window**, which no client can draw or cover: a thin
-  line whose colour shows which window has the keyboard. A fullscreen window
-  keeps its frame inside the output's edge. Its look is CrowbarOS issue 22's
-  to decide; until then, plain colours.
+- **A frame around every window.** The 2px line shows keyboard focus.
+  Fulcrum offers version 1 of `zxdg_decoration_manager_v1` and draws the
+  [titlebar](../DESIGN.md#window-titlebar-and-controls) above the client.
+  Drag the bar to move and double-click to maximize or restore. A floating
+  window resizes from any edge or corner, up to 8px beyond the frame where
+  its client takes no input. Dragging a snapped window’s inner edge moves
+  the split on its workspace and output. Fullscreen keeps only the line,
+  inside the output’s edge.
 - **Nine workspaces**, each spanning every output, one showing at a time. An idle window on a hidden workspace stays quiet: not drawn on
   any display, given no input from the person, on no output, and without the
   person's keyboard. When the Agent captures or uses a shared window on a
@@ -515,6 +519,7 @@ request below is answered `{"reply":"ok"}` unless the table gives its reply.
 | `{"op":"snapshot"}` | Lists every window with its workspace, the workspace that shows, the window with the keyboard, whether the desktop is locked, and the thread whose Agent's workspace the person is looking at. Its reply: `{"reply":"snapshot","workspace":1,"active":"0x2","locked":false,"visiting":null,"windows":[{"id":"0x2","app_id":"foot","title":"~","workspace":1,"attention":false,"fullscreen":false,"minimized":false,"output":"DP-1","thread":null}]}`. `thread` names the thread that opened a window, and a window in its Agent's workspace is on workspace 0, with an empty `output` while nobody looks at it. `active` is null when no window on the workspace that shows has the keyboard. `attention` marks a window that opened without the keyboard and has not had it since (or was auto-restored on a hidden workspace), for the bar to show, `fullscreen` marks a non-minimized window that covers its output, `minimized` marks a minimized window, and `output` names the display it is on. A shell overlay of namespace `crowbaros-mark` opened with no output is placed on the fullscreen window's display |
 | `{"op":"focus_workspace","id":2}` | Shows a workspace, from 1 to 9 |
 | `{"op":"focus_window","id":"0x2"}` | Shows a window's workspace, unminimizes the window if minimized, raises the window, and gives it the keyboard. For a window in an Agent's workspace, the person goes there. A window a display shows already is focused where it is |
+| `{"op":"window_icon","id":"0x2","rgba":"…"}` | Supplies a 16 × 16 icon as hexadecimal RGBA, or an empty string to restore the built-in icon |
 | `{"op":"minimize_window","id":"0x2"}` | Minimizes a window (and its parent/child family) in place on its workspace. Refused while locked |
 | `{"op":"show_agent_workspace","thread":"t-1"}` | The person goes to a thread's Agent's workspace, on the display the pointer is on. Refused while locked, with no display, or for a thread with no window. `focus_workspace` ends the visit |
 | `{"op":"move_window","id":"0x2","workspace":3}` | Moves an app's window to one of the nine, a thread's window too. It takes no keyboard, and the workspace that shows stays. Refused while locked |

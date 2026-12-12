@@ -721,6 +721,78 @@ fn another_clients_window_left_in_an_agents_workspace_comes_back_to_the_person()
 }
 
 #[test]
+fn a_tile_returned_from_another_display_joins_the_agent_workspaces_split() {
+    let compositor = two_displays();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let (mut left, a) = open_threads_window_and_toplevel(&mut harness, "t-agent", "Left");
+    let show = r#"{"op":"show_agent_workspace","thread":"t-agent"}"#;
+    compositor.pointer(100, 100);
+    reply(&mut control, show);
+    let first = compositor.with(|s| s.window_rects()[0]);
+    compositor.click(first.x + 20, first.y + 20);
+    compositor.chord(&[KEY_LEFTMETA, 105]);
+    left.roundtrip().unwrap();
+    left.redraw(&a, (1, 1), AGENTS).unwrap();
+    compositor.pointer(800, 300);
+    compositor.with(|s| s.pointer_button(0x110, true, 0));
+    compositor.pointer(720, 300);
+    compositor.with(|s| s.pointer_button(0x110, false, 0));
+    left.roundtrip().unwrap();
+    left.redraw(&a, (1, 1), AGENTS).unwrap();
+    assert_eq!(compositor.with(|s| s.window_rects()[0].width), 556);
+
+    compositor.pointer(1700, 100);
+    reply(&mut control, show);
+    let (mut right, b) = open_threads_window_and_toplevel(&mut harness, "t-agent", "Right");
+    let id = id_of(&snapshot(&mut control), "Right");
+    reply(
+        &mut control,
+        &format!(r#"{{"op":"move_window","id":"{id}","workspace":1}}"#),
+    );
+    reply(&mut control, r#"{"op":"focus_workspace","id":1}"#);
+    let second = compositor.with(|s| s.window_rects()[0]);
+    assert!(second.x >= 1600);
+    compositor.click(second.x + 20, second.y + 20);
+    compositor.chord(&[KEY_LEFTMETA, 106]);
+    right.roundtrip().unwrap();
+    right.redraw(&b, (1, 1), AGENTS).unwrap();
+    assert_eq!(compositor.with(|s| s.window_rects()[0].width), 796);
+    reply(&mut control, &format!(r#"{{"op":"return_window","id":"{id}"}}"#));
+    right.roundtrip().unwrap();
+    right.redraw(&b, (1, 1), AGENTS).unwrap();
+    compositor.pointer(100, 100);
+    reply(&mut control, show);
+    let mut rects = compositor.with(|s| s.window_rects());
+    rects.sort_by_key(|r| r.x);
+    assert_eq!(rects[1].x, rects[0].x + rects[0].width + 4);
+    assert_eq!(rects[1].width, 716);
+}
+
+#[test]
+fn the_last_resize_commit_follows_the_agent_workspace_to_the_next_display() {
+    let compositor = two_displays();
+    let mut control = Control::connect(&compositor);
+    let mut harness = LeverOpsHarness::connect(&compositor.agent_wayland_socket()).unwrap();
+    let (mut client, win) = open_threads_window_and_toplevel(&mut harness, "t-agent", "Page");
+    let show = r#"{"op":"show_agent_workspace","thread":"t-agent"}"#;
+    compositor.pointer(100, 100);
+    reply(&mut control, show);
+    let before = compositor.with(|s| s.window_rects()[0]);
+    compositor.pointer(before.x - 1, before.y + 10);
+    compositor.with(|s| s.pointer_button(0x110, true, 0));
+    compositor.pointer(before.x - 21, before.y + 10);
+    compositor.with(|s| s.pointer_button(0x110, false, 0));
+    client.roundtrip().unwrap();
+    compositor.pointer(1700, 100);
+    reply(&mut control, show);
+    client.redraw(&win, (1, 1), AGENTS).unwrap();
+    let after = compositor.with(|s| s.window_rects()[0]);
+    assert_eq!(after.width, before.width + 20);
+    assert_eq!(after.x + after.width, before.x + before.width + 1600);
+}
+
+#[test]
 fn a_visit_ends_with_its_display_and_a_threads_windows_end_with_its_socket() {
     let compositor = two_displays();
     let mut control = Control::connect(&compositor);
