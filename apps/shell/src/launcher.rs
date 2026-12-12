@@ -112,7 +112,7 @@ impl Launcher {
         self.scroll_rows = (self.scroll_rows - delta).clamp(0., (total - PAGE_SIZE) as f32);
         let offset = self.offset();
         if offset != previous {
-            self.selected = self.selected.clamp(offset, offset + PAGE_SIZE - 1);
+            self.selected = offset + self.selected.saturating_sub(previous).min(PAGE_SIZE - 1);
             cx.notify();
         }
     }
@@ -138,9 +138,7 @@ impl Launcher {
         if len > 0 {
             self.selected = (self.selected as i32 + delta).rem_euclid(len as i32) as usize;
             let offset = self.offset();
-            if !(offset..offset + PAGE_SIZE).contains(&self.selected) {
-                self.scroll_rows = (self.selected / PAGE_SIZE * PAGE_SIZE).min(len.saturating_sub(PAGE_SIZE)) as f32;
-            }
+            self.scroll_rows = offset.clamp(self.selected.saturating_sub(PAGE_SIZE - 1), self.selected) as f32;
         }
         cx.notify();
     }
@@ -827,23 +825,31 @@ mod tests {
         window.run_until_parked();
         let position = window.update(|w, _| point(w.viewport_size().width / 2., px(130.)));
         window.simulate_mouse_move(position, None, Default::default());
-        let mut scroll = |lines| {
+        let state = || handle.read_with(cx, |view, _| (view.offset(), view.selected)).unwrap();
+        window.dispatch_action(crate::ui::Previous);
+        assert_eq!(state(), (9, 14));
+        window.dispatch_action(crate::ui::Next);
+        assert_eq!(state(), (0, 0));
+        let mut scroll = |delta| {
             window.simulate_event(ScrollEvent {
                 position,
-                delta: ScrollDelta::Lines(point(0., lines)),
+                delta,
                 ..Default::default()
             });
-            handle.read_with(cx, |view, _| (view.offset(), view.selected)).unwrap()
+            state()
         };
-        assert_eq!(scroll(-1.), (1, 1));
-        assert_eq!(scroll(-100.), (9, 9));
-        assert_eq!(scroll(100.), (0, 5));
-        assert_eq!(scroll(-2.), (2, 5));
+        let lines = |y| ScrollDelta::Lines(point(0., y));
+        let pixels = |y| ScrollDelta::Pixels(point(px(0.), px(y)));
+        assert_eq!(scroll(lines(-1.)), (1, 1));
+        assert_eq!(scroll(lines(-100.)), (9, 9));
+        assert_eq!(scroll(lines(100.)), (0, 0));
+        assert_eq!(scroll(pixels(-15.)), (0, 0));
+        assert_eq!(scroll(pixels(-15.)), (1, 1));
+        assert_eq!(scroll(lines(-2.)), (3, 3));
+        window.dispatch_action(crate::ui::Previous);
+        assert_eq!(state(), (2, 2));
         window.dispatch_action(crate::ui::Next);
-        assert_eq!(
-            handle.read_with(cx, |view, _| (view.offset(), view.selected)).unwrap(),
-            (2, 6)
-        );
+        assert_eq!(state(), (2, 3));
         cx.update(|cx| {
             handle
                 .update(cx, |view, _, cx| {
