@@ -1,0 +1,213 @@
+use super::*;
+
+const ROOT: &str = "11111111-1111-4111-8111-111111111111";
+const OAK: &str = "22222222-2222-4222-8222-222222222222";
+const PINE: &str = "33333333-3333-4333-8333-333333333333";
+const MESSAGE: &str = "44444444-4444-4444-8444-444444444444";
+const CALL: &str = "call_12345";
+
+fn generated(dir: &TempDir, session: &str) -> std::path::PathBuf {
+    dir.0
+        .join("work profile/antigravity-cli/brain")
+        .join(session)
+        .join(".system_generated")
+}
+
+fn record(dir: &TempDir, session: &str, path: &str, data: &Value) {
+    write_atomic(&generated(dir, session).join(path), &serde_json::to_vec(data).unwrap());
+}
+
+fn message(from: &str, to: &str, call: &str, name: &str, args: &Value) -> Value {
+    json!({
+        "id":MESSAGE,"sender":from,"recipient":to,"content":"internal text",
+        "sourceMetadata":{"conversationId":from,"tool":{"conversationId":from,"toolCall":{
+            "id":call,"name":name,"argumentsJson":args.to_string(),"thinkingSignature":"internal signature"
+        }}}
+    })
+}
+
+fn worker(dir: &TempDir, id: &str, role: &str, name: &str, args: &Value) {
+    record(
+        dir,
+        ROOT,
+        &format!("subagents/{id}.json"),
+        &json!({
+            "conversationId":id,"state":"SUBAGENT_STATE_ALIVE",
+            "subagentDescriptor":{"role":role,"typeName":if name=="swarm" {"worker"} else {"self"}}
+        }),
+    );
+    record(
+        dir,
+        id,
+        &format!("messages/{MESSAGE}.json"),
+        &message(ROOT, id, CALL, name, args),
+    );
+}
+
+fn launch(name: &str, args: &Value) -> Vec<Value> {
+    let mut steps = vec![json!({"kind":"title","title":"Check the index"})];
+    for (update, status) in [("tool_call", "in_progress"), ("tool_call_update", "completed")] {
+        steps.push(json!({"kind":"unknown","update":{
+            "sessionUpdate":update,"name":name,"kind":"other","toolCallId":CALL,"status":status,
+            "title":format!("Run {name}"),"rawInput":args
+        }}));
+    }
+    steps
+}
+
+fn start(dir: &TempDir, script: &Value) -> (RunningLever, std::os::unix::net::UnixStream, String) {
+    let path = write_script(&dir.0, script);
+    let lever = start_antigravity_stub(dir, &path);
+    let mut peer = handshake(&lever.person);
+    let sent = ask_lever(&mut peer, json!({"op":"send","instance":"work","text":"check"}));
+    (lever, peer, sent["thread"].as_str().unwrap().to_owned())
+}
+
+fn script(steps: Vec<Value>) -> Value {
+    json!({
+        "agent_info":{"name":"Antigravity ACP Server","version":"1.5.29"},
+        "session_id":ROOT,"modes":true,"mode_values":["default"],"load_session":true,
+        "turns":[{"match":"check","steps":steps},{"match":"again","steps":[{"kind":"text","text":"Ready."}]}]
+    })
+}
+
+fn ask_worker() -> Value {
+    json!({"kind":"ask","id":format!("{OAK}:call_print"),"title":"Print a word",
+        "options":[{"kind":"allow_once","optionId":"once","name":"Allow once"},{"kind":"reject_once","optionId":"reject","name":"Deny"}],
+        "raw_input":{"CommandLine":"printf oak"},"output":"oak"})
+}
+
+#[test]
+fn antigravity_links_a_workers_command_and_request_only_to_its_own_row() {
+    for stop in [false, true] {
+        let dir = TempDir::new();
+        let args = json!({"Role":"checker","TypeName":"self","Prompt":"Check the index.\n<shared-selection>internal share</shared-selection>"});
+        worker(&dir, OAK, "checker", "invoke_subagent", &args);
+        let mut steps = launch("invoke_subagent", &args);
+        steps.push(ask_worker());
+        steps.push(json!({"kind":"text","text":"Finished."}));
+        let script = script(steps);
+        let (mut lever, mut peer, thread) = start(&dir, &script);
+        let req = read_until(&mut peer, |f| f["event"] == "request");
+        assert_eq!(req["detail"], "printf oak");
+        let sub = req["subagent"].as_str().expect("the worker asked");
+        assert!(sub.starts_with("sub-"));
+        let waiting = resume(&mut peer, &thread);
+        let turn = &waiting["turns"][0];
+        let row = &turn["subagents"][0];
+        assert_eq!(row["subagent"], sub);
+        assert_eq!(row["state"], "working");
+        assert_eq!(row["title"], "checker");
+        assert_eq!(row["messages"], json!([{"role":"prompt","text":"Check the index."}]));
+        assert_eq!(row["acts"][0]["act"], req["act"]);
+        assert_eq!(turn["requests"][0]["subagent"], sub);
+        assert_eq!(turn["acts"].as_array().unwrap().len(), 1);
+        let command = if stop {
+            json!({"op":"stop","thread":thread})
+        } else {
+            let mut report = message(
+                OAK,
+                ROOT,
+                "call_reply",
+                "send_message",
+                &json!({"Recipient":ROOT,"Message":"Clear."}),
+            );
+            report["content"] = json!("Clear.");
+            record(&dir, ROOT, &format!("messages/{MESSAGE}.json"), &report);
+            json!({"op":"answer","thread":thread,"request":req["request"],"answer":"once"})
+        };
+        assert_eq!(ask_lever(&mut peer, command)["reply"], "ok");
+        let events = turn_events(&mut peer, &thread, 1);
+        let state = if stop { "stopped" } else { "done" };
+        assert_eq!(events.last().unwrap()["event"], state);
+        assert!(
+            events
+                .iter()
+                .any(|e| e["event"] == "subagent" && e["subagent"] == sub && e["state"] == state)
+        );
+        let saved = resume(&mut peer, &thread);
+        assert_eq!(saved["working"], false);
+        let turn = &saved["turns"][0];
+        assert_eq!(turn["subagents"][0]["state"], state);
+        if stop {
+            assert_eq!(turn["requests"][0]["state"], "withdrawn");
+            let cancels: Vec<_> = rpc_sent(&dir.0.join("stub.log"))
+                .into_iter()
+                .filter(|rpc| rpc["method"] == "session/cancel")
+                .map(|rpc| rpc["params"]["sessionId"].clone())
+                .collect();
+            assert_eq!(cancels, [ROOT]);
+        } else {
+            assert_eq!(
+                turn["subagents"][0]["messages"][1],
+                json!({"role":"answer","text":"Clear."})
+            );
+            assert_eq!(turn["subagents"][0]["acts"][0]["state"], "done");
+            assert_eq!(turn["requests"][0]["answer"], "once");
+        }
+        for hidden in [ROOT, OAK, CALL, "internal"] {
+            assert!(!json!([req, waiting, events, saved]).to_string().contains(hidden));
+        }
+        let (_, turn) = send(&mut peer, Some(&thread), "again");
+        assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Ready.");
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
+}
+
+#[test]
+fn antigravity_matches_swarm_reports_to_the_worker_in_a_batch() {
+    let dir = TempDir::new();
+    let args = json!({"action":"add","name":"tree","brief":"Check.","tasks":["One.","Two."]});
+    worker(&dir, PINE, "Swarm Worker (tree-2)", "swarm", &args);
+    worker(&dir, OAK, "Swarm Worker (tree-1)", "swarm", &args);
+    record(
+        &dir,
+        ROOT,
+        "swarm/members.json",
+        &json!({"members":{
+            "coordinator":{"conversation_id":ROOT},"tree-1":{"conversation_id":OAK},"tree-2":{"conversation_id":PINE}
+        }}),
+    );
+    let board = generated(&dir, ROOT).join("swarm/board.jsonl");
+    let first = json!({"agent":"tree-1","seq":1,"text":"stale"});
+    write_atomic(&board, format!("{first}\n").as_bytes());
+    let mut steps = launch("swarm", &args);
+    steps.push(steps[2].clone());
+    steps.push(ask_worker());
+    let (mut lever, mut peer, thread) = start(&dir, &script(steps));
+    let req = read_until(&mut peer, |f| f["event"] == "request");
+    let second = json!({"agent":"tree-2","seq":2,"text":"Pine.\n<shared-tree>internal share</shared-tree>"});
+    let third = json!({"agent":"tree-1","seq":3,"text":"Oak."});
+    write_atomic(&board, format!("{first}\n{second}\n{third}\n").as_bytes());
+    assert_eq!(
+        ask_lever(
+            &mut peer,
+            json!({"op":"answer","thread":thread,"request":req["request"],"answer":"once"})
+        )["reply"],
+        "ok"
+    );
+    let events = turn_events(&mut peer, &thread, 1);
+    assert_eq!(events.last().unwrap()["event"], "done");
+    let saved = resume(&mut peer, &thread);
+    let rows = saved["turns"][0]["subagents"].as_array().unwrap();
+    assert_eq!(rows.len(), 2);
+    for (index, (name, task, reply)) in [("tree-1", "One.", "Oak."), ("tree-2", "Two.", "Pine.")]
+        .into_iter()
+        .enumerate()
+    {
+        let row = &rows[index];
+        assert_eq!(row["title"], name);
+        assert_eq!(row["state"], "done");
+        assert_eq!(
+            row["messages"],
+            json!([{"role":"prompt","text":format!("Check.\n\n{task}")},{"role":"answer","text":reply}])
+        );
+        assert_eq!(row["subagent"] == req["subagent"], index == 0);
+    }
+    for token in ["stale", "internal", ROOT, OAK, PINE] {
+        assert!(!json!([events, saved]).to_string().contains(token));
+    }
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}

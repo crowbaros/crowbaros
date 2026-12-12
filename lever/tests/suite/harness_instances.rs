@@ -2,6 +2,8 @@
 //! live watching, probing, multi-instance concurrency, refusals, and restart
 //! persistence (issue #628).
 
+mod workers;
+
 use crate::common;
 
 use common::*;
