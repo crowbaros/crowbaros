@@ -1,0 +1,751 @@
+use super::*;
+
+impl Codex {
+    pub(super) fn next_probe(&mut self) {
+        let p = &mut self.protocol;
+        while p.work.is_none() {
+            let Some(probe) = p.probes.pop_front() else { return };
+            if let Work::Effort(model) = &probe
+                && !p.models.is_empty()
+            {
+                p.report_efforts(model);
+                continue;
+            }
+            if let Work::Probe(cwd) = &probe {
+                p.cwd.clone_from(cwd);
+            }
+            p.cursors.clear();
+            p.pending.retain(|_, task| !matches!(task, Pending::Extra(_)));
+            p.work = Some(probe);
+            self.models(None);
+            return;
+        }
+    }
+
+    pub(super) fn receive(&mut self, frame: Frame) {
+        if let Some(method) = frame.method {
+            if let Some(id) = frame.id {
+                self.request(id, &method, &frame.params);
+            } else {
+                self.notification(&method, &frame.params);
+            }
+            return;
+        }
+        let Some(id) = frame.id.and_then(|id| id.as_u64()) else {
+            self.protocol.events.push(Event::Exited);
+            return;
+        };
+        if id == 0 && !self.protocol.initialized {
+            if frame.error.is_some() || !frame.result.is_object() {
+                self.protocol.events.push(Event::InitializeFailed {
+                    message: "Codex could not initialize. Check its version and settings.".into(),
+                });
+            } else {
+                self.process.queue_line(&json!({"method":"initialized","params":{}}));
+                self.protocol.initialized = true;
+                self.protocol.events.push(Event::Initialized);
+            }
+            return;
+        }
+        let Some(task) = self.protocol.pending.remove(&id) else {
+            return;
+        };
+        if let Err(message) = self.reply(task, frame.result, frame.error) {
+            if matches!(self.protocol.work, Some(Work::Probe(_) | Work::Effort(_))) {
+                self.protocol.models.clear();
+            }
+            self.protocol.fail(&message);
+        }
+        self.next_probe();
+    }
+
+    fn reply(&mut self, task: Pending, result: Value, error: Option<Value>) -> Result<(), String> {
+        match task {
+            Pending::Steer(steer, expected) => {
+                let event = match error {
+                    None if result["turnId"].as_str() == Some(expected.as_str()) => {
+                        Event::SteerAnswered { steer, taken: Ok(()) }
+                    }
+                    Some(err)
+                        if result.is_null()
+                            && matches!(err["code"].as_i64(), Some(-32602..=-32600))
+                            && err["message"].is_string() =>
+                    {
+                        Event::SteerAnswered {
+                            steer,
+                            taken: Err("Codex refused to steer this turn.".into()),
+                        }
+                    }
+                    _ => Event::SteerUncertain { steer },
+                };
+                self.protocol.events.push(event);
+                return Ok(());
+            }
+            Pending::Extra(method) => {
+                if error.is_none() {
+                    self.observe(method, &result);
+                }
+                return Ok(());
+            }
+            Pending::Interrupt | Pending::Unsubscribe => return Ok(()),
+            Pending::Turn(n) | Pending::Compact(n) | Pending::Settings(n, _) if self.protocol.turn != Some(n) => {
+                return Ok(());
+            }
+            _ => {}
+        }
+        if let Some(error) = error {
+            let msg = error["message"].as_str().unwrap_or_default();
+            if matches!(task, Pending::Open) && msg.contains("already has an active writer") {
+                return Err("Close this session in the other Codex client, then send again. If the Codex daemon still holds it, wait for it to release the session.".into());
+            }
+            if matches!(task, Pending::Open)
+                && self.protocol.loading.is_some()
+                && (msg.to_ascii_lowercase().contains("thread not found") || msg.contains("no rollout found"))
+            {
+                self.protocol.offer_recovery();
+                return Ok(());
+            }
+            return Err("Codex refused the operation. Check this instance’s sign-in, settings and version. No message was retried.".into());
+        }
+        if !result.is_object() {
+            return Err("Codex returned a malformed response.".into());
+        }
+        match task {
+            Pending::Models => {
+                self.observe("model/list", &result);
+                let models =
+                    Vec::<Model>::deserialize(&result["data"]).map_err(|_| "Codex returned an invalid Model list.")?;
+                self.protocol.models.extend(models);
+                if let Some(cursor) = result["nextCursor"].as_str() {
+                    self.protocol.advance(cursor)?;
+                    self.models(Some(cursor));
+                } else if let Some(Work::Effort(model)) = &self.protocol.work {
+                    let model = model.clone();
+                    self.protocol.work = None;
+                    self.protocol.report_efforts(&model);
+                } else {
+                    self.config();
+                }
+            }
+            Pending::Account => {
+                let p = &mut self.protocol;
+                let status =
+                    setup::AccountResponse::deserialize(&result).map_err(|_| "Invalid Codex account response.")?;
+                if !status.authenticated() {
+                    return Err(format!(
+                        "Sign in to this instance with crowbar-agent login --harness {}.",
+                        p.instance
+                    ));
+                }
+                let identity = status.continuation_key(&p.store);
+                if p.account.as_ref().is_some_and(|old| *old != identity) || p.loading.is_some() && p.account.is_none()
+                {
+                    return Err("This session belongs to a different Codex account, workspace or store. Restore its original instance and sign-in.".into());
+                }
+                p.account = Some(identity);
+                if matches!(p.work, Some(Work::History)) {
+                    self.scope();
+                    return Ok(());
+                }
+                self.call("config/read", json!({"cwd":self.protocol.cwd}), Pending::Config);
+            }
+            Pending::Config => {
+                self.observe("config/read", &result);
+                let p = &mut self.protocol;
+                let access = Access::read(&result)?.for_cwd(&p.cwd);
+                self.call(
+                    "configRequirements/read",
+                    json!({}),
+                    Pending::Requirements(Box::new(access)),
+                );
+                if matches!(self.protocol.work, Some(Work::Probe(_) | Work::Open { .. })) {
+                    self.extras();
+                }
+            }
+            Pending::Requirements(access) => {
+                self.checked_access(*access, &result)?;
+            }
+            Pending::Scope => {
+                let p = &mut self.protocol;
+                let rows = result["data"]
+                    .as_array()
+                    .ok_or("Codex returned an invalid session list.")?;
+                let found = rows
+                    .iter()
+                    .any(|row| row["id"].as_str() == p.loading.as_deref() && row["parentThreadId"].is_null());
+                if !found {
+                    if matches!(p.work, Some(Work::Open { .. })) && rows.is_empty() {
+                        p.offer_recovery();
+                        return Ok(());
+                    }
+                    return Err(
+                        "Codex cannot find the session for this account. Check the instance and sign-in.".into(),
+                    );
+                }
+                if matches!(p.work, Some(Work::History)) {
+                    self.history_page(None);
+                } else {
+                    self.open()?;
+                }
+            }
+            Pending::History => {
+                let p = &mut self.protocol;
+                if let Some(cursor) = discovery::append_history(&mut p.history, &result)? {
+                    p.advance(&cursor)?;
+                    self.history_page(Some(cursor));
+                } else {
+                    p.work = None;
+                    p.loading = None;
+                    p.events.push(Event::HistoryLoaded {
+                        thread_id: p.thread.clone(),
+                        history: std::mem::take(&mut p.history),
+                        catalog: None,
+                    });
+                }
+            }
+            Pending::Settings(_, change) => {
+                let text = self.protocol.extras.applied(change);
+                self.finish_control(text);
+            }
+            Pending::Open => self.ready(&result)?,
+            Pending::Turn(_) => self.bind_turn(required(&result["turn"], "id")?),
+            Pending::Compact(_)
+            | Pending::Extra(_)
+            | Pending::Steer(..)
+            | Pending::Interrupt
+            | Pending::Unsubscribe => {}
+        }
+        Ok(())
+    }
+
+    fn bind_turn(&mut self, id: &str) {
+        let p = &mut self.protocol;
+        if p.turn_id.is_none()
+            && let Some(turn) = p.turn
+        {
+            p.turn_id = Some(id.into());
+            if !self.unsaved {
+                p.events.push(Event::TurnBound {
+                    thread_id: p.thread.clone(),
+                    turn,
+                    reference: discovery::turn_reference(id),
+                });
+            }
+            if p.stopping {
+                self.interrupt();
+            }
+        }
+    }
+
+    pub(super) fn interrupt(&mut self) {
+        let p = &self.protocol;
+        if let (Some(thread), Some(turn)) = (&p.session, &p.turn_id) {
+            self.call(
+                "turn/interrupt",
+                json!({"threadId":thread,"turnId":turn}),
+                Pending::Interrupt,
+            );
+        }
+    }
+
+    fn notification(&mut self, method: &str, params: &Value) {
+        let p = &mut self.protocol;
+        if method == "account/rateLimits/updated" {
+            self.observe(method, params);
+            return;
+        }
+        if method == "serverRequest/resolved" {
+            p.withdraw(Some(&params["requestId"]));
+            return;
+        }
+        if method == "thread/started" {
+            let t = &params["thread"];
+            let spawn = &t["source"]["subAgent"]["thread_spawn"];
+            let parent = t["parentThreadId"]
+                .as_str()
+                .or_else(|| spawn["parent_thread_id"].as_str());
+            if let (Some(parent), Some(id)) = (parent, t["id"].as_str())
+                && (p.session.as_deref() == Some(parent) || p.children.contains_key(parent))
+            {
+                p.child(id, parent, t["agentNickname"].as_str(), Some("working"));
+            }
+            return;
+        }
+        let Some(sid) = params["threadId"].as_str() else { return };
+        let child = p.children.contains_key(sid);
+        if !child && p.session.as_deref() != Some(sid) {
+            return;
+        }
+        if method == "thread/settings/updated" {
+            if let Some(access) = p.access.as_mut() {
+                match access.settings(&params["threadSettings"], child) {
+                    Err(message) => {
+                        self.stop_for_access(&message);
+                        return;
+                    }
+                    Ok(true) if !self.unsaved => {
+                        p.mode = access.id();
+                        p.requested = format!("{}/{}", access.configured_id(), p.mode);
+                        p.events.push(Event::AccessChanged {
+                            thread_id: p.thread.clone(),
+                            mode: p.mode.clone(),
+                            configured: access.configured_id(),
+                        });
+                    }
+                    Ok(_) => {}
+                }
+            } else {
+                self.stop_for_access("Codex changed access before the settings were known.");
+                return;
+            }
+        }
+        if !child && matches!(method, "thread/tokenUsage/updated" | "thread/settings/updated") {
+            self.observe(method, params);
+            return;
+        }
+        if method == "turn/started" && child {
+            if let Some(id) = params["turn"]["id"].as_str() {
+                p.child_turns.insert(sid.into(), id.into());
+            }
+            return;
+        }
+        if method == "turn/started" && !child {
+            if let Some(id) = params["turn"]["id"].as_str() {
+                if p.turn.is_some() {
+                    self.bind_turn(id);
+                } else {
+                    self.call(
+                        "turn/interrupt",
+                        json!({"threadId":sid,"turnId":id}),
+                        Pending::Interrupt,
+                    );
+                }
+            }
+            return;
+        }
+        let turn_id = params["turnId"].as_str().or_else(|| params["turn"]["id"].as_str());
+        if child && (turn_id.is_none() || p.child_turns.get(sid).map(String::as_str) != turn_id) {
+            return;
+        }
+        if !child && (p.turn.is_none() || p.turn_id.is_none() || p.turn_id.as_deref() != turn_id) {
+            return;
+        }
+        match method {
+            "turn/completed" => {
+                let turn = &params["turn"];
+                let status = turn["status"].as_str();
+                if child {
+                    let state = match status {
+                        Some("completed") => "done",
+                        Some("interrupted") => "stopped",
+                        _ => "failed",
+                    };
+                    p.child_turns.remove(sid);
+                    p.withdraw_child(sid);
+                    p.child(sid, "", None, Some(state));
+                } else {
+                    let outcome = match status {
+                        Some("completed") => TurnOutcome::Done,
+                        Some("interrupted") => TurnOutcome::Stopped,
+                        _ => TurnOutcome::Failed(
+                            "Codex could not complete the turn. Check sign-in, usage limits and connectivity.".into(),
+                        ),
+                    };
+                    p.finish(outcome);
+                }
+            }
+            "turn/plan/updated" => {
+                if let Some(plan) = extras::plan_update(&p.thread, sid, child, params) {
+                    p.events.push(plan);
+                }
+            }
+            "item/agentMessage/delta" | "item/plan/delta" => {
+                if let (Some(id), Some(delta)) = (params["itemId"].as_str(), params["delta"].as_str()) {
+                    let key = (sid.to_string(), id.to_string());
+                    if !delta.is_empty() && !p.completed.contains(&key) {
+                        p.streamed.insert(key);
+                        p.text(sid, child, delta);
+                    }
+                }
+            }
+            "item/started" | "item/completed" => p.item(sid, child, &params["item"], method == "item/completed"),
+            _ => {}
+        }
+    }
+}
+
+impl Protocol {
+    fn advance(&mut self, cursor: &str) -> Result<(), String> {
+        if cursor.is_empty() || self.cursors.len() >= 4096 || !self.cursors.insert(cursor.into()) {
+            return Err("Codex returned invalid pagination.".into());
+        }
+        Ok(())
+    }
+
+    fn text(&mut self, sid: &str, child: bool, text: &str) {
+        if text.is_empty() {
+            return;
+        }
+        let thread_id = self.thread.clone();
+        self.events.push(if child {
+            Event::SubagentMessage {
+                thread_id,
+                harness_subagent_id: sid.into(),
+                title: None,
+                role: "answer".into(),
+                text: text.into(),
+            }
+        } else {
+            Event::TextChunk {
+                thread_id,
+                text: text.into(),
+            }
+        });
+    }
+
+    fn child(&mut self, sid: &str, parent: &str, title: Option<&str>, state: Option<&str>) {
+        if sid.is_empty() || self.session.as_deref() == Some(sid) {
+            return;
+        }
+        self.children.entry(sid.into()).or_insert_with(|| parent.to_string());
+        self.events.push(Event::SubagentUpdated {
+            thread_id: self.thread.clone(),
+            harness_subagent_id: sid.into(),
+            title: title.map(str::to_owned),
+            state: state.map(str::to_owned),
+            error: None,
+            from_launcher: false,
+        });
+    }
+
+    fn item(&mut self, sid: &str, child: bool, item: &Value, done: bool) {
+        let Some(id) = item["id"].as_str() else { return };
+        let key = (sid.to_owned(), id.to_owned());
+        if self.completed.contains(&key) {
+            return;
+        }
+        if done {
+            self.completed.insert(key.clone());
+        }
+        let ty = item["type"].as_str().unwrap_or_default();
+        let (kind, title, detail) = match ty {
+            "agentMessage" | "plan" => {
+                if done
+                    && !self.streamed.remove(&key)
+                    && let Some(text) = item["text"].as_str()
+                {
+                    self.text(sid, child, text);
+                }
+                return;
+            }
+            "commandExecution" => (
+                "command",
+                item["command"].as_str().unwrap_or("Command").to_string(),
+                item["aggregatedOutput"]
+                    .as_str()
+                    .map(|s| s.chars().take(16384).collect()),
+            ),
+            "fileChange" => {
+                let changes = &item["changes"];
+                if done {
+                    self.items.remove(&key);
+                } else {
+                    self.items.insert(key, changes.clone());
+                }
+                ("edit", "Change files".into(), Some(changes.to_string()))
+            }
+            "mcpToolCall" | "dynamicToolCall" => ("other", item["tool"].as_str().unwrap_or("Tool").to_string(), None),
+            "collabAgentToolCall" => {
+                for receiver in item["receiverThreadIds"]
+                    .as_array()
+                    .into_iter()
+                    .flatten()
+                    .filter_map(Value::as_str)
+                {
+                    let agent = &item["agentsStates"][receiver];
+                    let state = match agent["status"].as_str() {
+                        Some("completed") => "done",
+                        Some("errored" | "notFound") => "failed",
+                        Some("interrupted" | "shutdown") => "stopped",
+                        _ => "working",
+                    };
+                    self.child(receiver, sid, None, Some(state));
+                }
+                ("other", "Work with subagents".into(), None)
+            }
+            "webSearch" => (
+                "search",
+                "Search the web".into(),
+                item["query"].as_str().map(str::to_string),
+            ),
+            "contextCompaction" => ("other", "Compact context".into(), None),
+            "imageView" => ("read", "View image".into(), item["path"].as_str().map(str::to_string)),
+            _ => return,
+        };
+        let state = if !done {
+            "working"
+        } else if matches!(item["status"].as_str(), Some("failed" | "declined" | "cancelled"))
+            || item["success"] == false
+        {
+            "failed"
+        } else {
+            "done"
+        };
+        let thread_id = self.thread.clone();
+        self.events.push(if child {
+            Event::SubagentAct {
+                thread_id,
+                harness_subagent_id: sid.into(),
+                subagent_title: None,
+                harness_call_id: id.into(),
+                kind: Some(kind.into()),
+                title: Some(title),
+                state: Some(state.into()),
+                detail,
+            }
+        } else {
+            Event::Act {
+                thread_id,
+                harness_call_id: id.into(),
+                is_new: !done,
+                kind: Some(kind.into()),
+                title: Some(title),
+                state: Some(state.into()),
+                detail,
+            }
+        });
+    }
+}
+
+impl Codex {
+    pub(super) fn call(&mut self, method: &str, params: Value, pending: Pending) {
+        let id = self.protocol.next();
+        self.protocol.pending.insert(id, pending);
+        self.process
+            .queue_line(&json!({"id":id,"method":method,"params":params}));
+    }
+
+    pub(super) fn models(&mut self, cursor: Option<&str>) {
+        if cursor.is_none() {
+            self.protocol.models.clear();
+            self.protocol.extras.reset_models();
+        }
+        self.call("model/list", json!({"cursor":cursor,"limit":100}), Pending::Models);
+    }
+
+    pub(super) fn config(&mut self) {
+        self.call("account/read", json!({"refreshToken":false}), Pending::Account);
+    }
+
+    pub(super) fn scope(&mut self) {
+        self.call(
+            "thread/list",
+            json!({"includedThreadIds":[self.protocol.loading],
+            "sourceKinds":["cli","appServer","vscode"],"currentAccountOnly":true,"modelProviders":[]}),
+            Pending::Scope,
+        );
+    }
+
+    fn history_page(&mut self, cursor: Option<String>) {
+        self.call(
+            "thread/turns/list",
+            json!({"threadId":self.protocol.loading,"sortDirection":"asc",
+            "itemsView":"full","limit":32,"cursor":cursor}),
+            Pending::History,
+        );
+    }
+
+    fn observe(&mut self, method: &str, result: &Value) {
+        let p = &mut self.protocol;
+        let thread = (!p.thread.is_empty()).then_some(p.thread.as_str());
+        p.events.extend(p.extras.observe(method, result, thread));
+    }
+
+    fn extras(&mut self) {
+        if self.unsaved {
+            return;
+        }
+        let p = &mut self.protocol;
+        p.events
+            .push(p.extras.commands((!p.thread.is_empty()).then_some(p.thread.as_str())));
+        for (method, params) in extras::probes(&self.protocol.cwd) {
+            self.call(method, params, Pending::Extra(method));
+        }
+    }
+
+    fn checked_access(&mut self, mut access: Access, result: &Value) -> Result<(), String> {
+        let p = &mut self.protocol;
+        access.limit(result)?;
+        match p.work.as_ref() {
+            Some(Work::Probe(_)) => {
+                if let Some(Work::Probe(cwd)) = p.work.take() {
+                    p.access = Some(access);
+                    p.events.push(Event::ModelsProbed {
+                        cwd,
+                        result: Ok(p.catalog()),
+                    });
+                }
+            }
+            Some(Work::Open { .. } | Work::Send { .. }) => {
+                let selected = if self.unsaved {
+                    access.for_title(&p.cwd)?
+                } else {
+                    access.select(&p.requested, &p.cwd)?
+                };
+                p.mode = selected.id();
+                p.access = Some(selected);
+                if matches!(p.work, Some(Work::Send { .. })) {
+                    self.submit()?;
+                } else if p.loading.is_some() {
+                    self.scope();
+                } else {
+                    self.open()?;
+                }
+            }
+            _ => {}
+        }
+        Ok(())
+    }
+
+    fn open(&mut self) -> Result<(), String> {
+        let p = &mut self.protocol;
+        let Some(Work::Open { servers, .. }) = &p.work else {
+            return Ok(());
+        };
+        let mut params = json!({"cwd":p.cwd});
+        let method = if let Some(sid) = &p.loading {
+            params["threadId"] = json!(sid);
+            params["excludeTurns"] = json!(true);
+            "thread/resume"
+        } else {
+            params["ephemeral"] = json!(self.unsaved);
+            "thread/start"
+        };
+        let access = p.access.as_ref().ok_or("No access policy for this session.")?;
+        access.apply_thread(&mut params);
+        if self.unsaved {
+            params["config"] = json!({"mcp_servers":{},"features.hooks":false});
+        } else {
+            for server in servers {
+                let env: BTreeMap<_, _> = server.env.iter().cloned().collect();
+                params["config"][format!("mcp_servers.{}", server.name)] = json!({
+                    "command":server.command,"args":server.args,"env":env,
+                    "tool_timeout_sec":mcp::BRIDGE_LONG_CALL_TIMEOUT.as_secs()+5,
+                    "enabled":true
+                });
+            }
+        }
+        self.call(method, params, Pending::Open);
+        Ok(())
+    }
+
+    fn stop_for_access(&mut self, message: &str) {
+        let p = &mut self.protocol;
+        if !self.unsaved {
+            p.events.push(Event::AccessChanged {
+                thread_id: p.thread.clone(),
+                mode: crowbar_protocol::lever::CHOOSE_ACCESS.into(),
+                configured: p.access.as_ref().map_or_default(Access::configured_id),
+            });
+        }
+        p.fail(message);
+        p.events.push(Event::Exited);
+    }
+
+    fn ready(&mut self, result: &Value) -> Result<(), String> {
+        let p = &mut self.protocol;
+        let sid = required(&result["thread"], "id")?;
+        if p.loading.as_deref().is_some_and(|old| old != sid) {
+            return Err("Codex resumed a different session.".into());
+        }
+        let method = if p.loading.is_some() {
+            "thread/resume"
+        } else {
+            "thread/start"
+        };
+        let access = p.access.as_ref().ok_or("Codex did not report access.")?;
+        if let Err(message) = access.verify_thread(result) {
+            self.stop_for_access(&message);
+            return Ok(());
+        }
+        if !self.unsaved {
+            p.events.push(Event::AccessChanged {
+                thread_id: p.thread.clone(),
+                mode: access.id(),
+                configured: access.configured_id(),
+            });
+        }
+        p.requested = format!("{}/{}", access.configured_id(), access.id());
+        p.select_model(
+            result["model"].as_str().map(str::to_string),
+            result["reasoningEffort"].as_str(),
+        );
+        p.session = Some(sid.into());
+        p.loading = None;
+        let afresh = matches!(p.work.take(), Some(Work::Open { recovered: true, .. }));
+        p.events.push(Event::SessionReady {
+            thread_id: p.thread.clone(),
+            session_id: sid.into(),
+            afresh,
+            catalog: Some(p.catalog()),
+            current_model: p.model.clone(),
+        });
+        self.observe(method, result);
+        Ok(())
+    }
+
+    fn finish_control(&mut self, text: String) {
+        let p = &mut self.protocol;
+        p.events.push(Event::TextChunk {
+            thread_id: p.thread.clone(),
+            text,
+        });
+        p.events.push(p.extras.commands(Some(&p.thread)));
+        p.finish(TurnOutcome::Done);
+    }
+
+    fn submit(&mut self) -> Result<(), String> {
+        let p = &mut self.protocol;
+        let Some(Work::Send { message, input }) = p.work.take() else {
+            return Ok(());
+        };
+        let Some(turn) = p.turn else { return Ok(()) };
+        if p.stopping {
+            p.finish(TurnOutcome::Stopped);
+            return Ok(());
+        }
+        let mut params = json!({"threadId":p.session,"input":input,"model":p.model,
+            "effort":p.effort.as_ref().map(|e|&e.current).filter(|s|!s.is_empty())});
+        let access = p.access.as_ref().ok_or("No access policy for this turn.")?;
+        access.apply_turn(&mut params);
+        if !self.unsaved {
+            p.events.push(Event::AccessChanged {
+                thread_id: p.thread.clone(),
+                mode: access.id(),
+                configured: access.configured_id(),
+            });
+            p.requested = format!("{}/{}", access.configured_id(), access.id());
+            match p.extras.prepare(&message, &mut params)? {
+                Control::Answer(text) => {
+                    self.finish_control(text);
+                    return Ok(());
+                }
+                Control::Update(change, update) => {
+                    self.call("thread/settings/update", update, Pending::Settings(turn, change));
+                    return Ok(());
+                }
+                Control::Compact => {
+                    let id = p.session.clone();
+                    self.call("thread/compact/start", json!({"threadId":id}), Pending::Compact(turn));
+                    return Ok(());
+                }
+                Control::Send => {}
+            }
+        }
+        self.call("turn/start", params, Pending::Turn(turn));
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests;

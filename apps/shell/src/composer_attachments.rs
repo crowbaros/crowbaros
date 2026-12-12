@@ -46,6 +46,17 @@ pub(crate) struct IntakeOutcome {
     pub(crate) notice: Option<String>,
 }
 
+pub(crate) fn file_references(paths: &[PathBuf]) -> Result<String, String> {
+    let mut text = String::new();
+    for path in paths {
+        let path = serde_json::to_string(path).map_err(|_| "The file name cannot be shown as text.".to_owned())?;
+        text.push('@');
+        text.push_str(&path);
+        text.push(' ');
+    }
+    Ok(text)
+}
+
 pub(crate) fn image_format_for_path(path: &Path) -> Option<image::ImageFormat> {
     let ext = path.extension()?.to_str()?.to_ascii_lowercase();
     match ext.as_str() {
@@ -735,5 +746,14 @@ mod tests {
         assert_eq!(outcome.documents[0].canonical_path, "/canon/notes.pdf");
         assert_eq!(outcome.documents[0].size, Some(9));
         assert!(outcome.notice.is_none());
+    }
+
+    #[test]
+    fn references_quote_paths_without_opening_any_file() {
+        let paths = [PathBuf::from("/missing dir/file"), PathBuf::from("/line\nend")];
+        assert_eq!(
+            file_references(&paths).unwrap(),
+            r#"@"/missing dir/file" @"/line\nend" "#
+        );
     }
 }

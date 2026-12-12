@@ -11,7 +11,10 @@ use crate::factory;
 use crate::harness::{self, EffortOption, EffortSelector, HarnessCommand, ModelCatalog};
 use crate::log::Log;
 use crate::store::{PendingMoveUpdate, SameSessionTarget, ThreadMeta};
-use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, InstanceState, Reply as WireReply, STARTING_MODES};
+use crowbar_protocol::lever::{
+    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ErrorCode, Event as WireEvent, InstanceState, Reply as WireReply,
+    STARTING_MODES, starting_mode,
+};
 use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
@@ -516,6 +519,19 @@ impl CatalogState {
         })
     }
 
+    pub(super) fn is_thread_control(&self, thread: &str, text: &str) -> bool {
+        use crowbar_protocol::lever::CommandKind;
+
+        let Some(name) = text.split_whitespace().next().and_then(|word| word.strip_prefix('/')) else {
+            return false;
+        };
+        self.thread_commands.get(thread).is_some_and(|commands| {
+            commands
+                .iter()
+                .any(|cmd| !matches!(cmd.kind, CommandKind::Slash | CommandKind::Skill) && cmd.name == name)
+        })
+    }
+
     /// Keeps the commands a thread's session reports, and gives them back
     /// when they are not the ones it held.
     pub(super) fn note_thread_commands(
@@ -661,12 +677,39 @@ impl Service {
         self.model_catalog(instance_id, &default_cwd())
     }
 
-    pub(super) fn default_mode(&self) -> String {
-        self.new_thread_start()
+    pub(super) fn thread_control_requested(&self, thread: &str, text: &str) -> bool {
+        self.catalog.is_thread_control(thread, text)
+    }
+
+    pub(super) fn configured_access(&self, instance: &str) -> bool {
+        self.instance_config(instance)
+            .is_some_and(|inst| inst.kind.configured_access())
+    }
+
+    pub(super) fn start_access(&self, instance: &str) -> String {
+        let start = self.new_thread_start();
+        if self.configured_access(instance) {
+            return start.access_for(instance).unwrap_or(CONFIGURED_ACCESS).to_string();
+        }
+        start
             .mode
             .as_deref()
+            .filter(|id| STARTING_MODES.contains(id))
             .unwrap_or(crate::harness::STARTING_MODE)
             .to_string()
+    }
+
+    pub(super) fn default_mode(&self) -> String {
+        let Some(instance) = self.default_instance_id() else {
+            return crate::harness::STARTING_MODE.into();
+        };
+        let start = self.start_access(&instance);
+        if start == CONFIGURED_ACCESS
+            && let Some(mode) = self.home_catalog(&instance).and_then(|c| c.modes.first())
+        {
+            return mode.clone();
+        }
+        start
     }
 
     /// Free hosted Models flag for the default/primary OpenCode instance (for
@@ -1268,6 +1311,15 @@ impl Service {
         target_id: &str,
         catalog_modes: Option<&[String]>,
     ) -> (String, bool) {
+        if self.configured_access(target_id) {
+            if AccessMode::parse(base_mode).is_some() {
+                return (base_mode.to_owned(), false);
+            }
+            return (CHOOSE_ACCESS.into(), true);
+        }
+        if AccessMode::parse(base_mode).is_some() || matches!(base_mode, CONFIGURED_ACCESS | CHOOSE_ACCESS) {
+            return (CHOOSE_ACCESS.into(), true);
+        }
         if base_mode == crate::harness::STARTING_MODE {
             return (crate::harness::STARTING_MODE.to_string(), false);
         }
@@ -1587,6 +1639,9 @@ impl Service {
         let current_target_id = self.resolve_thread_instance(meta);
         let session_inst = meta.session_instance.as_deref();
         let was_pending = meta.has_pending_move();
+        let changed_access_family = current_target_id
+            .as_deref()
+            .is_some_and(|id| id != instance_id && (self.configured_access(id) || self.configured_access(instance_id)));
 
         if was_pending && session_inst == Some(instance_id) {
             let cand_effort = requested_effort.or_else(|| meta.pending_move.as_ref().and_then(|p| p.effort.as_deref()));
@@ -1650,6 +1705,7 @@ impl Service {
                 .unwrap_or(&meta.mode);
             let (new_mode, mode_tightened) = match requested_mode {
                 Some(m) => (m.to_string(), false),
+                None if changed_access_family => (CHOOSE_ACCESS.into(), true),
                 None => self.reconcile_mode_for_target(base_mode, instance_id, known_modes),
             };
             let base_effort = if let Some(eff) = requested_effort {
@@ -1731,6 +1787,7 @@ impl Service {
         if session_inst.is_none() && current_target_id.as_deref() != Some(instance_id) {
             let (new_mode, _) = match requested_mode {
                 Some(m) => (m.to_string(), false),
+                None if changed_access_family => (CHOOSE_ACCESS.into(), true),
                 None => self.reconcile_mode_for_target(&meta.mode, instance_id, known_modes),
             };
             let reconciled_effort = self.reconcile_effort_for_target(
@@ -1906,14 +1963,25 @@ impl Service {
     }
 
     /// Whether `mode` is one Lever offers for `instance_id`.
-    pub(super) fn check_mode(&self, instance_id: Option<&str>, mode: &str) -> Result<(), RequestOutcome> {
+    pub(super) fn check_mode(
+        &self,
+        instance_id: Option<&str>,
+        cwd: Option<&str>,
+        mode: &str,
+    ) -> Result<(), RequestOutcome> {
         if !harness::is_mode(mode) {
             return Err(error_outcome(
                 ErrorCode::InvalidMode,
                 &format!("There is no mode {mode}."),
             ));
         }
-        if let Some(catalog) = instance_id.and_then(|id| self.home_catalog(id))
+        if instance_id.is_some_and(|id| self.configured_access(id)) != AccessMode::parse(mode).is_some() {
+            return Err(error_outcome(
+                ErrorCode::InvalidMode,
+                "Choose a mode offered by this harness.",
+            ));
+        }
+        if let Some(catalog) = instance_id.and_then(|id| self.model_catalog(id, &self.models_dir(id, cwd)))
             && !catalog.modes.is_empty()
             && !catalog.modes.iter().any(|m| m == mode)
         {
@@ -1987,7 +2055,7 @@ impl Service {
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         let instance_id = self.resolve_thread_instance(&meta);
-        if let Err(outcome) = self.check_mode(instance_id.as_deref(), mode) {
+        if let Err(outcome) = self.check_mode(instance_id.as_deref(), Some(&meta.cwd), mode) {
             return outcome;
         }
         if meta.has_pending_move() {
@@ -2130,14 +2198,17 @@ impl Service {
     }
 
     pub(super) fn handle_set_default_mode(&mut self, mode: &str, log: &mut Log) -> RequestOutcome {
-        if !STARTING_MODES.contains(&mode) {
-            return error_outcome(ErrorCode::InvalidMode, "New threads start in ask-first or full-access.");
+        if !starting_mode(mode) {
+            return error_outcome(ErrorCode::InvalidMode, "Choose an available starting mode.");
         }
         let default_inst = self.default_instance_id();
-        if let Err(outcome) = self.check_mode(default_inst.as_deref(), mode) {
+        if let Err(outcome) = self.check_mode(default_inst.as_deref(), None, mode) {
             return outcome;
         }
         let mut next = self.instances.settings().clone();
+        if AccessMode::parse(mode).is_some() {
+            next.new_thread.instance = default_inst;
+        }
         next.new_thread.mode = Some(mode.to_string());
         if let Err(err) = self.instances.save_settings(next) {
             store_failed(log, &err);

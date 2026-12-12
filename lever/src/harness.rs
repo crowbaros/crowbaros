@@ -21,12 +21,13 @@ pub const STARTING_MODE: &str = "ask-first";
 
 /// The person's name for one of Lever's modes.
 pub fn mode_name(lever_id: &str) -> Option<&'static str> {
-    crowbar_protocol::lever::canonical_mode_name(lever_id)
+    crowbar_protocol::lever::canonical_mode_name(lever_id).or_else(|| crowbar_protocol::lever::access_label(lever_id))
 }
 
 /// Whether `id` is one of Lever's modes.
 pub fn is_mode(id: &str) -> bool {
-    mode_name(id).is_some()
+    crowbar_protocol::lever::canonical_mode_name(id).is_some()
+        || crowbar_protocol::lever::AccessMode::parse(id).is_some()
 }
 
 /// Configuration for a harness Lever can start on demand.
@@ -41,6 +42,12 @@ pub struct HarnessConfig {
     /// Lever (used by tests or harnesses without built-in default paths).
     pub watch_paths: Vec<PathBuf>,
     pub kind: HarnessKind,
+}
+
+impl HarnessConfig {
+    pub(crate) fn command(&self, args: &[String], set: &[(String, String)], remove: &[&str]) -> std::process::Command {
+        crate::sys::harness_command(&self.program, args, set, remove)
+    }
 }
 
 /// Redacts environment variable values so sensitive values from the keyring
@@ -63,6 +70,7 @@ impl std::fmt::Debug for HarnessConfig {
 /// Per-launch options passed when spawning a harness instance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessLaunchOptions {
+    pub session_continuation_key: Option<String>,
     /// Whether free hosted Models (when the harness offers them) are enabled.
     pub free_hosted_models: bool,
     /// Shared Lever MCP server specification for harnesses (such as OpenCode)
@@ -182,15 +190,7 @@ impl EffortSelector {
     }
 }
 
-/// One slash command a harness offers the person, to send as a message that
-/// begins with `/` and its name.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct HarnessCommand {
-    pub name: String,
-    pub description: String,
-    /// What the harness says to type after the name, when it says.
-    pub hint: Option<String>,
-}
+pub use crowbar_protocol::lever::CommandInfo as HarnessCommand;
 
 /// The Models and modes a harness offers.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -216,6 +216,7 @@ pub enum TurnOutcome {
 /// Lever maps it to its own `t-...` thread ID.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExternalSession {
+    pub continuation_key: Option<String>,
     pub harness_session_id: String,
     pub cwd: String,
     pub title: Option<String>,
@@ -254,6 +255,8 @@ pub struct ImportedSubagent {
 /// One imported turn read from a harness's history into Lever's record.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImportedTurn {
+    pub reference: Option<String>,
+    pub in_progress: bool,
     pub message: String,
     pub answer: String,
     pub acts: Vec<ImportedAct>,
@@ -275,6 +278,16 @@ pub struct SessionHistory {
 /// service layer.
 #[derive(Debug, Clone)]
 pub enum HarnessEvent {
+    TurnBound {
+        thread_id: String,
+        turn: u64,
+        reference: String,
+    },
+    AccessChanged {
+        thread_id: String,
+        mode: String,
+        configured: String,
+    },
     SessionDeleted {
         thread_id: String,
         result: Result<(), String>,
@@ -445,6 +458,9 @@ pub enum HarnessEvent {
         steer: u64,
         taken: Result<(), String>,
     },
+    SteerUncertain {
+        steer: u64,
+    },
     /// History of an externally-started session read into Lever's
     /// harness-agnostic [`SessionHistory`] format.
     HistoryLoaded {
@@ -609,6 +625,24 @@ pub trait Harness {
     /// Current effort selector of `session_id`, if its Model exposes efforts.
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector>;
 
+    fn bridge_requires_confirmation(&self) -> Option<bool> {
+        None
+    }
+
+    fn session_continuation_key(&self) -> Option<&str> {
+        None
+    }
+
+    fn opening_session(&self) -> bool {
+        false
+    }
+
+    fn allows_fresh_fallback(&self) -> bool {
+        true
+    }
+
+    fn prepare_access(&mut self, _mode: &str) {}
+
     /// Ensures `thread_id` has a live harness session (resuming `existing_session_id`
     /// when supported and free, or creating a fresh one).
     fn ensure_session(
@@ -651,6 +685,10 @@ pub trait Harness {
     /// dispatches a steer to the harness.
     fn can_steer(&self, _session_id: &str) -> bool {
         self.capabilities().supports_steering
+    }
+    /// Whether a missing reply leaves delivery unknown and rules out resending.
+    fn requires_steer_confirmation(&self) -> bool {
+        false
     }
     /// Steers a message into the running turn of `session_id`. Callers check
     /// [`Self::can_steer`] and commit the steering reservation first.
@@ -853,6 +891,7 @@ pub struct HarnessKindSpec {
     pub default_args: &'static [&'static str],
     /// Fixed built-in instance ID, if this kind ships a built-in instance.
     pub builtin_id: Option<&'static str>,
+    pub allow_builtin_suffix: bool,
     /// Builder for the built-in instance configuration, if any.
     pub builtin_instance: Option<fn() -> HarnessInstanceConfig>,
     /// Whether added (non-built-in) instances get an isolated default config folder.
@@ -865,8 +904,8 @@ pub struct HarnessKindSpec {
     pub live_models_imply_signin: bool,
     /// Minimum supported `(major, minor, patch)` version, if enforced.
     pub min_version: Option<(u64, u64, u64)>,
-    /// Whether `<program> --version` runs even when custom `args` are configured.
-    pub probe_version_with_args: bool,
+    pub require_same_minor: bool,
+    pub version_args: fn(&[String]) -> Option<&[String]>,
     /// Environment variables removed from the inherited environment during `--version` probes.
     pub version_probe_scrub_inherited_env: &'static [&'static str],
     /// Subset of `version_probe_scrub_inherited_env` kept when explicitly set in instance config.
@@ -877,6 +916,7 @@ pub struct HarnessKindSpec {
     pub detect_local_signin: LocalSignInDetector,
     /// Optional live subprocess probe for sign-in identity and version.
     pub probe_account: Option<AccountProber>,
+    pub account_probe_needs_keyring: bool,
     /// Small Model ID preferred by this kind when writing thread titles, if known.
     pub small_title_model: Option<&'static str>,
     /// When Lever asks a Model for a new thread's first title.

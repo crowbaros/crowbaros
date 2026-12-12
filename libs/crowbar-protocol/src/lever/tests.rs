@@ -749,6 +749,23 @@ fn a_harness_instances_environment_follows_its_kind_its_folder_and_its_own_varia
         pairs(&[("CLAUDE_CONFIG_DIR", "/srv/mine")])
     );
 
+    for (configured, vars, expected) in [
+        (None, vec![], "/home/alice/.codex"),
+        (Some("~/work"), vec![("HOME", "/srv/one")], "/srv/one/work"),
+        (
+            Some("/tmp/ignored"),
+            vec![(CODEX_HOME_ENV, "personal")],
+            "/home/alice/personal",
+        ),
+    ] {
+        let instance = instance_for_env(HarnessKind::Codex, configured, &vars);
+        let env = instance.effective_env_from(home, default_dir);
+        let dirs = env
+            .iter()
+            .filter_map(|(k, v)| (k == CODEX_HOME_ENV).then_some(v.as_str()))
+            .collect::<Vec<_>>();
+        assert_eq!(dirs, [expected]);
+    }
     let acp = instance_for_env(HarnessKind::Acp, Some("/srv/acp"), &[("FOO", "bar")]);
     assert_eq!(acp.effective_env_from(home, default_dir), pairs(&[("FOO", "bar")]));
 
@@ -763,6 +780,10 @@ fn a_harness_instances_environment_follows_its_kind_its_folder_and_its_own_varia
 fn each_harness_kind_names_the_program_it_starts_by_default() {
     assert_eq!(HarnessKind::OpenCode.default_program(), Some("/usr/local/bin/opencode"));
     assert_eq!(HarnessKind::ClaudeCode.default_program(), Some("~/.local/bin/claude"));
+    assert_eq!(HarnessKind::Codex.default_program(), Some("~/.local/bin/codex"));
+    assert_eq!(HarnessKind::Codex.install_recipe(), Some("codex"));
+    assert!(HarnessKind::Codex.tracks_signin());
+    assert!(HarnessKind::Codex.isolates_added_config_dir());
     assert_eq!(HarnessKind::Acp.default_program(), None);
     assert_eq!(DEFAULT_OPENCODE_PROGRAM, "/usr/local/bin/opencode");
     assert_eq!(DEFAULT_CLAUDE_CODE_PROGRAM, "~/.local/bin/claude");
@@ -772,12 +793,17 @@ fn each_harness_kind_names_the_program_it_starts_by_default() {
 fn harness_kind_static_facts_and_word_parsing() {
     assert_eq!(
         HarnessKind::ALL,
-        [HarnessKind::OpenCode, HarnessKind::ClaudeCode, HarnessKind::Acp]
+        [
+            HarnessKind::OpenCode,
+            HarnessKind::ClaudeCode,
+            HarnessKind::Codex,
+            HarnessKind::Acp
+        ]
     );
     for kind in HarnessKind::ALL {
         assert_eq!(HarnessKind::from_word(kind.as_str()), Some(kind));
     }
-    for unknown in ["", "OpenCode", " opencode ", "codex", "unknown"] {
+    for unknown in ["", "OpenCode", " opencode ", "Codex", "unknown"] {
         assert_eq!(HarnessKind::from_word(unknown), None, "{unknown:?}");
     }
 
@@ -1396,7 +1422,16 @@ fn every_share_request_state_keeps_its_word_and_an_unknown_one_is_carried_throug
 
 #[test]
 fn every_queued_state_keeps_its_word_and_an_unknown_one_is_carried_through() {
-    let words = ["queued", "steering", "going", "dropped", "sent", "removed"];
+    let words = [
+        "queued",
+        "steering",
+        "confirming",
+        "uncertain",
+        "going",
+        "dropped",
+        "sent",
+        "removed",
+    ];
     words_keep_their_wire_form(QueuedState::KNOWN, &words);
     for state in words.into_iter().chain(["a-word-of-a-later-build"]) {
         let frame = format!(r#"{{"queued":"q-1","text":"and then","state":"{state}"}}"#);

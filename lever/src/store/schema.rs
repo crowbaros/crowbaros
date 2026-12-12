@@ -279,6 +279,10 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "threads", "archived", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "turns", "context", "TEXT")?;
     ensure_column(conn, "threads", "mode", "TEXT")?;
+    ensure_column(conn, "turns", "continuation_ref", "TEXT")?;
+    ensure_column(conn, "turns", "import_pending", "INTEGER NOT NULL DEFAULT 0")?;
+    ensure_column(conn, "threads", "access_config", "TEXT")?;
+    ensure_column(conn, "threads", "access_cwd", "TEXT")?;
     ensure_column(conn, "turns", "mode", "TEXT")?;
     ensure_column(conn, "threads", "effort", "TEXT")?;
     ensure_column(conn, "requests", "subagent_id", "TEXT")?;
@@ -375,7 +379,8 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     .map_err(|e| format!("could not mark interrupted subagents: {e}"))?;
     conn.execute("UPDATE requests SET state = 'withdrawn' WHERE state = 'waiting'", [])
         .map_err(|e| format!("could not withdraw waiting requests: {e}"))?;
-    // Re-queue unconfirmed steering messages left in flight across a crash.
+    conn.execute("UPDATE queued SET state = 'uncertain' WHERE state = 'confirming'", [])
+        .map_err(|e| format!("could not mark messages with uncertain delivery: {e}"))?;
     conn.execute("UPDATE queued SET state = 'queued' WHERE state = 'steering'", [])
         .map_err(|e| format!("could not keep steered messages: {e}"))?;
 

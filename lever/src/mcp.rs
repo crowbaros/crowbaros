@@ -122,6 +122,31 @@ impl McpServerSpec {
     }
 }
 
+fn call_timeout(tool: &str) -> Duration {
+    if matches!(
+        tool,
+        TOOL_READ_CLIPBOARD
+            | TOOL_READ_SELECTION
+            | TOOL_CAPTURE_WINDOW
+            | TOOL_CAPTURE_DISPLAY
+            | TOOL_CAPTURE
+            | TOOL_ZOOM
+            | TOOL_READ_TERMINAL
+            | TOOL_READ_TREE
+            | TOOL_WAIT
+            | TOOL_SET_WAIT
+            | TOOL_END_WAIT
+            | TOOL_MAKE_PROJECT
+            | TOOL_RUN_AS_ROOT
+            | TOOL_RUN_AS_ROOT_IN_ORDER
+    ) || !is_builtin_tool(tool)
+    {
+        BRIDGE_LONG_CALL_TIMEOUT
+    } else {
+        BRIDGE_SOCKET_TIMEOUT
+    }
+}
+
 /// Whether `name` is one of Lever's built-in MCP tool names.
 pub fn is_builtin_tool(name: &str) -> bool {
     tool_definitions()
@@ -1118,24 +1143,9 @@ fn call_lever_tool_inner(
     };
     frames::write_frame(&mut stream, &req).map_err(|e| format!("Failed to send tool call to Lever: {e}"))?;
 
-    // Raise read timeout above Lever's cap for share-gated, wait, root, and dynamic OS action calls (#566).
-    if matches!(
-        tool,
-        TOOL_READ_CLIPBOARD
-            | TOOL_READ_SELECTION
-            | TOOL_CAPTURE_WINDOW
-            | TOOL_CAPTURE_DISPLAY
-            | TOOL_CAPTURE
-            | TOOL_ZOOM
-            | TOOL_READ_TERMINAL
-            | TOOL_READ_TREE
-            | TOOL_WAIT
-            | TOOL_RUN_AS_ROOT
-            | TOOL_RUN_AS_ROOT_IN_ORDER
-    ) || !is_builtin_tool(tool)
-    {
-        let _ = stream.set_read_timeout(Some(BRIDGE_LONG_CALL_TIMEOUT));
-    }
+    stream
+        .set_read_timeout(Some(call_timeout(tool)))
+        .map_err(|e| format!("Could not set tool timeout: {e}"))?;
 
     let reply: Reply = frames::read_frame(&mut stream, LARGE_MAX_FRAME).map_err(|e| match e {
         frames::FrameError::TooLong { .. } => "Lever sent an oversized tool frame.".to_string(),
@@ -1157,6 +1167,15 @@ fn call_lever_tool_inner(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn calls_waiting_for_a_person_keep_the_long_reply_deadline() {
+        for name in [TOOL_SET_WAIT, TOOL_END_WAIT, TOOL_MAKE_PROJECT, "fixture_action"] {
+            assert_eq!(call_timeout(name), BRIDGE_LONG_CALL_TIMEOUT);
+            assert!(call_timeout(name) > BRIDGE_SOCKET_TIMEOUT);
+        }
+        assert_eq!(call_timeout(TOOL_LIST_WAITS), BRIDGE_SOCKET_TIMEOUT);
+    }
 
     #[test]
     fn stdio_protocol_handles_discover_initialize_list_and_call() {

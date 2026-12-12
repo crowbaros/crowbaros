@@ -3370,6 +3370,7 @@ fn parses_models_with_their_providers_efforts_and_commands() {
         })
     );
     let review = CommandInfo {
+        kind: Default::default(),
         name: "review".into(),
         description: "review changes".into(),
         hint: Some("commit, branch, or pr".into()),
@@ -3882,6 +3883,7 @@ fn a_thread_shows_its_model_and_effort_as_soon_as_lever_says_them() {
 #[test]
 fn a_thread_has_the_commands_its_session_named_and_else_the_harness_s() {
     let named = |name: &str| CommandInfo {
+        kind: Default::default(),
         name: name.into(),
         description: String::new(),
         hint: None,
@@ -6756,4 +6758,49 @@ fn move_tightens_mode_uses_current_mode_after_explicit_mode_change_on_pending_mo
 
     assert!(!state.move_tightens_mode("opencode-2"));
     assert!(!state.move_tightens_mode("acp-only"));
+}
+
+#[test]
+fn the_drawer_uses_only_the_current_instances_access_and_its_own_explicit_pick() {
+    let mut state = AgentState::new(true);
+    state.set_connected_for_test(true);
+    state.apply(
+        AgentEvent::Instances(InstancesSnapshot {
+            instances: vec![
+                harness_instance("work", "codex", "Work"),
+                harness_instance("personal", "codex", "Personal"),
+            ],
+            new_thread: NewThreadStart {
+                instance: Some("work".into()),
+                mode: Some("workspace-write".into()),
+                ..Default::default()
+            },
+            ..Default::default()
+        }),
+        true,
+    );
+    assert_eq!(state.shown_mode(), None);
+    for id in ["work", "personal"] {
+        state.apply(
+            AgentEvent::Offer(Offer {
+                instance: Some(id.into()),
+                modes: ["unrestricted", "read-only", "workspace-write"]
+                    .into_iter()
+                    .map(|id| ModeInfo {
+                        id: id.into(),
+                        name: id.into(),
+                    })
+                    .collect(),
+                ..offer()
+            }),
+            true,
+        );
+    }
+    assert_eq!(state.shown_mode().as_deref(), Some("workspace-write"));
+    state.pick_mode("read-only");
+    assert_eq!(state.shown_mode().as_deref(), Some("read-only"));
+    state.pick_instance_model("personal", "model");
+    assert_eq!(state.shown_mode().as_deref(), Some("unrestricted"));
+    state.pick_instance_model("work", "model");
+    assert_eq!(state.shown_mode().as_deref(), Some("workspace-write"));
 }

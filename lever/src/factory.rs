@@ -6,6 +6,7 @@ use crate::acp;
 #[cfg(test)]
 use crate::acp::{AcpDialect, GenericAcpDialect};
 use crate::claude;
+use crate::codex;
 use crate::discovery::SessionDiscoverer;
 use crate::harness::{
     Harness, HarnessConfig, HarnessFactory, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
@@ -33,18 +34,27 @@ static CLAUDE_CODE_KIND: KindRegistration = KindRegistration {
     spec: &claude::HARNESS_SPEC,
     discoverer: claude::discoverer,
 };
+static CODEX_KIND: KindRegistration = KindRegistration {
+    spec: &codex::HARNESS_SPEC,
+    discoverer: codex::discoverer,
+};
 static ACP_KIND: KindRegistration = KindRegistration {
     spec: &acp::HARNESS_SPEC,
     discoverer: acp::discoverer,
 };
 
 /// Every harness kind Lever recognizes, in built-in display order.
-pub(crate) const ALL_HARNESS_SPECS: &[&HarnessKindSpec] =
-    &[&opencode::HARNESS_SPEC, &claude::HARNESS_SPEC, &acp::HARNESS_SPEC];
+pub(crate) const ALL_HARNESS_SPECS: &[&HarnessKindSpec] = &[
+    &opencode::HARNESS_SPEC,
+    &claude::HARNESS_SPEC,
+    &codex::HARNESS_SPEC,
+    &acp::HARNESS_SPEC,
+];
 
 fn registration(kind: HarnessKind) -> &'static KindRegistration {
     match kind {
         HarnessKind::OpenCode => &OPENCODE_KIND,
+        HarnessKind::Codex => &CODEX_KIND,
         HarnessKind::ClaudeCode => &CLAUDE_CODE_KIND,
         HarnessKind::Acp => &ACP_KIND,
     }
@@ -63,6 +73,10 @@ pub fn builtin_opencode() -> HarnessInstanceConfig {
 /// Default configuration of the built-in Claude Code instance.
 pub fn builtin_claude_code() -> HarnessInstanceConfig {
     claude::builtin_instance()
+}
+
+pub fn builtin_codex() -> HarnessInstanceConfig {
+    codex::builtin_instance()
 }
 
 /// Production [`HarnessFactory`] routing each configured instance to its
@@ -85,7 +99,7 @@ impl HarnessFactory for ProductionHarnessFactory {
 fn acp_dialect_for_config(config: &HarnessConfig) -> Box<dyn AcpDialect> {
     match config.kind {
         HarnessKind::OpenCode => Box::new(OpenCodeAcpDialect::default()),
-        HarnessKind::Acp | HarnessKind::ClaudeCode => Box::new(GenericAcpDialect),
+        HarnessKind::Acp | HarnessKind::ClaudeCode | HarnessKind::Codex => Box::new(GenericAcpDialect),
     }
 }
 

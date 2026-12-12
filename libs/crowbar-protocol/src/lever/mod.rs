@@ -4,6 +4,7 @@
 //! tools Lever serves the Agent, the one spelling of a window's ID, and pure
 //! formatting helpers.
 
+mod access;
 mod desktop;
 mod harness;
 mod messages;
@@ -17,6 +18,7 @@ mod words;
 #[cfg(test)]
 mod tests;
 
+pub use access::*;
 pub use desktop::*;
 pub use harness::*;
 pub use messages::*;

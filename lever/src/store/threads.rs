@@ -1302,21 +1302,112 @@ impl Store {
     /// Updates the title or timestamp of an unopened discovered thread when
     /// newer metadata arrives from the harness store. Returns `true` if the row
     /// changed.
-    pub fn update_discovered_thread(&self, thread_id: &str, title: Option<&str>, updated: i64) -> Result<bool, String> {
+    pub fn update_discovered_thread(
+        &self,
+        thread_id: &str,
+        title: Option<&str>,
+        updated: i64,
+        refresh: bool,
+    ) -> Result<bool, String> {
         let safe_title = title.map(|t| super::strip_base64_png_payloads(t).into_owned());
         let changed = self
             .conn
             .execute(
                 "UPDATE threads \
                  SET title = CASE WHEN title_by IN ('model', 'person') THEN title ELSE COALESCE(?1, title) END, \
-                     updated_at = MAX(updated_at, ?2) \
-                 WHERE id = ?3 AND needs_history = 1 \
+                     updated_at = MAX(updated_at, ?2), needs_history = 1 \
+                 WHERE id = ?3 AND (needs_history = 1 OR ?4) \
                    AND ((?1 IS NOT NULL AND title <> ?1 AND COALESCE(title_by, 'harness') = 'harness') \
-                        OR updated_at < ?2)",
-                params![safe_title.as_deref(), updated, thread_id],
+                        OR updated_at < ?2 \
+                        OR (needs_history = 0 AND EXISTS (SELECT 1 FROM turns WHERE thread_id=?3 AND import_pending=1)))",
+                params![safe_title.as_deref(), updated, thread_id, refresh],
             )
             .map_err(|e| format!("could not update discovered thread: {e}"))?;
         Ok(changed > 0)
+    }
+
+    pub(crate) fn bind_turn_reference(&self, thread_id: &str, turn: u64, reference: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE turns SET continuation_ref=?3 WHERE thread_id=?1 AND turn_number=?2",
+                params![thread_id, turn as i64, reference],
+            )
+            .map_err(|e| format!("Could not save the turn reference: {e}"))?;
+        Ok(())
+    }
+
+    fn history_updates<'a>(
+        &self,
+        thread_id: &str,
+        history: &'a SessionHistory,
+    ) -> Result<Vec<(i64, &'a crate::harness::ImportedTurn)>, String> {
+        let last: i64 = self
+            .conn
+            .query_row(
+                "SELECT COALESCE(MAX(turn_number),0) FROM turns WHERE thread_id=?1",
+                [thread_id],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("Could not read the last turn: {e}"))?;
+        let mut pending = HashMap::new();
+        let mut reference = None;
+        if last > 0 {
+            let mut statement = self
+                .conn
+                .prepare(
+                    "SELECT turn_number, continuation_ref, import_pending FROM turns
+                 WHERE thread_id=?1 AND continuation_ref IS NOT NULL
+                   AND (import_pending OR turn_number=(SELECT MAX(turn_number) FROM turns
+                        WHERE thread_id=?1 AND continuation_ref IS NOT NULL))
+                 ORDER BY turn_number",
+                )
+                .map_err(|e| format!("Could not prepare turn references: {e}"))?;
+            let rows = statement
+                .query_map([thread_id], |r| {
+                    Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, bool>(2)?))
+                })
+                .map_err(|e| format!("Could not read turn references: {e}"))?;
+            for row in rows {
+                let (number, id, incomplete) = row.map_err(|e| format!("Could not read turn reference: {e}"))?;
+                if incomplete {
+                    pending.insert(id.clone(), number);
+                }
+                reference = Some(id);
+            }
+        }
+        let skip = if last == 0 {
+            0
+        } else {
+            reference
+                .and_then(|id| {
+                    history
+                        .turns
+                        .iter()
+                        .rposition(|turn| turn.reference.as_ref() == Some(&id))
+                })
+                .map_or(history.turns.len(), |at| at + 1)
+        };
+        let mut updates = Vec::new();
+        for turn in &history.turns[..skip] {
+            if let Some(number) = turn.reference.as_ref().and_then(|id| pending.remove(id)) {
+                self.conn
+                    .execute(
+                        "DELETE FROM notes WHERE thread_id=?1 AND turn_number=?2 AND after_turn=0",
+                        params![thread_id, number],
+                    )
+                    .map_err(|e| format!("Could not refresh incomplete turn notes: {e}"))?;
+                updates.push((number, turn));
+            }
+        }
+        updates.extend(
+            history
+                .turns
+                .iter()
+                .skip(skip)
+                .enumerate()
+                .map(|(i, t)| (last + i as i64 + 1, t)),
+        );
+        Ok(updates)
     }
 
     /// Atomically writes an imported [`SessionHistory`] into a discovered
@@ -1356,14 +1447,17 @@ impl Store {
             let mut sub_seq: i64 = 0;
 
             let subagent_instance = self.thread_instance_scope(thread_id)?;
-            for (idx, turn) in history.turns.iter().enumerate() {
-                let turn_number = (idx + 1) as i64;
+            for (turn_number, turn) in self.history_updates(thread_id, history)? {
                 let safe_message = super::strip_base64_png_payloads(&turn.message);
                 let safe_answer = super::strip_base64_png_payloads(&turn.answer);
                 self.conn
                     .execute(
-                        "INSERT INTO turns (thread_id, turn_number, message, context, answer, state, mode, origin, created_at, ended_at) \
-                         VALUES (?1, ?2, ?3, NULL, ?4, 'done', NULL, ?5, ?6, ?7)",
+                        "INSERT INTO turns (thread_id, turn_number, message, context, answer, state, mode, origin, created_at, ended_at, continuation_ref, import_pending)
+                         VALUES (?1, ?2, ?3, NULL, ?4, 'done', NULL, ?5, ?6, ?7, ?8, ?9)
+                         ON CONFLICT(thread_id, turn_number) DO UPDATE SET
+                            message=excluded.message, answer=excluded.answer, ended_at=excluded.ended_at,
+                            import_pending=excluded.import_pending
+                         WHERE turns.import_pending AND turns.continuation_ref=excluded.continuation_ref",
                         params![
                             thread_id,
                             turn_number,
@@ -1372,11 +1466,13 @@ impl Store {
                             turn.origin.as_ref().map(TurnOrigin::as_str),
                             created_at,
                             turn_time,
+                            turn.reference,
+                            turn.in_progress,
                         ],
                     )
                     .map_err(|e| format!("could not insert imported turn: {e}"))?;
 
-                for act in &turn.acts {
+                for act in turn.acts.iter().filter(|_| !turn.in_progress) {
                     act_seq += 1;
                     let act_id = format!("act-{}", sys::random_hex(6));
                     let safe_title = super::strip_base64_png_payloads(&act.title);
@@ -1422,7 +1518,7 @@ impl Store {
                         .map_err(|e| format!("could not insert imported note: {e}"))?;
                 }
 
-                for sub in &turn.subagents {
+                for sub in turn.subagents.iter().filter(|_| !turn.in_progress) {
                     sub_seq += 1;
                     let sub_id = format!("sub-{}", sys::random_hex(6));
                     let safe_sub_title = super::strip_base64_png_payloads(&sub.title);
@@ -1497,10 +1593,48 @@ impl Store {
         })
     }
 
+    pub(crate) fn access_config(&self, thread_id: &str) -> Result<Option<(String, String)>, String> {
+        self.conn
+            .query_row(
+                "SELECT access_config, access_cwd FROM threads WHERE id = ?1 AND access_config IS NOT NULL",
+                params![thread_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("could not read thread access: {e}"))
+    }
+
+    pub(crate) fn set_effective_access(
+        &self,
+        thread_id: &str,
+        turn: Option<u64>,
+        mode: &str,
+        configured: &str,
+        cwd: &str,
+    ) -> Result<(), String> {
+        self.all_or_none("record thread access", || {
+            self.conn
+                .execute(
+                    "UPDATE threads SET mode = ?1, access_config = ?2, access_cwd = ?3 WHERE id = ?4",
+                    params![mode, configured, cwd, thread_id],
+                )
+                .map_err(|e| e.to_string())?;
+            if let Some(turn) = turn {
+                self.conn
+                    .execute(
+                        "UPDATE turns SET mode = ?1 WHERE thread_id = ?2 AND turn_number = ?3",
+                        params![mode, thread_id, turn as i64],
+                    )
+                    .map_err(|e| e.to_string())?;
+            }
+            Ok(())
+        })
+    }
+
     pub fn set_thread_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE threads SET mode = ?1, updated_at = ?2 WHERE id = ?3",
+                "UPDATE threads SET mode = ?1, updated_at = ?2, access_config = NULL, access_cwd = NULL WHERE id = ?3",
                 params![mode, now, thread_id],
             )
             .map_err(|e| format!("could not update thread mode: {e}"))?;

@@ -414,10 +414,10 @@ impl LauncherClient {
     }
 
     /// Opens Base's sign-in desktop entry through the launcher service, as any app.
-    pub(crate) fn launch_agent_sign_in(&self, compositor: CompositorClient, tx: Sender<Event>) {
+    pub(crate) fn launch_agent_sign_in(&self, instance: Option<&str>, compositor: CompositorClient, tx: Sender<Event>) {
         self.launch_desktop_async(
             PathBuf::from(AGENT_SIGN_IN_DESKTOP),
-            Vec::new(),
+            instance.map_or_default(|id| vec![format!("crowbar-agent-signin://{id}")]),
             compositor,
             tx,
             Event::AgentLaunch,

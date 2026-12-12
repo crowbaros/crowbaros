@@ -199,6 +199,7 @@ pub(crate) fn parse_initialize_commands(init: &Value) -> Vec<HarnessCommand> {
             .filter(|s| !s.is_empty())
             .map(str::to_string);
         commands.push(HarnessCommand {
+            kind: Default::default(),
             name,
             description,
             hint,

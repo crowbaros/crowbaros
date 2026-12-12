@@ -196,6 +196,10 @@ wire_word! {
         /// The harness was asked to take it into the turn, and has yet to
         /// answer.
         Steering => "steering",
+        /// Waiting for a steer acknowledgement. A disconnect leaves delivery uncertain.
+        Confirming => "confirming",
+        /// The harness may have taken the message. Lever never resends it.
+        Uncertain => "uncertain",
         /// Lever is beginning its turn.
         Going => "going",
         /// A Stop dropped it.

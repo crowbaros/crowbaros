@@ -115,15 +115,18 @@ with `inotify`.
 Harness instances are never passed on Lever's command line.
 
 - **Fresh-install defaults.** When the settings file does not exist, Lever
-  starts with two built-in instances: OpenCode (`id: "opencode"`,
-  `kind: "opencode"`, `/usr/local/bin/opencode` with `["acp"]`, on) and
+  starts with three built-in instances: OpenCode (`id: "opencode"`,
+  `kind: "opencode"`, `/usr/local/bin/opencode` with `["acp"]`, on),
   Claude Code (`id: "claude-code"`, `kind: "claude-code"`,
-  `~/.local/bin/claude`, listed and off). Built-in instances can be edited,
+  `~/.local/bin/claude`, listed and off) and Codex
+  (`kind: "codex"`, `~/.local/bin/codex`, listed and off). An upgrade
+  keeps existing instance IDs, even when one already uses `codex`. Built-in instances can be edited,
   switched off, or reset to defaults, and can never be removed.
 - **Kinds.** Lever runs `opencode` (OpenCode over ACP with its
   config/discovery extensions, in [`src/opencode/`](src/opencode/mod.rs)),
   `claude-code` (Claude Code over its native `stream-json` stdio protocol in
   [`src/claude/`](src/claude/mod.rs)),
+  `codex` (native app-server over stdio in [`src/codex/`](src/codex/mod.rs)),
   and `acp` (any generic ACP v1 command, in [`src/acp/`](src/acp/mod.rs)).
   Each adapter owns a `HARNESS_SPEC` (`HarnessKindSpec` in
   [`src/harness.rs`](src/harness.rs)) describing its defaults, sign-in and
@@ -133,6 +136,36 @@ Harness instances are never passed on Lever's command line.
   (`describe`, `ALL_HARNESS_SPECS`), while Lever's core asks that description
   and names no kind or adapter module. Adding a kind takes an adapter module
   with its `HARNESS_SPEC` and registering it in `src/factory.rs`.
+- **Codex.** Use Codex CLI 0.177.x. The protocol and experimental features
+  were checked against 0.177.1 and 0.177.3 using the generated app-server
+  schemas. The install recipe selects 0.177.3. Update
+  the program selected in Lever Settings and use **Check again** if it is
+  incompatible. OpenCode remains the only harness installed with Base.
+  Pick a separate config folder for each account. Lever uses that home for
+  login, readiness checks, history, skills and turns. Codex owns credentials.
+  A Model list alone does not prove that the account is ready. The account
+  check, discovery and sessions use the instance's keyring values. The login
+  command runs in the same home with the public launch settings. It leaves
+  stored credentials in the keyring. Lever binds a session to its instance,
+  store and the user and workspace identifiers Codex reports. If they change,
+  switch back to the original instance and account before continuing.
+- **Access in Codex.** New threads use the instance and folder configuration,
+  including configured Full access, unless the person sets a Codex default
+  or picks a mode for that thread. Read only can run commands. Look at the
+  mode's description for network access, writable folders and approval rules.
+  Lever checks the policy before loading the session and again before each
+  prompt. A policy that cannot be verified, such as extra writable roots or
+  a custom permission profile, may require continuing directly in Codex.
+  Finish private questions there too. Lever records ordinary answers.
+- **Terminal sessions.** Enabled instances list top-level Codex CLI sessions
+  for the current account. Opening one reads its history without loading it
+  for work. Close a competing writer and choose access before continuing.
+  The Codex daemon may keep a session open after the terminal closes. Wait
+  for it to release the session or, once all its other work has finished,
+  run `codex app-server daemon stop` with that instance’s `CODEX_HOME`.
+  If a session is missing, verify the account before accepting a new session
+  with history. Archiving hides a thread. Deleting its Lever record leaves
+  the native Codex history in place.
 - **Multiple instances and OpenCode isolation.** Several instances — including
   several of the same kind — run concurrently. For an OpenCode instance given
   its own `config_dir`, Lever sets `OPENCODE_CONFIG_DIR=<config_dir>` along
@@ -185,8 +218,8 @@ Harness instances are never passed on Lever's command line.
     touching the old harness process; picking the original `session_instance`
     cancels the pending move and restores the pre-move mode and effort with no
     session loss or move record.
-  - Mode reconciliation tightens unsupported modes to `ask-first` (including
-    generic `acp` instances with no modes) and never loosens; effort is kept if
+  - When Lever cannot establish that a move keeps or tightens access, the
+    person must choose access. Effort is kept if
     supported, cleared if unsupported, or held tentatively while a background
     effort probe runs.
   - On the next turn (from the person or a wait), Lever stops the old harness
@@ -194,8 +227,7 @@ Harness instances are never passed on Lever's command line.
     sessions, MCP tokens, thread commands) while keeping `cwd`, shares, waits,
     and the Agent's workspace intact. Instances sharing a per-adapter
     `continuation_key` resume the same session ID directly without handoff
-    (falling back to a fresh session with handoff if resume fails or starts
-    afresh); non-shared moves retire the old session (recording its
+    when possible. Codex requires a choice before recovery. Non-shared moves retire the old session (recording its
     `continuation_key` so peer-group discovery never re-lists it, even after the
     old instance is removed) and start a fresh session with a 64 KiB
     `<thread-history>` handoff (deferred past harness slash commands and
@@ -1863,11 +1895,16 @@ reply waits on the harness's answer. When it took the message, the reply is
 {"reply":"steered","thread":"t-01a2b3c4d5e6","turn":1}
 ```
 
-Otherwise the message waits behind the turn, and goes as its own turn once
-the turns before it end: when the harness did not take it, as when the turn
-ended just as it came; when the harness cannot steer; when it had yet to say
-it took it when it ended; when a subagent of the thread asks; and when the
-harness has yet to have the turn's prompt. A message for a thread with
+Codex confirms a steer by returning the ID of the turn Lever named. If it
+disconnects, the turn ends without an answer, or its reply leaves delivery
+in doubt, Lever replies with `harness-error` and records the message as
+`uncertain`. It stays visible in the thread. Lever never resends it, even
+after a restart. Check the thread before sending it again.
+
+A message waits behind the turn when the harness cannot steer or refuses
+the message, a subagent is asking a question, or the harness has yet to
+receive the turn's prompt. An unanswered steer to a harness other than
+Codex also waits when the harness exits. A message for a thread with
 messages waiting waits behind them, whether or not a turn works. The reply
 is `queued`, with Lever's ID for the message and the turn it waits behind,
 and a `queued` event follows:
@@ -1993,9 +2030,10 @@ carries them in the order it took them (`"steered":[...]`, each with its
 `text`, the `context` it carried when it had one, and `at`: how many bytes of
 the turn's `answer` had come when the harness took it, so it shows there; an
 act of the turn carries the same `at` for where it began),
-and the messages that wait behind it, or that a Stop dropped
-(`"queued":[...]`, each with Lever's `queued` ID, its `text`, the `context`
-it carried when it had one, and `state`: `queued` or `dropped`). A turn the harness began itself carries
+and the messages that wait behind it, that a Stop dropped, or whose delivery
+is uncertain (`"queued":[...]`, each with Lever's `queued` ID, its `text`, the
+`context` it carried when it had one, and a `state` of `queued`, `dropped`,
+or `uncertain`). A turn the harness began itself carries
 `"origin":"harness"` and an empty `"message"`. A thread's `"working"` is `true`
 while any of its turns or subagents still works.
 
@@ -2296,7 +2334,8 @@ which the examples below leave out:
 
 - **`queued`** — a message that waits behind the turn, and each change to it.
   `state` is `queued`, `sent` (it went as its own turn, whose `message` event
-  follows), `dropped` (a Stop dropped it), or `removed` (the person took it
+  follows), `dropped` (a Stop dropped it), `uncertain` (the harness may have
+  taken it and Lever will never resend it), or `removed` (the person took it
   back). Ambient desktop context for queued surface messages is computed
   freshly when the message drains and dispatches (`turn-context`):
 

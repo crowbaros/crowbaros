@@ -49,6 +49,8 @@ impl HistoryBuilder {
     fn current_turn_mut(&mut self) -> (usize, &mut ImportedTurn) {
         if self.turns.is_empty() {
             self.turns.push(ImportedTurn {
+                reference: None,
+                in_progress: false,
                 message: String::new(),
                 answer: String::new(),
                 acts: Vec::new(),
@@ -74,6 +76,8 @@ impl HistoryBuilder {
                     }
                     if !self.in_user_message || self.turns.is_empty() || new_message {
                         self.turns.push(ImportedTurn {
+                            reference: None,
+                            in_progress: false,
                             message: text,
                             answer: String::new(),
                             acts: Vec::new(),

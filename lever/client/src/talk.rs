@@ -270,6 +270,10 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
                 thread: tid, queued, ..
             } if tid == thread && queued.id == queued_id => match queued.state {
                 QueuedState::Sent => went = true,
+                QueuedState::Uncertain => {
+                    eprintln!("Delivery uncertain. Lever won't resend this message.");
+                    return Ok(None);
+                }
                 QueuedState::Dropped => {
                     eprintln!("Not sent: the turn before it was stopped.");
                     return Ok(None);
@@ -278,7 +282,11 @@ fn wait_to_go(lever: &mut Connection, thread: &str, queued_id: &str) -> Result<O
                     eprintln!("Taken back.");
                     return Ok(None);
                 }
-                QueuedState::Queued | QueuedState::Steering | QueuedState::Going | QueuedState::Other(_) => {}
+                QueuedState::Queued
+                | QueuedState::Confirming
+                | QueuedState::Steering
+                | QueuedState::Going
+                | QueuedState::Other(_) => {}
             },
             Event::Message { thread: tid, turn, .. } if went && tid == thread => return Ok(Some(turn)),
             _ => {}
@@ -809,6 +817,9 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
     let Reply::Resumed(mut resumed) = reply else {
         return Ok(None);
     };
+    if let Some(id) = resumed.mode.as_deref() {
+        onboarding::show_access(id);
+    }
     let mut more = resumed.more;
     while more {
         let Some(before) = resumed.turns.first().map(|turn| turn.turn) else {
@@ -960,6 +971,13 @@ pub(crate) fn once(
     message: &str,
 ) -> Result<Ended> {
     // Skip `resume()` round-trip here; `Send` validates the thread ID directly on Lever.
+    if resumed.is_none() {
+        if let Some(ended) = onboarding::ensure_model_choice(lever, instance, false, mode, true)? {
+            return Ok(ended);
+        }
+    } else if let Some(id) = mode {
+        onboarding::show_access(id);
+    }
     let mut thread = resumed.map(str::to_string);
     turn(
         lever,
@@ -1028,7 +1046,7 @@ pub(crate) fn repl(
             last = ended;
         }
         thread = Some(resumed.to_string());
-    } else if let Some(ended) = onboarding::ensure_model_choice(lever, instance, prompted)? {
+    } else if let Some(ended) = onboarding::ensure_model_choice(lever, instance, prompted, mode, false)? {
         return Ok(ended);
     }
     loop {

@@ -177,7 +177,7 @@ fn onboarding_focuses_surface_handles_sign_in_and_moves_focus_to_composer_when_r
 
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn));
     assert!(ctrl.state().sign_in_launched());
-    assert!(effects.contains(&AgentEffect::LaunchSignIn));
+    assert!(effects.contains(&AgentEffect::LaunchSignIn(Some("opencode".into()))));
 
     let _ = ctrl.handle_intent(AgentIntent::SignInLaunchResult(Err("no terminal available".into())));
     assert!(!ctrl.state().sign_in_launched());
@@ -313,6 +313,7 @@ fn slash_menu_fetch_guards_retry_on_catalog_epoch_and_model_pick_chains_into_eff
         thread: None,
         instance: None,
         commands: vec![CommandInfo {
+            kind: Default::default(),
             name: "review".into(),
             description: "Review changes".into(),
             hint: None,
@@ -697,6 +698,7 @@ fn sending_dismissed_slash_command_keeps_menu_and_composer_in_sync() {
         thread: None,
         instance: None,
         commands: vec![CommandInfo {
+            kind: Default::default(),
             name: "review".into(),
             description: "Review changes".into(),
             hint: None,
@@ -903,7 +905,7 @@ fn sign_in_completion_returns_keyboard_focus_to_open_drawer() {
 
     let launch = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn));
     assert!(launch.contains(&AgentEffect::AgentKeyboard(false)));
-    assert!(launch.contains(&AgentEffect::LaunchSignIn));
+    assert!(launch.contains(&AgentEffect::LaunchSignIn(Some("opencode".into()))));
 
     let completed = ctrl.handle_event(AgentEvent::Offer(Offer {
         instance: None,
@@ -1042,6 +1044,8 @@ fn controller_scopes_catalog_fetches_to_active_thread_instance() {
         )),
         "expected FetchEfforts scoped to inst-b, got {effects:?}"
     );
+    let sign_in = ctrl.handle_intent(AgentIntent::Action(ThreadAction::SignIn));
+    assert!(sign_in.contains(&AgentEffect::LaunchSignIn(Some("inst-b".into()))));
 }
 
 #[test]
@@ -7665,6 +7669,7 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
         thread: Some("t-cmd".into()),
         instance: Some("opencode".into()),
         commands: vec![CommandInfo {
+            kind: Default::default(),
             name: "compact".into(),
             description: "Compact session".into(),
             hint: None,
@@ -7715,6 +7720,7 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
         thread: Some("t-cmd".into()),
         instance: Some("opencode".into()),
         commands: vec![CommandInfo {
+            kind: Default::default(),
             name: "stale".into(),
             description: "Stale from opencode".into(),
             hint: None,

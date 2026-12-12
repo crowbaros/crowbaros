@@ -8,7 +8,6 @@ use crowbar_fs::dir_watcher::Target;
 use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
@@ -251,15 +250,9 @@ impl OpenCodeSessionDiscoverer {
     /// Runs `opencode session <args>`, bounded in time and output.
     fn run_cli(&self, args: &[&str], timeout: Duration) -> Ran {
         let (env_set, env_remove) = build_discovery_env(&self.config);
-        let mut cmd = Command::new(&self.config.program);
-        cmd.arg("session").args(args).env_remove("PWD");
-        for key in &env_remove {
-            cmd.env_remove(key);
-        }
-        for (key, value) in &env_set {
-            cmd.env(key, value);
-        }
-        match sys::run_bounded(cmd, timeout, CLI_MAX_STDOUT) {
+        let mut cmd = self.config.command(&[], &env_set, &env_remove);
+        cmd.arg("session").args(args);
+        match sys::bounded_output(cmd, timeout, CLI_MAX_STDOUT) {
             Ok(out) if out.success => Ran::Printed(String::from_utf8_lossy(&out.stdout).into_owned()),
             Err(err) if err == sys::TIMED_OUT => Ran::TimedOut,
             _ => Ran::Failed,

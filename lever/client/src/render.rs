@@ -98,7 +98,12 @@ pub(crate) fn refused(reply: &Reply) -> Option<&ErrorCode> {
 
 /// The person's name for a mode.
 pub(crate) fn mode_name(mode: &str) -> String {
-    canonical_mode_name(mode).map_or_else(|| plain(mode).into_owned(), str::to_string)
+    if let Some(access) = crowbar_protocol::lever::AccessMode::parse(mode) {
+        return access.display_name();
+    }
+    canonical_mode_name(mode)
+        .or_else(|| crowbar_protocol::lever::access_label(mode))
+        .map_or_else(|| plain(mode).into_owned(), str::to_string)
 }
 
 /// What is known of the subagents of the threads watched, kept from one
@@ -379,9 +384,14 @@ pub(crate) fn show_queued(answer: &mut Answer, queued: &QueuedWire, thread: &str
             plain(thread),
             plain(&queued.id)
         ),
+        QueuedState::Uncertain => format!("[delivery uncertain, no retry] {}", plain(&queued.text)),
         QueuedState::Dropped => format!("[not sent] {}", plain(&queued.text)),
         QueuedState::Removed => format!("[taken back] {}", plain(&queued.text)),
-        QueuedState::Steering | QueuedState::Going | QueuedState::Sent | QueuedState::Other(_) => return Ok(()),
+        QueuedState::Confirming
+        | QueuedState::Steering
+        | QueuedState::Going
+        | QueuedState::Sent
+        | QueuedState::Other(_) => return Ok(()),
     };
     answer.make_way()?;
     eprintln!("{line}");

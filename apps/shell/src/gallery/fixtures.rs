@@ -98,6 +98,7 @@ pub(super) fn efforts() -> AgentEvent {
 
 pub(super) fn commands(thread: &str) -> AgentEvent {
     let command = |name: &str, description: &str| CommandInfo {
+        kind: Default::default(),
         name: name.into(),
         description: description.into(),
         hint: None,

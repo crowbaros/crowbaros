@@ -21,8 +21,42 @@ use crowbar_protocol::lever::{
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
         match event {
+            HarnessEvent::TurnBound {
+                thread_id,
+                turn,
+                reference,
+            } => {
+                if let Err(err) = self.record().bind_turn_reference(&thread_id, turn, &reference) {
+                    store_failed(log, &err);
+                    self.request_kill_for_thread(&thread_id, "could not save the turn reference");
+                }
+                Effects::default()
+            }
+            HarnessEvent::AccessChanged {
+                thread_id,
+                mode,
+                configured,
+            } => {
+                let mut effects = Effects::default();
+                match self.record().effective_access(&thread_id, &mode, &configured) {
+                    Ok(true) => effects.broadcasts.push(thread_updated(
+                        &thread_id,
+                        ThreadChange {
+                            mode: Some(mode),
+                            ..ThreadChange::default()
+                        },
+                    )),
+                    Ok(false) => {}
+                    Err(err) => {
+                        store_failed(log, &err);
+                        self.request_kill_for_thread(&thread_id, "could not save the thread's access");
+                    }
+                }
+                effects
+            }
             HarnessEvent::SessionDeleted { thread_id, result } => self.finish_delete(&thread_id, result, log),
             HarnessEvent::SteerAnswered { steer, taken } => self.steer_answered(steer, taken, log),
+            HarnessEvent::SteerUncertain { steer } => self.steer_uncertain(steer, log),
             HarnessEvent::Initialized => self.on_initialized(key, log),
             HarnessEvent::InitializeFailed { message } => self.on_initialize_failed(key, &message, log),
             HarnessEvent::ModelsProbed { cwd, result } => self.on_models_probed(key, &cwd, result, log),
@@ -201,7 +235,7 @@ impl Service {
                 history,
                 catalog,
             } => self.finish_history_loaded(&thread_id, history, catalog, log),
-            HarnessEvent::HistoryLoadFailed { thread_id, message } => self.fail_history_load(&thread_id, &message),
+            HarnessEvent::HistoryLoadFailed { thread_id, message } => self.finish_history_failed(thread_id, &message),
             HarnessEvent::SessionsListed(result) => self.on_sessions_listed(key, result, log),
             HarnessEvent::Exited => Effects::default(),
         }
@@ -409,6 +443,10 @@ impl Service {
             let dir = self.thread_models_dir(thread_id, inst_id);
             self.apply_model_catalog(inst_id, &dir, cat, false, log, &mut effects);
         }
+        let session_key = self
+            .thread_harness(thread_id)
+            .and_then(crate::harness::Harness::session_continuation_key)
+            .map(str::to_string);
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
         if self.session_owned_or_loading_elsewhere(scope_instance, thread_id, session_id) {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
@@ -426,6 +464,26 @@ impl Service {
             return effects;
         }
 
+        if afresh
+            && self
+                .thread_harness(thread_id)
+                .is_some_and(|h| !h.allows_fresh_fallback())
+            && let Some(active) = self.turns.working_turn(thread_id)
+            && active.move_commit.is_none()
+        {
+            let handoff = self.render_handoff_for_turn(
+                thread_id,
+                active.turn,
+                &active.cwd,
+                "the selected harness",
+                HandoffKind::Harness,
+                None,
+            );
+            if let Some(active) = self.turns.working_turn_mut(thread_id) {
+                active.handoff_pending = handoff.is_some();
+                active.handoff_prompt = handoff;
+            }
+        }
         let uncommitted_move = self
             .turns
             .working_turn(thread_id)
@@ -457,7 +515,7 @@ impl Service {
             }
             let shared_fallback = mc.shared_resume && (afresh || mc.old_session_id.as_deref() != Some(session_id));
             let continued_session = mc.shared_resume && !shared_fallback;
-            let new_ck = self.continuation_key_for_instance(&mc.to_instance);
+            let new_ck = session_key.or_else(|| self.continuation_key_for_instance(&mc.to_instance));
             let prior_handoff_kind = self
                 .recorded()
                 .meta(thread_id)
@@ -594,7 +652,9 @@ impl Service {
                 }
             }
             let peer_refs: Vec<&str> = peers.iter().map(String::as_str).collect();
-            let ck_opt = (!ck.is_empty()).then_some(ck.as_str());
+            let ck_opt = session_key
+                .as_deref()
+                .or_else(|| (!ck.is_empty()).then_some(ck.as_str()));
             if let Err(err) = self
                 .record()
                 .harness_session_for_peers(thread_id, session_id, &peer_refs, ck_opt)
@@ -686,6 +746,9 @@ impl Service {
     ) -> Effects {
         let mut effects = Effects::default();
         if !no_models
+            && self
+                .thread_harness(thread_id)
+                .is_some_and(crate::harness::Harness::allows_fresh_fallback)
             && let Some(retry_info) = self.turns.working_turn(thread_id).and_then(|active| {
                 let mc = active.move_commit.as_ref()?;
                 (active.turn == turn
@@ -1161,7 +1224,7 @@ impl Service {
         let id = self
             .turns
             .waiting_requests_by_id()
-            .find(|(_, w)| w.thread_id == thread_id && w.handle == handle)
+            .find(|(_, w)| w.thread_id == thread_id && w.target == super::turns::RequestTarget::Harness(handle))
             .map(|(id, _)| id.clone());
         let mut effects = Effects::default();
         if let Some(id) = id {
@@ -1381,6 +1444,12 @@ impl Service {
             other => other,
         };
         let mut broadcasts = handoff_broadcasts;
+        broadcasts.extend(self.withdraw_requests(
+            |w| {
+                w.thread_id == thread_id && w.turn == turn && matches!(w.target, super::turns::RequestTarget::Bridge(_))
+            },
+            log,
+        ));
         broadcasts.extend(self.withdraw_waiting_shares(
             |w| w.thread_id == thread_id && w.turn == turn,
             "The turn ended before the share request was answered.",

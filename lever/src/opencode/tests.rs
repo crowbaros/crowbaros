@@ -707,6 +707,7 @@ impl FakeOpenCode {
 
     fn session(&self, id: &str, stamp: &str) -> ExternalSession {
         ExternalSession {
+            continuation_key: None,
             harness_session_id: id.into(),
             cwd: self.dir.to_string_lossy().into_owned(),
             title: None,

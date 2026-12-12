@@ -5,12 +5,13 @@
 
 use crate::departing::Departing;
 use crate::harness::{HarnessSpawnError, OffProtocolTail, Said};
-use crate::sys;
+use crate::{cgroup, sys};
 use serde_json::Value;
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::fd::{AsRawFd, OwnedFd, RawFd};
-use std::process::{Child, ChildStderr, ChildStdin, ChildStdout};
+use std::path::Path;
+use std::process::{Child, ChildStderr, ChildStdin, ChildStdout, Command};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -88,6 +89,7 @@ pub(crate) struct HarnessProcess {
     /// How much of `read_buf` is known to hold no line end, so a long line
     /// is looked through once and not again at each read.
     scanned: usize,
+    strict_json: bool,
     /// Why Lever is ending this harness, when the harness did not end itself.
     fault: Option<&'static str>,
     /// Whether `child` has already been reaped via `try_wait`.
@@ -98,6 +100,20 @@ pub(crate) struct HarnessProcess {
 }
 
 impl HarnessProcess {
+    pub(crate) fn launch(name: &str, cmd: Command, cgroup_dir: Option<&Path>) -> Result<Self, HarnessSpawnError> {
+        let procs = cgroup_dir
+            .map(cgroup::open_procs_for_exec)
+            .transpose()
+            .map_err(HarnessSpawnError::Cgroup)?;
+        let child = sys::spawn_harness_command(cmd, procs).map_err(|e| match e {
+            sys::SpawnHarnessError::Cgroup(err) => HarnessSpawnError::Cgroup(err),
+            sys::SpawnHarnessError::Spawn(err) => {
+                HarnessSpawnError::Harness(format!("could not start harness {name}: {err}"))
+            }
+        })?;
+        Self::from_child(name, child)
+    }
+
     /// Takes over a spawned harness whose stdin and stdout are pipes, and
     /// makes both non-blocking. A child it cannot use is killed and reaped.
     pub(crate) fn from_child(name: &str, mut child: Child) -> Result<Self, HarnessSpawnError> {
@@ -139,6 +155,7 @@ impl HarnessProcess {
             write_buf: Vec::new(),
             read_buf: Vec::new(),
             scanned: 0,
+            strict_json: false,
             fault: None,
             exited: false,
             said,
@@ -257,6 +274,10 @@ impl HarnessProcess {
         false
     }
 
+    pub(crate) fn require_json(&mut self) {
+        self.strict_json = true;
+    }
+
     fn drain_lines(&mut self, on_message: &mut impl FnMut(Value)) {
         while let Some(found) = self.read_buf[self.scanned..].iter().position(|&b| b == b'\n') {
             let pos = self.scanned + found;
@@ -274,6 +295,10 @@ impl HarnessProcess {
             match message {
                 Some((true, _)) => {}
                 Some((false, Ok(value))) => on_message(value),
+                _ if self.strict_json => {
+                    self.fault = Some("returned invalid JSON");
+                    return;
+                }
                 _ => keep_said(&self.said, &[line.as_slice(), b"\n"].concat()),
             }
         }

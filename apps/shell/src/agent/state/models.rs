@@ -7,11 +7,31 @@ use super::super::types::{
 use super::{AgentState, ModePick, SettingPick};
 
 impl AgentState {
+    pub(crate) fn configured_access(&self, instance: Option<&str>) -> bool {
+        self.instances
+            .iter()
+            .any(|i| instance == Some(i.config.id.as_str()) && i.config.kind.configured_access())
+    }
+
     pub(crate) fn shown_mode(&self) -> Option<String> {
         if self.thread.is_some() {
             self.mode.clone()
+        } else if self.configured_access(self.active_instance()) {
+            let instance = self.active_instance()?;
+            if !self.offer_known || self.offer_instance.as_deref() != Some(instance) {
+                return None;
+            }
+            self.pending_mode
+                .as_deref()
+                .or_else(|| self.new_thread.access_for(instance))
+                .map_or_else(|| self.modes.first(), |id| self.modes.iter().find(|m| m.id == id))
+                .map(|m| m.id.clone())
         } else {
-            self.pending_mode.clone().or_else(|| self.default_mode.clone())
+            self.pending_mode.clone().or_else(|| {
+                self.default_mode
+                    .clone()
+                    .filter(|id| crowbar_protocol::lever::STARTING_MODES.contains(&id.as_str()))
+            })
         }
     }
 
@@ -163,6 +183,9 @@ impl AgentState {
             }
             (Some(inst), None) => {
                 let switched = self.active_instance() != Some(inst);
+                if switched {
+                    self.pending_mode = None;
+                }
                 self.pending_instance = Some(inst.to_string());
                 if let Some(offer) = self.instance_offers.get(inst).cloned() {
                     self.offer_instance = Some(inst.to_string());
@@ -196,6 +219,9 @@ impl AgentState {
             };
         }
         let switched = self.active_instance() != Some(instance);
+        if switched {
+            self.pending_mode = None;
+        }
         self.pending_instance = Some(instance.to_string());
         if let Some(offer) = self.instance_offers.get(instance).cloned() {
             self.offer_instance = Some(instance.to_string());
@@ -444,6 +470,9 @@ impl AgentState {
         let active_switched = prev_active.is_some() && next_active.is_some() && prev_active != next_active;
         if !(offer_mismatched || active_switched) {
             return;
+        }
+        if active_switched {
+            self.pending_mode = None;
         }
         self.commands.clear();
         self.thread_commands = None;

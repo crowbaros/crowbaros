@@ -417,9 +417,13 @@ impl FakeHarness {
                     || self.owner.as_deref() == Some(thread_id.as_str())
                     || self.owner.is_none()
             }
-            HarnessEvent::SteerAnswered { steer, .. } => self.active_steers.contains(steer),
+            HarnessEvent::SteerAnswered { steer, .. } | HarnessEvent::SteerUncertain { steer } => {
+                self.active_steers.contains(steer)
+            }
             HarnessEvent::PermissionWithdrawn { handle } => self.active_permissions.contains(handle),
             HarnessEvent::SessionReady { thread_id, .. }
+            | HarnessEvent::AccessChanged { thread_id, .. }
+            | HarnessEvent::TurnBound { thread_id, .. }
             | HarnessEvent::SessionFailed { thread_id, .. }
             | HarnessEvent::ModelSet { thread_id, .. }
             | HarnessEvent::ModelSetFailed { thread_id, .. }
@@ -482,7 +486,7 @@ impl Harness for FakeHarness {
                         HarnessEvent::PermissionWithdrawn { handle } => {
                             self.active_permissions.remove(handle);
                         }
-                        HarnessEvent::SteerAnswered { steer, .. } => {
+                        HarnessEvent::SteerAnswered { steer, .. } | HarnessEvent::SteerUncertain { steer } => {
                             self.active_steers.remove(steer);
                         }
                         HarnessEvent::SessionDeleted { thread_id, .. } => {

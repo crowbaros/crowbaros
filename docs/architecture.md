@@ -564,7 +564,9 @@ state kept inside its part.
   [`harness.rs`](../lever/src/harness.rs) are the one interface. Each adapter
   — [`acp/`](../lever/src/acp/) for the Agent Client Protocol,
   [`opencode/`](../lever/src/opencode/) for OpenCode's dialect and store on
-  top of it, and [`claude/`](../lever/src/claude/) for Claude Code's JSON — owns a `HARNESS_SPEC` describing its defaults,
+  top of it, [`claude/`](../lever/src/claude/) for Claude Code's JSON and
+  [`codex/`](../lever/src/codex/) for Codex's app-server — owns a
+  `HARNESS_SPEC` describing its defaults,
   sign-in and version probes, title timing, startup sweep, and spawner.
   [`factory.rs`](../lever/src/factory.rs) maps a `HarnessKind` (carried on
   `HarnessConfig`) to its description and discoverer in one `match`
@@ -576,6 +578,19 @@ state kept inside its part.
   folder, and install recipe) is a method on `HarnessKind` in
   `crowbar_protocol::lever`, so the shell, Lever Settings, `crowbar-ui`, and
   the terminal client ask the kind and do not branch on it.
+  Codex runs one private app-server per active thread. Its process group,
+  control group and Fulcrum connection belong to that thread. The adapter
+  talks JSON lines over pipes. Codex owns its sessions, Model calls, tools
+  and subagents. Separate processes handle discovery, probes and titles.
+  Only the live session gets the private CrowbarOS MCP bridge. Lever checks
+  the owner again when a person answers a pending OS action. A harness
+  request cannot grant a share or answer an ask from Fulcrum.
+
+  A harness offers its own access choices and commands. The record keeps
+  the effective restrictions and the folder they covered. Lever compares
+  these before continuing a thread. An incomparable move needs a person's
+  choice. A wait or queued message cannot supply it. Planning can be a
+  separate command on harnesses that keep the same access while planning.
 - **The actions' ports**, in [the action layer](#the-action-layer).
 
 Fulcrum's wire is `fulcrum-wire`: the codec, one end of a connection, and
@@ -1132,10 +1147,9 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   and drops the call fails. Each exception is named beside the rules, and a
   stale one fails.
 - **An adapter keeps to its own harness, and Lever's core names none**
-  ([`xtask/src/adapters.rs`](../xtask/src/adapters.rs)): the ACP adapter
-  names neither OpenCode's module nor Claude Code's, the Claude Code
-  adapter names neither of the other two, and OpenCode's dialect, which is
-  built on the ACP adapter, names no module of Claude Code's. Outside the
+  ([`xtask/src/adapters.rs`](../xtask/src/adapters.rs)): each adapter
+  keeps its protocol inside its own module. Only OpenCode's dialect names
+  another adapter, ACP, on which it builds. Outside the
   adapters, `factory.rs`, and tests, Lever's core names no `HarnessKind`
   variant and no adapter module (`CORE_STILL_NAMES_HARNESS` is empty).
 - **A frame is built from and read through the contract's types**

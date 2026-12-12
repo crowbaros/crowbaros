@@ -619,6 +619,7 @@ fn in_process_models_efforts_modes_and_commands_catalog_flow() {
         HarnessEvent::Commands {
             thread_id: None,
             commands: vec![HarnessCommand {
+                kind: Default::default(),
                 name: "compact".into(),
                 description: "Compact thread".into(),
                 hint: None,
@@ -880,6 +881,7 @@ fn in_process_project_move_delivers_thread_history_handoff_and_detaches_old_sess
 fn in_process_external_session_discovery_and_on_demand_history_import() {
     let dir = TempDir::new();
     let ext = ExternalSession {
+        continuation_key: None,
         harness_session_id: "ext-42".into(),
         cwd: dir.0.to_str().unwrap().into(),
         title: Some("Terminal chat".into()),
@@ -923,6 +925,8 @@ fn in_process_external_session_discovery_and_on_demand_history_import() {
         thread_id: tid.clone(),
         history: SessionHistory {
             turns: vec![ImportedTurn {
+                reference: None,
+                in_progress: false,
                 message: "hello from terminal".into(),
                 answer: "hello back".into(),
                 acts: Vec::new(),

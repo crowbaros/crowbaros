@@ -91,7 +91,14 @@ pub(crate) fn render_threads(
     };
 
     let open = view.open_dropdown;
-    let effective_mode = chosen_mode.as_deref().unwrap_or("ask-first");
+    let configured_access = chosen_instance
+        .as_deref()
+        .and_then(|id| state.instance(id))
+        .is_some_and(|i| i.config.kind.configured_access());
+    let effective_mode = chosen_mode
+        .as_deref()
+        .filter(|id| crowbar_protocol::lever::AccessMode::parse(id).is_some() == configured_access)
+        .unwrap_or(if configured_access { "" } else { "ask-first" });
 
     let harness_focus = view.focus_for("threads-harness-select", cx);
     let harness_focused = harness_focus.is_focused(window);
@@ -290,16 +297,32 @@ pub(crate) fn render_threads(
         group = group.child(dropdown_wrap(opts));
     }
 
-    let mode_label = STARTING_MODES
+    let mut options = Vec::new();
+    let description = if configured_access {
+        options.push(("", "Use harness settings"));
+        if let Some(offer) = chosen_instance.as_ref().and_then(|id| state.offers.get(id)) {
+            options.extend(offer.modes.iter().map(|mode| (mode.id.as_str(), mode.name.as_str())));
+        }
+        if effective_mode.is_empty() {
+            "Uses the harness settings for the working folder, including Full access when configured.".into()
+        } else {
+            crowbar_protocol::lever::mode_description(effective_mode)
+        }
+    } else {
+        options.extend_from_slice(STARTING_MODES);
+        "How much the Agent asks before it acts.".to_string()
+    };
+    let mode_label = options
         .iter()
         .find(|(id, _)| *id == effective_mode)
-        .map_or("Ask first", |(_, label)| *label);
+        .map_or("Choose mode", |(_, label)| *label)
+        .to_owned();
 
     let mode_focus = view.focus_for("threads-mode-select", cx);
     let mode_focused = mode_focus.is_focused(window);
     group = group.child(hairline(palette)).child(settings_row(
         "Mode",
-        Some("How much the Agent asks before it acts."),
+        Some(&description),
         select_trigger(
             "threads-mode-select",
             "Default mode for new threads",
@@ -317,20 +340,19 @@ pub(crate) fn render_threads(
 
     if open == Some(Dropdown::ThreadsMode) && enabled {
         let mut opts = dropdown_box(palette);
-        for (mode_id, label) in STARTING_MODES {
-            let id_owned = (*mode_id).to_string();
+        for (mode_id, label) in options {
+            let id_owned = (!mode_id.is_empty()).then(|| mode_id.to_string());
             let opt_id = format!("threads-mode-opt-{mode_id}");
             let opt_focus = view.focus_for(&opt_id, cx);
             let opt_focused = opt_focus.is_focused(window);
             opts = opts.child(select_option(
                 opt_id,
-                *label,
-                effective_mode == *mode_id,
+                label.to_owned(),
+                effective_mode == mode_id,
                 WidgetCtx::new(&opt_focus, opt_focused, palette),
                 view.action_cb(cx, move |this, _, cx| {
                     this.open_dropdown = None;
-                    this.state
-                        .set_new_thread_mode(Some(id_owned.clone()), this.backend.as_ref());
+                    this.state.set_new_thread_mode(id_owned.clone(), this.backend.as_ref());
                     cx.notify();
                 }),
             ));

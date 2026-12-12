@@ -164,7 +164,7 @@ The pointer, keyboard, and clipboard the compositor gives a thread to work in ap
 _Avoid_: Synthetic input, fake input
 
 **Mode**:
-How much a thread's harness asks before it acts. Each harness has its own modes, and each thread is in one of them, as the person set it. No mode lets an act as root go without an ask.
+What a thread's harness can do and when it asks first. Each harness offers its own choices. In Codex, Read only can run commands and planning is a separate choice. A thread keeps its last effective access until the person chooses more or the harness restricts it further. No mode lets an act as root go without an ask.
 _Avoid_: Permission mode
 
 **Full access**:

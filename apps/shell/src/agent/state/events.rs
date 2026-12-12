@@ -244,6 +244,7 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     self.turns.clear();
                     self.title = None;
+                    self.mode = self.shown_mode();
                     let target = self.pending_instance.take().or_else(|| self.default_instance.clone());
                     self.thread_instance.clear();
                     self.thread_instance.set_target(target.clone());
@@ -258,7 +259,7 @@ impl AgentState {
                     self.pending_model = None;
                     self.pending_effort = None;
                     self.thread_commands = None;
-                    self.mode = self.pending_mode.take().or_else(|| self.default_mode.clone());
+                    self.pending_mode = None;
                 } else {
                     self.pending_instance = None;
                 }
@@ -723,7 +724,8 @@ impl AgentState {
                 let prev_ids: Vec<String> = self.models.iter().map(|m| m.id.clone()).collect();
                 self.offer_instance = offer.instance;
                 self.modes = offer.modes;
-                if !self.modes.is_empty()
+                if !self.configured_access(self.active_instance())
+                    && !self.modes.is_empty()
                     && self
                         .pending_mode
                         .as_deref()

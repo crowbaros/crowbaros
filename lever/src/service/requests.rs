@@ -21,6 +21,10 @@ pub(super) struct RecordedRequest<'a> {
     pub(super) questions: &'a [RequestQuestion],
 }
 
+pub(super) fn can_record_scope(text: &str) -> bool {
+    !crate::store::contains_base64_png_payload(text) && crate::fulcrum::strip_share_fences(text) == text
+}
+
 impl Service {
     pub(super) fn handle_answer(
         &mut self,
@@ -43,7 +47,26 @@ impl Service {
                 Err(err) => error_outcome(ErrorCode::StorageError, &err),
             };
         };
-        let handle = waiting.handle;
+        let handle = match waiting.target {
+            super::turns::RequestTarget::Harness(handle) => handle,
+            super::turns::RequestTarget::Bridge(peer) => {
+                if responses.is_some() || !matches!(answer, "once" | "no") {
+                    return error_outcome(ErrorCode::InvalidAnswer, "Choose Allow once or Decline.");
+                }
+                let Some(mut broadcasts) = self.finish_confirmation(peer, answer == "once", log) else {
+                    return no_request();
+                };
+                broadcasts.extend(
+                    self.record()
+                        .request_ended(request_id, RequestState::Answered, Some(answer), log),
+                );
+                return RequestOutcome {
+                    reply: Some(ok_reply()),
+                    subscribe: None,
+                    broadcasts,
+                };
+            }
+        };
         let (answered, stored_answer) = if let Some(ref map) = responses {
             if waiting.record.kind != "question" || waiting.record.questions.is_empty() {
                 return error_outcome(
@@ -143,6 +166,24 @@ impl Service {
             }
             return effects;
         }
+        if !can_record_scope(title)
+            || detail.is_some_and(|s| !can_record_scope(s))
+            || path.is_some_and(|s| !can_record_scope(s))
+            || !can_record_scope(&serde_json::json!([questions, answers]).to_string())
+        {
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
+                harness.answer_permission(handle, None);
+            }
+            effects.broadcasts.extend(self.record().note(
+                thread_id,
+                turn,
+                "{}",
+                "Lever declined a request it could not show in full. Ask again in the harness to approve it there.",
+                false,
+                log,
+            ));
+            return effects;
+        }
         let (recorded_turn, subagent_id, act) = if let Some(child_sid) = harness_subagent_id {
             let Some((sub_turn, sub)) =
                 self.ensure_subagent(thread_id, child_sid, subagent_title, &mut effects.broadcasts, log)
@@ -215,7 +256,10 @@ impl Service {
             answers,
             questions,
         };
-        match self.record().request_waits(&request, handle, log) {
+        match self
+            .record()
+            .request_waits(&request, super::turns::RequestTarget::Harness(handle), log)
+        {
             Some(event) => effects.broadcasts.push(event),
             None => {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {

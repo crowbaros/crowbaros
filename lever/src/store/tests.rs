@@ -364,18 +364,20 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
 
     assert!(
         store
-            .update_discovered_thread("t-ext1", Some("Terminal chat"), 98)
+            .update_discovered_thread("t-ext1", Some("Terminal chat"), 98, false)
             .unwrap()
     );
     assert!(
         !store
-            .update_discovered_thread("t-ext1", Some("Terminal chat"), 97)
+            .update_discovered_thread("t-ext1", Some("Terminal chat"), 97, false)
             .unwrap()
     );
 
     let history = SessionHistory {
         title: None,
         turns: vec![ImportedTurn {
+            reference: None,
+            in_progress: false,
             message: "List the files".to_string(),
             answer: "Found Cargo.toml".to_string(),
             acts: vec![ImportedAct {
@@ -620,6 +622,8 @@ fn store_redacts_base64_png_payloads_on_live_acts_and_history_import() {
     let history = SessionHistory {
         title: None,
         turns: vec![ImportedTurn {
+            reference: None,
+            in_progress: false,
             message: format!("see data:image/png;base64,{png_b64}"),
             answer: format!("echoed {png_b64} done"),
             acts: vec![ImportedAct {
@@ -938,6 +942,8 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
                 model: None,
                 effort: None,
                 turns: vec![ImportedTurn {
+                    reference: None,
+                    in_progress: false,
                     message: "m".into(),
                     answer: "a".into(),
                     acts: vec![ImportedAct {
@@ -994,7 +1000,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
         )
         .unwrap();
     store
-        .update_discovered_thread("t-r3-disc", Some(&format!("disc-upd {png_lit_escaped}")), 111)
+        .update_discovered_thread("t-r3-disc", Some(&format!("disc-upd {png_lit_escaped}")), 111, false)
         .unwrap();
 
     store.close().unwrap();
@@ -1209,6 +1215,37 @@ fn begin_thread(store: &Store, id: &str, title: &str) -> u64 {
             10,
         )
         .unwrap()
+}
+
+#[test]
+fn effective_access_survives_restart_and_a_new_choice_replaces_the_ceiling() {
+    let dir = std::env::temp_dir().join(format!("crowbar-lever-access-{}", crate::sys::random_hex(8)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.db");
+    let store = Store::open(&db, 1).unwrap();
+    let turn = begin_thread(&store, "t-access", "Access");
+    store
+        .set_effective_access("t-access", Some(turn), "read-only", "workspace-write", "/tmp")
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&db, 2).unwrap();
+    let thread = store.get_thread("t-access").unwrap().unwrap();
+    assert_eq!(thread.mode, "read-only");
+    assert_eq!(thread.turns[0].mode.as_deref(), Some("read-only"));
+    assert_eq!(
+        store.access_config("t-access").unwrap(),
+        Some(("workspace-write".into(), "/tmp".into()))
+    );
+    store
+        .set_effective_access("t-access", None, "choose-access", "workspace-write", "/tmp")
+        .unwrap();
+    let thread = store.get_thread("t-access").unwrap().unwrap();
+    assert_eq!(thread.mode, "choose-access");
+    assert_eq!(thread.turns[0].mode.as_deref(), Some("read-only"));
+    store.set_thread_mode("t-access", "workspace-write", 3).unwrap();
+    assert_eq!(store.access_config("t-access").unwrap(), None);
+    store.close().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }
 
 fn summary_of(store: &Store, id: &str) -> ThreadSummary {
@@ -1504,6 +1541,8 @@ fn an_imported_act_is_placed_in_the_answer_as_kept_with_its_images_taken_out() {
     let history = SessionHistory {
         title: None,
         turns: vec![ImportedTurn {
+            reference: None,
+            in_progress: false,
             message: "Show it".to_string(),
             answer: answer.clone(),
             acts: vec![

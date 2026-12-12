@@ -1,12 +1,8 @@
 //! Non-blocking stdio JSON-RPC 2.0 transport and child-process lifecycle for ACP.
 
-use crate::cgroup;
-use crate::harness::HarnessSpawnError;
 use crate::harness_process::HarnessProcess;
-use crate::sys::{self, SpawnHarnessError};
 use agent_client_protocol_schema::v1::{Error as AcpError, JsonRpcMessage, Notification, Request, RequestId, Response};
 use serde_json::Value;
-use std::path::Path;
 
 /// Non-blocking stdio JSON-RPC 2.0 transport owning the harness child process.
 pub(super) struct AcpTransport {
@@ -15,29 +11,8 @@ pub(super) struct AcpTransport {
 }
 
 impl AcpTransport {
-    pub(super) fn spawn(
-        name: &str,
-        program: &str,
-        args: &[String],
-        env_set: &[(String, String)],
-        env_remove: &[&str],
-        cgroup_dir: Option<&Path>,
-    ) -> Result<Self, HarnessSpawnError> {
-        let cgroup_procs = cgroup_dir
-            .map(cgroup::open_procs_for_exec)
-            .transpose()
-            .map_err(HarnessSpawnError::Cgroup)?;
-        let child =
-            sys::spawn_harness_in_cgroup(program, args, env_set, env_remove, cgroup_procs).map_err(|e| match e {
-                SpawnHarnessError::Cgroup(err) => HarnessSpawnError::Cgroup(err),
-                SpawnHarnessError::Spawn(err) => {
-                    HarnessSpawnError::Harness(format!("could not start harness {name}: {err}"))
-                }
-            })?;
-        Ok(Self {
-            process: HarnessProcess::from_child(name, child)?,
-            next_id: 1,
-        })
+    pub(super) fn new(process: HarnessProcess) -> Self {
+        Self { process, next_id: 1 }
     }
 
     pub(super) fn send_request<P: serde::Serialize>(&mut self, method: &str, params: &P) -> i64 {

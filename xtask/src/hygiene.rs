@@ -412,16 +412,6 @@ const PROGRAMS_NAMED_AS_THEY_RUN: &[(&str, &str, &str)] = &[
         "the program a harness's settings name",
     ),
     (
-        "lever/src/acp/discovery.rs",
-        "list_via_acp",
-        "the program a harness's settings name",
-    ),
-    (
-        "lever/src/acp/mod.rs",
-        "spawn_with_dialect",
-        "the program a harness's settings name",
-    ),
-    (
         "lever/src/actions.rs",
         "refresh",
         "the `crowbar` program Lever is given or finds, which `DEFAULT_CROWBAR_BIN` names where it finds none",
@@ -437,9 +427,9 @@ const PROGRAMS_NAMED_AS_THEY_RUN: &[(&str, &str, &str)] = &[
         "the program a harness's settings name",
     ),
     (
-        "lever/src/opencode/discoverer.rs",
-        "run_cli",
-        "the program a harness's settings name",
+        "lever/src/harness.rs",
+        "command",
+        "the program configured for the harness instance, for a session or a discovery and account check",
     ),
     (
         "lever/src/probe.rs",

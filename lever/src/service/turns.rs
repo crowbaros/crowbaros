@@ -121,6 +121,7 @@ pub(super) struct WorkingTurn {
     pub(super) desired_effort: Option<String>,
     /// The thread's mode, which the session is set to before the prompt.
     pub(super) mode: String,
+    pub(super) access: Option<String>,
     pub(super) dispatch: TurnDispatch,
     /// Something of this turn did not reach the database.
     pub(super) unsaved: bool,
@@ -131,10 +132,14 @@ pub(super) struct WorkingTurn {
     pub(super) heard_before_prompt: bool,
 }
 
-/// A request that waits for the person, as Lever holds it: the harness's
-/// handle for answering it, and its thread and turn.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum RequestTarget {
+    Harness(u64),
+    Bridge(u64),
+}
+
 pub(super) struct Waiting {
-    pub(super) handle: u64,
+    pub(super) target: RequestTarget,
     pub(super) thread_id: String,
     pub(super) turn: u64,
     /// The request as the record has it, so how it ends can be said though
@@ -1302,9 +1307,13 @@ impl Service {
                 let before_switch = active.model_before_switch.clone();
                 let turn = active.turn;
                 self.turns.take_working_turn(thread_id);
-                if stop_uncommitted_move {
+                if stop_uncommitted_move
+                    || self
+                        .thread_harness(thread_id)
+                        .is_some_and(crate::harness::Harness::opening_session)
+                {
                     let key = HarnessKey::Thread(thread_id.to_string());
-                    self.stop_harness_slot(&key, "stopped while starting a cross-harness move", log);
+                    self.stop_harness_slot(&key, "stopped while opening a session", log);
                 }
                 if waiting_for_model {
                     // Keep the thread locked via pending_set_models until the in-flight set_config_option RPC settles.
@@ -1368,6 +1377,11 @@ impl Service {
                 self.drop_thread_capture_sessions(thread_id);
                 self.mcp.forget_thread(thread_id);
             }
+        }
+        if let Some(access) = self.turns.working_turn(thread_id).and_then(|a| a.access.clone())
+            && let Some(harness) = self.thread_harness_mut(thread_id)
+        {
+            harness.prepare_access(&access);
         }
         let has_session = self
             .thread_harness(thread_id)
@@ -1918,6 +1932,7 @@ impl Service {
                 model_before_switch: None,
                 desired_effort: None,
                 mode: meta.mode,
+                access: None,
                 dispatch: TurnDispatch::HarnessStarted {
                     session_id,
                     last_heard: Instant::now(),
@@ -1957,10 +1972,19 @@ impl Service {
         ids.sort();
         let mut broadcasts = Vec::new();
         for id in ids {
-            if let Some((tid, handle)) = self.turns.waiting_request(&id).map(|w| (w.thread_id.clone(), w.handle))
-                && let Some(harness) = self.thread_harness_mut(&tid)
-            {
-                harness.answer_permission(handle, None);
+            if let Some((tid, target)) = self.turns.waiting_request(&id).map(|w| (w.thread_id.clone(), w.target)) {
+                match target {
+                    RequestTarget::Harness(handle) => {
+                        if let Some(harness) = self.thread_harness_mut(&tid) {
+                            harness.answer_permission(handle, None);
+                        }
+                    }
+                    RequestTarget::Bridge(peer) => {
+                        if let Some(reply) = self.mcp.decline(peer) {
+                            self.reply_later(reply);
+                        }
+                    }
+                }
             }
             broadcasts.extend(self.record().request_ended(&id, RequestState::Withdrawn, None, log));
         }

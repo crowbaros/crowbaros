@@ -33,9 +33,10 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
                      [--arg A]... [--env K=V]... [--unset-env K]...
        crowbar-agent harnesses remove ID      remove a custom harness instance
        crowbar-agent harnesses reset ID       reset a built-in harness instance
+       crowbar-agent modes [--harness ID]     list access choices for this folder
        crowbar-agent models [--harness ID]    list the Models a harness offers
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
-       crowbar-agent commands [--harness ID]  list the slash commands a harness offers
+       crowbar-agent commands [--harness ID | --resume ID]  list commands and skills
        crowbar-agent waits                    list what the threads wait on
        crowbar-agent end-wait W               end wait W
        crowbar-agent free-models [--harness ID] [on|off]
@@ -46,8 +47,8 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent login [--harness ID]     sign in to a harness instance
        crowbar-agent status                   Lever's status and available harnesses
 
-Modes are ask-first, accept-edits, auto, plan, and full-access. New threads start in ask-first
-or full-access. A command of the harness's is sent as a request that begins
+Use the mode ID shown by `crowbar-agent modes` for the selected harness.
+A command of the harness's is sent as a request that begins
 with / and its name. Ctrl-C stops the turn the Agent is working on. Ctrl-D
 leaves.";
 
@@ -120,6 +121,9 @@ pub(crate) enum Command {
     Stop {
         thread: String,
     },
+    Modes {
+        instance: Option<String>,
+    },
     Models {
         instance: Option<String>,
     },
@@ -128,6 +132,7 @@ pub(crate) enum Command {
         model: String,
     },
     Commands {
+        thread: Option<String>,
         instance: Option<String>,
     },
     Waits,
@@ -148,7 +153,7 @@ pub(crate) enum Command {
 
 fn parse_kind(raw: &str) -> Result<HarnessKind, String> {
     HarnessKind::from_word(raw)
-        .ok_or_else(|| format!("unknown harness kind `{raw}` (use opencode, claude-code, or acp)"))
+        .ok_or_else(|| format!("unknown harness kind `{raw}` (use opencode, claude-code, codex, or acp)"))
 }
 
 fn parse_harnesses_subcommand(args: &[String]) -> Result<Command, String> {
@@ -321,7 +326,7 @@ fn parse_default_start(args: &[String]) -> Result<Command, String> {
                 start.effort = Some(v.clone());
             }
             "--mode" => {
-                let v = iter.next().ok_or("--mode needs ask-first or full-access")?;
+                let v = iter.next().ok_or("--mode needs an ID from `crowbar-agent modes`")?;
                 start.mode = Some(v.clone());
             }
             other => return Err(format!("unknown option `{other}` for default-start")),
@@ -354,22 +359,33 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
         if first == "default-start" {
             return parse_default_start(&args[1..]);
         }
-        if first == "models" {
-            return match args.len() {
-                1 => Ok(Command::Models { instance: None }),
-                3 if args[1] == "--harness" && !args[2].trim().is_empty() => Ok(Command::Models {
-                    instance: Some(args[2].clone()),
-                }),
-                _ => Err("models takes at most `--harness ID`".to_string()),
+        if first == "models" || first == "modes" {
+            let instance = match args.len() {
+                1 => None,
+                3 if args[1] == "--harness" && !args[2].trim().is_empty() => Some(args[2].clone()),
+                _ => return Err(format!("{first} takes at most `--harness ID`")),
             };
+            return Ok(if first == "modes" {
+                Command::Modes { instance }
+            } else {
+                Command::Models { instance }
+            });
         }
         if first == "commands" {
             return match args.len() {
-                1 => Ok(Command::Commands { instance: None }),
+                1 => Ok(Command::Commands {
+                    instance: None,
+                    thread: None,
+                }),
                 3 if args[1] == "--harness" && !args[2].trim().is_empty() => Ok(Command::Commands {
                     instance: Some(args[2].clone()),
+                    thread: None,
                 }),
-                _ => Err("commands takes at most `--harness ID`".to_string()),
+                3 if args[1] == "--resume" && !args[2].trim().is_empty() => Ok(Command::Commands {
+                    instance: None,
+                    thread: Some(args[2].clone()),
+                }),
+                _ => Err("Use commands with --harness ID or --resume ID.".to_string()),
             };
         }
         if first == "efforts" {
@@ -482,9 +498,7 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 model = Some(value.clone());
             }
             "--mode" if mode.is_none() => {
-                let value = rest
-                    .next()
-                    .ok_or("--mode needs a mode: ask-first, accept-edits, auto, plan, or full-access")?;
+                let value = rest.next().ok_or("--mode needs an ID from `crowbar-agent modes`")?;
                 if value.trim().is_empty() {
                     return Err("--mode needs a non-empty mode".to_string());
                 }
@@ -939,6 +953,14 @@ mod tests {
                 thread: "t-k3f9q2xz".into()
             })
         );
+        assert_eq!(read(&["modes"]), Ok(Command::Modes { instance: None }));
+        assert_eq!(
+            read(&["modes", "--harness", "work"]),
+            Ok(Command::Modes {
+                instance: Some("work".into())
+            })
+        );
+        assert!(read(&["modes", "--harness", ""]).is_err());
         assert_eq!(read(&["models"]), Ok(Command::Models { instance: None }));
         assert_eq!(
             read(&["models", "--harness", "work"]),
@@ -960,11 +982,25 @@ mod tests {
                 model: "stub/stub-1".into()
             })
         );
-        assert_eq!(read(&["commands"]), Ok(Command::Commands { instance: None }));
+        assert_eq!(
+            read(&["commands"]),
+            Ok(Command::Commands {
+                instance: None,
+                thread: None
+            })
+        );
         assert_eq!(
             read(&["commands", "--harness", "work"]),
             Ok(Command::Commands {
+                thread: None,
                 instance: Some("work".into())
+            })
+        );
+        assert_eq!(
+            read(&["commands", "--resume", "t-one"]),
+            Ok(Command::Commands {
+                instance: None,
+                thread: Some("t-one".into())
             })
         );
         assert_eq!(read(&["harnesses"]), Ok(Command::Harnesses));
@@ -1291,15 +1327,15 @@ mod tests {
         assert_eq!(parse_kind("acp"), Ok(HarnessKind::Acp));
         assert_eq!(
             parse_kind("unknown"),
-            Err("unknown harness kind `unknown` (use opencode, claude-code, or acp)".to_string())
+            Err("unknown harness kind `unknown` (use opencode, claude-code, codex, or acp)".to_string())
         );
         assert_eq!(
             parse_kind("OpenCode"),
-            Err("unknown harness kind `OpenCode` (use opencode, claude-code, or acp)".to_string())
+            Err("unknown harness kind `OpenCode` (use opencode, claude-code, codex, or acp)".to_string())
         );
         assert_eq!(
             parse_kind(""),
-            Err("unknown harness kind `` (use opencode, claude-code, or acp)".to_string())
+            Err("unknown harness kind `` (use opencode, claude-code, codex, or acp)".to_string())
         );
     }
 }

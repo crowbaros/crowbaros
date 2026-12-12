@@ -411,7 +411,7 @@ pub fn listing_fingerprint(sessions: &[ExternalSession]) -> u64 {
     use std::hash::{Hash, Hasher};
     let mut entries: Vec<_> = sessions
         .iter()
-        .map(|s| (&s.harness_session_id, &s.cwd, &s.title, &s.stamp))
+        .map(|s| (&s.harness_session_id, &s.continuation_key, &s.cwd, &s.title, &s.stamp))
         .collect();
     entries.sort();
     let mut hasher = std::collections::hash_map::DefaultHasher::new();
@@ -771,6 +771,7 @@ mod tests {
     #[test]
     fn a_listings_fingerprint_follows_its_sessions_not_their_order() {
         let session = |id: &str, stamp: &str| ExternalSession {
+            continuation_key: None,
             harness_session_id: id.into(),
             cwd: "/tmp".into(),
             title: None,

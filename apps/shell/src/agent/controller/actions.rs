@@ -395,7 +395,9 @@ impl AgentController {
                 if self.state.connected() && !self.state.no_harness() {
                     self.state.begin_sign_in();
                     effects.push(AgentEffect::AgentKeyboard(false));
-                    effects.push(AgentEffect::LaunchSignIn);
+                    effects.push(AgentEffect::LaunchSignIn(
+                        self.state.active_instance().map(str::to_owned),
+                    ));
                 }
             }
             ThreadAction::OpenSettings { page } => {

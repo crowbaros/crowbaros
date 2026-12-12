@@ -91,7 +91,7 @@ fn a_command_that_runs_too_long_is_ended_with_what_it_started() {
     let mut cmd = Command::new("sh");
     cmd.args(["-c", &format!("sleep 30 & echo $! > {}; wait", marker.display())]);
     let started = Instant::now();
-    assert!(run_bounded(cmd, Duration::from_millis(300), 1024).is_err());
+    assert!(bounded_output(cmd, Duration::from_millis(300), 1024).is_err());
     let grandchild: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
     let _ = std::fs::remove_file(&marker);
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -113,7 +113,7 @@ fn what_a_timed_out_command_started_is_ended_though_it_ignores_sigterm() {
         "-c",
         &format!("(trap '' TERM; exec sleep 30) & echo $! > {}; wait", marker.display()),
     ]);
-    assert!(run_bounded(cmd, Duration::from_millis(300), 1024).is_err());
+    assert!(bounded_output(cmd, Duration::from_millis(300), 1024).is_err());
     let grandchild: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
     let _ = std::fs::remove_file(&marker);
     let deadline = Instant::now() + Duration::from_secs(2);
@@ -134,7 +134,7 @@ fn what_a_command_leaves_behind_when_it_ends_is_ended_too() {
         "-c",
         &format!("sleep 30 >/dev/null & echo $! > {}; echo done", marker.display()),
     ]);
-    let out = run_bounded(cmd, Duration::from_secs(5), 1024).unwrap();
+    let out = bounded_output(cmd, Duration::from_secs(5), 1024).unwrap();
     assert!(out.success);
     let left: u32 = std::fs::read_to_string(&marker).unwrap().trim().parse().unwrap();
     let _ = std::fs::remove_file(&marker);
@@ -153,13 +153,13 @@ fn a_bounded_run_ends_a_command_that_runs_too_long() {
     let mut cmd = Command::new("sh");
     cmd.args(["-c", "echo started; exec sleep 30"]);
     let started = Instant::now();
-    let err = run_bounded(cmd, Duration::from_millis(200), 1024).unwrap_err();
+    let err = bounded_output(cmd, Duration::from_millis(200), 1024).unwrap_err();
     assert!(err.contains("timed out"), "{err}");
     assert!(started.elapsed() < Duration::from_secs(5));
 
     let mut cmd = Command::new("sh");
     cmd.args(["-c", "echo done"]);
-    let out = run_bounded(cmd, Duration::from_secs(5), 1024).unwrap();
+    let out = bounded_output(cmd, Duration::from_secs(5), 1024).unwrap();
     assert!(out.success);
     assert_eq!(out.stdout, b"done\n");
 }

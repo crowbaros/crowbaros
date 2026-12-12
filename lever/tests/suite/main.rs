@@ -8,6 +8,7 @@
 mod common;
 
 mod claude_code;
+mod codex;
 mod discovery;
 mod harness_instances;
 #[expect(

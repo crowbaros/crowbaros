@@ -1,0 +1,710 @@
+mod access;
+mod discovery;
+mod events;
+mod extras;
+mod requests;
+mod setup;
+
+use crate::harness::{
+    Departing, EffortOption, EffortSelector, Harness, HarnessCapabilities, HarnessConfig, HarnessEvent as Event,
+    HarnessLaunchOptions, HarnessSpawnError, ModelCatalog, ModelOption, PromptAttachments, SessionHistory, TurnOutcome,
+};
+use crate::harness_process::HarnessProcess;
+use crate::mcp::{self, McpServerSpec};
+use access::Access;
+use crowbar_protocol::lever::CODEX_HOME_ENV;
+pub(crate) use discovery::discoverer;
+use extras::{Control, Extras};
+use requests::Request;
+use serde::Deserialize;
+use serde_json::{Value, json};
+pub(crate) use setup::{HARNESS_SPEC, builtin_instance};
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::os::fd::RawFd;
+
+const SCRUB: &[&str] = &[
+    CODEX_HOME_ENV,
+    "CODEX_THREAD_ID",
+    "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+    "CODEX_API_KEY",
+    "OPENAI_API_KEY",
+    crate::actions::ENV_THREAD_ID,
+    mcp::ENV_MCP_SOCKET,
+    mcp::ENV_MCP_AUTH,
+    mcp::ENV_MCP_SESSION,
+    mcp::ENV_MCP_META_SESSION_KEY,
+];
+
+fn args(config: &HarnessConfig) -> Vec<String> {
+    let mut args = config.args.clone();
+    args.extend(["app-server".into(), "--stdio".into()]);
+    args
+}
+
+fn command(config: &HarnessConfig) -> std::process::Command {
+    config.command(&args(config), &config.env, SCRUB)
+}
+
+fn initialize() -> Value {
+    json!({"id":0,"method":"initialize","params":{
+        "clientInfo":{"name":"crowbar_lever","title":"Lever","version":env!("CARGO_PKG_VERSION")},
+        "capabilities":{"experimentalApi":true}
+    }})
+}
+
+fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dyn Harness>, HarnessSpawnError> {
+    setup::prepare_home(&config.env)
+        .map_err(|e| HarnessSpawnError::Harness(format!("Cannot prepare the Codex home: {e}")))?;
+    let store = setup::configured_store(config).map_err(|e| HarnessSpawnError::Harness(e.to_string()))?;
+    let mut env = config.env.clone();
+    env.retain(|(name, _)| !name.starts_with("CROWBAR_MCP_") && name != crate::actions::ENV_THREAD_ID);
+    if !options.unsaved
+        && let Some(tid) = &options.thread_id
+    {
+        env.push((crate::actions::ENV_THREAD_ID.into(), tid.clone()));
+        if let Some(display) = &options.wayland_display {
+            env.push(("WAYLAND_DISPLAY".into(), display.to_string_lossy().into_owned()));
+        }
+    }
+    let cmd = config.command(&args(config), &env, SCRUB);
+    let mut process = HarnessProcess::launch(&config.name, cmd, options.cgroup_dir.as_deref())?;
+    process.require_json();
+    process.queue_line(&initialize());
+    Ok(Box::new(Codex {
+        process,
+        in_cgroup: options.cgroup_dir.is_some(),
+        unsaved: options.unsaved,
+        protocol: Protocol {
+            instance: config.id.clone(),
+            store,
+            account: options.session_continuation_key,
+            ..Default::default()
+        },
+    }))
+}
+
+struct Codex {
+    process: HarnessProcess,
+    in_cgroup: bool,
+    unsaved: bool,
+    protocol: Protocol,
+}
+
+#[derive(Default)]
+struct Protocol {
+    initialized: bool,
+    instance: String,
+    store: String,
+    account: Option<String>,
+    sequence: u64,
+    pending: HashMap<u64, Pending>,
+    events: Vec<Event>,
+    models: Vec<Model>,
+    extras: Extras,
+    thread: String,
+    cwd: String,
+    session: Option<String>,
+    loading: Option<String>,
+    model: Option<String>,
+    effort: Option<EffortSelector>,
+    mode: String,
+    requested: String,
+    access: Option<Access>,
+    work: Option<Work>,
+    probes: VecDeque<Work>,
+    turn: Option<u64>,
+    turn_id: Option<String>,
+    stopping: bool,
+    requests: HashMap<u64, Request>,
+    children: HashMap<String, String>,
+    streamed: HashSet<(String, String)>,
+    items: HashMap<(String, String), Value>,
+    completed: HashSet<(String, String)>,
+    history: SessionHistory,
+    cursors: HashSet<String>,
+    child_turns: HashMap<String, String>,
+}
+
+#[derive(Deserialize)]
+struct Frame {
+    id: Option<Value>,
+    method: Option<String>,
+    #[serde(default)]
+    params: Value,
+    #[serde(default)]
+    result: Value,
+    error: Option<Value>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Model {
+    id: String,
+    display_name: String,
+    #[serde(default)]
+    is_default: bool,
+    #[serde(default)]
+    hidden: bool,
+    #[serde(default)]
+    supported_reasoning_efforts: Vec<Level>,
+    default_reasoning_effort: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Level {
+    reasoning_effort: String,
+}
+
+impl Model {
+    fn efforts(&self) -> Vec<EffortOption> {
+        self.supported_reasoning_efforts
+            .iter()
+            .map(|l| EffortOption {
+                id: l.reasoning_effort.clone(),
+                name: l.reasoning_effort.clone(),
+            })
+            .collect()
+    }
+}
+
+enum Pending {
+    Models,
+    Extra(&'static str),
+    Account,
+    Config,
+    Requirements(Box<Access>),
+    Scope,
+    Open,
+    History,
+    Turn(u64),
+    Compact(u64),
+    Settings(u64, extras::SettingsChange),
+    Steer(u64, String),
+    Interrupt,
+    Unsubscribe,
+}
+
+enum Work {
+    Probe(String),
+    Effort(String),
+    Open {
+        turn: u64,
+        servers: Vec<McpServerSpec>,
+        recovered: bool,
+    },
+    Send {
+        message: String,
+        input: Value,
+    },
+    History,
+}
+
+impl Protocol {
+    fn next(&mut self) -> u64 {
+        self.sequence += 1;
+        self.sequence
+    }
+
+    fn catalog(&self) -> ModelCatalog {
+        ModelCatalog {
+            supported: true,
+            models: self
+                .models
+                .iter()
+                .filter(|m| !m.hidden)
+                .map(|m| ModelOption {
+                    id: m.id.clone(),
+                    name: m.display_name.clone(),
+                    provider: None,
+                })
+                .collect(),
+            default_model: self.models.iter().find(|m| m.is_default).map(|m| m.id.clone()),
+            modes: self.access.as_ref().map_or_else(Vec::new, Access::modes),
+        }
+    }
+
+    fn select_model(&mut self, model: Option<String>, effort: Option<&str>) {
+        self.effort = self
+            .models
+            .iter()
+            .find(|m| Some(&m.id) == model.as_ref())
+            .map(|m| EffortSelector {
+                options: m.efforts(),
+                current: effort
+                    .or(m.default_reasoning_effort.as_deref())
+                    .unwrap_or_default()
+                    .into(),
+            });
+        self.extras.select_model(model.as_deref());
+        self.model = model;
+    }
+
+    fn fail(&mut self, message: &str) {
+        let thread_id = self.thread.clone();
+        let message = message.to_string();
+        self.loading = None;
+        let event = match self.work.take() {
+            Some(Work::Probe(cwd)) => Event::ModelsProbed {
+                cwd,
+                result: Err(message),
+            },
+            Some(Work::Effort(model)) => Event::EffortsProbed {
+                model,
+                result: Err(message),
+            },
+            Some(Work::Open { turn, .. }) => Event::SessionFailed {
+                thread_id,
+                turn,
+                message,
+                no_models: false,
+            },
+            Some(Work::History) => Event::HistoryLoadFailed { thread_id, message },
+            Some(Work::Send { .. }) | None => {
+                self.finish(TurnOutcome::Failed(message));
+                return;
+            }
+        };
+        self.events.push(event);
+    }
+
+    fn finish(&mut self, outcome: TurnOutcome) {
+        let Some(turn) = self.turn.take() else { return };
+        self.pending.retain(|_, task| {
+            if let Pending::Steer(steer, _) = task {
+                self.events.push(Event::SteerUncertain { steer: *steer });
+                return false;
+            }
+            true
+        });
+        self.turn_id = None;
+        self.work = None;
+        self.stopping = false;
+        self.withdraw_parent();
+        self.events.push(Event::PromptFinished {
+            thread_id: self.thread.clone(),
+            turn,
+            outcome,
+        });
+    }
+
+    fn note(&mut self, text: &str) {
+        self.events.push(Event::UnknownUpdate {
+            thread_id: self.thread.clone(),
+            plain_text: text.into(),
+            raw_json: "{}".into(),
+        });
+    }
+}
+
+fn required<'a>(value: &'a Value, key: &str) -> Result<&'a str, String> {
+    value[key]
+        .as_str()
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| format!("Codex omitted {key}."))
+}
+
+fn input(context: Option<&str>, attachments: PromptAttachments<'_>, message: &str) -> Value {
+    let mut blocks = Vec::new();
+    if let Some(text) = context.filter(|s| !s.is_empty()) {
+        blocks.push(json!({"type":"text","text":text}));
+    }
+    for image in attachments.images {
+        blocks.push(json!({"type":"image","url":format!("data:{};base64,{}",image.mime_type,image.data_base64)}));
+    }
+    if !message.is_empty() {
+        blocks.push(json!({"type":"text","text":message}));
+    }
+    Value::Array(blocks)
+}
+
+impl Harness for Codex {
+    fn pid(&self) -> Option<u32> {
+        Some(self.process.pid())
+    }
+    fn start_time(&self) -> Option<u64> {
+        Some(self.process.started())
+    }
+    fn stdout_fd(&self) -> Option<RawFd> {
+        Some(self.process.stdout_fd())
+    }
+    fn stdin_fd(&self) -> Option<RawFd> {
+        self.process.stdin_fd()
+    }
+    fn wants_write(&self) -> bool {
+        self.process.wants_write()
+    }
+    fn on_writable(&mut self) -> bool {
+        self.process.on_writable()
+    }
+    fn on_readable(&mut self) -> Vec<Event> {
+        let mut lines = Vec::new();
+        let exit = self.process.read_messages(|line| lines.push(line));
+        for line in lines {
+            match serde_json::from_value::<Frame>(line) {
+                Ok(frame) => {
+                    self.receive(frame);
+                    if matches!(self.protocol.events.last(), Some(Event::Exited)) {
+                        break;
+                    }
+                }
+                Err(_) => {
+                    self.protocol.events.push(Event::Exited);
+                    break;
+                }
+            }
+        }
+        if exit {
+            self.protocol.events.push(Event::Exited);
+        }
+        std::mem::take(&mut self.protocol.events)
+    }
+    fn fault(&self) -> Option<&'static str> {
+        self.process.fault()
+    }
+    fn has_exited(&mut self) -> bool {
+        self.process.has_exited()
+    }
+    fn kill_tree(self: Box<Self>, keep_pids: &[u32]) {
+        self.process.kill_tree(keep_pids);
+    }
+    fn stop(self: Box<Self>) -> Vec<Departing> {
+        self.process.stop().into_iter().collect()
+    }
+    fn is_initialized(&self) -> bool {
+        self.protocol.initialized
+    }
+    fn has_pending_events(&self) -> bool {
+        !self.protocol.events.is_empty()
+    }
+    fn is_in_cgroup(&self) -> bool {
+        self.in_cgroup
+    }
+    fn capabilities(&self) -> HarnessCapabilities {
+        HarnessCapabilities {
+            supports_modes: true,
+            supports_steering: true,
+            supports_load_session: true,
+            supports_prompt_images: true,
+            ..Default::default()
+        }
+    }
+    fn session_for_thread(&self, tid: &str) -> Option<&str> {
+        self.protocol.session.as_deref().filter(|_| self.protocol.thread == tid)
+    }
+    fn thread_for_session(&self, sid: &str) -> Option<&str> {
+        (self.protocol.session.as_deref() == Some(sid)).then_some(&self.protocol.thread)
+    }
+    fn is_loading_session(&self, sid: &str) -> bool {
+        self.protocol.loading.as_deref() == Some(sid)
+    }
+    fn is_subagent_session(&self, sid: &str) -> bool {
+        self.protocol.children.contains_key(sid)
+    }
+    fn own_session_ids(&self) -> Vec<String> {
+        self.protocol
+            .session
+            .iter()
+            .chain(self.protocol.children.keys())
+            .cloned()
+            .collect()
+    }
+    fn launcher_of(&self, sid: &str) -> Option<&str> {
+        self.protocol.children.get(sid).map(String::as_str)
+    }
+    fn retired_turn_of(&self, _: &str) -> Option<u64> {
+        None
+    }
+    fn session_current_model(&self, sid: &str) -> Option<&str> {
+        self.thread_for_session(sid).and(self.protocol.model.as_deref())
+    }
+    fn session_current_mode(&self, sid: &str) -> Option<&str> {
+        self.thread_for_session(sid).map(|_| self.protocol.mode.as_str())
+    }
+    fn session_effort(&self, sid: &str) -> Option<&EffortSelector> {
+        self.thread_for_session(sid).and(self.protocol.effort.as_ref())
+    }
+    fn prepare_access(&mut self, mode: &str) {
+        mode.clone_into(&mut self.protocol.requested);
+    }
+    fn bridge_requires_confirmation(&self) -> Option<bool> {
+        Some(!self.protocol.access.as_ref().is_some_and(Access::full_access))
+    }
+    fn session_continuation_key(&self) -> Option<&str> {
+        self.protocol.account.as_deref()
+    }
+    fn opening_session(&self) -> bool {
+        matches!(self.protocol.work, Some(Work::Open { .. }))
+    }
+    fn allows_fresh_fallback(&self) -> bool {
+        false
+    }
+    fn ensure_session(&mut self, tid: &str, turn: u64, cwd: &str, existing: Option<&str>, servers: &[McpServerSpec]) {
+        let p = &mut self.protocol;
+        tid.clone_into(&mut p.thread);
+        cwd.clone_into(&mut p.cwd);
+        p.work = Some(Work::Open {
+            turn,
+            servers: servers.to_vec(),
+            recovered: false,
+        });
+        if existing == Some("") {
+            p.fail("Another thread owns this session. Close it before continuing.");
+            return;
+        }
+        p.loading = existing.map(str::to_string);
+        p.cursors.clear();
+        self.models(None);
+    }
+    fn load_session_history(&mut self, tid: &str, sid: &str, cwd: &str, _: &[McpServerSpec]) -> bool {
+        let p = &mut self.protocol;
+        if p.work.is_some() || p.turn.is_some() {
+            return false;
+        }
+        tid.clone_into(&mut p.thread);
+        cwd.clone_into(&mut p.cwd);
+        p.loading = Some(sid.into());
+        p.history = SessionHistory::default();
+        p.cursors.clear();
+        p.work = Some(Work::History);
+        self.config();
+        true
+    }
+    fn delete_session(&mut self, _: &str, _: &str) -> bool {
+        false
+    }
+    fn detach_session(&mut self, tid: &str, _: Option<u64>) {
+        self.forget_session(tid);
+    }
+    fn forget_session(&mut self, tid: &str) {
+        if self.protocol.thread != tid {
+            return;
+        }
+        if let Some(sid) = self.protocol.session.take() {
+            self.call("thread/unsubscribe", json!({"threadId":sid}), Pending::Unsubscribe);
+        }
+        self.protocol.children.clear();
+        self.protocol.child_turns.clear();
+        self.protocol.withdraw(None);
+        self.protocol.work = None;
+        self.protocol.loading = None;
+        self.protocol.extras = Extras::default();
+    }
+    fn send_prompt(
+        &mut self,
+        _: &str,
+        turn: u64,
+        _: &str,
+        context: Option<&str>,
+        attachments: PromptAttachments<'_>,
+        text: &str,
+    ) {
+        let p = &mut self.protocol;
+        p.turn = Some(turn);
+        p.turn_id = None;
+        p.stopping = false;
+        p.streamed.clear();
+        p.completed.clear();
+        p.items.clear();
+        p.work = Some(Work::Send {
+            message: text.into(),
+            input: input(context, attachments, text),
+        });
+        self.config();
+    }
+    fn requires_steer_confirmation(&self) -> bool {
+        true
+    }
+    fn can_steer(&self, sid: &str) -> bool {
+        self.thread_for_session(sid).is_some() && self.protocol.turn_id.is_some() && !self.protocol.stopping
+    }
+    fn steer(
+        &mut self,
+        _: &str,
+        steer: u64,
+        sid: &str,
+        context: Option<&str>,
+        attachments: PromptAttachments<'_>,
+        text: &str,
+    ) {
+        let Some(expected) = self.protocol.turn_id.clone().filter(|_| self.can_steer(sid)) else {
+            self.protocol.events.push(Event::SteerAnswered {
+                steer,
+                taken: Err("The turn ended.".into()),
+            });
+            return;
+        };
+        let mut blocks = input(context, attachments, text);
+        self.protocol.extras.add_skills(text, &mut blocks);
+        self.call(
+            "turn/steer",
+            json!({"threadId":sid,"expectedTurnId":expected,
+            "input":blocks}),
+            Pending::Steer(steer, expected),
+        );
+    }
+    fn cancel_session(&mut self, sid: &str) {
+        if let Some(id) = self.protocol.child_turns.get(sid) {
+            self.call(
+                "turn/interrupt",
+                json!({"threadId":sid, "turnId":id}),
+                Pending::Interrupt,
+            );
+        } else if self.thread_for_session(sid).is_some() {
+            self.protocol.stopping = true;
+            self.interrupt();
+        }
+    }
+    fn answer_permission(&mut self, handle: u64, answer: Option<&str>) -> bool {
+        self.respond(handle, answer, None)
+    }
+    fn answer_question(&mut self, handle: u64, answers: &BTreeMap<String, String>) -> bool {
+        self.respond(handle, None, Some(answers))
+    }
+    fn probing_models(&self) -> bool {
+        matches!(self.protocol.work, Some(Work::Probe(_) | Work::Effort(_)))
+    }
+    fn probe_models(&mut self, cwd: &str) {
+        self.protocol.probes.push_back(Work::Probe(cwd.into()));
+        self.next_probe();
+    }
+    fn probe_efforts(&mut self, _: &str, model: &str) {
+        self.protocol.probes.push_back(Work::Effort(model.into()));
+        self.next_probe();
+    }
+    fn take_new_probe_sessions(&mut self) -> Vec<String> {
+        Vec::new()
+    }
+    fn set_session_model(&mut self, tid: &str, turn: Option<u64>, _: &str, model: &str) {
+        self.protocol.select_model(Some(model.into()), None);
+        self.protocol.events.push(Event::ModelSet {
+            thread_id: tid.into(),
+            turn,
+            model: model.into(),
+            catalog: None,
+        });
+        self.protocol.events.push(self.protocol.extras.commands(Some(tid)));
+    }
+    fn set_session_mode(&mut self, tid: &str, turn: Option<u64>, _: &str, mode: &str) {
+        let p = &mut self.protocol;
+        let selected = p
+            .access
+            .as_ref()
+            .ok_or_else(|| "Codex access is unknown.".to_string())
+            .and_then(|a| a.select(&format!("choose:{mode}"), &p.cwd));
+        match selected {
+            Ok(a) => {
+                p.mode = a.id();
+                p.requested = format!("choose:{mode}");
+                p.access = Some(a);
+                p.events.push(Event::ModeSet {
+                    thread_id: tid.into(),
+                    turn,
+                });
+            }
+            Err(message) => p.events.push(Event::ModeSetFailed {
+                thread_id: tid.into(),
+                turn,
+                message,
+            }),
+        }
+    }
+    fn set_session_effort(&mut self, tid: &str, turn: u64, _: &str, effort: &str) {
+        let event = if let Some(e) = self.protocol.effort.as_mut().filter(|e| e.offers(effort)) {
+            effort.clone_into(&mut e.current);
+            Event::EffortSet {
+                thread_id: tid.into(),
+                turn,
+            }
+        } else {
+            Event::EffortSetFailed {
+                thread_id: tid.into(),
+                turn,
+                message: "This Model does not offer that effort.".into(),
+            }
+        };
+        self.protocol.events.push(event);
+    }
+    fn is_listing_sessions(&self) -> bool {
+        false
+    }
+    fn abandon_list_sessions(&mut self) {}
+    fn list_sessions(&mut self) -> bool {
+        false
+    }
+    fn remember_tool_ids(&mut self, _: &str, _: Vec<String>) {}
+    fn remember_subagent_ids(&mut self, _: &str, _: Vec<String>) {}
+}
+
+impl Protocol {
+    fn report_efforts(&mut self, model: &str) {
+        let efforts = self
+            .models
+            .iter()
+            .find(|m| m.id == model)
+            .map_or_else(Vec::new, Model::efforts);
+        self.events.push(Event::EffortsProbed {
+            model: model.into(),
+            result: Ok(efforts),
+        });
+    }
+}
+
+impl Codex {
+    pub(super) fn respond(
+        &mut self,
+        handle: u64,
+        answer: Option<&str>,
+        responses: Option<&BTreeMap<String, String>>,
+    ) -> bool {
+        let Some(req) = self.protocol.requests.remove(&handle) else {
+            return false;
+        };
+        if matches!(req.kind, requests::Kind::Recover) {
+            if answer == Some("once")
+                && let Some(Work::Open { recovered, .. }) = &mut self.protocol.work
+            {
+                *recovered = true;
+                self.protocol.loading = None;
+                self.config();
+            } else {
+                self.protocol
+                    .fail("The original Codex session could not be resumed. Your thread is still readable.");
+            }
+        } else {
+            let result = req.answer(answer, responses);
+            self.process.queue_line(&json!({"id":req.id,"result":result}));
+        }
+        true
+    }
+}
+
+impl Protocol {
+    pub(super) fn withdraw_parent(&mut self) {
+        self.withdraw_for(None);
+    }
+
+    pub(super) fn withdraw_child(&mut self, sid: &str) {
+        self.withdraw_for(Some(sid));
+    }
+
+    fn withdraw_for(&mut self, sid: Option<&str>) {
+        self.requests.retain(|handle, req| {
+            if req.child.as_deref() == sid {
+                self.events.push(Event::PermissionWithdrawn { handle: *handle });
+                return false;
+            }
+            true
+        });
+    }
+
+    pub(super) fn withdraw(&mut self, id: Option<&Value>) {
+        self.requests.retain(|handle, req| {
+            let remove = id.is_none_or(|id| id == &req.id);
+            if remove {
+                self.events.push(Event::PermissionWithdrawn { handle: *handle });
+            }
+            !remove
+        });
+    }
+}

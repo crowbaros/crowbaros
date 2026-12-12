@@ -40,9 +40,11 @@ crowbar-agent harnesses set ID [--name N] [--accent #RRGGBB] [--on|--off]
               [--arg A]... [--env K=V]... [--unset-env K]...
 crowbar-agent harnesses remove ID      # remove a custom harness instance
 crowbar-agent harnesses reset ID       # reset a built-in harness instance
+crowbar-agent modes [--harness ID]     # list access choices for this folder
 crowbar-agent models [--harness ID]    # list the Models a harness offers
 crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
-crowbar-agent commands [--harness ID]  # list the slash commands a harness offers
+crowbar-agent commands [--harness ID]  # list the commands and skills an instance offers
+crowbar-agent commands --resume ID     # list this thread’s controls and reported usage
 crowbar-agent waits                    # list what the threads wait on
 crowbar-agent end-wait W               # end wait W
 crowbar-agent free-models [--harness ID] [on|off]
@@ -59,7 +61,7 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   `signed-in`, `ready`, `locked`, or `unsupported-version`), and version.
   `--harness ID` starts a new thread on that named instance, moves an idle
   existing thread when paired with `--resume ID` (with `--model M` or a
-  request), or queries `models`, `efforts`, `commands`, or `free-models` for
+  request), or queries `models`, `modes`, `efforts`, `commands`, or `free-models` for
   it. `harnesses add`,
   `set`, `remove`, `reset`, and `check` edit or re-probe instances through
   Lever, and `default-start` shows or sets how new threads begin.
@@ -70,7 +72,7 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   free hosted Models, or run `opencode auth login`. `crowbar-agent free-models
   on|off` changes that choice later.
 - **Sign-in stays with the harness.** `crowbar-agent login [--harness ID]` runs
-  the chosen harness instance's own sign-in command (OpenCode or Claude Code)
+  the chosen harness instance's own sign-in command (OpenCode, Claude Code or Codex)
   with that instance's config folder directly in the terminal, then asks Lever
   to re-check instances and refresh Models. Lever holds no credential and relays
   none.
@@ -81,12 +83,19 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   and says when it has none. `--resume ID --effort E` sets a thread's effort
   from its next turn. A new thread starts at its Model's own effort: the
   client sets one only on a thread that exists.
-- **The harness's slash commands.** `crowbar-agent commands` lists the slash
-  commands the harness offers, each as it is typed, with the harness's
-  description. One is
-  sent as a request that begins with `/` and its name, as
-  `crowbar-agent "/review"`, or at the prompt. The harness takes it for a
-  command or for words: the client and Lever only pass it on.
+- **Commands and skills.** `crowbar-agent commands --resume ID` lists the
+  commands a thread offers. Read the list without sending a message. To
+  pick a skill, include its `$name` in the message. At a shell prompt,
+  single-quote the message so the shell leaves the name intact, as in
+  `crowbar-agent --resume ID 'Use $check on this change'`.
+- **Codex controls.** Use these in the thread or send one as a message, as
+  in `crowbar-agent --resume ID /compact`. Each control depends on what
+  Codex offers. `/context` shows the last reported token use in this thread.
+  `/limits` shows account usage and reset times when available. `/compact`
+  asks Codex to summarize its context and keeps Lever’s record intact.
+  `/plan on` and `/plan off` switch planning independently of access. The
+  thread follows the configured speed until you send `/fast on` or
+  `/fast off` for a Model that supports Fast. Fast can use more credits.
 - **Waits.** `crowbar-agent waits` lists every wait that outlasts its turn,
   each with its ID, its thread, what it waits on, and how it stands: held,
   came, when a schedule next comes, or once. `crowbar-agent end-wait W` ends
@@ -110,10 +119,22 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   other that waits outside that turn, and brings the prompt back, after a
   turn being followed ends. Otherwise the prompt comes back once nothing
   waits.
-- **Modes.** A thread is in `ask-first`, `full-access`, or `plan`, and keeps
-  it. New threads start in `ask-first` until `crowbar-agent default-mode
-  full-access` changes that. `--mode` starts a thread in another mode, or,
-  with `--resume ID` alone, changes a thread's mode for its next turn.
+- **Modes.** Run `crowbar-agent modes --harness ID` in the working folder to
+  see which modes the instance offers. Use an ID from that list with
+  `--mode MODE` to start a thread or `--resume ID --mode MODE` to change
+  its access for the next turn.
+- **Codex access.** Read only can still run commands. Workspace write may
+  include temporary folders. Full access permits writes anywhere your
+  account can write and allows network access. Check the description for
+  each mode's network and approval rules. A new thread uses the folder's
+  Codex settings, including Full access when configured. To set a starting
+  mode for a specific instance, use
+  `crowbar-agent default-start --harness ID --mode read-only`. A choice
+  for one thread takes precedence. Codex policy still applies.
+  Choose access before continuing a thread discovered from the Codex CLI
+  or moving between Codex and another harness. Lever asks for a new choice
+  if it cannot keep the previous restrictions. A custom permissions
+  profile or additional writable folders can require continuing in Codex.
 - **The answer is plain text on standard output**, a piece at a time, so it
   reads the same in a terminal and down a pipe. Acts (`[act] ...`), subagents
   (`[subagent] ...`), requests (`[request] ...`), harness moves (`[moved] ...`,
@@ -167,7 +188,7 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   event). The client then says
   that the thread goes on working, with the `--resume ID` that picks it up,
   and exits with status 75.
-- **`status`, `harnesses`, `default-start`, `models`, `efforts`, `commands`,
+- **`status`, `harnesses`, `default-start`, `modes`, `models`, `efforts`, `commands`,
   `free-models`, `default-mode`, and `login` are commands only as the first
   word.** A request that starts with one goes in quotes with the rest of
   it, or after `--`: `crowbar-agent -- status of my disk`.
@@ -218,7 +239,7 @@ it first with `cargo build -p crowbar-lever --example terminal-client`.
 | `src/talk.rs` | Interactive session driver: turns, resuming, watching live events, and the REPL |
 | `src/render.rs` | Terminal output formatting and shared thread/subagent event rendering |
 | `src/commands.rs` | One-shot administrative subcommands (status, list, models, efforts, modes, projects, stop, lifecycle) |
-| `src/onboarding.rs` | OpenCode sign-in and first-run Model choice |
+| `src/onboarding.rs` | Harness sign-in, access display and first-run Model choice |
 | `src/ended.rs` | How a turn ended, as the exit status says it |
 | `src/sys.rs` | Kernel calls std does not offer, and all of the client's `unsafe` code |
 

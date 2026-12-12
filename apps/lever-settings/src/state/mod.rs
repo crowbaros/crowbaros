@@ -470,6 +470,13 @@ impl LeverSettingsState {
         }
         let mut next = self.new_thread.clone();
         if next.instance != instance {
+            if [next.instance.as_deref(), instance.as_deref()]
+                .into_iter()
+                .flatten()
+                .any(|id| self.instance(id).is_some_and(|i| i.config.kind.configured_access()))
+            {
+                next.mode = None;
+            }
             next.instance = instance;
             next.model = None;
             next.effort = None;

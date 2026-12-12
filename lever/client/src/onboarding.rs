@@ -3,11 +3,12 @@
 //! Isolated from the harness-agnostic session driver in `talk.rs` so future
 //! harness onboarding flows can live alongside or replace this cleanly.
 
-use crate::connection::{Connection, Happening, Typing};
+use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::render::refused;
 use crowbar_protocol::lever::{
-    ClientRequest, HarnessInstanceConfig, HarnessKind, InstancesSnapshot, OPENCODE_INSTANCE_ID, Reply, expand_tilde,
+    AccessMode, ClientRequest, HarnessInstanceConfig, HarnessKind, InstancesSnapshot, OPENCODE_INSTANCE_ID, Offer,
+    Reply, expand_tilde,
 };
 use std::io::{Result, Write, stderr};
 use std::os::unix::process::ExitStatusExt;
@@ -97,6 +98,22 @@ fn build_sign_in_command(instance: Option<&HarnessInstanceConfig>) -> std::resul
                 c.args(["auth", "login"]);
                 Ok(c)
             }
+            HarnessKind::Codex => {
+                let mut c = Command::new(expand_tilde(&inst.program));
+                for key in [
+                    "CODEX_API_KEY",
+                    "OPENAI_API_KEY",
+                    "CODEX_THREAD_ID",
+                    "CODEX_INTERNAL_ORIGINATOR_OVERRIDE",
+                ] {
+                    c.env_remove(key);
+                }
+                for key in &inst.sensitive_env {
+                    c.env_remove(key);
+                }
+                c.envs(inst.effective_env(None)).args(&inst.args).arg("login");
+                Ok(c)
+            }
             HarnessKind::ClaudeCode => {
                 let program = if inst.program.trim().is_empty() {
                     PathBuf::from("claude")
@@ -133,6 +150,17 @@ fn run_harness_login(instance: Option<&HarnessInstanceConfig>) -> ExitCode {
         }
     };
     let label = instance.map_or("opencode", |i| i.name.as_str());
+    if instance.is_some_and(|inst| inst.kind == HarnessKind::Codex) {
+        use std::os::unix::fs::DirBuilderExt;
+        if let Some((_, Some(path))) = cmd
+            .get_envs()
+            .find(|(key, _)| *key == crowbar_protocol::lever::CODEX_HOME_ENV)
+            && let Err(err) = std::fs::DirBuilder::new().recursive(true).mode(0o700).create(path)
+        {
+            eprintln!("crowbar-agent: could not prepare the settings folder for {label}: {err}.");
+            return ExitCode::FAILURE;
+        }
+    }
     match cmd.status() {
         Ok(status) if status.success() => ExitCode::SUCCESS,
         Ok(status) if status.signal() == Some(libc::SIGINT) => ExitCode::from(130),
@@ -191,6 +219,45 @@ pub(crate) fn login(requested: Option<&str>) -> ExitCode {
     code
 }
 
+pub(crate) fn effective_access(offer: &Offer, snapshot: &InstancesSnapshot, selected: Option<&str>) -> Option<String> {
+    let instance = offer.instance.as_deref()?;
+    let id = selected
+        .or_else(|| snapshot.new_thread.access_for(instance))
+        .or_else(|| offer.modes.first().map(|m| m.id.as_str()))?;
+    offer
+        .modes
+        .iter()
+        .find(|m| m.id == id && AccessMode::parse(id).is_some())
+        .map(|m| m.id.clone())
+}
+
+pub(crate) fn show_access(id: &str) {
+    if let Some(policy) = AccessMode::parse(id) {
+        eprintln!("{} ({id}). {}", policy.label(), policy.description());
+    } else if id == crowbar_protocol::lever::CHOOSE_ACCESS {
+        eprintln!(
+            "Choose access with --mode before continuing. Use `crowbar-agent modes --harness ID` to list choices."
+        );
+    }
+}
+
+pub(crate) fn no_models(lever: &mut Connection, instance: Option<&str>) -> Result<bool> {
+    if let Some(id) = instance
+        && let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)?
+        && snapshot
+            .instances
+            .iter()
+            .any(|inst| inst.config.id == id && inst.config.kind.configured_access())
+    {
+        eprintln!(
+            "No Models are available. Check `crowbar-agent login --harness {}`.",
+            plain(id)
+        );
+        return Ok(true);
+    }
+    Ok(false)
+}
+
 /// Before starting a fresh interactive thread, checks whether any Model is
 /// available. When OpenCode's free hosted Models are off and no provider is
 /// signed in, offers the choice on a terminal: enable free hosted Models, or
@@ -199,6 +266,8 @@ pub(crate) fn ensure_model_choice(
     lever: &mut Connection,
     instance: Option<&str>,
     interactive: bool,
+    requested: Option<&str>,
+    single: bool,
 ) -> Result<Option<Ended>> {
     let inst_owned = instance.map(str::to_string);
     let reply = lever.request(&ClientRequest::Models {
@@ -213,10 +282,26 @@ pub(crate) fn ensure_model_choice(
     let Reply::Models(offer) = reply else {
         return Ok(None);
     };
+    if offer.modes.iter().any(|m| AccessMode::parse(&m.id).is_some()) {
+        let Reply::Instances(snapshot) = lever.request(&ClientRequest::Instances)? else {
+            return Ok(Some(Ended::Failed));
+        };
+        let Some(access) = effective_access(&offer, &snapshot, requested) else {
+            eprintln!("Choose an available mode with `crowbar-agent modes`.");
+            return Ok(Some(Ended::Failed));
+        };
+        show_access(&access);
+    }
     if !offer.supported || !offer.models.is_empty() {
         return Ok(None);
     }
     let resolved_instance = offer.instance.clone().or(inst_owned);
+    if no_models(lever, resolved_instance.as_deref())? {
+        return Ok(Some(Ended::Failed));
+    }
+    if single {
+        return Ok(None);
+    }
 
     if !interactive {
         eprintln!("crowbar-agent: No Model is available. Run `crowbar-agent free-models on` or `crowbar-agent login`.");
@@ -325,6 +410,7 @@ mod tests {
             program: match kind {
                 HarnessKind::OpenCode => "/usr/local/bin/opencode".into(),
                 HarnessKind::ClaudeCode => "/tmp/claude".into(),
+                HarnessKind::Codex => "/tmp/codex".into(),
                 HarnessKind::Acp => "/tmp/my-acp".into(),
             },
             config_dir: config_dir.map(str::to_string),
@@ -335,6 +421,43 @@ mod tests {
             models: InstanceModelsConfig::default(),
             watch_paths: vec![],
         }
+    }
+
+    #[test]
+    fn thread_access_overrides_its_instance_then_follows_the_folder_offer() {
+        let mut snapshot = InstancesSnapshot::default();
+        let offer = Offer {
+            instance: Some("work".into()),
+            modes: ["unrestricted", "workspace-write", "read-only"]
+                .into_iter()
+                .map(|id| crowbar_protocol::lever::ModeInfo {
+                    id: id.into(),
+                    name: id.into(),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        snapshot.new_thread.mode = Some("ask-first".into());
+        assert_eq!(
+            effective_access(&offer, &snapshot, None).as_deref(),
+            Some("unrestricted")
+        );
+        snapshot.new_thread.mode = Some("workspace-write".into());
+        snapshot.new_thread.instance = Some("personal".into());
+        assert_eq!(
+            effective_access(&offer, &snapshot, None).as_deref(),
+            Some("unrestricted")
+        );
+        snapshot.new_thread.instance = Some("work".into());
+        assert_eq!(
+            effective_access(&offer, &snapshot, None).as_deref(),
+            Some("workspace-write")
+        );
+        assert_eq!(
+            effective_access(&offer, &snapshot, Some("read-only")).as_deref(),
+            Some("read-only")
+        );
+        assert!(effective_access(&offer, &snapshot, Some("ask-first")).is_none());
     }
 
     #[test]
@@ -349,6 +472,27 @@ mod tests {
             .filter_map(|(k, v)| Some((k.to_str()?.to_string(), v?.to_str()?.to_string())))
             .collect();
         assert!(envs.contains(&("CLAUDE_CONFIG_DIR".into(), "/tmp/claude-work".into())));
+    }
+
+    #[test]
+    fn codex_login_uses_the_selected_program_arguments_and_home() {
+        let mut inst = sample_instance("codex-work", HarnessKind::Codex, Some("/tmp/ignored"));
+        inst.env.insert("HOME".into(), "/tmp/work".into());
+        inst.env
+            .insert(crowbar_protocol::lever::CODEX_HOME_ENV.into(), "~/codex".into());
+        inst.args = vec!["--profile".into(), "work".into()];
+        inst.sensitive_env = vec!["WORK_CREDENTIAL".into()];
+        let cmd = build_sign_in_command(Some(&inst)).unwrap();
+        assert_eq!(cmd.get_program(), "/tmp/codex");
+        for name in ["OPENAI_API_KEY", "CODEX_API_KEY", "WORK_CREDENTIAL"] {
+            assert!(cmd.get_envs().any(|(key, value)| key == name && value.is_none()));
+        }
+        assert_eq!(cmd.get_args().collect::<Vec<_>>(), ["--profile", "work", "login"]);
+        assert!(
+            cmd.get_envs()
+                .any(|(key, value)| key == crowbar_protocol::lever::CODEX_HOME_ENV
+                    && value == Some("/tmp/work/codex".as_ref()))
+        );
     }
 
     #[test]

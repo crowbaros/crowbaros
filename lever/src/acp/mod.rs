@@ -40,6 +40,7 @@ use crate::harness::{
     Departing, EffortSelector, ExternalSession, FirstTitleTiming, Harness, HarnessCapabilities, HarnessConfig,
     HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
 };
+use crate::harness_process::HarnessProcess;
 use crate::keyring::Keyring;
 use crate::mcp::McpServerSpec;
 use crate::version::LEVER_VERSION;
@@ -87,17 +88,20 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::Acp.default_accent(),
     default_args: HarnessKind::Acp.default_args(),
     builtin_id: None,
+    allow_builtin_suffix: false,
     builtin_instance: None,
     isolates_added_config_dir: HarnessKind::Acp.isolates_added_config_dir(),
     supports_free_hosted_models: HarnessKind::Acp.supports_free_hosted_models(),
     tracks_signin: HarnessKind::Acp.tracks_signin(),
     live_models_imply_signin: false,
     min_version: None,
-    probe_version_with_args: false,
+    require_same_minor: false,
+    version_args: |args| args.is_empty().then_some(args),
     version_probe_scrub_inherited_env: &[],
     version_probe_keep_configured_env: &[],
     signin_env_vars: &[],
     detect_local_signin: detect_acp_signin,
+    account_probe_needs_keyring: false,
     probe_account: None,
     small_title_model: None,
     first_title_timing: FirstTitleTiming::OnFirstTurnDoneIfUntitled,
@@ -360,14 +364,8 @@ impl AcpHarness {
             env_remove.retain(|k| *k != "WAYLAND_DISPLAY");
             env_set.push(("WAYLAND_DISPLAY".to_string(), socket.to_string_lossy().into_owned()));
         }
-        let transport = AcpTransport::spawn(
-            &config.name,
-            &config.program,
-            &config.args,
-            &env_set,
-            &env_remove,
-            cgroup_dir.as_deref(),
-        )?;
+        let cmd = config.command(&config.args, &env_set, &env_remove);
+        let transport = AcpTransport::new(HarnessProcess::launch(&config.name, cmd, cgroup_dir.as_deref())?);
         let home = config
             .env
             .iter()

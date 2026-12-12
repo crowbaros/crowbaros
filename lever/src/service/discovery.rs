@@ -872,7 +872,11 @@ impl Service {
         };
         let live_own: HashSet<String> = self.harnesses.own_session_ids_of_peers(&peers).collect();
         let harness_name = self.instance_config(instance_id).map(|c| c.name.clone());
-        let default_mode = self.default_mode();
+        let default_mode = if self.configured_access(instance_id) {
+            crowbar_protocol::lever::CHOOSE_ACCESS.to_string()
+        } else {
+            self.start_access(instance_id)
+        };
         let now = unix_now();
         let mut broadcasts = Vec::new();
         let mut create_failed = false;
@@ -882,6 +886,7 @@ impl Service {
             if session.stamp.is_some() && quiet.get(&session.harness_session_id) == session.stamp.as_ref() {
                 continue;
             }
+            let ck_opt = session.continuation_key.as_deref().or(ck_opt);
             let sid = session.harness_session_id;
             if sid.is_empty() {
                 continue;
@@ -906,12 +911,27 @@ impl Service {
                 continue;
             }
             match self.store.thread_by_harness_session_for_peers(&peer_refs, &ck, &sid) {
-                Ok(Some((tid, cur_title, _cur_updated, needs_history))) => {
-                    if needs_history {
+                Ok(Some((tid, cur_title, cur_updated, needs_history))) => {
+                    if let Some(expected) = &session.continuation_key {
+                        match self.store.thread_session_scope(&tid) {
+                            Ok((_, saved)) if saved.as_ref() == Some(expected) => {}
+                            Ok(_) => continue,
+                            Err(err) => {
+                                store_failed(log, &err);
+                                create_failed = true;
+                                continue;
+                            }
+                        }
+                    }
+                    let refresh = session.continuation_key.is_some()
+                        && !live_own.contains(&sid)
+                        && session.updated.is_some_and(|updated| updated >= cur_updated)
+                        && !self.thread_busy(&tid);
+                    if needs_history || refresh {
                         let updated = session.updated.unwrap_or(now);
                         match self
                             .store
-                            .update_discovered_thread(&tid, session.title.as_deref(), updated)
+                            .update_discovered_thread(&tid, session.title.as_deref(), updated, refresh)
                         {
                             Ok(true) => {
                                 let title = session.title.as_deref().unwrap_or(&cur_title);

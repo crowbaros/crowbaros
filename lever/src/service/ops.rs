@@ -18,8 +18,8 @@ use crate::store::{HandoffKind, NewThread, ThreadMeta, ThreadRecord};
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
-    ErrorCode, Event as WireEvent, HarnessInstanceConfig, QueuedState, Reply as WireReply, SendShare, SubagentState,
-    TextName, TextSliceWire, ThreadSummary, TurnState, TurnsWire,
+    AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, ErrorCode, Event as WireEvent, HarnessInstanceConfig, QueuedState,
+    Reply as WireReply, SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnState, TurnsWire,
 };
 use std::collections::HashSet;
 
@@ -398,6 +398,33 @@ impl Service {
             }
         }
         broadcasts
+    }
+
+    pub(super) fn finish_history_failed(&mut self, thread_id: String, message: &str) -> Effects {
+        let readers = if self
+            .recorded()
+            .meta(&thread_id)
+            .ok()
+            .flatten()
+            .is_some_and(|m| m.latest_turn.is_some())
+        {
+            self.discovery.take_resumes_waiting_on(&thread_id)
+        } else {
+            Vec::new()
+        };
+        let mut effects = self.fail_history_load(&thread_id, message);
+        if !readers.is_empty()
+            && let Some(stored) = self.resume_from_store(&thread_id).reply
+        {
+            for peer_id in readers {
+                effects.replies.push(PeerReply {
+                    peer_id,
+                    message: stored.clone(),
+                    subscribe: Some(thread_id.clone()),
+                });
+            }
+        }
+        effects
     }
 
     pub(super) fn finish_history_loaded(
@@ -885,7 +912,7 @@ impl Service {
             };
             let inst = self.resolve_send_instance(&instance_id, false, None)?;
             if let Some(m) = parsed.requested_mode {
-                self.check_mode(Some(&instance_id), m)?;
+                self.check_mode(Some(&instance_id), parsed.requested_cwd, m)?;
             }
             let nt = self.new_thread_start().clone();
             let lp = self.last_pick().clone();
@@ -924,7 +951,7 @@ impl Service {
             let tid = pre_thread_id.unwrap_or_else(|| format!("t-{}", sys::random_hex(6)));
             let mode = parsed
                 .requested_mode
-                .map_or_else(|| self.default_mode(), str::to_string);
+                .map_or_else(|| self.start_access(&instance_id), str::to_string);
             let effort_changed = desired_effort.is_some();
             return Ok(SendPlan::New(Box::new(SendTarget {
                 thread_id: tid,
@@ -988,7 +1015,7 @@ impl Service {
         let recorded_name = for_existing.then_some(meta.harness_name.as_deref()).flatten();
         let inst = self.resolve_send_instance(&instance_id, for_existing, recorded_name)?;
         if let Some(m) = parsed.requested_mode {
-            self.check_mode(Some(&instance_id), m)?;
+            self.check_mode(Some(&instance_id), Some(&meta.cwd), m)?;
         }
 
         let session_inst = self.resolve_session_instance(&meta);
@@ -997,6 +1024,23 @@ impl Service {
         let new_ck = self.continuation_key_for_instance(&instance_id);
         let shared_continuation_key = old_ck.is_some() && old_ck == new_ck;
         let had_needs_history = meta.needs_history;
+        let moving_access = requested_different_target
+            && session_inst.as_deref() != Some(&instance_id)
+            && (inst.kind.configured_access()
+                || current_target_id
+                    .as_deref()
+                    .is_some_and(|id| self.configured_access(id)));
+        if parsed.requested_mode.is_none()
+            && (moving_access
+                || !requested_different_target
+                    && (meta.mode == CHOOSE_ACCESS
+                        || inst.kind.configured_access() && AccessMode::parse(&meta.mode).is_none()))
+        {
+            return Err(error_outcome(
+                ErrorCode::InvalidMode,
+                "Choose access in the drawer or pass --mode before continuing this thread.",
+            ));
+        }
 
         if !from_queue
             && meta.needs_history
@@ -1219,6 +1263,7 @@ impl Service {
         }
         if busy {
             if woken.is_none()
+                && !self.thread_control_requested(tid, parsed.text)
                 && let Some((turn, session_id)) = self.steerable_turn(tid)
             {
                 return Err(self.steer_into_turn(
@@ -1468,6 +1513,9 @@ impl Service {
             from_queue,
         } = origin;
         let parsed = ParsedSend::of(request);
+        if parsed.requested_mode.is_some() && (from_queue || self.request_from_thread()) {
+            return error_outcome(ErrorCode::InvalidMode, "Only the person can choose a thread's access.");
+        }
 
         // Refuse new turns while the previous turn's ending is still unsaved in SQLite.
         self.record().save_endings();
@@ -1585,6 +1633,31 @@ impl Service {
             Err(outcome) => return outcome,
         };
 
+        let access = if self.configured_access(&target.instance_id) {
+            let requested = if target.new_thread && target.mode == CONFIGURED_ACCESS {
+                self.model_catalog(&target.instance_id, &target.cwd)
+                    .and_then(|c| c.modes.first())
+                    .cloned()
+                    .unwrap_or_else(|| CONFIGURED_ACCESS.to_string())
+            } else if parsed.requested_mode.is_some() || target.new_thread {
+                format!("choose:{}", target.mode)
+            } else {
+                match self.recorded().access_config(&target.thread_id) {
+                    Ok(Some((baseline, cwd))) if cwd == target.cwd => format!("{baseline}/{}", target.mode),
+                    Ok(None) if !from_queue && !self.request_from_thread() => format!("choose:{}", target.mode),
+                    Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+                    _ => {
+                        return error_outcome(
+                            ErrorCode::InvalidMode,
+                            "Choose access for this folder before continuing.",
+                        );
+                    }
+                }
+            };
+            Some(requested)
+        } else {
+            None
+        };
         let now = unix_now();
         let title = if parsed.text.trim().is_empty() {
             prepared_images
@@ -1825,6 +1898,7 @@ impl Service {
                 model_before_switch: None,
                 desired_effort: target.desired_effort,
                 mode: target.mode,
+                access,
                 dispatch: TurnDispatch::WaitingForInit,
                 unsaved: false,
                 stop_asked: None,

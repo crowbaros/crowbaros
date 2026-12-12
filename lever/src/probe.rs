@@ -181,7 +181,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     let spec = factory::describe(instance.kind);
     let env = settings::effective_env(instance);
     let program_path = resolve_executable(&instance.program, &env);
-    let should_probe_version = run_version && (spec.probe_version_with_args || instance.args.is_empty());
+    let version_args = (spec.version_args)(&instance.args).filter(|_| run_version);
     let KeyringProbe {
         sensitive_env_set,
         keyring_locked,
@@ -191,10 +191,10 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     } = probe_keyring(instance, keyring, run_version);
 
     if !instance.enabled {
-        let version = if should_probe_version {
+        let version = if let Some(args) = version_args {
             program_path
                 .as_deref()
-                .and_then(|p| probe_program_version(instance.kind, p, &env))
+                .and_then(|p| probe_program_version(instance.kind, p, args, &env))
         } else {
             None
         };
@@ -223,26 +223,19 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         };
     };
 
-    let version = if should_probe_version {
-        probe_program_version(instance.kind, &program_path, &env)
+    let version = if let Some(args) = version_args {
+        probe_program_version(instance.kind, &program_path, args, &env)
     } else {
         None
     };
 
-    if let Some(ref ver_str) = version
-        && let Some(min) = min_supported_version(instance.kind)
-        && let Some(parsed) = parse_semver(ver_str)
-        && parsed < min
-    {
+    if run_version && let Some(reason) = unsupported_version(instance, version.as_deref()) {
         return ProbeResult {
             installed: true,
             state: InstanceState::UnsupportedVersion,
-            version: Some(ver_str.clone()),
+            version,
             signed_in_as: None,
-            state_detail: Some(format!(
-                "Version {ver_str} is older than Lever supports (requires {}.{}.{} or newer).",
-                min.0, min.1, min.2
-            )),
+            state_detail: Some(reason),
             sensitive_env_set,
             keyring_locked,
             keyring_probed,
@@ -275,25 +268,37 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
         };
     }
 
+    let env = if run_version && spec.account_probe_needs_keyring && !instance.sensitive_env.is_empty() {
+        match keyring.read_env(&instance.id, &instance.sensitive_env) {
+            Ok(secrets) => settings::to_harness_config_with_secrets(instance, &secrets).env,
+            Err(err) => {
+                return ProbeResult {
+                    installed: true,
+                    state: InstanceState::Locked,
+                    version,
+                    signed_in_as: None,
+                    state_detail: Some(err.message().to_string()),
+                    sensitive_env_set: Vec::new(),
+                    keyring_locked: true,
+                    keyring_probed,
+                };
+            }
+        }
+    } else {
+        env
+    };
     if run_version
         && let Some(probe_account) = spec.probe_account
         && let Some(probe) = probe_account(&program_path, &instance.args, &env, Duration::from_secs(8))
     {
         let effective_version = version.clone().or(probe.version);
-        if let Some(ref ver_str) = effective_version
-            && let Some(min) = spec.min_version
-            && let Some(parsed) = parse_semver(ver_str)
-            && parsed < min
-        {
+        if let Some(reason) = unsupported_version(instance, effective_version.as_deref()) {
             return ProbeResult {
                 installed: true,
                 state: InstanceState::UnsupportedVersion,
-                version: Some(ver_str.clone()),
+                version: effective_version,
                 signed_in_as: None,
-                state_detail: Some(format!(
-                    "Version {ver_str} is older than Lever supports (requires {}.{}.{} or newer).",
-                    min.0, min.1, min.2
-                )),
+                state_detail: Some(reason),
                 sensitive_env_set,
                 keyring_locked: false,
                 keyring_probed,
@@ -359,6 +364,38 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     }
 }
 
+fn unsupported_version(instance: &HarnessInstanceConfig, version: Option<&str>) -> Option<String> {
+    let spec = factory::describe(instance.kind);
+    let min = spec.min_version?;
+    let parsed = version.and_then(parse_semver);
+    if spec.require_same_minor {
+        if parsed.is_some_and(|v| v >= min && (v.0, v.1) == (min.0, min.1)) {
+            return None;
+        }
+        let remedy = if parsed.is_some_and(|v| v < min) {
+            "Update the program in Packages or select a compatible program in Lever Settings."
+        } else {
+            "Select a compatible program in Lever Settings."
+        };
+        return Some(format!(
+            "{} needs {} {}.{}.x. {remedy}",
+            instance.name,
+            instance.kind.label(),
+            min.0,
+            min.1
+        ));
+    }
+    (parsed? < min).then(|| {
+        format!(
+            "Version {} is older than Lever supports (requires {}.{}.{} or newer).",
+            version.unwrap_or_default(),
+            min.0,
+            min.1,
+            min.2
+        )
+    })
+}
+
 /// Minimum supported `(major, minor, patch)` version for known harness kinds.
 pub fn min_supported_version(kind: HarnessKind) -> Option<(u64, u64, u64)> {
     factory::describe(kind).min_version
@@ -392,7 +429,12 @@ fn is_executable_file(path: &Path) -> bool {
 
 /// Runs `<program> --version` with a short timeout, scrubbing internal MCP and
 /// parent harness environment variables, and parses a clean version string.
-fn probe_program_version(kind: HarnessKind, program: &Path, env: &[(String, String)]) -> Option<String> {
+fn probe_program_version(
+    kind: HarnessKind,
+    program: &Path,
+    args: &[String],
+    env: &[(String, String)],
+) -> Option<String> {
     use crate::mcp;
 
     let spec = factory::describe(kind);
@@ -400,7 +442,8 @@ fn probe_program_version(kind: HarnessKind, program: &Path, env: &[(String, Stri
         let mut attempts = 0;
         loop {
             let mut cmd = Command::new(program);
-            cmd.arg("--version")
+            cmd.args(args)
+                .arg("--version")
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
                 .stderr(Stdio::piped());
@@ -868,7 +911,7 @@ mod tests {
             (crate::mcp::ENV_MCP_AUTH.to_string(), "leaked-secret".to_string()),
             ("CLAUDECODE".to_string(), "1".to_string()),
         ];
-        let ver = probe_program_version(HarnessKind::ClaudeCode, &script, &env);
+        let ver = probe_program_version(HarnessKind::ClaudeCode, &script, &[], &env);
         let _ = std::fs::remove_dir_all(&dir);
         assert_eq!(ver.as_deref(), Some("2.1.337"));
     }

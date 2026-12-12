@@ -370,13 +370,12 @@ historical behavior evidence, not a current Fedora workflow.
   the thread cannot take now, as `/mode` while a turn works, is shown with
   the reason, and taking it changes nothing.
 - A command that needs a choice lists the choices in the same place: `/mode`
-  the modes Lever offers (supporting all five canonical modes: `ask-first`,
-  `accept-edits`, `auto`, `plan`, and `full-access` when offered by the
-  harness; switching to an instance that does not offer a previously pending
-  mode clears that stale pending pick), `/default-mode` the modes new threads
-  may start in,
-  `/free-models` whether free hosted Models are on or off, `/effort` the effort
-  levels of the thread's Model, and `/model` the Models.
+  lists the selected harness's modes and describes the commands, writes
+  and requests each allows. Switching harnesses clears an incompatible pick.
+  Choose access before continuing a terminal Codex thread or moving between
+  harnesses whose restrictions Lever cannot compare. Use `/default-mode` to choose
+  how new threads start, `/free-models` to switch free hosted Models on or
+  off, `/effort` to choose effort and `/model` to pick a Model.
   The list starts on the choice the thread is at. A command typed whole, as
   `/mode plan`, needs no list. What a list needs is asked of Lever when the
   list opens, with `models` and `efforts`, since that starts the harness.
@@ -399,6 +398,17 @@ historical behavior evidence, not a current Fedora workflow.
   the person to add to and send as the thread's next message. Anything typed
   after a `/` that is no command of the drawer's goes to the harness as it
   is.
+- When the harness offers skills, type `$` at the start of a word to
+  search for one. Pick a skill to insert its name into the message. The
+  `@` button inserts quoted file paths. The paperclip attaches file
+  contents. A path alone leaves it to the harness to request or read the
+  file under the thread's access rules.
+- For Codex, type `/` to see available controls and usage. `/context` shows
+  the thread's last reported token use, and `/limits` shows account limits
+  and reset times for the instance. `/compact` summarizes the context while
+  keeping the thread's record. `/plan on` and `/plan off` leave access
+  unchanged. `/fast on` and `/fast off` override the configured speed for
+  Models that offer Fast.
 - The message box holds many lines: Enter sends, Shift+Enter begins a new
   line, and pasted text keeps its lines. It grows with what it holds, to
   eight lines, and then scrolls. What the person typed in a thread and did
