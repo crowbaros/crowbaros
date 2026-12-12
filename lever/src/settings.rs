@@ -36,21 +36,29 @@ pub fn default_settings_path() -> PathBuf {
         .unwrap_or_else(|_| Path::new(crowbar_fs::PERSON_CONFIG_DIR).join(SETTINGS_FILE_NAME))
 }
 
-/// Whether `id` is one of the fixed built-in instance IDs.
-pub fn is_builtin(id: &str) -> bool {
-    factory::ALL_HARNESS_SPECS
-        .iter()
-        .any(|spec| spec.builtin_id == Some(id))
+pub fn is_builtin(instance: &HarnessInstanceConfig) -> bool {
+    let spec = factory::describe(instance.kind);
+    let Some(id) = spec.builtin_id else {
+        return false;
+    };
+    instance.id == id
+        || (spec.allow_builtin_suffix
+            && instance
+                .id
+                .strip_prefix(id)
+                .and_then(|part| part.strip_prefix('-'))
+                .is_some_and(|n| n.parse::<u32>().is_ok_and(|i| i >= 2)))
 }
 
 pub use crate::factory::{builtin_claude_code, builtin_codex, builtin_opencode};
 
-/// Default built-in configuration for `id`, if `id` is built in.
-pub fn builtin_default(id: &str) -> Option<HarnessInstanceConfig> {
-    factory::ALL_HARNESS_SPECS
-        .iter()
-        .find(|spec| spec.builtin_id == Some(id))
-        .and_then(|spec| spec.builtin_instance.map(|build| build()))
+pub fn builtin_default(instance: &HarnessInstanceConfig) -> Option<HarnessInstanceConfig> {
+    if !is_builtin(instance) {
+        return None;
+    }
+    let mut default = factory::describe(instance.kind).builtin_instance?();
+    default.id.clone_from(&instance.id);
+    Some(default)
 }
 
 /// Built-in instances on a fresh install with no settings file.
@@ -205,8 +213,10 @@ pub fn validate_instance(inst: &HarnessInstanceConfig) -> Result<(), String> {
             inst.id
         ));
     }
-    if let Some(builtin) = builtin_default(&inst.id)
-        && inst.kind != builtin.kind
+    if !is_builtin(inst)
+        && factory::ALL_HARNESS_SPECS
+            .iter()
+            .any(|spec| !spec.allow_builtin_suffix && spec.builtin_id == Some(inst.id.as_str()))
     {
         return Err(format!("Built-in harness instance '{}' cannot change kind.", inst.id));
     }
@@ -351,8 +361,12 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
         ));
     }
     let mut ids = HashSet::new();
+    let mut builtins = HashSet::new();
     for inst in &settings.instances {
         validate_instance(inst)?;
+        if is_builtin(inst) && !builtins.insert(inst.kind) {
+            return Err(format!("Duplicate built-in harness for {}.", inst.kind.label()));
+        }
         if !ids.insert(inst.id.as_str()) {
             return Err(format!("Duplicate harness instance ID '{}'.", inst.id));
         }
@@ -380,7 +394,7 @@ pub fn normalize_instance(mut inst: HarnessInstanceConfig) -> HarnessInstanceCon
     inst.name = inst.name.trim().to_string();
     inst.program = inst.program.trim().to_string();
     inst.config_dir = inst.config_dir.map(|s| s.trim().to_string()).filter(|s| !s.is_empty());
-    if spec.builtin_id != Some(inst.id.as_str()) && inst.config_dir.is_none() {
+    if !is_builtin(&inst) && inst.config_dir.is_none() {
         inst.config_dir = inst.kind.isolated_config_dir(crowbar_fs::PERSON_CONFIG_DIR, &inst.id);
     }
     if inst.accent.trim().is_empty() {
@@ -399,10 +413,19 @@ pub fn normalize_instance(mut inst: HarnessInstanceConfig) -> HarnessInstanceCon
 /// can never disappear while respecting the author's intent not to enable it.
 fn ensure_builtins_present(instances: &mut Vec<HarnessInstanceConfig>) {
     for mut builtin in default_instances() {
-        if !instances.iter().any(|i| i.id == builtin.id) {
-            builtin.enabled = false;
-            instances.push(builtin);
+        if instances.iter().any(|i| i.kind == builtin.kind && is_builtin(i)) {
+            continue;
         }
+        if factory::describe(builtin.kind).allow_builtin_suffix {
+            let base = builtin.id.clone();
+            let mut n = 2;
+            while instances.iter().any(|i| i.id == builtin.id) {
+                builtin.id = format!("{base}-{n}");
+                n += 1;
+            }
+        }
+        builtin.enabled = false;
+        instances.push(builtin);
     }
 }
 
@@ -766,6 +789,41 @@ mod tests {
         assert_eq!(mgr.settings().instance("codex"), Some(&custom));
         assert_eq!(mgr.settings().new_thread.instance.as_deref(), Some("codex"));
         assert_eq!(mgr.settings().instance(CODEX_INSTANCE_ID), Some(&builtin_codex()));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn old_instances_occupying_builtin_ids_keep_their_settings_after_reload_and_reset() {
+        let dir = temp_dir("occupied-ids");
+        let path = dir.join("lever.json");
+        let mut settings = LeverSettings::default();
+        settings.instances.retain(|i| i.kind != HarnessKind::Codex);
+        for id in [CODEX_INSTANCE_ID, "builtin-codex-2"] {
+            settings.instances.push(HarnessInstanceConfig {
+                id: id.into(),
+                kind: HarnessKind::Acp,
+                program: "custom".into(),
+                ..builtin_opencode()
+            });
+        }
+        write_settings_file(&path, &settings).unwrap();
+        let mut mgr = SettingsManager::from_file(path.clone());
+        assert!(mgr.error().is_none());
+        let mut after = mgr.settings().clone();
+        for custom in &settings.instances[2..] {
+            assert_eq!(after.instance(&custom.id), Some(custom));
+            assert!(builtin_default(custom).is_none());
+        }
+        let builtin = after.instance_mut("builtin-codex-3").unwrap();
+        assert!(is_builtin(builtin));
+        builtin.enabled = true;
+        *builtin = builtin_default(builtin).unwrap();
+        assert_eq!(builtin.id, "builtin-codex-3");
+        assert!(!builtin.enabled);
+        assert!(builtin.config_dir.is_none());
+        after.instances.retain(|i| i.id != CODEX_INSTANCE_ID);
+        mgr.save(after.clone()).unwrap();
+        assert_eq!(SettingsManager::from_file(path).settings(), &after);
         std::fs::remove_dir_all(dir).unwrap();
     }
 

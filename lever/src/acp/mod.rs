@@ -87,6 +87,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::Acp.default_accent(),
     default_args: HarnessKind::Acp.default_args(),
     builtin_id: None,
+    allow_builtin_suffix: false,
     builtin_instance: None,
     isolates_added_config_dir: HarnessKind::Acp.isolates_added_config_dir(),
     supports_free_hosted_models: HarnessKind::Acp.supports_free_hosted_models(),

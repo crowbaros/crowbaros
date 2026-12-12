@@ -121,6 +121,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::ClaudeCode.default_accent(),
     default_args: HarnessKind::ClaudeCode.default_args(),
     builtin_id: Some(BUILTIN_INSTANCE_ID),
+    allow_builtin_suffix: false,
     builtin_instance: Some(builtin_instance),
     isolates_added_config_dir: HarnessKind::ClaudeCode.isolates_added_config_dir(),
     supports_free_hosted_models: HarnessKind::ClaudeCode.supports_free_hosted_models(),

@@ -205,7 +205,7 @@ impl Service {
                 &format!("There is no harness instance '{}'.", inst.id),
             );
         };
-        if settings::is_builtin(&inst.id) && prev.instances[pos].kind != inst.kind {
+        if settings::is_builtin(&prev.instances[pos]) && prev.instances[pos].kind != inst.kind {
             return error_outcome(
                 ErrorCode::InvalidRequest,
                 &format!("Cannot change the kind of built-in harness instance '{}'.", inst.id),
@@ -237,7 +237,7 @@ impl Service {
     }
 
     pub(in super::super) fn handle_remove_instance(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
-        if settings::is_builtin(id) {
+        if self.instance_config(id).is_some_and(settings::is_builtin) {
             return error_outcome(
                 ErrorCode::Refused,
                 "Built-in harness instances cannot be removed. Switch it off or reset it instead.",
@@ -256,6 +256,9 @@ impl Service {
         let mut next = prev.clone();
         next.instances.remove(pos);
         if next.new_thread.instance.as_deref() == Some(id) {
+            if next.new_thread.access_for(id).is_some() {
+                next.new_thread.mode = None;
+            }
             next.new_thread.instance = None;
             next.new_thread.model = None;
             next.new_thread.effort = None;
@@ -281,7 +284,7 @@ impl Service {
     }
 
     pub(in super::super) fn handle_reset_instance(&mut self, id: &str, log: &mut Log) -> RequestOutcome {
-        let Some(default_cfg) = settings::builtin_default(id) else {
+        let Some(default_cfg) = self.instance_config(id).and_then(settings::builtin_default) else {
             return error_outcome(
                 ErrorCode::InvalidRequest,
                 &format!("Only built-in harness instances can be reset ('{id}' is not built in)."),

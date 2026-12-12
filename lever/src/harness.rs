@@ -861,6 +861,7 @@ pub struct HarnessKindSpec {
     pub default_args: &'static [&'static str],
     /// Fixed built-in instance ID, if this kind ships a built-in instance.
     pub builtin_id: Option<&'static str>,
+    pub allow_builtin_suffix: bool,
     /// Builder for the built-in instance configuration, if any.
     pub builtin_instance: Option<fn() -> HarnessInstanceConfig>,
     /// Whether added (non-built-in) instances get an isolated default config folder.

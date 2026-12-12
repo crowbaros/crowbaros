@@ -157,6 +157,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::OpenCode.default_accent(),
     default_args: HarnessKind::OpenCode.default_args(),
     builtin_id: Some(BUILTIN_INSTANCE_ID),
+    allow_builtin_suffix: false,
     builtin_instance: Some(builtin_instance),
     isolates_added_config_dir: HarnessKind::OpenCode.isolates_added_config_dir(),
     supports_free_hosted_models: HarnessKind::OpenCode.supports_free_hosted_models(),
