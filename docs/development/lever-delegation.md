@@ -1,6 +1,6 @@
 # Delivering delegation in Lever
 
-**Plan for review.** Start with one local assignment. Finish the first milestone
+**Delivery plan.** Start with one local assignment. Finish the first milestone
 when a person can say “Run the council”, inspect three independent reviews
 and get one answer. Keep normal threads and harness subagents usable after
 every merge. No team setup is necessary.
@@ -33,7 +33,7 @@ remote execution and live desktop previews off this path.
 ## First pieces
 
 Each row is a proposed pull request with its own proof. The numbers are
-local to this plan. Follow the prerequisites, not the numbering. Land a
+local to this plan. Follow the prerequisites in the second column. Land a
 refactor through an existing caller. If splitting a change would leave an
 unused interface, keep its first caller with it. Do not expose a way to
 start a child before the person can find and stop it.
@@ -47,11 +47,12 @@ start a child before the person can find and stop it.
 | A3. Establish which harnesses can take reviews | Existing adapters | Exercise one adapter at a time. Check main-session identity for parents and actual Model, effort, folder, access and cancellation for children. Record evidence by capability, including unknowns. Prove an unsupported choice sends no brief. Reuse access checks on existing moves where applicable. |
 | A4. Keep a machine turn's origin with its first write | A2 | Record an existing wait's origin during turn creation and reuse the same eligibility check for machine turns. Test a restart and a failed write, queued input before the wait and a held Stop. Preserve the existing wait contract. |
 
-**Start A1 and the A3 evidence review independently.** A3 is also where to
-test Antigravity through generic ACP. Treat missing adapter support as a
-separate piece per harness. Test launch and review capabilities independently.
-A harness that can review need not be able to initiate a group. Support for a
-specific roster is a separate claim from a working local delegation path.
+**Start A1 and the A3 evidence review independently.** Check OpenCode,
+Claude Code, Codex, Antigravity and generic ACP separately. Use the
+[Antigravity observations](../research/lever-delegation.md#what-antigravity-proves)
+as a starting point. Treat missing support as a separate piece per adapter.
+A harness that can review need not be able to initiate a group. Support for
+a specific roster is a separate claim from a working local delegation path.
 
 ### B. Make one child safe and visible
 
@@ -62,7 +63,7 @@ specific roster is a separate claim from a working local delegation path.
 | B3. Keep task history | A4 | Add the group and task records, store queries and a terminal history view together. Upgrade a populated schema-14 fixture, reopen it twice and refuse a newer schema. Existing ordinary threads have no parent. Rollback leaves no partial links. Use a store fixture for the first linked record. |
 | B4. Show a child and its owner | B3 | Add task summaries to parent history and live events and the parent link to child metadata. Render one row in the drawer and terminal. Verify pagination, active work on an old turn, reconnect, duplicate events and no child transcript on a list watch. Keep native subagent rows unchanged. |
 | B5. Stop and recover attached work | B4 | Extend Stop, global Stop, archive and startup reconciliation to attached tasks. Exercise stored parent and child links with existing test harnesses. An idle parent can stop its working child, a late answer cannot revive it and an unrelated thread continues. Refuse deletion while work is active. Test an archived parent and a removed child. |
-| B6. Give one assignment from the terminal | A2, B2, B5 | Through the person socket, give one task from a selected parent turn. Verify ownership, access and quota before dispatch. Withhold the Crowbar bridge from the reviewer unless both its tool list and calls are restricted. Commit child, first turn and task atomically. Never update the last pick, call a title Model, inherit a share or silently substitute a target. Read the result in the parent record. Stop the child from either client. |
+| B6. Give one assignment from the terminal | A2, B2, B5 | Through the person socket, give one task from a selected parent turn. Check the caller, policy and quota. Commit the task, child and first turn together. Send the brief only after commit and verification of the live session's folder, Model, effort and effective access. Withhold the Crowbar bridge unless both its tool list and calls are restricted. Never update the last pick, call a title Model, inherit a share or silently substitute a target. Read the result in the parent record. Stop the child from either client. |
 
 Use the smallest complete policy for the first launch. Allow one active
 review per parent at B6 and up to three at C3. Reject excess work before

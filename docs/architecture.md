@@ -627,13 +627,13 @@ work from what [Lever supports today](../lever/README.md).
   operations with different caller authority. The parent and its skill
   decide whom to ask and what the answers mean.
 - **Access follows the assignment.** Lever verifies the caller on the
-  connection. A delegation tool call also needs a live turn. The adapter
-  must show that the child's effective access fits the parent's for that
-  folder. A requested mode alone is insufficient. An automatic turn
-  cannot choose
-  access, lift a Stop, change the person's defaults or carry another
-  thread's allowances. The [trust model](#what-is-not-separated) still
-  applies.
+  connection. A delegation tool call also needs proof of the main session
+  and its live turn. Before sending the assignment, Lever checks that the
+  child's effective access fits the parent's for that folder. A requested
+  mode alone is insufficient. Repeat the check when access or ownership
+  changes. An automatic turn cannot choose access, lift a Stop, change the
+  person's defaults or carry another thread's allowances. The
+  [trust model](#what-is-not-separated) still applies.
 - **The record determines delivery.** Lever commits the task and child
   turn together before sending a prompt. It commits the claim on the
   results and the parent's return turn together. A return turn has its

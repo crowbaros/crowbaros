@@ -1,6 +1,6 @@
 # Lever architecture review: a council of independent reviewers
 
-**Recommendation for review.** Keep Lever's thread, turn and harness machinery.
+**Recommendation.** Keep Lever's thread, turn and harness machinery.
 Add a task to record one assignment, and let a group return its results in one
 turn. The first refactor is to separate the person's choices from starting a
 turn. The first proof is a single child whose answer survives a restart.
@@ -9,7 +9,7 @@ turn. The first proof is a single child whose answer survives a restart.
 [Architecture](../architecture.md#delegation-between-threads) ·
 [Delivery plan and acceptance tests](../development/lever-delegation.md)
 
-This is a source review of the implementation at `628b20e2d`. The examples
+This is a source review of Lever at `3445448ba`. The examples
 below describe a proposed interface. No live harness support is inferred
 from the presence of an adapter.
 
@@ -186,18 +186,36 @@ for harness copies.
   in the bridge too. Restrict the owner's native subagents equally.
 - **Honest guarantees.** Require evidence of a compatible read-only policy
   for a read-only assignment. A Plan label alone is insufficient. Codex has
-  a [structured policy](../../lever/src/codex/access.rs). Verify Claude Code,
-  OpenCode and generic ACP separately. A writable shared folder, external
-  tools and the [common OS account](../architecture.md#what-is-not-separated)
+  a [structured policy](../../lever/src/codex/access.rs). Check each of the
+  [registered adapters](../../lever/src/factory.rs) separately. A writable
+  shared folder, external tools and the [common OS account](../architecture.md#what-is-not-separated)
   preclude promising private files or an immutable revision. Report the
   observed revision and uncertainty. A stronger claim needs a verified copy
   or other enforcement. Per-thread grants stay separate. YOLO is machine-wide.
-- **Exact council roster.** The [registry](../../lever/src/factory.rs) has
-  OpenCode, Claude Code, Codex and generic ACP. Antigravity through ACP needs
-  a compatibility test for session identity, available Models, effort,
-  effective access and cancellation. If it fails, report that member as
-  unavailable. Put any required dialect work in the adapter. A skill written
-  for another host needs a CrowbarOS path before it can use this interface.
+- **Exact council roster.** Report a requested member as unavailable if
+  the adapter cannot establish the required capabilities. Never silently
+  substitute another instance, Model or effort. A skill written for another
+  host needs a CrowbarOS path before it can use this interface.
+
+### What Antigravity proves
+
+Lever has a dedicated [Antigravity dialect](../../lever/src/antigravity/mod.rs).
+Google's official CLI owns every Model call through `agy acp`. The
+[signed-in checks](../development/antigravity-authenticated-2026-12-12.md)
+exercised Model and effort changes, permission requests, a bridge call and
+Stop. [Steering](../development/antigravity-steering-2026-12-12.md) showed
+that a prompt can end while a command continues under the next prompt.
+
+Lever can show [native worker requests and reports](../development/antigravity-worker-rows-2026-12-12.md)
+on the owning thread. A [returning Swarm worker](../development/antigravity-returning-worker-2026-12-12.md)
+can make another request on a later turn. A launch or a report cannot prove
+the worker has stopped. A conversation ID read from disk grants no authority.
+
+Two questions remain for delegation. Can the bridge distinguish a call from
+the main session from one made by its helpers? Can Lever verify a read-only
+policy for the reviewer and its helpers before sharing the brief? A token
+shared by the thread and a Plan turn that happened to make no edits leave
+both questions open. Until each is answered, withhold that capability.
 
 ## Placement in the code
 
