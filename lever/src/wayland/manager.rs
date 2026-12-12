@@ -793,32 +793,40 @@ impl FulcrumWaylandManager {
         }
     }
 
+    fn flush_socket_request(conn: &mut ManagerConn, deadline: Instant) -> Result<(), SocketCreateError> {
+        conn.raw.flush_until(deadline).map_err(|e| match e {
+            WireError::Timeout(_) => SocketCreateError::timeout(),
+            _ => SocketCreateError::Transport(format!("Failed to request thread Wayland socket: {e}")),
+        })
+    }
+
+    fn next_socket_event(conn: &mut ManagerConn, deadline: Instant) -> Result<Incoming, SocketCreateError> {
+        conn.raw
+            .next_event(deadline)
+            .map_err(|e| SocketCreateError::Transport(format!("Failed waiting for thread Wayland socket: {e}")))?
+            .ok_or_else(SocketCreateError::timeout)
+    }
+
     fn create_socket_inner(
         conn: &mut ManagerConn,
         thread_id: &str,
         deadline: Instant,
     ) -> Result<(u32, PathBuf), SocketCreateError> {
         let obj_id = Self::request_socket(conn, thread_id)?;
-        conn.raw
-            .flush_until(deadline)
-            .map_err(|e| SocketCreateError::Transport(format!("Failed to request thread Wayland socket: {e}")))?;
+        let result = Self::wait_for_socket(conn, obj_id, deadline);
+        if result.is_err() {
+            Self::destroy_dead_socket_object(conn, obj_id);
+        }
+        result.map(|path| (obj_id, path))
+    }
+
+    fn wait_for_socket(conn: &mut ManagerConn, obj_id: u32, deadline: Instant) -> Result<PathBuf, SocketCreateError> {
+        Self::flush_socket_request(conn, deadline)?;
         loop {
-            let Some(msg) = conn
-                .raw
-                .next_event(deadline)
-                .map_err(|e| SocketCreateError::Transport(format!("Failed waiting for thread Wayland socket: {e}")))?
-            else {
-                // Reclaim the server-side object/listener in case Fulcrum finishes after our deadline.
-                Self::destroy_dead_socket_object(conn, obj_id);
-                return Err(SocketCreateError::timeout());
-            };
+            let msg = Self::next_socket_event(conn, deadline)?;
             if msg.header.object == obj_id {
                 let mut reader = ArgReader::new(&msg.body, conn.raw.fds());
-                let reply = Self::socket_reply(msg.header.opcode, &mut reader);
-                if reply.is_err() {
-                    Self::destroy_dead_socket_object(conn, obj_id);
-                }
-                return reply.map(|path| (obj_id, path));
+                return Self::socket_reply(msg.header.opcode, &mut reader);
             }
             Self::handle_manager_event(conn, msg);
         }
@@ -920,8 +928,13 @@ impl FulcrumWaylandManager {
     /// if this thread does not yet hold one.
     pub fn ensure_thread_socket(&mut self, thread_id: &str, timeout: Duration) -> Result<PathBuf, String> {
         let deadline = Instant::now() + timeout;
+        let deadline = self
+            .socket_deadlines
+            .get(thread_id)
+            .copied()
+            .map_or(deadline, |end| end.min(deadline));
         let had_conn = self.conn.is_some();
-        match self.ensure_thread_socket_once(thread_id, deadline) {
+        let result = match self.ensure_thread_socket_once(thread_id, deadline) {
             Ok(path) => Ok(path),
             Err(SocketCreateError::Transport(err)) if had_conn && Instant::now() < deadline => {
                 // Only reconnect on transport loss; dropping `self.conn` on refusal/timeout closes every thread's socket.
@@ -929,7 +942,11 @@ impl FulcrumWaylandManager {
                 self.ensure_thread_socket_once(thread_id, deadline).map_err(|_| err)
             }
             Err(err) => Err(err.into_message()),
+        };
+        if result.is_ok() {
+            self.socket_deadlines.remove(thread_id);
         }
+        result
     }
 
     fn ensure_thread_socket_once(&mut self, thread_id: &str, deadline: Instant) -> Result<PathBuf, SocketCreateError> {
@@ -942,14 +959,23 @@ impl FulcrumWaylandManager {
         if let Some(path) = Self::live_socket(conn, thread_id) {
             return Ok(path);
         }
-        if let Some(socket) = conn.opening.get(thread_id) {
-            return socket.reply.clone().unwrap_or_else(|| {
-                Err(SocketCreateError::Refused(
-                    "Thread Wayland socket is still opening".into(),
-                ))
-            });
-        }
-        let (obj_id, path) = Self::create_socket_inner(conn, thread_id, deadline)?;
+        let (obj_id, path) = if let Some(socket) = conn.opening.get(thread_id) {
+            if socket.reply.is_none() {
+                Self::flush_socket_request(conn, deadline)?;
+            }
+            loop {
+                let socket = &conn.opening[thread_id];
+                if let Some(reply) = &socket.reply {
+                    let ready = (socket.object_id, reply.clone()?);
+                    conn.opening.remove(thread_id);
+                    break ready;
+                }
+                let msg = Self::next_socket_event(conn, deadline)?;
+                Self::handle_manager_event(conn, msg);
+            }
+        } else {
+            Self::create_socket_inner(conn, thread_id, deadline)?
+        };
         conn.threads.insert(
             thread_id.to_string(),
             LiveThreadSocket {

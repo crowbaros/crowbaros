@@ -1376,6 +1376,7 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
     let t1_str = t1_path.to_string_lossy().into_owned();
     let t3_str = t3_path.to_string_lossy().into_owned();
     let t_slow_str = t_slow_path.to_string_lossy().into_owned();
+    let (release, delayed) = std::sync::mpsc::channel();
     let (resume, stalled) = std::sync::mpsc::channel();
 
     let server = std::thread::spawn(move || {
@@ -1456,6 +1457,7 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
                             );
                         }
                         "t-3" => {
+                            delayed.recv_timeout(Duration::from_secs(3)).unwrap();
                             send_msg(
                                 &mut conn,
                                 id.0,
@@ -1499,6 +1501,8 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
     assert!(refused.is_err(), "t-2 must fail with refusal");
 
     assert_eq!(mgr.ensure_thread_socket("t-1", timeout).unwrap(), t1_path);
+    mgr.cancel_socket_request("t-1");
+    assert_eq!(mgr.thread_socket_path("t-1"), Some(t1_path.clone()));
     assert_eq!(
         mgr.poll_thread_socket("t-1", timeout),
         std::task::Poll::Ready(Ok(t1_path.clone()))
@@ -1533,7 +1537,19 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
         mgr.ensure_thread_socket("t-1", Duration::from_secs(2)).unwrap(),
         t1_path
     );
-    assert_eq!(poll_socket(&mut mgr, "t-3", timeout).unwrap(), t3_path);
+    assert!(mgr.poll_thread_socket("t-3", timeout).is_pending());
+    assert!(
+        mgr.ensure_thread_socket("t-3", Duration::from_millis(10))
+            .unwrap_err()
+            .contains("Timed out")
+    );
+    assert!(!mgr.socket_wait("t-3").is_zero());
+    release.send(()).unwrap();
+    assert_eq!(mgr.ensure_thread_socket("t-3", timeout).unwrap(), t3_path);
+    assert_eq!(
+        mgr.poll_thread_socket("t-3", timeout),
+        std::task::Poll::Ready(Ok(t3_path))
+    );
     let mut requests = 0;
     while !mgr.wants_write() {
         assert!(requests < 100_000);
@@ -1590,7 +1606,7 @@ fn expected_window_capture_pixel_size_matches_fulcrum_and_detects_resize() {
 }
 
 #[test]
-fn reconnect_generation_advances_on_connect_and_drop() {
+fn reconnecting_advances_the_generation_and_preserves_the_socket_deadline() {
     let dir = std::env::temp_dir().join(format!(
         "lever-wl-gen-{}-{}",
         std::process::id(),
@@ -1601,10 +1617,11 @@ fn reconnect_generation_advances_on_connect_and_drop() {
     let listener = std::os::unix::net::UnixListener::bind(&mgr_path).unwrap();
 
     let server = std::thread::spawn(move || {
-        for _ in 0..2 {
+        for attempt in 0..2 {
             let (stream, _) = listener.accept().unwrap();
             let mut conn = Connection::new(stream).unwrap();
             let mut reg_id = 0u32;
+            let mut manager = 0u32;
             while let Some(msg) = next_msg(&mut conn) {
                 let mut reader = ArgReader::new(&msg.body, conn.fds());
                 let obj = msg.header.object;
@@ -1629,9 +1646,15 @@ fn reconnect_generation_advances_on_connect_and_drop() {
                         }
                     }
                 } else if obj == reg_id
-                    && let Ok(wl_registry::Request::Bind { .. }) =
+                    && let Ok(wl_registry::Request::Bind { id, .. }) =
                         wl_registry::Request::decode(msg.header.opcode, &mut reader)
                 {
+                    manager = id.id;
+                } else if obj == manager && attempt == 0 {
+                    assert!(matches!(
+                        crowbar_agent_manager_v1::Request::decode(msg.header.opcode, &mut reader),
+                        Ok(crowbar_agent_manager_v1::Request::CreateThreadSocket { .. })
+                    ));
                     break;
                 }
             }
@@ -1644,12 +1667,23 @@ fn reconnect_generation_advances_on_connect_and_drop() {
     let gen1 = mgr.reconnect_generation();
     assert!(gen1 > 0, "initial connect must advance reconnect_generation");
 
-    std::thread::sleep(Duration::from_millis(40));
+    let timeout = Duration::from_secs(2);
+    assert!(mgr.poll_thread_socket("t", timeout).is_pending());
+    let deadline = Instant::now() + timeout;
+    while mgr.is_connected() {
+        assert!(Instant::now() < deadline);
+        mgr.drain_events();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    let remaining = mgr.socket_wait("t");
     assert!(mgr.reconnect_if_needed(Duration::from_secs(2), Duration::ZERO, true));
     assert!(
         mgr.reconnect_generation() > gen1,
         "reconnecting after Fulcrum restart must advance reconnect_generation"
     );
+    assert!(mgr.poll_thread_socket("t", Duration::from_secs(10)).is_pending());
+    let wait = mgr.socket_wait("t");
+    assert!(!wait.is_zero() && wait <= remaining);
     mgr.shutdown();
     server.join().unwrap();
     let _ = std::fs::remove_dir_all(&dir);
