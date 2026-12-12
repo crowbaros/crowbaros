@@ -337,17 +337,7 @@ impl LeverSettingsState {
         next.program = target.program;
         next.enabled = true;
         match backend.save_instance(next, Some(run.expected)) {
-            Ok(status) => {
-                if self.selected_id.as_deref() == Some(status.config.id.as_str())
-                    && let (Some(draft), Some(base)) = (&mut self.draft, &mut self.draft_base)
-                {
-                    if draft.program == base.program {
-                        draft.program.clone_from(&status.config.program);
-                    }
-                    base.program.clone_from(&status.config.program);
-                }
-                self.upsert_status(status, false);
-            }
+            Ok(status) => self.upsert_status(status, false),
             Err(err) => {
                 self.handle_backend_error(err);
                 self.notice = Some(if was_enabled {

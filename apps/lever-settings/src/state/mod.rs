@@ -400,6 +400,16 @@ impl LeverSettingsState {
         let is_selected = self.selected_id.as_deref() == Some(updated.config.id.as_str());
         let was_dirty = is_selected && self.draft_is_dirty();
         if let Some(existing) = self.instances.iter_mut().find(|i| i.config.id == updated.config.id) {
+            if was_dirty
+                && !reset_draft
+                && existing.config.program != updated.config.program
+                && let (Some(draft), Some(base)) = (&mut self.draft, &mut self.draft_base)
+            {
+                if draft.program == base.program {
+                    draft.program.clone_from(&updated.config.program);
+                }
+                base.program.clone_from(&updated.config.program);
+            }
             *existing = updated.clone();
         } else {
             self.instances.push(updated.clone());
