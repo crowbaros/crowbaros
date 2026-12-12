@@ -1626,6 +1626,10 @@ fn start_prompt_steering(dir: &TempDir, script: &Value) -> (RunningLever, std::o
     assert_eq!(sent["reply"], "sent", "{sent}");
     let thread = sent["thread"].as_str().unwrap().to_owned();
     read_until(&mut peer, |f| f["text"] == "One. ");
+    assert_eq!(
+        ask_lever(&mut peer, json!({"op":"rename","thread":thread,"title":"Tasks"}))["reply"],
+        "ok"
+    );
     (lever, peer, thread)
 }
 
@@ -1715,6 +1719,56 @@ fn antigravity_keeps_an_unconfirmed_message_without_sending_it_again_after_resta
     );
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn antigravity_queues_messages_when_the_runtime_cannot_steer_or_the_person_has_a_request() {
+    for case in ["older", "unknown", "question", "permission"] {
+        let dir = TempDir::new();
+        let mut script = prompt_steering_script();
+        match case {
+            "older" => script["agent_info"]["version"] = json!("1.4.9"),
+            "unknown" => script["agent_info"]["name"] = json!("Other"),
+            "question" => {
+                script["turns"][0] = json!({
+                    "steps":[question_call(),question_form()],"stall":true
+                })
+            }
+            _ => {
+                script["turns"][0] = json!({
+                    "steps":[{"kind":"ask","id":"cmd","title":"Print an answer","options":[
+                        {"optionId":"allow","kind":"allow_once","name":"Allow"},
+                        {"optionId":"deny","kind":"reject_once","name":"Deny"}
+                    ]}],"stall":true
+                })
+            }
+        }
+        let path = write_script(&dir.0, &script);
+        let mut lever = start_antigravity_stub(&dir, &path);
+        let mut peer = handshake(&lever.person);
+        let sent = ask_lever(
+            &mut peer,
+            json!({"op":"send","instance":"work","text":"first task","mode":"ask-first"}),
+        );
+        let thread = sent["thread"].as_str().unwrap();
+        if matches!(case, "question" | "permission") {
+            wait_for_request(&mut peer, thread);
+        } else {
+            read_until(&mut peer, |f| f["text"] == "One. ");
+        }
+        let mut sender = handshake(&lever.person);
+        let queued = ask_lever(&mut sender, json!({"op":"send","thread":thread,"text":"second task"}));
+        assert_eq!(queued["reply"], "queued", "{case}: {queued}");
+        assert_eq!(
+            ask_lever(&mut sender, json!({"op":"stop","thread":thread}))["reply"],
+            "ok"
+        );
+        assert_eq!(turn_events(&mut peer, thread, 1).last().unwrap()["event"], "stopped");
+        assert_eq!(resume(&mut peer, thread)["turns"][0]["queued"][0]["state"], "dropped");
+        assert_eq!(stub_prompts(&dir.0.join("stub.log")), ["first task"]);
+        lever.signal(libc::SIGTERM);
+        assert_eq!(lever.wait().code(), Some(0));
+    }
 }
 
 fn question_thread_title() -> Value {

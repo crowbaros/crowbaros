@@ -32,7 +32,11 @@ impl AcpHarness {
                 PendingRpc::Prompt { steer, .. } if steer.as_ref().is_some_and(|s| s.previous == id) => steer.take(),
                 _ => None,
             }) {
-                events.push(prompt_steer_result(steer.steer, &value));
+                events.push(if self.transport.process.wants_write() {
+                    HarnessEvent::SteerUncertain { steer: steer.steer }
+                } else {
+                    prompt_steer_result(steer.steer, &value)
+                });
             }
             return;
         };
