@@ -259,7 +259,42 @@ pub(super) fn kept_appimage(cx: &Context, name: &str) -> PathBuf {
 
 #[cfg(test)]
 mod tests {
-    use super::carried_by_void;
+    use super::*;
+    use crowbar_actions::error::ErrorKind;
+
+    #[test]
+    fn a_personal_recipe_cannot_replace_a_confirmed_download() {
+        let dir = tempfile::tempdir().unwrap();
+        let home = Home::at(dir.path());
+        let places = Places {
+            person: home.recipes(),
+            shipped: dir.path().join("shipped"),
+        };
+        std::fs::create_dir_all(&places.person).unwrap();
+        std::fs::create_dir_all(&places.shipped).unwrap();
+        let name = "antigravity-cli";
+        let file = format!("{name}.toml");
+        let shipped = include_str!("../../../crowbar-actions/recipes/antigravity-cli.toml");
+        std::fs::write(places.shipped.join(&file), shipped).unwrap();
+        let cx = Context {
+            home,
+            places,
+            arch: "unsupported",
+            musl: false,
+        };
+        let mut out = Output::Discard;
+        let shown = show_app(&cx, name, &mut out).unwrap();
+        assert_eq!(shown.toml.as_deref(), Some(shipped));
+        let expected = shown.toml.as_deref().map(crate::RecipeRevision::of);
+        let unchanged = install_app(&cx, dir.path(), name, expected, &mut out).unwrap_err();
+        assert!(unchanged.message.contains("architecture"));
+        let changed = shipped.replace("linux_amd64.json", "other.json");
+        std::fs::write(cx.places.person.join(&file), changed).unwrap();
+        let error = install_app(&cx, dir.path(), name, expected, &mut out).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::Conflict, "{error}");
+        assert!(error.message.contains("changed"));
+        assert!(cx.home.record(name).unwrap().is_none());
+    }
 
     #[test]
     fn a_name_void_carries_is_sent_to_voids_installer_in_these_words() {

@@ -76,7 +76,6 @@ pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result
     let installed_path = record.as_ref().map(|_| cx.home.app(name).display().to_string());
     match (found, record) {
         (Some(f), record) => {
-            let toml_text = std::fs::read_to_string(&f.path).ok();
             let (root_packages, root_install, root_remove) = match &f.recipe.root {
                 Some(r) => (r.packages.clone(), r.install.clone(), r.remove.clone()),
                 None => (
@@ -96,7 +95,7 @@ pub(crate) fn show_app(cx: &Context, name: &str, out: &mut Output<'_>) -> Result
                 source: if f.mine { "person" } else { "shipped" }.to_string(),
                 replaces_shipped: f.replaces.is_some(),
                 recipe_path: Some(f.path.display().to_string()),
-                toml: toml_text,
+                toml: Some(f.toml),
                 origin: Some(f.recipe.origin_summary()),
                 installed: record.is_some(),
                 version,
@@ -172,6 +171,7 @@ pub(crate) fn save_recipe(cx: &Context, args: &VendorAppSaveArgs) -> Result<Vend
     let tmp_found = Found {
         name: args.name.clone(),
         path: cx.places.person.join(format!("{}.toml", args.name)),
+        toml: rendered_toml.clone(),
         recipe: recipe.clone(),
         mine: true,
         replaces: None,

@@ -7,7 +7,7 @@ use crate::journal::{self, Journal};
 use crate::origin::{self, Release};
 use crate::output::Output;
 use crate::store::{AppImageRecord, AppImageVersion, Lock, Record, STAGED};
-use crate::{checksum, desktop_entry, digest, fetch, format, launcher, step, version};
+use crate::{RecipeRevision, checksum, desktop_entry, digest, fetch, format, launcher, step, version};
 use crowbar_actions::error::ActionError;
 use crowbar_actions::vendor_apps::VendorAppInstallResult;
 use crowbar_actions::vendor_apps::recipe::{Format, Found, with_version};
@@ -21,10 +21,16 @@ pub(crate) fn install_app(
     cx: &Context,
     root_helper_socket: &Path,
     name: &str,
+    expected: Option<RecipeRevision>,
     out: &mut Output<'_>,
 ) -> Result<VendorAppInstallResult, ActionError> {
     refuse_systems_root()?;
     let found = cx.recipe(name, out)?;
+    if expected.is_some_and(|revision| revision != RecipeRevision::of(&found.toml)) {
+        return Err(ActionError::conflict(format!(
+            "The {name} recipe changed. Review it again before installing."
+        )));
+    }
     found.recipe.check_supported().map_err(ActionError::invalid_input)?;
     check_home(cx, &found).map_err(ActionError::invalid_input)?;
     let machine = found
