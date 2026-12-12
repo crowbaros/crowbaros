@@ -13,7 +13,7 @@ every merge. No team setup is necessary.
 
 A skill gives three explicitly chosen reviewers the same change to review.
 The drawer shows **Reviewing the change · 3 working** at the turn that
-asked. Open a row to see the child's conversation, answer a request, steer
+asked. Open a row to see the child's record, answer a request, steer
 it or stop it. Close it and the parent is where the person left it. The
 work continues with the drawer closed. A terminal sees the same work.
 
@@ -50,7 +50,8 @@ start a child before the person can find and stop it.
 **Start A1 and the A3 evidence review independently.** Check OpenCode,
 Claude Code, Codex, Antigravity and generic ACP separately. Use the
 [Antigravity observations](../research/lever-delegation.md#what-antigravity-proves)
-as a starting point. Treat missing support as a separate piece per adapter.
+as a starting point. Verify that the official CLI makes every Antigravity
+Model call. Treat missing support as a separate piece per adapter.
 A harness that can review need not be able to initiate a group. Support for
 a specific roster is a separate claim from a working local delegation path.
 
@@ -65,13 +66,18 @@ a specific roster is a separate claim from a working local delegation path.
 | B5. Stop and recover attached work | B4 | Extend Stop, global Stop, archive and startup reconciliation to attached tasks. Exercise stored parent and child links with existing test harnesses. An idle parent can stop its working child, a late answer cannot revive it and an unrelated thread continues. Refuse deletion while work is active. Test an archived parent and a removed child. |
 | B6. Give one assignment from the terminal | A2, B2, B5 | Through the person socket, give one task from a selected parent turn. Check the caller, policy and quota. Commit the task, child and first turn together. Send the brief only after commit and verification of the live session's folder, Model, effort and effective access. Withhold the Crowbar bridge unless both its tool list and calls are restricted. Never update the last pick, call a title Model, inherit a share or silently substitute a target. Read the result in the parent record. Stop the child from either client. |
 
+The delegation preference and harness rules both apply. Whenever useful
+keeps any confirmation the harness requires. Require verified read-only
+access for every reviewer, including when the parent has Full access.
+
 Use the smallest complete policy for the first launch. Allow one active
 review per parent at B6 and up to three at C3. Reject excess work before
 acceptance with a reason. Offer more capacity and queueing with resource
 management. The initial caps are proposals for this rollout.
 
 At B6 the person can ask for a second opinion and read it. The parent does
-not yet wake automatically. Keep the typed assignment operation independent
+not yet wake automatically. Record that choice at acceptance so upgrading
+to C1 cannot wake the parent for an earlier task. Keep the operation independent
 of the future MCP spelling. A person may select an existing parent turn.
 The bridge may only act for its own verified active turn.
 
@@ -80,7 +86,7 @@ The bridge may only act for its own verified active turn.
 | Piece | Needs | Outcome and proof |
 | --- | --- | --- |
 | C1. Return one result | B6 | Add a distinct result origin and deliver one bounded answer or failure when the parent is free. Claim delivery with parent turn creation. Exercise a failed ending write, simultaneous queued input, an outliving native helper, Stop and crashes on either side of the claim. |
-| C2. Delegate through the existing bridge | C1 | Offer discovery, submission, scoped result inspection and cancellation through the same Lever operations. Treat submission as changing. Validate caller again after approval, reject stale sessions and nested review requests. Restrict reviewer tools at listing and execution. Prove a duplicate request returns the original receipt. |
+| C2. Delegate through the existing bridge | C1 | Offer discovery, submission, scoped result inspection and cancellation through the same Lever operations. Treat submission as changing. Validate the caller again after confirmation, reject stale sessions and nested review requests. Restrict reviewer tools at listing and execution. Prove a duplicate request returns the original receipt. |
 | C3. Review in parallel | C2 | Admit a bounded list in one request. Preserve request order, schedule one return after all settle, keep individual results on partial failure and enforce capacity before launch. Test reverse completion order, one unavailable reviewer, a child Stop and a parent Stop. |
 | C4. Follow a group in the drawer | C3 | Fold rows by group. Show the purpose, progress, elapsed time and requests. Hide attached children from the ordinary list while retaining their activity. Fold completed work unless the person expanded it or something needs attention. Test a mix of native and delegated work. |
 | C5. Work beside a child | C4 | Reuse the child transcript and composer. Navigate with Back when narrow and show both when wide. Preserve focus, drafts and scroll position. A child's request is visible from the parent and answered against the child's ID. A follow-up after completion cannot alter a delivered answer. |
@@ -105,7 +111,7 @@ records and check how earlier clients handle new events before emitting them.
   restart separately. No live sign-in is needed for these tests.
 - **Clients.** Replay the same record in both clients and compare live
   activity with a fresh resume. Check Stop from an idle parent, per-child
-  Stop, a change of parent harness, a disabled target, an approval that
+  Stop, a change of parent harness, a disabled target, a yes that
   arrives after Stop, and a result too large for one message. A held group
   never creates a busy loop.
 - **Real council.** With the requested harnesses and Models available, use
@@ -126,18 +132,18 @@ records and check how earlier clients handle new events before emitting them.
 These are independent lines of work once their prerequisites exist. They
 fit the [OS milestones](../VISION.md#what-we-build-first). The first council
 uses local threads from milestone 4, existing desktop work from 6 and
-thread ownership from 8. It does not require the fleet.
+a process group per thread from 8. It does not require the fleet.
 
 | Capability | Builds on | First useful delivery, then the next pieces |
 | --- | --- | --- |
 | Reuse and promotion | B5, C1 | Give a new task to an idle child without replacing earlier results. Then detach a branch with its children, preserving provenance while removing the old parent's Stop authority. Keep project history separate and offer a fresh start. |
-| Coordination | C3, ownership | Name a group and stop it. Then support direct messages and a visible group discussion in collaborative work. Keep independent reviews separate. Add prerequisites for sequential work, reject cycles, hold failed dependents and bound automatic replies. Add nested delegation with configurable starting limits of three levels and eight active tasks per originating thread. |
-| Roles and teams | C2, reuse, Agent's home | Keep reusable human-readable roles and teams in the Agent's home. Offer researcher, implementer, reviewer and tester examples. Keep runtime history local. Add natural language, skills, a unified file and team picker, removable targets and team management in the composer (`@` for targets and files, `$` for skills, `/team` for the team). |
+| Coordination | C3, B5 | Name a group and stop it. Then support direct messages and a visible group discussion in collaborative work. Keep independent reviews separate. Add prerequisites for sequential work, reject cycles, hold failed dependents and bound automatic replies. Add nested delegation with configurable starting limits of three levels and eight active tasks per originating thread. |
+| Roles and teams | C2, Reuse and promotion, Agent's home | Keep reusable human-readable roles and teams in the Agent's home. Offer researcher, implementer, reviewer and tester examples. Keep runtime history local. Add natural language, skills, a unified file and team picker, removable targets and team management in the composer (`@` for targets and files, `$` for skills, `/team` for the team). |
 | Attention and resources | B5, C4 | Let the mark take the person to the waiting child. Add a machine-wide Activity view, process use, CPU and memory budgets per project. Queue excess work. Show reported cost separately from estimates. Pause admission first, then offer safe suspension where supported. |
 | Recovery and evidence | C1, C3 | Resume one interrupted assignment or a group deliberately. Retry bounded transient failures only when safe. Link findings to observed revisions, changes, tests and captures. Show stale results, conflicts and known irreversible consequences. Keep history subject to deletion and retention choices. |
 | Live workspaces | C5, OS milestone 6 | Visit a child's existing workspace from its row. Add visible-only previews and bring a window here. Preserve the person's priority over input and the compositor's share rules. Any new Fulcrum contract needs fixtures at both ends. |
-| Shared work and copies | Ownership, OS milestone 8 | Warn about overlapping edits. Start separate writable copies from current work, including intended uncommitted changes. Support Git worktrees and plain folders. Compare alternatives in their workspaces. Integrate permitted, reversible, conflict-free changes with recovery points. Preserve other edits on selective undo and keep unique work during cleanup. |
-| Fleet | Stable local ownership, OS milestone 7 | Resolve a target on a paired machine. Keep thread records and enforcement on their home machine. Handle disconnect, Stop and duplicate delivery before enabling remote groups. |
+| Shared work and copies | B5, OS milestone 8 | Warn about overlapping edits. Start separate writable copies from current work, including intended uncommitted changes. Support Git worktrees and plain folders. Compare alternatives in their workspaces. Integrate permitted, reversible, conflict-free changes with recovery points. Preserve other edits on selective undo and keep unique work during cleanup. |
+| Fleet | B5, C1, OS milestone 7 | Resolve a target on a paired machine. Keep thread records and enforcement on their home machine. Handle disconnect, Stop and duplicate delivery before enabling remote groups. |
 
 Keep the eight lines small. For example, the first workspace change is a
 visit to an existing window. A live preview is a later change with its own

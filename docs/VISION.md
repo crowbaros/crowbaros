@@ -192,7 +192,7 @@ messages and build on one another's results. The person can keep a team
 for another day, continue with a thread that knows the project, or ask
 for a fresh start. When they ask to try alternatives, each child can
 work in its own copy. The person can try each one before choosing.
-Taking one thread's work back must preserve intervening work by others.
+Undoing one thread's work keeps the work others did in between.
 Where Lever cannot tell the changes apart, it shows the conflict first.
 
 ## What we build first

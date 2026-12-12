@@ -146,7 +146,7 @@ exactly once by a SQLite transaction.
 ### The lifetime of an attachment
 
 A parent finishing its turn leaves its children running. A person can
-steer a child within its assignment. Queue a new conversation until the
+steer a child within its assignment. Queue a new message until the
 result is fixed. A follow-up in the child's ordinary thread leaves
 the first result intact. While attached, enforce the access ceiling
 on every turn. A task Stop targets its assigned work. A parent Stop also
@@ -165,7 +165,7 @@ for harness copies.
 ## Authority and limits
 
 - **Protect every entry point.** Use authenticated bridge ownership and the
-  live turn, including revalidation after approval. A person-socket request
+  live turn, including revalidation after confirmation. A person-socket request
   can itself originate in a thread. Apply the same restrictions to identified
   thread callers there. A typed caller must distinguish the person, a thread
   and Lever's own return. No message text, role or caller-supplied ID grants
@@ -179,7 +179,7 @@ for harness copies.
   and must recheck where pending results may be sent.
 - **Independent reviews.** Give each a fresh session and only the assignment
   plus applicable instructions and project context. No inherited thread
-  history, ambient desktop attachment, grants or sibling answers. Withhold
+  history, ambient desktop context, shares, allowances or sibling answers. Withhold
   the Crowbar bridge for a reviewer that needs no tools from Lever. Otherwise
   restrict discovery and dispatch, including [history reads](../../lever/src/thread_read.rs),
   waits, secondary delegation and mutating actions. Built-ins are assembled
@@ -191,11 +191,11 @@ for harness copies.
   shared folder, external tools and the [common OS account](../architecture.md#what-is-not-separated)
   preclude promising private files or an immutable revision. Report the
   observed revision and uncertainty. A stronger claim needs a verified copy
-  or other enforcement. Per-thread grants stay separate. YOLO is machine-wide.
+  or other enforcement. Shares stay with their thread. YOLO is machine-wide.
 - **Exact council roster.** Report a requested member as unavailable if
   the adapter cannot establish the required capabilities. Never silently
   substitute another instance, Model or effort. A skill written for another
-  host needs a CrowbarOS path before it can use this interface.
+  environment needs a CrowbarOS path before it can use this interface.
 
 ### What Antigravity proves
 

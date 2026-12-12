@@ -87,7 +87,7 @@ _Avoid_: Trigger, hook, subscription
 A helper that a thread's harness starts for part of the thread's work. It belongs to the thread, and the person reaches it through the thread.
 
 **Turn**:
-One stretch of work in a thread. The person's message, the harness, a wait, a task or the results of other threads' work can start one.
+One stretch of work in a thread. The person's message, the harness or a wait can start one. A task starts a turn in the child. Results can start one in the parent.
 
 **Delegation**:
 One thread handing part of its work to another through Lever. The thread giving the work is the parent. The thread taking it is the child. A child has its own harness session, record and access. A subagent works within its thread.
