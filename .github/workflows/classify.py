@@ -86,6 +86,7 @@ EMBEDDED_READERS = {
 
 # Directories outside a crate's own directory that the crate's tests read at run time.
 TEST_READ_PREFIXES = {
+    b"apps/shell/assets/": ("crowbar-theme",),
     b"base/desktop/themes/": ("crowbar-theme",),
 }
 

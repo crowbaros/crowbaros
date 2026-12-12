@@ -118,9 +118,15 @@ fn parent_must_be_the_exact_standalone_release_and_selected_variant() {
     let base = fixture("valid/harbor");
     rejected(validate_bundle(&base, Some(&base)), "parent");
     rejected(validate_bundle(&child, Some(&child)), "parent.extends");
-    let missing = validate_bundle(&child, Some(dir.path())).unwrap_err();
-    assert_eq!(missing.path(), "extends");
-    assert!(missing.to_string().contains("harbor@1.0.0 (dark)"));
+    for path in [
+        dir.path().to_owned(),
+        dir.path().join("missing/"),
+        dir.path().join("missing/."),
+    ] {
+        let missing = validate_bundle(&child, Some(&path)).unwrap_err();
+        assert_eq!(missing.path(), "extends");
+        assert!(missing.to_string().contains("harbor@1.0.0 (dark)"));
+    }
     write(dir.path(), &json!([]));
     rejected(validate_bundle(&child, Some(dir.path())), "parent");
     let mut recursive = load("valid/harbor-amber/theme.json");
@@ -246,6 +252,16 @@ fn duplicate_keys_are_rejected_before_maps_can_replace_them() {
     }
     for bytes in [b"{} {}".as_slice(), b"\xff", &[b'['; 140]] {
         assert!(json::parse(bytes, "").is_err());
+    }
+}
+
+#[test]
+fn manifest_paths_accept_internal_separators_and_current_directory_components() {
+    let child = fixture("valid/harbor-amber");
+    for path in ["valid/harbor/./theme.json", "valid/harbor//theme.json"] {
+        let file = fixture(path);
+        assert_eq!(validate_bundle(&file, None).unwrap().id, "harbor");
+        assert_eq!(validate_bundle(&child, Some(&file)).unwrap().id, "harbor-amber");
     }
 }
 

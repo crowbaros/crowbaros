@@ -256,6 +256,12 @@ class Changes(unittest.TestCase):
                 selected = set(needs['rust_packages'].split()) | set(needs['interface_packages'].split())
                 self.assertLessEqual(set(readers), selected)
 
+    def test_a_shell_wallpaper_runs_the_theme_validator_and_shell(self):
+        head = self.commit({'apps/shell/assets/wallpaper.png': 'artwork\n'})
+        needs = self.needs(base=self.first, head=head)
+        self.assertIn('crowbar-theme', needs['rust_packages'].split())
+        self.assertIn('crowbaros-shell', needs['interface_packages'].split())
+
     def test_a_directory_a_crates_tests_read_runs_that_crate(self):
         mod = load_classify()
         dir_to_pkg, _, _ = mod.load_workspace_graph(REPO_ROOT)

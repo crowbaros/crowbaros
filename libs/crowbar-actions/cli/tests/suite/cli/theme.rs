@@ -72,6 +72,14 @@ fn contrast_warnings_do_not_round_up_to_the_target() {
 
 #[test]
 fn positional_theme_paths_resolve_in_the_callers_directory() {
+    let local = std::process::Command::new(env!("CARGO_BIN_EXE_crowbar"))
+        .current_dir(Path::new(EXAMPLES).join("valid/harbor"))
+        .env_clear()
+        .args(["theme", "validate", "./theme.json", "--json"])
+        .output()
+        .unwrap();
+    assert!(local.status.success(), "{local:?}");
+    assert_eq!(serde_json::from_slice::<Value>(&local.stdout).unwrap()["id"], "harbor");
     let out = std::process::Command::new(env!("CARGO_BIN_EXE_crowbar"))
         .current_dir(Path::new(EXAMPLES).join("valid"))
         .env_clear()
@@ -97,9 +105,10 @@ fn a_structural_error_names_the_field_and_never_changes_the_installed_theme() {
     let amber = format!("{EXAMPLES}/valid/harbor-amber");
     let bad = format!("{EXAMPLES}/invalid/duplicate-key.json");
     let parent = installed.to_str().unwrap();
+    let directory_suffix = format!("{parent}/theme.json/.");
     for (args, reason) in [
         (vec![&amber[..]], "harbor@1.0.0 (dark)"),
-        (vec!["theme.json/."], "expected a local bundle directory"),
+        (vec![directory_suffix.as_str()], "expected a local bundle directory"),
         (
             vec![&bad, "--parent", parent],
             "variants.dark.colors.accent: duplicate key",
