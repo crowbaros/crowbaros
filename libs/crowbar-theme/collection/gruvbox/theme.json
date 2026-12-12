@@ -1,0 +1,176 @@
+{
+  "schema_version": 2,
+  "id": "gruvbox",
+  "name": "Gruvbox",
+  "version": "1.0.0",
+  "author": "Pavel Pertsev (morhetz) and CrowbarOS contributors",
+  "license": "MIT",
+  "credits": "morhetz/gruvbox v3.0.1-rc.0 · CrowbarOS desktop mapping · Include NOTICES.txt with any redistribution",
+  "default_variant": "dark",
+  "variants": {
+    "dark": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#282828",
+        "surface": "#32302f",
+        "surface_elevated": "#3c3836",
+        "text": "#ebdbb2",
+        "muted": "#d5c4a1",
+        "line": "#928374",
+        "accent": "#fabd2f",
+        "on_accent": "#282828",
+        "focus": "#e6edea",
+        "danger": "#fc897b",
+        "warning": "#ffc08c",
+        "success": "#cdcf67",
+        "ansi": [
+          "#a89984", "#e38783", "#a2a131", "#d79921",
+          "#74a4a6", "#c589a4", "#77a779", "#d5c4a1",
+          "#bdae93", "#fc6d5d", "#b8bb26", "#fabd2f",
+          "#83a598", "#d3869b", "#8ec07c", "#ebdbb2"
+        ]
+      },
+      "wallpapers": ["hearth", "bracken"],
+      "default_wallpaper": "hearth"
+    },
+    "dark-hard": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#1d2021",
+        "surface": "#2d2c2c",
+        "surface_elevated": "#3c3836",
+        "text": "#ebdbb2",
+        "muted": "#d5c4a1",
+        "line": "#928374",
+        "accent": "#fabd2f",
+        "on_accent": "#282828",
+        "focus": "#e6edea",
+        "danger": "#fc897b",
+        "warning": "#ffc08c",
+        "success": "#cdcf67",
+        "ansi": [
+          "#a89984", "#e38783", "#a2a131", "#d79921",
+          "#74a4a6", "#c589a4", "#77a779", "#d5c4a1",
+          "#bdae93", "#fc6d5d", "#b8bb26", "#fabd2f",
+          "#83a598", "#d3869b", "#8ec07c", "#ebdbb2"
+        ]
+      },
+      "wallpapers": ["hearth", "bracken"],
+      "default_wallpaper": "hearth"
+    },
+    "dark-soft": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#32302f",
+        "surface": "#373433",
+        "surface_elevated": "#3c3836",
+        "text": "#ebdbb2",
+        "muted": "#d5c4a1",
+        "line": "#928374",
+        "accent": "#fabd2f",
+        "on_accent": "#282828",
+        "focus": "#e6edea",
+        "danger": "#fc897b",
+        "warning": "#ffc08c",
+        "success": "#cdcf67",
+        "ansi": [
+          "#a89984", "#e38783", "#a2a131", "#d79921",
+          "#74a4a6", "#c589a4", "#77a779", "#d5c4a1",
+          "#bdae93", "#fc6d5d", "#b8bb26", "#fabd2f",
+          "#83a598", "#d3869b", "#8ec07c", "#ebdbb2"
+        ]
+      },
+      "wallpapers": ["hearth", "bracken"],
+      "default_wallpaper": "hearth"
+    },
+    "light": {
+      "appearance": "light",
+      "colors": {
+        "canvas": "#fbf1c7",
+        "surface": "#ebdbb2",
+        "surface_elevated": "#fdf8e3",
+        "text": "#3c3836",
+        "muted": "#504945",
+        "line": "#7c6f64",
+        "accent": "#6d470c",
+        "on_accent": "#f9f5d7",
+        "focus": "#032930",
+        "danger": "#9d0006",
+        "warning": "#832c02",
+        "success": "#4f4b09",
+        "ansi": [
+          "#282828", "#c2221c", "#636211", "#815c14",
+          "#376a6d", "#8e4e6b", "#446645", "#504945",
+          "#665c54", "#9d0006", "#4f4b09", "#64410b",
+          "#076678", "#8f3f71", "#2e563e", "#3c3836"
+        ]
+      },
+      "wallpapers": ["bracken", "hearth"],
+      "default_wallpaper": "bracken"
+    },
+    "light-hard": {
+      "appearance": "light",
+      "colors": {
+        "canvas": "#f9f5d7",
+        "surface": "#ebdbb2",
+        "surface_elevated": "#fcfaeb",
+        "text": "#3c3836",
+        "muted": "#504945",
+        "line": "#7c6f64",
+        "accent": "#6d470c",
+        "on_accent": "#f9f5d7",
+        "focus": "#032930",
+        "danger": "#9d0006",
+        "warning": "#832c02",
+        "success": "#4f4b09",
+        "ansi": [
+          "#282828", "#c2221c", "#636211", "#815c14",
+          "#376a6d", "#8e4e6b", "#446645", "#504945",
+          "#665c54", "#9d0006", "#4f4b09", "#64410b",
+          "#076678", "#8f3f71", "#2e563e", "#3c3836"
+        ]
+      },
+      "wallpapers": ["bracken", "hearth"],
+      "default_wallpaper": "bracken"
+    },
+    "light-soft": {
+      "appearance": "light",
+      "colors": {
+        "canvas": "#f2e5bc",
+        "surface": "#ebdbb2",
+        "surface_elevated": "#f9f2de",
+        "text": "#3c3836",
+        "muted": "#504945",
+        "line": "#7c6f64",
+        "accent": "#6d470c",
+        "on_accent": "#f9f5d7",
+        "focus": "#032930",
+        "danger": "#9d0006",
+        "warning": "#832c02",
+        "success": "#4f4b09",
+        "ansi": [
+          "#282828", "#c2221c", "#636211", "#815c14",
+          "#376a6d", "#8e4e6b", "#446645", "#504945",
+          "#665c54", "#9d0006", "#4f4b09", "#64410b",
+          "#076678", "#8f3f71", "#2e563e", "#3c3836"
+        ]
+      },
+      "wallpapers": ["bracken", "hearth"],
+      "default_wallpaper": "bracken"
+    }
+  },
+  "wallpapers": {
+    "hearth": {
+      "file": "hearth.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Gruvbox · Hearth · fox at rest on charcoal · original woodcut study · see NOTICES.txt"
+    },
+    "bracken": {
+      "file": "bracken.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Gruvbox · Bracken · fox at rest on warm paper · original woodcut study · see NOTICES.txt"
+    }
+  }
+}
