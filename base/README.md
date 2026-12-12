@@ -22,7 +22,7 @@ base/void_base.py root key       # name what installs the Void root, as CI's cac
 
 | Part | What it is |
 | --- | --- |
-| Packages | `base-minimal`, `linux`, and NVIDIA's driver (`nvidia`, with `linux-headers`, `dkms`, and `pahole` to build its kernel module), `btrfs-progs`, `grub-x86_64-efi`, `mtools`, `openssh`, `sudo`, `dhcpcd`, `iproute2`, `ripgrep`, `git`, `github-cli`, `curl`, `jq`, `fd`, `unzip`, `zip`, `zstd`, `patch`, `rsync`, `tree`, `python3`; the commands most people expect on Linux, from `ncurses` (`clear`, `tput`, `reset`), `iputils`, `traceroute`, `mdocml` and `man-pages`, `file`, `e2fsprogs`, `iw`, `ethtool`, `xz`, `bind-utils`, `wget`, `psmisc`, `nano`, `wl-clipboard`, `htop`, `openbsd-netcat`, `whois`, and `time`; for real machines, Intel's microcode (`intel-ucode`), `iwd` for Wi-Fi, `wireless-regdb`, `bluez` for Bluetooth, and Mesa's Vulkan drivers for Intel and AMD GPUs, beside the firmware and AMD's microcode `linux` already brings; and what the desktop needs: `seatd`, Mesa with lavapipe, Wayland, `pipewire` (`wireplumber`, `alsa-pipewire`, `libspa-bluetooth`), `mpv`, `poppler` for Viewer’s PDF tools, `xdg-utils`, `foot`, Chromium, `xdg-desktop-portal` and its GTK backend, `fuse`, whose setuid `fusermount` lets the person run an AppImage, and others; the debugging tools `strace`, `gdb`, `lsof`, `pciutils`, `usbutils`, and `perf`, from Void's `current` repository and, for NVIDIA's driver, its `nonfree` repository ([`config.json`](config.json)) |
+| Packages | `base-minimal`, `linux`, and NVIDIA's driver (`nvidia`, with `linux-headers`, `dkms`, and `pahole` to build its kernel module), `btrfs-progs`, `grub-x86_64-efi`, `mtools`, `openssh`, `sudo`, `dhcpcd`, `iproute2`, `ripgrep`, `starship`, `git`, `github-cli`, `curl`, `jq`, `fd`, `unzip`, `zip`, `zstd`, `patch`, `rsync`, `tree`, `python3`; the commands most people expect on Linux, from `ncurses` (`clear`, `tput`, `reset`), `iputils`, `traceroute`, `mdocml` and `man-pages`, `file`, `e2fsprogs`, `iw`, `ethtool`, `xz`, `bind-utils`, `wget`, `psmisc`, `nano`, `wl-clipboard`, `htop`, `openbsd-netcat`, `whois`, and `time`; for real machines, Intel's microcode (`intel-ucode`), `iwd` for Wi-Fi, `wireless-regdb`, `bluez` for Bluetooth, and Mesa's Vulkan drivers for Intel and AMD GPUs, beside the firmware and AMD's microcode `linux` already brings; and what the desktop needs: `seatd`, Mesa with lavapipe, Wayland, `pipewire` (`wireplumber`, `alsa-pipewire`, `libspa-bluetooth`), `mpv`, `poppler` for Viewer’s PDF tools, `xdg-utils`, `foot`, Chromium, `xdg-desktop-portal` and its GTK backend, `fuse`, whose setuid `fusermount` lets the person run an AppImage, and others; the debugging tools `strace`, `gdb`, `lsof`, `pciutils`, `usbutils`, and `perf`, from Void's `current` repository and, for NVIDIA's driver, its `nonfree` repository ([`config.json`](config.json)) |
 | Desktop | Fulcrum (`compositor/`), the shell, Files, Editor, Monitor, Viewer, Studio Settings, Lever (`lever/`), the desktop's helpers ([`helpers/`](helpers/README.md)), the launcher ([`launcher/`](launcher/README.md)), the library those two share for the person's account and the apps' environment ([`person/`](person/README.md)), the portal's appearance backend ([`portal/`](portal/README.md)), the person's notification service ([`notify/`](notify/README.md)), and the `crowbar` command ([`crowbar-actions/cli`](../libs/crowbar-actions/cli/README.md)), which links the vendor-app installer ([`crowbar-vendor-apps`](../libs/crowbar-vendor-apps/README.md)) and installs from [`crowbar-actions`](../libs/crowbar-actions/README.md)'s recipes in `/usr/share/crowbaros/recipes`, built in a Void build root of their own so they link Void's libraries, with Rust's own release of Rust 1.100.1, pinned by SHA-256 in `config.json` (`rust_url`, `rust_sha256`), since Void's `rust` package can trail the Rust our copy of GPUI needs, plus the pinned official OpenCode 2.x binary (`opencode`, verified by SHA-256), in `/usr/local/bin`. Base also installs `/etc/gitconfig` (`system/gitconfig`, wiring GitHub and Gist HTTPS credentials to `gh auth git-credential` while leaving `user.name`/`user.email` unset) and read-only OS skills in `/usr/share/crowbaros/skills/` (`desktop/skills/crowbaros/`, seeded into `~/.agents/skills/crowbaros`). Their runit services are in [`desktop/`](desktop/) |
 | Disk | GPT. An ESP holds a standalone GRUB at `\EFI\BOOT\BOOTX64.EFI`, the path any UEFI firmware boots without a boot entry. The root is Btrfs, labelled `crowbaros-root` |
 | Boot | GRUB finds Btrfs by label and reads `/boot/grub/crowbar-system.cfg` in the selected system root, keeping the single-entry menu hidden unless Esc or F4 is pressed during a 1 s timeout. The kernel and initramfs are the ones xbps built. The kernel's command line adds `nvidia-drm.modeset=1 nvidia-drm.fbdev=1`, and `efi_pstore.pstore_disable=0` ([When something fails](#when-something-fails)) |
@@ -582,20 +582,30 @@ through a read-only request to the launcher, and Studio Settings keeps its
 preferences in the person's home. The compositor has no animations, so Studio
 Settings saves the motion preference and says it has no effect here.
 
+Interactive Bash sessions use Starship in desktop terminals. The prompt shows the
+current directory, Git branch and status, and a cyan `❯` that turns into `✗`
+after a failed command. Edit `~/.config/starship.toml` to customize it.
+The [Omarchy prompt](https://github.com/basecamp/omarchy/blob/master/config/starship.toml)
+uses [the MIT license](desktop/starship.LICENSE). CrowbarOS uses `!` for
+modified files and `=` for conflicts so the status works without a Nerd Font.
+Linux text consoles and shells without Starship keep Void’s Bash prompt.
+
 Foot remains the default terminal. Install the community Ghostty AppImage
 with `crowbar vendor-apps install ghostty`, then choose Ghostty in Studio
 Settings to use it for Super+Enter. The recipe checks the download against
 GitHub's SHA-256 digest. Base ships the recipe and a starter configuration
-in `~/.config/ghostty/config`. The settings target Ghostty 1.4, including
-SSH environment integration and the epoll backend. Void's Ghostty 1.1.3
-reports errors for these settings.
+in `~/.config/ghostty/config` that both Void's Ghostty 1.1.3 and the
+Ghostty 1.4 AppImage read. The AppImage also reads `config.ghostty` in
+the same folder for SSH environment integration and the epoll backend.
+When creating the home directory, Base skips both files if the system skeleton supplies either one.
 
 The starter configuration prefers JetBrainsMono Nerd Font and falls back to the IBM Plex Mono that
 Base ships. The configuration includes `../crowbaros/ghostty.conf`, which
 starts with Nullkeel Dark and follows the desktop theme and Studio Mode.
 Remove the `config-file` line to choose colors independently.
 
-Ghostty runs in single-instance mode so the appearance actions can ask the
+Ghostty leaves the titlebar to Fulcrum with `gtk-titlebar = false`.
+It runs in single-instance mode so the appearance actions can ask the
 running app to reload over the session bus. A standalone instance such as
 `ghostty -e` can pick up the colors with Ctrl+Shift+Comma.
 

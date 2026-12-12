@@ -41,6 +41,8 @@ pub(crate) enum ObjectKind {
     Buffer(crate::model::ids::BufferId),
     XdgWmBase,
     DecorationManager,
+    KdeDecorationManager,
+    KdeDecoration(crate::model::ids::SurfaceId),
     Decoration(crate::model::ids::SurfaceId),
     Positioner(crate::model::ids::PositionerId),
     /// An `xdg_surface`, for the surface it is made for.

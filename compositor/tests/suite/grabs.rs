@@ -774,3 +774,223 @@ fn fullscreen_has_no_bar_or_resize_grab() {
         2
     );
 }
+
+#[test]
+fn kde_decoration_defaults_to_server_and_refits_a_window_when_the_client_takes_the_bar() {
+    use decoration::mode::{CLIENT, NONE, SERVER};
+    use fulcrum_wire::protocol::server_decoration::{
+        org_kde_kwin_server_decoration as decoration, org_kde_kwin_server_decoration_manager as manager,
+    };
+
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let manager = app.bind(manager::NAME, 1).unwrap();
+    app.roundtrip().unwrap();
+    assert!(matches!(
+        app.take_event(manager, "default_mode").unwrap().args.as_slice(),
+        [Arg::Uint(SERVER)]
+    ));
+    let id = app.new_id(decoration::NAME);
+    let window = app
+        .open_toplevel_then("app", "test.app", (200, 100), COLOUR, |c, w| {
+            c.request(
+                manager,
+                manager::Request::Create {
+                    id,
+                    surface: ObjectId(w.surface),
+                },
+            )?;
+            c.request(w.toplevel, xdg_toplevel::Request::SetMaximized)
+        })
+        .unwrap();
+    let mode = |app: &mut Client| match app.take_event(id.0, "mode").unwrap().args.as_slice() {
+        [Arg::Uint(mode)] => *mode,
+        _ => panic!("expected a decoration mode"),
+    };
+    assert_eq!(mode(&mut app), SERVER);
+    assert_eq!(rect(&compositor).y, 32);
+    for (requested, expected, height) in [(CLIENT, CLIENT, 796), (SERVER, SERVER, 766), (NONE, NONE, 796)] {
+        app.request(id.0, decoration::Request::RequestMode { mode: requested })
+            .unwrap();
+        assert_eq!(last_configure(&mut app, &window).1, height);
+        assert_eq!(mode(&mut app), expected);
+    }
+    app.request(id.0, decoration::Request::Release).unwrap();
+    assert_eq!(last_configure(&mut app, &window).1, 766);
+    assert_eq!(rect(&compositor).y, 32);
+}
+
+#[test]
+fn kde_server_mode_restores_the_bar_after_xdg_decoration_is_destroyed() {
+    use fulcrum_wire::protocol::{
+        server_decoration::{org_kde_kwin_server_decoration as kde, org_kde_kwin_server_decoration_manager as manager},
+        wayland::wl_surface,
+        xdg_decoration_unstable_v1::{zxdg_decoration_manager_v1 as xdg_manager, zxdg_toplevel_decoration_v1 as xdg},
+    };
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let xdg_manager = app.bind(xdg_manager::NAME, 1).unwrap();
+    let manager = app.bind(manager::NAME, 1).unwrap();
+    let id = app.new_id(xdg::NAME);
+    let window = app
+        .open_toplevel_then("app", "test.app", (200, 100), COLOUR, |c, w| {
+            c.request(
+                xdg_manager,
+                xdg_manager::Request::GetToplevelDecoration {
+                    id,
+                    toplevel: ObjectId(w.toplevel),
+                },
+            )?;
+            c.request(w.toplevel, xdg_toplevel::Request::SetMaximized)
+        })
+        .unwrap();
+    app.request(id.0, xdg::Request::Destroy).unwrap();
+    app.request(window.surface, wl_surface::Request::Commit).unwrap();
+    assert_eq!(last_configure(&mut app, &window).1, 796);
+    let id = app.new_id(kde::NAME);
+    app.request(
+        manager,
+        manager::Request::Create {
+            id,
+            surface: ObjectId(window.surface),
+        },
+    )
+    .unwrap();
+    app.request(
+        id.0,
+        kde::Request::RequestMode {
+            mode: kde::mode::SERVER,
+        },
+    )
+    .unwrap();
+    assert_eq!(last_configure(&mut app, &window).1, 766);
+}
+
+#[test]
+fn xdg_decoration_overrides_an_existing_kde_client_frame_and_later_requests() {
+    use fulcrum_wire::protocol::{
+        server_decoration::{org_kde_kwin_server_decoration as kde, org_kde_kwin_server_decoration_manager as manager},
+        xdg_decoration_unstable_v1::{zxdg_decoration_manager_v1 as xdg_manager, zxdg_toplevel_decoration_v1 as xdg},
+    };
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let xdg_manager = app.bind(xdg_manager::NAME, 1).unwrap();
+    let manager = app.bind(manager::NAME, 1).unwrap();
+    let id = app.new_id(kde::NAME);
+    let xdg_id = app.new_id(xdg::NAME);
+    let request = || kde::Request::RequestMode {
+        mode: kde::mode::CLIENT,
+    };
+    app.open_toplevel_then("app", "test.app", (200, 100), COLOUR, |c, w| {
+        c.request(
+            manager,
+            manager::Request::Create {
+                id,
+                surface: ObjectId(w.surface),
+            },
+        )?;
+        c.request(id.0, request())?;
+        c.request(w.toplevel, xdg_toplevel::Request::SetMaximized)?;
+        c.request(w.surface, fulcrum_wire::protocol::wayland::wl_surface::Request::Commit)?;
+        assert_eq!(last_configure(c, w).1, 796);
+        let start = c.events.len();
+        c.request(
+            xdg_manager,
+            xdg_manager::Request::GetToplevelDecoration {
+                id: xdg_id,
+                toplevel: ObjectId(w.toplevel),
+            },
+        )?;
+        assert_eq!(last_configure(c, w).1, 766);
+        let configured: Vec<_> = c
+            .events
+            .iter()
+            .skip(start)
+            .filter(|e| e.name == "configure")
+            .map(|e| e.object)
+            .collect();
+        assert_eq!(configured, [xdg_id.0, w.toplevel, w.xdg_surface]);
+        c.request(id.0, request())
+    })
+    .unwrap();
+    for mode in [
+        kde::mode::SERVER,
+        kde::mode::CLIENT,
+        kde::mode::SERVER,
+        kde::mode::SERVER,
+    ] {
+        assert!(matches!(app.take_event(id.0, "mode").unwrap().args.as_slice(), [Arg::Uint(value)] if *value == mode));
+    }
+    assert_eq!(rect(&compositor).y, 32);
+}
+
+#[test]
+fn releasing_an_older_kde_decoration_keeps_the_current_client_frame() {
+    use fulcrum_wire::protocol::server_decoration::{
+        org_kde_kwin_server_decoration as kde, org_kde_kwin_server_decoration_manager as manager,
+    };
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let manager = app.bind(manager::NAME, 1).unwrap();
+    let older = app.new_id(kde::NAME);
+    let current = app.new_id(kde::NAME);
+    app.open_toplevel_then("app", "test.app", (200, 100), COLOUR, |c, w| {
+        for id in [older, current] {
+            c.request(
+                manager,
+                manager::Request::Create {
+                    id,
+                    surface: ObjectId(w.surface),
+                },
+            )?;
+            c.request(
+                id.0,
+                kde::Request::RequestMode {
+                    mode: kde::mode::CLIENT,
+                },
+            )?;
+        }
+        c.request(older.0, kde::Request::Release)?;
+        c.request(w.toplevel, xdg_toplevel::Request::SetMaximized)
+    })
+    .unwrap();
+    for mode in [kde::mode::SERVER, kde::mode::CLIENT, kde::mode::SERVER] {
+        assert!(
+            matches!(app.take_event(older.0, "mode").unwrap().args.as_slice(), [Arg::Uint(value)] if *value == mode)
+        );
+    }
+    assert_eq!(rect(&compositor).y, 2);
+}
+
+#[test]
+fn kde_mode_change_before_mapping_updates_the_initial_maximized_size() {
+    use fulcrum_wire::protocol::{
+        server_decoration::{org_kde_kwin_server_decoration as kde, org_kde_kwin_server_decoration_manager as manager},
+        wayland::wl_surface,
+    };
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let manager = app.bind(manager::NAME, 1).unwrap();
+    let id = app.new_id(kde::NAME);
+    app.open_toplevel_then("app", "test.app", (200, 100), COLOUR, |c, w| {
+        c.request(
+            manager,
+            manager::Request::Create {
+                id,
+                surface: ObjectId(w.surface),
+            },
+        )?;
+        c.request(w.toplevel, xdg_toplevel::Request::SetMaximized)?;
+        c.request(w.surface, wl_surface::Request::Commit)?;
+        assert_eq!(last_configure(c, w).1, 766);
+        c.request(
+            id.0,
+            kde::Request::RequestMode {
+                mode: kde::mode::CLIENT,
+            },
+        )?;
+        assert_eq!(last_configure(c, w).1, 796);
+        Ok(())
+    })
+    .unwrap();
+}

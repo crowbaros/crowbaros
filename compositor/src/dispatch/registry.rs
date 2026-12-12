@@ -61,6 +61,7 @@ impl State {
             GlobalKind::Compositor => ObjectKind::Compositor,
             GlobalKind::Subcompositor => ObjectKind::Subcompositor,
             GlobalKind::Shm => ObjectKind::Shm,
+            GlobalKind::KdeDecorationManager => ObjectKind::KdeDecorationManager,
             GlobalKind::DecorationManager => ObjectKind::DecorationManager,
             GlobalKind::XdgWmBase => ObjectKind::XdgWmBase,
             GlobalKind::LayerShell => ObjectKind::LayerShell,
@@ -153,6 +154,7 @@ impl State {
         client.create(fulcrum_wire::NewId(id.id), interface, info, id.version, object_kind)?;
         match kind {
             GlobalKind::Output(output) => self.output_bound(client_id, id.id, output),
+            GlobalKind::KdeDecorationManager => self.kde_decoration_bound(client_id, id.id),
             GlobalKind::Shm => self.shm_bound(client_id, id.id),
             GlobalKind::Seat => self.seat_bound(client_id, id.id),
             GlobalKind::Presentation => self.presentation_bound(client_id, id.id),

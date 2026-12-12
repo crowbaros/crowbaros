@@ -248,6 +248,7 @@ pub(crate) struct Surface {
     pub(crate) cached: Option<Pending>,
     pub current: Current,
     pub role: Role,
+    pub(crate) kde_client_frame: Option<u32>,
     pub parent: Option<SurfaceId>,
     /// This surface and its subsurfaces, bottom to top, as committed.
     pub stack: Vec<SurfaceId>,

@@ -822,6 +822,25 @@ class Desktop(BuildFixture):
                     'openbsd-netcat', 'whois', 'time'):
             self.assertIn(pkg, rootfs.CFG['packages'])
 
+    def test_starship_is_the_interactive_bash_prompt_for_the_person(self):
+        self.assertIn('starship', rootfs.CFG['packages'])
+        desktop = rootfs.HERE / 'desktop'
+        config = tomllib.loads((desktop / 'starship.toml').read_text())
+        self.assertEqual(config['format'], '[$directory$git_branch$git_status]($style)$character')
+        self.assertEqual(config['character']['success_symbol'], '[❯](bold cyan)')
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('"$DESKTOP/starship.toml" "$config/starship.toml"', script)
+        self.assertEqual(config['git_status']['format'], '[$all_status]($style)')
+        self.assertNotRegex((desktop / 'starship.toml').read_text(), r'[\ue000-\uf8ff]')
+        self.assertIn('"$DESKTOP/starship.LICENSE" "$R/usr/share/licenses/crowbaros/starship.LICENSE"', script)
+        self.assertIn('cat "$DESKTOP/starship.bash" >> "$R/home/$PERSON/.bashrc"', script)
+        hook = (desktop / 'starship.bash').read_text()
+        probe = 'starship() { echo "echo initialized"; }\n' + hook
+        for flags, term, expected in [('-c', 'xterm', ''), ('-ic', 'linux', ''), ('-ic', 'xterm', 'initialized')]:
+            result = subprocess.run(['bash', '--norc', flags, probe], env=dict(os.environ, TERM=term),
+                                    capture_output=True, text=True, check=True)
+            self.assertEqual(result.stdout.strip(), expected)
+
     def test_opencode_ripgrep_and_git_are_bundled_in_base(self):
         self.assertIn('ripgrep', rootfs.CFG['packages'])
         self.assertIn('git', rootfs.CFG['packages'])
@@ -3926,6 +3945,26 @@ class VendorAppsChecks(unittest.TestCase):
 
     def setUp(self):
         self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
+
+    def test_void_ghostty_reads_shared_defaults_without_the_appimage_only_options(self):
+        folder = rootfs.HERE / 'desktop/ghostty'
+        shared = (folder / 'config').read_text().splitlines()
+        self.assertNotIn('async-backend = epoll', shared)
+        self.assertIn('shell-integration-features = no-cursor', shared)
+        self.assertIn('adw-toolbar-style = flat', shared)
+        self.assertIn("gtk-titlebar = false", shared)
+        for direction in ('up', 'down', 'left', 'right'):
+            self.assertIn(f'keybind = super+control+shift+alt+{direction}=resize_split:{direction},100', shared)
+        self.assertEqual((folder / 'config.ghostty').read_text().splitlines(), [
+            'shell-integration-features = no-cursor,ssh-env',
+            'async-backend = epoll',
+        ])
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        guard = 'if [ ! -e "$config/ghostty/config" ] && [ ! -e "$config/ghostty/config.ghostty" ]; then'
+        self.assertIn(guard, script)
+        seed = script.split(guard, 1)[1].split('\nfi', 1)[0]
+        for name in ('config', 'config.ghostty'):
+            self.assertIn(f'"$DESKTOP/ghostty/{name}" "$config/ghostty/{name}"', seed)
 
     def test_the_image_ships_the_program_and_the_recipes_as_root_s(self):
         self.assertEqual(image.PROGRAMS['crowbar'], 'libs/crowbar-actions/cli')

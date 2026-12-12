@@ -81,7 +81,11 @@ impl State {
         xdg.client_frame = false;
         xdg.drop_frame = false;
         xdg.configure_decoration = true;
-        if xdg.initial_commit {
+        let committed = xdg.initial_commit;
+        if let Some(object) = self.surface_mut(surface).kde_client_frame {
+            self.kde_server_mode(client_id, object, surface);
+        }
+        if committed {
             self.configure(surface);
         }
         Ok(())

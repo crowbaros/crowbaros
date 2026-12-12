@@ -70,6 +70,7 @@ mod scene;
 mod screencopy;
 mod seat;
 mod selection;
+mod server_decoration;
 mod shares;
 mod shm;
 mod state;

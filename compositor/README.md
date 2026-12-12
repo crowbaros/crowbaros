@@ -120,8 +120,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   No client hears the pointer while it drives a window. A resize keeps within
   the size the client can take, and the edge it did not grab stays put.
 - **A frame around every window.** The 2px line shows keyboard focus.
-  Fulcrum offers version 1 of `zxdg_decoration_manager_v1` and draws the
-  [titlebar](../DESIGN.md#window-titlebar-and-controls) above the client.
+  Fulcrum offers version 1 of `zxdg_decoration_manager_v1` and
+  `org_kde_kwin_server_decoration_manager`. Both default to Fulcrum drawing
+  the [titlebar](../DESIGN.md#window-titlebar-and-controls) above the client.
+  A KDE client can opt out of that bar for an individual surface.
   Drag the bar to move and double-click to maximize or restore. A floating
   window resizes from any edge or corner, up to 8px beyond the frame where
   its client takes no input. Dragging a snapped window’s inner edge moves

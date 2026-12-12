@@ -63,6 +63,11 @@ impl State {
             GlobalKind::DecorationManager,
         );
         self.add_global(
+            &fulcrum_wire::protocol::server_decoration::org_kde_kwin_server_decoration_manager::INFO,
+            1,
+            GlobalKind::KdeDecorationManager,
+        );
+        self.add_global(
             &layer::zwlr_layer_shell_v1::INFO,
             crate::layer::LAYER_SHELL_VERSION,
             GlobalKind::LayerShell,

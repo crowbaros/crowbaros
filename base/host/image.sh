@@ -88,8 +88,13 @@ chroot "$R" useradd -m -u 1001 crowbar-shell
 chroot "$R" useradd -m -u "$PERSON_UID" -G netdev,wheel,audio,bluetooth,socklog -s /bin/bash -c "$PERSON_FULL_NAME" "$PERSON"
 config="$R/home/$PERSON/.config"
 install -d -m 700 -o "$PERSON_UID" -g "$PERSON_UID" "$config" "$config/ghostty" "$config/crowbaros"
+install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/starship.toml" "$config/starship.toml"
+install -D -m 644 "$DESKTOP/starship.LICENSE" "$R/usr/share/licenses/crowbaros/starship.LICENSE"
+cat "$DESKTOP/starship.bash" >> "$R/home/$PERSON/.bashrc"
+chown "$PERSON_UID:$PERSON_UID" "$R/home/$PERSON/.bashrc"
 if [ ! -e "$config/ghostty/config" ] && [ ! -e "$config/ghostty/config.ghostty" ]; then
   install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/config" "$config/ghostty/config"
+  install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/config.ghostty" "$config/ghostty/config.ghostty"
 fi
 install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/ghostty.conf" "$config/crowbaros/ghostty.conf"
 for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps; do
