@@ -6788,6 +6788,31 @@ fn the_drawer_does_not_show_full_access_for_an_antigravity_draft() {
     state.pick_instance_model("other", "two");
     assert_eq!(state.picker_modes(), ["ask-first", "full-access"]);
     assert_eq!(state.shown_mode().as_deref(), Some("full-access"));
+    state.apply(
+        AgentEvent::Offer(Offer {
+            instance: Some("other".into()),
+            modes: ["ask-first", "plan", "full-access"]
+                .into_iter()
+                .map(|id| ModeInfo {
+                    id: id.into(),
+                    name: id.into(),
+                })
+                .collect(),
+            ..offer()
+        }),
+        true,
+    );
+    for model in [Some("one"), None] {
+        assert_eq!(state.picker_modes(), ["ask-first", "plan", "full-access"]);
+        assert_eq!(state.pick_mode("full-access"), ModePick::Pending);
+        state.restore_new_thread_pick(Some("work"), model);
+        assert!(state.modes().is_empty());
+        assert_eq!(state.picker_modes(), ["ask-first"]);
+        assert_eq!(state.pending_mode(), None);
+        assert_eq!(state.shown_mode().as_deref(), Some("ask-first"));
+        assert_eq!(state.pick_mode("full-access"), ModePick::Refused);
+        state.pick_instance_model("other", "two");
+    }
 }
 
 #[test]

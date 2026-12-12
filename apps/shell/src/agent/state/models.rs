@@ -221,6 +221,7 @@ impl AgentState {
                     self.offer_known = true;
                     self.offer_unsupported = !offer.supported;
                 } else if switched {
+                    self.modes.clear();
                     self.offer_known = false;
                 }
                 if switched {
@@ -265,6 +266,7 @@ impl AgentState {
             self.offer_known = true;
             self.offer_unsupported = !offer.supported;
         } else if switched {
+            self.modes.clear();
             self.offer_known = false;
         }
         if switched {
