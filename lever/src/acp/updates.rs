@@ -80,14 +80,15 @@ impl AcpHarness {
                 continue;
             }
             options.push((ours.to_string(), option.option_id.0.as_ref().to_string()));
-            let mut name = option.name.clone();
-            if let Some(warning) = self.dialect.permission_warning(option) {
-                if name.trim().is_empty() {
-                    name = crowbar_protocol::lever::answer_label(ours).into();
-                }
-                name.push('\n');
-                name.push_str(warning);
-            }
+            let name = if let Some(warning) = self.dialect.permission_warning(option) {
+                let label = match option.name.trim() {
+                    "" => crowbar_protocol::lever::answer_label(ours),
+                    name => name,
+                };
+                format!("{label}\n{warning}")
+            } else {
+                option.name.clone()
+            };
             answers.push((ours.to_string(), name));
         }
         if answers.is_empty() {

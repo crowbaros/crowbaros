@@ -301,7 +301,8 @@ historical behavior evidence, not a current Fedora workflow.
     `share-answer:<request>:<answer>` bounds in `controls`); the request's act
     then says in its turn row what was answered, or that it was withdrawn, and
     any resolved ask without an act row keeps a compact historical card in the
-    turn.
+    turn. A warning on a permission choice stays on that choice. Sending
+    and answered summaries use the first line of its label.
   - *Structured `question` asks* (`kind == "question"` with `questions`) show a
     header with question counter (`1/2`) and optional `×` dismiss (`no`) button;
     single-select radio rows or multi-select checkbox rows with `1`..`9`

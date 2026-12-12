@@ -126,7 +126,7 @@ pub(super) fn ask(
             &serde_json::to_value(JsonRpcMessage::wrap(Request {
                 id: request_id.clone(),
                 method: CLIENT_METHOD_NAMES.session_request_permission.into(),
-                params: Some(request),
+                params: Some(&request),
             }))
             .expect("serialize permission request"),
         );
@@ -153,10 +153,11 @@ pub(super) fn ask(
             .and_then(|r| r.pointer("/result/outcome"))
             .filter(|o| o.get("outcome").and_then(Value::as_str) == Some("selected"))
             .and_then(|o| o.get("optionId").and_then(Value::as_str))
-            .map(str::to_string);
-        match chosen.as_deref() {
-            Some("once") => {}
-            Some("always") => {
+            .and_then(|id| request.options.iter().find(|o| o.option_id.0.as_ref() == id))
+            .map(|option| option.kind);
+        match chosen {
+            Some(PermissionOptionKind::AllowOnce) => {}
+            Some(PermissionOptionKind::AllowAlways) => {
                 asking
                     .always
                     .lock()

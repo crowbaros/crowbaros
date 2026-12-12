@@ -339,7 +339,7 @@ pub(crate) fn show_request(
                 }
             }
             for choice in &request.answers {
-                if let Some((name, description)) = choice.name.split_once('\n') {
+                if let Some((name, description)) = choice.name.trim().split_once('\n') {
                     eprintln!("  {}: {}", plain(&choice.answer), plain(name));
                     for line in plain(description).lines() {
                         eprintln!("    {line}");
