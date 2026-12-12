@@ -91,6 +91,7 @@ install -d -m 700 -o "$PERSON_UID" -g "$PERSON_UID" "$config" "$config/ghostty" 
 install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/starship.toml" "$config/starship.toml"
 install -D -m 644 "$DESKTOP/starship.LICENSE" "$R/usr/share/licenses/crowbaros/starship.LICENSE"
 cat "$DESKTOP/starship.bash" >> "$R/home/$PERSON/.bashrc"
+chown "$PERSON_UID:$PERSON_UID" "$R/home/$PERSON/.bashrc"
 if [ ! -e "$config/ghostty/config" ] && [ ! -e "$config/ghostty/config.ghostty" ]; then
   install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/config" "$config/ghostty/config"
   install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/config.ghostty" "$config/ghostty/config.ghostty"

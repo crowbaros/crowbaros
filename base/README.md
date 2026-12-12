@@ -582,14 +582,14 @@ through a read-only request to the launcher, and Studio Settings keeps its
 preferences in the person's home. The compositor has no animations, so Studio
 Settings saves the motion preference and says it has no effect here.
 
-Interactive Bash sessions use Starship in any terminal. The prompt shows the
+Interactive Bash sessions use Starship in desktop terminals. The prompt shows the
 current directory, Git branch and status, and a cyan `❯` that turns into `✗`
 after a failed command. Edit `~/.config/starship.toml` to customize it.
 The [Omarchy prompt](https://github.com/basecamp/omarchy/blob/master/config/starship.toml)
 uses [the MIT license](desktop/starship.LICENSE). CrowbarOS uses `!` for
 modified files, `=` for conflicts and `ok` for an up-to-date branch so the
 status works without a Nerd Font.
-The person's `~/.bashrc` keeps Void's prompt as a fallback if Starship is removed.
+Linux text consoles and shells without Starship keep Void’s Bash prompt.
 
 Foot remains the default terminal. Install the community Ghostty AppImage
 with `crowbar vendor-apps install ghostty`, then choose Ghostty in Studio
@@ -598,7 +598,7 @@ GitHub's SHA-256 digest. Base ships the recipe and a starter configuration
 in `~/.config/ghostty/config` that both Void's Ghostty 1.1.3 and the
 Ghostty 1.4 AppImage read. The AppImage also reads `config.ghostty` in
 the same folder for SSH environment integration and the epoll backend.
-Base leaves both files alone if either already exists.
+When creating the home directory, Base skips both files if the system skeleton supplies either one.
 
 The starter configuration prefers JetBrainsMono Nerd Font and falls back to the IBM Plex Mono that
 Base ships. The configuration includes `../crowbaros/ghostty.conf`, which

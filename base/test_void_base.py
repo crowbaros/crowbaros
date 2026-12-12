@@ -836,8 +836,9 @@ class Desktop(BuildFixture):
         self.assertIn('cat "$DESKTOP/starship.bash" >> "$R/home/$PERSON/.bashrc"', script)
         hook = (desktop / 'starship.bash').read_text()
         probe = 'starship() { echo "echo initialized"; }\n' + hook
-        for flags, expected in [('-c', ''), ('-ic', 'initialized')]:
-            result = subprocess.run(['bash', '--norc', flags, probe], capture_output=True, text=True, check=True)
+        for flags, term, expected in [('-c', 'xterm', ''), ('-ic', 'linux', ''), ('-ic', 'xterm', 'initialized')]:
+            result = subprocess.run(['bash', '--norc', flags, probe], env=dict(os.environ, TERM=term),
+                                    capture_output=True, text=True, check=True)
             self.assertEqual(result.stdout.strip(), expected)
 
     def test_opencode_ripgrep_and_git_are_bundled_in_base(self):
