@@ -41,6 +41,10 @@ impl<'a> Recorded<'a> {
         Self { store, journal, turns }
     }
 
+    pub(super) fn access_config(&self, thread_id: &str) -> Result<Option<(String, String)>, String> {
+        self.store.access_config(thread_id)
+    }
+
     pub(super) fn attachments_dir(&self, thread: &str) -> Option<std::path::PathBuf> {
         let valid = !thread.is_empty()
             && thread.len() <= 128
@@ -783,6 +787,18 @@ impl<'a> Recorder<'a> {
         self.store.mark_thread_move_failed(thread_id, turn_number, error)
     }
 
+    pub(super) fn effective_access(&mut self, thread_id: &str, mode: &str, configured: &str) -> Result<bool, String> {
+        let Some(active) = self.turns.working_turn_mut(thread_id) else {
+            return Ok(false);
+        };
+        self.store
+            .set_effective_access(thread_id, active.turn, mode, configured, &active.cwd)?;
+        let changed = active.mode != mode;
+        active.mode = mode.to_string();
+        active.access = Some(format!("{configured}/{mode}"));
+        Ok(changed)
+    }
+
     /// Keeps the mode a harness says a thread's session is at: in the turn
     /// that works on it, and in the record.
     pub(super) fn session_mode(&mut self, thread_id: &str, mode: &str, log: &mut Log) {
@@ -1133,10 +1149,12 @@ impl<'a> Recorder<'a> {
         }
     }
 
-    /// Keeps a request the harness asks, to wait for the person, and gives
-    /// the event for who watches its thread. `handle` is the harness's for
-    /// answering it. None when the store does not take it.
-    pub(super) fn request_waits(&mut self, request: &NewRequest<'_>, handle: u64, log: &mut Log) -> Option<Broadcast> {
+    pub(super) fn request_waits(
+        &mut self,
+        request: &NewRequest<'_>,
+        target: super::turns::RequestTarget,
+        log: &mut Log,
+    ) -> Option<Broadcast> {
         match self.store.insert_request(request, unix_now()) {
             Ok(record) => {
                 let event = Broadcast {
@@ -1146,7 +1164,7 @@ impl<'a> Recorder<'a> {
                 self.turns.hold_request(
                     record.id.clone(),
                     Waiting {
-                        handle,
+                        target,
                         thread_id: request.thread_id.to_string(),
                         turn: request.turn_number,
                         record,

@@ -870,8 +870,13 @@ impl Service {
         self.pending_actions.cancel_peer(peer_id);
     }
 
+    fn disconnected_tools(&mut self) -> Vec<u64> {
+        self.mcp.take_disconnected()
+    }
+
     /// Forgets what the service kept to answer a peer that is gone.
     fn forget_peer(&mut self, peer_id: u64) {
+        self.mcp.disconnect(peer_id);
         self.catalog.on_peer_gone(peer_id);
         self.turns.on_peer_gone(peer_id);
         self.discovery.on_peer_gone(peer_id);

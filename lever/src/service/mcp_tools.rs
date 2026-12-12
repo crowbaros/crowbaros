@@ -18,7 +18,18 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};
 
+struct Confirmation {
+    peer: u64,
+    auth: String,
+    session: String,
+    meta: Option<String>,
+    tool: String,
+    arguments: Value,
+}
+
 pub(super) struct McpTools {
+    confirmations: HashMap<u64, Confirmation>,
+    disconnected: Vec<u64>,
     /// Path to this `crowbar-lever` executable resolved once at startup so
     /// spawning `mcp-bridge` still works if the binary is replaced on disk.
     self_exe: PathBuf,
@@ -37,9 +48,30 @@ impl McpTools {
         Self {
             self_exe,
             tool_socket,
+            confirmations: HashMap::new(),
+            disconnected: Vec::new(),
             harness_auth: BTreeMap::new(),
             sessions: HashMap::new(),
         }
+    }
+
+    pub(super) fn disconnect(&mut self, peer: u64) {
+        if self.confirmations.remove(&peer).is_some() {
+            self.disconnected.push(peer);
+        }
+    }
+
+    pub(super) fn take_disconnected(&mut self) -> Vec<u64> {
+        std::mem::take(&mut self.disconnected)
+    }
+
+    pub(super) fn decline(&mut self, peer_id: u64) -> Option<super::wire::PeerReply> {
+        self.confirmations.remove(&peer_id)?;
+        Some(super::wire::PeerReply {
+            peer_id,
+            subscribe: None,
+            message: mcp_result(false, "The action was stopped.".into(), None),
+        })
     }
 
     /// Registers a per-harness MCP auth token for `key` and returns the
@@ -279,6 +311,48 @@ impl Service {
     /// Handles `op: "mcp-call"` from `crowbar-lever mcp-bridge` over Lever's
     /// private tool Unix socket.
     pub(super) fn handle_mcp_call(&mut self, peer_id: u64, call: McpCall<'_>, log: &mut Log) -> RequestOutcome {
+        self.dispatch_bridge_call(peer_id, call, false, log)
+    }
+
+    pub(super) fn finish_confirmation(&mut self, peer: u64, accepted: bool, log: &mut Log) -> Option<Vec<Broadcast>> {
+        let held = self.mcp.confirmations.remove(&peer)?;
+        let mut result = if accepted {
+            self.dispatch_bridge_call(
+                held.peer,
+                McpCall {
+                    auth: &held.auth,
+                    session: &held.session,
+                    meta_session: held.meta.as_deref(),
+                    tool: &held.tool,
+                    arguments: &held.arguments,
+                },
+                true,
+                log,
+            )
+        } else {
+            RequestOutcome {
+                reply: Some(mcp_result(false, "The action was declined or stopped.".into(), None)),
+                subscribe: None,
+                broadcasts: vec![],
+            }
+        };
+        if let Some(message) = result.reply.take() {
+            self.reply_later(super::wire::PeerReply {
+                peer_id: held.peer,
+                message,
+                subscribe: None,
+            });
+        }
+        Some(result.broadcasts)
+    }
+
+    fn dispatch_bridge_call(
+        &mut self,
+        peer_id: u64,
+        call: McpCall<'_>,
+        confirmed: bool,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let mcp_error = |text: &str| RequestOutcome {
             reply: Some(mcp_result(false, text.to_string(), None)),
             subscribe: None,
@@ -333,6 +407,69 @@ impl Service {
         }
 
         let caller_session = caller_session_id.as_deref();
+        if let Some(check) = self
+            .thread_harness(&thread_id)
+            .and_then(crate::harness::Harness::bridge_requires_confirmation)
+        {
+            if self.mcp.thread_for_session_token(session) != Some(thread_id.as_str()) {
+                return mcp_error("The tool session has ended.");
+            }
+            if tool == mcp::TOOL_MAKE_PROJECT && meta_session.is_none() {
+                return mcp_error("Only an identified main session may make a project.");
+            }
+            self.refresh_actions();
+            let changes = matches!(tool, mcp::TOOL_SET_WAIT | mcp::TOOL_END_WAIT | mcp::TOOL_MAKE_PROJECT)
+                || self.actions.get(tool).is_some_and(|a| a.mutates && !a.needs_root);
+            if check && changes && !confirmed {
+                let (turn, subagent) =
+                    match self
+                        .recorded()
+                        .tool_caller(&thread_id, is_subagent, caller_session, "This turn was stopped.")
+                    {
+                        Ok(caller) => caller,
+                        Err(msg) => return mcp_error(&msg),
+                    };
+                let detail = arguments.to_string();
+                if detail.len() > 16384 || self.mcp.confirmations.contains_key(&peer_id) {
+                    return mcp_error("The action cannot be shown for confirmation.");
+                }
+                let answers = [("once".into(), "Allow once".into()), ("no".into(), "Decline".into())];
+                let request = crate::store::NewRequest {
+                    thread_id: &thread_id,
+                    turn_number: turn,
+                    act: None,
+                    subagent: subagent.as_deref(),
+                    kind: "other",
+                    title: tool,
+                    detail: Some(&detail),
+                    path: None,
+                    answers: &answers,
+                    questions: &[],
+                };
+                let Some(event) =
+                    self.record()
+                        .request_waits(&request, super::turns::RequestTarget::Bridge(peer_id), log)
+                else {
+                    return mcp_error("Could not record the request.");
+                };
+                self.mcp.confirmations.insert(
+                    peer_id,
+                    Confirmation {
+                        peer: peer_id,
+                        auth: auth.into(),
+                        session: session.into(),
+                        meta: meta_session.map(str::to_string),
+                        tool: tool.into(),
+                        arguments: arguments.clone(),
+                    },
+                );
+                return RequestOutcome {
+                    reply: None,
+                    subscribe: None,
+                    broadcasts: vec![event],
+                };
+            }
+        }
 
         match tool {
             mcp::TOOL_MAKE_PROJECT => {

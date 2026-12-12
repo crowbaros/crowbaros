@@ -85,6 +85,11 @@ impl Service {
             replies: self.drain_peer_replies(),
         };
         self.take_fulcrum_input_on_wake();
+        for peer in self.disconnected_tools() {
+            effects
+                .broadcasts
+                .extend(self.withdraw_requests(|w| w.target == super::turns::RequestTarget::Bridge(peer), log));
+        }
         effects.extend(self.reap_harnesses(log));
         self.advance_departures(log);
         effects.extend(self.release_held(log));

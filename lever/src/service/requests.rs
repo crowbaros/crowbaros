@@ -43,7 +43,26 @@ impl Service {
                 Err(err) => error_outcome(ErrorCode::StorageError, &err),
             };
         };
-        let handle = waiting.handle;
+        let handle = match waiting.target {
+            super::turns::RequestTarget::Harness(handle) => handle,
+            super::turns::RequestTarget::Bridge(peer) => {
+                if responses.is_some() || !matches!(answer, "once" | "no") {
+                    return error_outcome(ErrorCode::InvalidAnswer, "Choose Allow once or Decline.");
+                }
+                let Some(mut broadcasts) = self.finish_confirmation(peer, answer == "once", log) else {
+                    return no_request();
+                };
+                broadcasts.extend(
+                    self.record()
+                        .request_ended(request_id, RequestState::Answered, Some(answer), log),
+                );
+                return RequestOutcome {
+                    reply: Some(ok_reply()),
+                    subscribe: None,
+                    broadcasts,
+                };
+            }
+        };
         let (answered, stored_answer) = if let Some(ref map) = responses {
             if waiting.record.kind != "question" || waiting.record.questions.is_empty() {
                 return error_outcome(
@@ -215,7 +234,10 @@ impl Service {
             answers,
             questions,
         };
-        match self.record().request_waits(&request, handle, log) {
+        match self
+            .record()
+            .request_waits(&request, super::turns::RequestTarget::Harness(handle), log)
+        {
             Some(event) => effects.broadcasts.push(event),
             None => {
                 if let Some(harness) = self.thread_harness_mut(thread_id) {
