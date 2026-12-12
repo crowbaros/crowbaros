@@ -53,10 +53,6 @@ pub(crate) struct FakeFulcrumState {
     pub stall_manager: bool,
     /// The `version` Lever's manager connection was last told.
     pub manager_told_version: u64,
-    /// When true, thread sockets are bound with backlog=1 and `serve_thread_socket`
-    /// stops calling `accept()` while `pause_thread_accept` is set.
-    pub small_thread_backlog: bool,
-    pub pause_thread_accept: bool,
     /// When true, a thread socket's accept queue is full before Lever is told
     /// the socket's path, so Lever's first connection to it finds no room.
     pub fill_new_thread_queues: bool,
@@ -115,9 +111,7 @@ impl FakeFulcrum {
             stalled_handshakes: 0,
             stall_manager: false,
             manager_told_version: 0,
-            small_thread_backlog: false,
             fill_new_thread_queues: false,
-            pause_thread_accept: false,
             thread_socket_paths: HashMap::new(),
             stop: false,
         }));
@@ -225,21 +219,8 @@ impl FakeFulcrum {
         self.state.lock().unwrap().stall_manager = stall;
     }
 
-    pub(crate) fn set_small_thread_backlog(&self, enabled: bool) {
-        self.state.lock().unwrap().small_thread_backlog = enabled;
-    }
-
-    pub(crate) fn set_pause_thread_accept(&self, paused: bool) {
-        self.state.lock().unwrap().pause_thread_accept = paused;
-    }
-
-    /// Every thread socket made from now on takes no connection: it has a
-    /// backlog of one, nothing accepts on it, and its queue is already full.
     pub(crate) fn set_new_thread_sockets_take_no_connection(&self) {
-        let mut state = self.state.lock().unwrap();
-        state.small_thread_backlog = true;
-        state.pause_thread_accept = true;
-        state.fill_new_thread_queues = true;
+        self.state.lock().unwrap().fill_new_thread_queues = true;
     }
 
     pub(crate) fn thread_socket_path(&self, thread_id: &str) -> PathBuf {
@@ -248,69 +229,6 @@ impl FakeFulcrum {
         });
         self.state.lock().unwrap().thread_socket_paths[thread_id].clone()
     }
-}
-
-pub(crate) fn bind_unix_listener(path: &Path, backlog: i32) -> UnixListener {
-    use std::os::fd::FromRawFd;
-    use std::os::unix::ffi::OsStrExt;
-    let bytes = path.as_os_str().as_bytes();
-    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
-    for (dst, &src) in addr.sun_path.iter_mut().zip(bytes.iter()) {
-        *dst = src as libc::c_char;
-    }
-    let fd = unsafe {
-        libc::socket(
-            libc::AF_UNIX,
-            libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
-            0,
-        )
-    };
-    assert!(fd >= 0, "socket failed");
-    let addr_len = (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t;
-    let rc = unsafe { libc::bind(fd, std::ptr::from_ref(&addr).cast(), addr_len) };
-    assert_eq!(rc, 0, "bind failed: {}", std::io::Error::last_os_error());
-    let rc = unsafe { libc::listen(fd, backlog) };
-    assert_eq!(rc, 0, "listen failed: {}", std::io::Error::last_os_error());
-    unsafe { UnixListener::from_raw_fd(fd) }
-}
-
-pub(crate) fn fill_unix_accept_queue(path: &Path) -> Vec<std::os::fd::OwnedFd> {
-    use std::os::fd::FromRawFd;
-    use std::os::unix::ffi::OsStrExt;
-    let bytes = path.as_os_str().as_bytes();
-    let mut addr: libc::sockaddr_un = unsafe { std::mem::zeroed() };
-    addr.sun_family = libc::AF_UNIX as libc::sa_family_t;
-    for (dst, &src) in addr.sun_path.iter_mut().zip(bytes.iter()) {
-        *dst = src as libc::c_char;
-    }
-    let addr_len = (std::mem::offset_of!(libc::sockaddr_un, sun_path) + bytes.len() + 1) as libc::socklen_t;
-    let mut held = Vec::new();
-    for _ in 0..64 {
-        let fd = unsafe {
-            libc::socket(
-                libc::AF_UNIX,
-                libc::SOCK_STREAM | libc::SOCK_NONBLOCK | libc::SOCK_CLOEXEC,
-                0,
-            )
-        };
-        assert!(fd >= 0);
-        let rc = unsafe { libc::connect(fd, std::ptr::from_ref(&addr).cast(), addr_len) };
-        if rc == 0 {
-            held.push(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) });
-        } else {
-            let err = std::io::Error::last_os_error();
-            unsafe { libc::close(fd) };
-            assert_eq!(
-                err.kind(),
-                std::io::ErrorKind::WouldBlock,
-                "expected WouldBlock once accept queue is full, got {err}"
-            );
-            break;
-        }
-    }
-    assert!(!held.is_empty(), "must have filled at least one queued connection");
-    held
 }
 
 impl Drop for FakeFulcrum {
@@ -390,8 +308,7 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
     let mut sent_windows: HashMap<String, FakeWindow> = HashMap::new();
     let mut thread_workers: Vec<JoinHandle<()>> = Vec::new();
     let mut next_sock_num: u64 = 1;
-    // Held open so a thread socket's accept queue stays full.
-    let mut filled_queues: Vec<std::os::fd::OwnedFd> = Vec::new();
+    let mut filled_queues = Vec::new();
 
     while !state.lock().unwrap().stop {
         if state.lock().unwrap().stall_manager {
@@ -475,24 +392,20 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
                             let sock_path = thread_dir.join(format!("t-{next_sock_num}"));
                             next_sock_num += 1;
                             let _ = std::fs::remove_file(&sock_path);
-                            let tlistener = if state.lock().unwrap().small_thread_backlog {
-                                bind_unix_listener(&sock_path, 1)
-                            } else {
-                                let l = UnixListener::bind(&sock_path).unwrap();
-                                l.set_nonblocking(true).unwrap();
-                                l
-                            };
                             if state.lock().unwrap().fill_new_thread_queues {
-                                filled_queues.extend(fill_unix_accept_queue(&sock_path));
+                                filled_queues.push(super::full_socket::bind(&sock_path));
+                            } else {
+                                let listener = UnixListener::bind(&sock_path).unwrap();
+                                listener.set_nonblocking(true).unwrap();
+                                let st = Arc::clone(&state);
+                                let tid = thread_id.clone();
+                                thread_workers.push(std::thread::spawn(move || serve_thread_socket(listener, tid, st)));
                             }
                             state
                                 .lock()
                                 .unwrap()
                                 .thread_socket_paths
-                                .insert(thread_id.clone(), sock_path.clone());
-                            let st = Arc::clone(&state);
-                            let tid = thread_id.clone();
-                            thread_workers.push(std::thread::spawn(move || serve_thread_socket(tlistener, tid, st)));
+                                .insert(thread_id, sock_path.clone());
                             wl_send(
                                 &mut conn,
                                 sock_obj,
@@ -541,10 +454,6 @@ pub(crate) fn serve_manager_conn(stream: UnixStream, thread_dir: PathBuf, state:
 pub(crate) fn serve_thread_socket(listener: UnixListener, thread_id: String, state: Arc<Mutex<FakeFulcrumState>>) {
     let mut conns: Vec<JoinHandle<()>> = Vec::new();
     while !state.lock().unwrap().stop {
-        if state.lock().unwrap().pause_thread_accept {
-            std::thread::sleep(Duration::from_millis(5));
-            continue;
-        }
         match listener.accept() {
             Ok((stream, _)) => {
                 let st = Arc::clone(&state);

@@ -3,7 +3,7 @@
 
 #[expect(
     unsafe_code,
-    reason = "test helpers signal the processes they start, read the uid, and bind and fill a Unix socket through libc"
+    reason = "test helpers signal the processes they start and read the uid through libc"
 )]
 mod common;
 

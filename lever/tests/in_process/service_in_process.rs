@@ -1559,10 +1559,10 @@ struct FakeFulcrum {
 
 impl FakeFulcrum {
     fn start(dir: &std::path::Path, initial: serde_json::Value) -> Self {
-        Self::start_at(dir.join("fulcrum-wl"), initial)
+        Self::start_at(dir.join("fulcrum-wl"), initial, None)
     }
 
-    fn start_at(sock: PathBuf, initial: serde_json::Value) -> Self {
+    fn start_at(sock: PathBuf, initial: serde_json::Value, thread_socket: Option<PathBuf>) -> Self {
         use fulcrum_wire::protocol::{
             crowbar_agent_v1::{crowbar_agent_context_v1, crowbar_agent_manager_v1, crowbar_thread_socket_v1},
             wayland::{wl_callback, wl_display, wl_registry},
@@ -1705,9 +1705,12 @@ impl FakeFulcrum {
                                     crowbar_agent_manager_v1::Request::decode(msg.header.opcode, &mut reader)
                                 {
                                     next_sock += 1;
-                                    let sp = threads_dir.join(format!("t-{next_sock}"));
-                                    let _ = std::fs::remove_file(&sp);
-                                    let _ = UnixListener::bind(&sp);
+                                    let sp = thread_socket.clone().unwrap_or_else(|| {
+                                        let sp = threads_dir.join(format!("t-{next_sock}"));
+                                        let _ = std::fs::remove_file(&sp);
+                                        let _ = UnixListener::bind(&sp);
+                                        sp
+                                    });
                                     fake_wl_send(
                                         &mut conn,
                                         id.0,
@@ -6472,7 +6475,7 @@ fn lever_proactively_reconnects_to_fulcrum_after_boot_startup_race() {
         "disconnected Fulcrum client must schedule a bounded reconnect wake, got {wait_ms}"
     );
 
-    let fulcrum = FakeFulcrum::start_at(sock.clone(), enriched_snapshot_a());
+    let fulcrum = FakeFulcrum::start_at(sock.clone(), enriched_snapshot_a(), None);
 
     let status = svc.handle_request(1, false, false, &json!({ "op": "status" }), &mut log);
     assert_eq!(status.reply.unwrap()["reply"], "status");
@@ -11775,6 +11778,64 @@ fn prompt_completion_cancels_parked_in_turn_wait() {
         "wait must already be removed after prompt completion"
     );
 
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn stop_preempts_draw_wait_while_thread_socket_accept_queue_is_full() {
+    let dir = TempDir::new();
+    let path = dir.0.join("full");
+    let _full = common::full_socket::bind(&path);
+    let fulcrum = FakeFulcrum::start_at(dir.0.join("fulcrum-wl"), enriched_snapshot_a(), Some(path));
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let sent = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({ "op": "send", "text": "wait for a draw" }),
+        &mut log,
+    );
+    let tid = sent.reply.unwrap()["thread"].as_str().unwrap().to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &tid, "s-1", "ask-first");
+
+    let (auth, session) = mcp_credentials(&handle, &tid);
+    let start = std::time::Instant::now();
+    let wait = svc.handle_request(
+        77,
+        false,
+        true,
+        &json!({
+            "op": "mcp-call", "auth": auth, "session": session, "tool": "wait",
+            "arguments": { "id": "0x1", "wait_ms": 5000 }
+        }),
+        &mut log,
+    );
+    assert!(wait.reply.is_none() && wait.broadcasts.is_empty());
+    assert!((0..=25).contains(&svc.poll_timeout_ms()));
+    let stop = svc.handle_request(1, true, false, &json!({ "op": "stop", "thread": tid }), &mut log);
+    assert_eq!(stop.reply.unwrap()["reply"], "ok");
+    let reply = svc.take_peer_replies().into_iter().find(|r| r.peer_id == 77).unwrap();
+    assert_eq!(reply.message["ok"], false);
+    assert_eq!(reply.message["text"], "This turn was stopped.");
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::CancelSession { session_id } if session_id == "s-1"))
+    );
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: tid.clone(),
+        turn: 1,
+        outcome: TurnOutcome::Stopped,
+    });
+    let ended = svc.on_harness_readable(&mut log);
+    assert!(
+        ended
+            .broadcasts
+            .iter()
+            .any(|b| b.message["thread"] == tid && b.message["turn"] == 1 && b.message["event"] == "stopped")
+    );
+    assert!(start.elapsed() < Duration::from_secs(2));
     svc.shutdown(&mut log).unwrap();
 }
 
