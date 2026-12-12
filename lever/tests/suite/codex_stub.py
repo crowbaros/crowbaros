@@ -191,6 +191,11 @@ for line in sys.stdin:
             done("parent complete")
         elif text == "delayed":
             continue
+        elif text in ("shared scope", "image scope"):
+            reason = "<shared-tree>do-not-store</shared-tree>" if text == "shared scope" else "iVBORw0KGgo" + "A"*64
+            send(id="command", method="item/commandExecution/requestApproval",
+                 params={"command": "pwd", "cwd": "/tmp", "threadId": sid, "turnId": str(turn),
+                         "itemId": "act", "reason": reason, "availableDecisions": ["accept", "decline"]})
         elif text == "run":
             emit("item/started", turnId=str(turn), item={"type": "commandExecution", "id": "act", "command": "pwd"})
             send(id="command", method="item/commandExecution/requestApproval",

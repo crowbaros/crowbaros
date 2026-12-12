@@ -431,7 +431,7 @@ impl Service {
                     };
                 let detail = arguments.to_string();
                 if detail.len() > 16384
-                    || fulcrum::strip_share_fences(&detail) != detail
+                    || !super::requests::can_record_scope(&detail)
                     || self.mcp.confirmations.contains_key(&peer_id)
                 {
                     return mcp_error("The action cannot be shown for confirmation.");

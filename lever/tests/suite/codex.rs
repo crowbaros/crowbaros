@@ -584,6 +584,22 @@ fn switching_models_refreshes_fast_before_the_next_turn_without_waiting_on_limit
 }
 
 #[test]
+fn approval_requires_a_scope_that_can_be_shown_in_full() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    for prompt in ["shared scope", "image scope"] {
+        let (tid, turn) = send(&mut peer, None, prompt);
+        let events = turn_events(&mut peer, &tid, turn);
+        assert_eq!(text_of(&events), "decline");
+        assert!(!events.iter().any(|e| e["event"] == "request"));
+        let record = resume(&mut peer, &tid).to_string();
+        assert!(record.contains("could not show in full"));
+        assert!(!record.contains("do-not-store") && !record.contains("iVBORw0KGgo"));
+    }
+}
+
+#[test]
 fn shared_tool_arguments_never_enter_confirmation_history() {
     let dir = TempDir::new();
     let lever = start(&dir.0);

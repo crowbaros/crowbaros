@@ -21,6 +21,10 @@ pub(super) struct RecordedRequest<'a> {
     pub(super) questions: &'a [RequestQuestion],
 }
 
+pub(super) fn can_record_scope(text: &str) -> bool {
+    !crate::store::contains_base64_png_payload(text) && crate::fulcrum::strip_share_fences(text) == text
+}
+
 impl Service {
     pub(super) fn handle_answer(
         &mut self,
@@ -160,6 +164,24 @@ impl Service {
             if let Some(harness) = self.thread_harness_mut(thread_id) {
                 harness.answer_permission(handle, None);
             }
+            return effects;
+        }
+        if !can_record_scope(title)
+            || detail.is_some_and(|s| !can_record_scope(s))
+            || path.is_some_and(|s| !can_record_scope(s))
+            || !can_record_scope(&serde_json::json!([questions, answers]).to_string())
+        {
+            if let Some(harness) = self.thread_harness_mut(thread_id) {
+                harness.answer_permission(handle, None);
+            }
+            effects.broadcasts.extend(self.record().note(
+                thread_id,
+                turn,
+                "{}",
+                "Lever declined a request it could not show in full. Continue in the harness.",
+                false,
+                log,
+            ));
             return effects;
         }
         let (recorded_turn, subagent_id, act) = if let Some(child_sid) = harness_subagent_id {
