@@ -263,6 +263,80 @@ fn access_tightens_live_then_blocks_a_wider_resume_before_opening_the_session() 
 }
 
 #[test]
+fn a_harness_mode_and_a_read_only_sandbox_cannot_stand_in_for_each_other() {
+    let dir = TempDir::new();
+    let instances = [
+        ("opencode", "2.4.5"),
+        ("claude-code", "2.1.345"),
+        ("antigravity", "1.5.28"),
+        ("acp", "1.0.0"),
+    ]
+    .map(|(kind, version)| {
+        json!({
+            "id":format!("test-{kind}"),"kind":kind,"name":kind,"enabled":true,
+            "program":crate::common::stub_bin(),"config_dir":dir.0.join(kind),
+            "env":{"STUB_VERSION":version}
+        })
+    });
+    let lever = start_with_instances(&dir.0, instances.to_vec());
+    let mut peer = handshake(&lever.person);
+    for instance in instances {
+        let refused = call(
+            &mut peer,
+            json!({"op":"send","instance":instance["id"],"mode":"read-only","text":"Review the change"}),
+        );
+        assert_eq!(refused["code"], "invalid-mode", "{}: {refused}", instance["kind"]);
+    }
+    let refused = call(
+        &mut peer,
+        json!({"op":"send","instance":"fixture","mode":"plan","text":"Review the change"}),
+    );
+    assert_eq!(refused["code"], "invalid-mode", "{refused}");
+    assert_eq!(call(&mut peer, json!({"op":"list"}))["threads"], json!([]));
+    assert!(!dir.0.join("opened").exists());
+}
+
+#[test]
+fn a_fresh_read_only_session_must_confirm_its_folder_and_restrictions_before_the_prompt() {
+    for fault in [
+        None,
+        Some("extra-root"),
+        Some("extra-network"),
+        Some("writable"),
+        Some("other-folder"),
+        Some("other-reviewer"),
+    ] {
+        let dir = TempDir::new();
+        std::fs::write(dir.0.join("full"), "").unwrap();
+        if let Some(fault) = fault {
+            std::fs::write(dir.0.join(fault), "").unwrap();
+        }
+        let lever = start(&dir.0);
+        let mut peer = handshake(&lever.person);
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","instance":"fixture","mode":"read-only","model":"fixture",
+            "effort":"high","cwd":"/tmp","text":"Review the change"}),
+        );
+        assert_eq!(sent["reply"], "sent", "{fault:?}: {sent}");
+        let tid = sent["thread"].as_str().unwrap();
+        let events = turn_events(&mut peer, tid, 1);
+        assert_eq!(std::fs::read_to_string(dir.0.join("opened")).unwrap(), "read-only");
+        let Some(fault) = fault else {
+            assert_eq!(
+                std::fs::read_to_string(dir.0.join("access")).unwrap(),
+                "readOnly/on-request"
+            );
+            assert_eq!(text_of(&events), "answered");
+            continue;
+        };
+        assert!(!dir.0.join("access").exists(), "{fault}");
+        assert_eq!(events.last().unwrap()["event"], "failed", "{fault}: {events:?}");
+        assert_eq!(resume(&mut peer, tid)["mode"], "choose-access");
+    }
+}
+
+#[test]
 fn moves_between_different_access_policies_wait_for_a_persons_choice_in_both_directions() {
     let dir = TempDir::new();
     let script = dir.0.join("acp.json");
