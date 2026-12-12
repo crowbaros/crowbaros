@@ -2,6 +2,9 @@ use crowbar_protocol::lever::{AccessMode, CONFIGURED_ACCESS, Review, WriteScope}
 use serde::Deserialize;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
+
+const SCOPE_CHANGED: &str = "Codex returned different access. Check the folder policy and choose access again.";
 
 #[derive(Clone, Debug, Default, Deserialize)]
 struct Workspace {
@@ -59,6 +62,14 @@ fn reviewer(mode: AccessMode) -> &'static str {
     if mode.automatic { "auto_review" } else { "user" }
 }
 
+fn automatic_review(name: &str) -> Option<bool> {
+    match name {
+        "user" => Some(false),
+        "auto_review" | "guardian_subagent" => Some(true),
+        _ => None,
+    }
+}
+
 impl Requirements {
     fn permits(&self, mode: AccessMode) -> bool {
         let allows = |list: &Option<Vec<String>>, value: &str| {
@@ -66,12 +77,63 @@ impl Requirements {
         };
         allows(&self.allowed_sandbox_modes, sandbox(mode))
             && allows(&self.allowed_approval_policies, approval(mode))
-            && allows(&self.allowed_approvals_reviewers, reviewer(mode))
+            && self
+                .allowed_approvals_reviewers
+                .as_ref()
+                .is_none_or(|items| items.iter().any(|item| automatic_review(item) == Some(mode.automatic)))
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct EffectiveSandbox {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    network_access: bool,
+    #[serde(default)]
+    exclude_slash_tmp: bool,
+    #[serde(default)]
+    exclude_tmpdir_env_var: bool,
+    #[serde(default)]
+    writable_roots: Vec<String>,
+}
+
+impl EffectiveSandbox {
+    fn mode(&self, result: &Value) -> Option<AccessMode> {
+        let writes = match self.kind.as_str() {
+            "readOnly" if !self.network_access => WriteScope::ReadOnly,
+            "workspaceWrite" => WriteScope::Workspace,
+            "dangerFullAccess" => WriteScope::Unrestricted,
+            _ => return None,
+        };
+        if !self.writable_roots.is_empty()
+            || writes != WriteScope::Workspace && (self.exclude_slash_tmp || self.exclude_tmpdir_env_var)
+            || !result["activePermissionProfile"].is_null()
+        {
+            return None;
+        }
+        let review = match result["approvalPolicy"].as_str()? {
+            "never" => Review::Never,
+            "on-request" => Review::OnRequest,
+            "untrusted" => Review::Untrusted,
+            _ => return None,
+        };
+        let automatic = automatic_review(result["approvalsReviewer"].as_str()?)?;
+        Some(AccessMode {
+            writes,
+            review,
+            automatic,
+            network: writes == WriteScope::Unrestricted || self.network_access,
+            exclude_tmp: self.exclude_slash_tmp,
+            exclude_tmpdir: self.exclude_tmpdir_env_var,
+        })
     }
 }
 
 #[derive(Clone, Debug)]
 pub(super) struct Access {
+    cwd: String,
     configured: AccessMode,
     selected: AccessMode,
     requirements: Requirements,
@@ -97,11 +159,8 @@ impl Access {
             Some("on-request") | None => Review::OnRequest,
             _ => return Err("Codex uses a request policy Lever cannot verify. Continue in Codex.".into()),
         };
-        let automatic = match config.approvals_reviewer.as_deref() {
-            Some("user") | None => false,
-            Some("auto_review" | "guardian_subagent") => true,
-            _ => return Err("Codex uses a reviewer Lever cannot verify. Continue in Codex.".into()),
-        };
+        let automatic = automatic_review(config.approvals_reviewer.as_deref().unwrap_or("user"))
+            .ok_or("Codex uses a reviewer Lever cannot verify. Continue in Codex.")?;
         let workspace = config.sandbox_workspace_write.clone().unwrap_or_default();
         if !workspace.writable_roots.is_empty() {
             return Err("Codex allows writes in additional folders. Check these folders and continue in Codex.".into());
@@ -115,6 +174,7 @@ impl Access {
             exclude_tmpdir: writes == WriteScope::Workspace && workspace.exclude_tmpdir_env_var,
         };
         Ok(Self {
+            cwd: String::new(),
             configured,
             selected: configured,
             requirements: Requirements::default(),
@@ -123,12 +183,14 @@ impl Access {
     }
 
     pub(super) fn for_cwd(mut self, cwd: &str) -> Self {
-        let trust = self
-            .config
-            .projects
-            .as_ref()
-            .and_then(|p| p.get(cwd))
-            .and_then(|p| p.trust_level.as_deref());
+        cwd.clone_into(&mut self.cwd);
+        let trust = self.config.projects.as_ref().and_then(|projects| {
+            let project = projects.get(cwd).or_else(|| {
+                let root = Path::new(cwd).ancestors().find(|dir| dir.join(".git").exists())?;
+                projects.get(root.to_str()?)
+            })?;
+            project.trust_level.as_deref()
+        });
         if matches!(trust, Some("trusted" | "untrusted")) {
             if self.config.sandbox_mode.is_none() {
                 self.configured.writes = WriteScope::Workspace;
@@ -173,6 +235,9 @@ impl Access {
     }
 
     pub(super) fn select(&self, requested: &str, cwd: &str) -> Result<Self, String> {
+        if !Path::new(cwd).is_absolute() {
+            return Err("Choose an absolute working folder for Codex.".into());
+        }
         let mut next = self.clone().for_cwd(cwd);
         let invalid = "Choose access for this thread before continuing.";
         let selected = if requested == CONFIGURED_ACCESS {
@@ -229,13 +294,24 @@ impl Access {
         }
     }
 
-    fn apply_review(&self, params: &mut Value) {
+    pub(super) fn for_title(&self, cwd: &str) -> Result<Self, String> {
+        let mut title = self.select("choose:read-only", cwd)?;
+        title.selected.review = Review::Never;
+        if !self.requirements.permits(title.selected) {
+            return Err("Codex policy does not allow unattended titles.".into());
+        }
+        Ok(title)
+    }
+
+    fn apply_scope(&self, params: &mut Value) {
+        params["cwd"] = json!(self.cwd);
+        params["runtimeWorkspaceRoots"] = json!([self.cwd]);
         params["approvalPolicy"] = json!(approval(self.selected));
         params["approvalsReviewer"] = json!(reviewer(self.selected));
     }
 
     pub(super) fn apply_thread(&self, params: &mut Value) {
-        self.apply_review(params);
+        self.apply_scope(params);
         params["sandbox"] = json!(sandbox(self.selected));
         if self.selected.writes == WriteScope::Workspace {
             params["config"]["sandbox_workspace_write"] = json!({
@@ -248,29 +324,47 @@ impl Access {
     }
 
     pub(super) fn apply_turn(&self, params: &mut Value) {
-        self.apply_review(params);
+        self.apply_scope(params);
         params["sandboxPolicy"] = self.policy();
     }
 
+    fn folder_matches(&self, report: &Value) -> bool {
+        report["cwd"] == self.cwd
+            && report["runtimeWorkspaceRoots"]
+                .as_array()
+                .is_some_and(|roots| roots.len() == 1 && roots[0] == self.cwd)
+    }
+
     pub(super) fn verify_thread(&self, result: &Value) -> Result<(), String> {
-        let effective = &result["sandbox"];
-        let expected = self.policy();
-        let bool_field = |k: &str| {
-            effective.get(k).map_or(Some(false), Value::as_bool) == Some(expected[k].as_bool().unwrap_or(false))
-        };
-        let valid = effective["type"] == expected["type"]
-            && result["approvalPolicy"] == approval(self.selected)
-            && result["approvalsReviewer"] == reviewer(self.selected)
-            && bool_field("networkAccess")
-            && bool_field("excludeSlashTmp")
-            && bool_field("excludeTmpdirEnvVar")
-            && effective
-                .get("writableRoots")
-                .is_none_or(|v| v.as_array().is_some_and(Vec::is_empty));
-        if !valid {
-            return Err("Codex returned different access. Check the folder policy and choose access again.".into());
+        let sandbox = EffectiveSandbox::deserialize(&result["sandbox"]).map_err(|_| SCOPE_CHANGED)?;
+        if !self.folder_matches(result)
+            || result["thread"]["cwd"] != self.cwd
+            || sandbox.mode(result) != Some(self.selected)
+        {
+            return Err(SCOPE_CHANGED.into());
         }
         Ok(())
+    }
+
+    pub(super) fn settings(&mut self, result: &Value, child: bool) -> Result<bool, String> {
+        let sandbox = EffectiveSandbox::deserialize(&result["sandboxPolicy"]).map_err(|_| SCOPE_CHANGED)?;
+        let mode = sandbox.mode(result).ok_or(SCOPE_CHANGED)?;
+        let local = result["environments"]
+            .as_array()
+            .is_some_and(|env| env.len() == 1 && env[0]["environmentId"] == "local" && self.folder_matches(&env[0]));
+        if result["cwd"] != self.cwd
+            || !local
+            || result.get("runtimeWorkspaceRoots").is_some() && !self.folder_matches(result)
+            || !mode.within(self.selected)
+            || !self.requirements.permits(mode)
+        {
+            return Err(SCOPE_CHANGED.into());
+        }
+        if child || self.selected == mode {
+            return Ok(false);
+        }
+        self.selected = mode;
+        Ok(true)
     }
 }
 
@@ -295,6 +389,28 @@ mod tests {
     }
 
     #[test]
+    fn automatic_reviewer_aliases_match_both_policy_and_effective_settings() {
+        for reviewer in ["auto_review", "guardian_subagent"] {
+            let mut access = Access::read(&json!({"config":{"approvals_reviewer":reviewer}}))
+                .unwrap()
+                .for_cwd("/work");
+            access
+                .limit(&json!({"requirements":{"allowedApprovalsReviewers":[reviewer]}}))
+                .unwrap();
+            assert_eq!(access.modes(), ["read-only+automatic"]);
+            let selected = access.select("configured", "/work").unwrap();
+            let mut result = json!({"thread":{"cwd":"/work"}});
+            selected.apply_thread(&mut result);
+            assert_eq!(result["approvalsReviewer"], "auto_review");
+            result["sandbox"] = json!({"type":"readOnly"});
+            result["approvalsReviewer"] = json!(reviewer);
+            selected.verify_thread(&result).unwrap();
+            result["approvalsReviewer"] = json!("user");
+            assert!(selected.verify_thread(&result).is_err());
+        }
+    }
+
+    #[test]
     fn continuation_applies_tighter_config_but_never_widens() {
         let full =
             Access::read(&json!({"config":{"sandbox_mode":"danger-full-access","approval_policy":"never"}})).unwrap();
@@ -311,13 +427,17 @@ mod tests {
     fn policy_is_applied_before_resume_and_checked_before_a_prompt() {
         let access = Access::read(&json!({"config":{"sandbox_mode":"workspace-write",
             "sandbox_workspace_write":{"exclude_slash_tmp":true}}}))
-        .unwrap();
-        let mut params = json!({});
+        .unwrap()
+        .for_cwd("/work");
+        let mut params = json!({"thread":{"cwd":"/work"}});
         access.apply_thread(&mut params);
         assert_eq!(params["sandbox"], "workspace-write");
+        assert_eq!(params["runtimeWorkspaceRoots"], json!(["/work"]));
         assert_eq!(params["config"]["sandbox_workspace_write"]["exclude_slash_tmp"], true);
         let mut turn = json!({});
         access.apply_turn(&mut turn);
+        assert_eq!(turn["runtimeWorkspaceRoots"], json!(["/work"]));
+        assert_eq!(turn["cwd"], "/work");
         params["sandbox"] = turn["sandboxPolicy"].clone();
         access.verify_thread(&params).unwrap();
         params["sandbox"].as_object_mut().unwrap().remove("excludeSlashTmp");
@@ -328,5 +448,84 @@ mod tests {
         params["sandbox"]["networkAccess"] = json!(false);
         params["sandbox"]["writableRoots"] = json!(["/other"]);
         assert!(access.verify_thread(&params).is_err());
+    }
+
+    #[test]
+    fn project_trust_applies_at_the_git_root_but_not_just_any_ancestor() {
+        let root = std::env::temp_dir().join(format!("lever-trust-{}", crate::sys::random_hex(8)));
+        let child = root.join("subfolder");
+        let path = child.to_str().unwrap();
+        std::fs::create_dir_all(&child).unwrap();
+        let mut config = json!({"config":{"projects":{}}});
+        config["config"]["projects"][root.to_str().unwrap()] = json!({"trust_level":"trusted"});
+        let here = || Access::read(&config).unwrap().for_cwd(path).id();
+        assert_eq!(here(), "read-only");
+        std::fs::create_dir(root.join(".git")).unwrap();
+        assert_eq!(here(), "workspace-write");
+        config["config"]["projects"][root.to_str().unwrap()] = json!({"trust_level":"untrusted"});
+        assert_eq!(
+            Access::read(&config).unwrap().for_cwd(path).id(),
+            "workspace-write+untrusted"
+        );
+        config["config"]["projects"][root.to_str().unwrap()] = json!({"trust_level":"trusted"});
+        config["config"]["projects"][path] = json!({"trust_level":"untrusted"});
+        assert_eq!(
+            Access::read(&config).unwrap().for_cwd(path).id(),
+            "workspace-write+untrusted"
+        );
+        std::fs::remove_dir_all(root).unwrap();
+    }
+
+    #[test]
+    fn the_reported_folder_roots_and_profile_must_match_the_request() {
+        let access = Access::read(&json!({"config":{}})).unwrap().for_cwd("/work");
+        let correct = json!({"cwd":"/work","thread":{"cwd":"/work"},"runtimeWorkspaceRoots":["/work"],
+            "approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":{"type":"readOnly"}});
+        access.verify_thread(&correct).unwrap();
+        for (key, value) in [
+            ("cwd", json!("/other")),
+            ("thread", json!({"cwd":"/other"})),
+            ("runtimeWorkspaceRoots", json!(["/work", "/other"])),
+            ("runtimeWorkspaceRoots", json!([])),
+            ("runtimeWorkspaceRoots", Value::Null),
+            ("activePermissionProfile", json!({"id":"custom","extends":":read-only"})),
+        ] {
+            let mut result = correct.clone();
+            result[key] = value;
+            assert!(access.verify_thread(&result).is_err());
+        }
+    }
+
+    #[test]
+    fn live_settings_only_tighten_the_verified_local_scope() {
+        let mut access =
+            Access::read(&json!({"config":{"sandbox_mode":"danger-full-access","approval_policy":"never"}}))
+                .unwrap()
+                .for_cwd("/work");
+        let settings = json!({"cwd":"/work","approvalPolicy":"on-request","approvalsReviewer":"user",
+            "sandboxPolicy":{"type":"readOnly"},"environments":[{"cwd":"/work","environmentId":"local","runtimeWorkspaceRoots":["/work"]}]});
+        assert!(!access.settings(&settings, true).unwrap());
+        assert_eq!(access.id(), "unrestricted");
+        assert!(access.settings(&settings, false).unwrap());
+        assert_eq!(access.id(), "read-only");
+        assert!(!access.settings(&settings, false).unwrap());
+        for (key, value) in [
+            ("cwd", json!("/other")),
+            ("sandboxPolicy", json!({"type":"workspaceWrite"})),
+            ("activePermissionProfile", json!({"id":"other"})),
+            (
+                "environments",
+                json!([{"cwd":"/work","environmentId":"other","runtimeWorkspaceRoots":["/work"]}]),
+            ),
+            (
+                "environments",
+                json!([{"cwd":"/work","environmentId":"local","runtimeWorkspaceRoots":["/work","/other"]}]),
+            ),
+        ] {
+            let mut changed = settings.clone();
+            changed[key] = value;
+            assert!(access.settings(&changed, false).is_err());
+            assert_eq!(access.id(), "read-only");
+        }
     }
 }

@@ -364,12 +364,12 @@ fn discovered_threads_import_history_atomically_and_track_ignored_sessions() {
 
     assert!(
         store
-            .update_discovered_thread("t-ext1", Some("Terminal chat"), 98)
+            .update_discovered_thread("t-ext1", Some("Terminal chat"), 98, false)
             .unwrap()
     );
     assert!(
         !store
-            .update_discovered_thread("t-ext1", Some("Terminal chat"), 97)
+            .update_discovered_thread("t-ext1", Some("Terminal chat"), 97, false)
             .unwrap()
     );
 
@@ -994,7 +994,7 @@ fn sqlite_redacts_json_escaped_wrapped_pngs_in_notes_and_harness_titles() {
         )
         .unwrap();
     store
-        .update_discovered_thread("t-r3-disc", Some(&format!("disc-upd {png_lit_escaped}")), 111)
+        .update_discovered_thread("t-r3-disc", Some(&format!("disc-upd {png_lit_escaped}")), 111, false)
         .unwrap();
 
     store.close().unwrap();
@@ -1219,7 +1219,7 @@ fn effective_access_survives_restart_and_a_new_choice_replaces_the_ceiling() {
     let store = Store::open(&db, 1).unwrap();
     let turn = begin_thread(&store, "t-access", "Access");
     store
-        .set_effective_access("t-access", turn, "read-only", "workspace-write", "/tmp")
+        .set_effective_access("t-access", Some(turn), "read-only", "workspace-write", "/tmp")
         .unwrap();
     store.close().unwrap();
     let store = Store::open(&db, 2).unwrap();
@@ -1230,6 +1230,12 @@ fn effective_access_survives_restart_and_a_new_choice_replaces_the_ceiling() {
         store.access_config("t-access").unwrap(),
         Some(("workspace-write".into(), "/tmp".into()))
     );
+    store
+        .set_effective_access("t-access", None, "choose-access", "workspace-write", "/tmp")
+        .unwrap();
+    let thread = store.get_thread("t-access").unwrap().unwrap();
+    assert_eq!(thread.mode, "choose-access");
+    assert_eq!(thread.turns[0].mode.as_deref(), Some("read-only"));
     store.set_thread_mode("t-access", "workspace-write", 3).unwrap();
     assert_eq!(store.access_config("t-access").unwrap(), None);
     store.close().unwrap();
