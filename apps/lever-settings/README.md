@@ -56,9 +56,13 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   keyring through Lever (never `lever.json`), display only **Set in keyring**,
   **Not set**, or **Locked** (never the value), and delete their keyring entry
   when removed or when their instance is removed or reset.
-- **Install**: a Claude Code instance whose program is not installed, at the
-  `~/.local/bin/claude` the `claude-code` recipe puts it, has **Install** in
-  place of Sign in. It asks the `vendor-apps show` action where the recipe
+- **Codex** starts off. Choose its installed program or install it, then
+  use **Sign in** to open Codex's login. Choose separate config folders
+  for personal and work accounts. Each is that instance's `CODEX_HOME`.
+  A new thread follows the instance and project settings, including Full
+  access if configured, unless you pick a Codex mode.
+- **Install** is available for missing Claude Code and Codex programs at
+  their recipes' default paths, `~/.local/bin/claude` and `~/.local/bin/codex`. It asks the `vendor-apps show` action where the recipe
   downloads from and names that in a confirm. Once confirmed, it calls the
   `vendor-apps install` action
   on a thread of its own, as the person, with no ask, and shows its latest

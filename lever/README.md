@@ -115,15 +115,18 @@ with `inotify`.
 Harness instances are never passed on Lever's command line.
 
 - **Fresh-install defaults.** When the settings file does not exist, Lever
-  starts with two built-in instances: OpenCode (`id: "opencode"`,
-  `kind: "opencode"`, `/usr/local/bin/opencode` with `["acp"]`, on) and
+  starts with three built-in instances: OpenCode (`id: "opencode"`,
+  `kind: "opencode"`, `/usr/local/bin/opencode` with `["acp"]`, on),
   Claude Code (`id: "claude-code"`, `kind: "claude-code"`,
-  `~/.local/bin/claude`, listed and off). Built-in instances can be edited,
+  `~/.local/bin/claude`, listed and off) and Codex
+  (`kind: "codex"`, `~/.local/bin/codex`, listed and off). An upgrade
+  keeps existing instance IDs, even when one already uses `codex`. Built-in instances can be edited,
   switched off, or reset to defaults, and can never be removed.
 - **Kinds.** Lever runs `opencode` (OpenCode over ACP with its
   config/discovery extensions, in [`src/opencode/`](src/opencode/mod.rs)),
   `claude-code` (Claude Code over its native `stream-json` stdio protocol in
   [`src/claude/`](src/claude/mod.rs)),
+  `codex` (native app-server over stdio in [`src/codex/`](src/codex/mod.rs)),
   and `acp` (any generic ACP v1 command, in [`src/acp/`](src/acp/mod.rs)).
   Each adapter owns a `HARNESS_SPEC` (`HarnessKindSpec` in
   [`src/harness.rs`](src/harness.rs)) describing its defaults, sign-in and
@@ -133,6 +136,27 @@ Harness instances are never passed on Lever's command line.
   (`describe`, `ALL_HARNESS_SPECS`), while Lever's core asks that description
   and names no kind or adapter module. Adding a kind takes an adapter module
   with its `HARNESS_SPEC` and registering it in `src/factory.rs`.
+- **Codex.** Use Codex CLI 0.177.x. The protocol and experimental features
+  were checked against 0.177.1 and its generated app-server schemas. Update
+  the program selected in Lever Settings and use **Check again** if it is
+  incompatible. OpenCode remains the only harness installed with Base.
+  Pick a separate config folder for each account. Lever uses that home for
+  login, readiness checks, history, skills and turns. Codex owns credentials.
+  A Model list alone does not prove that the account is ready.
+- **Access in Codex.** New threads use the instance and folder configuration,
+  including configured Full access, unless the person sets a Codex default
+  or picks a mode for that thread. Read only can run commands. Look at the
+  mode's description for network access, writable folders and approval rules.
+  Lever checks the policy before loading the session and again before each
+  prompt. A policy that cannot be verified, such as extra writable roots or
+  a custom permission profile, may require continuing directly in Codex.
+  Finish private questions there too. Lever records ordinary answers.
+- **Terminal sessions.** Enabled instances list top-level Codex CLI sessions
+  for the current account. Opening one reads its history without loading it
+  for work. Close a competing writer and choose access before continuing.
+  If a session is missing, verify the account before accepting a new session
+  with history. Archiving hides a thread. Deleting its Lever record leaves
+  the native Codex history in place.
 - **Multiple instances and OpenCode isolation.** Several instances — including
   several of the same kind — run concurrently. For an OpenCode instance given
   its own `config_dir`, Lever sets `OPENCODE_CONFIG_DIR=<config_dir>` along
@@ -185,8 +209,8 @@ Harness instances are never passed on Lever's command line.
     touching the old harness process; picking the original `session_instance`
     cancels the pending move and restores the pre-move mode and effort with no
     session loss or move record.
-  - Mode reconciliation tightens unsupported modes to `ask-first` (including
-    generic `acp` instances with no modes) and never loosens; effort is kept if
+  - When Lever cannot establish that a move keeps or tightens access, the
+    person must choose access. Effort is kept if
     supported, cleared if unsupported, or held tentatively while a background
     effort probe runs.
   - On the next turn (from the person or a wait), Lever stops the old harness
@@ -194,8 +218,7 @@ Harness instances are never passed on Lever's command line.
     sessions, MCP tokens, thread commands) while keeping `cwd`, shares, waits,
     and the Agent's workspace intact. Instances sharing a per-adapter
     `continuation_key` resume the same session ID directly without handoff
-    (falling back to a fresh session with handoff if resume fails or starts
-    afresh); non-shared moves retire the old session (recording its
+    when possible. Codex requires a choice before recovery. Non-shared moves retire the old session (recording its
     `continuation_key` so peer-group discovery never re-lists it, even after the
     old instance is removed) and start a fresh session with a 64 KiB
     `<thread-history>` handoff (deferred past harness slash commands and
