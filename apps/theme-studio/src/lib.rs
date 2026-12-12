@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_actions::appearance::AppearancePaths;
-use crowbar_theme::{ActiveTheme, Appearance, ThemeStore, extract, images};
+use crowbar_theme::{ActiveTheme, Appearance, ThemeStore, extract, images, review};
+use std::fmt::Write as _;
 use std::path::PathBuf;
 
 /// Applies the theme `id` of `store` with one of its backgrounds or, with none
@@ -14,6 +15,28 @@ pub fn apply_theme(store: &ThemeStore, id: &str, background: Option<&str>) -> Re
 /// appearance actions' library.
 pub fn cycle_background(store: &ThemeStore) -> Result<ActiveTheme, String> {
     crowbar_actions::appearance::cycle_background(&AppearancePaths::from(store))
+}
+
+/// Report contrast gaps for the same synthetic scenes as the window, without opening a theme store.
+pub fn review_report() -> String {
+    let mut report = format!(
+        "Automated contrast checks · {} sample scenes · visual review still required",
+        review::SCENES.len()
+    );
+    for (name, colors) in review::variants() {
+        let checks = review::checks(&colors);
+        let failures = checks.iter().filter(|pair| !pair.passes()).collect::<Vec<_>>();
+        let _ = write!(
+            report,
+            "\n\n{name} · {} of {} pairs below target",
+            failures.len(),
+            checks.len()
+        );
+        for pair in failures {
+            let _ = write!(report, "\n  {pair}");
+        }
+    }
+    report
 }
 
 /// Headless commands use the same store and bounded image pipeline as the UI.
@@ -37,7 +60,7 @@ pub fn command(args: &[String], store: &ThemeStore) -> Result<String, String> {
             let theme = store.save_custom_theme(&args[2], extract::palette_from_accent(candidates[0], appearance), appearance, &backgrounds)?;
             Ok(format!("Saved {}", theme.id))
         }
-        _ => Err("Usage: --list-themes | --apply-theme ID [BACKGROUND] | --cycle-background | --extract IMAGE NAME dark|light [BACKGROUND ...]".into()),
+        _ => Err("Usage: --review-themes | --list-themes | --apply-theme ID [BACKGROUND] | --cycle-background | --extract IMAGE NAME dark|light [BACKGROUND ...]".into()),
     }
 }
 

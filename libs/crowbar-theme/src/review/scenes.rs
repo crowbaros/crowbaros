@@ -20,6 +20,7 @@ pub enum Sample {
     Focused(&'static str),
     Status(Status, &'static str),
     Code(&'static [(Syntax, &'static str)]),
+    ActiveCode(&'static [(Syntax, &'static str)]),
     Terminal(&'static str),
     TerminalSelection(&'static str),
     Ansi,
@@ -46,7 +47,7 @@ use Syntax::{Comment, Keyword, Literal, Number, Plain, Punctuation};
 
 pub const NOTIFICATION: &str = "Export complete";
 
-/// Fixed review content. The samples carry no paths, clock, desktop state or thread records.
+/// Fixed content independent of the person's files, clock, windows and threads.
 pub const SCENES: &[Scene] = &[
     scene(
         "Files",
@@ -61,7 +62,7 @@ pub const SCENES: &[Scene] = &[
     ),
     scene(
         "Editor",
-        Inactive,
+        Active,
         &[
             Muted("harbor.rs  ·  Unsaved"),
             Code(&[(Comment, "// First reading after sunrise")]),
@@ -72,7 +73,7 @@ pub const SCENES: &[Scene] = &[
                 (Literal, "\"North pier\""),
                 (Punctuation, ";"),
             ]),
-            Code(&[
+            ActiveCode(&[
                 (Keyword, "let "),
                 (Plain, "depth"),
                 (Punctuation, " = "),
@@ -84,7 +85,7 @@ pub const SCENES: &[Scene] = &[
     ),
     scene(
         "Terminal",
-        Active,
+        Inactive,
         &[
             Terminal("$ wc -l readings.csv"),
             TerminalSelection("128 readings.csv"),

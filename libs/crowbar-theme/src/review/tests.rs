@@ -44,7 +44,7 @@ fn the_same_fixed_workspace_covers_the_apps_shell_and_interaction_states() {
     let source: Vec<String> = rows
         .iter()
         .filter_map(|row| match row {
-            Sample::Code(tokens) => Some(tokens.iter().map(|(_, word)| *word).collect()),
+            Sample::Code(tokens) | Sample::ActiveCode(tokens) => Some(tokens.iter().map(|(_, word)| *word).collect()),
             _ => None,
         })
         .collect();
@@ -95,10 +95,18 @@ fn every_variant_measures_text_edges_selection_status_and_code_on_their_actual_g
                 *pair(&results, "Control boundary", ground),
                 Contrast::edge("Control boundary", c.line, ground, bg)
             );
+            assert_eq!(
+                *pair(&results, "Filled control", ground),
+                Contrast::edge("Filled control", c.accent, ground, bg)
+            );
             let fill = mix(bg, c.focus, 36.0 / 255.0);
             assert_eq!(
                 *pair(&results, "Text", selected),
                 Contrast::text("Text", c.text, selected, fill)
+            );
+            assert_eq!(
+                *pair(&results, "Muted", selected),
+                Contrast::text("Muted", c.muted, selected, fill)
             );
             assert_eq!(
                 *pair(&results, "Outline", selected),
@@ -120,6 +128,10 @@ fn every_variant_measures_text_edges_selection_status_and_code_on_their_actual_g
             }
         }
         assert!(pair(&results, "Filled label", "accent").passes(), "{name}");
+        assert_eq!(
+            *pair(&results, "Meter", "track"),
+            Contrast::edge("Meter", c.focus, "track", c.line)
+        );
         assert!(pair(&results, "Selected text", "terminal selection").passes(), "{name}");
     }
 }
@@ -208,5 +220,12 @@ fn each_overlay_is_measured_after_compositing_and_falls_back_independently() {
         assert_eq!(blur.on_dark.background, mix(c.surface, c.surface_elevated, 0.5));
         assert!(contrast.instant && contrast.opaque);
         assert!(contrast.on_light.ratio() >= 21.0);
+        let combined = Conditions {
+            reduced_motion: true,
+            reduced_effects: true,
+            missing_blur: true,
+            high_contrast: true,
+        };
+        assert_eq!(combined.sample("High contrast", &c), contrast);
     }
 }

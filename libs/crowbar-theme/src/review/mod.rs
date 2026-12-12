@@ -221,7 +221,9 @@ pub fn checks(c: &ThemeColors) -> Vec<Contrast> {
             Contrast::text("Muted", c.muted, ground, background),
             Contrast::edge("Focus", c.focus, ground, background),
             Contrast::edge("Control boundary", c.line, ground, background),
+            Contrast::edge("Filled control", c.accent, ground, background),
             Contrast::text("Text", c.text, selected, fill),
+            Contrast::text("Muted", c.muted, selected, fill),
             Contrast::edge("Outline", c.focus, selected, fill),
         ]);
         let mut check_ink = |(role, color)| {
@@ -233,7 +235,7 @@ pub fn checks(c: &ThemeColors) -> Vec<Contrast> {
         for row in SCENES.iter().flat_map(|scene| scene.rows) {
             match row {
                 Sample::Status(status, _) => check_ink(status.ink(c)),
-                Sample::Code(tokens) if editor => {
+                Sample::Code(tokens) | Sample::ActiveCode(tokens) if editor => {
                     for (syntax, _) in *tokens {
                         check_ink(syntax.ink(c));
                     }
@@ -245,6 +247,7 @@ pub fn checks(c: &ThemeColors) -> Vec<Contrast> {
     results.extend([
         Contrast::text("Filled label", c.on_accent, "accent", c.accent),
         Contrast::edge("Filled focus", c.on_accent, "accent", c.accent),
+        Contrast::edge("Meter", c.focus, "track", c.line),
         Contrast::text("Selected text", c.text, "terminal selection", c.line),
     ]);
     results.extend(ansi(c));
