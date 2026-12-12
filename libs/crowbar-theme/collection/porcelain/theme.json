@@ -1,0 +1,96 @@
+{
+  "schema_version": 2,
+  "id": "porcelain",
+  "name": "Porcelain",
+  "version": "1.0.0",
+  "author": "CrowbarOS contributors",
+  "license": "MIT",
+  "credits": "Porcelain · Original Daylight and Dark palettes by CrowbarOS contributors",
+  "default_variant": "daylight",
+  "defaults": {
+    "wallpapers": ["sunlit-clay", "paper-skiff", "slip", "steep", "inlay"]
+  },
+  "variants": {
+    "daylight": {
+      "appearance": "light",
+      "default_wallpaper": "sunlit-clay",
+      "colors": {
+        "canvas": "#faf6ee",
+        "surface": "#f0ebdf",
+        "surface_elevated": "#fffdf7",
+        "text": "#0e1925",
+        "muted": "#49535c",
+        "line": "#808486",
+        "accent": "#216067",
+        "on_accent": "#fffdf7",
+        "focus": "#153562",
+        "danger": "#a1363d",
+        "warning": "#804f0b",
+        "success": "#38640c",
+        "ansi": [
+          "#0e1925", "#94363b", "#275e40", "#775116",
+          "#244977", "#71446e", "#205b61", "#4d463e",
+          "#5d6772", "#b33043", "#14704d", "#916004",
+          "#2b60a2", "#914989", "#006f7c", "#746147"
+        ]
+      }
+    },
+    "dark": {
+      "appearance": "dark",
+      "default_wallpaper": "inlay",
+      "wallpapers": ["inlay", "sunlit-clay", "paper-skiff", "slip", "steep"],
+      "colors": {
+        "canvas": "#0d151d",
+        "surface": "#161f29",
+        "surface_elevated": "#1d2631",
+        "text": "#fffbf2",
+        "muted": "#c9c4bc",
+        "line": "#6d7276",
+        "accent": "#95d7cd",
+        "on_accent": "#0d2227",
+        "focus": "#b1d5ff",
+        "danger": "#ff9a92",
+        "warning": "#efc17b",
+        "success": "#b3db76",
+        "ansi": [
+          "#888e93", "#e47d78", "#76b38f", "#d8a862",
+          "#78a4da", "#c18cbe", "#68b6b7", "#dad2c5",
+          "#b4b5b4", "#ff9a92", "#91d8ae", "#fbd38d",
+          "#b1d5ff", "#ebafe2", "#95e1df", "#fffbf2"
+        ]
+      }
+    }
+  },
+  "wallpapers": {
+    "sunlit-clay": {
+      "file": "sunlit-clay.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Sunlit Clay · Original Porcelain still life by CrowbarOS contributors"
+    },
+    "paper-skiff": {
+      "file": "paper-skiff.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Paper Skiff · Original Porcelain landscape by CrowbarOS contributors"
+    },
+    "slip": {
+      "file": "slip.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Slip · Original Porcelain abstraction by CrowbarOS contributors"
+    },
+    "steep": {
+      "file": "steep.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Steep · Original Porcelain study of a teacup by CrowbarOS contributors"
+    },
+    "inlay": {
+      "file": "inlay.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Inlay · Original Porcelain study in CrowbarOS Ice by CrowbarOS contributors"
+    }
+  }
+}
