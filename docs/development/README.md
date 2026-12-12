@@ -8,6 +8,7 @@ The [Fedora workflow](../archive/fedora-workflow/README.md) is archived.
 | --- | --- |
 | [local-vms.md](local-vms.md) | Current Void environments, direct Cargo builds, and remaining integration tasks |
 | [gpu-vulkan.md](gpu-vulkan.md) | Graphics evidence and boundaries for Void qualification |
+| [Delegation in Lever](lever-delegation.md) | Delivery plan and acceptance checks for one local assignment and a council of independent reviewers |
 | [Antigravity through Lever](antigravity-authenticated-2026-12-12.md) | CLI sign-in, session folders, permission requests, MCP and Stop following the [ACP checks](antigravity-acp-2026-12-11.md) |
 | [Installing Antigravity](antigravity-install-2026-12-12.md) | Lever Settings, the official CLI download, restart, existing programs and install conflicts |
 | [Antigravity sign-in recovery](antigravity-sign-in-2026-12-12.md) | Per-instance login guidance and retrying a failed turn after the CLI regains access to a sign-in |

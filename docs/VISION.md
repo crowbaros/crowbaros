@@ -38,6 +38,18 @@ what it does can be undone, and waits for the person's yes where it cannot.
 From there each person grows CrowbarOS into what they need, with the Agent's
 help or by hand.
 
+## Progressive disclosure
+
+CrowbarOS shows the person what they need for the work in front of them.
+Where they do the work, they can look closer and take more control.
+
+A person can ask the Agent for help without knowing what a harness is or
+how the Agent divides the work. From the same thread they can see who did
+what, follow any part of the work, and step in.
+
+The person can always tell when the Agent is working or needs their
+attention. They can stop it without opening the details.
+
 ## What a person gets at install
 
 | Part | What it is |
@@ -133,7 +145,7 @@ Nothing else is installed.
    An Agent's workspace needs no display, so the Agent has hands on a
    machine with no monitor.
 8. **One home.** What the person has given the Agent is kept once, in the
-   Agent's home: their instructions, its skills, and its tool servers, sorted
+   Agent's home: their instructions, skills, roles, teams and tool servers, sorted
    by where they apply, which is everywhere, one machine, one harness, or one
    project. Lever hands each harness what applies to it, in the form that
    harness reads, with a guide to the machine it is on. Secrets are kept
@@ -154,6 +166,35 @@ Nothing else is installed.
     whole system, and work there. In a copy of the system it acts as root
     with no ask, and one ask brings what it did to the real system.
 
+## When threads work together
+
+A person can ask for a second opinion without setting up a team. A harness
+can use its own subagents. Through Lever, a thread can also give a task to
+another thread, even one on a different harness. A task needs no project.
+The parent can work on while the child works, or wait. The results come
+back to the parent, which brings the answers together and says where they
+disagree or what is missing.
+
+The person sees the work where they asked for it. They can follow a child
+beside the parent when there is room, talk to it, visit its workspace, or
+make it an independent thread. Stop on the parent reaches all the work
+still attached to it. Stopping one child leaves its siblings working.
+The person can see what needs them across all threads without opening each.
+
+In Lever Settings the person decides which harnesses may take tasks and
+when the Agent may delegate. The default is whenever useful. They can
+require a question first or limit delegation to work they ask for. A child
+gets no more access than its parent. A thread's shares and root allowance
+stay with that thread.
+
+Reviewers can work independently. Threads working together can exchange
+messages and build on one another's results. The person can keep a team
+for another day, continue with a thread that knows the project, or ask
+for a fresh start. When they ask to try alternatives, each child can
+work in its own copy. The person can try each one before choosing.
+Undoing one thread's work keeps the work others did in between.
+Where Lever cannot tell the changes apart, it shows the conflict first.
+
 ## What we build first
 
 Each milestone ends in something a person can use.
@@ -163,7 +204,7 @@ Each milestone ends in something a person can use.
 | **1. Base boots** | Plain Void Linux, built without root, boots under UEFI. Jason Alexander started this in [`base/`](../base/) |
 | **2. A desktop** | Our compositor runs the shell and Studio Settings on Base, in the VM and on real hardware |
 | **3. The Agent at hand** | The person summons the Agent from anywhere, starts a thread, and it answers and acts as the person. Lever, the drawer with its list of threads, and OpenCode, driven through the Agent Client Protocol. A session started in a terminal shows up as a thread |
-| **4. The Agent acts on the OS** | Every act has a name: the actions for windows and workspaces, apps, settings, software, and services, with the `crowbar` command, and acts as root behind an ask. The shell and Studio Settings call them, and every harness gets them as tools. Our apps offer their own actions. A thread waits on what happens on the machine. Codex and Claude Code are driven through their own protocols. The Agent's home. A thread starts from a schedule, or from a window, a file, or a selection |
+| **4. The Agent acts on the OS** | Every act has a name: the actions for windows and workspaces, apps, settings, software, and services, with the `crowbar` command, and acts as root behind an ask. The shell and Studio Settings call them, and every harness gets them as tools. Our apps offer their own actions. A thread waits on what happens on the machine and can give work to another thread on the same machine. Codex and Claude Code are driven through their own protocols. The Agent's home. A thread starts from a schedule, or from a window, a file, or a selection |
 | **5. Installable** | An image a person installs on their own machine, with the default apps. The installer adds NVIDIA's driver only on a machine with an NVIDIA GPU. The release process is written down before it is published |
 | **6. Hands of its own** | The use share, the Agent's pointer and keyboard, a terminal's text and the tree of an app's controls, and a workspace for each thread that needs one. Built ahead of its number, beside Milestone 3 |
 | **7. The fleet** | Pairing, every machine's threads in one list, handing work to another machine, and moving a thread |
