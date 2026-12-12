@@ -1132,6 +1132,36 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 }
 
 #[test]
+fn reviewers_show_the_parent_mode_and_cached_choices_without_a_prompt() {
+    let lab = Lab::with_script(json!({
+        "modes":true,
+        "models":[{"id":"work/one","name":"One","efforts":["low","high"]}],
+        "turns":[{"steps":[{"kind":"text","text":"done"}]}]
+    }));
+    assert_eq!(lab.run(&["--mode", "full-access", "hello"], "").status, 0);
+    let thread = only_thread(&lab);
+    assert_eq!(lab.run(&["models"], "").status, 0);
+    assert_eq!(lab.run(&["efforts", "work/one"], "").status, 0);
+    let before = lab.rpc_messages();
+    let result = lab.run(&["reviewers", &thread, "--harness", "opencode"], "");
+    assert_eq!(result.status, 0, "{result:?}");
+    for part in [
+        "Full access",
+        "Read only",
+        "opencode",
+        "work/one",
+        "low, high",
+        "unverified",
+    ] {
+        assert!(result.out.contains(part), "{result:?}");
+    }
+    assert_eq!(only_thread(&lab), thread);
+    assert_eq!(lab.rpc_messages(), before);
+    assert_eq!(lab.run(&["reviewers"], "").status, 2);
+    assert_eq!(lab.run(&["reviewers", &thread, "--harness", "absent"], "").status, 1);
+}
+
+#[test]
 fn a_message_after_the_thread_was_deleted_starts_a_new_thread() {
     let lab = Lab::with_script(json!({
         "models": [{ "id": "stub/stub-1", "name": "Stub One" }],

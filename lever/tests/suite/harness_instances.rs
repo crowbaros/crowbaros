@@ -1290,6 +1290,74 @@ fn removing_instance_unblocks_pending_models_and_bad_settings_blocks_writes() {
 }
 
 #[test]
+fn review_targets_explain_unavailable_instances_without_disclosing_settings() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "models":[{"id":"one","name":"One"},{"id":"hidden","name":"Hidden"}],
+            "turns":[{"steps":[{"kind":"text","text":"done"}]}]
+        }),
+    );
+    let settings = dir.0.join("lever.json");
+    let cfg = json!({"version":1,"instances":[
+        {"id":"alpha","kind":"acp","name":"Alpha","program":stub_bin(),"args":["--script",script],
+         "env":{"EXAMPLE_OPTION":"private-setting"},"models":{"hidden":["hidden"],"added":[{"id":"unlisted"}]}},
+        {"id":"off","kind":"acp","name":"Off","program":stub_bin(),"enabled":false},
+        {"id":"locked","kind":"acp","name":"Locked","program":stub_bin(),"sensitive_env":["EXAMPLE_SECRET"]},
+        {"id":"missing","kind":"acp","name":"Missing","program":dir.0.join("missing")},
+        {"id":"signed-out","kind":"opencode","name":"Signed out","program":stub_bin(),"config_dir":dir.0.join("empty")}
+    ]});
+    write_atomic(&settings, &serde_json::to_vec(&cfg).unwrap());
+    let extra = vec!["--settings".into(), settings.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut p = handshake(&lever.person);
+    let mut surface = handshake(&lever.surface);
+    let (tid, turn) = send_on(&mut p, "alpha", "hello");
+    turn_events(&mut p, &tid, turn);
+    let instances = ask_lever(&mut p, json!({"op":"instances"}));
+    assert_eq!(find_instance(&instances, "signed-out")["state"], "not-signed-in");
+    let query = json!({"op":"review-targets","thread":tid});
+    let reply = ask_lever(&mut p, query.clone());
+    assert_eq!(reply["reply"], "review-targets", "{reply}");
+    assert_eq!(ask_lever(&mut surface, query), reply);
+    let targets = reply["targets"].as_array().unwrap();
+    for (id, status) in [
+        ("off", "off"),
+        ("locked", "locked"),
+        ("signed-out", "not-signed-in"),
+        ("missing", "not-installed"),
+        ("alpha", "incompatible-access"),
+    ] {
+        let target = targets.iter().find(|t| t["instance"] == id).unwrap();
+        assert_eq!(target["status"], status, "{target}");
+        if id == "alpha" {
+            assert_eq!(target["models"], json!([{"id":"one"}]));
+        }
+    }
+    for private in [
+        "EXAMPLE_OPTION",
+        "EXAMPLE_SECRET",
+        "private-setting",
+        "program",
+        "config_dir",
+        "args",
+        "signed_in_as",
+        "state_detail",
+    ] {
+        assert!(!reply.to_string().contains(private));
+    }
+    assert_eq!(
+        ask_lever(&mut p, json!({"op":"remove-instance","id":"off"}))["reply"],
+        "ok"
+    );
+    let absent = ask_lever(&mut p, json!({"op":"review-targets","thread":tid,"instance":"off"}));
+    assert_eq!(absent["code"], "no-instance");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn sensitive_env_instance_reports_locked_and_refuses_send_and_models() {
     let dir = TempDir::new();
     let settings_path = dir.0.join("lever.json");
