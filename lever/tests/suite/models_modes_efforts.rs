@@ -770,12 +770,20 @@ fn drawer_send_while_fulcrum_stalls(existing_thread: bool) {
             ]
         }),
     );
-    let mut extra = stub_extra(&script, &[]);
-    extra.extend([
-        "--fulcrum-wayland-socket".into(),
-        fulcrum.socket.to_str().unwrap().into(),
-    ]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let env_out = dir.0.join("env.json");
+    let extra = stub_extra(
+        &script,
+        &[
+            "--harness-arg",
+            "--env-out",
+            "--harness-arg",
+            env_out.to_str().unwrap(),
+            "--fulcrum-wayland-socket",
+            fulcrum.socket.to_str().unwrap(),
+        ],
+    );
+    let mut lever = RunningLever::start_with_env(&dir.0, uid, uid, &extra, &[("WAYLAND_DISPLAY", "wayland-0")]);
+    let harness_env = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&env_out).unwrap()).unwrap();
     let mut surface = handshake(&lever.surface);
     let mut person = handshake(&lever.person);
 
@@ -788,6 +796,10 @@ fn drawer_send_while_fulcrum_stalls(existing_thread: bool) {
     let (other_tid, warm) = send(&mut person, None, "warm up");
     turn_events(&mut person, &other_tid, warm);
 
+    assert_eq!(
+        harness_env()["WAYLAND_DISPLAY"],
+        fulcrum.thread_socket_path(&other_tid).to_str().unwrap()
+    );
     fulcrum.open_window("0x2", "org.gnome.TextEditor", "notes", 1);
     fulcrum.wait_manager_told();
     fulcrum.set_stall_manager(true);
@@ -829,6 +841,9 @@ fn drawer_send_while_fulcrum_stalls(existing_thread: bool) {
     let (drawer_tid, turn) = drawer_turn.unwrap();
     let evs = turn_events(&mut surface, &drawer_tid, turn);
     if !existing_thread {
+        let env = harness_env();
+        assert_eq!(env[crowbar_ipc::root_helper::ENV_THREAD_ID], drawer_tid);
+        assert_eq!(env.get("WAYLAND_DISPLAY"), Some(&serde_json::Value::Null));
         let log = lever.log_text();
         assert!(
             log.contains(&format!("could not create Wayland socket for {drawer_tid}: Timed out")),

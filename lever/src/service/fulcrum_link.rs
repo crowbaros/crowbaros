@@ -35,6 +35,10 @@ impl FulcrumLink {
         self.manager.as_ref().and_then(FulcrumWaylandManager::raw_fd)
     }
 
+    pub(super) fn wants_write(&mut self) -> bool {
+        self.manager.as_mut().is_some_and(FulcrumWaylandManager::wants_write)
+    }
+
     pub(super) fn is_desktop_locked(&self) -> bool {
         self.manager
             .as_ref()

@@ -373,6 +373,10 @@ impl FulcrumWaylandManager {
         self.conn.as_ref().map(|c| c.raw.raw_fd())
     }
 
+    pub(crate) fn wants_write(&mut self) -> bool {
+        self.conn.as_mut().is_some_and(|conn| conn.raw.wants_write())
+    }
+
     pub fn try_connect(&mut self, timeout: Duration) {
         self.last_connect_attempt = Some(Instant::now());
         let deadline = Instant::now() + timeout;
@@ -492,9 +496,10 @@ impl FulcrumWaylandManager {
     }
 
     fn destroy_dead_socket_object(conn: &mut ManagerConn, obj_id: u32) {
+        let deadline = Instant::now() + Duration::from_millis(50);
         let _ = conn
             .raw
-            .send(obj_id, crowbar_thread_socket_v1::Request::Destroy, Instant::now());
+            .send(obj_id, crowbar_thread_socket_v1::Request::Destroy, deadline);
     }
 
     fn handle_manager_event(conn: &mut ManagerConn, msg: Incoming) {
@@ -590,7 +595,7 @@ impl FulcrumWaylandManager {
         let Some(conn) = self.conn.as_mut() else {
             return;
         };
-        if Self::drain_closed_events(conn).is_err() || conn.raw.is_peer_closed() {
+        if conn.raw.flush().is_err() || Self::drain_closed_events(conn).is_err() || conn.raw.is_peer_closed() {
             self.drop_connection();
             self.last_connect_attempt = None;
         }
@@ -743,16 +748,15 @@ impl FulcrumWaylandManager {
         ok
     }
 
-    fn request_socket(conn: &mut ManagerConn, thread_id: &str, deadline: Instant) -> Result<u32, SocketCreateError> {
+    fn request_socket(conn: &mut ManagerConn, thread_id: &str) -> Result<u32, SocketCreateError> {
         let obj_id = conn.raw.alloc_id();
         conn.raw
-            .send(
+            .send_now(
                 conn.manager_id,
                 crowbar_agent_manager_v1::Request::CreateThreadSocket {
                     id: NewId(obj_id),
                     thread_id: thread_id.to_string(),
                 },
-                deadline,
             )
             .map_err(|e| SocketCreateError::Transport(format!("Failed to request thread Wayland socket: {e}")))?;
         Ok(obj_id)
@@ -778,7 +782,10 @@ impl FulcrumWaylandManager {
         thread_id: &str,
         deadline: Instant,
     ) -> Result<(u32, PathBuf), SocketCreateError> {
-        let obj_id = Self::request_socket(conn, thread_id, deadline)?;
+        let obj_id = Self::request_socket(conn, thread_id)?;
+        conn.raw
+            .flush_until(deadline)
+            .map_err(|e| SocketCreateError::Transport(format!("Failed to request thread Wayland socket: {e}")))?;
         loop {
             let Some(msg) = conn
                 .raw
@@ -812,11 +819,22 @@ impl FulcrumWaylandManager {
         }
     }
 
+    fn discard_opening_socket(&mut self, object: u32) {
+        if let Some(conn) = self.conn.as_mut()
+            && conn
+                .raw
+                .send_now(object, crowbar_thread_socket_v1::Request::Destroy)
+                .is_err()
+        {
+            self.drop_connection();
+        }
+    }
+
     pub(crate) fn cancel_socket_request(&mut self, thread_id: &str) {
         if let Some(conn) = self.conn.as_mut()
             && let Some(socket) = conn.opening.remove(thread_id)
         {
-            Self::destroy_dead_socket_object(conn, socket.object_id);
+            self.discard_opening_socket(socket.object_id);
         }
     }
 
@@ -833,7 +851,7 @@ impl FulcrumWaylandManager {
             let path = match reply {
                 Ok(path) => path,
                 Err(err) => {
-                    Self::destroy_dead_socket_object(conn, socket.object_id);
+                    self.discard_opening_socket(socket.object_id);
                     return Poll::Ready(Err(err.into_message()));
                 }
             };
@@ -850,7 +868,7 @@ impl FulcrumWaylandManager {
             return Poll::Ready(Ok(path));
         }
         let now = Instant::now();
-        match Self::request_socket(conn, thread_id, now) {
+        match Self::request_socket(conn, thread_id) {
             Ok(object_id) => {
                 conn.opening.insert(
                     thread_id.to_string(),

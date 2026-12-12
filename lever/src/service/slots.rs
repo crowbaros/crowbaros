@@ -703,12 +703,15 @@ impl Service {
         } else {
             None
         };
-        let cfg = match pre_resolved {
+        let mut cfg = match pre_resolved {
             Some(cfg) => cfg,
             None => self
                 .resolve_harness_config(instance_id)
                 .map_err(|err| err.message().to_string())?,
         };
+        if key.thread_id().is_some() {
+            cfg.env.retain(|(name, _)| name != crate::actions::ENV_WAYLAND_DISPLAY);
+        }
         let free_hosted_models = self.free_hosted_models_for(instance_id);
         self.refresh_actions();
         let thread_id = key.thread_id().map(str::to_string);

@@ -1356,6 +1356,7 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
     let t1_str = t1_path.to_string_lossy().into_owned();
     let t3_str = t3_path.to_string_lossy().into_owned();
     let t_slow_str = t_slow_path.to_string_lossy().into_owned();
+    let (resume, stalled) = std::sync::mpsc::channel();
 
     let server = std::thread::spawn(move || {
         let (stream, _) = mgr_listener.accept().unwrap();
@@ -1365,6 +1366,8 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
         let mut reg_id = 0u32;
         let mut refused_obj_id = 0u32;
         let mut timed_out_obj_id = 0u32;
+        let mut cancelled = 0;
+        let mut opening = None;
         while let Some(msg) = next_msg(&mut conn) {
             let mut reader = ArgReader::new(&msg.body, conn.fds());
             let obj = msg.header.object;
@@ -1425,11 +1428,15 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
                                 },
                             );
                         }
-                        "t-3" => send_msg(
-                            &mut conn,
-                            id.0,
-                            crowbar_thread_socket_v1::Event::Ready { path: t3_str.clone() },
-                        ),
+                        "t-3" => {
+                            send_msg(
+                                &mut conn,
+                                id.0,
+                                crowbar_thread_socket_v1::Event::Ready { path: t3_str.clone() },
+                            );
+                            stalled.recv_timeout(Duration::from_secs(3)).unwrap();
+                        }
+                        "t-cancel" => assert!(opening.replace(id.0).is_none()),
                         _ => {}
                     }
                 }
@@ -1443,8 +1450,16 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
                     crowbar_thread_socket_v1::Request::decode(msg.header.opcode, &mut reader)
             {
                 destroyed_timeout_bg.fetch_add(1, Ordering::SeqCst);
+            } else if opening == Some(obj)
+                && let Ok(crowbar_thread_socket_v1::Request::Destroy) =
+                    crowbar_thread_socket_v1::Request::decode(msg.header.opcode, &mut reader)
+            {
+                opening = None;
+                cancelled += 1;
             }
         }
+        assert_eq!(opening, None);
+        cancelled
     });
 
     let mut mgr = FulcrumWaylandManager::new(mgr_path);
@@ -1467,8 +1482,23 @@ fn refused_thread_socket_keeps_manager_connection_and_destroys_refused_object() 
         mgr.ensure_thread_socket("t-3", Duration::from_secs(2)).unwrap(),
         t3_path
     );
+    let mut requests = 0;
+    while !mgr.wants_write() {
+        assert!(requests < 100_000);
+        assert!(mgr.poll_thread_socket("t-cancel", Duration::from_secs(1)).is_pending());
+        mgr.cancel_socket_request("t-cancel");
+        requests += 1;
+    }
+    resume.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(3);
+    while mgr.wants_write() {
+        assert!(Instant::now() < deadline);
+        mgr.drain_events();
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(mgr.thread_socket_path("t-1"), Some(t1_path));
     mgr.shutdown();
-    server.join().unwrap();
+    assert_eq!(server.join().unwrap(), requests);
 
     assert_eq!(
         connects.load(Ordering::SeqCst),

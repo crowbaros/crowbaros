@@ -140,7 +140,21 @@ impl RawWayland {
         self.flush_until(deadline)
     }
 
-    fn flush_until(&mut self, deadline: Instant) -> Result<(), WireError> {
+    pub(super) fn send_now(&mut self, object_id: u32, message: impl Encode) -> Result<(), WireError> {
+        self.session.queue(object_id, message).map_err(unsent)?;
+        self.flush()
+    }
+
+    pub(super) fn wants_write(&mut self) -> bool {
+        self.session.connection().waiting() != 0
+    }
+
+    pub(super) fn flush(&mut self) -> Result<(), WireError> {
+        self.session.flush()?;
+        Ok(())
+    }
+
+    pub(super) fn flush_until(&mut self, deadline: Instant) -> Result<(), WireError> {
         if self.session.flush_before(deadline, FLUSH_SLICE)? {
             Ok(())
         } else {

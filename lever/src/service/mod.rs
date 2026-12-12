@@ -655,6 +655,10 @@ impl Service {
         self.fulcrum.fd()
     }
 
+    pub fn fulcrum_wayland_wants_write(&mut self) -> bool {
+        self.fulcrum.wants_write()
+    }
+
     pub fn capture_worker_fd(&self) -> Option<RawFd> {
         self.captures.fd()
     }

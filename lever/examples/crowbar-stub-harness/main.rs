@@ -376,6 +376,7 @@ fn run(options: Options) -> Result<(), String> {
             "OPENCODE_DISABLE_FREE_MODELS": std::env::var("OPENCODE_DISABLE_FREE_MODELS").ok(),
             "OPENCODE_DISABLE_MODELS_FETCH": std::env::var("OPENCODE_DISABLE_MODELS_FETCH").ok(),
             ENV_THREAD_ID: std::env::var(ENV_THREAD_ID).ok(),
+            "WAYLAND_DISPLAY": std::env::var("WAYLAND_DISPLAY").ok(),
         });
         std::fs::write(env_path, snapshot.to_string())
             .map_err(|e| format!("could not write env snapshot {}: {e}", env_path.display()))?;
