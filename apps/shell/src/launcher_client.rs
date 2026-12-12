@@ -1197,6 +1197,7 @@ mod tests {
             Ok(ThemeCatalog {
                 active,
                 themes: vec![crowbar_theme::Theme { builtin: false, ..nord }],
+                shipped_backgrounds: Vec::new(),
             })
         );
         assert_eq!(told(client.themes()), Err("missing field `active`".to_string()));
@@ -1207,6 +1208,7 @@ mod tests {
             revision: "ab".repeat(16),
             width: 2,
             height: 1,
+            origin: crowbar_theme::wallpaper::Origin::Ambiguous,
         };
         assert_eq!(told(client.wallpaper_info()), Ok(Some(whole)));
         assert_eq!(told(client.wallpaper_info()), Ok(None));
@@ -1225,6 +1227,7 @@ mod tests {
                 revision: "ab".into(),
                 width: 2,
                 height: 1,
+                origin: crowbar_theme::wallpaper::Origin::Ambiguous,
             }))
         );
 
@@ -1384,6 +1387,35 @@ mod tests {
                 row["input"].as_str().unwrap()
             )
         })
+    }
+
+    #[test]
+    fn the_shell_reads_the_catalog_id_and_wallpaper_origin_through_the_launcher() {
+        use crowbar_theme::wallpaper;
+
+        for case in crowbar_theme::saved_appearance_fixtures::cases() {
+            let header = case
+                .pixels
+                .as_ref()
+                .map(|bytes| wallpaper::read_header(&bytes[..wallpaper::HEADER_LEN], bytes.len() as u64).unwrap());
+            let (client, asked) = answering(vec![
+                line(json!({"ok": true, "preferences": case.preferences})),
+                line(
+                    json!({"ok": true, "active": case.active, "themes": [], "shipped_backgrounds": case.shipped_backgrounds}),
+                ),
+                line(json!({"ok": true, "wallpaper": header})),
+            ]);
+            let saved = client.appearance().unwrap();
+            let catalog = client.themes().unwrap();
+            let info = client.wallpaper_info().unwrap();
+            let identity = saved.identity(&catalog.active, info.as_ref(), &catalog.shipped_backgrounds);
+            assert_eq!(identity, case.expected, "{}", case.name);
+            assert_eq!(identity.selected_background(), case.selected, "{}", case.name);
+            let requests = asked.join().unwrap();
+            assert_eq!(requests[0].0, json!({"op": "appearance"}));
+            assert_eq!(requests[1].0, json!({"op": "themes"}));
+            assert_eq!(requests[2].0, json!({"op": "wallpaper_info"}));
+        }
     }
 
     #[test]

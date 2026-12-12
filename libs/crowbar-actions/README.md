@@ -645,8 +645,17 @@ appearance files under `$XDG_CONFIG_HOME/crowbaros` (or `~/.config/crowbaros`):
   rewriting `crowbar-theme` files when `current-theme.json` already exists, a
   `studio`-only change preserves an active custom theme, and setting `theme` or
   a built-in `wallpaper` syncs to the selected built-in theme.
-- `wallpaper.raw`: removed only when a built-in `wallpaper` is explicitly set;
+- `wallpaper.rgba`: removed only when a built-in `wallpaper` is explicitly set;
   preserved when only `theme`, `studio`, or `reduced_motion` changes.
+
+The library's `appearance::load_identity` reads the catalog ID, theme
+background and [wallpaper source](../crowbar-theme/tests/fixtures/saved-appearance/README.md).
+It checks preferences as strictly as a save before asking the theme store
+for the active snapshot and a validated wallpaper header. It refuses a
+damaged or linked wallpaper. The schema-1 `appearance get` and
+`appearance set` responses keep their `custom_wallpaper` presence flag.
+It can be true for a damaged file or a link to a file. It says nothing
+about the source or integrity of the pixels.
 
 `appearance set` names only the three built-in themes and wallpapers. Two
 library functions in `crowbar_actions::appearance` take what it cannot say,

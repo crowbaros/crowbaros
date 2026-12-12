@@ -481,6 +481,125 @@ const SAVED_APPEARANCE_READERS: &str = include_str!(concat!(
 ));
 
 #[test]
+fn the_store_reads_the_catalog_id_and_wallpaper_origin_without_changing_the_pixels() {
+    for case in saved_appearance_fixtures::cases() {
+        let fx = TestFixture::new("identity");
+        case.install(&fx.store).unwrap();
+        let identity = fx.store.load_identity().unwrap();
+        assert_eq!(identity, case.expected, "{}", case.name);
+        assert_eq!(identity.selected_background(), case.selected, "{}", case.name);
+        let after = fs::read(fx.store.config_dir().join(wallpaper::FILE_NAME)).ok();
+        assert_eq!(after, case.pixels, "{}", case.name);
+    }
+}
+
+#[test]
+fn the_installed_theme_copy_of_shell_art_counts_but_a_personal_override_does_not() {
+    let fx = TestFixture::new("installed-art");
+    let theme = builtin::nord();
+    let filename = "signal-feather.png";
+    let manifest = serde_json::to_vec(&theme).unwrap();
+    let system = fx.store.system_dir().join(&theme.id);
+    fs::create_dir_all(system.join("backgrounds")).unwrap();
+    fs::write(system.join("theme.json"), &manifest).unwrap();
+    let source = store::builtin_background_path(filename, store::ShellAssetName::Shipped).unwrap();
+    fs::copy(source, system.join("backgrounds").join(filename)).unwrap();
+    fx.store.apply_theme("nord", Some(filename), None).unwrap();
+    assert_eq!(fx.store.load_identity().unwrap().selected_background(), Some(filename));
+
+    let personal = fx.store.user_themes_dir().join(&theme.id);
+    fs::create_dir_all(personal.join("backgrounds")).unwrap();
+    fs::write(personal.join("theme.json"), manifest).unwrap();
+    fs::write(personal.join("backgrounds").join(filename), b"personal artwork").unwrap();
+    assert_eq!(fx.store.load_identity().unwrap().selected_background(), None);
+}
+
+#[test]
+fn a_path_cannot_stand_in_for_a_catalog_id_or_a_background_name() {
+    let fx = TestFixture::new("identity-path");
+    let mut active = ActiveTheme::from_theme(builtin::nord(), false, Some("private/photo.png".into()));
+    active.background_path = Some(fx.root.join("private/photo.png"));
+    fs::write(fx.store.current_theme_path(), serde_json::to_vec(&active).unwrap()).unwrap();
+    let identity = fx.store.load_identity().unwrap();
+    assert_eq!(identity.theme_id, "nord");
+    assert_eq!(identity.background, None);
+    assert_eq!(fx.store.load_active().background_path, None);
+
+    active.theme_id = "../private".into();
+    fs::write(fx.store.current_theme_path(), serde_json::to_vec(&active).unwrap()).unwrap();
+    assert_eq!(fx.store.load_identity().unwrap().theme_id, "nullkeel-dark");
+}
+
+#[test]
+fn a_missing_background_or_malformed_revision_cannot_identify_pixels() {
+    let fx = TestFixture::new("unbound-revision");
+    let mut active = ActiveTheme::from_theme(builtin::nord(), false, None);
+    active.background = None;
+    active.background_path = Some(fx.root.join("private.png"));
+    active.background_revision = Some("ab".repeat(16));
+    fs::write(fx.store.current_theme_path(), serde_json::to_vec(&active).unwrap()).unwrap();
+    let saved = fx.store.load_active();
+    assert_eq!(saved.background_path, None);
+    assert_eq!(saved.background_revision, None);
+    active.background = Some("quiet-signal.png".into());
+    active.background_revision = Some("incorrect".into());
+    fs::write(fx.store.current_theme_path(), serde_json::to_vec(&active).unwrap()).unwrap();
+    assert_eq!(fx.store.load_active().background_revision, None);
+    assert!(
+        fx.store
+            .apply_with_wallpaper("nord", Some("quiet-signal.png"), None, active.background_revision)
+            .is_err()
+    );
+}
+
+#[test]
+fn identity_reopens_wallpaper_replaced_between_open_and_metadata() {
+    let fx = TestFixture::new("wallpaper-replaced");
+    let path = fx.store.config_dir().join(wallpaper::FILE_NAME);
+    let next = fx.root.join("next");
+    fs::write(&path, b"old").unwrap();
+    let pixels = wallpaper::Origin::Personal
+        .encode(1, 1, [0xfe; 16], &[1, 2, 3, 255])
+        .unwrap();
+    fs::write(&next, pixels).unwrap();
+    let mut opens = 0;
+    let info = ThemeStore::wallpaper_info_with(|| {
+        let file = fs::File::open(&path).unwrap();
+        opens += 1;
+        if opens == 1 {
+            fs::rename(&next, &path).unwrap();
+        }
+        let meta = file.metadata().unwrap();
+        Ok((file, meta))
+    })
+    .unwrap()
+    .unwrap();
+    assert_eq!(opens, 2);
+    assert_eq!(info.revision, "fe".repeat(16));
+    assert_eq!(info.origin, wallpaper::Origin::Personal);
+}
+
+#[test]
+fn identity_reads_reject_damaged_or_linked_wallpapers_without_touching_them() {
+    let fx = TestFixture::new("wallpaper-links");
+    let file = fx.store.config_dir().join(wallpaper::FILE_NAME);
+    fs::write(&file, b"partial").unwrap();
+    assert!(fx.store.load_identity().is_err());
+    assert_eq!(fs::read(&file).unwrap(), b"partial");
+    fs::remove_file(&file).unwrap();
+
+    let original = fx.root.join("private");
+    let pixels = wallpaper::encode(1, 1, [0xab; 16], &[10, 100, 200, 255]).unwrap();
+    fs::write(&original, &pixels).unwrap();
+    std::os::unix::fs::symlink(&original, &file).unwrap();
+    assert!(fx.store.load_identity().is_err());
+    fs::remove_file(&file).unwrap();
+    fs::hard_link(&original, &file).unwrap();
+    assert!(fx.store.load_identity().is_err());
+    assert_eq!(fs::read(original).unwrap(), pixels);
+}
+
+#[test]
 fn the_theme_store_reads_a_saved_appearance_as_the_readers_table_says() {
     let rows: Vec<serde_json::Value> = serde_json::from_str(SAVED_APPEARANCE_READERS).unwrap();
     let mut differences = Vec::new();

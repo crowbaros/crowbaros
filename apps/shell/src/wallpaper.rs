@@ -16,10 +16,16 @@ pub(crate) struct CustomWallpaper {
     pub(crate) rgba: Vec<u8>,
 }
 
+pub(crate) struct RenderedWallpaper {
+    pub(crate) info: Info,
+    pub(crate) image: std::sync::Arc<gpui::RenderImage>,
+}
+
 impl CustomWallpaper {
     /// Converts validated RGBA pixels into a GPUI `RenderImage` (BGRA byte order).
-    pub(crate) fn into_render_image(self) -> Option<std::sync::Arc<gpui::RenderImage>> {
-        crowbar_ui::render_image_from_rgba(self.info.width, self.info.height, self.rgba)
+    pub(crate) fn into_render_image(self) -> Option<RenderedWallpaper> {
+        let image = crowbar_ui::render_image_from_rgba(self.info.width, self.info.height, self.rgba)?;
+        Some(RenderedWallpaper { info: self.info, image })
     }
 }
 
@@ -140,6 +146,25 @@ mod tests {
             Update::Unchanged
         ));
         assert_eq!((info_calls, data_calls), (1, 0));
+    }
+
+    #[test]
+    fn the_displayed_pixels_keep_their_origin_and_refuse_a_mismatched_header() {
+        for case in crowbar_theme::saved_appearance_fixtures::cases() {
+            let Some(bytes) = case.pixels else { continue };
+            let (info, _) = wallpaper::decode(&bytes).unwrap();
+            let load = |header: Info| fetch(None, || Ok(Some(header.clone())), |_| Ok(STANDARD.encode(&bytes)));
+            let Update::Changed(Some(loaded)) = load(info.clone()).unwrap() else {
+                panic!("Missing {}", case.name);
+            };
+            assert_eq!(loaded.into_render_image().unwrap().info, info);
+            let mut mismatched = info;
+            mismatched.origin = match mismatched.origin {
+                wallpaper::Origin::Bundled => wallpaper::Origin::Personal,
+                wallpaper::Origin::Personal | wallpaper::Origin::Ambiguous => wallpaper::Origin::Bundled,
+            };
+            assert!(load(mismatched).is_err(), "{}", case.name);
+        }
     }
 
     #[test]

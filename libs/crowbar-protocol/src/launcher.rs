@@ -484,6 +484,9 @@ pub struct Themes<Active, Theme> {
     pub active: Active,
     /// The installed themes, built-in ones first.
     pub themes: Vec<Theme>,
+    /// Background names in the active theme that resolve to the shell's own artwork.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shipped_backgrounds: Vec<String>,
 }
 
 /// The reply to [`Request::Appearance`], [`Request::InputPreferences`], and
@@ -500,7 +503,7 @@ pub struct SavedPreferences {
 /// The reply to [`Request::WallpaperInfo`].
 ///
 /// `Info` is the theme library's wallpaper header, which this crate does
-/// not name: a revision, a width, and a height.
+/// not name. It carries a revision, dimensions and the origin when recorded.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(deserialize = "Info: Deserialize<'de>"))]
 pub struct WallpaperInfo<Info> {
@@ -1595,6 +1598,7 @@ mod tests {
                 accepted(Themes {
                     active: json!({"theme_id": "nord", "background_path": null}),
                     themes: vec![json!({"id": "nord"}), json!({"id": "fixture"})],
+                    shipped_backgrounds: vec![],
                 }),
                 json!({
                     "ok": true,
@@ -1764,6 +1768,7 @@ mod tests {
         back(Themes {
             active: json!({"theme_id": "nord"}),
             themes: vec![json!({"id": "nord"})],
+            shipped_backgrounds: vec!["signal-feather.png".into()],
         });
         back(SavedPreferences {
             preferences: Some(json!({"layout": "gb"})),

@@ -16,13 +16,52 @@ pub const MAX_FILE_BYTES: usize = HEADER_LEN + MAX_PIXELS as usize * 4;
 pub const MAX_BASE64_BYTES: usize = MAX_FILE_BYTES.div_ceil(3) * 4;
 /// Enough for the bounded image and the launcher's fixed JSON envelope.
 pub const MAX_DATA_REPLY_BYTES: usize = MAX_BASE64_BYTES + 1024;
-const MAGIC: &[u8; 8] = b"CBWPRG01";
+const LEGACY: &[u8; 8] = b"CBWPRG01";
+const BUNDLED: &[u8; 8] = b"CBWPBG02";
+const PERSONAL: &[u8; 8] = b"CBWPPH02";
+
+/// Who supplied the pixels. An unmarked image stays private until the person chooses.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum Origin {
+    Bundled,
+    Personal,
+    #[default]
+    Ambiguous,
+}
+
+impl Origin {
+    fn is_ambiguous(&self) -> bool {
+        *self == Self::Ambiguous
+    }
+
+    /// Encode the origin and a fresh random revision in the same header as the image.
+    pub fn encode(self, width: u32, height: u32, revision: [u8; 16], rgba: &[u8]) -> Result<Vec<u8>, String> {
+        let bytes = pixel_bytes(width, height)?;
+        if rgba.len() != bytes {
+            return Err("Wallpaper pixel length does not match its dimensions".into());
+        }
+        let mut result = Vec::with_capacity(HEADER_LEN + bytes);
+        result.extend_from_slice(match self {
+            Self::Bundled => BUNDLED,
+            Self::Personal => PERSONAL,
+            Self::Ambiguous => LEGACY,
+        });
+        result.extend_from_slice(&width.to_le_bytes());
+        result.extend_from_slice(&height.to_le_bytes());
+        result.extend_from_slice(&revision);
+        result.extend_from_slice(rgba);
+        Ok(result)
+    }
+}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Info {
     pub revision: String,
     pub width: u32,
     pub height: u32,
+    #[serde(default, skip_serializing_if = "Origin::is_ambiguous")]
+    pub origin: Origin,
 }
 
 /// Whether a revision uses the one wire spelling: 16 bytes as lowercase hex.
@@ -47,9 +86,15 @@ fn pixel_bytes(width: u32, height: u32) -> Result<usize, String> {
 /// Validates exactly one header against the complete file length. This allows
 /// polling without reading or allocating the pixel payload.
 pub fn read_header(header: &[u8], file_len: u64) -> Result<Info, String> {
-    if header.len() != HEADER_LEN || &header[..8] != MAGIC {
+    if header.len() != HEADER_LEN {
         return Err("Wallpaper has an invalid header".into());
     }
+    let origin = match header.first_chunk() {
+        Some(LEGACY) => Origin::Ambiguous,
+        Some(BUNDLED) => Origin::Bundled,
+        Some(PERSONAL) => Origin::Personal,
+        _ => return Err("Wallpaper has an invalid header".into()),
+    };
     let width = u32::from_le_bytes([header[8], header[9], header[10], header[11]]);
     let height = u32::from_le_bytes([header[12], header[13], header[14], header[15]]);
     let bytes = pixel_bytes(width, height)?;
@@ -66,6 +111,7 @@ pub fn read_header(header: &[u8], file_len: u64) -> Result<Info, String> {
         revision,
         width,
         height,
+        origin,
     })
 }
 
@@ -76,20 +122,9 @@ pub fn decode(bytes: &[u8]) -> Result<(Info, &[u8]), String> {
     Ok((info, &bytes[HEADER_LEN..]))
 }
 
-/// Encodes one bounded image. The caller supplies a fresh random revision for
-/// each atomic replacement, including replacements with the same dimensions.
+/// Encode a legacy image of unknown origin. Use [`Origin::encode`] for a known source.
 pub fn encode(width: u32, height: u32, revision: [u8; 16], rgba: &[u8]) -> Result<Vec<u8>, String> {
-    let bytes = pixel_bytes(width, height)?;
-    if rgba.len() != bytes {
-        return Err("Wallpaper pixel length does not match its dimensions".into());
-    }
-    let mut result = Vec::with_capacity(HEADER_LEN + bytes);
-    result.extend_from_slice(MAGIC);
-    result.extend_from_slice(&width.to_le_bytes());
-    result.extend_from_slice(&height.to_le_bytes());
-    result.extend_from_slice(&revision);
-    result.extend_from_slice(rgba);
-    Ok(result)
+    Origin::Ambiguous.encode(width, height, revision, rgba)
 }
 
 #[cfg(test)]
@@ -98,10 +133,33 @@ mod tests {
 
     fn header(width: u32, height: u32) -> [u8; HEADER_LEN] {
         let mut header = [0; HEADER_LEN];
-        header[..8].copy_from_slice(MAGIC);
+        header[..8].copy_from_slice(LEGACY);
         header[8..12].copy_from_slice(&width.to_le_bytes());
         header[12..16].copy_from_slice(&height.to_le_bytes());
         header
+    }
+
+    #[test]
+    fn the_header_binds_the_origin_to_the_revision_without_changing_the_payload() {
+        for (origin, magic, label) in [
+            (Origin::Bundled, b"CBWPBG02", Some("bundled")),
+            (Origin::Personal, b"CBWPPH02", Some("personal")),
+            (Origin::Ambiguous, b"CBWPRG01", None),
+        ] {
+            let pixels = [11, 22, 33, 44];
+            let bytes = origin.encode(1, 1, [0xcd; 16], &pixels).unwrap();
+            assert_eq!(&bytes[..8], magic);
+            assert_eq!(bytes.len(), HEADER_LEN + pixels.len());
+            let (info, decoded) = decode(&bytes).unwrap();
+            assert_eq!(decoded, pixels);
+            assert_eq!(info.origin, origin);
+            let mut expected = serde_json::json!({"revision": "cd".repeat(16), "width": 1, "height": 1});
+            if let Some(label) = label {
+                expected["origin"] = label.into();
+            }
+            assert_eq!(serde_json::to_value(&info).unwrap(), expected);
+            assert_eq!(serde_json::from_value::<Info>(expected).unwrap(), info);
+        }
     }
 
     #[test]

@@ -154,6 +154,7 @@ pub(super) fn bar_theme_catalog(theme: Theme) -> anyhow::Result<crate::theme::Th
     let active = crowbar_theme::builtin_theme(id).ok_or_else(|| anyhow::anyhow!("Unknown built-in theme: {id}"))?;
     let background = active.backgrounds.first().cloned();
     Ok(crate::theme::ThemeCatalog {
+        shipped_backgrounds: active.backgrounds.clone(),
         active: crowbar_theme::ActiveTheme::from_theme(active, false, background),
         themes: crowbar_theme::builtin_themes(),
     })

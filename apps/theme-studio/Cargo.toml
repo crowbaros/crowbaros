@@ -19,6 +19,10 @@ gpui_platform = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
 gpui-kit-assets = { workspace = true, optional = true }
 crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"], optional = true }
+
+[dev-dependencies]
+crowbar-theme = { path = "../../libs/crowbar-theme", features = ["test-support"] }
+
 [[bin]]
 name = "crowbaros-theme-studio"
 path = "src/main.rs"

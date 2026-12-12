@@ -195,8 +195,12 @@ pub(super) fn list_themes(person: &Account) -> Value {
     let store = appearance_paths(person).theme_store();
     let mut active = store.load_active();
     active.background_path = None;
-    let themes: Vec<_> = store
-        .list_themes()
+    let catalog = store.list_themes();
+    let shipped_backgrounds = catalog
+        .iter()
+        .find(|theme| theme.id == active.theme_id)
+        .map_or_else(Vec::new, |theme| store.shipped_backgrounds(theme));
+    let themes: Vec<_> = catalog
         .into_iter()
         .take(128)
         .map(|mut theme| {
@@ -204,7 +208,12 @@ pub(super) fn list_themes(person: &Account) -> Value {
             theme
         })
         .collect();
-    Reply::Accepted(Themes { active, themes }).to_value()
+    Reply::Accepted(Themes {
+        active,
+        themes,
+        shipped_backgrounds,
+    })
+    .to_value()
 }
 
 /// Applies a theme the shell names, through the appearance
@@ -555,7 +564,12 @@ mod tests {
                     format!("{}x{} {pixels:?}", info.width, info.height).into_bytes()
                 } else {
                     match String::from_utf8(bytes) {
-                        Ok(text) => text.replace(&format!("{}/", home.display()), "HOME/").into_bytes(),
+                        Ok(text) => {
+                            let text = text.replace(&format!("{}/", home.display()), "HOME/");
+                            crowbar_theme::saved_appearance_fixtures::normalize_revision(&person_config_dir(home), text)
+                                .unwrap()
+                                .into_bytes()
+                        }
                         Err(binary) => binary.into_bytes(),
                     }
                 };
@@ -568,11 +582,19 @@ mod tests {
     }
 
     fn holds(home: &Home, id: &str, background: Option<&str>) {
-        catalog(home).apply_theme(id, background, None).unwrap();
+        catalog(home)
+            .apply_with_wallpaper(id, background, None, background.map(|_| "00".repeat(16)))
+            .unwrap();
         let file = home.folder().join(wallpaper::FILE_NAME);
         if let Some(background) = background {
             let (_, color) = BACKGROUNDS.into_iter().find(|(name, _)| *name == background).unwrap();
-            std::fs::write(file, wallpaper::encode(4, 3, [0; 16], &color.repeat(12)).unwrap()).unwrap();
+            std::fs::write(
+                file,
+                wallpaper::Origin::Bundled
+                    .encode(4, 3, [0; 16], &color.repeat(12))
+                    .unwrap(),
+            )
+            .unwrap();
         } else {
             let _ = std::fs::remove_file(file);
         }

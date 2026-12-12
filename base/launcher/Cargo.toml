@@ -26,6 +26,7 @@ zbus = { workspace = true, features = ["async-io"] }
 zvariant = { workspace = true }
 
 [dev-dependencies]
+crowbar-theme = { path = "../../libs/crowbar-theme", features = ["test-support"] }
 rustix = { workspace = true, features = ["net", "process"] }
 tempfile = { workspace = true }
 

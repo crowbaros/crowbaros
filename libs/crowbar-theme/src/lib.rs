@@ -14,6 +14,10 @@ pub mod preferences;
 pub mod store;
 pub mod wallpaper;
 
+#[cfg(any(test, feature = "test-support"))]
+#[path = "../tests/fixtures/saved-appearance/identities.rs"]
+pub mod saved_appearance_fixtures;
+
 pub use builtin::{BUILTIN_THEME_IDS, builtin_theme, builtin_themes, is_builtin_id};
 pub use color::{
     contrast_fg, contrast_ratio, ensure_contrast, from_rgb, hex, hex_bare, hsl_to_rgb, mix, parse_hex,
@@ -141,6 +145,9 @@ pub struct ActiveTheme {
     pub background: Option<String>,
     #[serde(default)]
     pub background_path: Option<PathBuf>,
+    /// Revision of the bundled pixels published for this theme and background.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub background_revision: Option<String>,
     pub colors: ThemeColors,
     #[serde(default)]
     pub generation: u64,
@@ -164,6 +171,7 @@ impl ActiveTheme {
             studio,
             background,
             background_path: None,
+            background_revision: None,
             colors,
             generation: 0,
         }

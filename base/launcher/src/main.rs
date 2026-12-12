@@ -1056,6 +1056,50 @@ mod tests {
     }
 
     #[test]
+    fn the_shell_gets_the_catalog_identity_and_wallpaper_origin_without_paths_or_pixels() {
+        use crowbar_theme::preferences::WallpaperSource;
+
+        for case in crowbar_theme::saved_appearance_fixtures::cases() {
+            let home = Home::new();
+            let person = person(home.path());
+            let store = crowbar_theme::ThemeStore::new(home.folder(), home.path().join("themes"));
+            case.install(&store).unwrap();
+            let (themes, _) = ask(b"{\"op\":\"themes\"}\n", SHELL_UID, &person);
+            assert_eq!(themes["active"], json!(case.active), "{}", case.name);
+            let (reply, _) = ask(b"{\"op\":\"wallpaper_info\"}\n", SHELL_UID, &person);
+            let expected = match case.expected.wallpaper {
+                WallpaperSource::BuiltIn { choice, in_theme } => {
+                    assert_eq!(
+                        themes["shipped_backgrounds"]
+                            .as_array()
+                            .is_some_and(|names| names.iter().any(|name| name == choice.background_filename())),
+                        in_theme,
+                        "{}",
+                        case.name
+                    );
+                    Value::Null
+                }
+                WallpaperSource::Pixels(info) => json!(info),
+            };
+            assert_eq!(reply, json!({"ok": true, "wallpaper": expected}), "{}", case.name);
+            if let Some(bytes) = case.pixels {
+                let request = json!({"op": "wallpaper_data", "revision": expected["revision"]});
+                let (data, _) = ask(format!("{request}\n").as_bytes(), SHELL_UID, &person);
+                assert_eq!(data["ok"], true, "{}", case.name);
+                assert_eq!(data["wallpaper"], expected, "{}", case.name);
+                assert_eq!(
+                    base64::engine::general_purpose::STANDARD
+                        .decode(data["data"].as_str().unwrap())
+                        .unwrap(),
+                    bytes,
+                    "{}",
+                    case.name
+                );
+            }
+        }
+    }
+
+    #[test]
     fn the_shell_reads_wallpaper_metadata_then_the_same_revision_pixels() {
         let home = Home::new();
         let person = person(home.path());
@@ -2267,6 +2311,7 @@ mod tests {
                 "appearance": "dark",
                 "studio": false,
                 "background": "first.png",
+                "background_revision": person_state::wallpaper_info(&alex.dir, alex.uid).unwrap().unwrap().revision,
                 "background_path": null,
                 "colors": catalog["active"]["colors"],
                 "generation": catalog["active"]["generation"],

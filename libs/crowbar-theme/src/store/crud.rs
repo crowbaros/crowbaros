@@ -25,6 +25,23 @@ impl ThemeStore {
         background: Option<&str>,
         studio: Option<bool>,
     ) -> Result<ActiveTheme, String> {
+        self.apply_with_wallpaper(theme_id, background, studio, None)
+    }
+
+    /// Activate a theme together with the revision of its staged background pixels.
+    /// A Studio Mode edit can retain the existing revision for the same selection.
+    pub fn apply_with_wallpaper(
+        &self,
+        theme_id: &str,
+        background: Option<&str>,
+        studio: Option<bool>,
+        revision: Option<String>,
+    ) -> Result<ActiveTheme, String> {
+        if let Some(value) = &revision
+            && (background.is_none() || !crate::wallpaper::valid_revision(value))
+        {
+            return Err("A wallpaper revision needs a named background and a valid revision.".into());
+        }
         validate_slug(theme_id)?;
         if let Some(bg) = background {
             validate_filename(bg)?;
@@ -72,6 +89,11 @@ impl ThemeStore {
             .map_or(1, |p| p.generation.saturating_add(1))
             .max(1);
 
+        let background_revision = revision.or_else(|| {
+            prev_current
+                .filter(|prior| prior.theme_id == theme.id && prior.background == selected_bg)
+                .and_then(|prior| prior.background_revision)
+        });
         let active = ActiveTheme {
             schema_version: SCHEMA_VERSION,
             theme_id: theme.id.clone(),
@@ -80,6 +102,7 @@ impl ThemeStore {
             studio: studio_enabled,
             background: selected_bg,
             background_path,
+            background_revision,
             colors,
             generation,
         };

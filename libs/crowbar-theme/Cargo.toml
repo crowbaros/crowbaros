@@ -12,6 +12,7 @@ serde = { workspace = true }
 serde_json = { workspace = true }
 
 [features]
+test-support = []
 images = ["dep:image"]
 
 [dependencies.image]

@@ -9,13 +9,15 @@ pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path}
 use crate::{
     ActiveTheme, SCHEMA_VERSION, Theme, ThemeColors,
     builtin::{builtin_order, builtin_themes, is_builtin_id, nullkeel_dark},
-    preferences::{AppearancePreferences, ArrayOrder, Leniency, UnnamedFields, WallpaperText},
-    validate_filename, validate_slug,
+    preferences::{AppearanceIdentity, AppearancePreferences, ArrayOrder, Leniency, UnnamedFields, WallpaperText},
+    validate_filename, validate_slug, wallpaper,
 };
 use std::{
     collections::BTreeMap,
     ffi::OsStr,
     fs,
+    io::{self, Read},
+    os::unix::fs::MetadataExt,
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
@@ -166,6 +168,64 @@ impl ThemeStore {
         self.list_themes().into_iter().find(|t| t.id == theme_id)
     }
 
+    /// Read the active catalog identity and the wallpaper header without loading pixels.
+    pub fn load_identity(&self) -> io::Result<AppearanceIdentity> {
+        self.identity_for(&self.read_saved_appearance().unwrap_or_default())
+    }
+
+    /// Resolve the identity using preferences already decoded by the caller.
+    pub fn identity_for(&self, preferences: &AppearancePreferences) -> io::Result<AppearanceIdentity> {
+        let active = self.load_active();
+        let pixels = self.wallpaper_info()?;
+        let shipped = if pixels.is_none() {
+            self.get_theme(&active.theme_id)
+                .map_or_else(Vec::new, |theme| self.shipped_backgrounds(&theme))
+        } else {
+            Vec::new()
+        };
+        Ok(preferences.identity(&active, pixels.as_ref(), &shipped))
+    }
+
+    fn wallpaper_info(&self) -> io::Result<Option<wallpaper::Info>> {
+        Self::wallpaper_info_with(|| {
+            crowbar_fs::open_regular_beneath_nofollow(
+                self.config_dir(),
+                Path::new(wallpaper::FILE_NAME),
+                Some(wallpaper::MAX_FILE_BYTES as u64),
+            )
+        })
+    }
+
+    pub(super) fn wallpaper_info_with(
+        mut open: impl FnMut() -> Result<(fs::File, fs::Metadata), crowbar_fs::ReadError>,
+    ) -> io::Result<Option<wallpaper::Info>> {
+        use crowbar_fs::ReadError;
+
+        for _ in 0..8 {
+            let (mut file, meta) = match open() {
+                Ok(opened) => opened,
+                Err(ReadError::NotFound(_)) => return Ok(None),
+                Err(ReadError::Io(e) | ReadError::PermissionDenied(e)) => return Err(e),
+                Err(e) => return Err(io::Error::new(io::ErrorKind::InvalidData, e)),
+            };
+            if meta.nlink() == 0 {
+                continue;
+            }
+            if meta.nlink() > 1 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "Wallpaper must have one link",
+                ));
+            }
+            let mut header = [0; wallpaper::HEADER_LEN];
+            file.read_exact(&mut header)?;
+            return wallpaper::read_header(&header, meta.len())
+                .map(Some)
+                .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e));
+        }
+        Err(io::Error::other("Wallpaper changed while being read"))
+    }
+
     /// Load the active theme state from `<config_dir>/current-theme.json`, falling back to
     /// `<config_dir>/appearance.json` (or preferring `appearance.json` if it was updated more
     /// recently than `current-theme.json`) and finally to `nullkeel-dark`.
@@ -206,6 +266,7 @@ impl ThemeStore {
                 studio: saved.studio,
                 background: Some(bg),
                 background_path,
+                background_revision: None,
                 colors,
                 generation: 0,
             };
@@ -235,6 +296,7 @@ impl ThemeStore {
             studio: false,
             background: bg,
             background_path,
+            background_revision: None,
             colors: fallback.colors,
             generation: 0,
         }
@@ -267,7 +329,23 @@ impl ThemeStore {
 
     pub(super) fn read_current_theme(&self) -> Option<ActiveTheme> {
         let bytes = read_bounded(&self.current_theme_path(), MAX_JSON_BYTES).ok()?;
-        let active: ActiveTheme = serde_json::from_slice(&bytes).ok()?;
+        let mut active: ActiveTheme = serde_json::from_slice(&bytes).ok()?;
+        validate_slug(&active.theme_id).ok()?;
+        if active
+            .background
+            .as_deref()
+            .is_none_or(|name| validate_filename(name).is_err())
+        {
+            active.background = None;
+            active.background_path = None;
+            active.background_revision = None;
+        } else if active
+            .background_revision
+            .as_deref()
+            .is_some_and(|r| !wallpaper::valid_revision(r))
+        {
+            active.background_revision = None;
+        }
         (active.schema_version == SCHEMA_VERSION).then_some(active)
     }
 

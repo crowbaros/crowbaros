@@ -415,6 +415,21 @@ and retains control of trusted surfaces. Lever discovers the actions in
 the ordinary catalog. The [migration](appearance/architecture.md#storage-and-migration)
 accounts for today's separate preferences and active theme files.
 
+The catalog ID and background identify the selected design. The
+[wallpaper header](../libs/crowbar-theme/README.md) identifies the source
+of the displayed pixels. Viewer marks a personal picture and the catalog
+marks a bundled image. Catalog apply saves the bundled image's revision
+as the optional `background_revision` in `current-theme.json`. A bundled
+background is selected only while that revision matches the pixels.
+When there are no separate pixels, the launcher reports which background
+names in the active theme resolve to the shell's built-in artwork. A theme
+can use one of those names for a picture of its own.
+An unmarked image stays private until the person
+chooses what to do with it. The launcher gives the shell the header and
+bounded pixels for the same revision. It keeps personal paths out of both
+replies. The [reader fixtures](../libs/crowbar-theme/tests/fixtures/saved-appearance/README.md)
+hold the action library, theme store, launcher and shell to that contract.
+
 ## The crates and their layers
 
 CrowbarOS organizes its Rust crates into two Cargo workspaces:
@@ -1116,7 +1131,9 @@ that way.
   install at, and the `crowbar` command's turns that on. No dev-dependency
   turns the command's on, so the tests that need it run with every feature
   on, as CI runs them. `crowbar-ui`'s turns on GPUI's and its window-tree
-  checks. No crate's default features turn on `test-support`, its own or a
+  checks. `crowbar-theme` shares saved appearance cases and a revision
+  comparison helper with the readers' tests. No crate's default features
+  turn on `test-support`, its own or a
   dependency's, and no dependency outside `[dev-dependencies]` does; the
   manifest test fails when one does.
 - **CI lints what ships as well.** Every lint that takes the test targets

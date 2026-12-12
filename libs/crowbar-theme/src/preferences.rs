@@ -9,7 +9,7 @@
 //! [`AppearancePreferences::read_lenient`], and says with a [`Leniency`] how
 //! its reading differs.
 
-use crate::{ActiveTheme, Appearance, SCHEMA_VERSION, builtin};
+use crate::{ActiveTheme, Appearance, SCHEMA_VERSION, builtin, wallpaper};
 use serde::de::{self, Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -204,6 +204,39 @@ pub struct AppearancePreferences {
     pub reduced_motion: bool,
 }
 
+/// The selected catalog entry and background, even when a different image
+/// covers that background or Studio Mode masks the selection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct AppearanceIdentity {
+    pub theme_id: String,
+    pub background: Option<String>,
+    pub background_revision: Option<String>,
+    pub wallpaper: WallpaperSource,
+}
+
+/// The built-in selection applies when there is no separate pixel file.
+/// A pixel file carries its own origin and revision, never a personal path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum WallpaperSource {
+    BuiltIn { choice: Wallpaper, in_theme: bool },
+    Pixels(wallpaper::Info),
+}
+
+impl AppearanceIdentity {
+    /// The background to mark as selected in a list of theme backgrounds.
+    pub fn selected_background(&self) -> Option<&str> {
+        match &self.wallpaper {
+            WallpaperSource::BuiltIn { choice, in_theme } => in_theme.then(|| choice.background_filename()),
+            WallpaperSource::Pixels(info) => match info.origin {
+                wallpaper::Origin::Bundled if self.background_revision.as_ref() == Some(&info.revision) => {
+                    self.background.as_deref()
+                }
+                _ => None,
+            },
+        }
+    }
+}
+
 impl Default for AppearancePreferences {
     fn default() -> Self {
         Self {
@@ -255,6 +288,29 @@ pub struct Leniency {
 }
 
 impl AppearancePreferences {
+    /// Combine the active catalog selection with the wallpaper the desktop uses.
+    pub fn identity(
+        &self,
+        active: &ActiveTheme,
+        pixels: Option<&wallpaper::Info>,
+        shipped_backgrounds: &[String],
+    ) -> AppearanceIdentity {
+        AppearanceIdentity {
+            theme_id: active.theme_id.clone(),
+            background: active.background.clone(),
+            background_revision: active.background_revision.clone(),
+            wallpaper: pixels.cloned().map_or_else(
+                || WallpaperSource::BuiltIn {
+                    choice: self.wallpaper,
+                    in_theme: shipped_backgrounds
+                        .iter()
+                        .any(|name| name == self.wallpaper.background_filename()),
+                },
+                WallpaperSource::Pixels,
+            ),
+        }
+    }
+
     /// Reads a saved appearance from the file's bytes as a reader with
     /// `leniency` does. None for anything that reader does not take, a
     /// schema version other than [`SCHEMA_VERSION`] included.

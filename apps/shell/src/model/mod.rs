@@ -125,7 +125,7 @@ pub(crate) struct Model {
     pub(crate) displays: Vec<String>,
     pub(crate) preferences: theme::Preferences,
     pub(crate) themes: Option<theme::ThemeCatalog>,
-    pub(crate) wallpaper: Option<Arc<RenderImage>>,
+    pub(crate) wallpaper: Option<crate::wallpaper::RenderedWallpaper>,
     pub(crate) last_region: Option<crate::capture::LastRegion>,
     pub(crate) screenshot_editor: Option<AnyWindowHandle>,
     pub(crate) screenshot_notice: Option<AnyWindowHandle>,

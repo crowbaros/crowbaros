@@ -153,6 +153,11 @@ impl Render for ThemeSwitcher {
                     .child("Themes"),
             );
         if let Some(catalog) = catalog {
+            let identity = m.preferences.identity(
+                &catalog.active,
+                m.wallpaper.as_ref().map(|w| &w.info),
+                &catalog.shipped_backgrounds,
+            );
             let mut list = div()
                 .id("theme-list")
                 .max_h(px(380.))
@@ -171,7 +176,7 @@ impl Render for ThemeSwitcher {
                                 id: theme.id.clone(),
                                 background: None,
                             },
-                            selected: theme.id == catalog.active.theme_id,
+                            selected: theme.id == identity.theme_id,
                         },
                         w,
                         cx,
@@ -195,7 +200,7 @@ impl Render for ThemeSwitcher {
                 );
             }
             panel = panel.child(list);
-            if let Some(active) = catalog.themes.iter().find(|t| t.id == catalog.active.theme_id) {
+            if let Some(active) = catalog.themes.iter().find(|t| t.id == identity.theme_id) {
                 let mut backgrounds = div()
                     .id("theme-backgrounds")
                     .max_h(px(130.))
@@ -213,7 +218,7 @@ impl Render for ThemeSwitcher {
                                 id: active.id.clone(),
                                 background: Some(bg.clone()),
                             },
-                            selected: catalog.active.background.as_ref() == Some(bg),
+                            selected: identity.selected_background() == Some(bg.as_str()),
                         },
                         w,
                         cx,

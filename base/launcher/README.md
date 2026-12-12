@@ -58,9 +58,16 @@ only `launch`. When `gio launch` fails, the refusal carries the bounded line
 
 ## What it serves the shell
 
-The launcher also serves Viewer's fixed `wallpaper.rgba` preference through
-`wallpaper_info` (revision and dimensions) and `wallpaper_data` (pixels for
-that revision). These requests retain the shell-only peer check. The launcher
+The `themes` reply omits background paths. Its optional `shipped_backgrounds`
+lists the active theme's background names that resolve to the artwork the
+shell ships. If this list is absent the switcher leaves built-in wallpaper
+choices unmarked.
+
+The launcher serves `wallpaper.rgba` through `wallpaper_info` (revision,
+dimensions and origin when recorded) and `wallpaper_data` (pixels for that
+revision). Viewer marks personal pictures and catalog apply marks bundled
+backgrounds. An unmarked image has no `origin` in either reply.
+These requests retain the shell-only peer check. The launcher
 opens the fixed configuration directory without following symlinks, requires
 a regular file owned by the person with one link, and validates dimensions
 and the exact length before reading pixels. A wallpaper is at most 4096 pixels
