@@ -18,6 +18,13 @@ pub(crate) fn wallpaper_path(wallpaper: Wallpaper) -> Option<PathBuf> {
     builtin_background_path(wallpaper.background_filename(), ShellAssetName::Shipped)
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ReadState {
+    Ready,
+    Loading,
+    ChangedDuringLoad,
+}
+
 /// Pure, GPUI-independent state machine for Appearance preferences and live theme previewing.
 pub(crate) struct AppearanceState {
     pub(crate) paths: AppearancePaths,
@@ -29,6 +36,7 @@ pub(crate) struct AppearanceState {
     pub(crate) load_error: bool,
     pub(crate) error: Option<String>,
     pub(crate) busy: bool,
+    read: ReadState,
     pub(crate) status: String,
 }
 
@@ -60,24 +68,37 @@ impl PendingSave {
 }
 
 impl AppearanceState {
+    fn new(paths: AppearancePaths, live_theme: theme::LiveTheme, read: ReadState) -> Self {
+        Self {
+            paths,
+            saved: None,
+            draft: live_theme.fallback.clone(),
+            selection: BuiltinSelection::Unchanged,
+            live_theme,
+            previewing: false,
+            load_error: false,
+            error: None,
+            busy: false,
+            read,
+            status: String::new(),
+        }
+    }
+
     pub(crate) fn load(paths: AppearancePaths) -> Self {
         let loaded = appearance::load_preferences(&paths);
         let error = loaded.as_ref().err().map(|e| e.message.clone());
         let saved = loaded.unwrap_or_default();
         let live_theme = theme::LiveTheme::from_active(&paths, appearance::load_active_theme(&paths));
-        let draft = saved.as_ref().unwrap_or(&live_theme.fallback).clone();
-        Self {
-            paths,
-            saved,
-            draft,
-            selection: BuiltinSelection::Unchanged,
-            live_theme,
-            previewing: false,
-            load_error: error.is_some(),
-            error,
-            busy: false,
-            status: String::new(),
-        }
+        let mut state = Self::new(paths, live_theme, ReadState::Ready);
+        state.saved = saved;
+        state.draft = state.baseline().clone();
+        state.load_error = error.is_some();
+        state.error = error;
+        state
+    }
+
+    fn in_flight(&self) -> bool {
+        self.busy || self.read != ReadState::Ready
     }
 
     pub(crate) fn active_palette(&self) -> Palette {
@@ -100,11 +121,11 @@ impl AppearanceState {
     }
 
     pub(crate) fn can_save(&self) -> bool {
-        self.dirty() && !self.load_error && !self.busy
+        self.dirty() && !self.load_error && !self.in_flight()
     }
 
     pub(crate) fn select_theme(&mut self, theme: Theme) -> bool {
-        if self.busy {
+        if self.in_flight() {
             return false;
         }
         self.draft.theme = theme;
@@ -120,7 +141,7 @@ impl AppearanceState {
     }
 
     pub(crate) fn select_wallpaper(&mut self, wallpaper: Wallpaper) -> bool {
-        if self.busy {
+        if self.in_flight() {
             return false;
         }
         self.draft.wallpaper = wallpaper;
@@ -130,7 +151,7 @@ impl AppearanceState {
     }
 
     pub(crate) fn toggle_studio(&mut self) -> bool {
-        if self.busy {
+        if self.in_flight() {
             return false;
         }
         self.draft.studio = !self.draft.studio;
@@ -139,7 +160,7 @@ impl AppearanceState {
     }
 
     pub(crate) fn toggle_reduced_motion(&mut self) -> bool {
-        if self.busy {
+        if self.in_flight() {
             return false;
         }
         self.draft.reduced_motion = !self.draft.reduced_motion;
@@ -210,7 +231,7 @@ impl AppearanceState {
     }
 
     pub(crate) fn undo(&mut self) -> bool {
-        if self.busy || (!self.has_unsaved_edits() && !self.previewing) {
+        if self.in_flight() || (!self.has_unsaved_edits() && !self.previewing) {
             return false;
         }
         self.draft = self.baseline().clone();
@@ -223,29 +244,29 @@ impl AppearanceState {
         true
     }
 
-    pub(crate) fn reload(&mut self) -> bool {
-        if self.busy {
+    fn begin_reload(&mut self) -> Option<AppearancePaths> {
+        if self.in_flight() {
+            return None;
+        }
+        self.read = ReadState::Loading;
+        Some(self.paths.clone())
+    }
+
+    fn finish_reload(&mut self, loaded: Self) -> bool {
+        let retry = self.read == ReadState::ChangedDuringLoad;
+        self.read = ReadState::Ready;
+        if retry {
             return false;
         }
-        match appearance::load_preferences(&self.paths) {
-            Ok(saved) => {
-                self.saved = saved;
-                self.live_theme =
-                    theme::LiveTheme::from_active(&self.paths, appearance::load_active_theme(&self.paths));
-                self.draft = self.baseline().clone();
-                self.selection = BuiltinSelection::Unchanged;
-                self.previewing = false;
-                self.error = None;
-                self.load_error = false;
-                self.status = "Reloaded saved preferences.".into();
-                true
-            }
-            Err(e) => {
-                self.error = Some(e.message);
-                self.load_error = true;
-                false
-            }
+        if loaded.load_error {
+            self.error = loaded.error;
+            self.load_error = true;
+            self.status.clear();
+        } else {
+            *self = loaded;
+            self.status = "Reloaded saved preferences.".into();
         }
+        true
     }
 
     /// Reconciles an external appearance change reported by
@@ -256,6 +277,10 @@ impl AppearanceState {
         preferences: Result<Option<Preferences>, ActionError>,
         live_theme: theme::LiveTheme,
     ) {
+        if self.read != ReadState::Ready {
+            self.read = ReadState::ChangedDuringLoad;
+            return;
+        }
         let keep_draft = self.previewing || self.has_unsaved_edits() || self.busy;
         self.live_theme = live_theme;
         if !keep_draft {
@@ -277,7 +302,9 @@ impl AppearanceState {
     }
 
     pub(crate) fn footer_status(&self) -> String {
-        if !self.status.is_empty() {
+        if self.read != ReadState::Ready {
+            "Loading appearance…".into()
+        } else if !self.status.is_empty() {
             self.status.clone()
         } else if self.dirty() {
             "Preview · not saved".into()
@@ -313,7 +340,18 @@ struct ToggleRowSpec<'a> {
 
 impl AppearancePage {
     pub(crate) fn new(paths: AppearancePaths, cx: &mut Context<Settings>) -> Self {
-        let state = AppearanceState::load(paths);
+        let state = AppearanceState::new(paths, theme::LiveTheme::initial(), ReadState::Loading);
+        Self {
+            state,
+            wallpaper_paths: [None, None, None],
+            theme_handles: [tab_focus(cx), tab_focus(cx), tab_focus(cx)],
+            wallpaper_handles: [tab_focus(cx), tab_focus(cx), tab_focus(cx)],
+            studio_handle: tab_focus(cx),
+            reduced_motion_handle: tab_focus(cx),
+        }
+    }
+
+    pub(crate) fn finish_open(&mut self, state: AppearanceState, wallpaper_paths: [Option<PathBuf>; 3]) {
         log::info!(
             "STUDIO event=opened theme={:?} studio={} reduced_motion={} wallpaper={:?}",
             state.draft.theme,
@@ -321,14 +359,8 @@ impl AppearancePage {
             state.draft.reduced_motion,
             state.draft.wallpaper
         );
-        Self {
-            state,
-            wallpaper_paths: Wallpaper::ALL.map(wallpaper_path),
-            theme_handles: [tab_focus(cx), tab_focus(cx), tab_focus(cx)],
-            wallpaper_handles: [tab_focus(cx), tab_focus(cx), tab_focus(cx)],
-            studio_handle: tab_focus(cx),
-            reduced_motion_handle: tab_focus(cx),
-        }
+        self.state = state;
+        self.wallpaper_paths = wallpaper_paths;
     }
 
     pub(crate) fn initial_focus(&self) -> &FocusHandle {
@@ -371,6 +403,7 @@ impl AppearancePage {
             .id(("theme", index))
             .role(Role::RadioButton)
             .aria_label(format!("Theme: {}", theme.label()))
+            .aria_disabled(self.state.in_flight())
             .aria_toggled(toggled(selected))
             .track_focus(handle)
             .flex_1()
@@ -473,6 +506,7 @@ impl AppearancePage {
             .id(("wallpaper", index))
             .role(Role::RadioButton)
             .aria_label(format!("Wallpaper: {}", wallpaper.label()))
+            .aria_disabled(self.state.in_flight())
             .aria_toggled(toggled(selected))
             .track_focus(handle)
             .flex_1()
@@ -528,6 +562,7 @@ impl AppearancePage {
             .role(Role::Switch)
             .aria_label(spec.title)
             .aria_description(spec.description)
+            .aria_disabled(self.state.in_flight())
             .aria_toggled(toggled(spec.value))
             .track_focus(spec.handle)
             .flex()
@@ -588,13 +623,29 @@ impl AppearancePage {
 
 impl SettingsPage for AppearancePage {
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
-        let ok = self.state.reload();
+        let Some(paths) = self.state.begin_reload() else {
+            return false;
+        };
         cx.notify();
-        ok
+        let task = cx
+            .background_executor()
+            .spawn(async move { AppearanceState::load(paths) });
+        cx.spawn(async move |this, cx| {
+            let loaded = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.appearance;
+                if !page.state.finish_reload(loaded) {
+                    page.refresh(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        true
     }
 
     fn dirty(&self) -> bool {
-        self.state.dirty()
+        !self.state.in_flight() && self.state.dirty()
     }
 
     fn has_unsaved_edits(&self) -> bool {
@@ -658,7 +709,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn can_refresh(&self) -> bool {
-        !self.state.busy
+        !self.state.in_flight()
     }
 
     fn blocks_close(&self) -> bool {
@@ -885,7 +936,7 @@ mod tests {
         assert_eq!(state.footer_status(), "Saved.");
 
         assert!(state.select_theme(Theme::Light));
-        assert!(state.reload());
+        reload(&mut state);
         assert_eq!(state.draft.theme, Theme::WarmPaper);
         assert_eq!(state.footer_status(), "Reloaded saved preferences.");
     }
@@ -959,7 +1010,7 @@ mod tests {
         assert_eq!(state.active_palette(), palette);
         assert!(state.undo());
         assert_eq!(state.active_palette(), Palette::studio_neutral());
-        assert!(state.reload());
+        reload(&mut state);
         assert!(state.draft.studio);
         assert_eq!(store.load_active().theme_id, theme.id);
         assert!(state.toggle_studio());
@@ -973,11 +1024,49 @@ mod tests {
         assert!(!state.draft.reduced_motion);
     }
 
+    fn reload(state: &mut AppearanceState) {
+        let paths = state.begin_reload().unwrap();
+        assert!(state.finish_reload(AppearanceState::load(paths)));
+        assert!(!state.load_error);
+    }
+
     fn save_and_reload(state: &mut AppearanceState) {
         let save = state.begin_save().unwrap();
         assert!(state.finish_save(save.run()));
         assert!(state.error.is_none());
-        assert!(state.reload());
+        reload(state);
+    }
+
+    #[test]
+    fn reload_retries_a_racing_snapshot_and_preserves_edits_on_read_failure() {
+        let fx = TempAppearance::new("reload-race");
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.select_theme(Theme::WarmPaper));
+        let stale = AppearanceState::load(state.begin_reload().unwrap());
+        assert!(state.begin_reload().is_none());
+        assert!(!state.undo());
+        let active = fx
+            .paths
+            .theme_store()
+            .apply_theme("tokyo-night", None, Some(true))
+            .unwrap();
+        state.apply_external_snapshot(
+            appearance::load_preferences(&fx.paths),
+            theme::LiveTheme::from_active(&fx.paths, active),
+        );
+        assert!(!state.finish_reload(stale));
+        assert_eq!(state.draft.theme, Theme::WarmPaper);
+        reload(&mut state);
+        assert!(state.draft.studio);
+        assert!(state.toggle_studio());
+        assert_eq!(state.active_palette().canvas, 0x1a1b26);
+        std::fs::write(fx.paths.appearance_path(), "partial").unwrap();
+        let failed = AppearanceState::load(state.begin_reload().unwrap());
+        assert!(state.finish_reload(failed));
+        assert!(state.load_error);
+        assert!(state.has_unsaved_edits());
+        assert!(!state.can_save());
+        assert_eq!(state.active_palette().canvas, 0x1a1b26);
     }
 
     #[test]

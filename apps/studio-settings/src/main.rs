@@ -41,7 +41,7 @@ pub(crate) struct Settings {
     footer_refresh_focus: FocusHandle,
     undo_focus: FocusHandle,
     save_focus: FocusHandle,
-    _appearance_watch: Option<WatchHandle>,
+    appearance_watch: Option<WatchHandle>,
     _input_watch: Option<WatchHandle>,
     _power_watch: Option<WatchHandle>,
     pub(crate) page: PageId,
@@ -53,83 +53,53 @@ impl Settings {
     fn new(paths: AppearancePaths, backends: Backends, window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.set_window_title("Studio Settings");
         let (tx, rx) = async_channel::unbounded();
-        let watch_paths = paths.clone();
-        let watch_handle = match AppearanceWatcher::spawn_with(paths.clone(), move |snapshot| {
-            let live = theme::LiveTheme::from_active(&watch_paths, snapshot.active_theme);
-            tx.send_blocking((snapshot.preferences, live)).is_ok()
-        }) {
-            Ok(handle) => {
-                cx.spawn(async move |this, cx| {
-                    while let Ok((preferences, live)) = rx.recv().await {
-                        let updated = this.update(cx, |this, cx| {
-                            this.pages.appearance.state.apply_external_snapshot(preferences, live);
-                            cx.notify();
-                        });
-                        if updated.is_err() {
-                            break;
-                        }
-                    }
+        let watch_settings = backends.watch_settings;
+        let open_paths = paths.clone();
+        let open = cx.background_executor().spawn(async move {
+            let watch_paths = open_paths.clone();
+            let handle = watch_settings
+                .then(|| {
+                    AppearanceWatcher::spawn_with(open_paths.clone(), move |snapshot| {
+                        let live = theme::LiveTheme::from_active(&watch_paths, snapshot.active_theme);
+                        tx.send_blocking((snapshot.preferences, live)).is_ok()
+                    })
                 })
-                .detach();
-                Some(handle)
+                .transpose();
+            let state = pages::appearance::AppearanceState::load(open_paths);
+            let wallpapers = appearance::Wallpaper::ALL.map(pages::appearance::wallpaper_path);
+            (handle, state, wallpapers)
+        });
+        cx.spawn(async move |this, cx| {
+            let (handle, state, wallpapers) = open.await;
+            if this
+                .update(cx, |this, cx| {
+                    match handle {
+                        Ok(handle) => this.appearance_watch = handle,
+                        Err(err) => log::warn!("STUDIO event=appearance-watch-failed {err}"),
+                    }
+                    this.pages.appearance.finish_open(state, wallpapers);
+                    cx.notify();
+                })
+                .is_err()
+            {
+                return;
             }
-            Err(err) => {
-                log::warn!("STUDIO event=appearance-watch-failed {err}");
-                None
+            while let Ok((preferences, live)) = rx.recv().await {
+                let updated = this.update(cx, |this, cx| {
+                    this.pages.appearance.state.apply_external_snapshot(preferences, live);
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
             }
+        })
+        .detach();
+        let (input_watch_handle, power_watch_handle) = if watch_settings {
+            (Self::watch_input(&paths, cx), Self::watch_power(&paths, cx))
+        } else {
+            (None, None)
         };
-        let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
-        let (input_tx, input_rx) = async_channel::unbounded();
-        let input_watch_handle =
-            match InputWatcher::spawn_with(input_paths, move |snapshot| input_tx.send_blocking(snapshot).is_ok()) {
-                Ok(handle) => {
-                    cx.spawn(async move |this, cx| {
-                        while let Ok(snapshot) = input_rx.recv().await {
-                            let updated = this.update(cx, |this, cx| {
-                                if this.pages.input.state.should_refresh_for_external_snapshot(snapshot) {
-                                    log::info!("STUDIO event=input-external-update");
-                                    this.pages.input.refresh(cx);
-                                }
-                            });
-                            if updated.is_err() {
-                                break;
-                            }
-                        }
-                    })
-                    .detach();
-                    Some(handle)
-                }
-                Err(err) => {
-                    log::warn!("STUDIO event=input-watch-failed {err}");
-                    None
-                }
-            };
-        let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
-        let (power_tx, power_rx) = async_channel::unbounded();
-        let power_watch_handle =
-            match PowerWatcher::spawn_with(power_paths, move |snapshot| power_tx.send_blocking(snapshot).is_ok()) {
-                Ok(handle) => {
-                    cx.spawn(async move |this, cx| {
-                        while let Ok(snapshot) = power_rx.recv().await {
-                            let updated = this.update(cx, |this, cx| {
-                                if this.pages.power.state.should_refresh_for_external_snapshot(snapshot) {
-                                    log::info!("STUDIO event=power-external-update");
-                                    this.pages.power.refresh(cx);
-                                }
-                            });
-                            if updated.is_err() {
-                                break;
-                            }
-                        }
-                    })
-                    .detach();
-                    Some(handle)
-                }
-                Err(err) => {
-                    log::warn!("STUDIO event=power-watch-failed {err}");
-                    None
-                }
-            };
         let pages = Pages::new(paths, backends, window, cx);
         window.focus(pages.appearance.initial_focus(), cx);
 
@@ -143,12 +113,68 @@ impl Settings {
             footer_refresh_focus: tab_focus(cx),
             undo_focus: tab_focus(cx),
             save_focus: tab_focus(cx),
-            _appearance_watch: watch_handle,
+            appearance_watch: None,
             _input_watch: input_watch_handle,
             _power_watch: power_watch_handle,
             page: PageId::Appearance,
             pages,
             close_guard: DraftGuard::default(),
+        }
+    }
+
+    fn watch_input(paths: &AppearancePaths, cx: &mut Context<Self>) -> Option<WatchHandle> {
+        let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
+        let (input_tx, input_rx) = async_channel::unbounded();
+        match InputWatcher::spawn_with(input_paths, move |snapshot| input_tx.send_blocking(snapshot).is_ok()) {
+            Ok(handle) => {
+                cx.spawn(async move |this, cx| {
+                    while let Ok(snapshot) = input_rx.recv().await {
+                        let updated = this.update(cx, |this, cx| {
+                            if this.pages.input.state.should_refresh_for_external_snapshot(snapshot) {
+                                log::info!("STUDIO event=input-external-update");
+                                this.pages.input.refresh(cx);
+                            }
+                        });
+                        if updated.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                Some(handle)
+            }
+            Err(err) => {
+                log::warn!("STUDIO event=input-watch-failed {err}");
+                None
+            }
+        }
+    }
+
+    fn watch_power(paths: &AppearancePaths, cx: &mut Context<Self>) -> Option<WatchHandle> {
+        let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
+        let (power_tx, power_rx) = async_channel::unbounded();
+        match PowerWatcher::spawn_with(power_paths, move |snapshot| power_tx.send_blocking(snapshot).is_ok()) {
+            Ok(handle) => {
+                cx.spawn(async move |this, cx| {
+                    while let Ok(snapshot) = power_rx.recv().await {
+                        let updated = this.update(cx, |this, cx| {
+                            if this.pages.power.state.should_refresh_for_external_snapshot(snapshot) {
+                                log::info!("STUDIO event=power-external-update");
+                                this.pages.power.refresh(cx);
+                            }
+                        });
+                        if updated.is_err() {
+                            break;
+                        }
+                    }
+                })
+                .detach();
+                Some(handle)
+            }
+            Err(err) => {
+                log::warn!("STUDIO event=power-watch-failed {err}");
+                None
+            }
         }
     }
 

@@ -23,7 +23,7 @@ mod tests {
         EthernetInterface, LinkState, NetworkBackend, NetworkError, NetworkSnapshot, WifiNetwork, WifiSecurity,
         WifiState, WifiStation,
     };
-    use crate::pages::{Backends, PageId};
+    use crate::pages::{Backends, PageId, SettingsPage};
     use crate::sound::{AudioBackend, AudioEndpoint, SoundError, SoundSnapshot};
     use crate::storage::{StorageReport, Volume};
     use crate::system_info::SystemSummary;
@@ -298,6 +298,7 @@ mod tests {
         )
         .expect("seed saved appearance preferences");
         let backends = Backends {
+            watch_settings: false,
             fulcrum: Arc::new(FakeFulcrumControl),
             settings_bridge: Arc::new(FakeSettingsBridge {
                 input: Mutex::new(InputSettings::default()),
@@ -358,6 +359,43 @@ mod tests {
             .unwrap_or_else(|| panic!("control {role:?} {name:?} has empty bounds: {:?}", control.bounds));
         cx.simulate_click(center, Modifiers::none());
         cx.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn opening_and_reloading_studio_mode_return_before_catalog_resolution(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        paths
+            .theme_store()
+            .apply_theme("tokyo-night", None, Some(true))
+            .unwrap();
+        let (view, cx): (Entity<Settings>, &mut VisualTestContext) = cx.add_window_view(|window, cx| {
+            let settings = Settings::new(paths, backends, window, cx);
+            assert!(!settings.pages.appearance.can_refresh());
+            assert!(!settings.pages.appearance.blocks_close());
+            settings
+        });
+        cx.run_until_parked();
+        for reload in [false, true] {
+            cx.update(|_, cx| {
+                view.update(cx, |settings, cx| {
+                    let page = &mut settings.pages.appearance;
+                    assert!(page.can_refresh());
+                    assert!(page.state.draft.studio);
+                    assert!(page.state.toggle_studio());
+                    assert_eq!(page.active_palette().canvas, 0x1a1b26);
+                    if !reload {
+                        assert!(page.refresh(cx));
+                        assert!(!page.can_refresh());
+                        assert!(!page.can_primary());
+                        assert!(!page.blocks_close());
+                        assert!(!page.state.toggle_studio());
+                        assert!(!page.state.draft.studio);
+                    }
+                });
+            });
+            cx.run_until_parked();
+        }
     }
 
     #[gpui::test]

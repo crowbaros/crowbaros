@@ -21,6 +21,15 @@ pub(crate) struct LiveTheme {
 }
 
 impl LiveTheme {
+    pub(crate) fn initial() -> Self {
+        let fallback = Preferences::default();
+        Self {
+            id: fallback.theme.theme_id().to_owned(),
+            palette: palette_for_preferences(&fallback),
+            fallback,
+        }
+    }
+
     pub(crate) fn from_active(paths: &AppearancePaths, active: ActiveTheme) -> Self {
         let palette = if active.studio {
             paths.theme_store().get_theme(&active.theme_id).map_or_else(
