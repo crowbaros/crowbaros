@@ -232,6 +232,8 @@ for line in sys.stdin:
             if text == "child wait":
                 emit("thread/started", thread={"id": "worker", "parentThreadId": sid, "agentNickname": "Helper"})
                 emit("turn/started", threadId="worker", turn={"id": "work"})
+                while (home / "hold-child").exists():
+                    time.sleep(.01)
             callers = {"child wait": "worker", "stale wait": "worker", "unknown wait": "other",
                        "empty wait": "", "invalid wait": 42}
             request = {"id": 1, "jsonrpc": "2.0", "method": "tools/call",
