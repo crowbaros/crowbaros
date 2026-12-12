@@ -7,7 +7,10 @@ use fulcrum_wire::protocol::server_decoration::{
 use crate::{
     State,
     client::{ObjectKind, ProtocolError},
-    model::ids::{ClientId, SurfaceId},
+    model::{
+        ids::{ClientId, SurfaceId},
+        xdg::XdgRole,
+    },
 };
 
 impl State {
@@ -75,7 +78,12 @@ impl State {
                 } else {
                     SERVER
                 };
+                let previous = target.kde_client_frame;
                 target.kde_client_frame = (mode != SERVER).then_some(object);
+                if let Some(old) = previous.filter(|old| *old != object) {
+                    self.dispatching_client(client_id)
+                        .send(old, decoration::Event::Mode { mode: SERVER });
+                }
                 if let Some(xdg) = self.find_xdg_mut(surface) {
                     xdg.client_frame = false;
                     xdg.drop_frame = false;
@@ -85,6 +93,13 @@ impl State {
             }
         }
         if self.bar_height(surface) != before {
+            if self
+                .xdg_surface(surface)
+                .is_some_and(|xdg| xdg.initial_commit && !xdg.mapped && matches!(xdg.role, XdgRole::Toplevel { .. }))
+            {
+                self.configure(surface);
+                return;
+            }
             self.fit_moved_window(surface);
             self.queue_redraw_for(surface);
         }
