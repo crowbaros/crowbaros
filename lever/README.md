@@ -1582,14 +1582,15 @@ no process and changes no choice. Use `models` in the project's folder and
 `efforts` for a Model to check what a harness offers. A missing `efforts`
 means Lever has no answer for that instance and Model. An empty list means
 the harness reported no effort selector. Hidden Models and IDs added by
-hand alone are left out.
+hand alone are left out. Effort levels belong to the instance and Model.
+A project provider or free hosted Models can give OpenCode choices
+without a global sign-in.
 
 The required access allows reads with no network and no requests for
 more access. The parent must cover that policy in this folder. Lever
 compares a saved access policy only in the folder it covers. For a
 harness with named modes alone, only Full access passes this comparison.
-The
-[harness checks](../docs/development/lever-review-harnesses-2026-12-12.md)
+The [harness checks](../docs/development/lever-review-harnesses-2026-12-12.md)
 leave every adapter unverified for independent reviews, even with a
 Full access parent. No assignment can start from this query.
 

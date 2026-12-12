@@ -1,5 +1,6 @@
 use super::Service;
 use super::wire::{RequestOutcome, error_outcome};
+use crate::factory;
 use crate::store::ThreadMeta;
 use crowbar_protocol::lever::{
     AccessMode, ErrorCode, HarnessInstanceConfig, InstanceState, Reply, Review, ReviewModel, ReviewStatus,
@@ -70,42 +71,43 @@ impl Service {
     }
 
     fn review_target(&self, inst: &HarnessInstanceConfig, cwd: &str, compatible: bool) -> ReviewTarget {
-        let mut target = ReviewTarget {
+        let (status, models) = match self.review_models(inst, cwd) {
+            Err(status) => (status, Vec::new()),
+            Ok(models) if !compatible => (ReviewStatus::IncompatibleAccess, models),
+            Ok(models) => (ReviewStatus::Unverified, models),
+        };
+        ReviewTarget {
             instance: inst.id.clone(),
             name: inst.name.clone(),
-            status: ReviewStatus::Off,
-            models: Vec::new(),
-        };
-        if !inst.enabled {
-            return target;
+            status,
+            models,
         }
-        target.status = match self.instance_status(inst).state {
-            InstanceState::Off => ReviewStatus::Off,
-            InstanceState::Locked => ReviewStatus::Locked,
-            InstanceState::NotInstalled => ReviewStatus::NotInstalled,
-            InstanceState::NotSignedIn => ReviewStatus::NotSignedIn,
-            InstanceState::UnsupportedVersion => ReviewStatus::UnsupportedVersion,
-            InstanceState::SignedIn | InstanceState::Ready => match self.review_models(&inst.id, cwd) {
-                Err(reason) => reason,
-                Ok(models) => {
-                    target.models = models;
-                    if compatible {
-                        ReviewStatus::Unverified
-                    } else {
-                        ReviewStatus::IncompatibleAccess
-                    }
-                }
-            },
-        };
-        target
     }
 
-    fn review_models(&self, instance: &str, cwd: &str) -> Result<Vec<ReviewModel>, ReviewStatus> {
-        if self.any_free_models_stale_for(instance) || self.models_refresh_pending(instance) {
-            return Err(ReviewStatus::CatalogUnknown);
+    fn review_models(&self, inst: &HarnessInstanceConfig, cwd: &str) -> Result<Vec<ReviewModel>, ReviewStatus> {
+        if !inst.enabled {
+            return Err(ReviewStatus::Off);
         }
+        let instance = &inst.id;
         let dir = self.models_dir(instance, Some(cwd));
-        let catalog = self.model_catalog(instance, &dir).ok_or(ReviewStatus::CatalogUnknown)?;
+        let catalog = self
+            .model_catalog(instance, &dir)
+            .filter(|_| !self.any_free_models_stale_for(instance) && !self.models_refresh_pending(instance));
+        match self.instance_status(inst).state {
+            InstanceState::Off => return Err(ReviewStatus::Off),
+            InstanceState::Locked => return Err(ReviewStatus::Locked),
+            InstanceState::NotInstalled => return Err(ReviewStatus::NotInstalled),
+            InstanceState::UnsupportedVersion => return Err(ReviewStatus::UnsupportedVersion),
+            InstanceState::NotSignedIn => {
+                let provider = factory::describe(inst.kind).live_models_imply_signin
+                    && catalog.is_some_and(|c| c.supported && !c.models.is_empty());
+                if !provider && !self.free_hosted_models_for(instance) {
+                    return Err(ReviewStatus::NotSignedIn);
+                }
+            }
+            InstanceState::SignedIn | InstanceState::Ready => {}
+        }
+        let catalog = catalog.ok_or(ReviewStatus::CatalogUnknown)?;
         if !catalog.supported {
             return Err(ReviewStatus::NoModelSelection);
         }
