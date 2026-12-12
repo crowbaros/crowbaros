@@ -139,9 +139,14 @@ Harness instances are never passed on Lever's command line.
   (`describe`, `ALL_HARNESS_SPECS`), while Lever's core asks that description
   and names no kind or adapter module. Adding a kind takes an adapter module
   with its `HARNESS_SPEC` and registering it in `src/factory.rs`.
-- **Antigravity.** Install the Antigravity CLI separately. In Lever Settings,
-  select Antigravity, set the program path if `agy` is outside Lever's
-  `PATH`, switch it on and choose **Sign in**. The terminal equivalent is
+- **Antigravity.** Select Antigravity in Lever Settings. If you already have
+  `agy`, set the program path if needed and switch the instance on. Otherwise
+  choose **Install** and confirm the download. The
+  [Antigravity CLI recipe](../libs/crowbar-actions/recipes/antigravity-cli.toml)
+  checks the download against Google's SHA-512 checksum. Lever Settings
+  selects `~/.local/bin/agy` and switches the instance on. To install from
+  a terminal, run `crowbar vendor-apps install antigravity-cli`, then
+  switch the instance on yourself. Choose **Sign in** or run
   `crowbar-agent login --harness builtin-antigravity`. Substitute your
   instance's ID if it differs. Both run `agy acp --login` with the same
   folder as a turn. Lever can use an existing CLI sign-in. Starting a new
