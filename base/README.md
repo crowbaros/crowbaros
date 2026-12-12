@@ -586,9 +586,10 @@ Foot remains the default terminal. Install the community Ghostty AppImage
 with `crowbar vendor-apps install ghostty`, then choose Ghostty in Studio
 Settings to use it for Super+Enter. The recipe checks the download against
 GitHub's SHA-256 digest. Base ships the recipe and a starter configuration
-in `~/.config/ghostty/config`. The settings target Ghostty 1.4, including
-SSH environment integration and the epoll backend. Void's Ghostty 1.1.3
-reports errors for these settings.
+in `~/.config/ghostty/config` that both Void's Ghostty 1.1.3 and the
+Ghostty 1.4 AppImage read. The AppImage also reads `config.ghostty` in
+the same folder for SSH environment integration and the epoll backend.
+Base leaves both files alone if either already exists.
 
 The starter configuration prefers JetBrainsMono Nerd Font and falls back to the IBM Plex Mono that
 Base ships. The configuration includes `../crowbaros/ghostty.conf`, which

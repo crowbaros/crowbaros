@@ -90,6 +90,7 @@ config="$R/home/$PERSON/.config"
 install -d -m 700 -o "$PERSON_UID" -g "$PERSON_UID" "$config" "$config/ghostty" "$config/crowbaros"
 if [ ! -e "$config/ghostty/config" ] && [ ! -e "$config/ghostty/config.ghostty" ]; then
   install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/config" "$config/ghostty/config"
+  install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/config.ghostty" "$config/ghostty/config.ghostty"
 fi
 install -m 600 -o "$PERSON_UID" -g "$PERSON_UID" "$DESKTOP/ghostty/ghostty.conf" "$config/crowbaros/ghostty.conf"
 for service in compositor shell launcher unlock ctrl-alt-del root-helper lever pipewire monitor-status apps; do

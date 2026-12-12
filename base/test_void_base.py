@@ -3927,6 +3927,25 @@ class VendorAppsChecks(unittest.TestCase):
     def setUp(self):
         self.checks = {name: (command, ok, as_person) for name, command, ok, *as_person in boot_checks.CHECKS}
 
+    def test_void_ghostty_reads_shared_defaults_without_the_appimage_only_options(self):
+        folder = rootfs.HERE / 'desktop/ghostty'
+        shared = (folder / 'config').read_text().splitlines()
+        self.assertNotIn('async-backend = epoll', shared)
+        self.assertIn('shell-integration-features = no-cursor', shared)
+        self.assertIn('adw-toolbar-style = flat', shared)
+        for direction in ('up', 'down', 'left', 'right'):
+            self.assertIn(f'keybind = super+control+shift+alt+{direction}=resize_split:{direction},100', shared)
+        self.assertEqual((folder / 'config.ghostty').read_text().splitlines(), [
+            'shell-integration-features = no-cursor,ssh-env',
+            'async-backend = epoll',
+        ])
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        guard = 'if [ ! -e "$config/ghostty/config" ] && [ ! -e "$config/ghostty/config.ghostty" ]; then'
+        self.assertIn(guard, script)
+        seed = script.split(guard, 1)[1].split('\nfi', 1)[0]
+        for name in ('config', 'config.ghostty'):
+            self.assertIn(f'"$DESKTOP/ghostty/{name}" "$config/ghostty/{name}"', seed)
+
     def test_the_image_ships_the_program_and_the_recipes_as_root_s(self):
         self.assertEqual(image.PROGRAMS['crowbar'], 'libs/crowbar-actions/cli')
         self.assertNotIn('crowbar-install', image.PROGRAMS)
