@@ -38,6 +38,18 @@ what it does can be undone, and waits for the person's yes where it cannot.
 From there each person grows CrowbarOS into what they need, with the Agent's
 help or by hand.
 
+## Progressive disclosure
+
+CrowbarOS shows the person what they need for the work in front of them.
+Where they do the work, they can look closer and take more control.
+
+A person can ask the Agent for help without knowing what a harness is or
+how the Agent divides the work. From the same thread they can see who did
+what, follow any part of the work, and step in.
+
+The person can always tell when the Agent is working or needs their
+attention. They can stop it without opening the details.
+
 ## What a person gets at install
 
 | Part | What it is |
