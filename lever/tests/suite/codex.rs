@@ -162,12 +162,69 @@ fn bridge_confirmation_is_required_on_both_start_and_resume() {
         let req = read_until(&mut peer, |v| v["event"] == "request" || v["event"] == "failed");
         assert_eq!(req["title"], "set_wait", "{req}");
         assert_eq!(req["thread"], thread);
+        assert!(req["subagent"].is_null(), "{req}");
         let answer = json!({"op":"answer","thread":thread,"request":req["request"],"answer":answer});
         assert_eq!(call(&mut peer, answer.clone())["reply"], "ok");
         assert_eq!(text_of(&turn_events(&mut peer, &thread, n)), expected);
         assert_eq!(call(&mut peer, answer)["code"], "no-request");
         tid = Some(thread);
         lever.kill_and_wait();
+    }
+}
+
+#[test]
+fn bridge_requests_follow_the_native_caller_even_with_a_shared_session_id() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send(&mut peer, None, "child wait");
+    let child = read_until(&mut peer, |v| {
+        matches!(v["event"].as_str(), Some("subagent" | "request" | "failed"))
+    });
+    assert_eq!(child["state"], "working", "{child}");
+    let sub = child["subagent"].as_str().unwrap();
+    let req = read_until(&mut peer, |v| {
+        matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+    });
+    assert_eq!(req["title"], "set_wait", "{req}");
+    assert_eq!(req["subagent"], sub, "{req}");
+    let answer = json!({"op":"answer","thread":tid,"request":req["request"],"answer":"no"});
+    assert_eq!(call(&mut peer, answer)["reply"], "ok");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "declined");
+    let record = resume(&mut peer, &tid);
+    assert_eq!(record["turns"][0]["requests"][0]["subagent"], sub);
+    assert_eq!(record["turns"][0]["subagents"][0]["state"], "done");
+    let (_, turn) = send(&mut peer, Some(&tid), "stale wait");
+    assert_bridge_refused(&mut peer, &tid, turn);
+}
+
+fn assert_bridge_refused(peer: &mut UnixStream, tid: &str, turn: u64) {
+    let event = read_until(peer, |v| {
+        matches!(v["event"].as_str(), Some("text" | "request" | "failed" | "done"))
+    });
+    assert_eq!(event["text"], "declined", "{event}");
+    assert_eq!(turn_events(peer, tid, turn).last().unwrap()["event"], "done");
+    let record = resume(peer, tid);
+    assert_eq!(
+        record["turns"].as_array().unwrap().last().unwrap()["requests"],
+        json!([])
+    );
+}
+
+#[test]
+fn bridge_calls_without_a_known_caller_never_raise_a_request_for_the_parent() {
+    let dir = TempDir::new();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    for text in [
+        "missing wait",
+        "empty wait",
+        "invalid wait",
+        "unknown wait",
+        "no metadata",
+    ] {
+        let (tid, turn) = send(&mut peer, None, text);
+        assert_bridge_refused(&mut peer, &tid, turn);
     }
 }
 
