@@ -1877,6 +1877,7 @@ impl Service {
         if !is_person || !attached.audits.is_empty() {
             self.turns.shares_mut().turn_reached_fulcrum(&target.thread_id);
         }
+        let harness_start = self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log);
         self.turns.begin_working_turn(
             target.thread_id.clone(),
             WorkingTurn {
@@ -1906,7 +1907,7 @@ impl Service {
             },
         );
 
-        if let Err(err) = self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log) {
+        if let Err(err) = harness_start {
             broadcasts.extend(self.fail_turn(&target.thread_id, turn, &err, log));
             return RequestOutcome {
                 reply: Some(

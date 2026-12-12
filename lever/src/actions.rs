@@ -11,7 +11,7 @@ use crate::cgroup;
 use crate::log::{Event, Log};
 use crate::mcp;
 pub(crate) use crate::mcp::ActionPermission;
-use crate::sys::{SpawnHarnessError, WorkerChild};
+use crate::sys::{ENV_WAYLAND_DISPLAY, SpawnHarnessError, WorkerChild};
 use crate::watcher::StoreWatcher;
 use crowbar_fs::dir_watcher::Target;
 use crowbar_protocol::describe::{CatalogDescription, DESCRIPTION_SCHEMA_VERSION};
@@ -29,11 +29,6 @@ pub(crate) use crowbar_ipc::root_helper::ENV_THREAD_ID;
 
 /// Environment variable overriding the `crowbar` command path (useful for tests).
 pub(crate) const ENV_CROWBAR_BIN: &str = "CROWBAR_BIN";
-
-/// Environment variable naming a Wayland socket. Lever sets it to the
-/// thread's own Fulcrum socket for each thread's `crowbar` call, so an action
-/// that reaches Fulcrum, such as one on windows, does so as that thread.
-pub(crate) const ENV_WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
 
 /// Default installed location of `crowbar` on Base.
 pub(crate) const DEFAULT_CROWBAR_BIN: &str = "/usr/local/bin/crowbar";

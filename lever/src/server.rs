@@ -810,14 +810,13 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             });
             i
         });
-        // Poll Fulcrum's manager fd (POLLIN | POLLRDHUP) so idle Lever wakes on events or compositor restart.
         let fulcrum_wayland_idx = service.fulcrum_wayland_fd().map(|fd| {
             let i = pollfds.len();
-            pollfds.push(libc::pollfd {
-                fd,
-                events: libc::POLLIN | libc::POLLRDHUP,
-                revents: 0,
-            });
+            let mut events = libc::POLLIN | libc::POLLRDHUP;
+            if service.fulcrum_wayland_wants_write() {
+                events |= libc::POLLOUT;
+            }
+            pollfds.push(libc::pollfd { fd, events, revents: 0 });
             i
         });
         let wait_fds = service.wait_poll_fds();
@@ -921,7 +920,8 @@ fn run_service(options: Options, started: Instant, log: &mut Log) -> Result<(), 
             service.on_actions_changed(log);
         }
         if let Some(i) = fulcrum_wayland_idx
-            && pollfds[i].revents & (libc::POLLIN | libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR) != 0
+            && pollfds[i].revents & (libc::POLLIN | libc::POLLOUT | libc::POLLRDHUP | libc::POLLHUP | libc::POLLERR)
+                != 0
         {
             let got = service.frames_on_fulcrum_wayland_readable();
             effects.broadcasts.extend(got.broadcasts);

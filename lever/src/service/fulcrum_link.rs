@@ -5,6 +5,7 @@ use crate::fulcrum::{self, DesktopContext};
 use crate::wayland::{FulcrumWaylandManager, Output, TreeBridgeEvent};
 use std::os::fd::RawFd;
 use std::path::PathBuf;
+use std::task::Poll;
 use std::time::Duration;
 
 /// Owns Lever's persistent Wayland connection to Fulcrum and the reconnect
@@ -32,6 +33,10 @@ impl FulcrumLink {
 
     pub(super) fn fd(&self) -> Option<RawFd> {
         self.manager.as_ref().and_then(FulcrumWaylandManager::raw_fd)
+    }
+
+    pub(super) fn wants_write(&mut self) -> bool {
+        self.manager.as_mut().is_some_and(FulcrumWaylandManager::wants_write)
     }
 
     pub(super) fn is_desktop_locked(&self) -> bool {
@@ -80,6 +85,24 @@ impl FulcrumLink {
 
     pub(super) fn thread_socket_path(&self, thread_id: &str) -> Option<PathBuf> {
         self.manager.as_ref().and_then(|mgr| mgr.thread_socket_path(thread_id))
+    }
+
+    pub(super) fn poll_thread_socket(&mut self, thread_id: &str) -> Poll<Result<Option<PathBuf>, String>> {
+        let Some(mgr) = self.manager.as_mut() else {
+            return Poll::Ready(Ok(None));
+        };
+        mgr.poll_thread_socket(thread_id, fulcrum::SNAPSHOT_TIMEOUT)
+            .map_ok(Some)
+    }
+
+    pub(super) fn socket_wait(&self, thread_id: &str) -> Duration {
+        self.manager.as_ref().map_or_default(|mgr| mgr.socket_wait(thread_id))
+    }
+
+    pub(super) fn cancel_socket_request(&mut self, thread_id: &str) {
+        if let Some(mgr) = self.manager.as_mut() {
+            mgr.cancel_socket_request(thread_id);
+        }
     }
 
     pub(super) fn ensure_thread_socket(

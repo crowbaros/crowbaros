@@ -10,6 +10,7 @@ use crate::harness::{
 use crate::log::{Event, Log};
 use std::collections::{BTreeMap, HashSet};
 use std::fmt::Write as _;
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 /// Maximum idle time for the short-lived probe harness used for non-thread
@@ -54,7 +55,6 @@ struct Departure {
     process: Departing,
 }
 
-/// What a thread waits to do with a new harness until its last one has ended.
 pub(super) enum Held {
     /// Start a harness of the instance in the thread's slot.
     Start {
@@ -330,12 +330,21 @@ impl HarnessSlots {
         self.departures.iter().any(|d| d.key == *key)
     }
 
-    /// Takes out what threads held for a new harness whose stopped
-    /// harnesses have all ended.
-    fn take_released(&mut self) -> Vec<(String, Held)> {
+    fn departing(&self, tid: &str) -> bool {
+        self.departures.iter().any(|d| d.key.thread_id() == Some(tid))
+    }
+
+    pub(super) fn held_starts(&self) -> impl Iterator<Item = &str> {
+        self.held
+            .iter()
+            .filter(|(tid, held)| matches!(held, Held::Start { .. }) && !self.departing(tid))
+            .map(|(tid, _)| tid.as_str())
+    }
+
+    pub(super) fn take_released(&mut self, ready: impl Fn(&str) -> bool) -> Vec<(String, Held)> {
         let (released, still): (BTreeMap<_, _>, _) = std::mem::take(&mut self.held)
             .into_iter()
-            .partition(|(tid, _)| !self.departures.iter().any(|d| d.key.thread_id() == Some(tid.as_str())));
+            .partition(|(tid, _)| !self.departing(tid) && ready(tid));
         self.held = still;
         released.into_iter().collect()
     }
@@ -672,27 +681,36 @@ impl Service {
                 return Ok(());
             }
         }
-        if let Some(tid) = key.thread_id()
-            && self.harnesses.gather_departing_of(&key)
-        {
-            self.harnesses.held.insert(
-                tid.to_string(),
-                Held::Start {
-                    instance_id: instance_id.to_string(),
-                    config: pre_resolved,
-                },
-            );
-            return Ok(());
-        }
-        if let Some(tid) = key.thread_id() {
+        let wayland_display = if let Some(tid) = key.thread_id() {
+            let display = if self.harnesses.gather_departing_of(&key) {
+                Poll::Pending
+            } else {
+                self.poll_thread_display(tid, log)
+            };
+            let Poll::Ready(display) = display else {
+                self.harnesses.held.insert(
+                    tid.to_string(),
+                    Held::Start {
+                        instance_id: instance_id.to_string(),
+                        config: pre_resolved,
+                    },
+                );
+                return Ok(());
+            };
             self.harnesses.held.remove(tid);
-        }
-        let cfg = match pre_resolved {
+            display
+        } else {
+            None
+        };
+        let mut cfg = match pre_resolved {
             Some(cfg) => cfg,
             None => self
                 .resolve_harness_config(instance_id)
                 .map_err(|err| err.message().to_string())?,
         };
+        if key.thread_id().is_some() {
+            cfg.env.retain(|(name, _)| name != crate::sys::ENV_WAYLAND_DISPLAY);
+        }
         let free_hosted_models = self.free_hosted_models_for(instance_id);
         self.refresh_actions();
         let thread_id = key.thread_id().map(str::to_string);
@@ -706,10 +724,6 @@ impl Service {
         let cgroup_dir = thread_id
             .as_deref()
             .and_then(|tid| self.cgroups.prepare_thread_group(tid, log));
-        let wayland_display = thread_id
-            .as_deref()
-            .and_then(|tid| self.thread_wayland_socket(tid, log));
-        self.sync_fulcrum_wayland_generation();
         let mcp_server = self.mcp.register_harness(&key, self.actions.permission_specs());
 
         let spawn_opts = HarnessLaunchOptions {
@@ -889,16 +903,11 @@ impl Service {
     }
 
     /// Forgets what a thread held for a new harness, as its slot ends.
-    fn forget_hold(&mut self, key: &HarnessKey) {
+    pub(super) fn forget_hold(&mut self, key: &HarnessKey) {
         if let Some(tid) = key.thread_id() {
             self.harnesses.held.remove(tid);
+            self.cancel_thread_socket_request(tid);
         }
-    }
-
-    /// Takes out what threads held for a new harness whose stopped
-    /// harnesses have all ended.
-    pub(super) fn take_released_holds(&mut self) -> Vec<(String, Held)> {
-        self.harnesses.take_released()
     }
 
     fn note_departed(&mut self, departed: Vec<Departed>, log: &mut Log) {
@@ -1009,6 +1018,7 @@ impl Service {
             let _ = log.write(Event::Harness, &format!("stopped {who} {reason}"));
             stopped_instance = Some(inst_id);
         }
+        self.cancel_thread_socket_request(thread_id);
         if let Some(Held::Start { instance_id, .. }) = self.harnesses.held.remove(thread_id) {
             stopped_instance.get_or_insert(instance_id);
         }

@@ -291,14 +291,13 @@ impl Service {
         effects
     }
 
-    /// Starts the harness, or opens the session, that each thread held
-    /// until its stopped harness had ended, where the thread still needs it.
     pub(super) fn release_held(&mut self, log: &mut Log) -> Effects {
         let mut effects = Effects::default();
         for (tid, held) in self.take_released_holds() {
             let key = HarnessKey::Thread(tid.clone());
             if let Held::Start { instance_id, config } = held {
                 if !self.slot_has_active_work(&key) {
+                    self.cancel_thread_socket_request(&tid);
                     continue;
                 }
                 if let Err(err) = self.ensure_harness_with_config(key.clone(), &instance_id, config, log) {

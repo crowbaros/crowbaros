@@ -73,6 +73,19 @@ fn build_service(
     (svc, handle, log, db_path)
 }
 
+fn drive_harness_start(svc: &mut Service, log: &mut Log, thread_id: &str) {
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !svc
+        .harness_poll_fds()
+        .iter()
+        .any(|fd| fd.key.thread_id() == Some(thread_id))
+    {
+        assert!(std::time::Instant::now() < deadline, "no harness for {thread_id}");
+        svc.on_wake(log);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn drive_init_and_session(
     svc: &mut Service,
     handle: &FakeHarnessHandle,
@@ -81,6 +94,7 @@ fn drive_init_and_session(
     session_id: &str,
     mode: &str,
 ) {
+    drive_harness_start(svc, log, thread_id);
     handle.set_session_mode(session_id, mode);
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(log);
@@ -2936,8 +2950,17 @@ fn stop_before_dispatch_and_cancelled_turn_keep_desktop_context_truthful() {
         .unwrap();
     assert!(msg1.message.get("context").is_none());
 
+    assert_eq!(handle.spawns(), 0);
+    assert!((1..=1000).contains(&svc.poll_timeout_ms()));
     let stop_out = svc.handle_request(1, false, false, &json!({ "op": "stop", "thread": tid }), &mut log);
     assert_eq!(stop_out.reply.unwrap()["reply"], "ok");
+    assert_eq!(
+        svc.poll_timeout_ms(),
+        -1,
+        "Stop must discard the pending start before the next wake"
+    );
+    svc.on_wake(&mut log);
+    assert_eq!(handle.spawns(), 0, "a stopped turn must not start its harness");
     let check_store = Store::open(&db_path, unix_now()).unwrap();
     let rec1 = check_store.get_thread(&tid).unwrap().unwrap();
     assert_eq!(rec1.turns[0].state.as_str(), "stopped");
@@ -2953,6 +2976,7 @@ fn stop_before_dispatch_and_cancelled_turn_keep_desktop_context_truthful() {
         &json!({ "op": "send", "thread": tid, "text": "cancel in flight" }),
         &mut log,
     );
+    drive_harness_start(&mut svc, &mut log, &tid);
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(&mut log);
     handle.set_session_mode("s-1", "ask-first");
@@ -5083,6 +5107,7 @@ fn turn_attached_clipboard_and_selection_deliver_once_and_never_persist_to_sqlit
     let tid = reply1["thread"].as_str().unwrap().to_string();
 
     handle.set_session_mode("s-1", "ask-first");
+    drive_harness_start(&mut svc, &mut log, &tid);
     handle.push_event(HarnessEvent::Initialized);
     svc.on_harness_readable(&mut log);
     handle.push_event(HarnessEvent::SessionReady {
@@ -6334,6 +6359,7 @@ fn queued_share_cleared_across_lever_restart_adds_explicit_note_instead_of_silen
     );
     svc2.on_wake(&mut log2);
     handle2.set_session_mode("ses-r-1", "ask-first");
+    drive_harness_start(&mut svc2, &mut log2, &tid);
     handle2.push_event(HarnessEvent::Initialized);
     svc2.on_harness_readable(&mut log2);
     handle2.push_event(HarnessEvent::SessionReady {
@@ -6360,6 +6386,78 @@ fn queued_share_cleared_across_lever_restart_adds_explicit_note_instead_of_silen
         "restarted service must explicitly note that queued clipboard share was cleared: {ctx}"
     );
     assert!(!ctx.contains("EPHEMERAL_QUEUED_SECRET"));
+}
+
+#[test]
+fn a_drawer_send_on_an_idle_thread_in_the_reconnect_cycle_waits_for_a_fresh_socket() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    let first = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "look" }), &mut log);
+    let reply = first.reply.unwrap();
+    let tid = reply["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, tid, "s-1", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, tid, 1);
+    handle.take_calls();
+
+    drop(fulcrum);
+    let _restarted = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    svc.frames_on_fulcrum_wayland_readable();
+    let sent = svc.handle_request(
+        1,
+        false,
+        false,
+        &json!({ "op": "send", "thread": tid, "text": "again" }),
+        &mut log,
+    );
+    assert_eq!(sent.reply.unwrap()["reply"], "sent");
+    assert!(svc.fulcrum_wayland_fd().is_some());
+    assert!(
+        !handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { .. }))
+    );
+    assert!(!svc.harness_poll_fds().iter().any(|fd| fd.key.thread_id() == Some(tid)));
+    drive_init_and_session(&mut svc, &handle, &mut log, tid, "s-1", "ask-first");
+    assert_eq!(
+        handle
+            .wayland_displays()
+            .iter()
+            .filter(|(thread, display)| {
+                thread.as_deref() == Some(tid) && display.as_ref().is_some_and(|path| path.exists())
+            })
+            .count(),
+        2
+    );
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|call| matches!(call, RecordedCall::SendPrompt { text, .. } if text == "again"))
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_drawer_send_before_the_next_reconnect_gets_a_socket_from_the_restarted_fulcrum() {
+    let dir = TempDir::new();
+    let fulcrum = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let (mut svc, handle, mut log, _) = build_service_with_fulcrum(&dir, full_capabilities(), fulcrum.sock.clone());
+    svc.handle_request(1, false, false, &json!({ "op": "status" }), &mut log);
+    drop(fulcrum);
+    svc.on_wake(&mut log);
+    assert!(svc.fulcrum_wayland_fd().is_none());
+    let _restarted = FakeFulcrum::start(&dir.0, enriched_snapshot_a());
+    let sent = svc.handle_request(1, false, false, &json!({ "op": "send", "text": "look" }), &mut log);
+    let reply = sent.reply.unwrap();
+    let tid = reply["thread"].as_str().unwrap();
+    assert_eq!(handle.spawns(), 0);
+    drive_harness_start(&mut svc, &mut log, tid);
+    assert!(handle.wayland_displays().iter().any(|(thread, display)| {
+        thread.as_deref() == Some(tid) && display.as_ref().is_some_and(|path| path.exists())
+    }));
+    svc.shutdown(&mut log).unwrap();
 }
 
 #[test]

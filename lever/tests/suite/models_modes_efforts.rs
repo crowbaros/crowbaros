@@ -538,6 +538,9 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
         "ambient push should omit displays: {ctx_ev}"
     );
     assert_eq!(text_of(&evs), "seen");
+    assert!(lever.log_text().contains(&format!(
+        "could not create Wayland socket for {tid}: Fulcrum refused to create thread Wayland socket: unused"
+    )));
     fulcrum_thread.join().unwrap();
 
     let rec = resume(&mut surface, &tid);
@@ -736,6 +739,26 @@ fn surface_send_attaches_fulcrum_desktop_context_and_falls_back_when_fulcrum_is_
 
 #[test]
 fn a_drawer_send_while_fulcrum_stalls_holds_no_other_thread_and_carries_what_fulcrum_pushed() {
+    drawer_send_while_fulcrum_stalls(DrawerSocket::Existing);
+}
+
+#[test]
+fn a_new_drawer_thread_waiting_for_its_wayland_socket_does_not_interrupt_another_thread() {
+    drawer_send_while_fulcrum_stalls(DrawerSocket::Timeout);
+}
+
+#[test]
+fn a_new_drawer_thread_gets_its_socket_when_fulcrum_recovers_mid_stream() {
+    drawer_send_while_fulcrum_stalls(DrawerSocket::Delayed);
+}
+
+enum DrawerSocket {
+    Existing,
+    Delayed,
+    Timeout,
+}
+
+fn drawer_send_while_fulcrum_stalls(socket: DrawerSocket) {
     let dir = TempDir::new();
     let uid = my_uid();
     let fulcrum = FakeFulcrum::start(
@@ -761,21 +784,36 @@ fn a_drawer_send_while_fulcrum_stalls_holds_no_other_thread_and_carries_what_ful
             ]
         }),
     );
-    let mut extra = stub_extra(&script, &[]);
-    extra.extend([
-        "--fulcrum-wayland-socket".into(),
-        fulcrum.socket.to_str().unwrap().into(),
-    ]);
-    let mut lever = RunningLever::start_with_extra(&dir.0, uid, uid, &extra);
+    let env_out = dir.0.join("env.json");
+    let extra = stub_extra(
+        &script,
+        &[
+            "--harness-arg",
+            "--env-out",
+            "--harness-arg",
+            env_out.to_str().unwrap(),
+            "--fulcrum-wayland-socket",
+            fulcrum.socket.to_str().unwrap(),
+        ],
+    );
+    let mut lever = RunningLever::start_with_env(&dir.0, uid, uid, &extra, &[("WAYLAND_DISPLAY", "wayland-0")]);
+    let harness_env = || serde_json::from_slice::<serde_json::Value>(&std::fs::read(&env_out).unwrap()).unwrap();
     let mut surface = handshake(&lever.surface);
     let mut person = handshake(&lever.person);
 
-    let (drawer_tid, first) = send(&mut surface, None, "what is open?");
-    let evs = turn_events(&mut surface, &drawer_tid, first);
-    assert!(evs.iter().any(|ev| ev["event"] == "turn-context"), "{evs:?}");
+    let existing = matches!(socket, DrawerSocket::Existing).then(|| {
+        let (tid, first) = send(&mut surface, None, "what is open?");
+        let evs = turn_events(&mut surface, &tid, first);
+        assert!(evs.iter().any(|ev| ev["event"] == "turn-context"), "{evs:?}");
+        tid
+    });
     let (other_tid, warm) = send(&mut person, None, "warm up");
     turn_events(&mut person, &other_tid, warm);
 
+    assert_eq!(
+        harness_env()["WAYLAND_DISPLAY"],
+        fulcrum.thread_socket_path(&other_tid).to_str().unwrap()
+    );
     fulcrum.open_window("0x2", "org.gnome.TextEditor", "notes", 1);
     fulcrum.wait_manager_told();
     fulcrum.set_stall_manager(true);
@@ -793,9 +831,12 @@ fn a_drawer_send_while_fulcrum_stalls_holds_no_other_thread_and_carries_what_ful
             arrivals.push(Instant::now());
             if arrivals.len() == 5 {
                 let asked = Instant::now();
-                let (_, turn) = send(&mut surface, Some(&drawer_tid), "and now?");
+                let sent = send(&mut surface, existing.as_deref(), "and now?");
                 drawer_reply_took = Some(asked.elapsed());
-                drawer_turn = Some(turn);
+                drawer_turn = Some(sent);
+            } else if arrivals.len() == 9 && matches!(socket, DrawerSocket::Delayed) {
+                assert_eq!(harness_env()[crowbar_ipc::root_helper::ENV_THREAD_ID], other_tid);
+                fulcrum.set_stall_manager(false);
             }
         }
         if frame["event"] == "done" {
@@ -814,7 +855,24 @@ fn a_drawer_send_while_fulcrum_stalls_holds_no_other_thread_and_carries_what_ful
     );
     assert_eq!(arrivals.len(), 30);
 
-    let evs = turn_events(&mut surface, &drawer_tid, drawer_turn.unwrap());
+    let (drawer_tid, turn) = drawer_turn.unwrap();
+    let evs = turn_events(&mut surface, &drawer_tid, turn);
+    if matches!(socket, DrawerSocket::Delayed) {
+        assert_eq!(
+            harness_env()["WAYLAND_DISPLAY"],
+            fulcrum.thread_socket_path(&drawer_tid).to_str().unwrap()
+        );
+    }
+    if matches!(socket, DrawerSocket::Timeout) {
+        let env = harness_env();
+        assert_eq!(env[crowbar_ipc::root_helper::ENV_THREAD_ID], drawer_tid);
+        assert_eq!(env.get("WAYLAND_DISPLAY"), Some(&serde_json::Value::Null));
+        let log = lever.log_text();
+        assert!(
+            log.contains(&format!("could not create Wayland socket for {drawer_tid}: Timed out")),
+            "{log}"
+        );
+    }
     let ctx = evs
         .iter()
         .find(|ev| ev["event"] == "turn-context")

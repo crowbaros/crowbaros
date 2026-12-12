@@ -16,6 +16,8 @@ mod spawn;
 #[cfg(test)]
 mod tests;
 
+pub(crate) const ENV_WAYLAND_DISPLAY: &str = "WAYLAND_DISPLAY";
+
 pub use fds::{
     LockError, chmod, current_uid, fchmod, lock_exclusive, peer_uid, poll, random_hex, remove_stale_socket,
     set_nonblocking,
