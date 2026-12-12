@@ -297,7 +297,7 @@ impl Service {
             let key = HarnessKey::Thread(tid.clone());
             if let Held::Start { instance_id, config } = held {
                 if !self.slot_has_active_work(&key) {
-                    self.fulcrum.cancel_socket_request(&tid);
+                    self.cancel_thread_socket_request(&tid);
                     continue;
                 }
                 if let Err(err) = self.ensure_harness_with_config(key.clone(), &instance_id, config, log) {

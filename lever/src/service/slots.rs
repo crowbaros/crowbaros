@@ -334,7 +334,14 @@ impl HarnessSlots {
         self.departures.iter().any(|d| d.key.thread_id() == Some(tid))
     }
 
-    fn take_released(&mut self, ready: impl Fn(&str) -> bool) -> Vec<(String, Held)> {
+    pub(super) fn held_starts(&self) -> impl Iterator<Item = &str> {
+        self.held
+            .iter()
+            .filter(|(tid, held)| matches!(held, Held::Start { .. }) && !self.departing(tid))
+            .map(|(tid, _)| tid.as_str())
+    }
+
+    pub(super) fn take_released(&mut self, ready: impl Fn(&str) -> bool) -> Vec<(String, Held)> {
         let (released, still): (BTreeMap<_, _>, _) = std::mem::take(&mut self.held)
             .into_iter()
             .partition(|(tid, _)| !self.departing(tid) && ready(tid));
@@ -678,7 +685,7 @@ impl Service {
             let display = if self.harnesses.gather_departing_of(&key) {
                 Poll::Pending
             } else {
-                self.fulcrum.poll_thread_socket(tid)
+                self.poll_thread_display(tid, log)
             };
             let Poll::Ready(display) = display else {
                 self.harnesses.held.insert(
@@ -691,14 +698,7 @@ impl Service {
                 return Ok(());
             };
             self.harnesses.held.remove(tid);
-            self.sync_fulcrum_wayland_generation();
-            display.unwrap_or_else(|err| {
-                let _ = log.write(
-                    Event::Error,
-                    &format!("could not create Wayland socket for {tid}: {err}"),
-                );
-                None
-            })
+            display
         } else {
             None
         };
@@ -709,7 +709,7 @@ impl Service {
                 .map_err(|err| err.message().to_string())?,
         };
         if key.thread_id().is_some() {
-            cfg.env.retain(|(name, _)| name != crate::actions::ENV_WAYLAND_DISPLAY);
+            cfg.env.retain(|(name, _)| name != crate::sys::ENV_WAYLAND_DISPLAY);
         }
         let free_hosted_models = self.free_hosted_models_for(instance_id);
         self.refresh_actions();
@@ -906,22 +906,8 @@ impl Service {
     pub(super) fn forget_hold(&mut self, key: &HarnessKey) {
         if let Some(tid) = key.thread_id() {
             self.harnesses.held.remove(tid);
-            self.fulcrum.cancel_socket_request(tid);
+            self.cancel_thread_socket_request(tid);
         }
-    }
-
-    pub(super) fn next_held_start_wait(&self) -> Option<Duration> {
-        self.harnesses
-            .held
-            .iter()
-            .filter(|(tid, held)| matches!(held, Held::Start { .. }) && !self.harnesses.departing(tid))
-            .map(|(tid, _)| self.fulcrum.socket_wait(tid))
-            .min()
-    }
-
-    pub(super) fn take_released_holds(&mut self) -> Vec<(String, Held)> {
-        self.harnesses
-            .take_released(|tid| self.fulcrum.socket_wait(tid).is_zero())
     }
 
     fn note_departed(&mut self, departed: Vec<Departed>, log: &mut Log) {
@@ -1032,7 +1018,7 @@ impl Service {
             let _ = log.write(Event::Harness, &format!("stopped {who} {reason}"));
             stopped_instance = Some(inst_id);
         }
-        self.fulcrum.cancel_socket_request(thread_id);
+        self.cancel_thread_socket_request(thread_id);
         if let Some(Held::Start { instance_id, .. }) = self.harnesses.held.remove(thread_id) {
             stopped_instance.get_or_insert(instance_id);
         }

@@ -169,7 +169,7 @@ pub(crate) fn spawn_harness(
 pub fn harness_command(program: &str, args: &[String], env_set: &[(String, String)], env_remove: &[&str]) -> Command {
     let mut cmd = Command::new(program);
     cmd.args(args)
-        .env_remove(crate::actions::ENV_WAYLAND_DISPLAY)
+        .env_remove(super::ENV_WAYLAND_DISPLAY)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null());

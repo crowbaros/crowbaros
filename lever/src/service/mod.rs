@@ -77,6 +77,7 @@ use crate::store::Store;
 use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_KIND_USE_WINDOW, SHARE_KIND_WINDOW};
 use std::os::fd::RawFd;
 use std::path::{Path, PathBuf};
+use std::task::Poll;
 use std::time::{Duration, Instant};
 
 /// Default time an idle thread's harness process stays running after its last
@@ -631,6 +632,36 @@ impl Service {
                 None
             }
         }
+    }
+
+    fn poll_thread_display(&mut self, thread_id: &str, log: &mut Log) -> Poll<Option<PathBuf>> {
+        let display = self.fulcrum.poll_thread_socket(thread_id);
+        self.sync_fulcrum_wayland_generation();
+        display.map(|result| {
+            result.unwrap_or_else(|err| {
+                let _ = log.write(
+                    Event::Error,
+                    &format!("could not create Wayland socket for {thread_id}: {err}"),
+                );
+                None
+            })
+        })
+    }
+
+    fn cancel_thread_socket_request(&mut self, thread_id: &str) {
+        self.fulcrum.cancel_socket_request(thread_id);
+    }
+
+    fn next_held_start_wait(&self) -> Option<Duration> {
+        self.harnesses
+            .held_starts()
+            .map(|tid| self.fulcrum.socket_wait(tid))
+            .min()
+    }
+
+    fn take_released_holds(&mut self) -> Vec<(String, slots::Held)> {
+        self.harnesses
+            .take_released(|tid| self.fulcrum.socket_wait(tid).is_zero())
     }
 
     /// Marks running per-thread harnesses stale whenever Fulcrum's Wayland
