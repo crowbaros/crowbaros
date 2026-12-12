@@ -3933,6 +3933,7 @@ class VendorAppsChecks(unittest.TestCase):
         self.assertNotIn('async-backend = epoll', shared)
         self.assertIn('shell-integration-features = no-cursor', shared)
         self.assertIn('adw-toolbar-style = flat', shared)
+        self.assertIn("gtk-titlebar = false", shared)
         for direction in ('up', 'down', 'left', 'right'):
             self.assertIn(f'keybind = super+control+shift+alt+{direction}=resize_split:{direction},100', shared)
         self.assertEqual((folder / 'config.ghostty').read_text().splitlines(), [

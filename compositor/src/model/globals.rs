@@ -12,6 +12,7 @@ pub(crate) enum GlobalKind {
     Shm,
     XdgWmBase,
     DecorationManager,
+    KdeDecorationManager,
     LayerShell,
     Seat,
     DataDeviceManager,

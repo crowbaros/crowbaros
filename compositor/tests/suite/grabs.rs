@@ -774,3 +774,48 @@ fn fullscreen_has_no_bar_or_resize_grab() {
         2
     );
 }
+
+#[test]
+fn kde_decoration_defaults_to_server_and_refits_a_window_when_the_client_takes_the_bar() {
+    use decoration::mode::{CLIENT, NONE, SERVER};
+    use fulcrum_wire::protocol::server_decoration::{
+        org_kde_kwin_server_decoration as decoration, org_kde_kwin_server_decoration_manager as manager,
+    };
+
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    let manager = app.bind(manager::NAME, 1).unwrap();
+    app.roundtrip().unwrap();
+    assert!(matches!(
+        app.take_event(manager, "default_mode").unwrap().args.as_slice(),
+        [Arg::Uint(SERVER)]
+    ));
+    let id = app.new_id(decoration::NAME);
+    let window = app
+        .open_toplevel_then("app", "test.app", (200, 100), COLOUR, |c, w| {
+            c.request(
+                manager,
+                manager::Request::Create {
+                    id,
+                    surface: ObjectId(w.surface),
+                },
+            )?;
+            c.request(w.toplevel, xdg_toplevel::Request::SetMaximized)
+        })
+        .unwrap();
+    let mode = |app: &mut Client| match app.take_event(id.0, "mode").unwrap().args.as_slice() {
+        [Arg::Uint(mode)] => *mode,
+        _ => panic!("expected a decoration mode"),
+    };
+    assert_eq!(mode(&mut app), SERVER);
+    assert_eq!(rect(&compositor).y, 32);
+    for (requested, expected, height) in [(CLIENT, CLIENT, 796), (SERVER, SERVER, 766), (NONE, NONE, 796)] {
+        app.request(id.0, decoration::Request::RequestMode { mode: requested })
+            .unwrap();
+        assert_eq!(last_configure(&mut app, &window).1, height);
+        assert_eq!(mode(&mut app), expected);
+    }
+    app.request(id.0, decoration::Request::Release).unwrap();
+    assert_eq!(last_configure(&mut app, &window).1, 766);
+    assert_eq!(rect(&compositor).y, 32);
+}

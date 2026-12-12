@@ -16,7 +16,11 @@ use crate::{
 
 impl State {
     pub(crate) fn bar_height(&self, surface: SurfaceId) -> i32 {
-        if self.xdg.get(&surface).is_some_and(|x| x.client_frame) {
+        let xdg = self.xdg.get(&surface);
+        if xdg.is_some_and(|x| x.client_frame)
+            || (xdg.is_none_or(|x| x.decoration.is_none())
+                && self.surface(surface).is_some_and(|s| s.kde_client_frame.is_some()))
+        {
             0
         } else {
             crate::model::frame::HEIGHT

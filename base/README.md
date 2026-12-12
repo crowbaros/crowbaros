@@ -596,7 +596,8 @@ Base ships. The configuration includes `../crowbaros/ghostty.conf`, which
 starts with Nullkeel Dark and follows the desktop theme and Studio Mode.
 Remove the `config-file` line to choose colors independently.
 
-Ghostty runs in single-instance mode so the appearance actions can ask the
+Ghostty leaves the titlebar to Fulcrum with `gtk-titlebar = false`.
+It runs in single-instance mode so the appearance actions can ask the
 running app to reload over the session bus. A standalone instance such as
 `ghostty -e` can pick up the colors with Ctrl+Shift+Comma.
 

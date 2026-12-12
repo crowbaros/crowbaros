@@ -129,6 +129,22 @@ mod tests {
     }
 
     #[test]
+    fn both_decoration_protocols_are_offered_on_the_same_sockets() {
+        for identity in [
+            Identity::App,
+            Identity::Shell,
+            Identity::Thread(1),
+            Identity::Lever,
+            Identity::Person,
+        ] {
+            assert_eq!(
+                offers(&identity, "org_kde_kwin_server_decoration_manager"),
+                offers(&identity, "zxdg_decoration_manager_v1")
+            );
+        }
+    }
+
+    #[test]
     fn layer_shell_is_for_the_shell_alone() {
         assert!(offers(&Identity::Shell, "zwlr_layer_shell_v1"));
         assert!(!offers(&Identity::App, "zwlr_layer_shell_v1"));

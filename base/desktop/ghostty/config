@@ -6,6 +6,7 @@ font-style = Regular
 font-size = 9
 
 gtk-single-instance = true
+gtk-titlebar = false
 window-theme = ghostty
 window-padding-x = 14
 window-padding-y = 14

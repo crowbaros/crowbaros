@@ -14,6 +14,7 @@ pub mod linux_dmabuf_v1;
 pub mod linux_drm_syncobj_v1;
 pub mod presentation_time;
 pub mod primary_selection_unstable_v1;
+pub mod server_decoration;
 pub mod viewporter;
 pub mod virtual_keyboard_unstable_v1;
 pub mod wayland;
@@ -69,6 +70,8 @@ pub static INTERFACES: &[&InterfaceInfo] = &[
     &primary_selection_unstable_v1::zwp_primary_selection_device_v1::INFO,
     &primary_selection_unstable_v1::zwp_primary_selection_offer_v1::INFO,
     &primary_selection_unstable_v1::zwp_primary_selection_source_v1::INFO,
+    &server_decoration::org_kde_kwin_server_decoration_manager::INFO,
+    &server_decoration::org_kde_kwin_server_decoration::INFO,
     &viewporter::wp_viewporter::INFO,
     &viewporter::wp_viewport::INFO,
     &virtual_keyboard_unstable_v1::zwp_virtual_keyboard_v1::INFO,
@@ -214,6 +217,10 @@ pub fn reencode(
         ("zwp_primary_selection_offer_v1", false) => primary_selection_unstable_v1::zwp_primary_selection_offer_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zwp_primary_selection_source_v1", true) => primary_selection_unstable_v1::zwp_primary_selection_source_v1::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("zwp_primary_selection_source_v1", false) => primary_selection_unstable_v1::zwp_primary_selection_source_v1::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("org_kde_kwin_server_decoration_manager", true) => server_decoration::org_kde_kwin_server_decoration_manager::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("org_kde_kwin_server_decoration_manager", false) => server_decoration::org_kde_kwin_server_decoration_manager::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("org_kde_kwin_server_decoration", true) => server_decoration::org_kde_kwin_server_decoration::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
+        ("org_kde_kwin_server_decoration", false) => server_decoration::org_kde_kwin_server_decoration::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_viewporter", true) => viewporter::wp_viewporter::Request::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_viewporter", false) => viewporter::wp_viewporter::Event::decode(opcode, args).map(|message| message.encode(&mut out)),
         ("wp_viewport", true) => viewporter::wp_viewport::Request::decode(opcode, args).map(|message| message.encode(&mut out)),

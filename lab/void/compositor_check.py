@@ -59,7 +59,7 @@ AS_APP = f"chpst -u {PERSON}:{PERSON} env HOME=/home/{PERSON}"
 AS_CLIENT = f"{AS_APP} WAYLAND_DISPLAY={APPS_SOCKET}"
 
 # Client global sets matching compositor/src/policy.rs and compositor/tests/suite/table.rs (guest supports dmabuf + syncobjs).
-EVERY_CLIENT = {"wl_compositor", "wl_data_device_manager", "wl_output", "wl_seat", "wl_shm",
+EVERY_CLIENT = {"org_kde_kwin_server_decoration_manager", "wl_compositor", "wl_data_device_manager", "wl_output", "wl_seat", "wl_shm",
                 "wl_subcompositor", "wp_cursor_shape_manager_v1", "wp_fractional_scale_manager_v1",
                 "zwlr_screencopy_manager_v1", "wp_presentation", "wp_viewporter", "xdg_wm_base", "zwp_idle_inhibit_manager_v1",
                 "zwp_primary_selection_device_manager_v1", "zxdg_decoration_manager_v1", "zxdg_exporter_v2", "zxdg_importer_v2",

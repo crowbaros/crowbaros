@@ -110,8 +110,12 @@ flowchart TD
 ### Window frames
 
 Fulcrum owns the titlebar and resize edges of ordinary windows. It offers
-`zxdg_decoration_manager_v1` version 1 to desktop clients and chooses
-server-side decoration. A window that never negotiates gets the same frame.
+version 1 of both `zxdg_decoration_manager_v1` and
+`org_kde_kwin_server_decoration_manager` on the app, shell and thread
+sockets. Both default to server-side decoration. A window that never
+negotiates gets the same frame. A KDE decoration can request a client
+titlebar or no titlebar and release the request to restore Fulcrum's bar.
+An active XDG decoration takes precedence and uses Fulcrum's bar.
 Fullscreen, popups and shell layers have no titlebar. The client geometry,
 input coordinates, window captures and accessibility tree describe the app
 inside the frame. The shell can supply a 16px launcher icon over its control

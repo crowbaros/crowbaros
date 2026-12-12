@@ -32,6 +32,9 @@ use fulcrum_wire::{
             zwp_primary_selection_device_manager_v1, zwp_primary_selection_device_v1, zwp_primary_selection_offer_v1,
             zwp_primary_selection_source_v1,
         },
+        server_decoration::{
+            org_kde_kwin_server_decoration as kde, org_kde_kwin_server_decoration_manager as kde_manager,
+        },
         viewporter::{wp_viewport, wp_viewporter},
         virtual_keyboard_unstable_v1::{zwp_virtual_keyboard_manager_v1, zwp_virtual_keyboard_v1},
         wayland::{
@@ -151,6 +154,12 @@ impl State {
                 }
                 ObjectKind::Buffer(buffer) => {
                     wl_buffer::Request::decode(opcode, &mut args).map(|request| Request::Buffer(*buffer, request))
+                }
+                ObjectKind::KdeDecorationManager => {
+                    kde_manager::Request::decode(opcode, &mut args).map(Request::KdeDecorationManager)
+                }
+                ObjectKind::KdeDecoration(surface) => {
+                    kde::Request::decode(opcode, &mut args).map(|request| Request::KdeDecoration(*surface, request))
                 }
                 ObjectKind::DecorationManager => {
                     manager::Request::decode(opcode, &mut args).map(Request::DecorationManager)
@@ -369,6 +378,8 @@ impl State {
             Request::Shm(request) => self.shm_request(client_id, id, request)?,
             Request::Pool(pool, request) => self.pool_request(client_id, id, pool, request)?,
             Request::Buffer(buffer, wl_buffer::Request::Destroy) => self.forget_buffer(buffer),
+            Request::KdeDecorationManager(request) => self.create_kde_decoration(client_id, request)?,
+            Request::KdeDecoration(surface, request) => self.kde_decoration_request(client_id, id, surface, request),
             Request::DecorationManager(request) => self.decoration_manager_request(client_id, id, request)?,
             Request::Decoration(surface, request) => self.decoration_request(id, surface, request)?,
             Request::WmBase(request) => self.wm_base_request(client_id, id, version, request)?,
@@ -533,6 +544,8 @@ enum Request {
     WmBase(xdg_wm_base::Request),
     Positioner(PositionerId, xdg_positioner::Request),
     XdgSurface(SurfaceId, xdg_surface::Request),
+    KdeDecorationManager(kde_manager::Request),
+    KdeDecoration(SurfaceId, kde::Request),
     DecorationManager(manager::Request),
     Decoration(SurfaceId, decoration::Request),
     Toplevel(SurfaceId, xdg_toplevel::Request),

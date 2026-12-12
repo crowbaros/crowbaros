@@ -206,6 +206,7 @@ mod tests {
             viewport: None,
             fractional_scale: None,
             fractional_sent: 0,
+            kde_client_frame: None,
             syncobj: None,
             shown: Default::default(),
             first_counted_commit: None,
