@@ -22,6 +22,7 @@ pub(crate) struct Launcher {
     query: String,
     selected: usize,
     scroll_rows: f32,
+    results_revision: u64,
     pub(crate) error: Option<String>,
     pub(crate) busy: bool,
     /// The app whose menu is open, and where in the launcher it opened.
@@ -54,6 +55,7 @@ impl Popover for Launcher {
 
 impl Launcher {
     fn prepare_open(&mut self, apps: Vec<AppEntry>, window: &mut Window, cx: &mut Context<Self>) {
+        self.results_revision += 1;
         self.apps = with_screenshot(apps);
         self.query.clear();
         self.selected = 0;
@@ -81,6 +83,7 @@ impl Launcher {
     pub(crate) fn set_apps(&mut self, apps: Vec<AppEntry>, cx: &mut Context<Self>) {
         let apps = with_screenshot(apps);
         if apps != self.apps {
+            self.results_revision += 1;
             self.apps = apps;
             let total = self.results().len();
             self.selected = self.selected.min(total.saturating_sub(1));
@@ -189,6 +192,7 @@ impl Render for Launcher {
         let math_ready = matches!(calculation, Some(Ok(_)));
         let results = self.results();
         let total = results.len();
+        let revision = self.results_revision;
         let selected = self.selected;
         let offset = self.offset();
         let end = (offset + PAGE_SIZE).min(total);
@@ -233,7 +237,11 @@ impl Render for Launcher {
             .child(
                 div()
                     .id("launcher-panel")
-                    .on_scroll(cx.listener(move |this, event, _, cx| this.scroll(event, total, cx)))
+                    .on_scroll(cx.listener(move |this, event, _, cx| {
+                        if this.results_revision == revision {
+                            this.scroll(event, total, cx);
+                        }
+                    }))
                     .w(px(520.))
                     .mx(px(24.))
                     .flex()
@@ -406,20 +414,26 @@ impl Render for Launcher {
                                             )
                                             .when(is_selected, |d| d.child(icon("arrow", p.focus, 15.)))
                                             .on_mouse_move(cx.listener(move |this, _, _, cx| {
-                                                if this.offset() == offset && this.selected != index {
+                                                if this.results_revision == revision
+                                                    && this.offset() == offset
+                                                    && this.selected != index
+                                                {
                                                     this.selected = index;
                                                     cx.notify();
                                                 }
                                             }))
                                             .on_click(cx.listener(move |this, _, w, cx| {
-                                                if this.offset() == offset {
+                                                if this.results_revision == revision && this.offset() == offset {
                                                     this.selected = index;
                                                     this.open(w, cx);
                                                 }
                                             }))
                                             .when_some(menu_id, |d, id| {
                                                 d.on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
-                                                    if this.offset() == offset && event.is_right_click() {
+                                                    if this.results_revision == revision
+                                                        && this.offset() == offset
+                                                        && event.is_right_click()
+                                                    {
                                                         this.selected = index;
                                                         this.menu = Some((id.clone(), event.position()));
                                                         cx.notify();
@@ -482,7 +496,9 @@ impl Render for Launcher {
                                                         .hover(move |s| s.bg(rgb(p.surface)))
                                                         .child("Prev")
                                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.page(false, total, cx);
+                                                            if this.results_revision == revision {
+                                                                this.page(false, total, cx);
+                                                            }
                                                         })),
                                                 )
                                                 .child(
@@ -495,7 +511,9 @@ impl Render for Launcher {
                                                         .hover(move |s| s.bg(rgb(p.surface)))
                                                         .child("Next")
                                                         .on_click(cx.listener(move |this, _, _, cx| {
-                                                            this.page(true, total, cx);
+                                                            if this.results_revision == revision {
+                                                                this.page(true, total, cx);
+                                                            }
                                                         })),
                                                 ),
                                         )
@@ -633,6 +651,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                 let subscription = cx.observe(&input, |this: &mut Launcher, input, cx| {
                     let query = input.read(cx).text().to_string();
                     if query != this.query {
+                        this.results_revision += 1;
                         this.query = query;
                         this.selected = 0;
                         this.scroll_rows = 0.;
@@ -647,6 +666,7 @@ fn open_kept_window(model: Entity<Model>, mapped: bool, cx: &mut App) -> anyhow:
                     query: String::new(),
                     selected: 0,
                     scroll_rows: 0.,
+                    results_revision: 0,
                     error: None,
                     busy: false,
                     menu: None,
@@ -763,6 +783,39 @@ mod tests {
         model
             .read_with(cx, |m, _| m.launcher_window.and_then(|w| w.downcast::<Launcher>()))
             .expect("kept launcher window")
+    }
+
+    #[gpui::test]
+    fn wheel_ignores_open_menus_and_a_stale_results_list(cx: &mut gpui::TestAppContext) {
+        use gpui::{ScrollDelta, ScrollEvent, VisualTestContext, point, px};
+
+        let apps = (0..10)
+            .map(|i| app_entry(&format!("{i}.desktop"), &format!("App {i}")))
+            .collect();
+        let model = test_model(apps, cx);
+        cx.update(|cx| toggle(model.clone(), cx));
+        let handle = kept_handle(&model, cx);
+        let mut window = VisualTestContext::from_window(*handle, cx);
+        window.simulate_resize(gpui::size(px(800.), px(600.)));
+        window.run_until_parked();
+        let position = point(px(400.), px(130.));
+        let wheel = ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., -3.)),
+            ..Default::default()
+        };
+        window.update(|w, cx| {
+            let view = w.root::<Launcher>().unwrap().unwrap();
+            view.update(cx, |view, _| view.menu = Some(("0.desktop".into(), position)));
+            w.dispatch_event(gpui::PlatformInput::Scroll(wheel.clone()), cx);
+            view.update(cx, |view, cx| {
+                assert_eq!((view.offset(), view.selected), (0, 0));
+                view.close_menu(cx);
+                view.set_apps(Vec::new(), cx);
+            });
+            w.dispatch_event(gpui::PlatformInput::Scroll(wheel), cx);
+            assert_eq!(view.read(cx).offset(), 0);
+        });
     }
 
     #[gpui::test]
