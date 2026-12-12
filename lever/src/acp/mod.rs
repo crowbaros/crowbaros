@@ -388,15 +388,7 @@ impl AcpHarness {
         options: HarnessLaunchOptions,
         mut dialect: Box<dyn AcpDialect>,
     ) -> Result<Self, HarnessSpawnError> {
-        let home = config
-            .env
-            .iter()
-            .rev()
-            .find(|(k, _)| k == "HOME")
-            .map(|(_, v)| PathBuf::from(v))
-            .filter(|p| !p.as_os_str().is_empty())
-            .or_else(|| std::env::var("HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from))
-            .unwrap_or_else(|| PathBuf::from("/"));
+        let home = config.home_dir();
 
         dialect.bind_session_store(config, &home);
         if let (Some(saved), Some(current)) = (options.session_continuation_key.as_deref(), dialect.session_store_key())

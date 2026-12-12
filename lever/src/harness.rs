@@ -45,6 +45,17 @@ pub struct HarnessConfig {
 }
 
 impl HarnessConfig {
+    pub(crate) fn home_dir(&self) -> PathBuf {
+        self.env
+            .iter()
+            .rev()
+            .find(|(k, _)| k == "HOME")
+            .map(|(_, v)| PathBuf::from(v))
+            .filter(|p| !p.as_os_str().is_empty())
+            .or_else(|| std::env::var("HOME").ok().filter(|s| !s.is_empty()).map(PathBuf::from))
+            .unwrap_or_else(|| PathBuf::from("/"))
+    }
+
     pub(crate) fn command(&self, args: &[String], set: &[(String, String)], remove: &[&str]) -> std::process::Command {
         crate::sys::harness_command(&self.program, args, set, remove)
     }
