@@ -16,7 +16,7 @@ pub(crate) fn palette_for_preferences(p: &Preferences) -> Palette {
 
 pub(crate) struct LiveTheme {
     pub(crate) id: String,
-    studio: bool,
+    pub(crate) fallback: Preferences,
     palette: Palette,
 }
 
@@ -31,8 +31,8 @@ impl LiveTheme {
             Palette::from_active(&active)
         };
         Self {
+            fallback: Preferences::beside(&active, None),
             id: active.theme_id,
-            studio: active.studio,
             palette,
         }
     }
@@ -42,7 +42,7 @@ impl LiveTheme {
             if builtin_selected || draft.studio {
                 return palette_for_preferences(draft);
             }
-        } else if self.studio {
+        } else if self.fallback.studio {
             return Palette::studio_neutral();
         }
         self.palette

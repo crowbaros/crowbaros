@@ -1,8 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::types::{
-    APPEARANCE_SCHEMA_VERSION, Appearance, AppearancePaths, AppearancePreferences, AppearanceSetArgs, Motion,
-    NoAnimations, SaveResult,
+    APPEARANCE_SCHEMA_VERSION, Appearance, AppearancePaths, AppearancePreferences, AppearanceSetArgs, BuiltinSelection,
+    Motion, NoAnimations, SaveResult,
 };
 use crate::error::ActionError;
 use crate::settings_store::{self, StoreSpec};
@@ -106,22 +106,10 @@ pub fn set_with_motion(
             if let Some(reduced_motion) = args.reduced_motion {
                 next.reduced_motion = reduced_motion;
             }
-            next
+            (next, theme_sync, clear_custom_wallpaper)
         },
-        clear_custom_wallpaper,
-        theme_sync,
         motion,
     )
-}
-
-/// An explicit built-in choice can replace an installed theme even when
-/// the saved appearance category and wallpaper name stay the same.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BuiltinSelection {
-    #[default]
-    Unchanged,
-    Theme,
-    Wallpaper,
 }
 
 /// Save a complete [`AppearancePreferences`] draft with optimistic concurrency
@@ -136,21 +124,20 @@ pub fn save_checked(
     if draft.schema_version != APPEARANCE_SCHEMA_VERSION {
         return Err(ActionError::invalid_input("Unsupported settings version."));
     }
-    let theme_sync = match expected {
-        Some(saved) => ThemeSyncMode::for_edit(
-            selection != BuiltinSelection::Unchanged
-                || saved.theme != draft.theme
-                || saved.wallpaper != draft.wallpaper,
-            saved.studio != draft.studio,
-        ),
-        None => ThemeSyncMode::ApplyBuiltin,
-    };
     commit_preferences(
         paths,
         Some(expected),
-        |_| draft.clone(),
-        selection == BuiltinSelection::Wallpaper,
-        theme_sync,
+        |current| {
+            let saved = current
+                .cloned()
+                .unwrap_or_else(|| AppearancePreferences::beside(&load_active_theme(paths), None));
+            let clear_wallpaper = selection == BuiltinSelection::Wallpaper || saved.wallpaper != draft.wallpaper;
+            let sync = ThemeSyncMode::for_edit(
+                clear_wallpaper || selection == BuiltinSelection::Theme || saved.theme != draft.theme,
+                saved.studio != draft.studio,
+            );
+            (draft.clone(), sync, clear_wallpaper)
+        },
         motion,
     )
 }
@@ -169,12 +156,10 @@ fn commit_preferences<F>(
     paths: &AppearancePaths,
     expected: Option<&Option<AppearancePreferences>>,
     build_next: F,
-    clear_custom_wallpaper: bool,
-    theme_sync: ThemeSyncMode,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, ActionError>
 where
-    F: FnOnce(Option<&AppearancePreferences>) -> AppearancePreferences,
+    F: FnOnce(Option<&AppearancePreferences>) -> (AppearancePreferences, ThemeSyncMode, bool),
 {
     let parent = paths.config_dir();
     let appearance_path = paths.appearance_path();
@@ -189,6 +174,8 @@ where
         ));
     }
 
+    let (draft, theme_sync, clear_custom_wallpaper) = build_next(current.as_ref());
+
     // Snapshot before writing `appearance.json` so mtime freshness reflects pre-save state.
     let theme_store = paths.theme_store();
     let current_theme_up_to_date = current_theme_is_up_to_date(&theme_store.current_theme_path(), &appearance_path);
@@ -201,7 +188,6 @@ where
         None
     };
 
-    let draft = build_next(current.as_ref());
     if draft.schema_version != APPEARANCE_SCHEMA_VERSION {
         return Err(ActionError::invalid_input("Unsupported settings version."));
     }

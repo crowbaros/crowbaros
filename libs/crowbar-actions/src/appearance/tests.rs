@@ -519,6 +519,41 @@ fn wallpaper_pixels(fx: &Fixture) -> Option<Vec<u8>> {
 }
 
 #[test]
+fn checked_theme_switch_keeps_pixels_until_the_wallpaper_changes() {
+    let fx = Fixture::new("checked-theme");
+    save_own_themes(&fx);
+    apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+    let saved = load_preferences(&fx.paths).unwrap();
+    let mut draft = saved.clone().unwrap();
+    let result = save_checked(&fx.paths, &draft, &saved, BuiltinSelection::Theme, &NoAnimations).unwrap();
+    assert_eq!(result.active_theme.theme_id, draft.theme.theme_id());
+    assert_eq!(wallpaper_pixels(&fx), Some(vec![200, 100, 10, 255]));
+
+    draft.wallpaper = Wallpaper::Nightwatch;
+    let result = save_checked(&fx.paths, &draft, &saved, Unchanged, &NoAnimations).unwrap();
+    assert_eq!(result.active_theme.background.as_deref(), Some("nightwatch.png"));
+    assert!(!fx.paths.custom_wallpaper_path().exists());
+}
+
+#[test]
+fn checked_wallpaper_selection_replaces_catalog_pixels_even_for_the_same_saved_name() {
+    let fx = Fixture::new("checked-wallpaper");
+    save_own_themes(&fx);
+    apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+    assert!(wallpaper_pixels(&fx).is_some());
+    let saved = load_preferences(&fx.paths).unwrap();
+    let draft = saved.clone().unwrap();
+    let result = save_checked(&fx.paths, &draft, &saved, BuiltinSelection::Wallpaper, &NoAnimations).unwrap();
+    assert!(result.custom_wallpaper_warning.is_none());
+    assert_eq!(result.active_theme.theme_id, draft.theme.theme_id());
+    assert_eq!(
+        result.active_theme.background.as_deref(),
+        Some(draft.wallpaper.background_filename())
+    );
+    assert!(!fx.paths.custom_wallpaper_path().exists());
+}
+
+#[test]
 fn checked_motion_save_keeps_the_installed_theme_and_its_second_background() {
     let fx = Fixture::new("checked-motion");
     save_own_themes(&fx);

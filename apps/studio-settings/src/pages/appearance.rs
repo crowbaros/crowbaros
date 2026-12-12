@@ -64,8 +64,8 @@ impl AppearanceState {
         let loaded = appearance::load_preferences(&paths);
         let error = loaded.as_ref().err().map(|e| e.message.clone());
         let saved = loaded.unwrap_or_default();
-        let draft = saved.clone().unwrap_or_default();
         let live_theme = theme::LiveTheme::from_active(&paths, appearance::load_active_theme(&paths));
+        let draft = saved.as_ref().unwrap_or(&live_theme.fallback).clone();
         Self {
             paths,
             saved,
@@ -91,8 +91,12 @@ impl AppearanceState {
         self.selection != BuiltinSelection::Unchanged || self.saved.as_ref() != Some(&self.draft)
     }
 
+    fn baseline(&self) -> &Preferences {
+        self.saved.as_ref().unwrap_or(&self.live_theme.fallback)
+    }
+
     pub(crate) fn has_unsaved_edits(&self) -> bool {
-        self.selection != BuiltinSelection::Unchanged || self.draft != self.saved.clone().unwrap_or_default()
+        self.selection != BuiltinSelection::Unchanged || &self.draft != self.baseline()
     }
 
     pub(crate) fn can_save(&self) -> bool {
@@ -144,7 +148,7 @@ impl AppearanceState {
     }
 
     fn mark_changed(&mut self) {
-        self.previewing = true;
+        self.previewing = self.has_unsaved_edits();
         self.status.clear();
         if !self.load_error {
             self.error = None;
@@ -209,7 +213,7 @@ impl AppearanceState {
         if self.busy || (!self.has_unsaved_edits() && !self.previewing) {
             return false;
         }
-        self.draft = self.saved.clone().unwrap_or_default();
+        self.draft = self.baseline().clone();
         self.selection = BuiltinSelection::Unchanged;
         self.previewing = false;
         self.status = "Preview reset.".into();
@@ -226,10 +230,10 @@ impl AppearanceState {
         match appearance::load_preferences(&self.paths) {
             Ok(saved) => {
                 self.saved = saved;
-                self.draft = self.saved.clone().unwrap_or_default();
-                self.selection = BuiltinSelection::Unchanged;
                 self.live_theme =
                     theme::LiveTheme::from_active(&self.paths, appearance::load_active_theme(&self.paths));
+                self.draft = self.baseline().clone();
+                self.selection = BuiltinSelection::Unchanged;
                 self.previewing = false;
                 self.error = None;
                 self.load_error = false;
@@ -252,13 +256,14 @@ impl AppearanceState {
         preferences: Result<Option<Preferences>, ActionError>,
         live_theme: theme::LiveTheme,
     ) {
+        let keep_draft = self.previewing || self.has_unsaved_edits() || self.busy;
         self.live_theme = live_theme;
-        if !self.previewing && !self.has_unsaved_edits() && !self.busy {
+        if !keep_draft {
             match preferences {
                 Ok(reloaded) => {
                     let changed = reloaded != self.saved;
                     self.saved = reloaded;
-                    self.draft = self.saved.clone().unwrap_or_default();
+                    self.draft = self.baseline().clone();
                     if changed || self.load_error {
                         self.error = None;
                     }
@@ -905,6 +910,24 @@ mod tests {
     }
 
     #[test]
+    fn motion_save_keeps_a_surviving_active_theme_without_saved_preferences() {
+        let fx = TempAppearance::new("missing-preferences");
+        let store = fx.paths.theme_store();
+        for (id, studio) in [("tokyo-night", false), ("nullkeel-light", true)] {
+            let active = store.apply_theme(id, Some("nightwatch.png"), Some(studio)).unwrap();
+            fs::remove_file(fx.paths.appearance_path()).unwrap();
+            let mut state = AppearanceState::load(fx.paths.clone());
+            assert!(!state.has_unsaved_edits());
+            assert_eq!(state.draft.studio, studio);
+            assert_eq!(state.draft.wallpaper, Wallpaper::Nightwatch);
+            assert!(state.toggle_reduced_motion());
+            save_and_reload(&mut state);
+            assert_eq!(store.load_active(), active);
+            assert!(!state.draft.reduced_motion);
+        }
+    }
+
+    #[test]
     fn motion_and_studio_edits_preview_and_keep_the_installed_theme() {
         let fx = TempAppearance::new("custom-preview");
         let store = fx.paths.theme_store();
@@ -930,7 +953,13 @@ mod tests {
 
         assert!(state.toggle_studio());
         assert_eq!(state.active_palette(), Palette::studio_neutral());
-        save_and_reload(&mut state);
+        let save = state.begin_save().unwrap();
+        assert!(state.finish_save(save.run()));
+        assert!(state.toggle_studio());
+        assert_eq!(state.active_palette(), palette);
+        assert!(state.undo());
+        assert_eq!(state.active_palette(), Palette::studio_neutral());
+        assert!(state.reload());
         assert!(state.draft.studio);
         assert_eq!(store.load_active().theme_id, theme.id);
         assert!(state.toggle_studio());
@@ -955,6 +984,10 @@ mod tests {
     fn external_action_change_updates_open_appearance_state_via_watcher() {
         let fx = TempAppearance::new("external-watch");
         let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.toggle_reduced_motion());
+        assert!(state.toggle_reduced_motion());
+        assert!(!state.has_unsaved_edits());
+        assert!(!state.previewing);
         let (handle, rx) = AppearanceWatcher::spawn(fx.paths.clone()).unwrap();
 
         appearance::set(
