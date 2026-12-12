@@ -7,7 +7,7 @@ mod palette;
 mod tests;
 mod v2;
 
-use crate::{Appearance, SCHEMA_VERSION};
+use crate::Appearance;
 use crowbar_fs::ReadError;
 use files::Bundle;
 use json::Field;
@@ -16,6 +16,7 @@ use std::{fmt, path::Path};
 
 /// Version of the theme authoring format, independent of saved preferences.
 pub const BUNDLE_SCHEMA_VERSION: u32 = 2;
+pub const LEGACY_BUNDLE_SCHEMA_VERSION: u32 = 1;
 
 const MAX_ITEMS: usize = 16;
 
@@ -88,6 +89,14 @@ impl fmt::Display for ValidationError {
         write!(f, "{}: ", self.path())?;
         match self {
             Self::Invalid { message, .. } => f.write_str(message),
+            Self::Read {
+                source: ReadError::NotFound(_),
+                ..
+            } => f.write_str("missing local file"),
+            Self::Read {
+                source: ReadError::NotRegularFile,
+                ..
+            } => f.write_str("expected a regular file without links"),
             Self::Read { source, .. } => source.fmt(f),
         }
     }
@@ -104,13 +113,13 @@ pub fn validate_bundle(path: &Path, parent: Option<&Path>) -> Result<ValidationR
     let root = Field::new("", &bundle.manifest);
     root.object()?;
     let version = match root.get("schema_version") {
-        None if root.get("colors").is_some() => Some(u64::from(SCHEMA_VERSION)),
+        None if root.get("colors").is_some() => Some(u64::from(LEGACY_BUNDLE_SCHEMA_VERSION)),
         Some(field) => field.value.as_u64(),
         None => None,
     };
     match version {
         Some(v) if v == u64::from(BUNDLE_SCHEMA_VERSION) => v2::validate(&bundle, &root, parent),
-        Some(v) if v == u64::from(SCHEMA_VERSION) => {
+        Some(v) if v == u64::from(LEGACY_BUNDLE_SCHEMA_VERSION) => {
             if parent.is_some() {
                 return Err(ValidationError::invalid("parent", "v1 themes cannot extend a parent"));
             }
@@ -156,7 +165,7 @@ fn check_legacy(bundle: &Bundle<'_>, root: &Field<'_>) -> Result<ValidationRepor
         }
     }
     Ok(ValidationReport {
-        schema_version: SCHEMA_VERSION,
+        schema_version: LEGACY_BUNDLE_SCHEMA_VERSION,
         id,
         version: None,
         variants: vec![tone.clone()],

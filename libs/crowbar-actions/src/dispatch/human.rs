@@ -43,7 +43,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         }
         ActionId::ThemeValidate => match serde_json::from_value::<ValidationReport>(output.clone()) {
             Ok(report) => {
-                let version = report.version.map(|v| format!("@{v}")).unwrap_or_default();
+                let version = report.version.map_or_else(String::new, |v| format!("@{v}"));
                 let mut lines = vec![
                     format!("Valid theme {}{version} (schema v{})", report.id, report.schema_version),
                     format!(

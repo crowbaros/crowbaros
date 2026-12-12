@@ -56,14 +56,7 @@ impl<'a> Bundle<'a> {
     pub(super) fn image(&self, folder: &str, file: &Field<'_>) -> Result<()> {
         let name = filename(file)?;
         let extension = Path::new(name).extension().and_then(|s| s.to_str()).unwrap_or_default();
-        let lowercase;
-        let extension = if folder == "backgrounds" {
-            lowercase = extension.to_ascii_lowercase();
-            &lowercase
-        } else {
-            extension
-        };
-        let format = match extension {
+        let format = match extension.to_ascii_lowercase().as_str() {
             "png" => ImageFormat::Png,
             "jpg" | "jpeg" => ImageFormat::Jpeg,
             "bmp" => ImageFormat::Bmp,

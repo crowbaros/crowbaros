@@ -118,6 +118,9 @@ fn parent_must_be_the_exact_standalone_release_and_selected_variant() {
     let base = fixture("valid/harbor");
     rejected(validate_bundle(&base, Some(&base)), "parent");
     rejected(validate_bundle(&child, Some(&child)), "parent.extends");
+    let missing = validate_bundle(&child, Some(dir.path())).unwrap_err();
+    assert_eq!(missing.path(), "extends");
+    assert!(missing.to_string().contains("harbor@1.0.0 (dark)"));
     for (key, value, path) in [
         ("id", "other", "extends.id"),
         ("version", "1.0.0+other", "extends.version"),
@@ -162,6 +165,7 @@ fn names_types_releases_and_every_required_role_are_checked() {
         ("/id", json!("-one"), "id"),
         ("/id", json!("two-"), "id"),
         ("/id", json!("bad/id"), "id"),
+        ("/id", json!("bad\n"), "id"),
         ("/id", json!("a".repeat(65)), "id"),
         ("/name", json!("  "), "name"),
         ("/name", json!("a".repeat(129)), "name"),
@@ -247,7 +251,7 @@ fn v1_accepts_the_shipped_background_mapping_and_legacy_input_without_changing_p
     assert_eq!(report.id, "nord");
     assert_eq!(report.default_variant, "dark");
     assert!(report.version.is_none());
-    assert_eq!(SCHEMA_VERSION, 1);
+    assert_eq!(crate::SCHEMA_VERSION, 1);
     let mut old = serde_json::to_value(builtin::warm_paper()).unwrap();
     for field in ["schema_version", "backgrounds", "author"] {
         old.as_object_mut().unwrap().remove(field);
@@ -418,5 +422,9 @@ fn image_references_refuse_paths_links_special_files_and_undecodable_data() {
     rejected(validate_bundle(root, None), field);
     fs::remove_file(&file).unwrap();
     png(&file);
+    assert!(validate_bundle(root, None).is_ok());
+    fs::rename(&file, art.join("One.PNG")).unwrap();
+    theme["wallpapers"]["picture"]["file"] = json!("One.PNG");
+    write(root, &theme);
     assert!(validate_bundle(root, None).is_ok());
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{ActionDescriptor, ActionId};
-use crowbar_theme::{SCHEMA_VERSION, validation::BUNDLE_SCHEMA_VERSION};
+use crowbar_theme::validation::{BUNDLE_SCHEMA_VERSION, LEGACY_BUNDLE_SCHEMA_VERSION};
 use serde_json::json;
 
 pub(super) fn validate(id: ActionId) -> ActionDescriptor {
@@ -26,7 +26,7 @@ pub(super) fn validate(id: ActionId) -> ActionDescriptor {
             "additionalProperties": false,
             "required": ["schema_version", "id", "default_variant", "variants", "warnings", "export_restrictions"],
             "properties": {
-                "schema_version": { "type": "integer", "enum": [SCHEMA_VERSION, BUNDLE_SCHEMA_VERSION] },
+                "schema_version": { "type": "integer", "enum": [LEGACY_BUNDLE_SCHEMA_VERSION, BUNDLE_SCHEMA_VERSION] },
                 "id": { "type": "string" },
                 "version": { "type": "string" },
                 "default_variant": { "type": "string" },

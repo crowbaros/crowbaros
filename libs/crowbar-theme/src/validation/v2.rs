@@ -6,6 +6,7 @@ use super::{
     json::{Field, check_slug},
     palette,
 };
+use crowbar_fs::ReadError;
 use serde_json::Value;
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -20,10 +21,18 @@ struct Checked {
 
 pub(super) fn validate(bundle: &Bundle<'_>, root: &Field<'_>, parent: Option<&Path>) -> Result<ValidationReport> {
     let parent = if let Some(path) = parent {
-        if root.get("extends").is_none() {
+        let Some(extends) = root.get("extends") else {
             return Err(ValidationError::invalid("parent", "the theme declares no parent"));
-        }
-        let supplied = Bundle::open(path, "parent")?;
+        };
+        let supplied = match Bundle::open(path, "parent") {
+            Err(ValidationError::Read {
+                source: ReadError::NotFound(_),
+                ..
+            }) => {
+                return Err(extends.invalid(format!("missing local parent {}", dependency(&extends)?)));
+            }
+            result => result?,
+        };
         let manifest = Field::new("parent", &supplied.manifest);
         if manifest.require("schema_version")?.value != BUNDLE_SCHEMA_VERSION {
             return Err(ValidationError::invalid(
@@ -59,18 +68,19 @@ fn check(bundle: &Bundle<'_>, root: &Field<'_>, parent: Option<&Checked>) -> Res
     let id = root.require("id")?.slug()?.to_owned();
     label(&root.require("name")?)?;
     let version = release(&root.require("version")?)?;
-    let default_variant = root.require("default_variant")?.slug()?.to_owned();
+    let default = root.require("default_variant")?;
+    let default_variant = default.slug()?.to_owned();
     let declarations = root.require("variants")?;
     let items = named_items(&declarations)?;
     if !items.contains_key(&default_variant) {
-        return Err(root.require("default_variant")?.invalid("expected a declared variant"));
+        return Err(default.invalid("expected a declared variant"));
     }
 
     let extends = root.get("extends").map(|field| dependency(&field)).transpose()?;
     let inherited = extends.as_ref().map(|pin| selected_parent(pin, parent)).transpose()?;
-    let mut export_restrictions = parent.map(|p| p.report.export_restrictions.clone()).unwrap_or_default();
+    let mut export_restrictions = parent.map_or_else(Vec::new, |p| p.report.export_restrictions.clone());
     rights(root, &mut export_restrictions)?;
-    let mut wallpapers = parent.map(|p| p.wallpapers.clone()).unwrap_or_default();
+    let mut wallpapers = parent.map_or_else(BTreeSet::new, |p| p.wallpapers.clone());
     wallpapers.extend(artwork(bundle, root, "wallpapers", &mut export_restrictions)?);
     artwork(bundle, root, "previews", &mut export_restrictions)?;
 

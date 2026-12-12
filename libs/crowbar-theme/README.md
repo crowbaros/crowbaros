@@ -27,6 +27,7 @@ bundle is independent of the person's saved appearance.
   letters, digits and internal hyphens. Names and optional `author`,
   `license` and `credits` strings are nonblank, with at most 128 characters
   and no control characters. A release string has at most 128 bytes.
+  Its major, minor and patch numbers fit unsigned 64-bit integers.
 - Use inline variants or a single `{"file":"light.json"}` reference to
   `variants/light.json`. A standalone variant has an `appearance` and
   every [palette role](tests/fixtures/theme-v2/valid/harbor/theme.json).
@@ -44,7 +45,7 @@ bundle is independent of the person's saved appearance.
   and fallback rules are defined.
 - The manifest and each variant file are limited to 256 KiB each. A bundle
   can name up to 16 variants, 16 wallpapers and 16 previews. References use
-  plain filenames of at most 255 bytes with lowercase extensions. The
+  plain filenames of at most 255 bytes. The
   [image limits](../../apps/theme-studio/README.md) apply to each file.
   The validator refuses links, special files, missing or corrupt images
   and repeated file destinations within a group. V1 retains `backgrounds/`
