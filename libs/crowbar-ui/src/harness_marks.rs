@@ -135,7 +135,7 @@ pub fn for_kind(kind: HarnessKind) -> Option<HarnessMarkArt> {
         HarnessKind::ClaudeCode => Some(CLAUDE_CODE),
         HarnessKind::Codex => Some(CODEX),
         HarnessKind::OpenCode => Some(OPENCODE),
-        HarnessKind::Acp => None,
+        HarnessKind::Antigravity | HarnessKind::Acp => None,
     }
 }
 

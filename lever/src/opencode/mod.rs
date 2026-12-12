@@ -155,7 +155,6 @@ fn opencode_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) 
 /// Description of the OpenCode harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::OpenCode.default_accent(),
-    default_args: HarnessKind::OpenCode.default_args(),
     builtin_id: Some(BUILTIN_INSTANCE_ID),
     allow_builtin_suffix: false,
     builtin_instance: Some(builtin_instance),

@@ -271,9 +271,10 @@ impl LeverBackend for FakeBackend {
             sensitive_env_set.push(k);
         }
         let status = HarnessInstanceStatus {
-            state: match instance.kind {
-                HarnessKind::Acp => InstanceState::Ready,
-                _ => InstanceState::NotSignedIn,
+            state: if instance.kind.tracks_signin() {
+                InstanceState::NotSignedIn
+            } else {
+                InstanceState::Ready
             },
             config: instance,
             builtin: false,
@@ -1056,6 +1057,30 @@ fn install_output_shows_its_latest_line_while_it_runs() {
         state.install.as_ref().unwrap().latest.as_deref(),
         Some("Checked its SHA-256")
     );
+}
+
+#[test]
+fn antigravity_offers_terminal_sign_in_without_claiming_an_account() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    state.start_add_wizard();
+    let wizard = state.add_wizard.as_mut().unwrap();
+    wizard.select_kind(HarnessKind::Antigravity);
+    wizard.next_step().unwrap();
+    wizard.set_name("Work".into());
+    wizard.next_step().unwrap();
+    assert_eq!(wizard.program, "agy");
+    assert_eq!(wizard.args, ["acp"]);
+    assert_eq!(wizard.config_dir, "~/.config/crowbaros/harnesses/work");
+    assert!(state.finish_add_wizard(&backend));
+    let added = state.instance("work").unwrap();
+    assert_eq!(added.state, InstanceState::Ready);
+    assert_eq!(state_label(added), "Installed");
+    assert!(can_sign_in(added));
+    assert!(!can_install(added));
+    assert!(state.sign_in("work", &backend));
+    assert_eq!(backend.inner.lock().unwrap().sign_ins, ["work"]);
 }
 
 #[test]

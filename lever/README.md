@@ -115,18 +115,21 @@ with `inotify`.
 Harness instances are never passed on Lever's command line.
 
 - **Fresh-install defaults.** When the settings file does not exist, Lever
-  starts with three built-in instances: OpenCode (`id: "opencode"`,
-  `kind: "opencode"`, `/usr/local/bin/opencode` with `["acp"]`, on),
-  Claude Code (`id: "claude-code"`, `kind: "claude-code"`,
-  `~/.local/bin/claude`, listed and off) and Codex
-  (`kind: "codex"`, `~/.local/bin/codex`, listed and off). An upgrade
-  keeps existing instance IDs, even when one already uses `codex`. Built-in instances can be edited,
+  starts with four built-in instances. OpenCode (`id: "opencode"`,
+  `kind: "opencode"`, `/usr/local/bin/opencode` with `["acp"]`) starts on.
+  Claude Code (`claude-code`, `~/.local/bin/claude`), Codex
+  (`builtin-codex`, `~/.local/bin/codex`) and Antigravity
+  (`builtin-antigravity`, `agy acp`) start off. If a custom instance already
+  uses the ID for Codex or Antigravity, the built-in gets a numbered suffix.
+  The person's existing selection stays in place. Built-ins can be edited,
   switched off, or reset to defaults, and can never be removed.
 - **Kinds.** Lever runs `opencode` (OpenCode over ACP with its
   config/discovery extensions, in [`src/opencode/`](src/opencode/mod.rs)),
   `claude-code` (Claude Code over its native `stream-json` stdio protocol in
   [`src/claude/`](src/claude/mod.rs)),
   `codex` (native app-server over stdio in [`src/codex/`](src/codex/mod.rs)),
+  `antigravity` (Antigravity CLI over ACP in
+  [`src/antigravity/`](src/antigravity/mod.rs)),
   and `acp` (any generic ACP v1 command, in [`src/acp/`](src/acp/mod.rs)).
   Each adapter owns a `HARNESS_SPEC` (`HarnessKindSpec` in
   [`src/harness.rs`](src/harness.rs)) describing its defaults, sign-in and
@@ -136,6 +139,26 @@ Harness instances are never passed on Lever's command line.
   (`describe`, `ALL_HARNESS_SPECS`), while Lever's core asks that description
   and names no kind or adapter module. Adding a kind takes an adapter module
   with its `HARNESS_SPEC` and registering it in `src/factory.rs`.
+- **Antigravity.** Install the Antigravity CLI separately. In Lever Settings,
+  select Antigravity, set the program path if `agy` is outside Lever's
+  `PATH`, switch it on and choose **Sign in**. The terminal equivalent is
+  `crowbar-agent login --harness builtin-antigravity`. Substitute your
+  instance's ID if it differs. Both run `agy acp --login` with the same
+  folder as a turn.
+  **Installed** means Lever found the program. Antigravity handles sign-in
+  and can still ask for authentication when Lever requests Models.
+- **Antigravity folders.** The built-in uses the CLI's usual folder. Each
+  added instance defaults to `~/.config/crowbaros/harnesses/<id>`. Lever
+  passes the folder as `--gemini-dir`. Separate folders can still share a
+  desktop keyring. Check which account the CLI uses before sending work.
+  Keep the launch arguments empty or use `acp` with optional `--stdio`,
+  `--disable-telemetry` and `--sandbox`. Use **Config folder** for the path.
+- **Antigravity modes.** Lever shows only recognized modes from the
+  session. Ask first maps to `default`, Accept edits to `accept-edits`,
+  Auto to `auto` and Plan to `plan`. The CLI enforces its permission settings.
+  Lever waits for the selected mode before sending a prompt. Plan alone
+  gives no OS guarantee of read-only access. See the
+  [ACP compatibility checks](../docs/development/antigravity-acp-2026-12-11.md).
 - **Codex.** Use Codex CLI 0.177.x. The protocol and experimental features
   were checked against 0.177.1 and 0.177.3 using the generated app-server
   schemas. The install recipe selects 0.177.3. Update
@@ -182,7 +205,7 @@ Harness instances are never passed on Lever's command line.
   and reports why in `settings_error` on `status` and `instances`.
 - **Instance states.** Lever probes instances at startup, after file changes,
   and on `check-instances`, reporting `off`, `not-installed`, `not-signed-in`,
-  `signed-in`, `ready` (for `acp` commands), `locked`, or
+  `signed-in`, `ready` (for Antigravity and generic ACP commands), `locked`, or
   `unsupported-version` (with the observed version). Each instance also says
   whether its program was found (`installed`), an instance that is `off`
   included, so Lever Settings can offer to install it. A program installed
@@ -1456,7 +1479,7 @@ Reply:
 - `{"op":"check-instances","id":"..."}` re-probes one instance (or all when `id` is omitted) and replies with `instances`.
 - `{"op":"add-instance","instance":{...},"secrets":{...}}` validates and adds an instance to `lever.json` (and stores any optional `secrets` in the keyring before writing `lever.json`, keeping only variable names in `sensitive_env`), replying `{"reply":"instance","instance":{...}}` and broadcasting an `instances` event. Refused with `locked` if `secrets` is non-empty while the keyring is locked.
 - `{"op":"update-instance","instance":{...}}` updates an instance by ID while preserving its existing `sensitive_env` list (sensitive variables are added or removed only through `set-instance-secret`, `remove-instance-secret`, `remove-instance`, `reset-instance`, or hand-editing `lever.json`), replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
-- `{"op":"remove-instance","id":"..."}` removes a custom instance (built-in `opencode` and `claude-code` are refused with `refused`) and deletes any keyring secrets belonging to it (refused `locked` if it has `sensitive_env` while locked), replying `{"reply":"ok"}` and broadcasting `instances`.
+- `{"op":"remove-instance","id":"..."}` removes a custom instance (built-ins return `refused`) and deletes any keyring secrets belonging to it (refused `locked` if it has `sensitive_env` while locked), replying `{"reply":"ok"}` and broadcasting `instances`.
 - `{"op":"reset-instance","id":"..."}` resets a built-in instance back to its defaults and removes any keyring secrets belonging to it, replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
 - `{"op":"set-instance-secret","instance":"...","name":"...","value":"..."}` (person socket only) stores or replaces a sensitive environment variable's value in the keyring, ensures `name` is listed in `sensitive_env` (removing any plain `env` entry of the same name), marks idle/active slots stale, replies `{"reply":"instance","instance":{...}}` (never echoing `value`), and broadcasts `instances`. Refused with `locked` while the keyring is locked.
 - `{"op":"remove-instance-secret","instance":"...","name":"..."}` (person socket only) deletes `name` from the keyring and removes it from `sensitive_env`, replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`. Refused with `locked` while the keyring is locked.

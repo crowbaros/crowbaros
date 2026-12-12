@@ -71,6 +71,15 @@ pub const CLAUDE_CONFIG_DIR_ENV: &str = "CLAUDE_CONFIG_DIR";
 /// another: where the `claude-code` recipe links it, under the person's home.
 pub const DEFAULT_CLAUDE_CODE_PROGRAM: &str = "~/.local/bin/claude";
 
+pub const ANTIGRAVITY_INSTANCE_ID: &str = "builtin-antigravity";
+pub const DEFAULT_ANTIGRAVITY_PROGRAM: &str = "agy";
+pub const ANTIGRAVITY_INHERITED_ENV: &[&str] = &[
+    "GEMINI_API_KEY",
+    "GOOGLE_API_KEY",
+    "GOOGLE_APPLICATION_CREDENTIALS",
+    "GEMINI_HOME",
+];
+
 pub const CODEX_INSTANCE_ID: &str = "builtin-codex";
 pub const DEFAULT_CODEX_PROGRAM: &str = "~/.local/bin/codex";
 pub const CODEX_HOME_ENV: &str = "CODEX_HOME";
@@ -83,20 +92,27 @@ pub enum HarnessKind {
     OpenCode,
     ClaudeCode,
     Codex,
+    Antigravity,
     Acp,
 }
 
 impl HarnessKind {
     /// Every harness kind Lever recognizes, in built-in display order.
-    pub const ALL: [Self; 4] = [Self::OpenCode, Self::ClaudeCode, Self::Codex, Self::Acp];
+    pub const ALL: [Self; 5] = [
+        Self::OpenCode,
+        Self::ClaudeCode,
+        Self::Codex,
+        Self::Antigravity,
+        Self::Acp,
+    ];
 
-    /// Parses a harness kind from its canonical wire/CLI word (`"opencode"`,
-    /// `"claude-code"`, or `"acp"`).
+    /// Parses a harness kind from its canonical wire/CLI word.
     pub fn from_word(word: &str) -> Option<Self> {
         match word {
             "opencode" => Some(Self::OpenCode),
             "claude-code" => Some(Self::ClaudeCode),
             "codex" => Some(Self::Codex),
+            "antigravity" => Some(Self::Antigravity),
             "acp" => Some(Self::Acp),
             _ => None,
         }
@@ -107,6 +123,7 @@ impl HarnessKind {
             Self::OpenCode => "opencode",
             Self::ClaudeCode => "claude-code",
             Self::Codex => "codex",
+            Self::Antigravity => "antigravity",
             Self::Acp => "acp",
         }
     }
@@ -116,6 +133,7 @@ impl HarnessKind {
             Self::OpenCode => "OpenCode",
             Self::ClaudeCode => "Claude Code",
             Self::Codex => "Codex",
+            Self::Antigravity => "Antigravity",
             Self::Acp => "Agent Client Protocol",
         }
     }
@@ -126,6 +144,7 @@ impl HarnessKind {
             Self::OpenCode => "OC",
             Self::ClaudeCode => "CC",
             Self::Codex => "CX",
+            Self::Antigravity => "AG",
             Self::Acp => "ACP",
         }
     }
@@ -136,6 +155,7 @@ impl HarnessKind {
             Self::OpenCode => "#49D7E8",
             Self::ClaudeCode => "#D97757",
             Self::Codex => "#56A8FF",
+            Self::Antigravity => "#8AB4F8",
             Self::Acp => "#6D8191",
         }
     }
@@ -148,6 +168,7 @@ impl HarnessKind {
             Self::OpenCode => Some(DEFAULT_OPENCODE_PROGRAM),
             Self::ClaudeCode => Some(DEFAULT_CLAUDE_CODE_PROGRAM),
             Self::Codex => Some(DEFAULT_CODEX_PROGRAM),
+            Self::Antigravity => Some(DEFAULT_ANTIGRAVITY_PROGRAM),
             Self::Acp => None,
         }
     }
@@ -155,7 +176,7 @@ impl HarnessKind {
     /// Default launch arguments used when an instance's `args` list is empty.
     pub const fn default_args(self) -> &'static [&'static str] {
         match self {
-            Self::OpenCode => &["acp"],
+            Self::OpenCode | Self::Antigravity => &["acp"],
             Self::ClaudeCode | Self::Codex | Self::Acp => &[],
         }
     }
@@ -164,7 +185,7 @@ impl HarnessKind {
     /// default configuration folder under the person's CrowbarOS config directory.
     pub const fn isolates_added_config_dir(self) -> bool {
         match self {
-            Self::OpenCode | Self::ClaudeCode | Self::Codex => true,
+            Self::OpenCode | Self::ClaudeCode | Self::Codex | Self::Antigravity => true,
             Self::Acp => false,
         }
     }
@@ -185,15 +206,19 @@ impl HarnessKind {
     pub const fn supports_free_hosted_models(self) -> bool {
         match self {
             Self::OpenCode => true,
-            Self::ClaudeCode | Self::Codex | Self::Acp => false,
+            Self::ClaudeCode | Self::Codex | Self::Antigravity | Self::Acp => false,
         }
+    }
+
+    pub const fn offers_signin(self) -> bool {
+        self.tracks_signin() || matches!(self, Self::Antigravity)
     }
 
     /// Whether instances of this kind track sign-in state rather than starting `Ready`.
     pub const fn tracks_signin(self) -> bool {
         match self {
             Self::OpenCode | Self::ClaudeCode | Self::Codex => true,
-            Self::Acp => false,
+            Self::Antigravity | Self::Acp => false,
         }
     }
 
@@ -202,7 +227,7 @@ impl HarnessKind {
     pub const fn has_small_title_model(self) -> bool {
         match self {
             Self::ClaudeCode => true,
-            Self::OpenCode | Self::Codex | Self::Acp => false,
+            Self::OpenCode | Self::Codex | Self::Antigravity | Self::Acp => false,
         }
     }
 
@@ -216,7 +241,7 @@ impl HarnessKind {
         match self {
             Self::ClaudeCode => Some("claude-code"),
             Self::Codex => Some("codex"),
-            Self::OpenCode | Self::Acp => None,
+            Self::OpenCode | Self::Antigravity | Self::Acp => None,
         }
     }
 }
@@ -229,8 +254,7 @@ pub enum InstanceState {
     NotInstalled,
     NotSignedIn,
     SignedIn,
-    /// An enabled, installed Agent Client Protocol command (which has no
-    /// sign-in state of its own).
+    /// An enabled, installed harness whose sign-in Lever does not track.
     Ready,
     Locked,
     UnsupportedVersion,
@@ -360,6 +384,40 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
 }
 
 impl HarnessInstanceConfig {
+    pub fn validate_launch(&self) -> Result<(), String> {
+        if self.kind == HarnessKind::Antigravity {
+            if let Some((command, flags)) = self.args.split_first()
+                && (command != "acp"
+                    || flags
+                        .iter()
+                        .any(|flag| !matches!(flag.as_str(), "--stdio" | "--disable-telemetry" | "--sandbox")))
+            {
+                return Err("Use acp with optional --stdio, --disable-telemetry or --sandbox for Antigravity. Set its folder in Config folder.".into());
+            }
+            if let Some(dir) = &self.config_dir
+                && !expand_tilde(dir).is_absolute()
+            {
+                return Err("Antigravity needs an absolute config folder or a path starting with ~/.".into());
+            }
+        }
+        Ok(())
+    }
+
+    pub fn effective_args(&self) -> Vec<String> {
+        let mut args = if self.args.is_empty() {
+            self.kind.default_args().iter().map(|arg| (*arg).to_owned()).collect()
+        } else {
+            self.args.clone()
+        };
+        if self.kind == HarnessKind::Antigravity
+            && let Some(dir) = &self.config_dir
+        {
+            args.push("--gemini-dir".into());
+            args.push(expand_tilde(dir).to_string_lossy().into_owned());
+        }
+        args
+    }
+
     pub fn codex_home(&self, home: &Path) -> PathBuf {
         let home = self
             .env
@@ -431,7 +489,7 @@ impl HarnessInstanceConfig {
                 ("XDG_CACHE_HOME", dir.join("cache")),
             ],
             HarnessKind::ClaudeCode => vec![(CLAUDE_CONFIG_DIR_ENV, dir)],
-            HarnessKind::Acp | HarnessKind::Codex => Vec::new(),
+            HarnessKind::Acp | HarnessKind::Codex | HarnessKind::Antigravity => Vec::new(),
         };
         for (key, value) in derived {
             if !self.env.contains_key(key) {

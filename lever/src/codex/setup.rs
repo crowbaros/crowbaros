@@ -42,7 +42,6 @@ pub(crate) fn builtin_instance() -> HarnessInstanceConfig {
 
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: KIND.default_accent(),
-    default_args: KIND.default_args(),
     builtin_id: Some(CODEX_INSTANCE_ID),
     allow_builtin_suffix: true,
     builtin_instance: Some(builtin_instance),
@@ -52,7 +51,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     live_models_imply_signin: false,
     min_version: Some((0, 177, 0)),
     require_same_minor: true,
-    version_args: |args| Some(args),
+    version_args: |instance| Some(&instance.args),
     version_probe_scrub_inherited_env: &[CODEX_HOME_ENV],
     version_probe_keep_configured_env: &[CODEX_HOME_ENV],
     signin_env_vars: &[],

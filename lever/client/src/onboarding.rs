@@ -127,6 +127,20 @@ fn build_sign_in_command(instance: Option<&HarnessInstanceConfig>) -> std::resul
                 c.args(["auth", "login"]);
                 Ok(c)
             }
+            HarnessKind::Antigravity => {
+                inst.validate_launch()?;
+                let mut c = Command::new(expand_tilde(&inst.program));
+                for key in crowbar_protocol::lever::ANTIGRAVITY_INHERITED_ENV {
+                    c.env_remove(key);
+                }
+                for key in &inst.sensitive_env {
+                    c.env_remove(key);
+                }
+                c.envs(inst.effective_env(None))
+                    .args(inst.effective_args())
+                    .arg("--login");
+                Ok(c)
+            }
             HarnessKind::Acp => Err(format!(
                 "Harness '{}' ({}) has no sign-in flow.",
                 inst.name,
@@ -411,6 +425,7 @@ mod tests {
                 HarnessKind::OpenCode => "/usr/local/bin/opencode".into(),
                 HarnessKind::ClaudeCode => "/tmp/claude".into(),
                 HarnessKind::Codex => "/tmp/codex".into(),
+                HarnessKind::Antigravity => "/tmp/agy".into(),
                 HarnessKind::Acp => "/tmp/my-acp".into(),
             },
             config_dir: config_dir.map(str::to_string),
@@ -458,6 +473,28 @@ mod tests {
             Some("read-only")
         );
         assert!(effective_access(&offer, &snapshot, Some("ask-first")).is_none());
+    }
+
+    #[test]
+    fn antigravity_login_uses_the_session_folder_and_removes_inherited_credentials() {
+        let mut inst = sample_instance("work", HarnessKind::Antigravity, Some("/tmp/work profile"));
+        inst.args = vec!["acp".into(), "--disable-telemetry".into()];
+        inst.sensitive_env = vec!["WORK_CREDENTIAL".into()];
+        let cmd = build_sign_in_command(Some(&inst)).unwrap();
+        assert_eq!(cmd.get_program(), "/tmp/agy");
+        assert_eq!(
+            cmd.get_args().collect::<Vec<_>>(),
+            [
+                "acp",
+                "--disable-telemetry",
+                "--gemini-dir",
+                "/tmp/work profile",
+                "--login"
+            ]
+        );
+        for name in ["GOOGLE_API_KEY", "GEMINI_API_KEY", "WORK_CREDENTIAL"] {
+            assert!(cmd.get_envs().any(|(key, value)| key == name && value.is_none()));
+        }
     }
 
     #[test]

@@ -181,7 +181,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     let spec = factory::describe(instance.kind);
     let env = settings::effective_env(instance);
     let program_path = resolve_executable(&instance.program, &env);
-    let version_args = (spec.version_args)(&instance.args).filter(|_| run_version);
+    let version_args = (spec.version_args)(instance).filter(|_| run_version);
     let KeyringProbe {
         sensitive_env_set,
         keyring_locked,

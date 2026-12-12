@@ -31,7 +31,7 @@ pub(crate) use discovery::AcpSessionDiscoverer;
 
 #[cfg(test)]
 pub(crate) mod testing {
-    pub(crate) use super::format::{extract_model_catalog, extract_modes};
+    pub(crate) use super::format::{extract_effort, extract_model_catalog, extract_modes};
     pub(crate) use super::history::HistoryBuilder;
 }
 
@@ -86,7 +86,6 @@ fn acp_continuation_key(instance: &HarnessInstanceConfig, _home_dir: &Path) -> S
 /// Description of the generic Agent Client Protocol harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     default_accent: HarnessKind::Acp.default_accent(),
-    default_args: HarnessKind::Acp.default_args(),
     builtin_id: None,
     allow_builtin_suffix: false,
     builtin_instance: None,
@@ -96,7 +95,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     live_models_imply_signin: false,
     min_version: None,
     require_same_minor: false,
-    version_args: |args| args.is_empty().then_some(args),
+    version_args: |instance| instance.args.is_empty().then_some(&[]),
     version_probe_scrub_inherited_env: &[],
     version_probe_keep_configured_env: &[],
     signin_env_vars: &[],
@@ -532,7 +531,7 @@ impl Harness for AcpHarness {
 
     fn capabilities(&self) -> HarnessCapabilities {
         HarnessCapabilities {
-            supports_modes: self.mode_config_id.is_some(),
+            supports_modes: self.mode_config_id.is_some() || self.dialect.requires_mode_confirmation(),
             supports_steering: self.initialized && self.caps.steering && self.dialect.steering_method().is_some(),
             supports_list_sessions: self.initialized && self.caps.list_sessions,
             supports_load_session: self.initialized && self.caps.load_session,

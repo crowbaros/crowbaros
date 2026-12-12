@@ -604,21 +604,20 @@ impl AcpHarness {
     ) {
         match serde_json::from_value::<SetSessionConfigOptionResponse>(result) {
             Ok(resp) => {
-                // If `session/set_config_option` omits the mode option, treat the requested mode as accepted.
                 self.take_effort(&session_id, &resp.config_options);
-                let selector = self.take_modes(&session_id, Some(&resp.config_options));
-                match selector {
-                    Some(sel) if sel.current.as_deref() != Some(mode.as_str()) => {
-                        events.push(HarnessEvent::ModeSetFailed {
-                            thread_id,
-                            turn,
-                            message: "The harness did not take this thread's mode.".to_string(),
-                        });
-                    }
-                    _ => {
-                        self.session_modes.insert(session_id, mode);
-                        events.push(HarnessEvent::ModeSet { thread_id, turn });
-                    }
+                let confirmed = self.take_modes(&session_id, Some(&resp.config_options)).map_or_else(
+                    || !self.dialect.requires_mode_confirmation(),
+                    |selector| selector.current.as_deref() == Some(mode.as_str()),
+                );
+                if confirmed {
+                    self.session_modes.insert(session_id, mode);
+                    events.push(HarnessEvent::ModeSet { thread_id, turn });
+                } else {
+                    events.push(HarnessEvent::ModeSetFailed {
+                        thread_id,
+                        turn,
+                        message: "The harness did not take this thread's mode.".to_string(),
+                    });
                 }
             }
             Err(_) => events.push(HarnessEvent::ModeSetFailed {

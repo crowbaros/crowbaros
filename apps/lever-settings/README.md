@@ -56,6 +56,11 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   keyring through Lever (never `lever.json`), display only **Set in keyring**,
   **Not set**, or **Locked** (never the value), and delete their keyring entry
   when removed or when their instance is removed or reset.
+- **Antigravity** starts off. Install the CLI separately and pick its
+  program if Lever cannot find `agy`. Switch it on and choose **Sign in**
+  to open its login in a terminal. **Installed** reports that Lever found
+  the CLI. The CLI checks sign-in when you request Models. Added instances
+  have separate settings folders and may share the desktop keyring.
 - **Codex** starts off. Choose its installed program or install it, then
   use **Sign in** to open Codex's login. Choose separate config folders
   for personal and work accounts. Each is that instance's `CODEX_HOME`.

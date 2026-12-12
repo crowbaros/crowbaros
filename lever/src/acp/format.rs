@@ -349,7 +349,7 @@ pub(crate) fn extract_model_catalog(
 /// Reads a session's effort selector and its ACP configuration option ID: the
 /// configuration option of category `thought_level`. A selector with no levels
 /// is none.
-pub(super) fn extract_effort(options: &[SessionConfigOption]) -> Option<(EffortSelector, String)> {
+pub(crate) fn extract_effort(options: &[SessionConfigOption]) -> Option<(EffortSelector, String)> {
     let opt = options
         .iter()
         .find(|o| o.category == Some(SessionConfigOptionCategory::ThoughtLevel))?;

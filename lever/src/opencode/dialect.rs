@@ -102,20 +102,6 @@ impl AcpDialect for OpenCodeAcpDialect {
         Some(client_meta)
     }
 
-    fn lever_mode(&self, harness_value: &str) -> Option<&'static str> {
-        OPENCODE_MODES
-            .iter()
-            .find(|(_, value)| *value == harness_value)
-            .map(|(id, _)| *id)
-    }
-
-    fn harness_mode(&self, lever_id: &str) -> Option<&'static str> {
-        OPENCODE_MODES
-            .iter()
-            .find(|(id, _)| *id == lever_id)
-            .map(|(_, value)| *value)
-    }
-
     fn mode_pairs(&self) -> &'static [(&'static str, &'static str)] {
         &OPENCODE_MODES
     }

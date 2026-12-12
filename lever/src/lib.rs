@@ -5,6 +5,7 @@
 pub(crate) mod acp;
 pub(crate) mod actions;
 pub(crate) mod agent_ops;
+pub(crate) mod antigravity;
 pub(crate) mod attachments;
 pub(crate) mod cgroup;
 pub mod channel;

@@ -667,6 +667,7 @@ pub(crate) fn state_label(status: &HarnessInstanceStatus) -> String {
             Some(who) if !who.trim().is_empty() => format!("Signed in as {who}"),
             _ => "Signed in".into(),
         },
+        InstanceState::Ready if status.config.kind.offers_signin() => "Installed".into(),
         InstanceState::Ready => "Ready".into(),
         InstanceState::Locked => "Locked".into(),
         InstanceState::UnsupportedVersion => "Unsupported version".into(),
