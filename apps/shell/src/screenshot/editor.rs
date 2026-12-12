@@ -1,12 +1,12 @@
 // SPDX-License-Identifier: MIT
-use std::sync::Arc;
+use std::{sync::Arc, time::Instant};
 
 use crowbar_ui::TextInput;
 use gpui::Entity;
 use tiny_skia::{Point, Rect};
 
 use super::band::Band;
-use super::document::{Arrow, Document, Mark, Picture, Shape, Spotlight};
+use super::document::{Adjustment, Arrow, Document, Mark, Picture, Shape, Spotlight};
 use crate::capture::PixelRect;
 
 pub(super) const COLORS: [u32; 8] = [
@@ -52,6 +52,10 @@ pub(super) struct Label {
     pub input: Entity<TextInput>,
     pub point: Point,
     pub index: Option<usize>,
+    pub width: f32,
+    pub color: u32,
+    pub pill: bool,
+    pub wrap: f32,
 }
 
 #[derive(Clone, Copy)]
@@ -111,7 +115,7 @@ struct Gesture {
 impl Gesture {
     fn crop(&self) -> Option<PixelRect> {
         match self.kind {
-            Drag::Crop => self.draft.recrop(self.start, self.end),
+            Drag::Crop => Picture::recrop(self.start, self.end, self.draft.crop),
             Drag::Edge(side) => {
                 let crop = self.draft.crop;
                 let delta = self.end - self.start;
@@ -132,7 +136,7 @@ impl Gesture {
                 if a.x >= b.x || a.y >= b.y {
                     return None;
                 }
-                self.draft.recrop(a, b)
+                Picture::recrop(a, b, self.draft.extent())
             }
             _ => None,
         }
@@ -144,6 +148,7 @@ pub(super) struct Editor {
     pub tool: Tool,
     pub selected: Option<usize>,
     pub color: u32,
+    pub sampled: Option<u32>,
     pub width: f32,
     pub arrow: Arrow,
     pub spotlight: Spotlight,
@@ -153,18 +158,19 @@ pub(super) struct Editor {
     pub insert: bool,
     pub label: Option<Label>,
     pub zoom: f32,
-    pub pan: Point,
+    pan: Point,
     gesture: Option<Gesture>,
 }
 
 impl Editor {
     pub(super) fn new(document: Document) -> Self {
         Self {
+            width: 4. * document.scale,
             document,
             tool: Tool::Select,
             selected: None,
             color: COLORS[0],
-            width: 4.,
+            sampled: None,
             arrow: Arrow::Standard,
             spotlight: Spotlight::Ellipse,
             mosaic: false,
@@ -204,10 +210,22 @@ impl Editor {
         Viewport { origin, scale, crop }
     }
 
+    pub(super) fn clamp_pan(&mut self, window: Point) {
+        let viewport = self.viewport(window);
+        self.pan = viewport.origin - times(window - viewport.size(), 0.5);
+    }
+
+    pub(super) fn pan_by(&mut self, window: Point, delta: Point) {
+        self.clamp_pan(window);
+        self.pan += delta;
+        self.clamp_pan(window);
+    }
+
     pub(super) fn zoom_at(&mut self, window: Point, at: Point, factor: f32) {
         let before = self.viewport(window).image(at);
         self.zoom = (self.zoom * factor).clamp(0.25, 16.);
-        self.pan += at - self.viewport(window).screen(before);
+        self.pan = Point::zero();
+        self.pan_by(window, at - self.viewport(window).screen(before));
     }
 
     pub(super) fn fit(&mut self) {
@@ -216,6 +234,7 @@ impl Editor {
     }
 
     pub(super) fn choose(&mut self, tool: Tool) {
+        self.document.finish_adjustment();
         self.insert = tool == Tool::Cut && self.tool == Tool::Cut && !self.insert;
         if tool == self.tool {
             match tool {
@@ -241,11 +260,42 @@ impl Editor {
             }
         }
         self.tool = tool;
-        self.selected = None;
+        if tool != Tool::Sample {
+            self.selected = None;
+        }
         self.gesture = None;
     }
 
+    pub(super) fn current_color(&self) -> u32 {
+        if let Some(label) = &self.label {
+            return label.color;
+        }
+        self.selected
+            .map_or(self.color, |index| self.picture().layers[index].color)
+    }
+
+    pub(super) fn custom_color(&self) -> Option<u32> {
+        let color = self.current_color();
+        if COLORS.contains(&color) {
+            self.sampled
+        } else {
+            Some(color)
+        }
+    }
+
+    pub(super) fn sample(&mut self, color: u32) {
+        if !COLORS.contains(&color) {
+            self.sampled = Some(color);
+        }
+        self.color(color);
+        self.tool = Tool::Select;
+    }
+
     pub(super) fn color(&mut self, color: u32) {
+        if let Some(label) = &mut self.label {
+            label.color = color;
+            return;
+        }
         self.color = color;
         if let Some(index) = self.selected {
             let mut picture = self.document.picture.clone();
@@ -256,7 +306,7 @@ impl Editor {
         }
     }
 
-    pub(super) fn change_size(&mut self, up: bool) {
+    pub(super) fn change_size(&mut self, up: bool, wheel: Option<Instant>) {
         if let Some(index) = self.selected {
             let mut picture = self.document.picture.clone();
             let mark = &mut picture.layers[index];
@@ -265,10 +315,16 @@ impl Editor {
             let factor = if up { 1.1 } else { 1. / 1.1 };
             if (up && rect.width().max(rect.height()) < 32_768.) || (!up && rect.width().max(rect.height()) > 3.) {
                 mark.scale(center, Point::from_xy(factor, factor));
-                self.document.commit(picture);
+                if let Some(at) = wheel {
+                    self.document.adjust(picture, Adjustment::Wheel { index, at });
+                } else {
+                    self.document.commit(picture);
+                }
             }
         } else {
-            self.width = (self.width + if up { 1. } else { -1. }).clamp(1., 24.);
+            let unit = self.document.scale;
+            let width = self.label.as_mut().map_or(&mut self.width, |label| &mut label.width);
+            *width = (*width + if up { unit } else { -unit }).clamp(1., 48.);
         }
     }
 
@@ -280,20 +336,24 @@ impl Editor {
         }
     }
 
-    pub(super) fn nudge(&mut self, delta: Point, duplicate: bool) {
+    pub(super) fn duplicate(&mut self) {
         if let Some(index) = self.selected {
             let mut picture = self.document.picture.clone();
             let mut layer = picture.layers[index].clone();
-            layer.translate(delta);
-            if duplicate {
-                self.selected = Some(picture.layers.len());
-                picture.layers.push(layer);
-            } else {
-                picture.layers[index] = layer;
-            }
+            layer.translate(Point::from_xy(12., 12.));
+            self.selected = Some(picture.layers.len());
+            picture.layers.push(layer);
             self.document.commit(picture);
-        } else if !duplicate {
-            self.pan += delta;
+        }
+    }
+
+    pub(super) fn nudge(&mut self, window: Point, delta: Point, held: bool) {
+        if let Some(index) = self.selected {
+            let mut picture = self.document.picture.clone();
+            picture.layers[index].translate(delta);
+            self.document.adjust(picture, Adjustment::Nudge { index, delta, held });
+        } else {
+            self.pan_by(window, delta);
         }
     }
 
@@ -345,6 +405,7 @@ impl Editor {
     }
 
     pub(super) fn begin(&mut self, point: Point, tolerance: f32) {
+        self.document.finish_adjustment();
         let mut draft = self.document.picture.clone();
         let kind = match self.tool {
             Tool::Select => {
@@ -353,7 +414,6 @@ impl Editor {
                 } else {
                     self.selected = draft.hit(point, tolerance);
                     let Some(index) = self.selected else { return };
-                    self.color = draft.layers[index].color;
                     Drag::Move(index)
                 }
             }
@@ -466,10 +526,10 @@ impl Editor {
 
     pub(super) fn motion(&mut self, point: Point, shift: bool, alt: bool) -> bool {
         let Some(g) = &mut self.gesture else { return false };
-        g.end = point;
+        let previous = std::mem::replace(&mut g.end, point);
         match g.kind {
-            Drag::Pan(origin) => {
-                self.pan = origin + point - g.start;
+            Drag::Pan(_) => {
+                self.pan += point - previous;
                 return false;
             }
             Drag::Crop | Drag::Edge(_) | Drag::Cut => return false,

@@ -77,6 +77,10 @@ impl Grid {
         }
     }
 
+    pub(super) fn dimensions(&self) -> (u32, u32) {
+        (self.columns.len() as u32, self.rows.len() as u32)
+    }
+
     pub(super) fn pixels(&self, source: &RgbaImage, c: PixelRect) -> RgbaImage {
         let mut image = RgbaImage::new(c.width, c.height);
         let columns = &self.columns[c.x as usize..(c.x + c.width) as usize];
@@ -104,12 +108,13 @@ impl Grid {
     pub(super) fn splice(&mut self, band: Band, crop: &mut PixelRect) -> bool {
         let (start, len) = band.span();
         let (indices, extent, cross) = if band.rows {
-            (&mut self.rows, &mut crop.height, crop.width)
+            (&mut self.rows, &mut crop.height, self.columns.len())
         } else {
-            (&mut self.columns, &mut crop.width, crop.height)
+            (&mut self.columns, &mut crop.width, self.rows.len())
         };
         if band.insert {
-            if indices.len() + len as usize > 32_768 || u64::from(*extent + len) * u64::from(cross) > 64 * 1024 * 1024 {
+            let total = indices.len() + len as usize;
+            if total > 32_768 || total.saturating_mul(cross) > 64 * 1024 * 1024 {
                 return false;
             }
             indices.splice(start as usize..start as usize, std::iter::repeat_n(None, len as usize));

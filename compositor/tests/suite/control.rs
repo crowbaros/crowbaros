@@ -506,6 +506,7 @@ fn screenshot_shortcuts_only_request_a_persons_unlocked_display() {
         assert_eq!(control.message(), r#"{"event":"screenshot"}"#);
         assert!(!common::keys_heard(&mut app).contains(chord.last().unwrap()));
     }
+    compositor.chord(&[125, 29, 56, 42, 46]);
     let reply = control.ask(r#"{"op":"prepare_screenshot"}"#);
     assert!(reply.contains(r#""output":"TEST-1""#), "{reply}");
     assert!(reply.contains(r#""windows":[[48,48,300,200]]"#), "{reply}");

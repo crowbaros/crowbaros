@@ -7,10 +7,13 @@ use super::{
     Output, Overlay, Screen, coords,
     document::{Mark, Shape},
     editor::{COLORS, Label, TOOLS, Tool, times},
+    lettering,
     picker::Mode,
-    raster,
 };
-use crate::{capture::Selection, model::Popover};
+use crate::{
+    capture::{PixelRect, Selection},
+    model::Popover,
+};
 
 pub(super) fn window_size(w: &Window) -> Pt {
     let size = w.viewport_size();
@@ -19,6 +22,17 @@ pub(super) fn window_size(w: &Window) -> Pt {
 
 fn position(p: Point<Pixels>) -> Pt {
     Pt::from_xy(p.x.into(), p.y.into())
+}
+
+pub(super) fn sample(preview: &RenderImage, crop: PixelRect, at: Pt) -> Option<u32> {
+    if preview.size(0) != size(crop.width.into(), crop.height.into()) {
+        return None;
+    }
+    let x = (at.x as u32).saturating_sub(crop.x).min(crop.width - 1);
+    let y = (at.y as u32).saturating_sub(crop.y).min(crop.height - 1);
+    let offset = (y as usize * crop.width as usize + x as usize) * 4;
+    let bgra = preview.as_bytes(0)?.get(offset..offset + 4)?;
+    (bgra[3] != 0).then(|| u32::from_be_bytes([0, bgra[2], bgra[1], bgra[0]]))
 }
 
 #[derive(Clone, Copy)]
@@ -31,13 +45,20 @@ pub(super) enum Action {
     Delete,
     Duplicate,
     InsertBand,
-    Nudge(Pt),
+    Nudge(Pt, bool),
+    WheelSize(bool),
     Zoom(f32),
     Fit,
     Export(Output),
 }
 
 impl Overlay {
+    pub(super) fn discard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if !self.busy {
+            self.close(w, cx);
+        }
+    }
+
     pub(super) fn escape(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
@@ -55,14 +76,21 @@ impl Overlay {
                 }
             }
             Screen::Edit(editor) => {
-                if editor.label.take().is_some() {
-                    w.focus(&self.focus, cx);
-                    cx.notify();
+                if editor.label.is_some() {
+                    self.finish_text(w, cx);
                     return;
                 }
                 if editor.dragging() {
                     editor.cancel();
                     self.redraw(w, cx);
+                    return;
+                }
+                if editor.selected.take().is_some() {
+                    cx.notify();
+                    return;
+                }
+                if editor.document.can_undo() || editor.document.can_redo() {
+                    self.action(Action::Export(Output::Draft), w, cx);
                     return;
                 }
             }
@@ -151,10 +179,10 @@ impl Overlay {
                     "0" => Action::Fit,
                     _ if modifiers.control || modifiers.alt => return,
                     "delete" | "backspace" => Action::Delete,
-                    "left" => Action::Nudge(Pt::from_xy(-step, 0.)),
-                    "right" => Action::Nudge(Pt::from_xy(step, 0.)),
-                    "up" => Action::Nudge(Pt::from_xy(0., -step)),
-                    "down" => Action::Nudge(Pt::from_xy(0., step)),
+                    "left" => Action::Nudge(Pt::from_xy(-step, 0.), event.is_held),
+                    "right" => Action::Nudge(Pt::from_xy(step, 0.), event.is_held),
+                    "up" => Action::Nudge(Pt::from_xy(0., -step), event.is_held),
+                    "down" => Action::Nudge(Pt::from_xy(0., step), event.is_held),
                     _ if event.is_held => return,
                     _ => {
                         if let Some((tool, _, _)) = TOOLS.iter().find(|(_, _, shortcut)| key == *shortcut) {
@@ -172,7 +200,7 @@ impl Overlay {
     }
 
     pub(super) fn action(&mut self, action: Action, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !self.finish_text(w, cx) {
+        if self.busy || (!matches!(action, Action::Color(_) | Action::Size(_)) && !self.finish_text(w, cx)) {
             return;
         }
         let Screen::Edit(editor) = &mut self.screen else { return };
@@ -195,17 +223,25 @@ impl Overlay {
             Action::Undo => editor.history(false),
             Action::Redo => editor.history(true),
             Action::Color(color) => editor.color(color),
-            Action::Size(up) => editor.change_size(up),
-            Action::Nudge(delta) => editor.nudge(delta, false),
-            Action::Duplicate => editor.nudge(Pt::from_xy(12., 12.), true),
+            Action::Size(up) => editor.change_size(up, None),
+            Action::WheelSize(up) => editor.change_size(up, Some(cx.background_executor().now())),
+            Action::Nudge(delta, held) => editor.nudge(window_size(w), delta, held),
+            Action::Duplicate => editor.duplicate(),
             Action::Delete => editor.delete(),
             Action::Zoom(scale) => editor.zoom_at(window_size(w), times(window_size(w), 0.5), scale),
             Action::Fit => editor.fit(),
         }
+        if let Some(label) = &editor.label {
+            w.focus(&label.input.focus_handle(cx), cx);
+        }
         if matches!(
             action,
             Action::Zoom(_) | Action::Fit | Action::Choose(_) | Action::InsertBand
-        ) || (editor.selected.is_none() && matches!(action, Action::Color(_) | Action::Size(_) | Action::Nudge(_)))
+        ) || (editor.selected.is_none()
+            && matches!(
+                action,
+                Action::Color(_) | Action::Size(_) | Action::WheelSize(_) | Action::Nudge(..)
+            ))
         {
             cx.notify();
         } else {
@@ -216,28 +252,40 @@ impl Overlay {
     fn begin_text(&mut self, at: Pt, index: Option<usize>, w: &mut Window, cx: &mut Context<Self>) {
         let Screen::Edit(editor) = &mut self.screen else { return };
         let palette = self.model.read(cx).palette();
+        let (text, color, width, pill, wrap) = if let Some(index) = index {
+            let mark = &editor.document.picture.layers[index];
+            let Shape::Text { text, pill, wrap } = &mark.shape else {
+                return;
+            };
+            (text.as_ref(), mark.color, mark.width, *pill, *wrap)
+        } else {
+            (
+                "",
+                editor.color,
+                editor.width,
+                editor.pill,
+                editor.picture().crop.width as f32,
+            )
+        };
         let input = cx.new(|cx| {
             let mut input = TextInput::new("Type a label…", 512, cx)
                 .with_aria_label("Screenshot label")
                 .with_submit_cancel_keys(false);
             input.set_palette(palette.ui);
-            if let Some(index) = index {
-                let mark = &editor.document.picture.layers[index];
-                if let Shape::Text { text, pill } = &mark.shape {
-                    input.set_text(text.as_ref(), cx);
-                    editor.color = mark.color;
-                    editor.width = mark.width;
-                    editor.pill = *pill;
-                }
-            }
+            input.set_text(text, cx);
             input
         });
         w.prevent_default();
         w.focus(&input.focus_handle(cx), cx);
+        editor.selected = None;
         editor.label = Some(Label {
             input,
             point: at,
             index,
+            color,
+            width,
+            pill,
+            wrap,
         });
         cx.notify();
     }
@@ -252,43 +300,60 @@ impl Overlay {
             return false;
         }
         let text = input.text().trim();
-        if !text.is_empty() {
-            let mut picture = editor.document.picture.clone();
+        let mut picture = editor.document.picture.clone();
+        if text.is_empty() {
+            if let Some(index) = label.index {
+                picture.layers.remove(index);
+            }
+        } else {
             let crop = picture.crop;
-            let Ok(size) = raster::text_extent(text, editor.width, crop.width as f32) else {
-                self.error = Some("Label too large. Shorten it and try again.");
-                cx.notify();
-                return false;
+            let wrap = label.wrap;
+            let size = match lettering::text_extent(text, label.width, wrap) {
+                Ok(size) => size,
+                Err(message) => {
+                    self.error = Some(message);
+                    w.focus(&label.input.focus_handle(cx), cx);
+                    cx.notify();
+                    return false;
+                }
             };
-            let start = Pt::from_xy(
-                label
-                    .point
-                    .x
-                    .min((crop.x + crop.width) as f32 - size.x)
-                    .max(crop.x as f32),
-                label
-                    .point
-                    .y
-                    .min((crop.y + crop.height) as f32 - size.y)
-                    .max(crop.y as f32),
-            );
+            let start = if label.index.is_some() {
+                label.point
+            } else {
+                Pt::from_xy(
+                    label
+                        .point
+                        .x
+                        .min((crop.x + crop.width) as f32 - size.x)
+                        .max(crop.x as f32),
+                    label
+                        .point
+                        .y
+                        .min((crop.y + crop.height) as f32 - size.y)
+                        .max(crop.y as f32),
+                )
+            };
             let mark = Mark {
                 shape: Shape::Text {
                     text: text.into(),
-                    pill: editor.pill,
+                    pill: label.pill,
+                    wrap,
                 },
                 start,
                 end: start + size,
-                width: editor.width,
-                color: editor.color,
+                width: label.width,
+                color: label.color,
             };
             if let Some(index) = label.index {
                 picture.layers[index] = mark;
             } else {
                 picture.layers.push(mark);
             }
+        }
+        if picture.layers != editor.document.picture.layers {
             editor.document.commit(picture);
         }
+        self.error = None;
         editor.label = None;
         editor.choose(Tool::Select);
         w.focus(&self.focus, cx);
@@ -297,11 +362,29 @@ impl Overlay {
     }
 
     pub(super) fn down(&mut self, e: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        if self.busy || !self.finish_text(w, cx) {
+        if self.busy {
             return;
         }
         self.error = None;
         self.help = false;
+        if let Screen::Edit(editor) = &mut self.screen
+            && editor.label.is_some()
+        {
+            w.prevent_default();
+            match e.button {
+                MouseButton::Left => {
+                    self.finish_text(w, cx);
+                }
+                MouseButton::Right => {
+                    editor.label = None;
+                    editor.choose(Tool::Select);
+                    w.focus(&self.focus, cx);
+                    cx.notify();
+                }
+                _ => {}
+            }
+            return;
+        }
         match &mut self.screen {
             Screen::Pick(picker, _) => {
                 if e.button == MouseButton::Left {
@@ -327,19 +410,20 @@ impl Overlay {
                 } else if e.button == MouseButton::Left && editor.begin_recrop(viewport, pos) {
                     cx.notify();
                     return;
-                } else if e.button == MouseButton::Left && viewport.contains(pos) {
+                } else if e.button == MouseButton::Left && (editor.tool == Tool::Select || viewport.contains(pos)) {
                     if editor.tool == Tool::Sample {
-                        let crop = viewport.crop;
-                        let x = at.x as usize - crop.x as usize;
-                        let y = at.y as usize - crop.y as usize;
-                        let offset = (y * crop.width as usize + x) * 4;
-                        if !self.rendering
-                            && let Some(bgra) = self.preview.as_bytes(0).and_then(|bytes| bytes.get(offset..offset + 4))
-                        {
-                            editor.color = u32::from_be_bytes([0, bgra[2], bgra[1], bgra[0]]);
-                            editor.choose(Tool::Select);
-                            cx.notify();
+                        if self.rendering {
+                            self.error = Some("Image updating. Try sampling again.");
+                        } else if let Some(color) = sample(&self.preview, viewport.crop, at) {
+                            editor.sample(color);
+                            if editor.selected.is_some() {
+                                self.redraw(w, cx);
+                                return;
+                            }
+                        } else {
+                            self.error = Some("Pick a visible pixel.");
                         }
+                        cx.notify();
                         return;
                     }
                     if editor.tool == Tool::Text {
@@ -407,16 +491,20 @@ impl Overlay {
                 }) {
                     return;
                 }
-                let at = if editor.panning() {
+                let pan = editor.panning();
+                let at = if pan {
                     position(pos)
                 } else {
                     editor.viewport(window_size(w)).image(position(pos))
                 };
                 let redraw = editor.motion(at, modifiers.shift, modifiers.alt);
+                if pan {
+                    editor.clamp_pan(window_size(w));
+                }
                 if release.is_some() {
                     editor.finish();
                 }
-                if redraw || release.is_some() {
+                if redraw || (release.is_some() && !pan) {
                     self.redraw(w, cx);
                 } else {
                     cx.notify();
@@ -432,19 +520,23 @@ impl Overlay {
         }
         let delta = position(event.delta.pixel_delta(px(24.)));
         if event.modifiers.control {
+            if delta.y == 0. {
+                return;
+            }
             editor.zoom_at(
                 window_size(w),
                 position(event.position),
                 if delta.y > 0. { 1.12 } else { 1. / 1.12 },
             );
         } else if editor.tool == Tool::Select && editor.selected.is_none() {
-            editor.pan += if event.modifiers.shift {
+            let delta = if event.modifiers.shift {
                 Pt::from_xy(delta.y, delta.x)
             } else {
                 delta
             };
-        } else {
-            self.action(Action::Size(delta.y > 0.), w, cx);
+            editor.pan_by(window_size(w), delta);
+        } else if delta.y != 0. {
+            self.action(Action::WheelSize(delta.y > 0.), w, cx);
         }
         cx.notify();
     }

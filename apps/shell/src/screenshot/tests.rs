@@ -33,7 +33,7 @@ fn pixels(w: u32, h: u32) -> RgbaImage {
 }
 
 fn editor() -> Editor {
-    Editor::new(Document::new(Arc::new(pixels(160, 120))))
+    Editor::new(Document::new(Arc::new(pixels(160, 120)), 1.))
 }
 
 fn draw(editor: &mut Editor, tool: Tool, a: Pt, b: Pt) {
@@ -257,7 +257,7 @@ fn typing_shortcut_letters_in_a_label_only_changes_the_text(cx: &mut TestAppCont
         assert!(matches!(&e.picture().layers[0].shape,Shape::Text {text,..} if text.as_ref()=="redact"));
         assert!(!e.picture().render().unwrap().pixels().all(|pixel| *pixel == BASE));
     });
-    win.simulate_keystrokes("escape");
+    click(&mut win, "Cancel");
     assert!(cx.read_from_clipboard().is_none());
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none() && m.screenshot_notice.is_none()));
 }
@@ -542,7 +542,7 @@ fn crop_handles_move_only_the_chosen_edges_and_undo_restores_hidden_pixels() {
 #[test]
 fn cutting_both_axes_preserves_the_remaining_pixels_and_moves_redaction_with_them() {
     let original = Arc::new(RgbaImage::from_fn(20, 16, |x, y| Rgba([x as u8, y as u8, 160, 255])));
-    let mut e = Editor::new(Document::new(original.clone()));
+    let mut e = Editor::new(Document::new(original.clone(), 1.));
     draw(&mut e, Tool::Redact, Pt::from_xy(10., 7.), Pt::from_xy(16., 14.));
     draw(&mut e, Tool::Crop, Pt::from_xy(2., 2.), Pt::from_xy(19., 15.));
     let cropped = e.picture().render().unwrap();
@@ -625,7 +625,7 @@ fn the_shortcuts_card_can_be_closed_without_losing_a_selection(cx: &mut TestAppC
 fn mosaic_redaction_is_opaque_and_independent_of_the_hidden_content() {
     let mut renders = Vec::new();
     for base in [BASE, Rgba([0, 0, 0, 255])] {
-        let mut e = Editor::new(Document::new(Arc::new(RgbaImage::from_pixel(72, 64, base))));
+        let mut e = Editor::new(Document::new(Arc::new(RgbaImage::from_pixel(72, 64, base)), 1.));
         e.choose(Tool::Redact);
         draw(&mut e, Tool::Redact, Pt::from_xy(68.9, 45.2), Pt::from_xy(1.6, 3.2));
         let result = e.picture().render().unwrap();
@@ -689,4 +689,474 @@ fn dragging_back_to_the_anchor_does_not_turn_a_region_into_a_window_or_display(c
     }
     assert!(cx.read_from_clipboard().is_none());
     assert!(model.read_with(cx, |m, _| m.last_region.is_none()));
+}
+
+#[test]
+fn spotlights_share_one_shadow_and_never_darken_each_other_or_existing_marks() {
+    let mut e = editor();
+    draw(&mut e, Tool::Line, Pt::from_xy(10., 10.), Pt::from_xy(140., 10.));
+    let before = e.picture().render().unwrap();
+    draw(&mut e, Tool::Spotlight, Pt::from_xy(15., 30.), Pt::from_xy(75., 90.));
+    let first = e.picture().render().unwrap();
+    draw(&mut e, Tool::Spotlight, Pt::from_xy(85., 30.), Pt::from_xy(145., 90.));
+    let both = e.picture().render().unwrap();
+    assert_eq!(*both.get_pixel(45, 60), BASE);
+    assert_eq!(*both.get_pixel(115, 60), BASE);
+    assert_eq!(both.get_pixel(10, 100), first.get_pixel(10, 100));
+    assert_eq!(both.get_pixel(80, 10), before.get_pixel(80, 10));
+    draw(&mut e, Tool::Spotlight, Pt::from_xy(25., 30.), Pt::from_xy(135., 90.));
+    let overlap = e.picture().render().unwrap();
+    for x in [45, 80, 115] {
+        assert_eq!(*overlap.get_pixel(x, 60), BASE);
+    }
+}
+
+#[gpui::test]
+fn a_held_arrow_and_a_wheel_burst_each_undo_in_one_step(cx: &mut TestAppContext) {
+    use gpui::{KeyDownEvent, Keystroke, ScrollDelta, ScrollEvent};
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e");
+    drag(&mut win, (200., 150.), (360., 270.));
+    win.simulate_keystrokes("r");
+    drag(&mut win, (220., 200.), (280., 260.));
+    win.simulate_click(point(px(250.), px(230.)), Default::default());
+    win.run_until_parked();
+    let current = |win: &mut VisualTestContext| {
+        win.update(|w, cx| {
+            let view = w.root::<Overlay>().unwrap().unwrap();
+            let Screen::Edit(e) = &view.read(cx).screen else {
+                panic!("not editing")
+            };
+            e.picture().layers.clone()
+        })
+    };
+    let original = current(&mut win);
+    for i in 0..75 {
+        win.simulate_event(KeyDownEvent {
+            keystroke: Keystroke::parse("right").unwrap(),
+            is_held: i > 0,
+            prefer_character_input: false,
+        });
+    }
+    win.run_until_parked();
+    let nudged = current(&mut win);
+    assert_eq!(nudged[0].start, original[0].start + Pt::from_xy(75., 0.));
+    for _ in 0..4 {
+        win.simulate_event(ScrollEvent {
+            position: point(px(400.), px(230.)),
+            delta: ScrollDelta::Lines(point(0., 1.)),
+            ..Default::default()
+        });
+    }
+    win.run_until_parked();
+    assert_ne!(current(&mut win), nudged);
+    win.simulate_keystrokes("ctrl-z");
+    assert_eq!(current(&mut win), nudged);
+    win.simulate_keystrokes("ctrl-z");
+    assert_eq!(current(&mut win), original);
+    win.simulate_keystrokes("ctrl-z");
+    assert!(current(&mut win).is_empty());
+}
+
+#[gpui::test]
+fn escape_deselects_then_keeps_a_draft_and_failed_edit_does_not_drop_it(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e");
+    drag(&mut win, (200., 150.), (360., 270.));
+    win.simulate_keystrokes("d");
+    drag(&mut win, (380., 280.), (420., 320.));
+    win.simulate_click(point(px(400.), px(300.)), Default::default());
+    win.simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_some()));
+    win.simulate_keystrokes("escape");
+    assert!(cx.read_from_clipboard().is_none());
+    let handle = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let mut notice = VisualTestContext::from_window(handle, cx);
+    notice.run_until_parked();
+    let (compositor, peer) = scripted(vec![(
+        r#"{"op":"prepare_screenshot"}"#,
+        &[r#"{"reply":"error","error":"no display"}"#],
+    )]);
+    model.update(cx, |m, _| {
+        m.compositor = CompositorClient::from_adapter(Arc::new(compositor));
+    });
+    click(&mut notice, "Edit");
+    peer.join().unwrap();
+    assert_eq!(model.read_with(cx, |m, _| m.screenshot_notice), Some(handle));
+    assert!(cx.read_from_clipboard().is_none());
+    click(&mut notice, "Copy");
+    let image = image::load_from_memory(&clipboard(cx)).unwrap().into_rgba8();
+    assert_eq!(*image.get_pixel(120, 90), Rgba([0, 0, 0, 255]));
+    assert_eq!(*image.get_pixel(0, 0), BASE);
+    let (_dir, path) = TempSocketDir::new("draft");
+    let peer = saves_one_png(UnixListener::bind(&path).unwrap());
+    model.update(cx, |m, _| m.launcher_client = LauncherClient::with_socket(path));
+    click(&mut notice, "Save");
+    assert!(notice.debug_bounds("Open").is_some());
+    assert_eq!(peer.join().unwrap(), clipboard(cx));
+    model.update(cx, |m, _| m.snapshot.locked = true);
+    cx.update(|cx| crate::lock::set_lock_screen(&model, true, cx));
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_none()));
+}
+
+#[test]
+fn resizing_labels_and_numbers_keeps_the_opposite_handle_fixed_at_both_limits() {
+    use super::{document::Mark, lettering::text_extent};
+    let text = "Hello world";
+    let start = Pt::from_xy(400., 300.);
+    let mut label = Mark {
+        shape: Shape::Text {
+            text: text.into(),
+            pill: true,
+            wrap: 300.,
+        },
+        start,
+        end: start + text_extent(text, 4., 300.).unwrap(),
+        color: 0,
+        width: 4.,
+    };
+    let mut number = Mark {
+        shape: Shape::Number(1),
+        start,
+        end: start,
+        color: 0,
+        width: 4.,
+    };
+    let fixed = label.end;
+    let badge_corner = start + Pt::from_xy(number.radius(), number.radius());
+    for factor in [0.5, 0.05, 0.05, 2., 16., 12., 32.] {
+        let ratio = Pt::from_xy(factor, factor);
+        label.scale(fixed, ratio);
+        assert!(label.drawable());
+        assert!(label.end.distance(fixed) < 0.001);
+        let actual = text_extent(text, label.width, label.end.x - label.start.x).unwrap();
+        assert!(
+            (label.end - label.start).distance(actual) < 0.01,
+            "label size at {factor}"
+        );
+        number.scale(badge_corner, ratio);
+        let bottom_right = number.start + Pt::from_xy(number.radius(), number.radius());
+        assert!(bottom_right.distance(badge_corner) < 0.001);
+    }
+}
+
+fn editing(win: &mut VisualTestContext) -> Entity<Overlay> {
+    win.update(|w, _| w.root::<Overlay>().unwrap().unwrap())
+}
+
+fn edit_region(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestContext {
+    let mut win = show(model, cx);
+    win.simulate_keystrokes("e");
+    drag(&mut win, (200., 150.), (360., 270.));
+    win
+}
+
+#[gpui::test]
+fn a_label_keeps_focus_for_styling_and_a_click_away_only_finishes_the_label(cx: &mut TestAppContext) {
+    use super::editor::COLORS;
+    use gpui::Focusable;
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = edit_region(&model, cx);
+    let view = editing(&mut win);
+    win.simulate_keystrokes("t");
+    win.simulate_click(point(px(280.), px(240.)), Default::default());
+    win.run_until_parked();
+    win.simulate_input("Note");
+    click(&mut win, "Color 5");
+    click(&mut win, "Increase size");
+    win.update(|w, cx| {
+        let Screen::Edit(e) = &view.read(cx).screen else {
+            panic!("not editing")
+        };
+        assert!(e.picture().layers.is_empty());
+        assert!(e.label.as_ref().unwrap().input.focus_handle(cx).is_focused(w));
+    });
+    win.simulate_input("!");
+    drag(&mut win, (300., 295.), (380., 380.));
+    let original = view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        let mark = &e.picture().layers[0];
+        assert_eq!(mark.color, COLORS[4]);
+        assert_eq!(mark.width, 7.5);
+        assert_eq!(mark.start, Pt::from_xy(60., 60.));
+        assert!(matches!(&mark.shape,Shape::Text {text,..} if text.as_ref()=="Note!"));
+        assert!(e.selected.is_none());
+        mark.clone()
+    });
+    win.simulate_keystrokes("t");
+    win.simulate_click(point(px(340.), px(330.)), Default::default());
+    win.run_until_parked();
+    win.simulate_input("Cancel me");
+    let at = point(px(240.), px(200.));
+    win.simulate_mouse_down(at, MouseButton::Right, Default::default());
+    win.simulate_mouse_up(at, MouseButton::Right, Default::default());
+    win.run_until_parked();
+    win.simulate_click(point(px(290.), px(250.)), Default::default());
+    win.simulate_keystrokes("enter ctrl-a backspace enter");
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert!(e.label.is_none());
+        assert!(e.picture().layers.is_empty());
+        assert_eq!(e.width, 6.);
+        assert_eq!(e.color, COLORS[0]);
+    });
+    win.simulate_keystrokes("ctrl-z");
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.picture().layers, [original]);
+    });
+}
+
+#[gpui::test]
+fn an_unsupported_character_leaves_the_label_open_for_correction(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = edit_region(&model, cx);
+    let view = editing(&mut win);
+    win.simulate_keystrokes("t");
+    win.simulate_click(point(px(280.), px(240.)), Default::default());
+    win.run_until_parked();
+    win.simulate_input("\u{0378}");
+    win.simulate_keystrokes("enter");
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert!(v.error.is_some());
+        assert!(e.label.is_some());
+        assert!(e.picture().layers.is_empty());
+    });
+    win.simulate_keystrokes("ctrl-a backspace");
+    win.simulate_input("Fixed");
+    win.simulate_keystrokes("escape");
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert!(v.error.is_none());
+        assert!(e.label.is_none());
+        assert_eq!(e.picture().layers.len(), 1);
+    });
+}
+
+#[gpui::test]
+fn a_sampled_color_can_style_an_existing_layer_and_be_used_again(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = edit_region(&model, cx);
+    let view = editing(&mut win);
+    win.simulate_keystrokes("r");
+    drag(&mut win, (280., 230.), (350., 270.));
+    win.simulate_click(point(px(280.), px(250.)), Default::default());
+    win.simulate_keystrokes("i");
+    win.simulate_click(point(px(200.), px(150.)), Default::default());
+    win.run_until_parked();
+    let check_color = |color| {
+        view.read_with(cx, |v, _| {
+            let Screen::Edit(e) = &v.screen else {
+                panic!("not editing")
+            };
+            assert_eq!(e.selected, Some(0));
+            assert_eq!(e.picture().layers[0].color, color);
+        });
+    };
+    check_color(0x64aad2);
+    click(&mut win, "Color 4");
+    check_color(super::editor::COLORS[3]);
+    click(&mut win, "Sampled color");
+    check_color(0x64aad2);
+    win.simulate_keystrokes("ctrl-z");
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.picture().layers[0].color, super::editor::COLORS[3]);
+    });
+}
+
+#[gpui::test]
+fn sampling_an_empty_strip_leaves_the_sampler_ready_for_another_try(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = edit_region(&model, cx);
+    let view = editing(&mut win);
+    win.simulate_keystrokes("ctrl-x");
+    drag(&mut win, (360., 300.), (440., 300.));
+    win.simulate_keystrokes("i");
+    win.simulate_click(point(px(360.), px(300.)), Default::default());
+    win.run_until_parked();
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.tool, Tool::Sample);
+        assert_eq!(e.color, super::editor::COLORS[0]);
+        assert!(v.error.is_some());
+    });
+    win.simulate_click(point(px(440.), px(300.)), Default::default());
+    win.run_until_parked();
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.tool, Tool::Select);
+        assert_eq!(e.color, 0x64aad2);
+        assert!(v.error.is_none());
+    });
+}
+
+#[test]
+fn hollow_marks_can_frame_an_older_layer_without_hiding_it_from_selection() {
+    for tool in [Tool::Rectangle, Tool::Ellipse, Tool::Spotlight] {
+        let mut e = editor();
+        let center = Pt::from_xy(80., 60.);
+        draw(&mut e, Tool::Number, center, center);
+        draw(&mut e, tool, Pt::from_xy(10., 10.), Pt::from_xy(150., 110.));
+        assert_eq!(e.picture().hit(center, 2.), Some(0), "{tool:?}");
+        assert_eq!(e.picture().hit(Pt::from_xy(10., 60.), 2.), Some(1));
+        assert_eq!(e.picture().hit(Pt::from_xy(40., 60.), 2.), Some(1));
+        if tool != Tool::Rectangle {
+            assert_eq!(e.picture().hit(Pt::from_xy(10., 10.), 2.), None);
+        }
+    }
+}
+
+#[gpui::test]
+fn select_reaches_handles_outside_the_image_and_a_backdrop_click_deselects(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = edit_region(&model, cx);
+    let view = editing(&mut win);
+    win.simulate_keystrokes("c");
+    win.simulate_click(point(px(165.), px(210.)), Default::default());
+    win.simulate_click(point(px(165.), px(210.)), Default::default());
+    win.run_until_parked();
+    drag(&mut win, (111., 156.), (89., 134.));
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.selected, Some(0));
+        assert!(e.picture().layers[0].width > 6.);
+    });
+    win.simulate_click(point(px(90.), px(380.)), Default::default());
+    win.run_until_parked();
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert!(e.selected.is_none());
+    });
+}
+
+#[gpui::test]
+fn reversing_a_pan_moves_at_once_and_horizontal_scrolling_leaves_zoom_and_size_alone(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, ScrollDelta, ScrollEvent};
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = edit_region(&model, cx);
+    let view = editing(&mut win);
+    let scroll = |win: &mut VisualTestContext, dx, dy, control| {
+        win.simulate_event(ScrollEvent {
+            position: point(px(300.), px(250.)),
+            delta: ScrollDelta::Pixels(point(px(dx), px(dy))),
+            modifiers: Modifiers {
+                control,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        win.run_until_parked();
+    };
+    let state = |cx: &TestAppContext| {
+        view.read_with(cx, |v, _| {
+            let Screen::Edit(e) = &v.screen else {
+                panic!("not editing")
+            };
+            (e.viewport(Pt::from_xy(800., 600.)).origin, e.zoom, e.width)
+        })
+    };
+    scroll(&mut win, 5000., 0., false);
+    let edge = state(cx).0;
+    scroll(&mut win, -4., 0., false);
+    assert_eq!(state(cx).0, edge - Pt::from_xy(4., 0.));
+    win.simulate_keystrokes("0 a");
+    let before = state(cx);
+    scroll(&mut win, 1., 0., true);
+    scroll(&mut win, 1., 0., false);
+    assert_eq!(state(cx), before);
+}
+
+#[test]
+fn the_crop_can_be_widened_after_annotating_but_never_beyond_the_edited_source() {
+    for cut in [false, true] {
+        let mut e = editor();
+        if cut {
+            draw(&mut e, Tool::Cut, Pt::from_xy(15., 10.), Pt::from_xy(25., 10.));
+        }
+        let extent = e.picture().crop;
+        draw(&mut e, Tool::Crop, Pt::from_xy(0., 0.), Pt::from_xy(100., 70.));
+        draw(&mut e, Tool::Redact, Pt::from_xy(40., 30.), Pt::from_xy(50., 40.));
+        let viewport = e.viewport(Pt::from_xy(800., 600.));
+        let (handle, _) = e.crop_handles(viewport)[4];
+        assert!(e.begin_recrop(viewport, handle));
+        e.motion(viewport.image(handle) + Pt::from_xy(200., 200.), false, false);
+        e.finish();
+        assert_eq!(e.picture().crop, extent);
+        assert_eq!(*e.picture().render().unwrap().get_pixel(45, 35), Rgba([0, 0, 0, 255]));
+        e.history(false);
+        assert_eq!(e.picture().crop.width, 100);
+        assert_eq!(e.picture().layers.len(), 1);
+    }
+}
+
+#[test]
+fn sampling_roundoff_stays_in_the_last_pixel_and_rejects_stale_preview_dimensions() {
+    use super::input::sample;
+    use crate::capture::PixelRect;
+    let mut image = pixels(3, 2);
+    image.put_pixel(2, 0, Rgba([10, 20, 30, 255]));
+    let preview = super::preview(image).unwrap();
+    let crop = PixelRect {
+        x: 5,
+        y: 4,
+        width: 3,
+        height: 2,
+    };
+    assert_eq!(sample(&preview, crop, Pt::from_xy(8., 4.)), Some(0x0a141e));
+    assert_eq!(sample(&preview, crop, Pt::from_xy(8., 6.)), Some(0x64aad2));
+    assert_eq!(
+        sample(&preview, PixelRect { width: 2, ..crop }, Pt::from_xy(6., 4.)),
+        None
+    );
+}
+
+#[gpui::test]
+fn pressing_print_again_dismisses_the_picker_and_keeps_the_editor(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let _picker = show(&model, cx);
+    cx.update(|cx| super::start(&model, cx));
+    cx.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none() && m.pending_screenshot.is_none()));
+    let mut win = edit_region(&model, cx);
+    let original = editing(&mut win);
+    cx.update(|cx| super::start(&model, cx));
+    cx.run_until_parked();
+    assert_eq!(editing(&mut window(&model, cx)), original);
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[test]
+fn tools_start_at_the_same_logical_size_on_scaled_displays() {
+    for scale in [1., 1.5, 2.] {
+        let mut e = Editor::new(Document::new(Arc::new(pixels(200, 200)), scale));
+        draw(&mut e, Tool::Number, Pt::from_xy(100., 100.), Pt::from_xy(100., 100.));
+        assert_eq!(e.picture().layers[0].radius() / scale, 18.);
+        assert_eq!(super::lettering::font_size(e.width) / scale, 22.);
+        e.change_size(true, None);
+        assert_eq!(e.width / scale, 5.);
+    }
 }

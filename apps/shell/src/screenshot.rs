@@ -3,6 +3,7 @@ mod band;
 mod document;
 mod editor;
 mod input;
+mod lettering;
 mod notice;
 mod picker;
 mod raster;
@@ -78,27 +79,24 @@ impl Frame {
 }
 
 pub(crate) fn start(model: &Entity<Model>, cx: &mut App) {
-    prepare(model, None, cx);
-}
-
-fn prepare(model: &Entity<Model>, document: Option<Document>, cx: &mut App) {
     let m = model.read(cx);
-    if m.snapshot.locked
-        || m.pending_screenshot.is_some()
-        || m.popover::<Overlay>().is_some_and(|view| view.read(cx).is_ok())
+    if m.snapshot.locked || m.pending_screenshot.is_some() {
+        return;
+    }
+    if let Some(overlay) = m.popover::<Overlay>()
+        && let Ok(view) = overlay.read(cx)
     {
+        if !view.busy && matches!(view.screen, Screen::Pick(..)) {
+            close_active_popover(model, cx);
+        }
         return;
     }
     let compositor = m.compositor.clone();
     close_active_popover(model, cx);
     close_notice(model, cx);
-    let work = cx.background_executor().spawn(async move {
-        let target = compositor.adapter()?.prepare_screenshot()?;
-        match document {
-            Some(document) => Frame::edit(document),
-            None => Frame::capture(target),
-        }
-    });
+    let work = cx
+        .background_executor()
+        .spawn(async move { Frame::capture(compositor.adapter()?.prepare_screenshot()?) });
     let owner = model.clone();
     let task = cx.spawn(async move |cx| {
         let result = work.await;
@@ -184,6 +182,7 @@ impl Popover for Overlay {
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Output {
+    Draft,
     Copy,
     Save,
     Both,
@@ -192,7 +191,7 @@ enum Output {
 impl Saved {
     fn encode(document: Document) -> Result<Self> {
         let pixels = document.picture.render()?;
-        let image = Image::from_bytes(ImageFormat::Png, capture::png(&pixels)?);
+        let image = Arc::new(Image::from_bytes(ImageFormat::Png, capture::png(&pixels)?));
         let (width, height) = pixels.dimensions();
         let scale = (160. / f64::from(width)).min(112. / f64::from(height)).min(1.);
         let fit = |n| (f64::from(n) * scale).round().max(1.) as u32;
@@ -246,11 +245,12 @@ impl Overlay {
         }
         let frozen = frozen.clone();
         let annotate = picker.annotate;
+        let scale = (picker.target.scale_120 as f32 / 120.).clamp(0.25, 4.);
         self.busy = true;
         self.error = None;
         cx.notify();
         let work = cx.background_executor().spawn(async move {
-            let document = Document::new(frozen.pixels(selection).context("Empty selection")?);
+            let document = Document::new(frozen.pixels(selection).context("Empty selection")?, scale);
             let image = annotate
                 .then(|| preview((*document.picture.source).clone()))
                 .transpose()?;
@@ -283,11 +283,12 @@ impl Overlay {
         self.busy = true;
         self.error = None;
         cx.notify();
-        let selection = matches!(self.screen, Screen::Pick(..)).then(|| document.picture.source.clone());
+        let selection =
+            matches!(self.screen, Screen::Pick(..)).then(|| (document.picture.source.clone(), document.scale));
         let encode = cx.background_executor().spawn(async move { Saved::encode(document) });
         cx.spawn_in(w, async move |view, cx| {
             let mut result = encode.await;
-            if output != Output::Copy
+            if matches!(output, Output::Save | Output::Both)
                 && let Ok(mut saved) = result
             {
                 let Ok(Some(launcher)) = view.update_in(cx, |view, w, cx| {
@@ -304,10 +305,10 @@ impl Overlay {
                     .await;
             }
             let recovery = if result.is_err()
-                && let Some(pixels) = selection
+                && let Some((pixels, scale)) = selection
             {
                 cx.background_executor()
-                    .spawn(async move { Some((preview((*pixels).clone()).ok()?, Document::new(pixels))) })
+                    .spawn(async move { Some((preview((*pixels).clone()).ok()?, Document::new(pixels, scale))) })
                     .await
             } else {
                 None
@@ -318,7 +319,7 @@ impl Overlay {
                 }
                 match result {
                     Ok(mut saved) => {
-                        if output != Output::Save {
+                        if matches!(output, Output::Copy | Output::Both) {
                             saved.copy(cx);
                         }
                         view.close(w, cx);
@@ -330,10 +331,10 @@ impl Overlay {
                         if let Some((image, document)) = recovery {
                             view.edit(document, image, w, cx);
                         }
-                        view.error = Some(if output == Output::Copy {
-                            "Could not copy. Try again."
-                        } else {
-                            "Could not save. Retry or choose Copy."
+                        view.error = Some(match output {
+                            Output::Copy => "Could not copy. Try again.",
+                            Output::Draft => "Could not keep the edit. Try again.",
+                            Output::Save | Output::Both => "Could not save. Retry or choose Copy.",
                         });
                         cx.notify();
                     }

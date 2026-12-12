@@ -792,25 +792,33 @@ Only the flattened PNG leaves the editor when you copy or save.
   `R` recalls the most recent region on the same display at the same size.
 - `W` chooses a window. Point at it or use the arrow keys, then press Enter.
   `D` selects the display. `Ctrl+A` captures it immediately.
-- `?` shows shortcuts. Escape cancels a drag or dismisses the overlay.
+- `?` shows shortcuts. Escape cancels a drag or dismisses the picker. Press
+  Print again to close the picker. It leaves an open editor alone.
 
 ### Editing a screenshot
 
-The seven-second preview pauses while the pointer is over it. **Open** shows
-a saved PNG in the person's default viewer. **Copy** copies the full image
-again. **Edit** reopens the captured pixels, layers and undo history. Saving
-an edit from the preview leaves the first file in place.
+The seven-second preview pauses while you hover over it or use its controls.
+**Open** shows a saved PNG in the person's default viewer. **Copy** copies
+the full image. **Edit** reopens the captured pixels, layers and undo history.
+Saving an edit from the preview leaves the first file in place. If the
+editor cannot open, the preview stays available for another try.
+
+Escape deselects a mark first. With edits and nothing selected, Escape keeps
+a temporary draft in the preview without saving or copying. Choose **Edit**,
+**Save** or **Copy** before the preview expires. **Cancel** discards the edit
+immediately. Closing the preview, starting another capture, or locking the
+desktop also discards a draft.
 
 | Keys | Action |
 | --- | --- |
-| `V` | Select a mark. Drag it to move it or use its handles to resize it. With nothing selected, drag the image's edge or corner handles to crop. |
+| `V` | Select a mark. Drag it to move it or use its handles to resize it. With nothing selected, drag an edge or corner to crop or restore pixels from the capture. |
 | `A`, `L` | Draw an arrow or line. Repeat `A` to cycle standard, pointed, curved, and double arrows. |
 | `F`, `H`, `C` | Draw freehand, highlight, or place a numbered marker. |
 | `R`, `E` | Draw a rectangle or ellipse. Repeat the key to toggle fill. |
 | `S`, `D` | Spotlight an area or cover it with an opaque redaction. Repeat `S` for another shape or `D` for a mosaic independent of the hidden pixels. |
-| `T` | Click to type a label. Press Enter to finish. Repeat `T` before placing it to toggle the background. Double-click existing text to edit it. |
+| `T` | Click to type a label. Enter or Escape finishes the label. Right-click cancels it. Repeat `T` before placing it to toggle the background. Double-click to edit a label, or clear it to delete it. |
 | `K`, `X`, `Ctrl+X` | Crop to a rectangle, cut a strip, or insert a transparent strip. Drag vertically for rows and horizontally for columns. |
-| `1`–`8`, `I` | Pick a color or sample one from the preview. |
+| `1`–`8`, `I` | Pick a color or sample one from the image to recolor a selected mark or draw the next one. |
 | Arrow keys, `Alt+D`, Delete | Nudge, duplicate, or remove a selected mark. Hold Shift to nudge by ten pixels. |
 | `Ctrl+Z`, `Ctrl+Shift+Z`, `Ctrl+Y` | Undo or redo. |
 | `Ctrl+C`, `Ctrl+S`, Enter | Copy, save, or do both. Enter on selected text opens the label for editing. |
@@ -819,7 +827,8 @@ Hold Shift while drawing to constrain a shape or snap a line to 45°.
 Alt draws a shape from its center. The wheel adjusts the tool size or scales
 the selected mark. Ctrl+wheel zooms at the pointer, middle-drag pans, and
 `0` fits the image. Zoom leaves the exported pixel dimensions alone.
-Right-click cancels a drawing and returns to Select.
+Right-click cancels a drawing and returns to Select. One held arrow key or
+one burst of wheel resizing takes one undo step.
 
 **Copy and save** puts identical PNG bytes on the Wayland clipboard and in
 `~/Pictures/Screenshots/screenshot-YYYYMMDD-HHMMSS.png` through the

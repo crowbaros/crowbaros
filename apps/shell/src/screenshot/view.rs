@@ -243,7 +243,7 @@ impl Overlay {
             .child(
                 button("capture-cancel", "Cancel", p, false)
                     .child("Cancel")
-                    .on_click(cx.listener(|s, _, w, cx| s.escape(w, cx))),
+                    .on_click(cx.listener(|s, _, w, cx| s.discard(w, cx))),
             );
         let guide = match picker.mode {
             Mode::Smart => "Drag a region, click a window, or click open space for the display",
@@ -447,36 +447,47 @@ impl Overlay {
             .flex_wrap()
             .max_w(px((size.x - 16.).max(1.)))
             .when(size.x > 800., |d| d.child(div().w(px(80.)).pl(px(6.)).child(label)))
-            .children(COLORS.into_iter().enumerate().map(|(index, color)| {
-                let selected = editor.color == color;
-                button(("ink", index), format!("Color {}", index + 1), p, false)
-                    .aria_selected(selected)
-                    .w(px(26.))
-                    .px_0()
-                    .child(
-                        div()
-                            .size(px(22.))
-                            .rounded_full()
-                            .border_2()
-                            .border_color(rgb(if selected { p.accent } else { p.line }))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .bg(rgb(color))
-                            .when(selected, |d| {
-                                d.child(icon(
-                                    "check",
-                                    if crowbar_theme::contrast_ratio(color, 0) > 4.5 {
-                                        0
-                                    } else {
-                                        0xffffff
-                                    },
-                                    14.,
-                                ))
-                            }),
-                    )
-                    .on_click(cx.listener(move |s, _, w, cx| s.action(Action::Color(color), w, cx)))
-            }))
+            .children(
+                COLORS
+                    .into_iter()
+                    .chain(editor.custom_color())
+                    .enumerate()
+                    .map(|(index, color)| {
+                        let selected = editor.current_color() == color;
+                        let name = if index == COLORS.len() {
+                            "Sampled color".into()
+                        } else {
+                            format!("Color {}", index + 1)
+                        };
+                        button(("ink", index), name, p, false)
+                            .aria_selected(selected)
+                            .w(px(26.))
+                            .px_0()
+                            .child(
+                                div()
+                                    .size(px(22.))
+                                    .rounded_full()
+                                    .border_2()
+                                    .border_color(rgb(if selected { p.accent } else { p.line }))
+                                    .flex()
+                                    .items_center()
+                                    .justify_center()
+                                    .bg(rgb(color))
+                                    .when(selected, |d| {
+                                        d.child(icon(
+                                            "check",
+                                            if crowbar_theme::contrast_ratio(color, 0) > 4.5 {
+                                                0
+                                            } else {
+                                                0xffffff
+                                            },
+                                            14.,
+                                        ))
+                                    }),
+                            )
+                            .on_click(cx.listener(move |s, _, w, cx| s.action(Action::Color(color), w, cx)))
+                    }),
+            )
             .child(separator(p))
             .child(
                 button("smaller", "Decrease size", p, false)
@@ -490,7 +501,8 @@ impl Overlay {
                     .child(if editor.selected.is_some() {
                         "Size".into()
                     } else {
-                        format!("{} px", editor.width)
+                        let width = editor.label.as_ref().map_or(editor.width, |label| label.width);
+                        format!("{width:.1} px")
                     }),
             )
             .child(
@@ -502,7 +514,7 @@ impl Overlay {
             .child(
                 button("discard", "Cancel", p, false)
                     .child("Cancel")
-                    .on_click(cx.listener(|s, _, w, cx| s.escape(w, cx))),
+                    .on_click(cx.listener(|s, _, w, cx| s.discard(w, cx))),
             )
             .children(
                 [

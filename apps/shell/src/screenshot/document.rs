@@ -1,10 +1,15 @@
 // SPDX-License-Identifier: MIT
-use std::{collections::VecDeque, sync::Arc};
+use std::{
+    collections::VecDeque,
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 use image::RgbaImage;
 use tiny_skia::{Point, Rect};
 
 use super::band::{Band, Grid};
+use super::lettering::text_extent;
 use crate::capture::PixelRect;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -35,7 +40,7 @@ pub(super) enum Shape {
     Redact { mosaic: bool },
     Spotlight(Spotlight),
     Number(u32),
-    Text { text: Arc<str>, pill: bool },
+    Text { text: Arc<str>, pill: bool, wrap: f32 },
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -71,7 +76,7 @@ impl Mark {
     }
 
     pub(super) fn radius(&self) -> f32 {
-        self.width * 3. + 6.
+        self.width * 4.5
     }
 
     pub(super) fn bend(&self) -> Point {
@@ -88,6 +93,32 @@ impl Mark {
         } else {
             self.width
         }
+    }
+
+    fn contains(&self, p: Point, margin: f32) -> bool {
+        let Some(rect) = self.bounds() else { return false };
+        let dx = (p.x - rect.left().midpoint(rect.right())).abs();
+        let dy = (p.y - rect.top().midpoint(rect.bottom())).abs();
+        let rx = rect.width() / 2. + margin;
+        let ry = rect.height() / 2. + margin;
+        if dx > rx || dy > ry {
+            return false;
+        }
+        match self.shape {
+            Shape::Ellipse { .. } | Shape::Spotlight(Spotlight::Ellipse) => (dx / rx).powi(2) + (dy / ry).powi(2) <= 1.,
+            Shape::Spotlight(Spotlight::Rounded) => {
+                let r = ((rect.width().min(rect.height()) / 4.).min(18.) + margin).max(0.);
+                (dx - rx + r).max(0.).hypot((dy - ry + r).max(0.)) <= r
+            }
+            _ => true,
+        }
+    }
+
+    fn hollow(&self) -> bool {
+        matches!(
+            self.shape,
+            Shape::Ellipse { filled: false } | Shape::Rectangle { filled: false } | Shape::Spotlight(_)
+        )
     }
 
     fn hit(&self, p: Point, tolerance: f32) -> bool {
@@ -111,10 +142,7 @@ impl Mark {
             }
             Shape::Line | Shape::Arrow(_) => near_segment(p, self.start, self.end, radius),
             Shape::Number(_) => self.start.distance(p) <= self.radius() + tolerance,
-            _ => self.bounds().is_some_and(|rect| {
-                (rect.left() - radius..=rect.right() + radius).contains(&p.x)
-                    && (rect.top() - radius..=rect.bottom() + radius).contains(&p.y)
-            }),
+            _ => self.contains(p, radius),
         }
     }
 
@@ -123,9 +151,27 @@ impl Mark {
     }
 
     pub(super) fn scale(&mut self, origin: Point, factor: Point) {
-        self.transform(|p| origin + (p - origin) * factor);
-        if matches!(self.shape, Shape::Number(_) | Shape::Text { .. }) {
-            self.width = (self.width * factor.x.abs()).clamp(1., 24.);
+        let width = (self.width * factor.x.abs()).clamp(1., 48.);
+        let ratio = width / self.width;
+        match &mut self.shape {
+            Shape::Text { text, wrap, .. } => {
+                let next_wrap = (*wrap * ratio).max(1.);
+                let Ok(size) = text_extent(text, width, next_wrap) else {
+                    return;
+                };
+                let old = self.end - self.start;
+                let scale = Point::from_xy(size.x / old.x, size.y / old.y);
+                self.start = origin + (self.start - origin) * scale;
+                self.end = self.start + size;
+                *wrap = next_wrap;
+                self.width = width;
+            }
+            Shape::Number(_) => {
+                self.start = origin + (self.start - origin) * Point::from_xy(ratio, ratio);
+                self.end = self.start;
+                self.width = width;
+            }
+            _ => self.transform(|p| origin + (p - origin) * factor),
         }
     }
 
@@ -179,7 +225,7 @@ impl Mark {
 
     pub(super) fn drawable(&self) -> bool {
         match self.shape {
-            Shape::Pen(_) | Shape::Highlighter(_) | Shape::Number(_) | Shape::Text { .. } => true,
+            Shape::Pen(_) | Shape::Highlighter(_) | Shape::Number(_) => true,
             Shape::Line | Shape::Arrow(_) => self.start.distance(self.end) >= 1.,
             _ => self.bounds().is_some_and(|b| !b.is_empty()),
         }
@@ -211,7 +257,17 @@ impl Picture {
     }
 
     pub(super) fn hit(&self, point: Point, tolerance: f32) -> Option<usize> {
-        self.layers.iter().rposition(|layer| layer.hit(point, tolerance))
+        let mut interior = None;
+        for (index, layer) in self.layers.iter().enumerate().rev() {
+            if !layer.hit(point, tolerance) {
+                continue;
+            }
+            if !layer.hollow() || !layer.contains(point, -tolerance - layer.thickness() / 2.) {
+                return Some(index);
+            }
+            interior.get_or_insert(index);
+        }
+        interior
     }
 
     pub(super) fn splice(&mut self, band: Band) -> bool {
@@ -235,9 +291,21 @@ impl Picture {
             + 1
     }
 
-    pub(super) fn recrop(&self, a: Point, b: Point) -> Option<PixelRect> {
+    pub(super) fn extent(&self) -> PixelRect {
+        let (width, height) = self
+            .grid
+            .as_ref()
+            .map_or_else(|| self.source.dimensions(), |grid| grid.dimensions());
+        PixelRect {
+            x: 0,
+            y: 0,
+            width,
+            height,
+        }
+    }
+
+    pub(super) fn recrop(a: Point, b: Point, crop: PixelRect) -> Option<PixelRect> {
         let area = between(a, b)?;
-        let crop = self.crop;
         let clipped = area.intersect(&Rect::from_xywh(
             crop.x as f32,
             crop.y as f32,
@@ -257,23 +325,70 @@ impl Picture {
     }
 }
 
+#[derive(Clone, Copy)]
+pub(super) enum Adjustment {
+    Nudge { index: usize, delta: Point, held: bool },
+    Wheel { index: usize, at: Instant },
+}
+
+impl Adjustment {
+    fn continues(self, previous: Self) -> bool {
+        match (self, previous) {
+            (
+                Self::Nudge {
+                    index,
+                    delta,
+                    held: true,
+                },
+                Self::Nudge {
+                    index: old,
+                    delta: last,
+                    ..
+                },
+            ) => index == old && delta == last,
+            (Self::Wheel { index, at }, Self::Wheel { index: old, at: last }) => {
+                index == old && at.saturating_duration_since(last) < Duration::from_millis(300)
+            }
+            _ => false,
+        }
+    }
+}
+
 #[derive(Clone)]
 pub(super) struct Document {
     pub picture: Picture,
+    pub scale: f32,
     undo: VecDeque<Picture>,
     redo: Vec<Picture>,
+    adjustment: Option<Adjustment>,
 }
 
 impl Document {
-    pub(super) fn new(source: Arc<RgbaImage>) -> Self {
+    pub(super) fn new(source: Arc<RgbaImage>, scale: f32) -> Self {
         Self {
+            scale,
             picture: Picture::new(source),
             undo: VecDeque::new(),
             redo: Vec::new(),
+            adjustment: None,
         }
     }
 
+    pub(super) fn finish_adjustment(&mut self) {
+        self.adjustment = None;
+    }
+
+    pub(super) fn adjust(&mut self, picture: Picture, step: Adjustment) {
+        if self.adjustment.is_some_and(|last| step.continues(last)) {
+            self.picture = picture;
+        } else {
+            self.commit(picture);
+        }
+        self.adjustment = Some(step);
+    }
+
     pub(super) fn commit(&mut self, picture: Picture) {
+        self.finish_adjustment();
         if self.undo.len() == 64 {
             self.undo.pop_front();
         }
@@ -290,12 +405,14 @@ impl Document {
     }
 
     pub(super) fn undo(&mut self) {
+        self.finish_adjustment();
         if let Some(picture) = self.undo.pop_back() {
             self.redo.push(std::mem::replace(&mut self.picture, picture));
         }
     }
 
     pub(super) fn redo(&mut self) {
+        self.finish_adjustment();
         if let Some(picture) = self.redo.pop() {
             self.undo.push_back(std::mem::replace(&mut self.picture, picture));
         }
