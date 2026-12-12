@@ -40,6 +40,7 @@ use crate::harness::{
     Departing, EffortSelector, ExternalSession, FirstTitleTiming, Harness, HarnessCapabilities, HarnessConfig,
     HarnessEvent, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError,
 };
+use crate::harness_process::HarnessProcess;
 use crate::keyring::Keyring;
 use crate::mcp::McpServerSpec;
 use crate::version::LEVER_VERSION;
@@ -362,14 +363,8 @@ impl AcpHarness {
             env_remove.retain(|k| *k != "WAYLAND_DISPLAY");
             env_set.push(("WAYLAND_DISPLAY".to_string(), socket.to_string_lossy().into_owned()));
         }
-        let transport = AcpTransport::spawn(
-            &config.name,
-            &config.program,
-            &config.args,
-            &env_set,
-            &env_remove,
-            cgroup_dir.as_deref(),
-        )?;
+        let cmd = config.command(&config.args, &env_set, &env_remove);
+        let transport = AcpTransport::new(HarnessProcess::launch(&config.name, cmd, cgroup_dir.as_deref())?);
         let home = config
             .env
             .iter()

@@ -44,6 +44,12 @@ pub struct HarnessConfig {
     pub kind: HarnessKind,
 }
 
+impl HarnessConfig {
+    pub(crate) fn command(&self, args: &[String], set: &[(String, String)], remove: &[&str]) -> std::process::Command {
+        crate::sys::harness_command(&self.program, args, set, remove)
+    }
+}
+
 /// Redacts environment variable values so sensitive values from the keyring
 /// can never appear in debug output.
 impl std::fmt::Debug for HarnessConfig {

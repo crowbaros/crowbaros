@@ -119,7 +119,7 @@ impl AcpSessionDiscoverer {
         if !env_remove.contains(&crate::actions::ENV_THREAD_ID) {
             env_remove.push(crate::actions::ENV_THREAD_ID);
         }
-        let cmd = sys::harness_command(&config.program, &config.args, &env_set, &env_remove);
+        let cmd = config.command(&config.args, &env_set, &env_remove);
         let mut child = sys::WorkerChild::spawn(cmd)
             .map_err(|e| format!("could not start {} to list sessions: {e}", self.config.name))?;
         let mut stdin = child

@@ -139,13 +139,16 @@ pub fn spawn_harness_in_cgroup_cwd(
     cwd: Option<&Path>,
     cgroup_procs: Option<File>,
 ) -> Result<Child, SpawnHarnessError> {
-    let cgroup = prepare_cgroup_exec(cgroup_procs)?;
     let mut cmd = harness_command(program, args, env_set, env_remove);
-    cmd.stderr(Stdio::piped());
     if let Some(dir) = cwd {
         cmd.current_dir(dir);
     }
-    spawn_command_with_cgroup(cmd, cgroup)
+    spawn_harness_command(cmd, cgroup_procs)
+}
+
+pub(crate) fn spawn_harness_command(mut cmd: Command, cgroup_procs: Option<File>) -> Result<Child, SpawnHarnessError> {
+    cmd.stderr(Stdio::piped());
+    spawn_command_with_cgroup(cmd, prepare_cgroup_exec(cgroup_procs)?)
 }
 
 /// Spawns a harness child with piped stdin, stdout, and stderr, arranged
@@ -285,7 +288,7 @@ pub struct BoundedOutput {
 /// Runs `cmd` as a worker's child with no stdin, reading its stdout until it
 /// closes. The child is ended when `timeout` passes or it prints more than
 /// `max_stdout` bytes, and the run is then an error.
-pub fn run_bounded(mut cmd: Command, timeout: Duration, max_stdout: usize) -> Result<BoundedOutput, String> {
+pub fn bounded_output(mut cmd: Command, timeout: Duration, max_stdout: usize) -> Result<BoundedOutput, String> {
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = WorkerChild::spawn(cmd).map_err(|e| format!("could not start: {e}"))?;
     let mut stdout = child.child().stdout.take().ok_or("no stdout pipe")?;
