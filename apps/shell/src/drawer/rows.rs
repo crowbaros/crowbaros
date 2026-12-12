@@ -769,6 +769,29 @@ mod tests {
     }
 
     #[test]
+    fn antigravity_keeps_its_colours_and_each_instances_accent() {
+        let list = [
+            instance("work", HarnessKind::Antigravity, "Work", "#387ada", true),
+            instance("home", HarnessKind::Antigravity, "Home", "#ae5085", false),
+        ];
+        let first = instance_mark(&list[0], &list);
+        let second = instance_mark(&list[1], &list);
+        assert_eq!(first.art(), Some(crowbar_ui::harness_marks::ANTIGRAVITY));
+        assert_eq!(first.art(), second.art());
+        assert_eq!(first.badge(), Some(0x387ada));
+        assert_eq!(second.badge(), Some(0xae5085));
+        assert_eq!(second.dimmed, Some(Dimmed::Off));
+        assert_eq!(instance_mark(&list[0], &list[..1]).badge(), None);
+        let bytes = gpui::AssetSource::load(&crate::ui::Assets, first.asset().unwrap())
+            .unwrap()
+            .unwrap();
+        let image = image::load_from_memory(&bytes).unwrap();
+        assert_eq!((image.width(), image.height()), (128, 128));
+        let past = move_endpoint_mark("past", "Past", Some(HarnessKind::Antigravity), None, &[]);
+        assert_eq!(past.art(), first.art());
+    }
+
+    #[test]
     fn two_instances_of_one_kind_each_carry_their_accent_beside_the_mark() {
         let mut list = instances();
         assert_eq!(instance_mark(&list[1], &list).badge(), None);

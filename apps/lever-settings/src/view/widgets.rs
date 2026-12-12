@@ -556,6 +556,10 @@ mod tests {
     fn the_kinds_with_a_mark_are_drawn_as_it_and_a_command_keeps_its_letters() {
         assert!(harness_marks::for_kind(HarnessKind::ClaudeCode).is_some());
         assert!(harness_marks::for_kind(HarnessKind::OpenCode).is_some());
+        assert_eq!(
+            harness_marks::for_kind(HarnessKind::Antigravity),
+            Some(harness_marks::ANTIGRAVITY)
+        );
         assert!(harness_marks::for_kind(HarnessKind::Acp).is_none());
         assert_eq!(harness_monogram(HarnessKind::Acp), "ACP");
     }

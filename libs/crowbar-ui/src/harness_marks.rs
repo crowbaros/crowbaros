@@ -274,6 +274,7 @@ mod tests {
         assert_eq!(for_kind(HarnessKind::ClaudeCode), Some(CLAUDE_CODE));
         assert_eq!(for_kind(HarnessKind::Codex), Some(CODEX));
         assert_eq!(for_kind(HarnessKind::OpenCode), Some(OPENCODE));
+        assert_eq!(for_kind(HarnessKind::Antigravity), Some(ANTIGRAVITY));
         assert_eq!(for_kind(HarnessKind::Acp), None);
         assert_eq!(OPENCODE.fill(true), Some(0xf1ecec));
         assert_eq!(OPENCODE.fill(false), Some(0x211e1e));
