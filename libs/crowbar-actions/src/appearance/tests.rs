@@ -78,6 +78,7 @@ fn every_reader_returns_unsaved_defaults_without_creating_files() {
             studio: false,
             reduced_motion: true,
             custom_wallpaper: false,
+            automation_paused: false,
         }
     );
     let (draft, active) = load_for_edit(&fx.paths).unwrap();
@@ -122,6 +123,7 @@ fn set_publishes_one_revision_and_writes_the_app_files() {
             studio: false,
             reduced_motion: false,
             custom_wallpaper: false,
+            automation_paused: false,
         }
     );
     assert_eq!(get(&fx.paths).unwrap(), updated);
@@ -1807,7 +1809,7 @@ fn the_action_reports_catalog_selection_and_displayed_pixels_from_one_committed_
                 "background": case.expected.background, "background_revision": case.expected.background_revision,
                 "selected_background": case.selected, "wallpaper_origin": origin, "wallpaper_revision": pixels,
                 "theme": "dark", "wallpaper": "signal-feather", "studio": false,
-                "reduced_motion": true, "custom_wallpaper": case.pixels.is_some()
+                "reduced_motion": true, "custom_wallpaper": case.pixels.is_some(), "automation_paused": false
             }),
             "{}",
             case.name
@@ -2533,4 +2535,19 @@ fn history_subscribers_receive_restore_and_undo_once_and_skip_pins_and_overlap_r
     assert_eq!(undone.appearance.theme_id, question.appearance.theme_id);
     assert_eq!(subscription.revision(), Some(4));
     assert!(subscription.drain().unwrap().is_none());
+}
+
+#[test]
+fn reset_blocks_an_old_trial_and_a_draft_even_when_the_same_design_was_saved() {
+    let fx = Fixture::new("reset-stale");
+    let (base, _) = load_for_edit(&fx.paths).unwrap();
+    let mut draft = base.preferences().clone();
+    draft.studio = true;
+    let preview = ThemeTrial::stage(&fx.paths, "nord", None).unwrap();
+    fx.paths.theme_store().reset_appearance(false).unwrap();
+    let edit = save_checked(&fx.paths, &draft, &base, AppearanceEdits::default(), &NoAnimations);
+    assert!(matches!(edit, Err(AppearanceError::Conflict { .. })));
+    let applied = preview.apply(&fx.paths, false, || true);
+    assert!(matches!(applied, Err(AppearanceError::Conflict { .. })));
+    assert_eq!(get(&fx.paths).unwrap().revision, 1);
 }

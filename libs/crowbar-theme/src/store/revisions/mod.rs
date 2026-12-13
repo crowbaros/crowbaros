@@ -236,6 +236,9 @@ impl SavedAppearance {
     }
 
     fn selected_theme(&self, store: &ThemeStore) -> Option<crate::Theme> {
+        if self.source == ChangeSource::Reset {
+            return None;
+        }
         store
             .get_theme(&self.design.theme_id)
             .filter(|theme| self.matches_theme(theme))
@@ -279,13 +282,21 @@ impl SavedAppearance {
 
     pub fn identity(&self, store: &ThemeStore) -> AppearanceIdentity {
         let shipped = if self.artwork.picture.is_none() {
-            self.selected_theme(store)
-                .map_or_else(Vec::new, |theme| store.shipped_backgrounds(&theme))
+            self.shipped_backgrounds(store)
         } else {
             Vec::new()
         };
         self.preferences()
             .identity(&self.active(store), self.wallpaper_info(), &shipped)
+    }
+
+    /// Names eligible for a built-in wallpaper mark on this saved design.
+    pub fn shipped_backgrounds(&self, store: &ThemeStore) -> Vec<String> {
+        if self.source == ChangeSource::Reset {
+            return vec![self.artwork.wallpaper.background_filename().to_owned()];
+        }
+        self.selected_theme(store)
+            .map_or_else(Vec::new, |theme| store.shipped_backgrounds(&theme))
     }
 
     /// Read and verify the exact header and pixels this revision references.

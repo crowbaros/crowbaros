@@ -10,6 +10,7 @@ use serde_json::{Value, json};
 pub(super) enum Action {
     AppearanceGet,
     AppearanceSync,
+    AppearanceReset,
     AppearanceSet,
     InputGet,
     InputSet,
@@ -83,12 +84,13 @@ pub(super) fn appearance_output_schema() -> Value {
                 "type": "boolean",
                 "description": "Whether reduced motion is preferred."
             },
+            "automation_paused": { "type": "boolean", "description": "Whether recovery has paused automatic appearance changes." },
             "custom_wallpaper": {
                 "type": "boolean",
                 "description": "Whether the active revision has separate wallpaper pixels."
             }
         },
-        "required": ["revision", "theme_id", "personal_theme", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper"],
+        "required": ["revision", "theme_id", "personal_theme", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper", "automation_paused"],
         "additionalProperties": false
     })
 }
@@ -213,6 +215,16 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 schema["properties"]["trial"] = trial_schema(crowbar_protocol::launcher::CONNECTED_TRIAL.as_secs());
                 schema
             },
+        },
+        Action::AppearanceReset => ActionDescriptor {
+            thing: id.thing().into(),
+            act: id.act().into(),
+            summary: "Restore a readable desktop and pause appearance rules.".into(),
+            description: "Restore embedded Nullkeel Dark and Signal Feather, turn off Studio Mode and pause appearance rules. Keep reduced motion, personal themes, pins and history. Works without a running desktop. Reports application settings separately.".into(),
+            mutates: true,
+            needs_root: false,
+            input_schema: super::empty_input_schema(),
+            output_schema: appearance_set_output_schema(),
         },
         Action::AppearanceSync => ActionDescriptor {
             thing: id.thing().into(),

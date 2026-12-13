@@ -75,6 +75,12 @@ impl AppearanceRevision {
     }
 
     pub(super) fn check(&self, current: &Self, fields: &[AppearanceField]) -> Result<(), AppearanceError> {
+        if !fields.is_empty() && self.choice.last_reset() != current.choice.last_reset() {
+            return Err(AppearanceError::Conflict {
+                fields: fields.to_vec(),
+                latest: Box::new(current.clone()),
+            });
+        }
         let fields = fields
             .iter()
             .copied()
@@ -154,10 +160,7 @@ impl std::error::Error for AppearanceError {}
 fn snapshot(store: &ThemeStore, choice: SavedAppearance) -> (AppearanceRevision, ActiveTheme) {
     let active = choice.active(store);
     let preferences = choice.preferences();
-    let shipped = store
-        .get_theme(&active.theme_id)
-        .filter(|theme| choice.matches_theme(theme))
-        .map_or_else(Vec::new, |theme| store.shipped_backgrounds(&theme));
+    let shipped = choice.shipped_backgrounds(store);
     let identity = preferences.identity(&active, choice.wallpaper_info(), &shipped);
     let selected_background = identity.selected_background().map(str::to_owned);
     let builtin_wallpaper = choice.wallpaper_info().is_none()

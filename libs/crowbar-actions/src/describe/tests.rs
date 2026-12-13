@@ -337,3 +337,20 @@ fn history_actions_describe_local_choices_and_guarded_decisions() {
         json!(["applied", "unchanged", "needs-decision"])
     );
 }
+
+#[test]
+fn recovery_is_a_personal_write_with_no_optional_choices() {
+    let reset = descriptor_for(ActionId::AppearanceReset);
+    assert!(reset.mutates);
+    assert!(!reset.needs_root);
+    assert_eq!(reset.input_schema, empty_input_schema());
+    assert_eq!(
+        reset.output_schema,
+        descriptor_for(ActionId::AppearanceSet).output_schema
+    );
+    assert_eq!(
+        reset.output_schema["properties"]["automation_paused"]["type"],
+        "boolean"
+    );
+    assert_eq!((reset.thing.as_str(), reset.act.as_str()), ("appearance", "reset"));
+}

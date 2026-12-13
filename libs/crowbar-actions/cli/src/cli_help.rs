@@ -29,6 +29,10 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                            [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::AppearanceReset => format!(
+            "Usage: crowbar appearance reset [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
         ActionId::AppearanceSync => format!(
             "Usage: crowbar appearance sync [--json] [--input <json|->]\n\n{}\n",
             desc.description

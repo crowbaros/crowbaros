@@ -28,7 +28,7 @@ pub use pictures::{restore_wallpaper, set_personal_wallpaper};
 pub use projection::{AppearanceSyncArgs, sync_apps};
 pub use report::{AppReport, AppStatus};
 pub use revision::{AppearanceError, AppearanceField, AppearanceRevision, load_for_edit, load_preferences};
-pub use store::{SaveResult, get, load_active_theme, save_checked, set, set_with_motion};
+pub use store::{SaveResult, get, load_active_theme, reset, save_checked, set, set_with_motion};
 pub(crate) use themes::THEME_PAGE_LIMIT;
 pub use themes::{
     BackgroundPreview, CatalogEdit, ThemeTrial, apply_theme, apply_theme_result, cycle_background,
@@ -40,6 +40,6 @@ pub use trials::{
 };
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths, AppearancePreferences,
-    AppearanceSetArgs, Motion, NoAnimations, Theme, ThemeApplyArgs, ThemeCancelArgs, ThemeEntry, ThemeList,
-    ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperKind, WallpaperNextArgs, WallpaperSetArgs,
+    AppearanceResetArgs, AppearanceSetArgs, Motion, NoAnimations, Theme, ThemeApplyArgs, ThemeCancelArgs, ThemeEntry,
+    ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperKind, WallpaperNextArgs, WallpaperSetArgs,
 };
