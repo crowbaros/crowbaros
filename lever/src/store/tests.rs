@@ -2567,25 +2567,38 @@ fn a_database_whose_schema_version_cannot_be_read_is_not_opened() {
 
 #[test]
 fn a_populated_v14_record_gains_task_history_and_reopens_twice() {
-    let store = store_in_temp("tasks");
-    let db = store.path().to_owned();
-    begin_thread(&store, "parent", "Review");
-    store
-        .conn
+    let dir = std::env::temp_dir().join(format!("crowbar-lever-tasks-{}", crate::sys::random_hex(8)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.sqlite");
+    Connection::open(&db)
+        .unwrap()
         .execute_batch(
-            "DROP TABLE IF EXISTS tasks;
-         DROP TABLE IF EXISTS task_groups;
-         UPDATE meta SET value='14' WHERE key='schema_version';
-         UPDATE turns SET state='done',answer='Original answer',ended_at=14;",
+            "CREATE TABLE meta (key TEXT PRIMARY KEY,value TEXT NOT NULL);
+         INSERT INTO meta VALUES ('schema_version','14');
+         CREATE TABLE threads (
+             id TEXT PRIMARY KEY,title TEXT NOT NULL,cwd TEXT NOT NULL,
+             harness_instance TEXT,session_instance TEXT,harness_name TEXT,harness_session_id TEXT,
+             created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL
+         );
+         CREATE TABLE turns (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+             turn_number INTEGER NOT NULL,message TEXT NOT NULL,answer TEXT NOT NULL DEFAULT '',
+             state TEXT NOT NULL,error TEXT,created_at INTEGER NOT NULL,ended_at INTEGER,
+             UNIQUE(thread_id,turn_number)
+         );
+         INSERT INTO threads VALUES ('parent','Review','/tmp','first','first','First','session',10,14);
+         INSERT INTO turns VALUES (1,'parent',1,'Question','Original answer','done',NULL,10,14);",
         )
         .unwrap();
-    store.close().unwrap();
     let store = Store::open(&db, 20).unwrap();
     let version: String = store
         .conn
         .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(version, "15");
+    assert_eq!(store.task_parent("parent").unwrap(), None);
+    assert!(store.task_history("parent", None).unwrap().tasks.is_empty());
     store
         .conn
         .execute_batch(
@@ -2602,7 +2615,8 @@ fn a_populated_v14_record_gains_task_history_and_reopens_twice() {
             store.get_thread("parent").unwrap().unwrap().turns[0].answer,
             "Original answer"
         );
-        let row: (String,String) = store.conn.query_row(
+        assert_eq!(store.task_parent("parent").unwrap(), None);
+        let row: (String, String) = store.conn.query_row(
             "SELECT g.delivery,t.state FROM task_groups g JOIN tasks t ON t.group_id=g.id WHERE g.parent_thread='parent'",
             [], |r| Ok((r.get(0)?,r.get(1)?))
         ).unwrap();

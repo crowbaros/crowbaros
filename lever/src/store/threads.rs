@@ -149,13 +149,19 @@ impl Store {
                 "SELECT g.seq,g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
                     t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512)
              FROM (SELECT seq,id,parent_turn FROM task_groups
-                   WHERE parent_thread=?1 AND seq < ?2 ORDER BY seq DESC LIMIT ?3) g
+                   WHERE parent_thread=?1 AND seq < ?2
+                     AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
+                   ORDER BY seq DESC LIMIT ?3) g
              JOIN tasks t ON t.group_id=g.id
              ORDER BY g.seq DESC,t.position",
             )
             .map_err(failed)?;
         let mut rows = stmt
-            .query(params![thread, before.map_or(i64::MAX, |n| n as i64), GROUPS + 1])
+            .query(params![
+                thread,
+                before.and_then(|n| i64::try_from(n).ok()).unwrap_or(i64::MAX),
+                GROUPS + 1
+            ])
             .map_err(failed)?;
         let mut page = TaskHistory {
             thread: thread.into(),
