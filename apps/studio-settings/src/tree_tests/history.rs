@@ -534,3 +534,36 @@ fn a_failed_restore_keeps_the_selected_entry_for_repair(cx: &mut TestAppContext)
     assert!(assert_window_tree(cx).find(Role::Button, "Restore").unwrap().disabled);
     assert_eq!(store.display_appearance().unwrap().revision(), 4);
 }
+
+#[gpui::test]
+fn history_explains_the_same_accent_as_the_inspector_and_restores_its_source(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let original = appearance::get(&paths).unwrap();
+    let locked = appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            accent: Some(appearance::AccentEdit::Set("#ff8c42".parse().unwrap())),
+            lock_accent: Some(true),
+            studio: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cx = open(paths.clone(), backends, cx);
+    let earlier = format!("Accent: {}", original.accent.explanation());
+    let later = format!("Accent: {}", locked.accent.explanation());
+    status(cx, &earlier);
+    status(cx, &later);
+    keypress(cx, "enter");
+    keypress(cx, "enter");
+    let restored = appearance::get(&paths).unwrap();
+    assert_eq!(restored.accent, original.accent);
+    assert_eq!(restored.theme_accent, original.theme_accent);
+    keypress(cx, "u");
+    keypress(cx, "enter");
+    assert_eq!(appearance::get(&paths).unwrap().accent, locked.accent);
+    keypress(cx, "escape");
+    keypress(cx, "ctrl-i");
+    status(cx, &later);
+}
