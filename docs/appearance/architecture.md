@@ -250,8 +250,15 @@ requests and pictures. The shell records each revision before loading
 its artwork and tracks notifications while a reset is pending. It sends
 the default colors after any outstanding frame command, before waiting
 for the launcher. If the compositor refuses them, the shell retries once.
-A failed reset keeps the embedded appearance until a save newer than
-the observed revisions arrives.
+
+If the launcher cannot confirm a reset, the recovery worker counts the
+bytes waiting in the watch socket and its reader. It reads those notices
+under the same lock as the appearance worker. Neither worker holds that
+lock during snapshot or picture transfers. The embedded appearance stays
+until a save newer than all the observed revisions arrives. After either
+outcome the shell reports the current lock state again. Each report
+prompts a fresh notice, including when a save raced the reset reply.
+
 [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 calls the action directly and works without a GUI. A reset saves a fresh
 revision, retains reduced motion and pauses appearance rules. The record's

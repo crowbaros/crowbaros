@@ -11,7 +11,12 @@ use crate::wallpaper::{self, RenderedWallpaper};
 use crowbar_theme::ThemeColors;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use std::{io, os::unix::net::UnixStream, time::Duration};
+use std::{
+    io,
+    os::unix::net::UnixStream,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 #[derive(Clone)]
 pub(crate) struct Update {
@@ -87,19 +92,47 @@ pub(crate) fn watch(
     }))
 }
 
+struct Subscription {
+    socket: Arc<UnixStream>,
+    reader: Mutex<AppearanceStream>,
+}
+
+impl Subscription {
+    fn buffered(&self) -> bool {
+        self.reader.lock().unwrap_or_else(PoisonError::into_inner).buffered()
+    }
+
+    fn next(&self, stop: &UnixStream) -> anyhow::Result<Option<crowbar_protocol::launcher::AppearanceChanged>> {
+        let mut stream = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
+        if stream.buffered()
+            || matches!(
+                poll_sockets(stop, Some(&self.socket), Some(Duration::ZERO))?,
+                Wake::Changed
+            )
+        {
+            return stream.next().map(Some);
+        }
+        Ok(None)
+    }
+}
+
 enum Wake {
     Changed,
     Retry,
     Stopped,
 }
 
-fn wait(stop: &UnixStream, stream: Option<&AppearanceStream>, retry: Option<Duration>) -> io::Result<Wake> {
-    if stream.is_some_and(AppearanceStream::buffered) {
+fn wait(stop: &UnixStream, stream: Option<&Subscription>, retry: Option<Duration>) -> io::Result<Wake> {
+    if stream.is_some_and(Subscription::buffered) {
         return Ok(Wake::Changed);
     }
+    poll_sockets(stop, stream.map(|watch| watch.socket.as_ref()), retry)
+}
+
+fn poll_sockets(stop: &UnixStream, stream: Option<&UnixStream>, retry: Option<Duration>) -> io::Result<Wake> {
     let mut fds = vec![PollFd::new(stop, PollFlags::IN)];
     if let Some(stream) = stream {
-        fds.push(PollFd::new(stream.socket(), PollFlags::IN));
+        fds.push(PollFd::new(stream, PollFlags::IN));
     }
     let timeout = retry.map(Timespec::try_from).transpose().map_err(io::Error::other)?;
     loop {
@@ -125,16 +158,23 @@ struct Delivery {
 
 impl Delivery {
     fn follow(&mut self, launcher: &LauncherClient, stop: &UnixStream, delay: &mut Duration) -> anyhow::Result<()> {
-        let mut stream = launcher.watch_appearance()?;
-        let _lock_writer = self.locks.attach(stream.socket())?;
+        let reader = launcher.watch_appearance()?;
+        let stream = Arc::new(Subscription {
+            socket: self.locks.attach(reader.socket())?,
+            reader: Mutex::new(reader),
+        });
+        self.recovery.attach(&stream);
         let mut sequence = 0;
-        let mut wake = Wake::Changed;
+        let mut wake = wait(stop, Some(&stream), Some(Duration::from_secs(2)))?;
+        if matches!(wake, Wake::Retry) {
+            anyhow::bail!("No initial appearance notification");
+        }
         loop {
             match wake {
                 Wake::Stopped => return Ok(()),
                 Wake::Retry => self.retry(launcher, stop, &stream)?,
                 Wake::Changed => {
-                    self.refresh(launcher, stop, &mut stream, &mut sequence)?;
+                    self.refresh(launcher, stop, &stream, &mut sequence)?;
                     *delay = Duration::from_millis(200);
                 }
             }
@@ -151,10 +191,12 @@ impl Delivery {
         &mut self,
         launcher: &LauncherClient,
         stop: &UnixStream,
-        stream: &mut AppearanceStream,
+        stream: &Subscription,
         sequence: &mut u64,
     ) -> anyhow::Result<()> {
-        let mut event = stream.next()?;
+        let Some(mut event) = stream.next(stop)? else {
+            return Ok(());
+        };
         'read: loop {
             if event.sequence <= *sequence {
                 return Ok(());
@@ -190,7 +232,8 @@ impl Delivery {
                     Wake::Stopped => return Ok(()),
                     Wake::Retry => return self.update(saved, image),
                     Wake::Changed => {
-                        event = stream.next()?;
+                        let Some(next) = stream.next(stop)? else { return Ok(()) };
+                        event = next;
                         if event.sequence <= *sequence {
                             continue;
                         }
@@ -286,7 +329,7 @@ impl Delivery {
         Ok(())
     }
 
-    fn retry(&mut self, launcher: &LauncherClient, stop: &UnixStream, stream: &AppearanceStream) -> anyhow::Result<()> {
+    fn retry(&mut self, launcher: &LauncherClient, stop: &UnixStream, stream: &Subscription) -> anyhow::Result<()> {
         if self.retry_frame {
             self.frame();
         }

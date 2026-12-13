@@ -1,9 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{LauncherClient, LockReporter, Update};
+use super::{LauncherClient, LockReporter, Subscription, Update};
 use crate::theme::{Appearance, Preferences, ThemeCatalog};
 use crowbar_theme::ThemeColors;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 #[derive(Default, PartialEq, Eq)]
 enum Phase {
@@ -15,6 +15,7 @@ enum Phase {
 
 #[derive(Default)]
 struct State {
+    watch: Weak<Subscription>,
     latest: u64,
     retired_through: Option<u64>,
     generation: u64,
@@ -47,6 +48,10 @@ impl Recovery {
 
     fn state(&self) -> MutexGuard<'_, State> {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn attach(&self, watch: &Arc<Subscription>) {
+        self.state().watch = Arc::downgrade(watch);
     }
 
     pub(super) fn start_read(&self, revision: u64) -> Option<u64> {
@@ -98,7 +103,17 @@ impl Recovery {
     }
 
     fn finish(&self, revision: Option<u64>) {
+        let watch = if revision.is_none() {
+            self.state().watch.upgrade()
+        } else {
+            None
+        };
+        let mut inbox = watch
+            .as_ref()
+            .map(|watch| watch.reader.lock().unwrap_or_else(PoisonError::into_inner));
+        let through = inbox.as_mut().map_or(0, |reader| reader.retire_pending());
         let mut state = self.state();
+        state.latest = state.latest.max(through);
         if let Some(confirmed) = revision {
             state.latest = state.latest.max(confirmed);
             state.retired_through = state.retired_through.max(confirmed.checked_sub(1));

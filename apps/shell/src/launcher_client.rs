@@ -87,34 +87,58 @@ pub(crate) struct LauncherClient {
     socket: Option<PathBuf>,
 }
 
-pub(crate) struct AppearanceStream(BufReader<UnixStream>);
+pub(crate) struct AppearanceStream {
+    reader: BufReader<UnixStream>,
+    highest: u64,
+}
 
 impl AppearanceStream {
     pub(crate) fn socket(&self) -> &UnixStream {
-        self.0.get_ref()
+        self.reader.get_ref()
     }
 
     pub(crate) fn buffered(&self) -> bool {
-        !self.0.buffer().is_empty()
+        !self.reader.buffer().is_empty()
     }
 
-    fn read(&mut self) -> Result<AppearanceChanged> {
-        let line = read_buffered_bounded_bytes(&mut self.0, MAX_APPEARANCE_EVENT_BYTES, false)?;
+    fn read(&mut self) -> Result<(AppearanceChanged, usize)> {
+        let line = read_buffered_bounded_bytes(&mut self.reader, MAX_APPEARANCE_EVENT_BYTES, false)?;
         match serde_json::from_slice::<Reply<AppearanceChanged>>(&line)? {
             Reply::Refused(error) => bail!("Launcher service: {error}"),
-            Reply::Accepted(event) => Ok(event),
+            Reply::Accepted(event) => {
+                self.highest = self.highest.max(event.revision.unwrap_or(0));
+                Ok((event, line.len() + 1))
+            }
         }
     }
 
     pub(crate) fn next(&mut self) -> Result<AppearanceChanged> {
-        let mut latest = self.read()?;
-        while self.0.buffer().contains(&b'\n') {
-            let event = self.read()?;
+        let (mut latest, _) = self.read()?;
+        while self.reader.buffer().contains(&b'\n') {
+            let (event, _) = self.read()?;
             if event.sequence > latest.sequence {
                 latest = event;
             }
         }
         Ok(latest)
+    }
+
+    pub(crate) fn retire_pending(&mut self) -> u64 {
+        if let Err(error) = self.consume_pending() {
+            log::warn!("Reading pending appearance changes: {error}");
+            let _ = self.socket().shutdown(std::net::Shutdown::Both);
+        }
+        self.highest
+    }
+
+    fn consume_pending(&mut self) -> Result<()> {
+        let queued = rustix::io::ioctl_fionread(self.socket())?;
+        let mut remaining = queued + self.reader.buffer().len() as u64;
+        while remaining > 0 {
+            let (_, bytes) = self.read()?;
+            remaining = remaining.saturating_sub(bytes as u64);
+        }
+        Ok(())
     }
 }
 
@@ -256,7 +280,10 @@ impl LauncherClient {
         socket.set_read_timeout(Some(Duration::from_secs(2)))?;
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
         write_json_line(&mut socket, &Request::WatchAppearance {})?;
-        Ok(AppearanceStream(BufReader::new(socket)))
+        Ok(AppearanceStream {
+            reader: BufReader::new(socket),
+            highest: 0,
+        })
     }
 
     pub(crate) fn appearance(&self) -> Result<Appearance> {

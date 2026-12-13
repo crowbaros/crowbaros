@@ -238,9 +238,10 @@ historical behavior evidence, not a current Fedora workflow.
   `reset_appearance` event. The shell discards temporary artwork and
   asks the launcher to [reset the saved choice](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
   in the background. Older snapshot replies, pictures and frame commands
-  cannot replace the fallback. If the launcher is unavailable, the shell
-  keeps it locally until another save. Use the terminal action to make
-  the choice permanent.
+  cannot replace the fallback. If the launcher cannot confirm the reset,
+  the shell accounts for notices waiting behind a transfer and keeps
+  the fallback until a newer save. Use the terminal action to make the
+  choice permanent.
 - Super+Enter opens the person's default terminal: the app Studio Settings
   saved for Terminal in Default Applications (`x-scheme-handler/terminal` in
   `mimeapps.list`), or foot, which Base ships, when none is chosen or the one

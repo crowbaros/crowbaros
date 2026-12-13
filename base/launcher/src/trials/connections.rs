@@ -445,6 +445,39 @@ fn implicit_apply_keeps_the_preview_and_a_different_choice_resolves_fresh() {
 }
 
 #[test]
+fn recovery_refresh_reports_the_saved_revision_even_when_the_lock_state_is_unchanged() {
+    let d = Desktop::new();
+    assert_eq!(next(&mut d.shell(Request::ResetAppearance {}))["revision"], 1);
+    let mut watch = d.watch();
+    write_json_line(watch.get_mut(), &TrialLock { locked: false }).unwrap();
+    let update = next(&mut watch);
+    assert_eq!(update["sequence"], 3);
+    assert_eq!(update["revision"], 1);
+}
+
+#[test]
+fn recovery_marks_the_embedded_background_even_when_a_personal_theme_shadows_dark() {
+    let d = Desktop::new();
+    let store = d.home.store();
+    let mut theme = crowbar_theme::builtin::nullkeel_dark();
+    theme.name = "Midnight".into();
+    let folder = store.user_themes_dir().join(&theme.id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+    assert_eq!(store.get_theme(&theme.id).unwrap().name, "Midnight");
+    let receipt = next(&mut d.shell(Request::ResetAppearance {}));
+    assert_eq!(receipt["ok"], true);
+    let saved = appearance::get(&d.paths()).unwrap();
+    let snapshot = d.snapshot();
+    assert_eq!(snapshot["active"]["theme_name"], "Nullkeel Dark");
+    assert_eq!(saved.selected_background.as_deref(), Some("signal-feather.png"));
+    assert_eq!(
+        snapshot["shipped_backgrounds"],
+        serde_json::json!(["signal-feather.png"])
+    );
+}
+
+#[test]
 fn both_recovery_paths_discard_a_connected_preview_and_disable_its_receipt() {
     for from_shell in [false, true] {
         let d = Desktop::new();

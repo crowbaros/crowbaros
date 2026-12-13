@@ -371,6 +371,30 @@ fn losing_the_launcher_drops_a_trial_before_reconnecting_and_reading_the_new_sav
 }
 
 #[test]
+fn recovery_counts_both_buffered_bytes_and_unread_socket_notices() {
+    use std::io::Write;
+    let service = Service::new();
+    let mut stream = service.client.watch_appearance().unwrap();
+    let mut source = service.request(Request::WatchAppearance {});
+    source
+        .write_all(b"{\"ok\":true,\"sequence\":1,\"revision\":5}\n{\"ok\":")
+        .unwrap();
+    assert_eq!(stream.next().unwrap().revision, Some(5));
+    assert!(stream.buffered());
+    source.write_all(b"true,\"sequence\":2,\"revision\":6}\n").unwrap();
+    let mut burst = Vec::new();
+    for revision in 7..=320 {
+        writeln!(burst, "{{\"ok\":true,\"sequence\":{revision},\"revision\":{revision}}}").unwrap();
+    }
+    source.write_all(&burst).unwrap();
+    event(&mut source, 321, 5);
+    assert_eq!(stream.retire_pending(), 320);
+    assert!(!stream.buffered());
+    event(&mut source, 322, 321);
+    assert_eq!(stream.next().unwrap().revision, Some(321));
+}
+
+#[test]
 fn watch_peer_retains_a_lock_report_queued_with_the_subscription() {
     use crowbar_protocol::launcher::TrialLock;
     let service = Service::new();
@@ -538,6 +562,68 @@ fn refuse_reset(service: &Service, watcher: &Watch, stream: &UnixStream) {
     let mut reset = service.request(Request::ResetAppearance {});
     write_json_line(&mut reset, &json!({"ok":false, "error":"Could not save"})).unwrap();
     assert_eq!(report(), initial);
+}
+
+fn queued_during_recovery(picture: bool) {
+    use base64::Engine;
+    use crowbar_protocol::launcher::WallpaperData;
+    use crowbar_theme::wallpaper;
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let initial = choice(5, Theme::Light);
+    event(&mut stream, 1, 5);
+    service.reply(&initial);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), initial.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, initial);
+    event(&mut stream, 2, 5);
+    let mut blocked = service.request(Request::Appearance {});
+    let bytes = wallpaper::encode(1, 1, [0x27; 16], &[22, 43, 61, 255]).unwrap();
+    let info = wallpaper::decode(&bytes).unwrap().0;
+    if picture {
+        let mut loading = initial.clone();
+        loading.wallpaper = Some(info.clone());
+        write_json_line(&mut blocked, &Reply::Accepted(loading)).unwrap();
+        blocked = service.request(Request::WallpaperData {
+            revision: info.revision.clone(),
+        });
+    }
+    event(&mut stream, 3, 6);
+    refuse_reset(&service, &watcher, &stream);
+    assert_eq!(
+        frames.recv_timeout(TIMEOUT).unwrap(),
+        crowbar_theme::ActiveTheme::fallback().colors
+    );
+    if picture {
+        write_json_line(
+            &mut blocked,
+            &Reply::Accepted(WallpaperData::of(
+                info,
+                base64::engine::general_purpose::STANDARD.encode(bytes),
+            )),
+        )
+        .unwrap();
+    } else {
+        write_json_line(&mut blocked, &Reply::Accepted(&initial)).unwrap();
+    }
+    event(&mut stream, 4, 6);
+    service.reply(&choice(6, Theme::WarmPaper));
+    assert!(frames.recv_timeout(Duration::from_millis(150)).is_err());
+    assert!(watcher.initial().is_none());
+    event(&mut stream, 5, 7);
+    let latest = choice(7, Theme::Light);
+    service.reply(&latest);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), latest.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, latest);
+}
+
+#[test]
+fn failed_recovery_retires_notices_queued_behind_a_snapshot() {
+    queued_during_recovery(false);
+}
+
+#[test]
+fn failed_recovery_retires_notices_queued_behind_a_picture() {
+    queued_during_recovery(true);
 }
 
 #[test]

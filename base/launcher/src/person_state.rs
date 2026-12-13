@@ -269,7 +269,11 @@ fn appearance_in(store: &ThemeStore, uid: u32, trial: Overlay) -> Result<Snapsho
         Some((_, choice)) => *theme == choice.design(),
         None => saved.matches_theme(theme),
     });
-    let shipped_backgrounds = selected.map_or_else(Vec::new, |theme| store.shipped_backgrounds(theme));
+    let shipped_backgrounds = if trial.is_some() {
+        selected.map_or_else(Vec::new, |theme| store.shipped_backgrounds(theme))
+    } else {
+        saved.shipped_backgrounds(store)
+    };
     let original_family = selected
         .and_then(|theme| store.collection_family(theme, active.background.as_deref()?))
         .map(str::to_owned);
