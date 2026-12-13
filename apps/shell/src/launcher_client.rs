@@ -30,7 +30,7 @@ use crate::quick_status::{
     AudioQuickState, BluetoothQuickState, BrightnessState, QuickStatus, WifiQuickState, clamp_brightness_percent,
     clamp_volume_percent, parse_audio, parse_bluetooth, parse_brightness, parse_quick_status, parse_wifi,
 };
-use crate::theme::{Preferences, SAVED_APPEARANCE, ThemeCatalog};
+use crate::theme::{Preferences, ThemeCatalog};
 
 /// What became of a launch the shell asked for.
 #[derive(Clone, Debug)]
@@ -216,12 +216,11 @@ impl LauncherClient {
         )
     }
 
-    /// Reads the person's saved appearance preferences through the launcher
-    /// socket. None when nothing is saved, the saved value cannot be read,
-    /// or the launcher service does not answer.
     pub(crate) fn appearance(&self) -> Option<Preferences> {
         let reply: SavedPreferences = self.request(&Request::Appearance {}).ok()?;
-        Preferences::read_lenient_value(reply.preferences?, SAVED_APPEARANCE)
+        let value = reply.preferences.filter(Value::is_object)?;
+        let prefs: Preferences = serde_json::from_value(value).ok()?;
+        (prefs.schema_version == crowbar_theme::SCHEMA_VERSION).then_some(prefs)
     }
 
     /// The person's launcher entries and the icons launcher entries name,
@@ -1065,11 +1064,11 @@ mod tests {
             line(json!({"ok": true, "pins": "foot.desktop"})),
             line(json!({
                 "ok": true,
-                "preferences": {"schema_version": 1, "theme": "light", "studio": true, "reduced_motion": false},
+                "preferences": {"schema_version": 1, "theme": "light", "wallpaper": "nightwatch", "studio": true, "reduced_motion": false},
             })),
             line(json!({
                 "ok": true,
-                "preferences": {"schema_version": 2, "theme": "light", "studio": true, "reduced_motion": false},
+                "preferences": {"schema_version": 2, "theme": "light", "wallpaper": "nightwatch", "studio": true, "reduced_motion": false},
             })),
             line(json!({"ok": true, "preferences": null})),
             line(json!({"ok": true})),
@@ -1103,8 +1102,10 @@ mod tests {
             client.appearance(),
             Some(Preferences {
                 theme: crate::theme::Theme::Light,
+                wallpaper: crate::theme::Wallpaper::Nightwatch,
                 studio: true,
-                ..crate::theme::before_any_is_read()
+                reduced_motion: false,
+                ..Preferences::default()
             })
         );
         for _ in 0..5 {
@@ -1348,65 +1349,6 @@ mod tests {
         );
     }
 
-    const SAVED_APPEARANCE_READERS: &str = include_str!(concat!(
-        env!("CARGO_MANIFEST_DIR"),
-        "/../../libs/crowbar-theme/tests/fixtures/saved-appearance/readers.json"
-    ));
-
-    fn saved_appearance_rows() -> Vec<(Value, Option<Vec<u8>>)> {
-        let rows: Vec<Value> = serde_json::from_str(SAVED_APPEARANCE_READERS).unwrap();
-        rows.into_iter()
-            .map(|row| {
-                let file = row["file"].as_str().map(|text| {
-                    let mut bytes = text.as_bytes().to_vec();
-                    let padded_to = row["padded_to"].as_u64().unwrap_or(0) as usize;
-                    bytes.resize(bytes.len().max(padded_to), b' ');
-                    bytes
-                });
-                (row, file)
-            })
-            .collect()
-    }
-
-    fn what_the_shell_shows(read: Option<Preferences>) -> String {
-        let told = |p: &Preferences| {
-            format!(
-                "theme={:?} wallpaper={:?} studio={} reduced_motion={}",
-                p.theme, p.wallpaper, p.studio, p.reduced_motion
-            )
-        };
-        match &read {
-            Some(saved) => format!("saved: {}", told(saved)),
-            None => format!(
-                "nothing read; at start: {}",
-                told(&read.clone().unwrap_or_else(crate::theme::before_any_is_read))
-            ),
-        }
-    }
-
-    fn reply_the_launcher_gives_for(file: Option<&[u8]>) -> Vec<u8> {
-        let Some(bytes) = file else {
-            return line(json!({"ok": true, "preferences": null}));
-        };
-        if bytes.len() > 64 << 10 {
-            return line(json!({"ok": false, "error": "Preferences exceed 64 KiB"}));
-        }
-        match serde_json::from_slice::<Value>(bytes) {
-            Ok(saved) => line(json!({"ok": true, "preferences": saved})),
-            Err(error) => line(json!({"ok": false, "error": error.to_string()})),
-        }
-    }
-
-    fn difference(row: &Value, column: &str, read: String) -> Option<String> {
-        let table = row[column].as_str().unwrap();
-        (read != table).then(|| {
-            format!(
-                "{}\n    table:  {table}\n    reader: {read}",
-                row["input"].as_str().unwrap()
-            )
-        })
-    }
-
     #[test]
     fn the_switcher_can_pick_ember_from_the_complete_original_catalog() {
         let system = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../libs/crowbar-theme");
@@ -1462,19 +1404,28 @@ mod tests {
     }
 
     #[test]
-    fn the_shell_reads_the_launchers_reply_as_the_readers_table_says() {
-        let rows = saved_appearance_rows();
-        let replies = rows
+    fn malformed_appearance_replies_leave_the_shell_with_fresh_defaults_at_startup() {
+        let invalid = [
+            json!([1, "light", "quiet-signal", true, false]),
+            json!([1, "light", true, false, "quiet-signal"]),
+            json!({"schema_version": 1, "theme": "light", "studio": true, "reduced_motion": false}),
+            json!({"schema_version": 1, "theme": "light", "studio": true, "reduced_motion": false, "wallpaper": "unknown"}),
+            json!({"schema_version": 1, "theme": "light", "studio": true, "reduced_motion": false, "wallpaper": "nightwatch", "extra": true}),
+        ];
+        let replies = invalid
             .iter()
-            .map(|(_, file)| reply_the_launcher_gives_for(file.as_deref()))
+            .map(|value| line(json!({"ok": true, "preferences": value})))
             .collect();
         let (client, asked) = answering(replies);
-        let differences: Vec<String> = rows
-            .iter()
-            .filter_map(|(row, _)| difference(row, "shell_through_launcher", what_the_shell_shows(client.appearance())))
-            .collect();
+        for value in invalid {
+            let prefs = client.appearance();
+            assert!(prefs.is_none(), "{value}");
+            assert_eq!(
+                prefs.unwrap_or_else(crate::theme::before_any_is_read),
+                Preferences::default()
+            );
+        }
         asked.join().unwrap();
-        assert!(differences.is_empty(), "\n{}", differences.join("\n"));
     }
 
     #[test]

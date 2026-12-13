@@ -1,14 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! A bounded wallpaper image shared by Viewer, the launcher service, and the shell.
 //!
-//! The fixed file is replaced atomically by the person-side writer. Its header
-//! contains a fresh revision for each replacement; the shell polls that small
+//! Each committed image has an immutable file. Its header contains a fresh
+//! revision for each replacement. The shell polls that small
 //! header and requests pixels only when the revision changes. Pixels are straight
 //! (not premultiplied) RGBA8, in row-major order. No image decoder runs in the shell.
 
 use serde::{Deserialize, Serialize};
 
-pub const FILE_NAME: &str = "wallpaper.rgba";
 pub const HEADER_LEN: usize = 32;
 pub const MAX_EDGE: u32 = 4096;
 pub const MAX_PIXELS: u64 = 4_194_304;

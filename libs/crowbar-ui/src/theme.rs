@@ -113,8 +113,7 @@ pub struct ThemeWatcher {
 }
 
 impl ThemeWatcher {
-    /// Construct a watcher around an explicit [`ThemeStore`], snapshotting its current
-    /// active theme file fingerprint.
+    /// Snapshot the active revision's fingerprint in an explicit [`ThemeStore`].
     pub fn new(store: ThemeStore) -> Self {
         let last_fingerprint = store.active_fingerprint();
         Self {
@@ -138,13 +137,12 @@ impl ThemeWatcher {
         self.store.load_active()
     }
 
-    /// Return the last observed `(mtime_nanos, byte_len)` fingerprint.
+    /// Return the last observed fingerprint from [`ThemeStore::active_fingerprint`].
     pub fn last_fingerprint(&self) -> Option<(u64, u64)> {
         self.last_fingerprint
     }
 
-    /// Check whether the active theme file changed on disk since construction or the last
-    /// [`Self::poll`], returning the newly loaded [`ActiveTheme`] when it changed.
+    /// Return the current [`ActiveTheme`] if the active revision changed since the last poll.
     pub fn poll(&mut self) -> Option<ActiveTheme> {
         let fingerprint = self.store.active_fingerprint();
         if fingerprint != self.last_fingerprint {
@@ -404,6 +402,7 @@ mod tests {
         assert_eq!(watcher.last_fingerprint(), None);
         assert!(watcher.poll().is_none());
         assert_eq!(watcher.current().theme_id, "nullkeel-dark");
+        assert!(!fx.store.appearance_directory().exists());
 
         fx.store.apply_theme("tokyo-night", None, Some(false)).unwrap();
         let changed = watcher.poll().expect("watcher must detect initial theme write");
@@ -413,22 +412,23 @@ mod tests {
         assert!(watcher.last_fingerprint().is_some());
         assert!(watcher.poll().is_none());
 
-        std::thread::sleep(Duration::from_millis(10));
         fx.store.apply_theme("catppuccin-mocha", None, Some(false)).unwrap();
         let next = watcher.poll().expect("watcher must detect theme switch");
         assert_eq!(next.theme_id, "catppuccin-mocha");
         assert_eq!(UiPalette::from_active(&next).canvas, 0x1e1e2e);
         assert!(watcher.poll().is_none());
 
-        std::thread::sleep(Duration::from_millis(10));
         fx.store.apply_theme("catppuccin-mocha", None, Some(true)).unwrap();
         let studio = watcher.poll().expect("watcher must detect studio toggle");
         assert!(studio.studio);
         assert_eq!(UiPalette::from_active(&studio), UiPalette::studio_neutral());
 
-        fs::remove_file(fx.store.current_theme_path()).unwrap();
-        fs::remove_file(fx.store.appearance_path()).unwrap();
-        let fallback = watcher.poll().expect("watcher must detect theme file removal");
+        assert!(watcher.poll().is_none());
+        assert_eq!(watcher.current(), studio);
+        fs::remove_dir_all(fx.store.appearance_directory()).unwrap();
+        let fallback = watcher
+            .poll()
+            .expect("watcher must detect removal of the active revision");
         assert_eq!(fallback.theme_id, "nullkeel-dark");
         assert_eq!(watcher.last_fingerprint(), None);
         assert!(watcher.poll().is_none());
@@ -467,34 +467,20 @@ mod tests {
     }
 
     #[test]
-    fn theme_watcher_detects_direct_appearance_json_updates() {
+    fn theme_watcher_detects_a_new_revision_with_the_same_timestamp() {
         let fx = TempStore::new("appearance-watch");
+        fx.store.apply_theme("nullkeel-light", None, Some(false)).unwrap();
         let mut watcher = ThemeWatcher::new(fx.store.clone());
+        assert_eq!(UiPalette::from_active(&watcher.current()).canvas, 0xf4f7f9);
         assert!(watcher.poll().is_none());
 
-        fs::write(
-            fx.store.appearance_path(),
-            r#"{"schema_version":1,"theme":"light","wallpaper":"signal-feather","studio":false,"reduced_motion":true}"#,
-        )
-        .unwrap();
-        let light = watcher.poll().expect("watcher detects direct appearance.json write");
-        assert_eq!(light.theme_id, "nullkeel-light");
-        assert_eq!(UiPalette::from_active(&light).canvas, 0xf4f7f9);
-        assert!(watcher.poll().is_none());
-
-        fx.store.apply_theme("nullkeel-dark", None, Some(false)).unwrap();
-        let dark = watcher.poll().expect("watcher detects apply_theme");
-        assert_eq!(dark.theme_id, "nullkeel-dark");
-
-        std::thread::sleep(Duration::from_millis(15));
-        fs::write(
-            fx.store.appearance_path(),
-            r#"{"schema_version":1,"theme":"warm-paper","wallpaper":"quiet-signal","studio":false,"reduced_motion":true}"#,
-        )
-        .unwrap();
+        let head = fx.store.active_path();
+        let mtime = head.metadata().unwrap().modified().unwrap();
+        fx.store.apply_theme("warm-paper", None, Some(false)).unwrap();
+        fs::File::open(head).unwrap().set_modified(mtime).unwrap();
         let paper = watcher
             .poll()
-            .expect("watcher detects newer appearance.json over current-theme.json");
+            .expect("a new revision is visible even with the same timestamp");
         assert_eq!(paper.theme_id, "warm-paper");
         assert_eq!(UiPalette::from_active(&paper).canvas, 0xf7f2e8);
     }

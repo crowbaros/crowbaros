@@ -412,22 +412,24 @@ follow that revision.
 Appearance changes go through `crowbar-actions`. The shell reaches personal
 state through the launcher service. Fulcrum receives bounded frame settings
 and retains control of trusted surfaces. Lever discovers the actions in
-the ordinary catalog. The [migration](appearance/architecture.md#storage-and-migration)
-accounts for today's separate preferences and active theme files.
+the ordinary catalog. [A fresh account](appearance/architecture.md#storage-and-first-save)
+uses the embedded defaults until the first save.
 
 The [appearance actions](../libs/crowbar-actions/README.md#concurrent-edits)
 serialize catalog, Settings and Viewer writes with one per-person lock.
 An editor keeps a revision with its draft. At commit the action rechecks
 the edited fields and any staged catalog image, merges unrelated changes,
-and reports conflicts with the latest revision. The lock covers writers.
-The legacy files still have separate publication points.
+and reports conflicts with the latest revision. The store stages immutable
+pixels and a record with a link to its predecessor. On first save it
+publishes the complete private directory with one rename. Each later
+save atomically replaces `appearance/active.json`. Reads take no lock.
+An interrupted save leaves the last published choice in effect.
 
 The catalog ID and background identify the selected design. The
 [wallpaper header](../libs/crowbar-theme/README.md) identifies the source
 of the displayed pixels. Viewer marks a personal picture and the catalog
 marks a bundled image. Catalog apply saves the bundled image's revision
-as the optional `background_revision` in `current-theme.json`. A bundled
-background is selected only while that revision matches the pixels.
+as the optional `background_revision` in the record. A bundled background is selected only while that revision matches the pixels.
 When there are no separate pixels, the launcher reports which background
 names in the active theme resolve to the shell's built-in artwork. A theme
 can use one of those names for a picture of its own.
@@ -1167,8 +1169,7 @@ the programs a crate starts is
 - **Runtime names.** A runtime path under `/run/crowbar` or an environment
   name that starts `CROWBAR_` is spelled in one crate.
 - **Settings files.** The test holds each file the person's settings are kept
-  in (`appearance.json`, `current-theme.json`, `wallpaper.rgba`,
-  `input.json`, `power.json`, `drawer.json`, `lever.json`, `dock.json`,
+  in (`active.json`, `appearance.lock`, `input.json`, `power.json`, `drawer.json`, `lever.json`, `dock.json`,
   `files.json`) to one crate that names it: any other crate that spells the
   name outside tests, as a whole part of any path, fails the test.
 - **Folders.** The person's settings folder (`.config/crowbaros`, named by
@@ -1303,8 +1304,8 @@ its one reader of Rust source ([`xtask/src/source.rs`](../xtask/src/source.rs)).
   bridge's six requests and their replies are
   `crowbar_protocol::settings_bridge`, which the clients in
   `crowbar_actions::{displays, fulcrum}` build from and the shell checks
-  against; the saved appearance, with its strict and its lenient reading,
-  is `crowbar_theme::preferences`; a client's session on Fulcrum's
+  against. The saved appearance is `crowbar_theme::store::SavedAppearance`.
+  A client's session on Fulcrum's
   Wayland wire is `fulcrum_wire::client`, which Lever, the actions library,
   the probe, and Fulcrum's nested backend all sit on; and the text ranges an
   input method asks for are `crowbar_ui::text_input::ime`, which `TextInput`

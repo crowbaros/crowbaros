@@ -1,5 +1,6 @@
 """Tests for DesktopSession, shared evidence/config-backup/framed-socket seams,
 scenario modules, and the desktop_check CLI orchestrator."""
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -7,13 +8,13 @@ import re
 import subprocess
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import desktop_check
 import desktop_session
 import evidence
 import guest
-from scenarios import agent_threads, apps, notifications, portal, shell
+from scenarios import agent_threads, apps, launcher_entries, notifications, portal, shell
 import stub_model
 import test_guest
 
@@ -175,41 +176,123 @@ class ViewerAcceptanceFixturesAndConfigBackup(unittest.TestCase):
         for length, stream in re.findall(rb'/Length (\d+) >>\nstream\n(.*?)endstream', pdf, re.S):
             self.assertEqual(int(length), len(stream))
 
-    def test_config_backup_restores_existing_files_and_removes_new_preferences(self):
+    def test_launcher_uses_the_same_appearance_backup_as_the_portal(self):
+        session = Mock(spec=desktop_session.DesktopSession)
+        session.backup_config.side_effect = EOFError
+        with self.assertRaises(EOFError):
+            launcher_entries.launcher_entries(session)
+        session.backup_config.assert_called_once_with(desktop_session.APPEARANCE_CONFIG)
+
+    def test_preferences_read_the_published_choice_as_the_person_and_detect_a_fresh_account(self):
+        with tempfile.TemporaryDirectory() as directory:
+            vm = FakeGuest(directory, lambda user, command: (0, '', ''))
+            session = desktop_session.DesktopSession(vm)
+            self.addCleanup(session.close)
+            session._person = ('person', '/home/person')
+            self.assertIsNone(session.preferences())
+            vm.responder = lambda user, command: (0, '{"theme":"warm-paper","studio":true}', '')
+            self.assertEqual(session.preferences(), {'theme': 'warm-paper', 'studio': True})
+            for _, command in vm.calls:
+                self.assertIn('appearance/active.json', command)
+                self.assertIn('chpst -u person', command)
+                self.assertIn('crowbar appearance get --json', command)
+
+    def test_theme_studio_reads_the_verified_published_record_as_the_person(self):
+        def as_person(code, user):
+            self.assertEqual(user, 'person')
+            output = []
+            exec(code, {'print': output.append})
+            return output[0]
+
+        with tempfile.TemporaryDirectory() as directory:
+            session = desktop_session.DesktopSession(FakeGuest(directory, None))
+            self.addCleanup(session.close)
+            session._person = ('person', directory)
+            folder = Path(directory) / '.config/crowbaros/appearance'
+            folder.mkdir(mode=0o700, parents=True)
+            active = folder / 'active.json'
+            theme = {'theme_id': 'nord', 'background': 'first.png', 'colors': {'canvas': '#123456'}}
+            data = json.dumps({**theme, 'revision': 2, 'schema_version': 1}).encode()
+            record = hashlib.sha256(data).hexdigest()
+            published = folder / f'revision-{record}.json'
+            published.write_bytes(data)
+            head = {'record': record, 'revision': 2, 'schema_version': 1}
+            active.write_text(json.dumps(head))
+            with patch.object(session, 'python', side_effect=as_person):
+                self.assertEqual(session.published_theme(), theme)
+                published.write_bytes(data + b' ')
+                with self.assertRaisesRegex(ValueError, 'Damaged appearance record'):
+                    session.published_theme()
+                published.write_bytes(data)
+                active.write_text(json.dumps({**head, 'schema_version': 2}))
+                with self.assertRaisesRegex(ValueError, 'Unsupported appearance version'):
+                    session.published_theme()
+                active.write_text(json.dumps({**head, 'revision': 3}))
+                with self.assertRaisesRegex(ValueError, 'does not match'):
+                    session.published_theme()
+                active.write_text(json.dumps({**head, 'record': '../outside'}))
+                with self.assertRaisesRegex(ValueError, 'Invalid appearance record ID'):
+                    session.published_theme()
+
+    def test_theme_scenarios_commit_as_the_person_and_restore_the_private_revision(self):
+        with tempfile.TemporaryDirectory() as directory:
+            vm = FakeGuest(directory, lambda user, command: (0, '', ''))
+            session = desktop_session.DesktopSession(vm)
+            self.addCleanup(session.close)
+            session._person = ('person', '/home/person')
+            portal._save_dark(session)
+            with patch.object(session, 'preferences', return_value=None), \
+                    patch.object(session, 'shell_log', return_value=''), patch.object(notifications, 'wait_logged'):
+                notifications.use_theme(session, 'light')
+            for (_, command), theme, reduced in zip(vm.calls, ['dark', 'light'], ['true', 'false'], strict=True):
+                self.assertIn('chpst -u person', command)
+                self.assertIn('HOME=/home/person', command)
+                self.assertIn(f'crowbar appearance set --theme {theme} --wallpaper signal-feather '
+                              f'--studio false --reduced-motion {reduced}', command)
+            paths = desktop_session.APPEARANCE_CONFIG
+            home = Path(directory) / 'home'
+            store = home / '.config/crowbaros/appearance'
+            store.mkdir(mode=0o700, parents=True)
+            (store / 'active.json').write_bytes(b'original')
+            (store / 'revision-old.json').write_bytes(b'original preferences')
+            (store / 'wallpaper-old.rgba').write_bytes(b'original\x00\xff pixels')
+            exec(desktop_session.config_backup_script(str(home), directory, paths), {})
+            (store / 'active.json').write_bytes(b'new')
+            (store / 'wallpaper-new.rgba').write_bytes(b'new')
+            (store / 'revision-old.json').unlink()
+            (store / 'wallpaper-old.rgba').unlink()
+            (store.parent / 'ghostty.conf').write_bytes(b'new')
+            exec(desktop_session.config_backup_script(str(home), directory, paths, restore=True), {})
+            self.assertEqual((store / 'active.json').read_bytes(), b'original')
+            self.assertEqual(store.stat().st_mode & 0o777, 0o700)
+            self.assertFalse((store / 'wallpaper-new.rgba').exists())
+            self.assertEqual((store / 'revision-old.json').read_bytes(), b'original preferences')
+            self.assertEqual((store / 'wallpaper-old.rgba').read_bytes(), b'original\x00\xff pixels')
+            self.assertFalse((store.parent / 'ghostty.conf').exists())
+
+    def test_config_backup_restores_existing_files_and_removes_the_first_saved_revision(self):
         with tempfile.TemporaryDirectory() as directory:
             home = Path(directory) / 'home'
             folder = home / '.config/crowbaros'
             folder.mkdir(parents=True)
-            appearance = folder / 'appearance.json'
-            appearance.write_bytes(b'{ "theme": "light" }\n')
-            appearance.chmod(0o600)
+            generated = folder / 'ghostty.conf'
+            generated.write_bytes(b'original')
+            generated.chmod(0o600)
             unrelated = folder / 'input.json'
             unrelated.write_bytes(b'keep this')
-            paths = ('crowbaros/appearance.json', 'crowbaros/wallpaper.rgba')
+            paths = desktop_session.APPEARANCE_CONFIG
             exec(desktop_session.config_backup_script(str(home), directory, paths), {})
-            appearance.write_bytes(b'changed')
-            appearance.chmod(0o644)
-            (folder / 'wallpaper.rgba').write_bytes(b'fixture wallpaper')
+            generated.write_bytes(b'changed')
+            generated.chmod(0o644)
+            (folder / 'appearance').mkdir(mode=0o700)
+            (folder / 'appearance/active.json').write_bytes(b'first save')
+            (folder / 'appearance.lock').touch()
             exec(desktop_session.config_backup_script(str(home), directory, paths, restore=True), {})
-            self.assertEqual(appearance.read_bytes(), b'{ "theme": "light" }\n')
-            self.assertEqual(appearance.stat().st_mode & 0o777, 0o600)
-            self.assertFalse((folder / 'wallpaper.rgba').exists())
+            self.assertEqual(generated.read_bytes(), b'original')
+            self.assertEqual(generated.stat().st_mode & 0o777, 0o600)
+            self.assertFalse((folder / 'appearance').exists())
+            self.assertFalse((folder / 'appearance.lock').exists())
             self.assertEqual(unrelated.read_bytes(), b'keep this')
-
-    def test_config_backup_preserves_custom_wallpaper_with_no_appearance_file(self):
-        with tempfile.TemporaryDirectory() as directory:
-            home = Path(directory) / 'home'
-            folder = home / '.config/crowbaros'
-            folder.mkdir(parents=True)
-            wallpaper = folder / 'wallpaper.rgba'
-            wallpaper.write_bytes(b'original\x00\xff pixels')
-            paths = ('crowbaros/appearance.json', 'crowbaros/wallpaper.rgba')
-            exec(desktop_session.config_backup_script(str(home), directory, paths), {})
-            wallpaper.unlink()
-            (folder / 'appearance.json').write_text('{}')
-            exec(desktop_session.config_backup_script(str(home), directory, paths, restore=True), {})
-            self.assertEqual(wallpaper.read_bytes(), b'original\x00\xff pixels')
-            self.assertFalse((folder / 'appearance.json').exists())
 
     def test_config_backup_restores_directories_and_removes_new_ones(self):
         with tempfile.TemporaryDirectory() as directory:

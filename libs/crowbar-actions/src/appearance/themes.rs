@@ -6,25 +6,17 @@ pub use catalog::{delete_custom_theme, save_custom_theme};
 
 use super::{
     AppearanceError, AppearanceField, AppearanceIdentity, AppearancePaths, AppearanceRevision, WallpaperOrigin,
-    load_for_edit, load_preferences, pictures, publication, revision,
+    load_for_edit, pictures, revision,
 };
 use crate::error::ActionError;
+use crowbar_theme::store::{AppearanceLock, WallpaperEdit};
 use crowbar_theme::{ActiveTheme, Theme, ThemeStore, images, wallpaper};
 use sha2::{Digest, Sha256};
-use std::{io::ErrorKind, path::PathBuf};
+use std::path::PathBuf;
 
-/// Read the full catalog selection and wallpaper origin with the save path's
-/// strict preference checks. The schema-1 action response stays separate.
+/// Read the full catalog selection and wallpaper origin from the active revision.
 pub fn load_identity(paths: &AppearancePaths) -> Result<AppearanceIdentity, ActionError> {
-    let preferences = load_preferences(paths)?.unwrap_or_default();
-    paths.theme_store().identity_for(&preferences).map_err(|e| {
-        let message = format!("Cannot read wallpaper: {e}");
-        match e.kind() {
-            ErrorKind::InvalidData | ErrorKind::UnexpectedEof => ActionError::corrupt_state(message),
-            ErrorKind::PermissionDenied => ActionError::permission_denied(message),
-            _ => ActionError::io(message),
-        }
-    })
+    paths.theme_store().load_identity().map_err(revision::store_error)
 }
 
 /// Apply a catalog entry with its chosen background, retaining the current
@@ -138,9 +130,9 @@ impl PreparedTheme {
     }
 
     pub(super) fn commit(self, paths: &AppearancePaths) -> Result<ActiveTheme, AppearanceError> {
-        let lock = revision::lock(paths)?;
-        let (current, before) = revision::read_locked(paths)?;
-        let active = self.commit_locked(paths, &current)?;
+        let mut lock = revision::lock(paths)?;
+        let (current, before) = revision::read_locked(paths, &lock);
+        let active = self.commit_locked(paths, &current, &mut lock)?;
         finish(paths, lock, &before, active)
     }
 
@@ -148,6 +140,7 @@ impl PreparedTheme {
         self,
         paths: &AppearancePaths,
         current: &AppearanceRevision,
+        lock: &mut AppearanceLock,
     ) -> Result<ActiveTheme, AppearanceError> {
         self.expected
             .check(current, &[AppearanceField::Theme, AppearanceField::Wallpaper])?;
@@ -172,24 +165,24 @@ impl PreparedTheme {
         let (active, saved) = store
             .prepare_selection(&self.theme.id, background.map(|bg| bg.name.as_str()), None, revision)
             .map_err(ActionError::io)?;
-        publication::publish(paths, &saved, &active, pixels)?;
-        Ok(active)
+        let change = pixels.map_or(WallpaperEdit::Restore, WallpaperEdit::Replace);
+        lock.commit(&saved, Some(active), change)
+            .map_err(revision::store_error)?;
+        Ok(lock.current().active(&store))
     }
 }
 
 fn finish(
     paths: &AppearancePaths,
-    lock: std::fs::File,
+    lock: AppearanceLock,
     before: &ActiveTheme,
     active: ActiveTheme,
 ) -> Result<ActiveTheme, AppearanceError> {
-    let sync = crowbar_fs::sync_parent_dir(&paths.appearance_path());
     let files = paths.theme_store().write_app_files(&active);
     drop(lock);
     if before.colors != active.colors {
         super::ghostty::reload(paths);
     }
-    sync.map_err(|e| ActionError::io(format!("Theme applied, but saving the folder to disk failed: {e}")))?;
     files.map_err(|error| {
         ActionError::io(format!(
             "Theme applied, but application files could not be synced: {error}"

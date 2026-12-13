@@ -2699,17 +2699,45 @@ class PortalChecks(unittest.TestCase):
             offered = good.replace('org.freedesktop.portal.Trash', f'org.freedesktop.portal.{name}')
             self.assertFalse(ok(offered), name)
 
-    def test_the_check_saves_the_appearance_as_studio_settings_does(self):
+    def test_the_check_saves_through_the_persons_appearance_action(self):
         with tempfile.TemporaryDirectory() as home:
-            subprocess.run(
-                ['env', '-i', 'PATH=/usr/bin:/bin', f'HOME={home}', 'sh', '-c',
-                 boot_checks.PORTAL_IN_GUEST + 'save light'], check=True)
-            saved = Path(home) / '.config/crowbaros/appearance.json'
-            self.assertEqual(json.loads(saved.read_text()), {
-                'schema_version': 1, 'theme': 'light', 'wallpaper': 'signal-feather',
-                'studio': False, 'reduced_motion': True})
-            self.assertEqual(saved.stat().st_mode & 0o777, 0o600)
-            self.assertEqual(sorted(p.name for p in saved.parent.iterdir()), ['appearance.json'])
+            output = subprocess.check_output(
+                ['env', '-i', 'PATH=/usr/bin:/bin', f'HOME={home}', 'sh', '-ec',
+                 boot_checks.PORTAL_IN_GUEST + 'crowbar() { echo "$@" > "$HOME/args"; }; save light'])
+            self.assertEqual(output, b'')
+            self.assertEqual((Path(home) / 'args').read_text().split(),
+                             ['appearance', 'set', '--theme', 'light', '--wallpaper', 'signal-feather',
+                              '--studio', 'false', '--reduced-motion', 'true'])
+
+    def test_the_portal_check_restores_the_revision_and_generated_files_on_exit(self):
+        for initial in [False, True]:
+            with self.subTest(initial=initial), tempfile.TemporaryDirectory() as home:
+                config = Path(home) / '.config'
+                folder = config / 'crowbaros'
+                folder.mkdir(parents=True)
+                active = folder / 'appearance/active.json'
+                (folder / 'input.json').write_bytes(b'unrelated')
+                if initial:
+                    active.parent.mkdir(mode=0o700)
+                    active.write_bytes(b'original')
+                    (active.parent / 'revision-old.json').write_bytes(b'preferences')
+                    (active.parent / 'wallpaper-old.rgba').write_bytes(b'pixels')
+                    (folder / 'appearance.lock').touch()
+                    (config / 'foot').mkdir()
+                    (config / 'foot/foot.ini').write_bytes(b'foot')
+                before = {p.relative_to(config): p.read_bytes() for p in config.rglob('*') if p.is_file()}
+                script = (f'backup_appearance; test "$had" = {int(initial)}; '
+                          'mkdir -p "$d/appearance" "$HOME/.config/foot"; touch "$d/appearance.lock"; '
+                          'echo changed > "$d/appearance/active.json"; echo new > "$d/appearance/revision-new.json"; '
+                          'echo new > "$d/appearance/wallpaper-new.rgba"; '
+                          'echo new > "$d/ghostty.conf"; echo new > "$HOME/.config/foot/foot.ini"; '
+                          'rm -f "$d/appearance/wallpaper-old.rgba"; exit 17')
+                result = subprocess.run(['env', '-i', 'PATH=/usr/bin:/bin', f'HOME={home}', 'sh', '-ec',
+                                         boot_checks.PORTAL_IN_GUEST + script])
+                self.assertEqual(result.returncode, 17)
+                self.assertEqual({p.relative_to(config): p.read_bytes() for p in config.rglob('*') if p.is_file()},
+                                 before)
+                self.assertEqual(active.parent.exists(), initial)
 
     def test_the_image_carries_the_portal_its_backends_and_the_portals_file(self):
         packages = rootfs.CFG['packages']

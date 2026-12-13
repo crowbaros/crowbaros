@@ -261,9 +261,10 @@ conventions:
    (`DirFileWatcher`, `AppearanceWatcher`, `InputWatcher`, and `PowerWatcher`)
    with automatic ancestor directory promotion (for fresh accounts whose config
    folder does not exist yet) and a fixed 60 ms coalescing window from the first
-   event (so paired atomic renames such as `appearance.json` +
-   `current-theme.json` trigger one reload). Programs do not need to be told by
-   the caller, and idle windows do no polling.
+   event. The appearance watcher follows the store directory and the active
+   reference inside it. Watchers can see a new revision as soon as the
+   writer publishes it, even while it still holds the lock. Idle windows
+   using these watchers do no polling.
 
 ## Acts as root off the desktop
 
@@ -664,30 +665,30 @@ status or any colors. A structural error names the field in the standard
 
 ## Appearance files and reduced motion
 
-`appearance get` and `appearance set` read and write the person's existing
-appearance files under `$XDG_CONFIG_HOME/crowbaros` (or `~/.config/crowbaros`):
+The [theme store](../crowbar-theme/README.md#saved-revisions) publishes the
+active revision under `$XDG_CONFIG_HOME/crowbaros/appearance/active.json`
+(default `~/.config/crowbaros/appearance/active.json`). Until the first
+save, `appearance get` and `load_for_edit` return the embedded defaults
+without creating files. `load_preferences` returns `None` for that account.
+An invalid active reference, record or wallpaper header blocks reads and
+saves. Programs drawing the desktop can use `load_active_theme` to fall
+back to Nullkeel Dark.
 
-- `appearance.json`: strict schema-1 JSON (`schema_version`, `theme`,
-  `wallpaper`, `studio`, `reduced_motion`), written under `appearance.lock`
-  with a mode-`0600` temp file and atomic rename.
-- `current-theme.json`, `ghostty.conf` in the same directory, `foot/theme.ini` (and `foot/foot.ini` if absent),
-  `gtk-3.0/colors.css` / `gtk-4.0/colors.css` (and `gtk.css` if absent), and
-  GTK 3's dark preference in `gtk-3.0/settings.ini`, synced
-  through `crowbar-theme`'s `ThemeStore`. A `reduced_motion`-only change skips
-  rewriting `crowbar-theme` files when `current-theme.json` already exists, a
-  `studio`-only change preserves an active custom theme, and setting `theme` or
-  a built-in `wallpaper` syncs to the selected built-in theme.
-- `wallpaper.rgba`: removed only when a built-in `wallpaper` is explicitly set;
-  preserved when only `theme`, `studio`, or `reduced_motion` changes.
+`appearance get` and `appearance set` report the built-in theme family
+(`dark`, `light` or `warm-paper`), built-in wallpaper, Studio Mode and
+reduced motion. `custom_wallpaper` says whether the revision includes
+separate pixels. The library's `appearance::load_identity` reports the
+full catalog ID, background and [pixel origin](../crowbar-theme/tests/fixtures/saved-appearance/README.md).
 
-The library's `appearance::load_identity` reads the catalog ID, theme
-background and [wallpaper source](../crowbar-theme/tests/fixtures/saved-appearance/README.md).
-It checks preferences as strictly as a save before asking the theme store
-for the active snapshot and a validated wallpaper header. It refuses a
-damaged or linked wallpaper. The schema-1 `appearance get` and
-`appearance set` responses keep their `custom_wallpaper` presence flag.
-It can be true for a damaged file or a link to a file. It says nothing
-about the source or integrity of the pixels.
+A motion-only edit preserves the design and skips app configuration when
+there is already a revision. Studio Mode masks the saved palette. An
+explicit theme or built-in wallpaper selection applies a built-in design.
+Only an explicit wallpaper choice clears the separate picture in this
+command.
+
+Theme changes update `ghostty.conf`, `foot/theme.ini`, GTK 3 and 4
+`colors.css` and GTK 3's dark preference. Missing Foot and GTK entry files
+are created. A post-commit integration warning leaves the revision active.
 
 `appearance set` names only the three built-in themes and wallpapers. Two
 library functions in `crowbar_actions::appearance` take what it cannot say,
@@ -700,7 +701,8 @@ and neither is a named action:
 
 Base's launcher calls both functions for the shell's theme switcher.
 They preserve Studio Mode and reduced motion. A theme with a background
-publishes its pixels in `wallpaper.rgba`. A theme without one clears the file.
+publishes an immutable pixel file. A theme without one clears the active
+pixel reference.
 
 ### Concurrent edits
 
@@ -726,16 +728,10 @@ revision from before conversion. An overlapping edit returns
 `AppearanceError::Conflict` with the affected fields and latest revision.
 The caller keeps its draft for review.
 
-The appearance watcher retries a read that timed out waiting for a
-writer. It resumes waiting for file events after a successful read.
-
-The catalog stages the two legacy JSON files and any replacement pixels
-before installation. An ordinary installation error rolls back the files
-already replaced and restores the personal folder. A failure to restore
-retains the backup. A later app configuration error reports that the
-theme was applied. These separate file operations cannot protect a save
-from a process or system crash. The [migration plan](../../docs/appearance/architecture.md#storage-and-migration)
-defines the single durable record.
+A save stages and verifies any replacement pixels and the complete record
+before publishing the active reference. A pre-publication error keeps the
+previous revision active and restores a staged personal folder. A failure
+to restore retains the folder privately.
 
 Fulcrum has no window or workspace animations and exposes no reduced-motion
 IPC. The `crowbar` command and Studio Settings both use `NoAnimations`, so a

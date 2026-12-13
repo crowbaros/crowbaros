@@ -6,6 +6,7 @@ Run it alone with `lab/void/desktop_check.py --only launcher`."""
 import shlex
 import time
 
+from desktop_session import APPEARANCE_CONFIG
 from scenarios import portal
 
 APP_ID = 'com.example.SampleVendor'
@@ -106,7 +107,7 @@ def _in_theme(session, theme):
 
 
 def launcher_entries(session):
-    with session.backup_config(portal.SAVED):
+    with session.backup_config(APPEARANCE_CONFIG):
         portal._save_dark(session)
         session.wait('the shell follows Dark', lambda: 'SHELL appearance theme=Dark' in session.shell_log())
         _write_entry(session)

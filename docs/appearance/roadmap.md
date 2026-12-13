@@ -28,8 +28,9 @@ controls to prove the behavior before expanding them.
 7. Ask the Agent which theme is active. Its action reports Nord.
 8. Ask the Agent to restore the previous appearance. Verify the custom
    theme, second background and unrelated motion choice.
-9. Restart the desktop and check the same values. Repeat migration on a
-   copy of old preferences and confirm no data loss or duplicate history.
+9. Restart the desktop and check the same values. On a fresh account,
+   interrupt the first save and confirm the desktop sees either the defaults
+   or one complete saved choice.
 
 Also exercise a stale Settings draft, failed write, interrupted integration,
 missing theme and recovery without a working GUI. Deliver basic Undo here.

@@ -198,16 +198,6 @@ mod tests {
         fn store(&self) -> ThemeStore {
             ThemeStore::new(self.dir.join("crowbaros"), self.dir.join("system"))
         }
-
-        fn save(&self, theme: &str) {
-            std::thread::sleep(Duration::from_millis(20));
-            let text = format!(
-                r#"{{"schema_version":1,"theme":"{theme}","wallpaper":"signal-feather","studio":false,"reduced_motion":true}}"#
-            );
-            let saving = self.dir.join("crowbaros/appearance.json.saving");
-            std::fs::write(&saving, text).unwrap();
-            std::fs::rename(saving, self.dir.join("crowbaros/appearance.json")).unwrap();
-        }
     }
 
     impl Drop for Bus {
@@ -418,7 +408,6 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
     #[test]
     fn the_backend_answers_on_a_real_bus_and_signals_a_change_once() {
         let Some(bus) = Bus::start() else { return };
-        bus.save("dark");
         let served = bus.connect();
         let watcher = Watcher::new(bus.store());
         let serving = std::thread::spawn(move || serve(served, NAME, watcher, QUICK));
@@ -467,13 +456,13 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
             }
         });
         let next = || signals.recv_timeout(PATIENCE).expect("no SettingChanged signal came");
-        bus.save("light");
+        bus.store().apply_theme("nullkeel-light", None, Some(false)).unwrap();
         assert_eq!(next(), (APPEARANCE.to_string(), COLOR_SCHEME.to_string(), 2));
         assert_eq!(scheme_from(read(APPEARANCE, COLOR_SCHEME).unwrap()), 2);
 
-        bus.save("warm-paper");
+        bus.store().apply_theme("warm-paper", None, Some(false)).unwrap();
         std::thread::sleep(QUICK * 10);
-        bus.save("dark");
+        bus.store().apply_theme("nullkeel-dark", None, Some(false)).unwrap();
         assert_eq!(next().2, 1);
         assert!(
             signals.recv_timeout(QUICK * 10).is_err(),

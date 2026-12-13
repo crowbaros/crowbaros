@@ -106,9 +106,14 @@ files for the shell, which validates and restores them through the bounded
 settings bridge before accepting live changes. They take effect after a reboot
 or compositor restart without opening Settings. Invalid saved files leave the
 compositor's defaults in place and are reported in the shell log.
-Preferences are schema 1 JSON at `$XDG_CONFIG_HOME/crowbaros/appearance.json`
-(falling back to `~/.config/crowbaros/appearance.json`). New files are mode 0600.
-Unknown or malformed data is rejected. Save checks the draft against a
+
+Appearance uses the person's [saved revision](../../libs/crowbar-theme/README.md#saved-revisions).
+Before the first save, the desktop shows Nullkeel Dark and Signal Feather.
+Opening Settings, previewing a choice and undoing a preview leave the
+saved revision untouched. Leaving Studio Mode previews the saved palette
+even if its bundle is gone. An invalid saved revision blocks a save.
+
+Save checks the draft against a
 [revision](../../libs/crowbar-actions/README.md#concurrent-edits) under
 the same lock as the catalog and Viewer. Independent changes merge. If
 another app changed a field in the draft, the message names that field
@@ -117,7 +122,7 @@ Reload to pick up the saved choice. If a newer choice arrives while
 Settings is saving, Settings checks the saved values again and keeps
 any warning about the save visible.
 Fulcrum has no animations, so Save
-keeps the motion preference in the file and asks nothing of the compositor.
+keeps the motion preference in the revision and asks nothing of the compositor.
 `--print-settings` reads preferences headlessly.
 
 Studio Mode is neutral styling, not display calibration. Every control across

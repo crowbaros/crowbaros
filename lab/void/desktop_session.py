@@ -26,6 +26,7 @@ def service_log(service):
             'do [ ! -f "$f" ] || cat "$f"; done')
 
 void_base = guest.void_base
+APPEARANCE_CONFIG = void_base.boot_checks_mod.APPEARANCE_CONFIG
 
 CANVAS = {'dark': (0x08, 0x0d, 0x12), 'light': (0xf4, 0xf7, 0xf9), 'warm-paper': (0xf7, 0xf2, 0xe8)}
 # Unobscured drawer-background pixel on 1280x960 (right third, below text, above footer).
@@ -420,9 +421,42 @@ class DesktopSession:
                  f'XDG_RUNTIME_DIR=/run/user/{void_base.PERSON_UID} WAYLAND_DISPLAY=wayland-0 '
                  f'{command} >{out} 2>&1 </dev/null')
 
+    def appearance_command(self, *args):
+        person, home = self.person()
+        return shlex.join(['chpst', '-u', f'{person}:{person}', 'env', '-i', f'HOME={home}',
+                           'PATH=/usr/local/bin:/usr/bin:/bin', 'crowbar', 'appearance', *args])
+
+    def save_appearance(self, theme, reduced_motion):
+        self.run(self.appearance_command('set', '--theme', theme, '--wallpaper', 'signal-feather',
+                                         '--studio', 'false', '--reduced-motion', str(reduced_motion).lower()))
+
     def preferences(self):
-        result = self.guest.ssh(f'cat {self.person()[1]}/.config/crowbaros/appearance.json', check=False)
-        return json.loads(result.stdout) if result.returncode == 0 else None
+        folder = shlex.quote(self.person()[1] + '/.config/crowbaros')
+        read = self.appearance_command('get', '--json')
+        result = self.run(f'if [ -e {folder}/appearance/active.json ]; then {read}; fi')
+        return json.loads(result) if result.strip() else None
+
+    def published_theme(self):
+        person, home = self.person()
+        return json.loads(self.python(f"""
+from pathlib import Path
+import hashlib, json, re
+
+folder = Path({home!r}) / '.config/crowbaros/appearance'
+active = json.loads((folder / 'active.json').read_bytes())
+record = active['record']
+if not re.fullmatch('[0-9a-f]{{64}}', record):
+    raise ValueError('Invalid appearance record ID')
+data = (folder / f'revision-{{record}}.json').read_bytes()
+if hashlib.sha256(data).hexdigest() != record:
+    raise ValueError('Damaged appearance record')
+choice = json.loads(data)
+if active.get('schema_version') != 1 or choice.get('schema_version') != 1:
+    raise ValueError('Unsupported appearance version')
+if choice['revision'] != active['revision']:
+    raise ValueError('The appearance revision does not match its reference')
+print(json.dumps({{key: choice[key] for key in ('theme_id', 'colors', 'background')}}))
+""", person))
 
     def displays(self, request):
         """One request to the shell's display bridge, as Studio Settings

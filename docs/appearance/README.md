@@ -37,7 +37,9 @@ an image and saves a theme. The [shell](../../apps/shell/README.md) can
 switch installed themes and cycle backgrounds. [Studio Settings](../../apps/studio-settings/README.md)
 and the [appearance actions](../../libs/crowbar-actions/src/describe/settings.rs)
 can name only Dark, Light and Warm Paper. Studio Settings keeps other
-installed themes through reduced motion edits and Studio Mode.
+installed themes through reduced motion edits and Studio Mode. A new
+account starts with Nullkeel Dark and Signal Feather. From the first
+save, every reader uses the [same published revision](architecture.md#storage-and-first-save).
 
 The next steps are to make all callers agree on the theme's identity,
 allow a temporary preview and prove that Undo survives a restart.

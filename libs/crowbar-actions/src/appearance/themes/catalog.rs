@@ -117,7 +117,7 @@ impl PersonalDesign {
         let scratch = ThemeStore::new(staging.path().to_owned(), store.system_dir().to_owned());
         let source = scratch.user_themes_dir().join(&theme.id);
         let target = store.user_themes_dir().join(&theme.id);
-        let lock = revision::lock(paths)?;
+        let mut lock = revision::lock(paths)?;
         if store.get_theme(&theme.id).is_some() || target.symlink_metadata().is_ok() {
             return Err(ActionError::conflict("That theme name is already used. Choose another name.").into());
         }
@@ -130,13 +130,15 @@ impl PersonalDesign {
         }
         theme.root_dir = Some(target.clone());
         if let Some((expected, background)) = selection {
-            let (current, before) = revision::read_locked(paths)?;
+            let (current, before) = revision::read_locked(paths, &lock);
             let choice = PreparedTheme {
                 expected,
                 theme: theme.clone(),
                 background,
             };
-            let (active, _) = move_folder(staging, &source, &target, || choice.commit_locked(paths, &current))?;
+            let (active, _) = move_folder(staging, &source, &target, || {
+                choice.commit_locked(paths, &current, &mut lock)
+            })?;
             finish(paths, lock, &before, active)?;
         } else {
             move_folder(staging, &source, &target, || Ok(()))?;
@@ -155,7 +157,8 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
         .filter(|theme| !theme.builtin && theme.root_dir.as_ref() == Some(&folder))
         .ok_or_else(|| ActionError::invalid_input("Choose an installed custom theme."))?;
     let (expected, active) = load_for_edit(paths)?;
-    let replacement = if active.theme_id == id {
+    let selected = |choice: &super::AppearanceRevision| choice.theme_id() == id && choice.choice().personal_theme();
+    let replacement = if selected(&expected) {
         let theme = store
             .installed_theme(id)
             .or_else(|| store.get_theme("nullkeel-dark"))
@@ -164,9 +167,9 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
     } else {
         None
     };
-    let lock = revision::lock(paths)?;
-    let (current, before) = revision::read_locked(paths)?;
-    if store.get_theme(id).as_ref() != Some(&target) || (current.theme_id() == id) != replacement.is_some() {
+    let mut lock = revision::lock(paths)?;
+    let (current, before) = revision::read_locked(paths, &lock);
+    if store.get_theme(id).as_ref() != Some(&target) || selected(&current) != replacement.is_some() {
         return Err(AppearanceError::Conflict {
             fields: vec![AppearanceField::Theme],
             latest: Box::new(current),
@@ -177,7 +180,7 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
         let staging = staging(&store)?;
         let pending = staging.path().join(id);
         let (active, removed) = move_folder(staging, &folder, &pending, || {
-            replacement.commit_locked(paths, &current)
+            replacement.commit_locked(paths, &current, &mut lock)
         })?;
         let applied = finish(paths, lock, &before, active);
         if let Err(error) = removed.close() {
@@ -188,7 +191,7 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
         }
         applied?;
     } else {
-        store.delete_custom_theme(id).map_err(ActionError::io)?;
+        lock.delete_custom_theme(id).map_err(ActionError::io)?;
     }
     Ok(())
 }
@@ -222,7 +225,7 @@ mod tests {
             let error = design.commit(&paths).unwrap_err();
             assert_eq!(error.kind(), crate::ErrorKind::Conflict, "{file}");
             assert!(!paths.theme_store().user_themes_dir().join("study").exists());
-            assert!(!paths.appearance_path().exists());
+            assert!(!paths.theme_store().active_path().exists());
         }
     }
 }

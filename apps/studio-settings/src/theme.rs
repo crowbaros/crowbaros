@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Studio Settings UI palette resolution from `crowbar-actions` and `crowbar-theme`.
 
-use crowbar_actions::appearance::{AppearancePaths, AppearancePreferences as Preferences};
+use crowbar_actions::appearance::{AppearancePreferences as Preferences, AppearanceRevision};
 use crowbar_theme::ActiveTheme;
 pub(crate) use crowbar_ui::UiPalette as Palette;
 
@@ -30,19 +30,12 @@ impl LiveTheme {
         }
     }
 
-    pub(crate) fn from_active(paths: &AppearancePaths, active: ActiveTheme) -> Self {
-        let palette = if active.studio {
-            paths.theme_store().get_theme(&active.theme_id).map_or_else(
-                || Palette::from_theme(&crowbar_actions::appearance::Theme::from(active.appearance).builtin()),
-                |theme| Palette::from_theme(&theme),
-            )
-        } else {
-            Palette::from_active(&active)
-        };
+    pub(crate) fn from_active(active: ActiveTheme, revision: Option<&AppearanceRevision>) -> Self {
+        let colors = revision.map_or(&active.colors, |revision| revision.choice().colors());
         Self {
+            palette: Palette::from_colors(colors, active.appearance.is_dark()),
             fallback: Preferences::beside(&active, None),
             id: active.theme_id,
-            palette,
         }
     }
 
@@ -164,7 +157,7 @@ mod tests {
             ..Preferences::default()
         };
 
-        let live = LiveTheme::from_active(&fx.paths, tokyo);
+        let live = LiveTheme::from_active(tokyo, None);
         let live_palette = live.resolve(None, false);
         assert_eq!(live_palette.canvas, 0x1a1b26);
         assert_eq!(live_palette.accent, 0x7aa2f7);

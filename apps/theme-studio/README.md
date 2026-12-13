@@ -24,10 +24,11 @@ surfaces, and focus/lines reach 3:1. Existing named palettes keep their colors.
 
 Bundles live in `/usr/share/crowbaros/themes/` or
 `$XDG_CONFIG_HOME/crowbaros/themes/<slug>/` (default `~/.config`). Applying
-writes `current-theme.json`, compatible `appearance.json`, Foot, Ghostty, and GTK
-colors, GTK 3's dark preference, and bounded wallpaper pixels. Existing
-foot/GTK entry configurations are preserved; new ones include the generated
-theme files. Apps with existing custom configurations can include
+commits the palette, background and bounded wallpaper pixels as one
+[saved revision](../../libs/crowbar-theme/README.md#saved-revisions). The
+store then writes colors for Foot, Ghostty and GTK, along with GTK 3's
+dark preference. Existing Foot and GTK entry configurations are
+preserved. New ones include the generated theme files. Apps with existing custom configurations can include
 `foot/theme.ini` or import `colors.css`.
 
 The window and the headless commands apply a theme and cycle its background

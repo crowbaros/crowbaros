@@ -164,8 +164,11 @@ PNG and a PDF open through their MIME defaults in Viewer, with Dark and Light
 captures, and exercises zoom, rotation, metadata, PDF page navigation, and search.
 Viewer checks also browse independently loaded thumbnails, copy image pixels
 and selected PDF text through the compositor, and set a custom wallpaper that
-survives a shell restart. Short panning recordings use `ffmpeg` on the host;
-`wl-paste` reads clipboard contents as another app.
+survives a shell restart. The check runs `crowbar appearance get --json` as
+the person to verify the saved preferences and Viewer's wallpaper override.
+For Theme Studio, it verifies the active revision's digest and reads the
+theme ID, palette and background from that revision. Short panning recordings
+use `ffmpeg` on the host. `wl-paste` reads clipboard contents as another app.
 It checks that a
 still desktop, locked at boot and unlocked with apps open, commits nothing and
 draws nothing once it settles, and that the bar draws a workspace that

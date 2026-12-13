@@ -24,11 +24,11 @@ discovery path for the Agent. Keep work on harnesses and thread state separate.
 | ID | Proposed issue | Needs | Proof |
 | --- | --- | --- | --- |
 | A01 | Preserve the selected theme on unrelated Settings saves | — | Reproduce the reset via Settings, then keep custom colors, ID and wallpaper through a motion edit and a Studio Mode round trip |
-| A02 | Record the full identity and source of an appearance | — | Resolve two dark IDs, a bundle image, a personal photo and an ambiguous legacy image distinctly in shared reader fixtures |
+| A02 | Record the full identity and source of an appearance | — | Resolve two dark IDs, a bundle image, a personal photo and an image with unknown origin distinctly in shared reader fixtures |
 | A03 | Serialize catalog, Settings and Viewer writes | A01, A02 | Interleave two saves under a common lock. Merge disjoint edits and report overlapping fields without losing a draft |
-| A04 | Migrate saved choices to one versioned record | A03 | Test interrupted and repeated migrations, corrupt input, rollback, missing assets and a newer legacy preference beside a custom theme |
+| A04 | Save each appearance in one versioned record | A03 | Test fresh defaults, first save, restart, concurrent edits, interrupted writes, damaged or unsupported records and missing assets |
 | A05 | Make app settings recoverable after a commit | A04 | Inject failures before and after publication. Retry only the newest managed outputs without duplicating history |
-| A06 | Expose catalog identity and application through named actions | A04 | CLI, generated schemas, launcher service and library select and report identical IDs. Keep legacy inputs working |
+| A06 | Expose catalog identity and application through named actions | A04 | CLI, generated schemas, launcher service and library select and report identical IDs and revisions |
 | A07 | Select any installed theme in Studio Settings | A06 | Include custom themes and all their backgrounds. Changing motion preserves a selection made elsewhere |
 | A08 | Publish committed appearance changes to participating clients | A04 | Remove periodic checks in the UI, shell and portal. Verify initial subscription, coalescing, reconnect and idle behavior |
 | A09 | Preview a desktop appearance without saving it | A05, A06, A08 | Try, cancel, expire and terminate an owner. Preserve other edits and leave generated files and portal state untouched |

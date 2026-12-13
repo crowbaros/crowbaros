@@ -3,7 +3,7 @@
 use super::*;
 use crate::error::ErrorKind;
 use std::cell::Cell;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -57,7 +57,7 @@ impl Motion for FakeMotion {
 }
 
 #[test]
-fn get_returns_defaults_when_uninitialized_without_creating_files() {
+fn every_reader_returns_unsaved_defaults_without_creating_files() {
     let fx = Fixture::new("defaults");
     let got = get(&fx.paths).unwrap();
     assert_eq!(
@@ -70,12 +70,21 @@ fn get_returns_defaults_when_uninitialized_without_creating_files() {
             custom_wallpaper: false,
         }
     );
-    assert!(!fx.paths.appearance_path().exists());
-    assert!(!fx.paths.theme_store().current_theme_path().exists());
+    let (draft, active) = load_for_edit(&fx.paths).unwrap();
+    assert_eq!(draft.choice().revision(), 0);
+    assert_eq!(draft.saved(), None);
+    assert_eq!(draft.preferences(), &AppearancePreferences::default());
+    assert_eq!(draft.theme_id(), Theme::Dark.theme_id());
+    assert!(draft.uses_builtin_theme());
+    assert!(draft.uses_builtin_wallpaper());
+    assert_eq!(load_preferences(&fx.paths).unwrap(), None);
+    assert_eq!(load_active_theme(&fx.paths), active);
+    assert_eq!(load_identity(&fx.paths).unwrap().theme_id, draft.theme_id());
+    assert!(!fx.paths.config_dir().exists());
 }
 
 #[test]
-fn set_writes_appearance_current_theme_foot_and_gtk_and_roundtrips() {
+fn set_publishes_one_revision_and_writes_the_app_files() {
     let fx = Fixture::new("set-roundtrip");
     let updated = set(
         &fx.paths,
@@ -111,7 +120,11 @@ fn set_writes_appearance_current_theme_foot_and_gtk_and_roundtrips() {
     assert_eq!(active.theme_id, "nullkeel-light");
     assert_eq!(active.background.as_deref(), Some("nightwatch.png"));
     assert!(!active.studio);
-    assert!(ts.current_theme_path().is_file());
+    let saved = ts.saved_appearance().unwrap().unwrap();
+    assert_eq!(saved.revision(), 1);
+    assert_eq!(saved.preferences(), prefs);
+    assert_eq!(saved.active(&ts), active);
+    assert_eq!(load_for_edit(&fx.paths).unwrap().0.choice(), &saved);
     assert!(ts.xdg_config_dir().join("foot/theme.ini").is_file());
     assert!(
         fs::read_to_string(ts.config_dir().join("ghostty.conf"))
@@ -140,63 +153,39 @@ fn empty_set_changes_nothing_and_returns_invalid_input() {
     let fx = Fixture::new("empty-set");
     let err = set(&fx.paths, &AppearanceSetArgs::default()).unwrap_err();
     assert_eq!(err.kind, ErrorKind::InvalidInput);
-    assert!(!fx.paths.appearance_path().exists());
-    assert!(!fx.paths.theme_store().current_theme_path().exists());
+    assert!(!fx.paths.config_dir().exists());
 }
 
 #[test]
-fn bad_existing_state_is_refused_without_modifying_files() {
+fn invalid_or_unsupported_active_references_block_reads_and_writes() {
     let fx = Fixture::new("corrupt");
-    fs::create_dir_all(fx.paths.config_dir()).unwrap();
-    fs::write(fx.paths.appearance_path(), b"not valid json").unwrap();
-
-    let err = get(&fx.paths).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::CorruptState);
-
-    let err = set(
-        &fx.paths,
-        &AppearanceSetArgs {
+    let store = fx.paths.theme_store();
+    let paths = &fx.paths;
+    apply_theme(paths, "nord", None).unwrap();
+    let head = store.active_path();
+    let mut unsupported: serde_json::Value = serde_json::from_slice(&fs::read(&head).unwrap()).unwrap();
+    unsupported["schema_version"] = 99.into();
+    for bad in [b"not valid json".to_vec(), serde_json::to_vec(&unsupported).unwrap()] {
+        fs::write(&head, &bad).unwrap();
+        assert_eq!(get(paths).unwrap_err().kind, ErrorKind::CorruptState);
+        assert_eq!(load_for_edit(paths).unwrap_err().kind, ErrorKind::CorruptState);
+        assert_eq!(load_preferences(paths).unwrap_err().kind, ErrorKind::CorruptState);
+        assert_eq!(load_identity(paths).unwrap_err().kind, ErrorKind::CorruptState);
+        assert_eq!(load_active_theme(paths), crowbar_theme::ActiveTheme::fallback());
+        let update = AppearanceSetArgs {
             theme: Some(Theme::Light),
             ..Default::default()
-        },
-    )
-    .unwrap_err();
-    assert_eq!(err.kind, ErrorKind::CorruptState);
-    assert_eq!(fs::read(fx.paths.appearance_path()).unwrap(), b"not valid json");
-    assert!(!fx.paths.theme_store().current_theme_path().exists());
-}
-
-#[test]
-fn unknown_schema_version_is_refused_without_modifying_files() {
-    let fx = Fixture::new("schema99");
-    fs::create_dir_all(fx.paths.config_dir()).unwrap();
-    let bad =
-        r#"{"schema_version":99,"theme":"light","wallpaper":"signal-feather","studio":false,"reduced_motion":true}"#;
-    fs::write(fx.paths.appearance_path(), bad).unwrap();
-
-    let err = get(&fx.paths).unwrap_err();
-    assert_eq!(err.kind, ErrorKind::CorruptState);
-    assert!(err.message.contains("schema 99"));
-
-    let err = set(
-        &fx.paths,
-        &AppearanceSetArgs {
-            studio: Some(true),
-            ..Default::default()
-        },
-    )
-    .unwrap_err();
-    assert_eq!(err.kind, ErrorKind::CorruptState);
-    assert_eq!(fs::read_to_string(fx.paths.appearance_path()).unwrap(), bad);
+        };
+        assert_eq!(set(paths, &update).unwrap_err().kind, ErrorKind::CorruptState);
+        assert_eq!(fs::read(&head).unwrap(), bad);
+    }
 }
 
 #[test]
 fn wallpaper_update_clears_custom_wallpaper_while_other_updates_preserve_it() {
     let fx = Fixture::new("custom-wallpaper");
-    fs::create_dir_all(fx.paths.config_dir()).unwrap();
-    let custom = fx.paths.custom_wallpaper_path();
-    fs::write(&custom, b"custom pixels").unwrap();
-
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[20, 40, 50, 255]).unwrap();
+    let original = wallpaper_bytes(&fx.paths).unwrap();
     assert!(get(&fx.paths).unwrap().custom_wallpaper);
 
     let after_theme = set(
@@ -208,7 +197,7 @@ fn wallpaper_update_clears_custom_wallpaper_while_other_updates_preserve_it() {
     )
     .unwrap();
     assert!(after_theme.custom_wallpaper);
-    assert_eq!(fs::read(&custom).unwrap(), b"custom pixels");
+    assert_eq!(wallpaper_bytes(&fx.paths).unwrap(), original);
 
     let after_wp = set(
         &fx.paths,
@@ -219,7 +208,7 @@ fn wallpaper_update_clears_custom_wallpaper_while_other_updates_preserve_it() {
     )
     .unwrap();
     assert!(!after_wp.custom_wallpaper);
-    assert!(!custom.exists());
+    assert!(wallpaper_bytes(&fx.paths).is_none());
 }
 
 #[test]
@@ -257,7 +246,7 @@ fn failed_motion_leaves_disk_unchanged_and_optimistic_conflict_is_reported() {
     )
     .unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Unavailable);
-    assert!(!fx.paths.appearance_path().exists());
+    assert!(!fx.paths.theme_store().active_path().exists());
 
     let ok_motion = FakeMotion {
         reduced: Cell::new(false),
@@ -301,7 +290,7 @@ fn failed_rename_restores_previous_motion() {
         }
     }
     let motion = Sabotage {
-        path: fx.paths.appearance_path(),
+        path: fx.paths.theme_store().appearance_directory(),
         reduced: Cell::new(false),
         calls: Cell::new(0),
     };
@@ -335,12 +324,7 @@ fn a_save_with_expected_preferences_waits_out_a_brief_hold_on_the_lock() {
     .unwrap()
     .revision;
 
-    let held = OpenOptions::new()
-        .read(true)
-        .write(true)
-        .open(fx.paths.config_dir().join("appearance.lock"))
-        .unwrap();
-    held.lock().unwrap();
+    let held = fx.paths.theme_store().lock_appearance().unwrap();
     let release = std::thread::spawn(move || {
         std::thread::sleep(std::time::Duration::from_millis(100));
         drop(held);
@@ -395,7 +379,7 @@ fn theme_sync_failure_after_commit_returns_ok_with_warning_and_allows_subsequent
 }
 
 #[test]
-fn reduced_motion_only_skips_theme_store_even_if_custom_theme_dir_was_removed() {
+fn reduced_motion_only_preserves_a_theme_that_left_the_catalog() {
     let fx = Fixture::new("reduced-motion-skip-theme-store");
     let ts = fx.paths.theme_store();
     let custom_dir = ts.user_themes_dir().join("my-custom");
@@ -468,7 +452,6 @@ fn reduced_motion_only_after_failed_theme_sync_does_not_resurrect_stale_theme() 
     let ts = fx.paths.theme_store();
     assert_eq!(ts.load_active().theme_id, "nullkeel-dark");
 
-    let stale_cur = fs::read(ts.current_theme_path()).unwrap();
     let blocking_dir = fx.paths.xdg_config_dir().join("gtk-4.0/colors.css");
     fs::remove_file(&blocking_dir).unwrap();
     fs::create_dir_all(&blocking_dir).unwrap();
@@ -484,14 +467,6 @@ fn reduced_motion_only_after_failed_theme_sync_does_not_resurrect_stale_theme() 
     .unwrap();
     assert!(light_res.theme_sync_warning.is_some());
 
-    fs::write(ts.current_theme_path(), &stale_cur).unwrap();
-    let older = std::time::SystemTime::now() - std::time::Duration::from_secs(60);
-    OpenOptions::new()
-        .write(true)
-        .open(ts.current_theme_path())
-        .unwrap()
-        .set_modified(older)
-        .unwrap();
     assert_eq!(ts.load_active().theme_id, "nullkeel-light");
 
     let rm_res = set_with_motion(
@@ -504,6 +479,7 @@ fn reduced_motion_only_after_failed_theme_sync_does_not_resurrect_stale_theme() 
     )
     .unwrap();
     assert!(!rm_res.appearance.reduced_motion);
+    assert!(rm_res.theme_sync_warning.is_none());
     assert_eq!(rm_res.appearance.theme, Theme::Light);
     assert_eq!(rm_res.active_theme.theme_id, "nullkeel-light");
     assert_eq!(ts.load_active().theme_id, "nullkeel-light");
@@ -620,9 +596,59 @@ fn a_personal_picture_edit_merges_motion_but_cannot_replace_or_restore_over_new_
     assert!(revision(&fx).uses_builtin_wallpaper());
 }
 
+fn wallpaper_bytes(paths: &AppearancePaths) -> Option<Vec<u8>> {
+    let store = paths.theme_store();
+    store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap()
+}
+
 fn wallpaper_pixels(fx: &Fixture) -> Option<Vec<u8>> {
-    let bytes = fs::read(fx.paths.custom_wallpaper_path()).ok()?;
+    let bytes = wallpaper_bytes(&fx.paths)?;
     Some(crowbar_theme::wallpaper::decode(&bytes).unwrap().1.to_vec())
+}
+
+#[test]
+fn an_explicit_builtin_choice_under_studio_replaces_a_retained_same_id_override() {
+    let fx = Fixture::new("retained-override");
+    let store = fx.paths.theme_store();
+    let builtin = Theme::Dark.builtin();
+    let mut personal = builtin.clone();
+    personal.name = "Harbor".into();
+    personal.colors = crowbar_theme::builtin::nord().colors;
+    let folder = store.user_themes_dir().join(&personal.id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("theme.json"), serde_json::to_vec(&personal).unwrap()).unwrap();
+    let active = store.apply_theme(&personal.id, None, Some(true)).unwrap();
+    let saved = revision(&fx);
+    let prefs = saved.preferences().clone();
+    assert!(saved.choice().personal_theme());
+    assert!(!saved.uses_builtin_theme());
+    assert_eq!(saved.choice().colors(), &personal.colors);
+    let result = save_checked(
+        &fx.paths,
+        &prefs,
+        &saved,
+        AppearanceEdits {
+            theme: true,
+            ..Default::default()
+        },
+        &NoAnimations,
+    )
+    .unwrap();
+    assert_eq!(result.active_theme.colors, crowbar_theme::ThemeColors::studio_neutral());
+    assert_eq!(result.active_theme.generation, active.generation + 1);
+    assert!(result.revision.uses_builtin_theme());
+    assert_eq!(result.revision.choice().colors(), &builtin.colors);
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            studio: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(store.load_active().colors, builtin.colors);
+    assert_eq!(store.load_active().theme_name, builtin.name);
+    assert_eq!(store.get_theme(&builtin.id).unwrap().colors, personal.colors);
 }
 
 #[test]
@@ -656,7 +682,7 @@ fn checked_theme_switch_keeps_pixels_until_the_wallpaper_changes() {
     )
     .unwrap();
     assert_eq!(result.active_theme.background.as_deref(), Some("nightwatch.png"));
-    assert!(!fx.paths.custom_wallpaper_path().exists());
+    assert!(wallpaper_bytes(&fx.paths).is_none());
 }
 
 #[test]
@@ -678,13 +704,12 @@ fn checked_wallpaper_selection_replaces_catalog_pixels_even_for_the_same_saved_n
         &NoAnimations,
     )
     .unwrap();
-    assert!(result.custom_wallpaper_warning.is_none());
     assert_eq!(result.active_theme.theme_id, draft.theme.theme_id());
     assert_eq!(
         result.active_theme.background.as_deref(),
         Some(draft.wallpaper.background_filename())
     );
-    assert!(!fx.paths.custom_wallpaper_path().exists());
+    assert!(wallpaper_bytes(&fx.paths).is_none());
 }
 
 #[test]
@@ -731,7 +756,7 @@ fn selecting_ember_publishes_the_palette_and_the_pixels_the_switcher_marks() {
     assert_eq!(active.colors.canvas, 0x08080a);
     assert_eq!(active, paths.theme_store().load_active());
     assert_eq!(active.background.as_deref(), Some("open-vein.webp"));
-    let data = fs::read(paths.custom_wallpaper_path()).unwrap();
+    let data = wallpaper_bytes(&paths).unwrap();
     let (info, pixels) = crowbar_theme::wallpaper::decode(&data).unwrap();
     assert_eq!(info.origin, WallpaperOrigin::Bundled);
     let source = crowbar_theme::images::load(&collection.join("collection/ember/wallpapers/open-vein.webp")).unwrap();
@@ -814,27 +839,30 @@ fn apply_theme_takes_a_theme_of_the_persons_own_and_a_background_they_chose() {
         Err("This theme has no backgrounds.".to_string())
     );
 
-    assert!(fx.paths.config_dir().join("appearance.lock").is_file());
+    assert!(
+        fx.paths
+            .config_dir()
+            .join(crowbar_theme::store::APPEARANCE_LOCK)
+            .is_file()
+    );
 }
 
 #[test]
-fn damaged_or_linked_wallpaper_keeps_the_presence_flag_but_cannot_prove_identity() {
+fn a_damaged_or_linked_wallpaper_invalidates_the_revision() {
     let fx = Fixture::new("identity-invalid");
-    let path = fx.paths.custom_wallpaper_path();
-    fs::create_dir_all(path.parent().unwrap()).unwrap();
-    fs::write(&path, b"partial").unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[1; 4]).unwrap();
+    let path = single_picture(&fx);
+    let target = fx.root.join("picture");
+    fs::rename(&path, &target).unwrap();
     let check = || {
-        assert!(get(&fx.paths).unwrap().custom_wallpaper);
+        assert_eq!(get(&fx.paths).unwrap_err().kind, ErrorKind::CorruptState);
+        assert_eq!(load_for_edit(&fx.paths).unwrap_err().kind, ErrorKind::CorruptState);
         assert_eq!(load_identity(&fx.paths).unwrap_err().kind, ErrorKind::CorruptState);
     };
     check();
+    fs::write(&path, b"partial").unwrap();
+    check();
     fs::remove_file(&path).unwrap();
-    let target = fx.root.join("picture");
-    fs::write(
-        &target,
-        crowbar_theme::wallpaper::encode(1, 1, [0; 16], &[0; 4]).unwrap(),
-    )
-    .unwrap();
     std::os::unix::fs::symlink(&target, &path).unwrap();
     check();
     fs::remove_file(&path).unwrap();
@@ -879,7 +907,7 @@ fn restoring_the_builtin_wallpaper_cannot_select_custom_art_with_its_name() {
         .unwrap();
     apply_theme(&fx.paths, "harbor", Some(name)).unwrap();
     assert_eq!(load_identity(&fx.paths).unwrap().selected_background(), Some(name));
-    fs::remove_file(fx.paths.custom_wallpaper_path()).unwrap();
+    restore_wallpaper(&fx.paths, &revision(&fx)).unwrap();
     let restored = load_identity(&fx.paths).unwrap();
     assert_eq!(restored.theme_id, "harbor");
     assert_eq!(restored.background.as_deref(), Some(name));
@@ -893,7 +921,7 @@ fn a_theme_only_save_cannot_claim_another_themes_wallpaper() {
     apply_theme(&fx.paths, "fixture", Some("first.png")).unwrap();
     let before = load_identity(&fx.paths).unwrap();
     assert_eq!(before.selected_background(), Some("first.png"));
-    let original = fs::read(fx.paths.custom_wallpaper_path()).unwrap();
+    let original = wallpaper_bytes(&fx.paths).unwrap();
     set(
         &fx.paths,
         &AppearanceSetArgs {
@@ -905,7 +933,7 @@ fn a_theme_only_save_cannot_claim_another_themes_wallpaper() {
     let after = load_identity(&fx.paths).unwrap();
     assert_eq!(after.theme_id, "warm-paper");
     assert_eq!(after.wallpaper, before.wallpaper);
-    assert_eq!(fs::read(fx.paths.custom_wallpaper_path()).unwrap(), original);
+    assert_eq!(wallpaper_bytes(&fx.paths).unwrap(), original);
     assert_eq!(after.selected_background(), None);
 }
 
@@ -935,7 +963,7 @@ fn apply_theme_leaves_studio_mode_and_reduced_motion_as_they_are() {
 }
 
 #[test]
-fn deleting_an_inactive_theme_cannot_overwrite_a_newer_choice_in_preferences() {
+fn deleting_an_inactive_theme_cannot_overwrite_a_newer_committed_choice() {
     let fx = Fixture::new("stale-delete");
     save_own_themes(&fx);
     let store = fx.paths.theme_store();
@@ -944,13 +972,18 @@ fn deleting_an_inactive_theme_cannot_overwrite_a_newer_choice_in_preferences() {
         theme: Theme::Light,
         ..Default::default()
     };
-    fs::write(store.appearance_path(), serde_json::to_vec(&saved).unwrap()).unwrap();
-    fs::File::open(store.current_theme_path())
-        .unwrap()
-        .set_modified(UNIX_EPOCH)
-        .unwrap();
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            theme: Some(saved.theme),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let before = revision(&fx);
     assert_eq!(store.load_active().theme_id, "nullkeel-light");
     delete_custom_theme(&fx.paths, "fixture").unwrap();
+    assert_eq!(revision(&fx), before);
     assert_eq!(store.load_active().theme_id, "nullkeel-light");
     assert_eq!(load_preferences(&fx.paths).unwrap(), Some(saved));
 }
@@ -976,11 +1009,13 @@ fn a_failed_creation_leaves_no_partial_catalog_entry_or_overwritten_directory() 
     };
     assert!(create(&[first.clone(), second]).is_err());
     assert!(!folder.exists());
-    fs::create_dir(fx.paths.custom_wallpaper_path()).unwrap();
-    assert!(create(std::slice::from_ref(&first)).is_err());
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[5; 4]).unwrap();
+    let before = revision(&fx);
+    damage_pixels(&fx);
+    let error = create(std::slice::from_ref(&first)).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::CorruptState);
     assert!(!folder.exists());
-    assert!(!fx.paths.appearance_path().exists());
-    fs::remove_dir(fx.paths.custom_wallpaper_path()).unwrap();
+    assert_eq!(revision(&fx), before);
     fs::create_dir_all(&folder).unwrap();
     let damaged = folder.join("theme.json");
     fs::write(&damaged, b"partial").unwrap();
@@ -994,12 +1029,11 @@ fn unsuccessful_active_removal_restores_the_original_folder_and_selection() {
     save_own_themes(&fx);
     let store = fx.paths.theme_store();
     apply_theme(&fx.paths, "fixture", None).unwrap();
-    let picture = fx.paths.custom_wallpaper_path();
-    fs::remove_file(&picture).unwrap();
-    fs::create_dir(&picture).unwrap();
     let before = revision(&fx);
+    damage_pixels(&fx);
     let original = store.get_theme("fixture").unwrap();
-    assert!(delete_custom_theme(&fx.paths, "fixture").is_err());
+    let error = delete_custom_theme(&fx.paths, "fixture").unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::CorruptState);
     assert!(store.get_theme("fixture") == Some(original));
     assert_eq!(revision(&fx), before);
 }
@@ -1070,9 +1104,9 @@ fn studio_creation_reserves_a_name_and_deletion_moves_only_the_active_choice() {
     };
     let saved = create("New", false).unwrap();
     assert_eq!(saved.id, "new");
-    assert!(!fx.paths.appearance_path().exists());
+    assert!(!fx.paths.theme_store().active_path().exists());
     assert_eq!(create("New", true).unwrap_err().kind(), ErrorKind::Conflict);
-    assert!(!fx.paths.appearance_path().exists());
+    assert!(!fx.paths.theme_store().active_path().exists());
     create("Private", true).unwrap();
     let chosen = revision(&fx);
     assert_eq!(chosen.theme_id(), "private");
@@ -1147,57 +1181,24 @@ fn the_catalog_rechecks_the_selected_manifest_and_image_at_publication() {
             }
         );
         assert_eq!(revision(&fx), start);
-        assert!(!paths.appearance_path().exists());
-        assert!(!paths.theme_store().current_theme_path().exists());
-        assert!(!paths.custom_wallpaper_path().exists());
+        assert!(!paths.theme_store().appearance_directory().exists());
     }
 }
 
 #[test]
-fn a_failed_wallpaper_write_cannot_activate_the_staged_theme() {
+fn damaged_pixels_prevent_a_staged_theme_from_replacing_or_clearing_the_picture() {
     let fx = Fixture::new("failed-wallpaper");
     save_own_themes(&fx);
-    apply_theme(&fx.paths, "plain", None).unwrap();
-    let saved = fs::read(fx.paths.appearance_path()).unwrap();
-    let active = fs::read(fx.paths.theme_store().current_theme_path()).unwrap();
-    fs::create_dir(fx.paths.custom_wallpaper_path()).unwrap();
-    assert!(apply_theme(&fx.paths, "fixture", Some("second.png")).is_err());
-    assert_eq!(fs::read(fx.paths.appearance_path()).unwrap(), saved);
-    assert_eq!(fs::read(fx.paths.theme_store().current_theme_path()).unwrap(), active);
-}
-
-#[test]
-fn the_last_failed_removal_restores_both_legacy_files_or_their_absence() {
-    for prior in [false, true] {
-        let fx = Fixture::new("rollback-theme");
-        save_own_themes(&fx);
-        let paths = &fx.paths;
-        if prior {
-            apply_theme(paths, "fixture", Some("first.png")).unwrap();
-            fs::remove_file(paths.custom_wallpaper_path()).unwrap();
-        }
-        fs::create_dir(paths.custom_wallpaper_path()).unwrap();
-        let files = || {
-            let mut entries = fs::read_dir(paths.config_dir())
-                .unwrap()
-                .map(|entry| entry.unwrap().path())
-                .filter(|p| p.is_file() && !p.ends_with("appearance.lock"))
-                .map(|p| {
-                    (
-                        p.clone(),
-                        p.metadata().unwrap().modified().unwrap(),
-                        fs::read(p).unwrap(),
-                    )
-                })
-                .collect::<Vec<_>>();
-            entries.sort();
-            entries
-        };
-        let before = files();
-        let old = revision(&fx);
-        assert!(apply_theme(paths, "plain", None).is_err());
-        assert_eq!(files(), before);
-        assert_eq!(revision(&fx), old);
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[4; 4]).unwrap();
+    let before = revision(&fx);
+    let head = fx.paths.theme_store().active_path();
+    let saved = fs::read(&head).unwrap();
+    damage_pixels(&fx);
+    for id in ["fixture", "plain"] {
+        let error = apply_theme(&fx.paths, id, None).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::CorruptState);
+        assert_eq!(revision(&fx), before);
+        assert_eq!(fs::read(&head).unwrap(), saved);
     }
 }
 
@@ -1235,7 +1236,7 @@ fn the_same_held_lock_excludes_catalog_settings_and_personal_writes() {
 fn apply_theme_refuses_a_path_or_a_stranger_and_writes_nothing() {
     let fx = Fixture::new("apply-refuses");
     save_own_themes(&fx);
-    let config_dir = fx.paths.config_dir();
+    let store = fx.paths.theme_store();
     for (id, background, refusal) in [
         ("../escape", None, "Theme not found."),
         ("", None, "Theme not found."),
@@ -1257,12 +1258,8 @@ fn apply_theme_refuses_a_path_or_a_stranger_and_writes_nothing() {
             Err(refusal.to_string()),
             "{id} {background:?}"
         );
-        for written in ["appearance.json", "current-theme.json", "appearance.lock"] {
-            assert!(
-                !config_dir.join(written).exists(),
-                "{id} {background:?} wrote {written}"
-            );
-        }
+        assert!(!store.appearance_directory().exists());
+        assert!(!store.config_dir().join(crowbar_theme::store::APPEARANCE_LOCK).exists());
         assert_eq!(wallpaper_pixels(&fx), None);
     }
 }
@@ -1296,23 +1293,7 @@ fn apply_and_cycle_publish_the_pixels_of_the_background_they_chose_and_a_broken_
 }
 
 #[test]
-fn appearance_paths_name_the_files_crowbar_theme_names() {
-    let fx = Fixture::new("one-path");
-    let config_dir = fx.paths.config_dir().to_path_buf();
-    let system_dir = fx.paths.system_themes_dir().to_path_buf();
-    let store = crowbar_theme::ThemeStore::new(config_dir.clone(), system_dir);
-    assert_eq!(format!("{:?}", fx.paths.theme_store()), format!("{store:?}"));
-    assert_eq!(fx.paths.appearance_path(), store.appearance_path());
-    assert_eq!(fx.paths.appearance_path(), config_dir.join("appearance.json"));
-}
-
-const SAVED_APPEARANCE_READERS: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/../crowbar-theme/tests/fixtures/saved-appearance/readers.json"
-));
-
-#[test]
-fn the_action_reads_the_catalog_id_and_wallpaper_origin_and_keeps_the_legacy_answer() {
+fn the_action_reads_catalog_identity_and_reports_the_builtin_family_and_pixel_presence() {
     for case in crowbar_theme::saved_appearance_fixtures::cases() {
         let fx = Fixture::new("identity");
         case.install(&fx.paths.theme_store()).unwrap();
@@ -1326,77 +1307,8 @@ fn the_action_reads_the_catalog_id_and_wallpaper_origin_and_keeps_the_legacy_ans
             "{}",
             case.name
         );
-        assert_eq!(
-            fs::read(fx.paths.custom_wallpaper_path()).ok(),
-            case.pixels,
-            "{}",
-            case.name
-        );
+        assert_eq!(wallpaper_bytes(&fx.paths), case.pixels, "{}", case.name);
     }
-}
-
-#[test]
-fn the_write_path_reads_a_saved_appearance_as_the_readers_table_says() {
-    let rows: Vec<serde_json::Value> = serde_json::from_str(SAVED_APPEARANCE_READERS).unwrap();
-    let mut differences = Vec::new();
-    for row in &rows {
-        let fx = Fixture::new("saved-appearance-readers");
-        fs::create_dir_all(fx.paths.config_dir()).unwrap();
-        if let Some(text) = row["file"].as_str() {
-            let mut bytes = text.as_bytes().to_vec();
-            let padded_to = row["padded_to"].as_u64().unwrap_or(0) as usize;
-            bytes.resize(bytes.len().max(padded_to), b' ');
-            fs::write(fx.paths.appearance_path(), bytes).unwrap();
-        }
-        let preferences = load_preferences(&fx.paths);
-        assert_eq!(
-            load_identity(&fx.paths).err(),
-            preferences.as_ref().err().cloned(),
-            "{}",
-            row["input"]
-        );
-        let read = match preferences {
-            Ok(Some(saved)) => format!(
-                "saved: theme={:?} wallpaper={:?} studio={} reduced_motion={}",
-                saved.theme, saved.wallpaper, saved.studio, saved.reduced_motion
-            ),
-            Ok(None) => {
-                let shown = get(&fx.paths).unwrap();
-                format!(
-                    "nothing saved; shown: theme={:?} wallpaper={:?} studio={} reduced_motion={}",
-                    shown.theme, shown.wallpaper, shown.studio, shown.reduced_motion
-                )
-            }
-            Err(error) => format!("refused, {:?}: {}", error.kind, error.message),
-        };
-        let table = row["write_path"].as_str().unwrap();
-        if read != table {
-            differences.push(format!(
-                "{}\n    table:  {table}\n    reader: {read}",
-                row["input"].as_str().unwrap()
-            ));
-        }
-    }
-    assert!(differences.is_empty(), "\n{}", differences.join("\n"));
-}
-
-#[test]
-fn a_save_writes_the_saved_appearance_byte_for_byte() {
-    let fx = Fixture::new("saved-appearance-bytes");
-    set(
-        &fx.paths,
-        &AppearanceSetArgs {
-            theme: Some(Theme::WarmPaper),
-            wallpaper: Some(Wallpaper::QuietSignal),
-            studio: Some(true),
-            reduced_motion: Some(false),
-        },
-    )
-    .unwrap();
-    assert_eq!(
-        fs::read_to_string(fx.paths.appearance_path()).unwrap(),
-        "{\n  \"schema_version\": 1,\n  \"theme\": \"warm-paper\",\n  \"wallpaper\": \"quiet-signal\",\n  \"studio\": true,\n  \"reduced_motion\": false\n}\n"
-    );
 }
 
 #[test]
@@ -1447,8 +1359,6 @@ fn paths_in_a_folder_keep_the_per_app_theme_files_where_a_theme_store_does() {
         );
         assert_eq!(paths.config_dir().as_os_str(), config_dir.as_os_str());
         assert_eq!(paths.system_themes_dir(), system);
-        assert_eq!(paths.appearance_path(), config_dir.join("appearance.json"));
-        assert_eq!(paths.custom_wallpaper_path(), config_dir.join("wallpaper.rgba"));
         let moved = paths.with_xdg_config_dir(root.join("elsewhere"));
         assert_eq!(moved.xdg_config_dir(), root.join("elsewhere"));
         assert_eq!(moved.config_dir().as_os_str(), config_dir.as_os_str());
@@ -1481,7 +1391,7 @@ fn studio_mode_restores_every_nullkeel_choice_and_its_artwork() {
         );
         assert!(selected.background_revision.is_some());
         if id == "nullkeel-black" {
-            let bytes = fs::read(paths.custom_wallpaper_path()).unwrap();
+            let bytes = wallpaper_bytes(&paths).unwrap();
             assert_eq!(crowbar_theme::wallpaper::decode(&bytes).unwrap().1, [0, 0, 0, 255]);
         }
         assert_eq!(selected.colors, theme.colors);
@@ -1545,6 +1455,7 @@ fn deleting_an_active_override_restores_the_installed_palette_and_pixels_togethe
         assert_eq!(after.colors, crowbar_theme::builtin_theme(id).unwrap().colors);
         assert_eq!(wallpaper_pixels(&fx), Some(vec![200, 100, 10, 255]));
         assert_ne!(after.background_revision, before.background_revision);
+        assert!(!revision(&fx).choice().personal_theme());
         assert_eq!(load_identity(&fx.paths).unwrap().selected_background(), Some(name));
         assert!(!personal.exists());
         assert!(installed.is_dir());
@@ -1554,7 +1465,56 @@ fn deleting_an_active_override_restores_the_installed_palette_and_pixels_togethe
 }
 
 #[test]
-fn deleting_an_inactive_override_cannot_overwrite_a_newer_choice_in_preferences() {
+fn deleting_a_shadowed_override_preserves_the_explicit_builtin_and_personal_pixels() {
+    for (identical, studio) in [(false, false), (true, true)] {
+        let fx = Fixture::new("shadowed-override");
+        let store = fx.paths.theme_store();
+        let mut personal = Theme::Dark.builtin();
+        if !identical {
+            personal.colors = crowbar_theme::builtin::nord().colors;
+        }
+        let folder = store.user_themes_dir().join(&personal.id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("theme.json"), serde_json::to_vec(&personal).unwrap()).unwrap();
+        store.apply_theme(&personal.id, None, Some(studio)).unwrap();
+        let stale = revision(&fx);
+        assert!(!stale.uses_builtin_theme());
+        set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(Theme::Dark),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let selected = revision(&fx);
+        assert!(selected.uses_builtin_theme());
+        let edit = AppearanceEdits {
+            theme: true,
+            ..Default::default()
+        };
+        let error = save_checked(&fx.paths, stale.preferences(), &stale, edit, &NoAnimations).unwrap_err();
+        assert_eq!(
+            error,
+            AppearanceError::Conflict {
+                fields: vec![AppearanceField::Theme],
+                latest: Box::new(selected.clone()),
+            }
+        );
+        let pixel = [41, 10, 123, 255];
+        set_personal_wallpaper(&fx.paths, &selected, 1, 1, &pixel).unwrap();
+        let before = revision(&fx);
+        let bytes = before.choice().wallpaper_bytes(&store).unwrap();
+        delete_custom_theme(&fx.paths, &personal.id).unwrap();
+        assert!(!folder.exists());
+        assert_eq!(revision(&fx), before);
+        assert_eq!(revision(&fx).choice().wallpaper_bytes(&store).unwrap(), bytes);
+        assert_eq!(wallpaper_pixels(&fx).as_deref(), Some(pixel.as_slice()));
+    }
+}
+
+#[test]
+fn deleting_an_inactive_override_cannot_overwrite_a_newer_committed_choice() {
     let fx = Fixture::new("stale-override");
     let store = fx.paths.theme_store();
     let mut personal = crowbar_theme::builtin::nord();
@@ -1567,15 +1527,136 @@ fn deleting_an_inactive_override_cannot_overwrite_a_newer_choice_in_preferences(
         theme: Theme::WarmPaper,
         ..Default::default()
     };
-    fs::write(store.appearance_path(), serde_json::to_vec(&saved).unwrap()).unwrap();
-    fs::File::open(store.current_theme_path())
-        .unwrap()
-        .set_modified(UNIX_EPOCH)
-        .unwrap();
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            theme: Some(saved.theme),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let before = revision(&fx);
     let active = store.load_active();
     assert_eq!(active.theme_id, "warm-paper");
     delete_custom_theme(&fx.paths, &personal.id).unwrap();
+    assert_eq!(revision(&fx), before);
     assert!(store.load_active() == active);
     assert_eq!(load_preferences(&fx.paths).unwrap(), Some(saved));
     assert!(!folder.exists());
+}
+
+#[test]
+fn every_writer_advances_the_same_choice() {
+    let fx = Fixture::new("one-authority");
+    save_own_themes(&fx);
+    let paths = &fx.paths;
+    let store = paths.theme_store();
+    let active = apply_theme(paths, "fixture", Some("second.png")).unwrap();
+    let choice = store.saved_appearance().unwrap().unwrap();
+    assert_eq!(choice.revision(), 1);
+    assert_eq!(choice.active(&store), active);
+    let identity = load_identity(paths).unwrap();
+    let expected = revision(&fx);
+    assert_eq!(get(paths).unwrap(), Appearance::from(&choice));
+    assert_eq!(expected.choice(), &choice);
+    let update = AppearanceSetArgs {
+        studio: Some(true),
+        reduced_motion: Some(false),
+        ..Default::default()
+    };
+    assert!(set(paths, &update).unwrap().studio);
+    assert_eq!(load_identity(paths).unwrap(), identity);
+    assert_eq!(store.saved_appearance().unwrap().unwrap().revision(), 2);
+    set_personal_wallpaper(paths, &expected, 1, 1, &[11, 12, 13, 14]).unwrap();
+    let saved = store.saved_appearance().unwrap().unwrap();
+    assert_eq!(saved.revision(), 3);
+    assert_eq!(saved.wallpaper_info().unwrap().origin, WallpaperOrigin::Personal);
+    assert_eq!(saved.active(&store).theme_id, "fixture");
+    assert!(saved.preferences().studio);
+    assert!(!saved.preferences().reduced_motion);
+    restore_wallpaper(paths, &revision(&fx)).unwrap();
+    assert_eq!(store.saved_appearance().unwrap().unwrap().revision(), 4);
+    assert!(!get(paths).unwrap().custom_wallpaper);
+    cycle_background(paths).unwrap();
+    assert_eq!(store.saved_appearance().unwrap().unwrap().revision(), 5);
+    assert_eq!(load_identity(paths).unwrap().selected_background(), Some("first.png"));
+}
+
+#[test]
+fn linked_active_references_are_refused_without_modifying_the_target() {
+    let fx = Fixture::new("linked-reference");
+    let store = fx.paths.theme_store();
+    apply_theme(&fx.paths, "nord", None).unwrap();
+    let file = fx.root.join("other");
+    let head = store.active_path();
+    fs::rename(&head, &file).unwrap();
+    let bytes = fs::read(&file).unwrap();
+    for symlink in [true, false] {
+        if symlink {
+            std::os::unix::fs::symlink(&file, &head).unwrap();
+        } else {
+            fs::hard_link(&file, &head).unwrap();
+        }
+        assert_eq!(get(&fx.paths).unwrap_err().kind, ErrorKind::CorruptState);
+        assert_eq!(load_identity(&fx.paths).unwrap_err().kind, ErrorKind::CorruptState);
+        assert_eq!(
+            apply_theme(&fx.paths, "tokyo-night", None).unwrap_err().kind(),
+            ErrorKind::CorruptState
+        );
+        assert_eq!(store.load_active().theme_id, Theme::Dark.theme_id());
+        assert_eq!(fs::read(&file).unwrap(), bytes);
+        fs::remove_file(&head).unwrap();
+    }
+}
+
+fn single_picture(fx: &Fixture) -> PathBuf {
+    let mut pictures = fs::read_dir(fx.paths.theme_store().appearance_directory())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "rgba"));
+    let picture = pictures.next().unwrap();
+    assert!(pictures.next().is_none());
+    picture
+}
+
+fn damage_pixels(fx: &Fixture) {
+    let image = single_picture(fx);
+    let mut bytes = fs::read(&image).unwrap();
+    *bytes.last_mut().unwrap() ^= 1;
+    fs::write(image, bytes).unwrap();
+}
+
+#[test]
+fn motion_is_restored_and_corruption_reported_if_the_saved_payload_changed() {
+    let fx = Fixture::new("damaged-payload");
+    let store = fx.paths.theme_store();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[9; 4]).unwrap();
+    damage_pixels(&fx);
+    let image = single_picture(&fx);
+    let bytes = fs::read(&image).unwrap();
+    let before = store.saved_appearance().unwrap();
+    let motion = FakeMotion {
+        reduced: Cell::new(true),
+        fail: false,
+    };
+    let update = AppearanceSetArgs {
+        reduced_motion: Some(false),
+        ..Default::default()
+    };
+    let error = set_with_motion(&fx.paths, &update, &motion).unwrap_err();
+    assert_eq!(error.kind, ErrorKind::CorruptState);
+    assert!(motion.reduced.get());
+    assert_eq!(store.saved_appearance().unwrap(), before);
+    assert_eq!(fs::read(image).unwrap(), bytes);
+}
+
+#[test]
+fn drafts_read_a_committed_choice_while_another_writer_holds_the_lock() {
+    let fx = Fixture::new("draft-during-save");
+    apply_theme(&fx.paths, "nord", None).unwrap();
+    let store = fx.paths.theme_store();
+    let writer = store.lock_appearance().unwrap();
+    let (draft, active) = load_for_edit(&fx.paths).unwrap();
+    assert_eq!(draft.choice(), writer.current());
+    assert_eq!(active.theme_id, "nord");
 }

@@ -3,19 +3,21 @@ use std::sync::mpsc;
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use crowbar_theme::ActiveTheme;
+use crowbar_fs::dir_watcher::Target;
+use crowbar_theme::{
+    ActiveTheme,
+    store::{ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY},
+};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::pipe::PipeFlags;
 
 use super::inotify::DirFileWatcher;
 use crate::appearance::{self, Appearance, AppearancePaths, AppearancePreferences, AppearanceRevision};
-use crate::error::{ActionError, ErrorKind};
+use crate::error::ActionError;
 use crate::input::{self, INPUT_FILE_NAME, InputPaths, InputSettings};
 use crate::power::{self, POWER_FILE_NAME, PowerPaths, PowerSettings};
 
-/// Coalesce back-to-back atomic writes (for example `appearance.json` followed
-/// by `current-theme.json` in one action) into a single reload notification.
 const COALESCE_WINDOW: Duration = Duration::from_millis(60);
 
 fn timespec_from_duration(d: Duration) -> Timespec {
@@ -29,9 +31,9 @@ fn timespec_from_duration(d: Duration) -> Timespec {
 #[derive(Clone, Debug)]
 pub struct AppearanceSnapshot {
     pub revision: Result<AppearanceRevision, ActionError>,
-    /// Raw schema-1 `appearance.json` preferences, or `Err` if the file became invalid.
+    /// Committed preferences, or `None` before the first save.
     pub preferences: Result<Option<AppearancePreferences>, ActionError>,
-    /// Effective appearance (defaults when `appearance.json` is absent), or `Err` if invalid.
+    /// Effective appearance or a diagnostic for an invalid revision.
     pub appearance: Result<Appearance, ActionError>,
     /// Live `ActiveTheme` resolved by `crowbar-theme`.
     pub active_theme: ActiveTheme,
@@ -41,7 +43,7 @@ impl AppearanceSnapshot {
     fn capture(paths: &AppearancePaths) -> Self {
         let (revision, active_theme) = match appearance::load_for_edit(paths) {
             Ok((revision, active)) => (Ok(revision), active),
-            Err(error) => (Err(error), appearance::load_active_theme(paths)),
+            Err(error) => (Err(error), ActiveTheme::fallback()),
         };
         let preferences = revision
             .as_ref()
@@ -49,7 +51,7 @@ impl AppearanceSnapshot {
             .map_err(Clone::clone);
         let appearance = revision
             .as_ref()
-            .map(AppearanceRevision::legacy_appearance)
+            .map(|value| Appearance::from(value.choice()))
             .map_err(Clone::clone);
         Self {
             revision,
@@ -97,9 +99,6 @@ trait SnapshotWatcher: Send + 'static {
 
     fn watcher_mut(&mut self) -> &mut DirFileWatcher;
     fn capture_if_changed(&mut self) -> Option<Self::Snapshot>;
-    fn retry_pending(&self) -> bool {
-        false
-    }
 }
 
 fn wait_change_generic<W: SnapshotWatcher>(instance: &mut W, timeout: Duration) -> Option<W::Snapshot> {
@@ -109,22 +108,11 @@ fn wait_change_generic<W: SnapshotWatcher>(instance: &mut W, timeout: Duration) 
         if remaining.is_zero() {
             return None;
         }
-        let retry = instance.retry_pending();
-        let ts = timespec_from_duration(if retry {
-            remaining.min(COALESCE_WINDOW)
-        } else {
-            remaining
-        });
+        let ts = timespec_from_duration(remaining);
         let revents = {
             let mut fds = [PollFd::new(instance.watcher_mut(), PollFlags::IN)];
             match poll(&mut fds, Some(&ts)) {
                 Err(Errno::INTR) => continue,
-                Ok(0) if retry => {
-                    if let Some(next) = instance.capture_if_changed() {
-                        return Some(next);
-                    }
-                    continue;
-                }
                 Err(_) | Ok(0) => return None,
                 Ok(_) => fds[0].revents(),
             }
@@ -179,8 +167,7 @@ where
     })
 }
 
-/// Event-driven watcher for the person's appearance files (`appearance.json`,
-/// `current-theme.json`, and `wallpaper.rgba`).
+/// Watch the first installation and subsequent switches of the active revision.
 pub struct AppearanceWatcher {
     paths: AppearancePaths,
     watcher: DirFileWatcher,
@@ -198,30 +185,25 @@ impl SnapshotWatcher for AppearanceWatcher {
         let next = AppearanceSnapshot::capture(&self.paths);
         if !next.matches_observed(&self.last) {
             self.last = next.clone();
-            (!self.retry_pending()).then_some(next)
+            Some(next)
         } else {
             None
         }
-    }
-
-    fn retry_pending(&self) -> bool {
-        self.last
-            .revision
-            .as_ref()
-            .is_err_and(|error| error.kind == ErrorKind::Conflict)
     }
 }
 
 impl AppearanceWatcher {
     pub fn new(paths: AppearancePaths) -> Result<Self, ActionError> {
-        let watcher = DirFileWatcher::new(
-            paths.config_dir().to_path_buf(),
-            vec![
-                crowbar_theme::store::APPEARANCE_FILE_NAME.to_string(),
-                crowbar_theme::store::CURRENT_THEME_FILE_NAME.to_string(),
-                crowbar_theme::wallpaper::FILE_NAME.to_string(),
-            ],
-        )
+        let watcher = DirFileWatcher::for_targets(vec![
+            Target {
+                dir: paths.config_dir().to_owned(),
+                filenames: vec![APPEARANCE_DIRECTORY.into()],
+            },
+            Target {
+                dir: paths.theme_store().appearance_directory(),
+                filenames: vec![ACTIVE_FILE_NAME.into()],
+            },
+        ])
         .map_err(|e| ActionError::io(format!("Could not start appearance watcher: {e}")))?;
         let last = AppearanceSnapshot::capture(&paths);
         Ok(Self { paths, watcher, last })
@@ -404,24 +386,13 @@ where
     F: FnMut(W::Snapshot) -> bool,
 {
     loop {
-        let retry = instance
-            .retry_pending()
-            .then(|| timespec_from_duration(COALESCE_WINDOW));
         let (stop_revents, watch_revents) = {
             let mut pfds = [
                 PollFd::new(&stop_read, PollFlags::IN),
                 PollFd::new(instance.watcher_mut(), PollFlags::IN),
             ];
-            match poll(&mut pfds, retry.as_ref()) {
+            match poll(&mut pfds, None) {
                 Err(Errno::INTR) => continue,
-                Ok(0) => {
-                    if let Some(next) = instance.capture_if_changed()
-                        && !on_change(next)
-                    {
-                        break;
-                    }
-                    continue;
-                }
                 Err(_) => break,
                 Ok(_) => (pfds[0].revents(), pfds[1].revents()),
             }
@@ -438,7 +409,6 @@ where
         if !instance.watcher_mut().drain_changed() {
             continue;
         }
-        // Coalesce paired file writes while still waking immediately on stop.
         let settle_until = Instant::now() + COALESCE_WINDOW;
         while let Some(rem) = settle_until.checked_duration_since(Instant::now()) {
             if rem < Duration::from_millis(1) {

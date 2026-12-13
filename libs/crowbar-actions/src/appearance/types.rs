@@ -2,13 +2,13 @@
 
 use crate::error::ActionError;
 use crate::settings_store;
-use crowbar_theme::ThemeStore;
 use crowbar_theme::preferences::InvalidName;
 pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
+use crowbar_theme::{ThemeStore, store::SavedAppearance};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
-/// Schema version of `$XDG_CONFIG_HOME/crowbaros/appearance.json`.
+/// Schema version of an appearance preference draft.
 pub const APPEARANCE_SCHEMA_VERSION: u32 = crowbar_theme::SCHEMA_VERSION;
 
 impl From<InvalidName> for ActionError {
@@ -27,14 +27,15 @@ pub struct Appearance {
     pub custom_wallpaper: bool,
 }
 
-impl Appearance {
-    pub fn from_preferences(prefs: &AppearancePreferences, custom_wallpaper: bool) -> Self {
+impl From<&SavedAppearance> for Appearance {
+    fn from(saved: &SavedAppearance) -> Self {
+        let prefs = saved.preferences();
         Self {
             theme: prefs.theme,
             wallpaper: prefs.wallpaper,
             studio: prefs.studio,
             reduced_motion: prefs.reduced_motion,
-            custom_wallpaper,
+            custom_wallpaper: saved.wallpaper_info().is_some(),
         }
     }
 }
@@ -68,7 +69,7 @@ impl AppearanceSetArgs {
 ///
 /// Fulcrum has no window or workspace animations, so the `crowbar` command,
 /// the Agent, and Studio Settings all pass [`NoAnimations`] and persist
-/// `reduced_motion` in `appearance.json`. Tests supply a fake to verify
+/// `reduced_motion` in the saved revision. Tests supply a fake to verify
 /// rollback on failure.
 pub trait Motion {
     fn reduced(&self) -> Result<bool, String>;
@@ -132,14 +133,6 @@ impl AppearancePaths {
 
     pub fn xdg_config_dir(&self) -> &Path {
         self.store.xdg_config_dir()
-    }
-
-    pub fn appearance_path(&self) -> PathBuf {
-        self.store.appearance_path()
-    }
-
-    pub fn custom_wallpaper_path(&self) -> PathBuf {
-        self.store.config_dir().join(crowbar_theme::wallpaper::FILE_NAME)
     }
 
     pub fn theme_store(&self) -> ThemeStore {

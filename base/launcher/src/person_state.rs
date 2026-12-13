@@ -9,7 +9,7 @@ use crowbar_fs::{
 };
 use crowbar_protocol::launcher::{MAX_DOCK_PINS, OriginalArtwork, Reply, Themes, WallpaperData, is_dock_pin_id};
 use crowbar_protocol::lever::DrawerPlace;
-use crowbar_theme::wallpaper;
+use crowbar_theme::{ThemeStore, store::SavedAppearance, wallpaper};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::Read;
@@ -19,15 +19,26 @@ use std::path::{Path, PathBuf};
 
 const MAX_PREFERENCES: usize = 64 << 10;
 
-/// The person's saved appearance, ~/.config/crowbaros/appearance.json, or
-/// None when there is none. No symbolic link is followed on the way, and the
-/// file must be a regular one, the person's alone, of at most 64 KiB.
-pub(super) fn appearance(home: &Path, uid: u32) -> Result<Option<Value>, String> {
-    preferences(home, uid, crowbar_theme::store::APPEARANCE_FILE_NAME)
+fn theme_store(home: &Path) -> ThemeStore {
+    ThemeStore::new(
+        person_config_dir(home),
+        PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR),
+    )
 }
 
-/// Reads one fixed preference filename with the same bounds and ownership
-/// checks as appearance. Callers choose the filename, never a request.
+fn read_appearance(store: &ThemeStore, uid: u32) -> Result<SavedAppearance, String> {
+    if uid != crate::sys::uid() {
+        return Err("The saved appearance must belong to the person.".into());
+    }
+    store
+        .display_appearance()
+        .map_err(|_| "Cannot read the saved appearance revision.".into())
+}
+
+pub(super) fn appearance(home: &Path, uid: u32) -> Result<Value, String> {
+    Ok(json!(read_appearance(&theme_store(home), uid)?.preferences()))
+}
+
 pub(super) fn preferences(home: &Path, uid: u32, filename: &str) -> Result<Option<Value>, String> {
     let Some(file) = person_file(home, uid, filename)? else {
         return Ok(None);
@@ -144,22 +155,8 @@ fn person_file_with(
     Err("The saved file changed while being read".into())
 }
 
-fn wallpaper_header(file: &mut File) -> Result<(wallpaper::Info, [u8; wallpaper::HEADER_LEN]), String> {
-    let length = file.metadata().map_err(|e| e.to_string())?.len();
-    if length > wallpaper::MAX_FILE_BYTES as u64 {
-        return Err("Wallpaper exceeds its pixel limit".into());
-    }
-    let mut header = [0; wallpaper::HEADER_LEN];
-    file.read_exact(&mut header).map_err(|e| e.to_string())?;
-    Ok((wallpaper::read_header(&header, length)?, header))
-}
-
-/// Reads only the bounded header, so polling never copies an unchanged image.
 pub(super) fn wallpaper_info(home: &Path, uid: u32) -> Result<Option<wallpaper::Info>, String> {
-    let Some(mut file) = person_file(home, uid, wallpaper::FILE_NAME)? else {
-        return Ok(None);
-    };
-    wallpaper_header(&mut file).map(|(info, _)| Some(info))
+    Ok(read_appearance(&theme_store(home), uid)?.wallpaper_info().cloned())
 }
 
 /// Reads the pixels only for the revision the shell observed. An atomic
@@ -172,20 +169,20 @@ fn wallpaper_data_in(home: &Path, uid: u32, revision: &str, system: &Path) -> Re
     if !wallpaper::valid_revision(revision) {
         return Err("Wallpaper revision must be 32 lowercase hexadecimal characters".into());
     }
-    let mut file = person_file(home, uid, wallpaper::FILE_NAME)?.ok_or("No custom wallpaper is saved")?;
-    let (info, header) = wallpaper_header(&mut file)?;
+    let store = ThemeStore::new(person_config_dir(home), system.to_owned());
+    let saved = read_appearance(&store, uid)?;
+    let info = saved.wallpaper_info().ok_or("No custom wallpaper is saved")?;
     if info.revision != revision {
         return Err("Wallpaper changed; read its revision again".into());
     }
-    let mut bytes = header.to_vec();
-    file.take((wallpaper::MAX_FILE_BYTES - wallpaper::HEADER_LEN) as u64 + 1)
-        .read_to_end(&mut bytes)
-        .map_err(|e| e.to_string())?;
-    let (_, rgba) = wallpaper::decode(&bytes)?;
+    let bytes = saved
+        .wallpaper_bytes(&store)
+        .map_err(|_| "The saved wallpaper is missing or damaged.")?
+        .ok_or("No custom wallpaper is saved")?;
     let original = if info.origin == wallpaper::Origin::Bundled {
-        let store = crowbar_theme::ThemeStore::new(person_config_dir(home), system.to_owned());
-        let active = store.load_active();
-        store.original_family(&active, &info, rgba).and_then(|family| {
+        let active = saved.active(&store);
+        let (_, rgba) = wallpaper::decode(&bytes)?;
+        store.original_family(&active, info, rgba).and_then(|family| {
             Some(OriginalArtwork {
                 family,
                 file: active.background?,
@@ -198,29 +195,30 @@ fn wallpaper_data_in(home: &Path, uid: u32, revision: &str, system: &Path) -> Re
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
     Ok(Reply::Accepted(WallpaperData {
         original,
-        ..WallpaperData::of(info, data)
+        ..WallpaperData::of(info.clone(), data)
     })
     .to_value())
 }
 
 fn appearance_paths(person: &Account) -> AppearancePaths {
-    AppearancePaths::in_dir(
-        person_config_dir(&person.dir),
-        PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR),
-    )
+    AppearancePaths::from(&theme_store(&person.dir))
 }
 
 /// Lists the person's active theme and theme catalog with filesystem paths stripped.
 pub(super) fn list_themes(person: &Account) -> Value {
-    let store = appearance_paths(person).theme_store();
-    list_themes_in(&store)
+    list_themes_in(&theme_store(&person.dir))
 }
 
-fn list_themes_in(store: &crowbar_theme::ThemeStore) -> Value {
-    let mut active = store.load_active();
+fn list_themes_in(store: &ThemeStore) -> Value {
+    let saved = store.display_appearance().ok();
+    let mut active = saved
+        .as_ref()
+        .map_or_else(crowbar_theme::ActiveTheme::fallback, |choice| choice.active(store));
     active.background_path = None;
     let catalog = store.list_themes();
-    let selected = catalog.iter().find(|theme| theme.id == active.theme_id);
+    let selected = saved
+        .as_ref()
+        .and_then(|choice| catalog.iter().find(|theme| choice.matches_theme(theme)));
     let shipped_backgrounds = selected.map_or_else(Vec::new, |theme| store.shipped_backgrounds(theme));
     let original_family = selected
         .and_then(|theme| store.collection_family(theme, active.background.as_deref()?))
@@ -263,36 +261,22 @@ pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::{INPUT_FILE_NAME, tests::Home};
+    use crowbar_theme::store::WallpaperEdit;
     use tempfile::TempDir;
 
-    struct Home {
-        dir: TempDir,
+    fn read_input(home: &Home, uid: u32) -> Result<Option<Value>, String> {
+        preferences(home.path(), uid, INPUT_FILE_NAME)
     }
 
-    impl Home {
-        fn new() -> Self {
-            let dir = TempDir::new().unwrap();
-            std::fs::create_dir_all(dir.path().join(".config/crowbaros")).unwrap();
-            Self { dir }
-        }
-
-        fn path(&self) -> &Path {
-            self.dir.path()
-        }
-
-        fn folder(&self) -> PathBuf {
-            self.dir.path().join(".config/crowbaros")
-        }
-
-        fn read(&self, uid: u32) -> Result<Option<Value>, String> {
-            appearance(self.path(), uid)
-        }
-    }
-
-    fn save_wallpaper(home: &Home, revision: [u8; 16]) -> Vec<u8> {
-        let bytes = wallpaper::encode(2, 1, revision, &[255, 0, 0, 255, 0, 255, 0, 128]).unwrap();
-        std::fs::write(home.folder().join(wallpaper::FILE_NAME), &bytes).unwrap();
-        bytes
+    fn picture_file(home: &Home) -> PathBuf {
+        let files: Vec<_> = std::fs::read_dir(home.store().appearance_directory())
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .filter(|path| path.extension().is_some_and(|ext| ext == "rgba"))
+            .collect();
+        assert_eq!(files.len(), 1);
+        files.into_iter().next().unwrap()
     }
 
     fn person(home: &Home) -> Account {
@@ -360,9 +344,9 @@ mod tests {
     #[test]
     fn absent_and_regular_preferences() {
         let home = Home::new();
-        assert_eq!(home.read(crate::sys::uid()), Ok(None));
-        std::fs::write(home.folder().join("appearance.json"), r#"{"theme":"light"}"#).unwrap();
-        assert_eq!(home.read(crate::sys::uid()), Ok(Some(json!({"theme": "light"}))));
+        assert_eq!(read_input(&home, crate::sys::uid()), Ok(None));
+        std::fs::write(home.folder().join(INPUT_FILE_NAME), r#"{"layout":"gb"}"#).unwrap();
+        assert_eq!(read_input(&home, crate::sys::uid()), Ok(Some(json!({"layout": "gb"}))));
     }
 
     #[test]
@@ -393,24 +377,26 @@ mod tests {
             original(&revision),
             json!({"family":"ember", "file":"ash-isle.webp", "theme_id":"ember-daylight"})
         );
-        let path = paths.custom_wallpaper_path();
-        let mut bytes = fs::read(&path).unwrap();
-        let change = |data| {
-            fs::write(&path, data).unwrap();
-            assert!(original(&wallpaper_info(home.path(), uid).unwrap().unwrap().revision).is_null());
+        let store = paths.theme_store();
+        let saved = store.saved_appearance().unwrap().unwrap();
+        let mut bytes = saved.wallpaper_bytes(&store).unwrap().unwrap();
+        let publish = |data: &[u8]| {
+            let mut writer = store.lock_appearance().unwrap();
+            let prefs = writer.current().preferences();
+            writer.commit(&prefs, None, WallpaperEdit::Replace(data)).unwrap();
+            original(&wallpaper_info(home.path(), uid).unwrap().unwrap().revision)
         };
         for origin in [wallpaper::Origin::Personal, wallpaper::Origin::Ambiguous] {
             let mut copy = bytes.clone();
             copy[..8].copy_from_slice(&origin.encode(1, 1, [1; 16], &[0; 4]).unwrap()[..8]);
-            change(copy);
+            assert!(publish(&copy).is_null());
         }
         for index in [wallpaper::HEADER_LEN - 1, wallpaper::HEADER_LEN] {
             bytes[index] ^= 1;
-            change(bytes.clone());
+            assert!(publish(&bytes).is_null());
             bytes[index] ^= 1;
         }
-        fs::write(&path, bytes).unwrap();
-        let store = paths.theme_store();
+        assert_eq!(publish(&bytes)["family"], "ember");
         let theme = store.get_theme("ember-daylight").unwrap();
         assert_eq!(list_themes_in(&store)["original_family"], "ember");
         for root in [store.user_themes_dir(), system.clone()] {
@@ -423,6 +409,22 @@ mod tests {
             fs::remove_dir_all(folder).unwrap();
             assert_eq!(list_themes_in(&store)["original_family"], "ember");
         }
+        let folder = store.user_themes_dir().join(&theme.id);
+        fs::create_dir_all(folder.join("backgrounds")).unwrap();
+        fs::copy(&art, folder.join("backgrounds/ash-isle.webp")).unwrap();
+        fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+        let personal = apply_theme(&paths, &theme.id, None)
+            .unwrap()
+            .background_revision
+            .unwrap();
+        fs::remove_dir_all(folder).unwrap();
+        assert!(original(&personal).is_null());
+        assert!(list_themes_in(&store)["original_family"].is_null());
+        let revision = apply_theme(&paths, &theme.id, None)
+            .unwrap()
+            .background_revision
+            .unwrap();
+        assert_eq!(original(&revision)["family"], "ember");
         fs::remove_file(art).unwrap();
         assert!(original(&revision).is_null());
         assert!(list_themes_in(&store)["original_family"].is_null());
@@ -431,78 +433,103 @@ mod tests {
     #[test]
     fn a_replaced_or_removed_wallpaper_is_not_returned_under_an_old_revision() {
         let home = Home::new();
-        let original = save_wallpaper(&home, [0xab; 16]);
-        let (old, _) = wallpaper::decode(&original).unwrap();
-        save_wallpaper(&home, [0xcd; 16]);
-        assert!(wallpaper_data(home.path(), crate::sys::uid(), &old.revision).is_err());
-        std::fs::remove_file(home.folder().join(wallpaper::FILE_NAME)).unwrap();
-        assert!(wallpaper_data(home.path(), crate::sys::uid(), &old.revision).is_err());
+        let uid = crate::sys::uid();
+        home.save_wallpaper([0xab; 16]);
+        let old = wallpaper_info(home.path(), uid).unwrap().unwrap();
+        home.save_wallpaper([0xcd; 16]);
+        assert!(wallpaper_data(home.path(), uid, &old.revision).is_err());
+        let next = wallpaper_info(home.path(), uid).unwrap().unwrap();
+        home.commit_wallpaper(WallpaperEdit::Restore);
+        assert_eq!(wallpaper_info(home.path(), uid), Ok(None));
+        assert!(wallpaper_data(home.path(), uid, &next.revision).is_err());
+    }
+
+    fn assert_refused(home: &Home, uid: u32) {
+        assert!(appearance(home.path(), uid).is_err());
+        assert!(wallpaper_info(home.path(), uid).is_err());
+        assert!(wallpaper_data(home.path(), uid, &"00".repeat(16)).is_err());
     }
 
     #[test]
-    fn wallpaper_rejects_symlinks_in_the_file_and_both_config_directories() {
+    fn neither_the_revision_nor_its_picture_can_be_read_through_links() {
         let home = Home::new();
-        let file = home.folder().join(wallpaper::FILE_NAME);
-        let outside = home.path().join("unrelated.rgba");
-        std::fs::write(&outside, wallpaper::encode(1, 1, [0; 16], &[0; 4]).unwrap()).unwrap();
-        std::os::unix::fs::symlink(&outside, &file).unwrap();
-        assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
-        assert!(wallpaper_data(home.path(), crate::sys::uid(), &"00".repeat(16)).is_err());
-        std::fs::remove_file(&file).unwrap();
-        for directory in [home.folder(), home.path().join(".config")] {
+        home.save_wallpaper([0; 16]);
+        let folder = home.store().appearance_directory();
+        let mut targets: Vec<_> = std::fs::read_dir(&folder)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        targets.extend([folder, home.folder(), home.path().join(".config")]);
+        for target in targets {
             let moved = home.path().join("moved");
-            std::fs::rename(&directory, &moved).unwrap();
-            std::os::unix::fs::symlink(&moved, &directory).unwrap();
-            assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
-            std::fs::remove_file(&directory).unwrap();
-            std::fs::rename(&moved, &directory).unwrap();
+            std::fs::rename(&target, &moved).unwrap();
+            std::os::unix::fs::symlink(&moved, &target).unwrap();
+            assert_refused(&home, crate::sys::uid());
+            std::fs::remove_file(&target).unwrap();
+            std::fs::rename(&moved, &target).unwrap();
+            if target.is_file() {
+                std::fs::hard_link(&target, &moved).unwrap();
+                assert_refused(&home, crate::sys::uid());
+                std::fs::remove_file(&moved).unwrap();
+            }
         }
     }
 
     #[test]
-    fn wallpaper_rejects_special_files_wrong_owners_and_hard_links() {
+    fn wallpaper_rejects_special_files_and_wrong_owners() {
         let home = Home::new();
-        let file = home.folder().join(wallpaper::FILE_NAME);
+        home.save_wallpaper([0; 16]);
+        assert_refused(&home, crate::sys::uid() + 1);
+        let file = picture_file(&home);
+        std::fs::remove_file(&file).unwrap();
         crate::sys::tests::mkfifo(&file);
-        assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
+        assert_refused(&home, crate::sys::uid());
         std::fs::remove_file(&file).unwrap();
         std::fs::create_dir(&file).unwrap();
-        assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
-        std::fs::remove_dir(&file).unwrap();
-        save_wallpaper(&home, [0; 16]);
-        assert!(wallpaper_info(home.path(), crate::sys::uid() + 1).is_err());
-        std::fs::hard_link(&file, home.path().join("second.rgba")).unwrap();
-        assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
+        assert_refused(&home, crate::sys::uid());
     }
 
     #[test]
     fn wallpaper_rejects_malformed_and_oversized_files_before_returning_pixels() {
         let home = Home::new();
-        let file = home.folder().join(wallpaper::FILE_NAME);
-        let bytes = save_wallpaper(&home, [0; 16]);
+        let bytes = home.save_wallpaper([0; 16]);
+        let file = picture_file(&home);
         for bad in [
-            bytes[..31].to_vec(),
+            bytes[..wallpaper::HEADER_LEN - 1].to_vec(),
             bytes[..bytes.len() - 1].to_vec(),
             [bytes.clone(), vec![0]].concat(),
             vec![0; bytes.len()],
         ] {
             std::fs::write(&file, bad).unwrap();
-            assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
-            assert!(wallpaper_data(home.path(), crate::sys::uid(), &"00".repeat(16)).is_err());
+            assert_refused(&home, crate::sys::uid());
         }
         File::create(&file)
             .unwrap()
             .set_len(wallpaper::MAX_FILE_BYTES as u64 + 1)
             .unwrap();
-        assert!(wallpaper_info(home.path(), crate::sys::uid()).is_err());
-        assert!(wallpaper_data(home.path(), crate::sys::uid(), &"00".repeat(16)).is_err());
+        assert_refused(&home, crate::sys::uid());
+    }
+
+    #[test]
+    fn polling_reads_the_header_but_only_verified_pixels_can_be_transferred() {
+        let home = Home::new();
+        let uid = crate::sys::uid();
+        let mut bytes = home.save_wallpaper([0; 16]);
+        let info = wallpaper_info(home.path(), uid).unwrap().unwrap();
+        bytes[wallpaper::HEADER_LEN] ^= 1;
+        std::fs::write(picture_file(&home), bytes).unwrap();
+        assert_eq!(wallpaper_info(home.path(), uid).unwrap().unwrap(), info);
+        assert_eq!(
+            wallpaper_data(home.path(), uid, &info.revision),
+            Err("The saved wallpaper is missing or damaged.".to_string())
+        );
     }
 
     #[test]
     fn the_largest_wallpaper_fits_the_separate_data_reply_bound() {
         let home = Home::new();
         let bytes = wallpaper::encode(2048, 2048, [0; 16], &vec![0; wallpaper::MAX_PIXELS as usize * 4]).unwrap();
-        std::fs::write(home.folder().join(wallpaper::FILE_NAME), bytes).unwrap();
+        home.commit_wallpaper(WallpaperEdit::Replace(&bytes));
         let mut reply = wallpaper_data(home.path(), crate::sys::uid(), &"00".repeat(16)).unwrap();
         reply["original"] = json!(OriginalArtwork {
             family: "f".repeat(64),
@@ -518,8 +545,8 @@ mod tests {
         let home = Home::new();
         let secret = home.path().join("unrelated.json");
         std::fs::write(&secret, r#"{"secret":"must not escape"}"#).unwrap();
-        std::os::unix::fs::symlink(&secret, home.folder().join("appearance.json")).unwrap();
-        assert!(home.read(crate::sys::uid()).is_err());
+        std::os::unix::fs::symlink(&secret, home.folder().join(INPUT_FILE_NAME)).unwrap();
+        assert!(read_input(&home, crate::sys::uid()).is_err());
     }
 
     #[test]
@@ -528,30 +555,30 @@ mod tests {
         std::fs::remove_dir(home.folder()).unwrap();
         let outside = home.path().join("outside");
         std::fs::create_dir(&outside).unwrap();
-        std::fs::write(outside.join("appearance.json"), "{}").unwrap();
+        std::fs::write(outside.join(INPUT_FILE_NAME), "{}").unwrap();
         std::os::unix::fs::symlink(&outside, home.folder()).unwrap();
-        assert!(home.read(crate::sys::uid()).is_err());
+        assert!(read_input(&home, crate::sys::uid()).is_err());
     }
 
     #[test]
     fn a_fifo_or_an_oversized_file_is_refused_without_blocking() {
         let home = Home::new();
-        let file = home.folder().join("appearance.json");
+        let file = home.folder().join(INPUT_FILE_NAME);
         crate::sys::tests::mkfifo(&file);
-        assert!(home.read(crate::sys::uid()).is_err());
+        assert!(read_input(&home, crate::sys::uid()).is_err());
         std::fs::remove_file(&file).unwrap();
         std::fs::write(&file, " ".repeat(65537)).unwrap();
-        assert!(home.read(crate::sys::uid()).is_err());
+        assert!(read_input(&home, crate::sys::uid()).is_err());
     }
 
     #[test]
     fn preferences_cannot_be_a_different_owners_file_or_a_hard_link() {
         let home = Home::new();
-        let file = home.folder().join("appearance.json");
+        let file = home.folder().join(INPUT_FILE_NAME);
         std::fs::write(&file, "{}").unwrap();
-        assert!(home.read(crate::sys::uid() + 1).is_err());
+        assert!(read_input(&home, crate::sys::uid() + 1).is_err());
         std::fs::hard_link(&file, home.path().join("second-link.json")).unwrap();
-        assert!(home.read(crate::sys::uid()).is_err());
+        assert!(read_input(&home, crate::sys::uid()).is_err());
     }
 
     #[test]
@@ -616,10 +643,6 @@ mod tests {
         assert_eq!(churn_attempts, PERSON_FILE_REPLACE_RETRIES);
     }
 
-    fn catalog(home: &Home) -> crowbar_theme::ThemeStore {
-        crowbar_theme::ThemeStore::new(home.folder(), PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR))
-    }
-
     const BACKGROUNDS: [(&str, [u8; 4]); 2] = [("first.png", [10, 100, 200, 255]), ("second.png", [200, 100, 10, 255])];
 
     fn save_themes(home: &Home, images: &Path) {
@@ -635,7 +658,7 @@ mod tests {
             .collect();
         let colors = crowbar_theme::builtin::nord().colors;
         let dark = crowbar_theme::Appearance::Dark;
-        let store = catalog(home);
+        let store = home.store();
         store
             .save_custom_theme("Fixture", colors.clone(), dark, &backgrounds)
             .unwrap();
@@ -644,55 +667,35 @@ mod tests {
     }
 
     fn files(home: &Home) -> std::collections::BTreeMap<String, Vec<u8>> {
-        fn walk(folder: &Path, home: &Path, files: &mut std::collections::BTreeMap<String, Vec<u8>>) {
+        fn walk(folder: &Path, home: &Home, files: &mut std::collections::BTreeMap<String, Vec<u8>>) {
             for entry in std::fs::read_dir(folder).unwrap() {
                 let path = entry.unwrap().path();
+                if path == home.store().appearance_directory() {
+                    let choice = crowbar_theme::saved_appearance_fixtures::normalized_choice(&home.store()).unwrap();
+                    files.insert("active revision".into(), choice);
+                    continue;
+                }
                 if path.is_dir() {
                     walk(&path, home, files);
                     continue;
                 }
-                let name = path.strip_prefix(home).unwrap().to_str().unwrap().to_owned();
+                let name = path.strip_prefix(home.path()).unwrap().to_str().unwrap().to_owned();
                 let bytes = std::fs::read(&path).unwrap();
-                let bytes = if path.file_name().unwrap() == wallpaper::FILE_NAME {
-                    let (info, pixels) = wallpaper::decode(&bytes).unwrap();
-                    format!("{}x{} {pixels:?}", info.width, info.height).into_bytes()
-                } else {
-                    match String::from_utf8(bytes) {
-                        Ok(text) => {
-                            let text = text.replace(&format!("{}/", home.display()), "HOME/");
-                            crowbar_theme::saved_appearance_fixtures::normalize_revision(&person_config_dir(home), text)
-                                .unwrap()
-                                .into_bytes()
-                        }
-                        Err(binary) => binary.into_bytes(),
+                let bytes = match String::from_utf8(bytes) {
+                    Ok(text) => {
+                        let text = text.replace(&format!("{}/", home.path().display()), "HOME/");
+                        crowbar_theme::saved_appearance_fixtures::normalize_revision(&home.folder(), text)
+                            .unwrap()
+                            .into_bytes()
                     }
+                    Err(binary) => binary.into_bytes(),
                 };
                 files.insert(name, bytes);
             }
         }
         let mut found = std::collections::BTreeMap::new();
-        walk(home.path(), home.path(), &mut found);
+        walk(home.path(), home, &mut found);
         found
-    }
-
-    fn holds(home: &Home, id: &str, background: Option<&str>) {
-        std::fs::write(home.folder().join("appearance.lock"), []).unwrap();
-        catalog(home)
-            .apply_with_wallpaper(id, background, None, background.map(|_| "00".repeat(16)))
-            .unwrap();
-        let file = home.folder().join(wallpaper::FILE_NAME);
-        if let Some(background) = background {
-            let (_, color) = BACKGROUNDS.into_iter().find(|(name, _)| *name == background).unwrap();
-            std::fs::write(
-                file,
-                wallpaper::Origin::Bundled
-                    .encode(4, 3, [0; 16], &color.repeat(12))
-                    .unwrap(),
-            )
-            .unwrap();
-        } else {
-            let _ = std::fs::remove_file(file);
-        }
     }
 
     #[test]
@@ -739,7 +742,12 @@ mod tests {
                 None => cycle_background(&person),
             };
             if reply.is_ok() {
-                holds(&expected, theme_after, background_after);
+                crowbar_theme::saved_appearance_fixtures::expect_selection(
+                    &expected.store(),
+                    theme_after,
+                    background_after,
+                )
+                .unwrap();
             }
             assert_eq!(
                 got,
@@ -747,13 +755,17 @@ mod tests {
                 "{id:?} {background:?}"
             );
             assert_eq!(files(&asked), files(&expected), "{id:?} {background:?}");
-            let active = catalog(&asked).load_active();
+            let store = asked.store();
+            let saved = store.saved_appearance().unwrap().unwrap();
+            let active = saved.active(&store);
             assert_eq!(active.theme_id, theme_after, "{id:?} {background:?}");
             assert_eq!(active.background.as_deref(), background_after, "{id:?} {background:?}");
-            assert_eq!(
-                asked.folder().join(wallpaper::FILE_NAME).exists(),
-                background_after.is_some()
-            );
+            let bytes = saved.wallpaper_bytes(&store).unwrap();
+            assert_eq!(bytes.is_some(), background_after.is_some());
+            if let Some(name) = background_after {
+                let (_, color) = BACKGROUNDS.into_iter().find(|(bg, _)| *bg == name).unwrap();
+                assert_eq!(wallpaper::decode(&bytes.unwrap()).unwrap().1, color.repeat(12));
+            }
             assert!(asked.folder().join("appearance.lock").is_file());
         }
     }

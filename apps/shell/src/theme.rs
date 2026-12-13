@@ -1,27 +1,12 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::launcher::Themes;
 pub(crate) use crowbar_theme::preferences::{AppearancePreferences as Preferences, Theme, Wallpaper};
-use crowbar_theme::preferences::{ArrayOrder, Leniency, UnnamedFields, WallpaperText};
 
 /// The themes installed and the one in use, as the launcher service reads them.
 pub(crate) type ThemeCatalog = Themes<crowbar_theme::ActiveTheme, crowbar_theme::Theme>;
 
-/// How the shell reads the saved appearance. Unlike a save, it passes over a
-/// field the schema does not name, and in a file that is an array of the
-/// fields' values it looks for the wallpaper last.
-pub(crate) const SAVED_APPEARANCE: Leniency = Leniency {
-    unnamed_fields: UnnamedFields::PassedOver,
-    wallpaper: WallpaperText::BuiltIn,
-    array: ArrayOrder::WallpaperLast,
-};
-
-/// What the shell shows until it has read a saved appearance: what a save
-/// starts from, except that reduced motion is off.
 pub(crate) fn before_any_is_read() -> Preferences {
-    Preferences {
-        reduced_motion: false,
-        ..Preferences::default()
-    }
+    Preferences::default()
 }
 
 #[derive(Clone, Copy)]
@@ -131,22 +116,6 @@ mod tests {
             Wallpaper::QuietSignal
         );
         assert_eq!(Wallpaper::default(), Wallpaper::SignalFeather);
-    }
-
-    #[test]
-    fn preferences_without_wallpaper_field_loads_with_default() {
-        let legacy = r#"{"schema_version":1,"theme":"light","studio":false,"reduced_motion":true}"#;
-        let prefs: Preferences = serde_json::from_str(legacy).unwrap();
-        assert_eq!(
-            prefs,
-            Preferences {
-                schema_version: 1,
-                theme: Theme::Light,
-                studio: false,
-                reduced_motion: true,
-                wallpaper: Wallpaper::SignalFeather,
-            }
-        );
     }
 
     #[test]

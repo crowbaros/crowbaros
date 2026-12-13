@@ -135,13 +135,6 @@ impl Exception {
 /// Every bypass that stays for now.
 const EXCEPTIONS: &[Exception] = &[
     Exception {
-        surface: "Base's launcher",
-        rule: "Studio Settings — Appearance",
-        file: "base/launcher/src/person_state.rs",
-        token: "wallpaper::FILE_NAME",
-        bypasses: "It reads the custom wallpaper for the shell, and writes nothing.",
-    },
-    Exception {
         surface: "Packages",
         rule: "Software — Packages",
         file: "apps/software/src/lib.rs",
@@ -200,20 +193,22 @@ const COVERED_SURFACES: &[ParityRule] = &[
             (
                 Scan::EveryDesktopSurface,
                 &[
-                    "appearance_path(",
-                    "AppearancePaths::appearance_path",
-                    "custom_wallpaper_path(",
-                    "AppearancePaths::custom_wallpaper_path",
-                    "wallpaper.rgba",
-                    "wallpaper::FILE_NAME",
+                    "active_path(",
+                    "ThemeStore::active_path",
+                    "appearance_directory(",
+                    "ThemeStore::appearance_directory",
+                    "lock_appearance(",
+                    "ThemeStore::lock_appearance",
+                    "ACTIVE_FILE_NAME",
+                    "APPEARANCE_DIRECTORY",
+                    "APPEARANCE_LOCK",
+                    "active.json",
+                    "appearance.lock",
                 ],
             ),
             (
                 Scan::Only(&["apps/studio-settings/src"]),
                 &[
-                    "appearance.json",
-                    "appearance.lock",
-                    "current-theme.json",
                     "theme.ini",
                     "colors.css",
                     "apply_theme(",
@@ -1232,7 +1227,7 @@ mod tests {
         surface: "A rule over every desktop surface",
         actions: &[],
         required_calls: &[],
-        forbidden_writes: &[(Scan::EveryDesktopSurface, &["wallpaper::FILE_NAME"])],
+        forbidden_writes: &[(Scan::EveryDesktopSurface, &["store::ACTIVE_FILE_NAME"])],
         forbidden_files: &[],
         only_options: &[],
     };
@@ -1755,7 +1750,7 @@ mod tests {
         }
         let src = "apps/shell/src";
         let rogue =
-            "pub fn rogue(d: &D) { let _ = std::fs::write(d.join(crowbar_theme::wallpaper::FILE_NAME), []); }\n";
+            "pub fn rogue(d: &D) { let _ = std::fs::write(d.join(crowbar_theme::store::ACTIVE_FILE_NAME), []); }\n";
         let quiet = "pub fn quiet() {}\n";
         let main = "mod agent;\n#[cfg(test)]\nmod tree_tests;\nmod tests;\nfn main() {}\n";
         let agent = "// mod contract;\n\
@@ -1839,24 +1834,24 @@ mod tests {
         }
         fake.write(
             "apps/monitor/src/wallpaper.rs",
-            "pub fn rogue(d: &D) { let _ = std::fs::write(d.join(crowbar_theme::wallpaper::FILE_NAME), []); }\n",
+            "pub fn rogue(d: &D) { let _ = std::fs::write(d.join(crowbar_theme::store::ACTIVE_FILE_NAME), []); }\n",
         );
         let rules = [WALLPAPER_RULE];
-        let excused = [exception("apps/monitor/src/wallpaper.rs", "wallpaper::FILE_NAME")];
+        let excused = [exception("apps/monitor/src/wallpaper.rs", "store::ACTIVE_FILE_NAME")];
         assert_eq!(parity_errors(&fake.repo(), &rules, &excused), Vec::<String>::new());
         assert_eq!(
             parity_errors(&fake.repo(), &rules, &[]),
             [
-                "[A rule over every desktop surface] apps/monitor/src/wallpaper.rs: contains forbidden direct-write/command token 'wallpaper::FILE_NAME'"
+                "[A rule over every desktop surface] apps/monitor/src/wallpaper.rs: contains forbidden direct-write/command token 'store::ACTIVE_FILE_NAME'"
             ]
         );
 
         for stale in [
-            exception("apps/monitor/src/main.rs", "wallpaper::FILE_NAME"),
-            exception("apps/monitor/src/wallpaper.rs", "wallpaper.rgba"),
+            exception("apps/monitor/src/main.rs", "store::ACTIVE_FILE_NAME"),
+            exception("apps/monitor/src/wallpaper.rs", "active.json"),
             Exception {
                 rule: "Another rule",
-                ..exception("apps/monitor/src/wallpaper.rs", "wallpaper::FILE_NAME")
+                ..exception("apps/monitor/src/wallpaper.rs", "store::ACTIVE_FILE_NAME")
             },
         ] {
             let errors = parity_errors(&fake.repo(), &rules, &[stale]);
@@ -1876,17 +1871,17 @@ mod tests {
         assert_eq!(
             parity_errors(&fake.repo(), &rules, &excused),
             [
-                "Viewer no longer trips [A rule over every desktop surface] with 'wallpaper::FILE_NAME' in apps/monitor/src/wallpaper.rs (It saves the image the person is viewing with a writer of its own.): remove its exception from EXCEPTIONS"
+                "Viewer no longer trips [A rule over every desktop surface] with 'store::ACTIVE_FILE_NAME' in apps/monitor/src/wallpaper.rs (It saves the image the person is viewing with a writer of its own.): remove its exception from EXCEPTIONS"
             ]
         );
 
         let unnamed = Exception {
             surface: "",
-            ..exception("apps/monitor/src/wallpaper.rs", "wallpaper::FILE_NAME")
+            ..exception("apps/monitor/src/wallpaper.rs", "store::ACTIVE_FILE_NAME")
         };
         let unexplained = Exception {
             bypasses: "",
-            ..exception("apps/monitor/src/wallpaper.rs", "wallpaper::FILE_NAME")
+            ..exception("apps/monitor/src/wallpaper.rs", "store::ACTIVE_FILE_NAME")
         };
         for incomplete in [unnamed, unexplained] {
             let errors = stale_exception_errors(&[], &[incomplete]);
@@ -1923,7 +1918,7 @@ mod tests {
             fake.write(&format!("{app}/src/main.rs"), "fn main() {}\n");
         }
         let rogue =
-            "pub fn rogue(d: &D) { let _ = std::fs::write(d.join(crowbar_theme::wallpaper::FILE_NAME), []); }\n";
+            "pub fn rogue(d: &D) { let _ = std::fs::write(d.join(crowbar_theme::store::ACTIVE_FILE_NAME), []); }\n";
         for unlisted in ["apps/new-app/src", "libs/crowbar-actions/src"] {
             fake.write(&format!("{unlisted}/lib.rs"), rogue);
         }
@@ -1934,7 +1929,7 @@ mod tests {
         let violations = fake.check(&WALLPAPER_RULE);
         assert_eq!(violations.len(), 1, "{violations:?}");
         assert!(
-            violations[0].contains("apps/new-app/src/lib.rs") && violations[0].contains("wallpaper::FILE_NAME"),
+            violations[0].contains("apps/new-app/src/lib.rs") && violations[0].contains("store::ACTIVE_FILE_NAME"),
             "{violations:?}"
         );
 
@@ -1977,16 +1972,16 @@ mod tests {
         write("apps/rogue/Cargo.toml", "[package]\nname = \"rogue\"\n");
         write(
             "apps/rogue/src/main.rs",
-            "fn main() { let _ = crowbar_theme::wallpaper::FILE_NAME; }\n",
+            "fn main() { let _ = crowbar_theme::store::ACTIVE_FILE_NAME; }\n",
         );
         write("apps/excluded/Cargo.toml", "[package]\nname = \"excluded\"\n");
         write(
             "apps/excluded/src/main.rs",
-            "fn main() { let _ = crowbar_theme::wallpaper::FILE_NAME; }\n",
+            "fn main() { let _ = crowbar_theme::store::ACTIVE_FILE_NAME; }\n",
         );
         write(
             "apps/not-a-crate/src/main.rs",
-            "fn main() { let _ = crowbar_theme::wallpaper::FILE_NAME; }\n",
+            "fn main() { let _ = crowbar_theme::store::ACTIVE_FILE_NAME; }\n",
         );
         write("base/launcher/src/main.rs", "fn main() {}\n");
 
@@ -1997,7 +1992,7 @@ mod tests {
         assert_eq!(
             violations,
             [
-                "[A rule over every desktop surface] apps/rogue/src/main.rs: contains forbidden direct-write/command token 'wallpaper::FILE_NAME'"
+                "[A rule over every desktop surface] apps/rogue/src/main.rs: contains forbidden direct-write/command token 'store::ACTIVE_FILE_NAME'"
             ]
         );
     }
@@ -2006,7 +2001,7 @@ mod tests {
     fn production_source_strips_cfg_test_modules_and_comments_but_keeps_production_strings() {
         let sample = r###"
 // Comment mentioning "input.json" and "power.json" is ignored.
-/* Block comment mentioning "appearance.json" /* nested */ is ignored. */
+/* Block comment mentioning "active.json" /* nested */ is ignored. */
 #[cfg(test)]
 use something::TestHelper;
 
@@ -2036,7 +2031,7 @@ mod tests {
             spells_it(&prod, "configure_power"),
             "must find a token inside a raw string"
         );
-        assert!(!spells_it(&prod, "appearance.json"), "must strip block comments");
+        assert!(!spells_it(&prod, "active.json"), "must strip block comments");
         assert!(!spells_it(&prod, "power.json"), "must strip line comments");
         assert!(
             !spells_it(&prod, "\"power.json\""),
@@ -2218,27 +2213,27 @@ pub fn real_code(given: &str) -> &str {
             "apps/studio-settings/src/main.rs",
             "use crowbar_actions::watch::{AppearanceWatcher, InputWatcher, PowerWatcher};\n",
         );
-        fake.write(
-            "apps/monitor/src/main.rs",
-            "use crowbar_actions::appearance::AppearancePaths;\npub fn rogue(p: &AppearancePaths) { let _ = std::fs::write(p.appearance_path(), \"{}\"); }\n",
-        );
         let appearance_rule = rule_for("AppearanceSet");
-        let monitor_violations = fake.check(appearance_rule);
-        assert!(
-            monitor_violations
-                .iter()
-                .any(|v| v.contains("apps/monitor/src/main.rs") && v.contains("appearance_path(")),
-            "Appearance parity rule must fail when Monitor writes via appearance_path(): {monitor_violations:?}"
-        );
-
         for (rogue, token) in [
             (
-                "use crowbar_theme::wallpaper;\npub fn rogue(d: &D) { let _ = std::fs::write(d.join(wallpaper::FILE_NAME), []); }\n",
-                "wallpaper::FILE_NAME",
+                "pub fn rogue(store: &ThemeStore) { let _ = std::fs::write(store.active_path(), \"{}\"); }\n",
+                "active_path(",
             ),
             (
-                "pub fn rogue(d: &D) { let _ = std::fs::remove_file(d.join(\"wallpaper.rgba\")); }\n",
-                "wallpaper.rgba",
+                "pub fn rogue(store: &ThemeStore) { let _ = store.lock_appearance(); }\n",
+                "lock_appearance(",
+            ),
+            (
+                "pub fn rogue(store: &ThemeStore) { let _ = std::fs::remove_dir_all(store.appearance_directory()); }\n",
+                "appearance_directory(",
+            ),
+            (
+                "pub fn rogue(d: &D) { let _ = std::fs::remove_file(d.join(\"active.json\")); }\n",
+                "active.json",
+            ),
+            (
+                "pub fn rogue(d: &D) { let _ = std::fs::write(d.join(crowbar_theme::store::ACTIVE_FILE_NAME), []); }\n",
+                "ACTIVE_FILE_NAME",
             ),
         ] {
             fake.write("apps/monitor/src/main.rs", rogue);

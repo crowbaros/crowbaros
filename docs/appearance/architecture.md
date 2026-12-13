@@ -5,10 +5,11 @@
 ## Current save path
 
 The [catalog](../../libs/crowbar-theme/src/store/mod.rs) merges embedded,
-system and personal themes. The active snapshot in `current-theme.json`
-includes a theme ID. A newer `appearance.json` takes precedence, although
-its [preferences](../../libs/crowbar-theme/src/preferences.rs) distinguish
-only three built-in choices.
+system and personal themes. The [store](../../libs/crowbar-theme/src/store/revisions/mod.rs)
+owns the person's active revision. A fresh account starts with Nullkeel
+Dark, Signal Feather, reduced motion on and Studio Mode off. Starting the
+desktop, opening a draft and asking for the active theme leave the store
+empty until the person makes a choice.
 
 The [Settings save](../../apps/studio-settings/src/pages/appearance.rs)
 uses [`save_checked`](../../libs/crowbar-actions/src/appearance/store.rs)
@@ -16,14 +17,16 @@ to distinguish an explicit built-in selection from a motion or Studio Mode
 edit. [Catalog apply](../../libs/crowbar-actions/src/appearance/themes.rs)
 and [Viewer](../../apps/viewer/src/wallpaper.rs) use the same lock as
 Settings. An [edit revision](../../libs/crowbar-actions/src/appearance/revision.rs)
-includes the catalog ID, selected background and wallpaper identity.
-Changing one dark theme for another or replacing a personal picture
-can conflict with a draft even when the legacy preferences look unchanged.
+includes the catalog ID, the origin and palette of the selected design,
+the selected background and the displayed picture. A change between two
+dark themes can conflict with a draft. So can replacing a personal picture
+or switching between an installed theme and a personal copy with the same ID.
 
 The [checked save tests](../../libs/crowbar-actions/src/appearance/tests.rs)
-cover disjoint edits, overlapping fields, damaged artwork and recovery
-after a failed publication. An ordinary write failure can be rolled back.
-Surviving a crash between legacy writes requires the migration below.
+cover disjoint edits, overlapping fields and damaged artwork. The
+[revision tests](../../libs/crowbar-theme/tests/revisions.rs) exercise
+the first save, interruptions, concurrent readers and writers, restarts,
+damaged revisions and retention.
 
 ## Wallpaper on each display
 
@@ -64,7 +67,7 @@ bound the cost of extra displays and failed draws.
 
 | Owner | Responsibility in the target design |
 | --- | --- |
-| `crowbar-theme` | Validate bundles and resolve inputs into one effective appearance with value sources. Own preference types, store names, migration and config renderers. Keep GPUI and Wayland out |
+| `crowbar-theme` | Validate bundles and resolve inputs into one effective appearance with value sources. Own preference types, store names, committed revisions and config renderers. Keep GPUI and Wayland out |
 | `crowbar-actions` | Implement each named change, coordinate persistence, conflict handling, recovery and app integration. Provide typed queries and notifications |
 | `crowbar-ui` | Map a resolved snapshot to native controls, typography and component themes. Subscribe once per client and redraw affected surfaces |
 | Studio Settings, Theme Studio, Viewer and other apps | Hold local drafts, call actions, display results and errors. No competing writers |
@@ -110,33 +113,35 @@ For example, a locked monospace font survives a profile's font and an
 editor's theme preference. Unlock it and the editor preference wins there.
 Other apps use the profile. Keep these examples as table-driven tests.
 
-## Storage and migration
+## Storage and first save
 
-Use a versioned record of intent for the person's account. It names the
-theme release and variant, style, wallpaper source and placement, personal
-adjustments, locks, app choices, profile, rules and accessibility settings.
-Give every commit a monotonically increasing revision. Reference immutable
-assets and history records by ID. Keep large pixels outside the record.
-The resolved snapshot and app configs are reproducible outputs.
+The [versioned store](../../libs/crowbar-theme/README.md#saved-revisions)
+lives in the person's CrowbarOS configuration directory. An account without
+a store reads the embedded defaults as revision zero. Each save records
+the theme ID, installed or personal origin, name, tone, unmasked palette,
+selected background, wallpaper choice, Studio Mode and reduced motion.
+The record binds any displayed pixels to their own origin and revision.
+No source image path goes in the record.
 
-1. Read the [legacy fixtures](../../libs/crowbar-theme/tests/fixtures/saved-appearance/README.md)
-   through the existing readers. Preserve a valid active ID, matching
-   background and actual appearance, including any custom palette. Where a
-   newer legacy choice and custom ID disagree, preserve both inputs and
-   show the conflict. Never silently replace a custom design with Dark.
-2. Retain Studio Mode, reduced motion and original wallpaper pixels. Match
-   normalized pixels against the active bundle when possible. If the
-   source is ambiguous, retain the image locally and let the person choose
-   **Keep across themes** or **Follow theme**. Never export it by inference.
-3. Validate the migration, stage a private backup and publish the new
-   record once under the shared lock. Repeated startup must give the same
-   result. Refuse to overwrite corrupt or newer data. Offer recovery from
-   a known-good revision or the embedded fallback with a diagnostic.
-4. Move readers and writers together. Keep legacy commands and v1 bundles
-   working through adapters. If legacy files remain for compatibility,
-   regenerate them from the committed record. Once migrated, ignore their
-   modification times as a source of authority. Exercise rollback from
-   the backup before dropping a compatibility writer.
+1. One writer holds `appearance.lock` across the edit. It reads the
+   published choice, checks for conflicting edits and verifies the
+   current picture before saving.
+2. Stage the immutable record and any new pixels under their SHA-256
+   digests. Each committed record gets an increasing revision number and
+   links to its predecessor. Verify the objects before publication.
+3. Publish the first revision by renaming the prepared private directory
+   into place without replacing an existing store. Publish later revisions
+   by atomically replacing `appearance/active.json`. Readers take no lock.
+   They see a complete choice across a restart or interrupted save.
+4. Keep the latest 30 revisions and the pixels they reference. If the
+   active reference or a required object is damaged or unsupported,
+   report it and leave the saved files alone. A display can fall back to
+   embedded Nullkeel Dark. [Recovery](../../libs/crowbar-theme/README.md#recovery)
+   needs a complete, verified set of files.
+
+As variants, style, placement, adjustments, locks, app choices, profiles,
+rules and accessibility settings arrive, extend the record of intent.
+The resolved snapshot and app configs remain reproducible outputs.
 
 ## Apply, preview and recovery
 
@@ -198,9 +203,8 @@ the shell and launcher. The terminal action must work without a healthy GUI.
 
 These are proposed two-word catalog names and arguments. Only
 `appearance get` and `appearance set` in this table are established
-appearance commands. Retain their legacy inputs and document the transition
-for strict output readers. Add a versioned result for full identity and
-revision before changing any existing response shape.
+appearance commands. Include the full identity and revision in the typed
+result and update the command, generated catalog and readers together.
 
 | Action | Input | Observable result |
 | --- | --- | --- |
