@@ -46,6 +46,29 @@ The images account for 1,933,428 bytes. The inventory counts each file once
 and excludes this document, the authoring source and filesystem overhead.
 The desktop needs only the manifest and `wallpapers/`.
 
+## Draw at display size
+
+With the optional [procedural feature](../../README.md#procedural-wallpaper),
+both variants use the family ID `evergreen` and the exact filenames above.
+The [Rust painters](../../src/procedural/evergreen/) draw a centered 16:9
+cover crop at the requested physical dimensions. The WebPs remain available
+as fallbacks. Drawing needs no file access or Python interpreter.
+
+The seeds reproduce the authored noise fields, tree positions, branches
+and needles. Cloudbreak, Stillwater and Hemlock draw their silhouettes at
+twice the output resolution on each axis and filter them with Lanczos.
+Stillwater reflects the shore before adding the birds. Heartwood blends
+each ring with its four neighboring pixels. Tributary draws the crowns
+at display scale and samples their heights beyond the crop for shadows.
+
+Grain is sampled per output pixel. Edge filtering, rounding of paths and
+colors, and the lake's eight-bit reflection buffer can produce small
+differences from the uncompressed Python render. The reflection and
+Hemlock's soft shadow clamp at the visible edges.
+
+Run `cargo test --locked -p crowbar-theme --features procedural --test procedural_evergreen`
+for the [native rendering checks](../../tests/procedural_evergreen.rs).
+
 ## Reproduce offline
 
 The reference render used CPython 3.14.10, NumPy 2.5.5, Pillow 12.3.0 and
