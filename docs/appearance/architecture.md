@@ -246,14 +246,25 @@ returns to the live tile. While the next choice waits to start, the live
 preview can still arrive without motion. A later trial from another app
 can fade normally.
 
-The shell tracks the highest retired trial sequence on each launcher
-subscription. The preview worker records the receipt before returning
-it to the switcher. Accepting a replacement retires earlier sequences.
-Dropping a pending or live preview retires its own receipt, even when
-the worker finishes after dismissal. The wallpaper worker, frame writer
-and shell reject retired trial updates, including pictures already in
-the queue. Committed choices have no trial sequence. A new subscription
-starts with a fresh counter so a launcher restart can reuse a sequence.
+The launcher can announce a switcher preview before its reply reaches
+the shell. It marks that snapshot with `requires_receipt`. The shell
+waits for the matching [receipt](../../apps/shell/src/theme_catalog/previews.rs)
+before downloading the wallpaper or writing frame colors. If the notice
+came first, the receipt triggers a fresh read through the watch's lock
+report. A refused replacement leaves the displayed preview available.
+A rapid reversal can reuse a live receipt until the next request is on
+the wire. After that the switcher requests a fresh preview.
+
+The shell tracks the highest retired trial sequence on each subscription.
+Publication or acceptance of a replacement retires earlier sequences.
+Dismissal and the deadline for an unseen picture retire the receipt
+without waiting for a draw. The wallpaper worker, frame writer and shell
+reject retired updates, including pictures already in the queue. When
+the switcher cancels an installed preview, the shell restores the latest
+committed desktop it has for that revision or a newer one. A missing
+save uses the same protected fallback as a lost subscription. The counter
+resets on disconnect, before the wait to reconnect. A fresh launcher can
+reuse a sequence even when a previous request is still finishing.
 
 Each layer records the image it rendered. Only a matching image can fade out
 on that layer. Built-in pictures load through GPUI. A fade requires both

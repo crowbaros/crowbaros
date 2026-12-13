@@ -846,15 +846,23 @@ appearance requests and schedules no redraw to check for changes.
 
 A [desktop preview](../../base/launcher/README.md#desktop-previews)
 arrives on the same subscription. The snapshot carries `trial_sequence`
-with the saved revision. If a newer notice arrives while a picture is
-loading, the worker discards the stale result. Once the switcher drops
-a preview receipt or accepts a replacement, the shell discards any
-queued picture and colors for the old trial. A new subscription has
-its own trial sequence numbers. On disconnect or a new notice with a
-stale saved revision the worker clears the preview. It uses the
-cached committed choice for that revision or the built-in fallback
-with the latest Studio Mode and motion settings until a fresh snapshot
-arrives.
+with the saved revision. A switcher preview also carries `requires_receipt`.
+The shell waits for the switcher's matching receipt before it loads the
+picture or sends the frame colors. If the notification arrives first,
+the worker asks for a fresh snapshot once the receipt arrives. Other
+apps can preview a theme independently.
+
+A later notice during a picture transfer displaces the stale result.
+The shell rejects queued pictures and colors after replacement, dismissal
+or expiry. Escape and a return to the saved tile restore the committed
+desktop even if the preview was ready for its first draw. Keep and
+Customize leave the choice in place for the save or handoff.
+
+A lost subscription retires its receipts immediately. The next launcher
+can start again at sequence one. On disconnect or a stale saved revision
+the shell uses the cached committed choice for that revision or a newer
+one. Without a matching save it shows the built-in fallback with the
+latest Studio Mode and motion settings until a fresh snapshot arrives.
 
 A separate [lock reporter](src/theme_catalog/locks.rs) writes Fulcrum's
 lock state back over the open watch even during picture transfers.

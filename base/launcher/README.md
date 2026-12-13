@@ -145,6 +145,10 @@ The shell reads `appearance` on a separate connection. The launcher takes
 preferences, palette and picture header from one [saved revision](../../libs/crowbar-theme/README.md#saved-revisions).
 A trial adds `trial_sequence` and overlays its design and picture while
 keeping the committed revision, Studio Mode and motion preference.
+A connected shell trial also sets `requires_receipt`. The watch can
+announce the trial before the switcher gets its reply. The shell matches
+the sequence to that reply before showing the trial. After a handoff
+the new sequence belongs to Settings and the flag is absent.
 The reply includes up to 128 installed themes within a 512 KiB limit.
 Before the first save, revision zero gives Nullkeel Dark with Signal
 Feather, Studio Mode off and reduced motion on. Starting a session writes
