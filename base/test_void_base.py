@@ -881,12 +881,46 @@ class Desktop(BuildFixture):
         self.assertIn('install -d -m 755 "$R/usr/share/crowbaros/skills"', image_sh)
         self.assertIn('cp -a "$skill/." "$R/usr/share/crowbaros/skills/$skill_name/"', image_sh)
         self.assertIn('chroot "$R" chown -Rh "$PERSON:$PERSON" "/home/$PERSON/.agents"', image_sh)
-        self.assertIn('ln -sfn "/usr/share/crowbaros/skills/$skill_name" "$R/home/$PERSON/.agents/skills/$skill_name"',
-                      image_sh)
-        self.assertLess(
-            image_sh.index('ln -sfn "/usr/share/crowbaros/skills/$skill_name"'),
-            image_sh.index('.crowbar-factory-home.tar'),
-        )
+
+    def test_image_skills_leave_the_persons_own_skill_alone(self):
+        image_sh = (rootfs.HERE / 'host/image.sh').read_text()
+        start = image_sh.index('install -d -m 755 "$R/usr/share/crowbaros/skills"')
+        end = image_sh.index('chroot "$R" chown -Rh "$PERSON:$PERSON" "/home/$PERSON/.agents"', start)
+        self.assertLess(end, image_sh.index('.crowbar-factory-home.tar'))
+        stage = self.work / 'staging'
+        desktop = rootfs.HERE / 'desktop'
+        skills = stage / 'home/person/.agents/skills'
+
+        def install():
+            subprocess.run(['sh', '-eu', '-c', image_sh[start:end]], check=True,
+                           env=dict(os.environ, R=str(stage), PERSON='person', DESKTOP=str(desktop)))
+
+        install()
+        guide = skills / 'crowbaros'
+        self.assertEqual(guide.readlink(), Path('/usr/share/crowbaros/skills/crowbaros'))
+        guide.unlink()
+        guide.symlink_to('../my-guide')
+        install()
+        self.assertEqual(guide.readlink(), Path('../my-guide'))
+        guide.unlink()
+        guide.mkdir()
+        (guide / 'SKILL.md').write_text('My guide')
+        install()
+        self.assertEqual(list(guide.iterdir()), [guide / 'SKILL.md'])
+        self.assertEqual((guide / 'SKILL.md').read_text(), 'My guide')
+        for name in ('crowbaros', 'council'):
+            original = desktop / 'skills' / name / 'SKILL.md'
+            shipped = stage / 'usr/share/crowbaros/skills' / name / 'SKILL.md'
+            self.assertEqual(shipped.read_bytes(), original.read_bytes())
+            self.assertEqual(shipped.stat().st_mode & 0o777, 0o644)
+        self.assertEqual((skills / 'council').readlink(), Path('/usr/share/crowbaros/skills/council'))
+        council = (desktop / 'skills/council/SKILL.md').read_text()
+        self.assertIn('name: council', council)
+        self.assertIn('Run the council', council)
+        guide = (desktop / 'skills/crowbaros/SKILL.md').read_text()
+        for tool in ('review_targets', 'delegate', 'task_result', 'cancel_task'):
+            self.assertIn(f'`{tool}`', guide)
+            self.assertIn(f'`{tool}`', council)
 
     def test_the_image_step_has_a_mount_namespace_to_lend_the_lab_packages_dev(self):
         self.root(['6.18.64_1'], nvidia=['6.18.64_1'])
