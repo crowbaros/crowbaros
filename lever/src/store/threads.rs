@@ -154,7 +154,7 @@ impl Store {
             )
             .map_err(failed)?;
         statement
-            .query_map(params![parent, turn], |r| r.get(0))
+            .query_map(params![parent, turn.map(|n| n as i64)], |r| r.get(0))
             .map_err(failed)?
             .collect::<Result<_, _>>()
             .map_err(failed)
@@ -165,6 +165,7 @@ impl Store {
     }
 
     fn mark_tasks_stopped(&self, thread: Option<&str>, turn: Option<u64>) -> Result<(), String> {
+        let turn = turn.map(|n| n as i64);
         self.conn
             .execute(
                 "UPDATE tasks SET stop_requested=1 WHERE ended_at IS NULL AND

@@ -39,6 +39,10 @@ impl Service {
         if self.turns.deleting(thread) {
             return error_outcome(ErrorCode::Working, "This thread is being deleted.");
         }
+        let children = match self.recorded().attached_children(thread, None) {
+            Ok(children) => children,
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+        };
         if let ThreadEnd::Archive { archived } = end {
             let archived = match archived {
                 None => true,
@@ -51,6 +55,7 @@ impl Service {
             self.flush_pending_session_reset(thread);
             let mut broadcasts = Vec::new();
             if archived {
+                broadcasts.extend(self.stop_attached(&children, log));
                 self.turns.stop_pending_steers(thread);
                 broadcasts.extend(self.drop_queued(thread, None, log));
                 broadcasts.extend(self.end_title_runs_for(thread, log));
@@ -89,8 +94,16 @@ impl Service {
                 broadcasts,
             };
         }
+        if !children.is_empty() {
+            return error_outcome(ErrorCode::Working, "Delete the attached child threads first.");
+        }
+        let active_child = match self.recorded().is_active_child(thread) {
+            Ok(active) => active,
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+        };
         self.record().save_endings();
-        if self.thread_busy(thread)
+        if active_child
+            || self.thread_busy(thread)
             || self.turns.has_working_subagent(thread)
             || self.turns.has_waiting_request(thread)
             || self.terminal_reads.has_work_for_thread(thread)

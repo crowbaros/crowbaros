@@ -1205,6 +1205,7 @@ impl Service {
         &mut self,
         thread_id: &str,
         requested_turn: Option<u64>,
+        current: bool,
         log: &mut Log,
     ) -> Vec<Broadcast> {
         // Withdraw matching requests unconditionally since harnesses can emit requests after turn end.
@@ -1228,8 +1229,9 @@ impl Service {
         ));
         self.captures
             .cancel_for_stop(thread_id, requested_turn, "This turn was stopped.");
-        // Withdraw all pending root asks for the thread across turns on Stop.
-        self.withdraw_root_asks(thread_id, "The person stopped the thread.", log);
+        if current {
+            self.withdraw_root_asks(thread_id, "The person stopped the thread.", log);
+        }
         let cancelled_actions =
             self.pending_actions
                 .cancel_for_turn(thread_id, requested_turn, "This turn was stopped.");
@@ -1241,10 +1243,18 @@ impl Service {
     /// The last part of a Stop of a thread, or of one of its turns, once
     /// its waits are held: its subagents and its turn are asked to stop, and
     /// a turn whose prompt is not out ends.
-    pub(super) fn stop_turn(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn stop_turn(
+        &mut self,
+        thread_id: &str,
+        requested_turn: Option<u64>,
+        current: bool,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        self.turns.stop_pending_steers(thread_id);
-        self.discovery.mark_pending_sends_stopped(thread_id);
+        if current {
+            self.turns.stop_pending_steers(thread_id);
+            self.discovery.mark_pending_sends_stopped(thread_id);
+        }
 
         let now = Instant::now();
         let child_sessions_to_cancel = self.turns.ask_subagents_to_stop(thread_id, requested_turn, now);
@@ -1256,7 +1266,7 @@ impl Service {
                 && self.turns.working_turn(thread_id).is_none_or(|active| {
                     active.stop_asked.is_some() || requested_turn.is_none_or(|t| active.turn == t)
                 });
-        if leaves_nothing {
+        if current && leaves_nothing {
             self.turns.hold_stop(thread_id.to_string());
         }
         let has_working_turn = self.turns.has_working_turn(thread_id);
@@ -1266,7 +1276,10 @@ impl Service {
             for child_sid in child_sessions_to_cancel {
                 harness.cancel_session(&child_sid);
             }
-            if !has_working_turn && let Some(parent_sid) = harness.session_for_thread(thread_id).map(str::to_string) {
+            if current
+                && !has_working_turn
+                && let Some(parent_sid) = harness.session_for_thread(thread_id).map(str::to_string)
+            {
                 harness.cancel_session(&parent_sid);
             }
         }

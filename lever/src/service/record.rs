@@ -470,6 +470,21 @@ impl<'a> Recorder<'a> {
         self.journal.flush(self.store);
     }
 
+    pub(super) fn stop_tasks(
+        &mut self,
+        thread: Option<&str>,
+        turn: Option<u64>,
+        children: Vec<String>,
+        log: &mut Log,
+    ) -> bool {
+        if let Err(err) = self.store.stop_tasks(thread, turn) {
+            store_failed(log, &err);
+            self.journal.retry_task_stop(thread, turn, children);
+            return false;
+        }
+        true
+    }
+
     pub(super) fn finish_tasks(&mut self, buffered: impl Fn(&str) -> bool, log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
         for (thread, turn) in self.journal.take_task_endings() {
