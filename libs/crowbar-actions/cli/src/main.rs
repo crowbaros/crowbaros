@@ -206,6 +206,8 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::ThemeCancel
         | ActionId::WallpaperSet
         | ActionId::WallpaperNext
+        | ActionId::WallpaperPin
+        | ActionId::WallpaperFollow
         | ActionId::AppearanceHistory
         | ActionId::AppearancePin
         | ActionId::AppearanceRestore

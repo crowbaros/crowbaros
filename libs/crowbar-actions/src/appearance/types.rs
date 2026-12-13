@@ -37,6 +37,7 @@ pub struct Appearance {
     pub background_revision: Option<String>,
     pub selected_background: Option<String>,
     pub wallpaper_origin: WallpaperKind,
+    pub wallpaper_pinned: bool,
     pub wallpaper_revision: Option<String>,
     pub theme: Theme,
     pub wallpaper: Wallpaper,
@@ -59,6 +60,7 @@ impl Appearance {
             background: identity.background,
             background_revision: identity.background_revision,
             selected_background,
+            wallpaper_pinned: saved.wallpaper_pinned(),
             wallpaper_origin: match pixels.map(|info| info.origin) {
                 None => WallpaperKind::BuiltIn,
                 Some(Origin::Bundled) => WallpaperKind::Bundled,
@@ -137,6 +139,16 @@ pub struct WallpaperSetArgs {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct WallpaperNextArgs {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WallpaperPinArgs {
+    pub path: PathBuf,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WallpaperFollowArgs {}
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThemeEntry {

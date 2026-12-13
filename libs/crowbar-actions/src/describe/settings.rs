@@ -66,6 +66,7 @@ pub(super) fn appearance_output_schema() -> Value {
             "selected_background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Filename to mark in the theme when its artwork matches the saved wallpaper." },
             "wallpaper_origin": { "type": "string", "enum": ["built-in", "bundled", "personal", "ambiguous"] },
             "wallpaper_revision": pixels,
+            "wallpaper_pinned": { "type": "boolean", "description": "Whether a personal or unidentified picture stays across theme changes." },
             "theme": {
                 "type": "string",
                 "enum": theme_slugs(),
@@ -90,7 +91,7 @@ pub(super) fn appearance_output_schema() -> Value {
                 "description": "Whether the active revision has separate wallpaper pixels."
             }
         },
-        "required": ["revision", "theme_id", "personal_theme", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper", "automation_paused"],
+        "required": ["revision", "theme_id", "personal_theme", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper", "automation_paused"],
         "additionalProperties": false
     })
 }

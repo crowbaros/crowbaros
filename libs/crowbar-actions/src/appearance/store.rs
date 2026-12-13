@@ -148,7 +148,7 @@ fn commit_preferences(
     Ok(saved(paths, lock, sync_apps.then_some(false)))
 }
 
-fn saved(paths: &AppearancePaths, lock: AppearanceLock, retry: Option<bool>) -> SaveResult {
+pub(super) fn saved(paths: &AppearancePaths, lock: AppearanceLock, retry: Option<bool>) -> SaveResult {
     let (revision, active_theme) = read_locked(paths, &lock);
     let appearance = Appearance::from_saved(revision.choice(), &paths.theme_store());
     let applications = retry.map(|retry| super::projection::project(paths, lock, retry));

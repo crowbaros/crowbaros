@@ -2,7 +2,7 @@ use super::*;
 use crate::appearance::{
     AppearanceGetArgs, AppearanceHistoryArgs, AppearancePinArgs, AppearanceResetArgs, AppearanceRestoreArgs,
     AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeListArgs, ThemePreviewArgs,
-    ThemeUndoArgs, WallpaperNextArgs, WallpaperSetArgs,
+    ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
 };
 use crate::apps::{AppsListArgs, AppsStartArgs};
 use crate::diagnostics::CoreNameArgs;
@@ -88,6 +88,8 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::ThemeCancel => args_type::<ThemeCancelArgs>(),
         ActionId::WallpaperSet => args_type::<WallpaperSetArgs>(),
         ActionId::WallpaperNext => args_type::<WallpaperNextArgs>(),
+        ActionId::WallpaperPin => args_type::<WallpaperPinArgs>(),
+        ActionId::WallpaperFollow => args_type::<WallpaperFollowArgs>(),
     }
 }
 

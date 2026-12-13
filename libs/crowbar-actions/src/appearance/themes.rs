@@ -99,6 +99,38 @@ pub fn set_background_for(paths: &AppearancePaths, id: &str, background: &str) -
     choice.commit(paths)
 }
 
+/// Release a personal picture and restore the saved design's own background.
+pub fn follow_theme_wallpaper(
+    paths: &AppearancePaths,
+    expected: &AppearanceRevision,
+) -> Result<SaveResult, AppearanceError> {
+    let saved = expected.choice();
+    if !saved.wallpaper_pinned() {
+        return Err(ActionError::invalid_input("No personal picture is pinned.").into());
+    }
+    let store = paths.theme_store();
+    if expected.uses_builtin_theme()
+        && saved.background() == Some(expected.preferences().wallpaper.background_filename())
+        && saved.active(&store).background_revision.is_none()
+    {
+        return pictures::follow_builtin(paths, expected);
+    }
+    let theme = store
+        .get_theme(saved.theme_id())
+        .filter(|design| saved.matches_theme(design))
+        .ok_or_else(|| {
+            ActionError::conflict("The active design changed. Choose a theme before releasing the picture.")
+        })?;
+    let Some(name) = saved
+        .background()
+        .or_else(|| theme.backgrounds.first().map(String::as_str))
+    else {
+        return pictures::follow_builtin(paths, expected);
+    };
+    let name = name.to_owned();
+    PreparedTheme::prepare(&store, expected.clone(), theme, Some(&name), Selection::Wallpaper)?.commit(paths)
+}
+
 /// Advance to the next background and report the exact revision committed by this write.
 pub fn cycle_background_result(paths: &AppearancePaths) -> Result<SaveResult, AppearanceError> {
     PreparedTheme::stage(paths, None, None)?.commit(paths)

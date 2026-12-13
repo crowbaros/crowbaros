@@ -101,7 +101,7 @@ pub(super) fn apply(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Apply a theme by catalog ID.",
-        "Keep this caller's matching preview, including the exact picture. Supply trial_id to refuse a stale or missing trial. A different choice without trial_id applies a fresh theme, keeping its current background when available or choosing the first. Studio Mode and motion stay as saved.",
+        "Keep this caller's matching preview, including the exact picture. Supply trial_id to refuse a stale or missing trial. A new theme keeps a pinned picture unless you specify a background. Otherwise it recalls its last background or chooses the first. Studio Mode and motion stay as saved.",
         json!({
             "type": "object", "additionalProperties": false, "required": ["id"],
             "properties": { "id": settings::theme_id_schema(), "background": background_schema(), "trial_id": settings::trial_id_schema() }
@@ -113,7 +113,7 @@ pub(super) fn wallpaper_set(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Set a background from the saved theme.",
-        "Replace the wallpaper with a named background from the active theme, including while Studio Mode is on.",
+        "Replace the wallpaper with a named background from the active theme and release any pinned photo, including in Studio Mode.",
         json!({
             "type": "object", "additionalProperties": false, "required": ["background"],
             "properties": { "background": background_schema() }
@@ -125,8 +125,29 @@ pub(super) fn wallpaper_next(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Choose the next background from the saved theme.",
-        "Replace the wallpaper with the next background in catalog order, returning to the first after the last.",
+        "Choose the next background in catalog order, wrapping to the first. If a picture is pinned, release it with wallpaper follow first.",
         json!({ "type": "object", "additionalProperties": false, "properties": {} }),
+    )
+}
+
+pub(super) fn wallpaper_pin(id: ActionId) -> ActionDescriptor {
+    change(
+        id,
+        "Pin a personal picture across themes.",
+        "Save a normalized local image without its path. The picture stays through theme changes and reappears when Studio Mode ends.",
+        json!({
+            "type":"object", "additionalProperties":false, "required":["path"],
+            "properties":{"path":{"type":"string","pattern":"^/","description":"Absolute path to a local image, up to 64 MiB."}}
+        }),
+    )
+}
+
+pub(super) fn wallpaper_follow(id: ActionId) -> ActionDescriptor {
+    change(
+        id,
+        "Follow theme wallpaper.",
+        "Release the pinned picture and restore the current design's last wallpaper. An unavailable selection leaves the picture pinned.",
+        json!({"type":"object","additionalProperties":false,"properties":{}}),
     )
 }
 

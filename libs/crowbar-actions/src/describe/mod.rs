@@ -73,11 +73,13 @@ pub enum ActionId {
     ThemePreview,
     ThemeCancel,
     AppearanceReset,
+    WallpaperPin,
+    WallpaperFollow,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 51;
+    pub const COUNT: usize = 53;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -132,6 +134,8 @@ impl ActionId {
         Self::ThemePreview,
         Self::ThemeCancel,
         Self::AppearanceReset,
+        Self::WallpaperPin,
+        Self::WallpaperFollow,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -188,6 +192,8 @@ impl ActionId {
             Self::ThemePreview => 48,
             Self::ThemeCancel => 49,
             Self::AppearanceReset => 50,
+            Self::WallpaperPin => 51,
+            Self::WallpaperFollow => 52,
         }
     }
 
@@ -234,7 +240,7 @@ impl ActionId {
             | Self::ThemeUndo
             | Self::ThemePreview
             | Self::ThemeCancel => "theme",
-            Self::WallpaperSet | Self::WallpaperNext => "wallpaper",
+            Self::WallpaperSet | Self::WallpaperNext | Self::WallpaperPin | Self::WallpaperFollow => "wallpaper",
         }
     }
 
@@ -273,7 +279,8 @@ impl ActionId {
             Self::ThemeApply => "apply",
             Self::WallpaperNext => "next",
             Self::AppearanceHistory => "history",
-            Self::AppearancePin => "pin",
+            Self::AppearancePin | Self::WallpaperPin => "pin",
+            Self::WallpaperFollow => "follow",
             Self::ThemeUndo => "undo",
             Self::ThemePreview => "preview",
             Self::ThemeCancel => "cancel",
@@ -353,6 +360,8 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::ThemeApply => theme::apply(id),
         ActionId::WallpaperSet => theme::wallpaper_set(id),
         ActionId::WallpaperNext => theme::wallpaper_next(id),
+        ActionId::WallpaperPin => theme::wallpaper_pin(id),
+        ActionId::WallpaperFollow => theme::wallpaper_follow(id),
         ActionId::AppearanceHistory => history::history(id),
         ActionId::AppearancePin => history::pin(id),
         ActionId::AppearanceRestore => history::restore(id),
