@@ -52,7 +52,7 @@ assignment from the turn that asked to the answer that came back.
 
 ### L01. Qualify Claude Code for read-only reviews
 
-**Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
+[#1048](https://github.com/crowbaros/crowbaros/issues/1048) · **Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
 
 Verify the effective folder, Model, effort and tool restrictions of a Claude
 Code session before sending a brief or follow-up. A permission mode alone
@@ -65,7 +65,7 @@ cannot qualify the session.
 
 ### L02. Qualify Antigravity for read-only reviews
 
-**Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
+[#1049](https://github.com/crowbaros/crowbaros/issues/1049) · **Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
 
 Use the official `agy` CLI for every Model call. Verify the session and its
 workers before sharing a brief or follow-up. Plan mode alone proves too
@@ -79,7 +79,7 @@ little.
 
 ### L03. Qualify OpenCode for read-only reviews
 
-**Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
+[#1050](https://github.com/crowbaros/crowbaros/issues/1050) · **Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
 
 OpenCode can already request reviews. Establish separately what an OpenCode
 child can do in a project with its own configuration.
@@ -92,7 +92,7 @@ child can do in a project with its own configuration.
 
 ### L04. Identify the Claude Code session requesting work
 
-**Needs** [C2](lever-plan.md#the-first-council) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1051](https://github.com/crowbaros/crowbaros/issues/1051) · **Needs** [C2](lever-plan.md#the-first-council) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
 Expose delegation from a Claude Code parent only when Lever can distinguish
 the main session from its native tasks on every call. Preserve the existing
@@ -105,7 +105,7 @@ reviewer restrictions.
 
 ### L05. Identify the Antigravity session requesting work
 
-**Needs** [C2](lever-plan.md#the-first-council) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1052](https://github.com/crowbaros/crowbaros/issues/1052) · **Needs** [C2](lever-plan.md#the-first-council) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
 Check caller identity through the official `agy` CLI. A thread token, worker
 name or local record cannot establish who issued a tool call.
@@ -118,7 +118,7 @@ name or local record cannot establish who issued a tool call.
 
 ### L06. Demonstrate a live council with three providers
 
-**Needs** [L01](#l01-qualify-claude-code-for-read-only-reviews), [L02](#l02-qualify-antigravity-for-read-only-reviews), [C6](lever-plan.md#the-first-council) · [Q42](lever-plan.md#q38-to-q44-progressive-disclosure), [Q65](lever-plan.md#q62-to-q65-how-to-deliver-the-work)
+[#1053](https://github.com/crowbaros/crowbaros/issues/1053) · **Needs** [L01](#l01-qualify-claude-code-for-read-only-reviews), [L02](#l02-qualify-antigravity-for-read-only-reviews), [C6](lever-plan.md#the-first-council) · [Q42](lever-plan.md#q38-to-q44-progressive-disclosure), [Q65](lever-plan.md#q62-to-q65-how-to-deliver-the-work)
 
 Use an eligible Codex or OpenCode parent, an approved fixture and authorized
 accounts. Ask for Claude Opus, Gemini Neon through the official `agy` CLI and
@@ -135,7 +135,7 @@ effort. Publish a new sanitized record.
 
 ### L07. Give a read-only research task outside a project
 
-**Needs** [C2](lever-plan.md#the-first-council) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q7](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q11](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q13](lever-plan.md#q7-to-q13-who-can-take-a-task)
+[#1054](https://github.com/crowbaros/crowbaros/issues/1054) · **Needs** [C2](lever-plan.md#the-first-council) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q7](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q11](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q13](lever-plan.md#q7-to-q13-who-can-take-a-task)
 
 Let a person ask for a research task from a plain thread. Use a native helper
 when it fits, or create a distinct child when the work needs its own thread.
@@ -150,7 +150,7 @@ person to choose a compatible limit before sending the brief.
 
 ### L08. Give an idle child another assignment
 
-**Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [C1](lever-plan.md#the-first-council) · [Q22](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q29](lever-plan.md#q22-to-q29-tasks-groups-and-ownership)
+[#1055](https://github.com/crowbaros/crowbaros/issues/1055) · **Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [C1](lever-plan.md#the-first-council) · [Q22](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q29](lever-plan.md#q22-to-q29-tasks-groups-and-ownership)
 
 Let a parent continue with an idle child it owns or request a fresh child. A
 new task has its own identity and result. Independent reviews still start
@@ -163,7 +163,7 @@ fresh.
 
 ### L09. Make an attached branch independent
 
-**Needs** [B5](lever-plan.md#one-local-assignment), [C1](lever-plan.md#the-first-council) · [Q4](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q26](lever-plan.md#q22-to-q29-tasks-groups-and-ownership)
+[#1056](https://github.com/crowbaros/crowbaros/issues/1056) · **Needs** [B5](lever-plan.md#one-local-assignment), [C1](lever-plan.md#the-first-council) · [Q4](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q26](lever-plan.md#q22-to-q29-tasks-groups-and-ownership)
 
 Let the person promote a child with its attached work. Keep the original
 task, answer and source link. Explain what will continue before detaching.
@@ -176,7 +176,7 @@ Cover deeper branches with store fixtures until nested work is available.
 
 ### L10. Move a parent while its children keep working
 
-**Needs** [B6](lever-plan.md#one-local-assignment), [C1](lever-plan.md#the-first-council) · [Q28](lever-plan.md#q22-to-q29-tasks-groups-and-ownership)
+[#1057](https://github.com/crowbaros/crowbaros/issues/1057) · **Needs** [B6](lever-plan.md#one-local-assignment), [C1](lever-plan.md#the-first-council) · [Q28](lever-plan.md#q22-to-q29-tasks-groups-and-ownership)
 
 Let the person change the parent’s harness while compatible children work.
 Preserve ordinary same-instance Model changes on an idle parent. Keep
@@ -196,7 +196,7 @@ answer rests on. A hidden drawer must never stop the work.
 
 ### L11. Check the review drawer on a running desktop
 
-**Needs** [C5](lever-plan.md#the-first-council), [C6](lever-plan.md#the-first-council) · [Q5](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q38](lever-plan.md#q38-to-q44-progressive-disclosure), [Q40](lever-plan.md#q38-to-q44-progressive-disclosure), [Q44](lever-plan.md#q38-to-q44-progressive-disclosure), [Q65](lever-plan.md#q62-to-q65-how-to-deliver-the-work)
+[#1058](https://github.com/crowbaros/crowbaros/issues/1058) · **Needs** [C5](lever-plan.md#the-first-council), [C6](lever-plan.md#the-first-council) · [Q5](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q38](lever-plan.md#q38-to-q44-progressive-disclosure), [Q40](lever-plan.md#q38-to-q44-progressive-disclosure), [Q44](lever-plan.md#q38-to-q44-progressive-disclosure), [Q65](lever-plan.md#q62-to-q65-how-to-deliver-the-work)
 
 Exercise the grouped drawer in the graphical guest when the person requests
 the lab run. This check can use deterministic harnesses independently of the
@@ -212,7 +212,7 @@ live provider trial.
 
 ### L12. Trace findings to the work a reviewer saw
 
-**Needs** [C1](lever-plan.md#the-first-council), [C5](lever-plan.md#the-first-council) · [Q18](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q38](lever-plan.md#q38-to-q44-progressive-disclosure), [Q50](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q51](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1059](https://github.com/crowbaros/crowbaros/issues/1059) · **Needs** [C1](lever-plan.md#the-first-council), [C5](lever-plan.md#the-first-council) · [Q18](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q38](lever-plan.md#q38-to-q44-progressive-disclosure), [Q50](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q51](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Show the source task, effective access and outcome behind a finding. Link the
 assigned turn, observed revision, changes, tests and permitted captures. Mark
@@ -233,7 +233,7 @@ collaboration is available.
 
 ### L13. Stop one named group without stopping its siblings
 
-**Needs** [B5](lever-plan.md#one-local-assignment), [C3](lever-plan.md#the-first-council) · [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q23](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q26](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q43](lever-plan.md#q38-to-q44-progressive-disclosure)
+[#1060](https://github.com/crowbaros/crowbaros/issues/1060) · **Needs** [B5](lever-plan.md#one-local-assignment), [C3](lever-plan.md#the-first-council) · [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q23](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q26](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q43](lever-plan.md#q38-to-q44-progressive-disclosure)
 
 Let the person or an authorized parent stop one attached group by its
 identity. Preserve completed work and make the scope clear beside child,
@@ -248,7 +248,7 @@ thread and global Stop.
 
 ### L14. Resume interrupted assignments deliberately
 
-**Needs** [B5](lever-plan.md#one-local-assignment), [C1](lever-plan.md#the-first-council) · [Q27](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1061](https://github.com/crowbaros/crowbaros/issues/1061) · **Needs** [B5](lever-plan.md#one-local-assignment), [C1](lever-plan.md#the-first-council) · [Q27](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
 Offer recovery for one task or a whole interrupted group. Distinguish work
 never confirmed from a saved answer or an interrupted parent turn.
@@ -261,7 +261,7 @@ never confirmed from a saved answer or an interrupted parent turn.
 
 ### L15. Retry only failures known to be safe
 
-**Needs** [L14](#l14-resume-interrupted-assignments-deliberately) · [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1062](https://github.com/crowbaros/crowbaros/issues/1062) · **Needs** [L14](#l14-resume-interrupted-assignments-deliberately) · [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
 Bound retries for transient failures and stop on repeated failure. Surface
 usage limits, denials and unavailable choices while independent tasks
@@ -276,7 +276,7 @@ continue.
 
 ### L16. Start a task when its prerequisites finish
 
-**Needs** [C3](lever-plan.md#the-first-council), [L14](#l14-resume-interrupted-assignments-deliberately), [L07](#l07-give-a-read-only-research-task-outside-a-project) · [Q13](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q24](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q25](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q27](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q49](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1063](https://github.com/crowbaros/crowbaros/issues/1063) · **Needs** [C3](lever-plan.md#the-first-council), [L14](#l14-resume-interrupted-assignments-deliberately), [L07](#l07-give-a-read-only-research-task-outside-a-project) · [Q13](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q24](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q25](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q27](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q49](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
 Let a parent arrange research tasks in sequence alongside independent tasks.
 Lever starts eligible work without keeping the parent Model active. Support
@@ -290,7 +290,7 @@ waiting for a chosen set of tasks or continuing as results arrive.
 
 ### L17. Let collaborating threads exchange visible messages
 
-**Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [C3](lever-plan.md#the-first-council) · [Q16](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q23](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q24](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q35](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q49](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q51](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1064](https://github.com/crowbaros/crowbaros/issues/1064) · **Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [C3](lever-plan.md#the-first-council) · [Q16](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q23](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q24](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q35](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q49](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q51](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
 Let collaborators send direct messages across harnesses and join a group
 discussion through Lever’s MCP bridge. Keep both visible to the person and
@@ -305,7 +305,7 @@ across relays.
 
 ### L18. Delegate within a bounded branch
 
-**Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [L09](#l09-make-an-attached-branch-independent), [L13](#l13-stop-one-named-group-without-stopping-its-siblings), [L17](#l17-let-collaborating-threads-exchange-visible-messages) · [Q9](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q26](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q49](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1065](https://github.com/crowbaros/crowbaros/issues/1065) · **Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [L09](#l09-make-an-attached-branch-independent), [L13](#l13-stop-one-named-group-without-stopping-its-siblings), [L17](#l17-let-collaborating-threads-exchange-visible-messages) · [Q9](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q26](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q49](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
 Allow eligible collaborators to delegate within limits set in Lever Settings.
 Start with three levels and eight active delegated threads per originating
@@ -325,7 +325,7 @@ to keep context. The first conversation still needs no setup.
 
 ### L19. Use a saved role with different Models
 
-**Needs** [C2](lever-plan.md#the-first-council), [Agent’s home](#os-prerequisites) · [Q31](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q32](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q36](lever-plan.md#q30-to-q37-teams-roles-and-the-composer)
+[#1066](https://github.com/crowbaros/crowbaros/issues/1066) · **Needs** [C2](lever-plan.md#the-first-council), [Agent’s home](#os-prerequisites) · [Q31](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q32](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q36](lever-plan.md#q30-to-q37-teams-roles-and-the-composer)
 
 Keep readable, versioned role instructions in the Agent’s home. Apply global,
 machine, harness and project scope. Edit them in Lever Settings. Keep
@@ -340,7 +340,7 @@ credentials and runtime history elsewhere.
 
 ### L20. Assemble and reuse a team by name
 
-**Needs** [L19](#l19-use-a-saved-role-with-different-models), [C3](lever-plan.md#the-first-council) · [Q30](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q32](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q35](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q36](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q43](lever-plan.md#q38-to-q44-progressive-disclosure), [Q46](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1067](https://github.com/crowbaros/crowbaros/issues/1067) · **Needs** [L19](#l19-use-a-saved-role-with-different-models), [C3](lever-plan.md#the-first-council) · [Q30](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q32](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q35](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q36](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q43](lever-plan.md#q38-to-q44-progressive-disclosure), [Q46](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
 Save a named set of roles and choices in the Agent’s home, edit it in Lever
 Settings and call it from the drawer, ordinary language or a skill. Offer
@@ -357,7 +357,7 @@ still needs no team.
 
 ### L21. Return to a teammate within one project
 
-**Needs** [L08](#l08-give-an-idle-child-another-assignment), [L20](#l20-assemble-and-reuse-a-team-by-name) · [Q29](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q33](lever-plan.md#q30-to-q37-teams-roles-and-the-composer)
+[#1068](https://github.com/crowbaros/crowbaros/issues/1068) · **Needs** [L08](#l08-give-an-idle-child-another-assignment), [L20](#l20-assemble-and-reuse-a-team-by-name) · [Q29](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q33](lever-plan.md#q30-to-q37-teams-roles-and-the-composer)
 
 Let a member retain its thread and role within a project while idle processes
 shut down. Keep reusable definitions separate from local project knowledge.
@@ -370,7 +370,7 @@ shut down. Keep reusable definitions separate from local project knowledge.
 
 ### L22. Choose a file, teammate or skill in the composer
 
-**Needs** [L20](#l20-assemble-and-reuse-a-team-by-name) · [Q30](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q34](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q44](lever-plan.md#q38-to-q44-progressive-disclosure)
+[#1069](https://github.com/crowbaros/crowbaros/issues/1069) · **Needs** [L20](#l20-assemble-and-reuse-a-team-by-name) · [Q30](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q34](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q44](lever-plan.md#q38-to-q44-progressive-disclosure)
 
 Extend the `@` file picker with harnesses, Models, roles and teams.
 Distinguish removable targets from files and skills. Use `$` for skills and
@@ -390,7 +390,7 @@ pause without making every other thread wait.
 
 ### L23. Go from the Agent’s mark to a waiting child
 
-**Needs** [C4](lever-plan.md#the-first-council), [C5](lever-plan.md#the-first-council) · [Q37](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q41](lever-plan.md#q38-to-q44-progressive-disclosure)
+[#1070](https://github.com/crowbaros/crowbaros/issues/1070) · **Needs** [C4](lever-plan.md#the-first-council), [C5](lever-plan.md#the-first-council) · [Q37](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q41](lever-plan.md#q38-to-q44-progressive-disclosure)
 
 Show a short summary of work and pending requests on hover over the existing
 mark, with a keyboard route to the same information. Open a specific request
@@ -403,7 +403,7 @@ only when the person chooses it.
 
 ### L24. Inspect activity across the machine
 
-**Needs** [L23](#l23-go-from-the-agents-mark-to-a-waiting-child), [B5](lever-plan.md#one-local-assignment) · [Q37](lever-plan.md#q30-to-q37-teams-roles-and-the-composer)
+[#1071](https://github.com/crowbaros/crowbaros/issues/1071) · **Needs** [L23](#l23-go-from-the-agents-mark-to-a-waiting-child), [B5](lever-plan.md#one-local-assignment) · [Q37](lever-plan.md#q30-to-q37-teams-roles-and-the-composer)
 
 Make an optional Activity view inside the Agent’s surface. Keep the ordinary
 thread as the starting point. Show active, waiting and finished work and the
@@ -418,7 +418,7 @@ processes responsible for resource use.
 
 ### L25. Queue assignments that exceed a project budget
 
-**Needs** [C3](lever-plan.md#the-first-council), [B5](lever-plan.md#one-local-assignment) · [Q45](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1072](https://github.com/crowbaros/crowbaros/issues/1072) · **Needs** [C3](lever-plan.md#the-first-council), [B5](lever-plan.md#one-local-assignment) · [Q45](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
 Set concurrency defaults in Lever Settings with project overrides. Explain
 why a task is waiting. Queue only work admitted under the new policy and
@@ -431,7 +431,7 @@ preserve existing request identities.
 
 ### L26. Show and limit resource use by project
 
-**Needs** [L24](#l24-inspect-activity-across-the-machine), [L25](#l25-queue-assignments-that-exceed-a-project-budget) · [Q37](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q45](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1073](https://github.com/crowbaros/crowbaros/issues/1073) · **Needs** [L24](#l24-inspect-activity-across-the-machine), [L25](#l25-queue-assignments-that-exceed-a-project-budget) · [Q37](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q45](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
 Use thread process ownership to account for CPU and memory. Apply CPU and
 memory budgets and show reported token usage and cost separately from
@@ -445,7 +445,7 @@ estimates.
 
 ### L27. Pause and resume an attached group
 
-**Needs** [L13](#l13-stop-one-named-group-without-stopping-its-siblings), [L25](#l25-queue-assignments-that-exceed-a-project-budget) · [Q52](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+[#1074](https://github.com/crowbaros/crowbaros/issues/1074) · **Needs** [L13](#l13-stop-one-named-group-without-stopping-its-siblings), [L25](#l25-queue-assignments-that-exceed-a-project-budget) · [Q52](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
 Pause new starts immediately. Suspend running work only at supported safe
 points. Show what is paused, what is finishing an operation and what cannot
@@ -463,7 +463,7 @@ person keeps priority over input.
 
 ### L28. Give a delegated desktop task its own workspace
 
-**Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [Thread workspaces](#os-prerequisites) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q14](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
+[#1075](https://github.com/crowbaros/crowbaros/issues/1075) · **Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [Thread workspaces](#os-prerequisites) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q14](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
 
 Extend assignments beyond read-only research. Let an eligible child use its
 own windows, processes, pointer, keyboard and waits within the assignment.
@@ -477,7 +477,7 @@ Preserve the separate restrictions on reviewers.
 
 ### L29. Visit a child’s workspace from its row
 
-**Needs** [L28](#l28-give-a-delegated-desktop-task-its-own-workspace), [C5](lever-plan.md#the-first-council) · [Q15](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q43](lever-plan.md#q38-to-q44-progressive-disclosure)
+[#1076](https://github.com/crowbaros/crowbaros/issues/1076) · **Needs** [L28](#l28-give-a-delegated-desktop-task-its-own-workspace), [C5](lever-plan.md#the-first-council) · [Q15](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q43](lever-plan.md#q38-to-q44-progressive-disclosure)
 
 Let the person jump to the workspace a selected child already owns, work
 beside it and bring a chosen window back. Keep conversation navigation
@@ -491,7 +491,7 @@ available without a preview.
 
 ### L30. Preview a child’s workspace only while visible
 
-**Needs** [L29](#l29-visit-a-childs-workspace-from-its-row) · [Q15](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
+[#1077](https://github.com/crowbaros/crowbaros/issues/1077) · **Needs** [L29](#l29-visit-a-childs-workspace-from-its-row) · [Q15](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
 
 Request a live preview from Fulcrum for visible, permitted work. The person
 can still read the child’s record and inspect its results when a preview is
@@ -509,7 +509,7 @@ two and undo one contribution without losing an edit made in the meantime.
 
 ### L31. Warn when delegated edits overlap
 
-**Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q6](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1078](https://github.com/crowbaros/crowbaros/issues/1078) · **Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q6](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Allow explicitly authorized shared edits with a compatible harness. Compare
 declared work and observed changes, warn about collisions and offer a way to
@@ -523,7 +523,7 @@ stop. Keep independent reviews read-only.
 
 ### L32. Start a delegated task in a project copy
 
-**Needs** [L31](#l31-warn-when-delegated-edits-overlap), [Project copies](#os-prerequisites) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q14](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q53](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q54](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1079](https://github.com/crowbaros/crowbaros/issues/1079) · **Needs** [L31](#l31-warn-when-delegated-edits-overlap), [Project copies](#os-prerequisites) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q14](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q53](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q54](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Bind a managed project copy to a child. Verify the working folder and apply
 the original project’s restrictions. Reuse the facility in [#737](https://github.com/crowbaros/crowbaros/issues/737). Independent
@@ -537,7 +537,7 @@ top-level threads and project settings stay in that issue.
 
 ### L33. Choose shared work or a copy for each assignment
 
-**Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1080](https://github.com/crowbaros/crowbaros/issues/1080) · **Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Show where the task will work and let the person override the default within
 policy. Share research, read-only reviews and disjoint edits. Separate
@@ -551,7 +551,7 @@ competing approaches or likely overlaps.
 
 ### L34. Try competing versions before choosing one
 
-**Needs** [L29](#l29-visit-a-childs-workspace-from-its-row), [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q56](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1081](https://github.com/crowbaros/crowbaros/issues/1081) · **Needs** [L29](#l29-visit-a-childs-workspace-from-its-row), [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q56](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Give each alternative an independent writable copy and workspace. Let the
 person compare working versions, inspect changes and evidence, ask for
@@ -565,7 +565,7 @@ another iteration or discard the alternatives.
 
 ### L35. Integrate selected changes with a recovery point
 
-**Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q56](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q57](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1082](https://github.com/crowbaros/crowbaros/issues/1082) · **Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q56](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q57](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Apply only authorized, reversible, conflict-free changes within the
 assignment. Keep a recovery point before applying them. Allow automatic
@@ -580,7 +580,7 @@ select changes from one or more copies.
 
 ### L36. Undo just the changes attributable to one task
 
-**Needs** [L35](#l35-integrate-selected-changes-with-a-recovery-point), [Project history](#os-prerequisites) · [Q51](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q58](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q59](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1083](https://github.com/crowbaros/crowbaros/issues/1083) · **Needs** [L35](#l35-integrate-selected-changes-with-a-recovery-point), [Project history](#os-prerequisites) · [Q51](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q58](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q59](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Use project history and evidence of ownership to reverse one change, turn or
 task while keeping intervening edits by the person and other threads.
@@ -594,7 +594,7 @@ task while keeping intervening edits by the person and other threads.
 
 ### L37. Preview and undo a group or thread
 
-**Needs** [L36](#l36-undo-just-the-changes-attributable-to-one-task) · [Q59](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1084](https://github.com/crowbaros/crowbaros/issues/1084) · **Needs** [L36](#l36-undo-just-the-changes-attributable-to-one-task) · [Q59](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Use the same selective undo for a group or thread. Show precisely what will
 change, what will remain and where the person must decide. Keep a way to
@@ -608,7 +608,7 @@ recover the undo when practical.
 
 ### L38. Keep unique work when reclaiming copies
 
-**Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy), [L35](#l35-integrate-selected-changes-with-a-recovery-point) · [Q61](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1085](https://github.com/crowbaros/crowbaros/issues/1085) · **Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy), [L35](#l35-integrate-selected-changes-with-a-recovery-point) · [Q61](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Show storage and retention choices in Lever Settings. Reclaim disposable
 copies only after safe integration or explicit discard. Coordinate deletion
@@ -622,7 +622,7 @@ with the project copy facility in [#737](https://github.com/crowbaros/crowbaros/
 
 ### L39. Try a delegated change in a system copy
 
-**Needs** [L33](#l33-choose-shared-work-or-a-copy-for-each-assignment), [System copies](#os-prerequisites) · [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+[#1086](https://github.com/crowbaros/crowbaros/issues/1086) · **Needs** [L33](#l33-choose-shared-work-or-a-copy-for-each-assignment), [System copies](#os-prerequisites) · [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Use a system copy for a system experiment. Inside the copy the Agent can act
 as root without an ask. Applying a selection to the real machine requires the
@@ -641,7 +641,7 @@ and a way to find out what happened.
 
 ### L40. Give one task to a paired machine
 
-**Needs** [B5](lever-plan.md#one-local-assignment), [C1](lever-plan.md#the-first-council), [Pairing](#os-prerequisites) · [Q20](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
+[#1087](https://github.com/crowbaros/crowbaros/issues/1087) · **Needs** [B5](lever-plan.md#one-local-assignment), [C1](lever-plan.md#the-first-council), [Pairing](#os-prerequisites) · [Q20](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
 
 Resolve the chosen machine, instance, Model, effort and access at the
 destination. Keep each thread’s record and enforcement on its own machine.
@@ -656,7 +656,7 @@ Offer only work the destination can verify.
 
 ### L41. Coordinate one group across paired machines
 
-**Needs** [L40](#l40-give-one-task-to-a-paired-machine), [L13](#l13-stop-one-named-group-without-stopping-its-siblings), [C3](lever-plan.md#the-first-council) · [Q20](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
+[#1088](https://github.com/crowbaros/crowbaros/issues/1088) · **Needs** [L40](#l40-give-one-task-to-a-paired-machine), [L13](#l13-stop-one-named-group-without-stopping-its-siblings), [C3](lever-plan.md#the-first-council) · [Q20](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
 
 Keep a fixed group’s membership and origin while its tasks run on different
 paired machines. Apply local policy independently at every destination.
