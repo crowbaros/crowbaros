@@ -30,7 +30,7 @@ crowbar-agent --resume ID --answer R A # answer a thread's request R with A
 crowbar-agent --resume ID --unqueue Q  # take back message Q that waits in a thread
 crowbar-agent --resume ID (--project N [--place DIR] | --path DIR)
                                        # make a thread a project in ~/Projects/N or DIR
-crowbar-agent --stop ID                # stop the working turn of a thread
+crowbar-agent --stop ID                # stop a thread and its attached work
 crowbar-agent harnesses                # list harness instances and their state
 crowbar-agent harnesses check [ID]     # re-probe harness instance state
 crowbar-agent harnesses add ID KIND PROGRAM [--name N] [--accent #RRGGBB]
@@ -90,7 +90,9 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   assignments given by a thread and shows who gave it work. The terminal
   shows a `[task]` line on standard error with the parent turn number for
   each assignment and when its status changes. Use `--resume ID` on the
-  child to see the parent link and read the child's answer.
+  child to see the parent link and read the child's answer. Use
+  `--stop CHILD` to stop just that thread or `--stop PARENT` to stop the
+  parent and all its attached work, even if the parent is idle.
 - **Reviewers.** `crowbar-agent reviewers THREAD` shows the thread's mode,
   when the Agent may delegate, the access a review requires, and each
   harness's cached Models, efforts and reason it cannot review.
@@ -205,8 +207,8 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   client began, or one that was working when the thread was resumed, goes on.
 - **Ctrl-C stops the turn** the Agent is working on, and the client waits for
   the turn to end (a second Ctrl-C leaves immediately). Between turns, Ctrl-C
-  leaves. `--stop ID` asks Lever to stop a working turn from another terminal,
-  and does not wait for it: `--list` and `--resume ID` show how the turn ended.
+  leaves. `--stop ID` asks Lever to stop the thread from another terminal
+  and returns immediately. `--list` and `--resume ID` show how the turn ended.
 - **A client that goes away stops nothing.** When its terminal closes or its
   SSH connection drops, the turn goes on in Lever. `--list` shows it as
   `(working)`, `--resume ID` picks it up, and `--stop ID` or Ctrl-C stops it.
