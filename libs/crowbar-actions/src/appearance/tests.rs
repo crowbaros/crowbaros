@@ -1989,6 +1989,45 @@ fn a_refusal_before_publication_cannot_start_projection() {
 }
 
 #[test]
+fn undo_and_restore_only_reload_ghostty_when_its_effective_palette_changes_or_needs_repair() {
+    let fx = Fixture::new("history-neutral");
+    let config = fx.paths.xdg_config_dir().join("ghostty");
+    fs::create_dir_all(&config).unwrap();
+    fs::write(config.join("config"), "config-file = ../crowbaros/ghostty.conf").unwrap();
+    let paths = fx
+        .paths
+        .clone()
+        .with_session_bus(format!("unix:path={}", fx.root.join("unavailable").display()));
+    for theme in [Theme::Light, Theme::WarmPaper] {
+        set(
+            &paths,
+            &AppearanceSetArgs {
+                theme: Some(theme),
+                studio: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let result = undo(&paths, &ThemeUndoArgs::default()).unwrap();
+    assert_eq!(result.appearance.theme, Theme::Light);
+    assert_eq!(result.applications.unwrap().ghostty, AppStatus::Unchanged);
+    let args = AppearanceRestoreArgs {
+        revision: 2,
+        expected_revision: None,
+    };
+    let result = restore(&paths, &args).unwrap();
+    assert_eq!(result.appearance.theme, Theme::WarmPaper);
+    assert_eq!(result.applications.unwrap().ghostty, AppStatus::Unchanged);
+    let palette = paths.config_dir().join("ghostty.conf");
+    let original = fs::read(&palette).unwrap();
+    fs::remove_file(&palette).unwrap();
+    let result = undo(&paths, &ThemeUndoArgs::default()).unwrap();
+    assert_eq!(result.applications.unwrap().ghostty, AppStatus::ReloadFailed);
+    assert_eq!(fs::read(palette).unwrap(), original);
+}
+
+#[test]
 fn a_reviewed_undo_preserves_later_choices_and_does_not_apply_anything_while_waiting() {
     let fx = Fixture::new("review-undo");
     let store = fx.paths.theme_store();

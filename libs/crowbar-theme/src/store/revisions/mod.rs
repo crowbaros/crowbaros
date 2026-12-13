@@ -195,11 +195,7 @@ impl SavedAppearance {
             background: self.background.filename.clone(),
             background_path,
             background_revision: self.background.revision.clone(),
-            colors: if self.studio {
-                ThemeColors::studio_neutral()
-            } else {
-                self.design.colors.clone()
-            },
+            colors: self.effective_colors(),
             generation: self.generation,
         }
     }
@@ -236,6 +232,15 @@ impl SavedAppearance {
     pub fn background_for(&self, theme: &crate::Theme) -> Option<&str> {
         let name = self.background()?;
         (self.matches_theme(theme) && theme.backgrounds.iter().any(|entry| entry == name)).then_some(name)
+    }
+
+    /// The palette applications display while the saved design may be masked by Studio Mode.
+    pub fn effective_colors(&self) -> ThemeColors {
+        if self.studio {
+            ThemeColors::studio_neutral()
+        } else {
+            self.design.colors.clone()
+        }
     }
 
     pub fn colors(&self) -> &ThemeColors {

@@ -880,8 +880,10 @@ An `applied` result describes the new revision. Both `unchanged` and
 `needs-decision` describe the current revision without adding an entry.
 When Restore or Undo changes the theme or Studio Mode, `applications`
 reports each app's result for that revision and `warnings` names apps
-that need attention or a restart. The revision stays saved if an
-app update fails. Fix the app configuration and run
+that need attention or a restart. A theme change under Studio Mode
+leaves a matching Ghostty palette alone. A missing palette is repaired.
+The revision stays saved if an app update fails. Fix the app configuration
+and run
 [`crowbar appearance sync`](#retrying-application-settings) to retry the
 latest revision without adding another history entry.
 

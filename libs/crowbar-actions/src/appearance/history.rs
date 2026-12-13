@@ -194,6 +194,7 @@ fn apply(
     plan: HistoryPlan,
     needs_decision: bool,
 ) -> Result<HistoryResult, ActionError> {
+    let before = lock.current().effective_colors();
     let fields = plan.fields().to_vec();
     let conflicts = plan.conflicts().to_vec();
     let status = if needs_decision {
@@ -209,7 +210,10 @@ fn apply(
         && fields
             .iter()
             .any(|f| matches!(f, AppearanceField::Theme | AppearanceField::Studio));
-    let applications = update_apps.then(|| super::projection::project(paths, lock, true));
+    let applications = update_apps.then(|| {
+        let changed = before != lock.current().effective_colors();
+        super::projection::project(paths, lock, changed)
+    });
     let mut warnings = Vec::new();
     if let Some(report) = applications {
         warnings.extend(report.warning());
