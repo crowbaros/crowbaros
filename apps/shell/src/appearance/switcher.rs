@@ -442,6 +442,44 @@ mod tests {
     }
 
     #[gpui::test]
+    fn background_shortcut_focuses_the_saved_picture_or_the_pinned_choice(cx: &mut TestAppContext) {
+        use crowbar_theme::wallpaper::Origin;
+
+        for (pin, control) in [
+            (None, SwitcherControl::Background("nightwatch.png".into())),
+            (Some(Origin::Personal), SwitcherControl::Follow),
+            (Some(Origin::Ambiguous), SwitcherControl::Follow),
+        ] {
+            let model = test_model(LauncherClient::default(), cx);
+            let mut current = theme_catalog::fallback(false, None);
+            current.saved.catalog.active_in_catalog = true;
+            current.saved.catalog.themes = vec![crowbar_theme::builtin::nullkeel_dark()];
+            current.saved.catalog.active.background = Some("nightwatch.png".into());
+            current.saved.wallpaper = pin.map(|origin| crowbar_theme::wallpaper::Info {
+                revision: "ab".repeat(16),
+                width: 3,
+                height: 1,
+                origin,
+            });
+            cx.update(|cx| {
+                crate::apply_appearance(&model, current, cx);
+                crate::handle_events(&model, vec![crate::Event::BackgroundSwitcher], cx);
+            });
+            cx.run_until_parked();
+            let handle = model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+            cx.update(|cx| {
+                handle
+                    .update(cx, |view, window, _| {
+                        assert!(view.controls.get(&control).unwrap().is_focused(window));
+                    })
+                    .unwrap();
+                crate::handle_events(&model, vec![crate::Event::ThemeSwitcher], cx);
+                assert!(model.read(cx).popover::<ThemeSwitcher>().is_none());
+            });
+        }
+    }
+
+    #[gpui::test]
     fn pinned_pictures_hide_replacement_controls_even_when_the_pixels_are_unavailable(cx: &mut TestAppContext) {
         use crowbar_theme::wallpaper::Origin;
         for origin in [Origin::Personal, Origin::Ambiguous] {
