@@ -319,6 +319,7 @@ mod tests {
         .expect("seed saved appearance preferences");
         let backends = Backends {
             watch_settings: false,
+            start_app: Arc::new(|_| panic!("unexpected app launch")),
             fulcrum: Arc::new(FakeFulcrumControl),
             settings_bridge: Arc::new(FakeSettingsBridge {
                 input: Mutex::new(InputSettings::default()),
@@ -450,6 +451,181 @@ mod tests {
         cx.run_until_parked();
         let saved = store.display_appearance().unwrap();
         assert_eq!(saved.revision(), initial.revision() + 1);
+        assert!(saved.matches_theme(&harbor));
+        assert_eq!(saved.identity(&store).selected_background(), Some("harbor-west.png"));
+    }
+
+    #[gpui::test]
+    fn inspect_and_reset_keep_switches_and_retry_the_whole_draft(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        crowbar_actions::appearance::apply_theme(&paths, &harbor.id, Some("harbor-west.png")).unwrap();
+        let before = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        focused_radio(cx, "Theme: Harbor");
+        cx.simulate_keystrokes("ctrl-i");
+        let details = assert_window_tree(cx);
+        assert!(
+            details
+                .find(Role::Status, "Variant: Dark · Personal · harbor")
+                .is_some()
+        );
+        assert!(
+            details
+                .find(Role::Status, "Wallpaper: harbor-west.png · Saved choice")
+                .is_some()
+        );
+        keypress(cx, "escape");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Status, "Variant: Dark · Personal · harbor")
+                .is_none()
+        );
+        cx.simulate_keystrokes("alt-r");
+        focused_radio(cx, "Theme: Harbor");
+        let preview = assert_window_tree(cx);
+        assert!(preview.find(Role::Status, "Unsaved changes").is_some());
+        assert_eq!(
+            preview
+                .find(Role::RadioButton, "Wallpaper: harbor-east.png")
+                .unwrap()
+                .toggled,
+            Some(Toggled::True)
+        );
+        assert_eq!(store.display_appearance().unwrap(), before);
+        cx.simulate_keystrokes("ctrl-z down");
+        focused_radio(cx, "Wallpaper: harbor-west.png");
+        cx.simulate_keystrokes("alt-r ctrl-i");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Status, "Wallpaper: harbor-east.png · Theme default")
+                .is_some()
+        );
+        let lock = store.lock_appearance().unwrap();
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        assert_eq!(store.display_appearance().unwrap(), before);
+        assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_some());
+        assert!(
+            !assert_window_tree(cx)
+                .find(Role::Button, "Save changes")
+                .unwrap()
+                .disabled
+        );
+        drop(lock);
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(saved.revision(), before.revision() + 1);
+        assert_eq!(saved.identity(&store).selected_background(), Some("harbor-east.png"));
+        assert!(saved.matches_theme(&harbor));
+        assert_eq!(saved.preferences().reduced_motion, before.preferences().reduced_motion);
+        assert_eq!(saved.preferences().studio, before.preferences().studio);
+        assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_none());
+    }
+
+    #[gpui::test]
+    fn reset_theme_keeps_the_locked_photo_and_studio_draft_across_selection(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        let initial = appearance::load_for_edit(&paths).unwrap().0;
+        appearance::set_personal_wallpaper(&paths, &initial, 1, 1, &[93, 32, 49, 255]).unwrap();
+        let photo = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end down right");
+        focused_radio(cx, "Wallpaper: harbor-west.png");
+        click_control(cx, Role::Switch, "Studio Mode");
+        cx.simulate_keystrokes("alt-r ctrl-i");
+        let details = assert_window_tree(cx);
+        assert!(
+            details
+                .find(Role::Status, "Wallpaper: Personal picture · Locked across themes")
+                .is_some()
+        );
+        assert!(
+            details
+                .find(Role::Status, "Studio Mode: On · Unsaved global setting")
+                .is_some()
+        );
+        assert_eq!(store.display_appearance().unwrap(), photo);
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        let saved = store.display_appearance().unwrap();
+        assert!(saved.matches_theme(&harbor));
+        assert!(saved.preferences().studio);
+        assert!(saved.preferences().reduced_motion);
+        assert_eq!(
+            saved.wallpaper_bytes(&store).unwrap(),
+            photo.wallpaper_bytes(&store).unwrap()
+        );
+        assert_eq!(saved.wallpaper_info(), photo.wallpaper_info());
+    }
+
+    #[gpui::test]
+    fn opening_theme_studio_keeps_the_draft_on_refusal_and_retry(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        let before = store.display_appearance().unwrap();
+        let attempts = Arc::new(AtomicUsize::default());
+        backends.start_app = Arc::new({
+            let attempts = attempts.clone();
+            move |args| {
+                assert_eq!(args.id, "com.crowbaros.ThemeStudio.desktop");
+                assert!(args.files.is_empty() && args.link.is_none() && args.start_for.is_none());
+                if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Err(crowbar_actions::ActionError::unavailable("No launcher"))
+                } else {
+                    Ok(())
+                }
+            }
+        });
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end down right ctrl-shift-e");
+        cx.run_until_parked();
+        focused_radio(cx, "Wallpaper: harbor-west.png");
+        assert!(
+            assert_window_tree(cx)
+                .find(
+                    Role::Status,
+                    "Could not open Theme Studio. Your draft stays in Settings."
+                )
+                .is_some()
+        );
+        click_control(cx, Role::Button, "Theme Studio");
+        let report = assert_window_tree(cx);
+        assert!(
+            report
+                .find(Role::Status, "Theme Studio opened. Your draft stays in Settings.")
+                .is_some()
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            report
+                .find(Role::RadioButton, "Wallpaper: harbor-west.png")
+                .unwrap()
+                .toggled,
+            Some(Toggled::True)
+        );
+        assert_eq!(store.display_appearance().unwrap(), before);
+        cx.simulate_keystrokes("ctrl-s");
+        let saved = store.display_appearance().unwrap();
         assert!(saved.matches_theme(&harbor));
         assert_eq!(saved.identity(&store).selected_background(), Some("harbor-west.png"));
     }

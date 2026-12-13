@@ -29,12 +29,15 @@ use crowbar_actions::power::PowerPaths;
 use gpui::{Context, Div, Window};
 use std::sync::Arc;
 
+pub(crate) type AppStarter =
+    Arc<dyn Fn(&crowbar_actions::apps::AppsStartArgs) -> Result<(), crowbar_actions::ActionError> + Send + Sync>;
 pub(crate) type StorageCollector = Arc<dyn Fn() -> Result<StorageReport, String> + Send + Sync>;
 pub(crate) type SystemInfoCollector = Arc<dyn Fn() -> SystemSummary + Send + Sync>;
 
 /// Injected OS ports used across Studio Settings pages.
 pub(crate) struct Backends {
     pub(crate) watch_settings: bool,
+    pub(crate) start_app: AppStarter,
     pub(crate) fulcrum: Arc<dyn FulcrumControl>,
     pub(crate) settings_bridge: Arc<dyn FulcrumBridge>,
     pub(crate) network: Arc<dyn NetworkBackend>,
@@ -49,6 +52,7 @@ impl Backends {
     pub(crate) fn system() -> Self {
         Self {
             watch_settings: true,
+            start_app: Arc::new(|args| crowbar_actions::apps::start(args).map(drop)),
             fulcrum: Arc::new(SocketFulcrumControl::from_env()),
             settings_bridge: Arc::new(SocketFulcrumBridge::from_env()),
             network: Arc::new(SystemNetworkBackend),
@@ -197,7 +201,7 @@ impl Pages {
         let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
         let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
         Self {
-            appearance: appearance::AppearancePage::new(paths, window, cx),
+            appearance: appearance::AppearancePage::new(paths, backends.start_app, window, cx),
             displays: displays::DisplaysPage::new(backends.fulcrum, cx),
             network: network::NetworkPage::new(backends.network, window, cx),
             sound: sound::SoundPage::new(backends.audio, cx),

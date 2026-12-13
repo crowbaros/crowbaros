@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+use super::catalog::origin;
 use super::{
     AppearancePage, AppearanceState, Palette, Settings, Wallpaper, appearance, choice_hover, tab_focus, toggled,
 };
@@ -197,16 +198,6 @@ impl Gallery {
     }
 }
 
-fn origin(design: &Design) -> &'static str {
-    if !design.builtin {
-        "Personal"
-    } else if design.root_dir.is_some() {
-        "Installed"
-    } else {
-        "Built-in"
-    }
-}
-
 impl AppearanceState {
     fn results(&self) -> &[usize] {
         self.results.as_deref().unwrap_or_default()
@@ -234,24 +225,6 @@ impl AppearanceState {
                 })
                 .collect(),
         );
-    }
-
-    fn design_name(&self, design: &Design) -> String {
-        if self
-            .catalog
-            .iter()
-            .any(|entry| entry.name == design.name && entry != design)
-        {
-            format!("{} ({} · {})", design.name, origin(design), design.id)
-        } else {
-            design.name.clone()
-        }
-    }
-
-    fn saved_name(&self) -> String {
-        self.latest_revision()
-            .and_then(|rev| self.catalog.iter().find(|entry| rev.choice().matches_theme(entry)))
-            .map_or_else(|| self.live_theme.name.clone(), |entry| self.design_name(entry))
     }
 }
 
@@ -704,72 +677,12 @@ impl AppearancePage {
     }
 
     pub(super) fn gallery(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let state = &self.state;
-        let active = state.saved_name();
-        let title = if state.read == super::ReadState::Loading {
-            "Appearance".to_owned()
-        } else {
-            state
-                .chosen_design()
-                .map_or_else(|| active.clone(), |theme| state.design_name(theme))
-        };
-        let status = if state.load_error {
-            "Saved appearance unavailable".to_owned()
-        } else if state.read != super::ReadState::Ready {
-            "Loading saved appearance…".to_owned()
-        } else if state.previewing {
-            format!("Preview · Active theme: {active}")
-        } else {
-            "Active theme".to_owned()
-        };
-        let caption = if state.displayed().studio {
-            "Studio Mode keeps your theme and wallpaper behind a neutral canvas."
-        } else if state.selected_picture().is_none()
-            && state
-                .latest_revision()
-                .and_then(|r| r.choice().wallpaper_info())
-                .is_some_and(|info| info.origin != appearance::WallpaperOrigin::Bundled)
-        {
-            "Your picture stays in place until you choose a wallpaper."
-        } else {
-            "Preview here. Save to apply across the desktop."
-        };
         div()
             .flex()
             .flex_col()
             .gap_3()
-            .child(
-                div()
-                    .flex()
-                    .gap_3()
-                    .items_center()
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_size(px(24.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .id("active-design")
-                            .role(Role::Status)
-                            .aria_label(if state.read == super::ReadState::Ready && !state.load_error {
-                                format!("Active theme: {active}")
-                            } else {
-                                status.clone()
-                            })
-                            .max_w(px(270.))
-                            .truncate()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(status),
-                    ),
-            )
+            .child(self.inspector(p, window, cx))
             .child(self.choices(Row::Theme, p, window, cx))
             .child(self.choices(Row::Wallpaper, p, window, cx))
-            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(caption))
     }
 }

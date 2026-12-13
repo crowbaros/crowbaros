@@ -3,6 +3,7 @@
 
 mod catalog;
 mod gallery;
+mod inspector;
 
 use crate::Settings;
 use crate::pages::common::{tab_focus, toggled};
@@ -503,6 +504,7 @@ impl AppearanceState {
 pub(crate) struct AppearancePage {
     pub(crate) state: AppearanceState,
     gallery: gallery::Gallery,
+    inspector: inspector::Inspector,
     studio_handle: FocusHandle,
     reduced_motion_handle: FocusHandle,
 }
@@ -523,11 +525,17 @@ struct ToggleRowSpec<'a> {
 }
 
 impl AppearancePage {
-    pub(crate) fn new(paths: AppearancePaths, window: &mut Window, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(
+        paths: AppearancePaths,
+        start_app: crate::pages::AppStarter,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) -> Self {
         let state = AppearanceState::new(paths, theme::LiveTheme::initial(), ReadState::Loading);
         Self {
             state,
             gallery: gallery::Gallery::new(window, cx),
+            inspector: inspector::Inspector::new(start_app, cx),
             studio_handle: tab_focus(cx),
             reduced_motion_handle: tab_focus(cx),
         }
@@ -639,7 +647,7 @@ impl AppearancePage {
 
 impl SettingsPage for AppearancePage {
     fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        self.dismiss_search(window, cx)
+        self.dismiss_details(cx) || self.dismiss_search(window, cx)
     }
 
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {

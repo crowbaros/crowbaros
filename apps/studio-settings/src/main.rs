@@ -31,7 +31,19 @@ use pages::{Backends, FooterMode, PageId, Pages, SettingsPage};
 
 actions!(
     studio,
-    [Next, Previous, Save, Undo, Reload, Quit, CancelClose, SearchThemes]
+    [
+        Next,
+        Previous,
+        Save,
+        Undo,
+        Reload,
+        Quit,
+        CancelClose,
+        SearchThemes,
+        InspectTheme,
+        ResetTheme,
+        OpenStudio
+    ]
 );
 
 pub(crate) struct Settings {
@@ -396,6 +408,21 @@ impl Render for Settings {
                     this.pages.appearance.focus_search(window, cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &InspectTheme, _, cx| {
+                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                    this.pages.appearance.inspect(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ResetTheme, _, cx| {
+                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                    this.pages.appearance.reset_theme(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenStudio, _, cx| {
+                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                    this.pages.appearance.open_studio(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Next, w, cx| {
                 w.focus_next(cx);
                 cx.notify();
@@ -509,6 +536,9 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("tab", Next, Some("StudioSettings")),
         KeyBinding::new("shift-tab", Previous, Some("StudioSettings")),
         KeyBinding::new("ctrl-f", SearchThemes, Some("StudioSettings")),
+        KeyBinding::new("ctrl-i", InspectTheme, Some("StudioSettings")),
+        KeyBinding::new("alt-r", ResetTheme, Some("StudioSettings")),
+        KeyBinding::new("ctrl-shift-e", OpenStudio, Some("StudioSettings")),
         KeyBinding::new("ctrl-s", Save, Some("StudioSettings")),
         KeyBinding::new("ctrl-z", Undo, Some("StudioSettings")),
         KeyBinding::new("ctrl-q", Quit, Some("StudioSettings")),

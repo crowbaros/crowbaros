@@ -32,7 +32,81 @@ pub(super) fn ordered(mut catalog: Vec<Design>) -> Vec<Design> {
     ordered
 }
 
+pub(super) fn origin(design: &Design) -> &'static str {
+    if !design.builtin {
+        "Personal"
+    } else if design.root_dir.is_some() {
+        "Installed"
+    } else {
+        "Built-in"
+    }
+}
+
 impl AppearanceState {
+    pub(super) fn design_name(&self, design: &Design) -> String {
+        if self
+            .catalog
+            .iter()
+            .any(|entry| entry.name == design.name && entry != design)
+        {
+            format!("{} ({} · {})", design.name, origin(design), design.id)
+        } else {
+            design.name.clone()
+        }
+    }
+
+    pub(super) fn saved_name(&self) -> String {
+        self.latest_revision()
+            .and_then(|rev| self.catalog.iter().find(|entry| rev.choice().matches_theme(entry)))
+            .map_or_else(|| self.live_theme.name.clone(), |entry| self.design_name(entry))
+    }
+
+    pub(super) fn photo_lock(&self) -> bool {
+        self.latest_revision()
+            .and_then(|revision| revision.choice().wallpaper_info())
+            .is_some_and(|info| info.origin != appearance::WallpaperOrigin::Bundled)
+    }
+
+    pub(super) fn can_reset(&self) -> bool {
+        !self.in_flight()
+            && !self.load_error
+            && self.chosen_design().is_some_and(|design| self.catalog.contains(design))
+    }
+
+    pub(super) fn reset_selection(&mut self) -> bool {
+        let Some(theme) = self.chosen_design().filter(|_| self.can_reset()).cloned() else {
+            return false;
+        };
+        let locked = self.photo_lock();
+        let first = theme.backgrounds.first();
+        let at_default = self
+            .revision
+            .as_ref()
+            .is_some_and(|base| base.choice().matches_theme(&theme))
+            && self.latest_revision().is_some_and(|current| {
+                current.choice().matches_theme(&theme)
+                    && (locked || current.selected_background() == first.map(String::as_str))
+            });
+        self.catalog_draft = None;
+        self.draft.theme = self.baseline().theme;
+        self.draft.wallpaper = self.baseline().wallpaper;
+        self.selection.theme = false;
+        self.selection.wallpaper = false;
+        if !at_default {
+            if let Some(preset) = preset(&theme) {
+                self.select_theme(preset);
+                if !locked && first.is_some() {
+                    self.choose_picture(0, None);
+                }
+            } else {
+                let background = if locked { None } else { first.cloned() };
+                self.stage_design(theme, background, None);
+            }
+        }
+        self.mark_changed();
+        true
+    }
+
     pub(super) fn chosen_design(&self) -> Option<&Design> {
         if let Some(choice) = &self.catalog_draft {
             return Some(&choice.theme);
@@ -80,11 +154,7 @@ impl AppearanceState {
         if self.chosen_design() == Some(&theme) {
             return false;
         }
-        let personal = self
-            .latest_revision()
-            .and_then(|rev| rev.choice().wallpaper_info())
-            .is_some_and(|info| info.origin != appearance::WallpaperOrigin::Bundled);
-        let background = if personal {
+        let background = if self.photo_lock() {
             None
         } else {
             self.latest_revision()
