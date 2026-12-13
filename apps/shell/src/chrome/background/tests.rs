@@ -386,6 +386,12 @@ fn a_studio_theme_hides_the_fallback_before_preferences_arrive(cx: &mut TestAppC
     .unwrap();
 }
 
+fn connected_model(cx: &mut TestAppContext) -> gpui::Entity<crate::model::Model> {
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| m.snapshot.connected = true);
+    model
+}
+
 fn picture(n: u8, theme: crate::theme::Theme) -> crate::theme_catalog::Update {
     use crowbar_theme::ActiveTheme;
     let mut update = ember("open-vein.webp", &format!("{n:02x}").repeat(16));
@@ -419,7 +425,7 @@ fn settled_choices_fade_the_picture_with_one_readable_palette_and_then_sleep(cx:
         apply_appearance,
         theme::{Palette, Theme},
     };
-    let model = test_model(LauncherClient::default(), cx);
+    let model = connected_model(cx);
     let first = picture(1, Theme::Dark);
     let before = first.image.as_ref().unwrap().image.clone();
     cx.update(|cx| {
@@ -458,7 +464,7 @@ fn settled_choices_fade_the_picture_with_one_readable_palette_and_then_sleep(cx:
 }
 
 fn moving_desktop(cx: &mut TestAppContext) -> (gpui::Entity<crate::model::Model>, WindowHandle<Background>) {
-    let model = test_model(LauncherClient::default(), cx);
+    let model = connected_model(cx);
     cx.update(|cx| {
         crate::apply_appearance(&model, picture(1, crate::theme::Theme::Dark), cx);
         open_backgrounds(&model, cx);
@@ -666,7 +672,7 @@ fn reduced_motion_studio_and_missing_pixels_apply_immediately(cx: &mut TestAppCo
 #[gpui::test]
 fn native_artwork_releases_the_previous_frame_before_resuming_at_output_size(cx: &mut TestAppContext) {
     use crate::{apply_appearance, wallpaper::native::Native};
-    let model = test_model(LauncherClient::default(), cx);
+    let model = connected_model(cx);
     model.update(cx, |m, _| m.native = Native::default());
     let id = DisplayId::new(1);
     let size = pixels(144, 90);
@@ -711,7 +717,7 @@ fn native_artwork_releases_the_previous_frame_before_resuming_at_output_size(cx:
 #[gpui::test]
 fn nightwatch_fades_the_exposed_ground_only_to_the_left_of_its_artwork(cx: &mut TestAppContext) {
     use crate::{apply_appearance, theme::Wallpaper, theme_catalog};
-    let model = test_model(LauncherClient::default(), cx);
+    let model = connected_model(cx);
     let id = DisplayId::new(1);
     let bounds = Bounds::new(point(px(0.), px(0.)), size(px(320.), px(90.)));
     cx.simulate_display_geometry_change(id, bounds, Some(pixels(320, 90)));
@@ -776,7 +782,63 @@ fn the_last_picture_is_released_on_a_disconnected_or_locked_snapshot(cx: &mut Te
             handle_events(&model, vec![Event::Snapshot(snapshot)], cx);
         });
         assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
-        cx.update(|cx| handle_events(&model, vec![Event::Lock(false)], cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.update(|cx| crate::apply_appearance(&model, picture(3, crate::theme::Theme::Dark), cx));
+        assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
+        draw(layer, cx);
+        assert_eq!(draw(layer, cx), 0);
+        let reconnected = Snapshot {
+            connected: true,
+            ..Snapshot::default()
+        };
+        cx.update(|cx| handle_events(&model, vec![Event::Snapshot(reconnected)], cx));
+        assert_eq!(draw(layer, cx), 0);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.update(|cx| crate::apply_appearance(&model, picture(4, crate::theme::Theme::Light), cx));
+        assert_eq!(draw(layer, cx), 1);
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
         layer.update(cx, |_, w, _| w.remove_window()).unwrap();
+    }
+}
+
+#[gpui::test]
+fn a_transparent_png_cannot_reveal_the_next_picture_through_a_fade(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, theme::Theme, wallpaper::CustomWallpaper};
+    use crowbar_theme::{images, wallpaper::Origin};
+    let (model, layer) = moving_desktop(cx);
+    for (n, alpha) in [(2, 0), (4, 128), (6, 254), (8, 255)] {
+        let mut source = image::RgbaImage::from_pixel(2, 1, image::Rgba([10, 20, 30, 255]));
+        source.get_pixel_mut(1, 0)[3] = alpha;
+        let mut png = std::io::Cursor::new(Vec::new());
+        source.write_to(&mut png, image::ImageFormat::Png).unwrap();
+        let rgba = images::wallpaper_pixels(png.into_inner()).unwrap();
+        assert_eq!(rgba, source);
+        let mut photo = picture(n, Theme::Dark);
+        let info = photo.saved.wallpaper.as_mut().unwrap();
+        info.width = 2;
+        info.origin = Origin::Personal;
+        photo.image = CustomWallpaper {
+            info: info.clone(),
+            original: None,
+            rgba: rgba.into_raw(),
+        }
+        .into_render_image();
+        let old = photo.image.as_ref().unwrap().image.clone();
+        cx.update(|cx| apply_appearance(&model, photo, cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
+        draw(layer, cx);
+        assert!(displayed(layer, &old, cx));
+        let next = picture(n + 1, Theme::Light);
+        let current = next.image.as_ref().unwrap().image.clone();
+        cx.update(|cx| apply_appearance(&model, next, cx));
+        let opaque = alpha == 255;
+        assert_eq!(model.read_with(cx, |m, _| m.motion.fading.is_some()), opaque);
+        assert_eq!(draw(layer, cx), usize::from(opaque));
+        assert_eq!(displayed(layer, &old, cx), opaque);
+        assert!(displayed(layer, &current, cx));
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.run_until_parked();
     }
 }

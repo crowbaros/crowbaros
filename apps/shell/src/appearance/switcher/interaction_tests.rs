@@ -125,6 +125,7 @@ impl Switcher {
             }
         });
         let model = test_model(LauncherClient::with_socket(path), cx);
+        model.update(cx, |m, _| m.snapshot.connected = true);
         let mut current = theme_catalog::fallback(false, None);
         current.saved.revision = 3;
         current.saved.catalog.active_in_catalog = true;

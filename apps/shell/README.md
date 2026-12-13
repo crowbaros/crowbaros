@@ -869,11 +869,14 @@ off, a settled change fades the previous wallpaper over the new one for
 240 ms. All shell text and surface colors switch together as the fade
 starts. A palette change that keeps the same picture needs no fade.
 
-Rapid arrow presses, a return from a preview, recovery and Studio Mode
-take effect immediately. Changing the picture again ends the previous
-fade. Locking the desktop or enabling reduced motion releases the old
-frames. An output without an exact backing size shows the current picture
-directly. A new output never inherits another screen's transition.
+Rapid arrow presses, a return from a preview, the shell recovery shortcut
+and Studio Mode take effect immediately. An outgoing picture with transparent
+pixels also switches immediately so the next picture cannot show through.
+Changing the picture again ends the previous fade. Locking the desktop,
+losing the compositor or enabling reduced motion releases the old frames
+and prevents another fade while that condition lasts. An output without
+an exact backing size shows the current picture directly. A new output
+never inherits another screen's transition.
 
 Only participating wallpaper layers request animation frames. The
 [native painter](#native-wallpapers) resumes after the shell releases

@@ -23,16 +23,19 @@ pub(crate) struct RenderedWallpaper {
     pub(crate) info: Info,
     pub(crate) original: Option<OriginalArtwork>,
     pub(crate) image: std::sync::Arc<gpui::RenderImage>,
+    pub(crate) opaque: bool,
 }
 
 impl CustomWallpaper {
     /// Converts validated RGBA pixels into a GPUI `RenderImage` (BGRA byte order).
     pub(crate) fn into_render_image(self) -> Option<RenderedWallpaper> {
+        let opaque = self.rgba.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == u8::MAX);
         let image = crowbar_ui::render_image_from_rgba(self.info.width, self.info.height, self.rgba)?;
         Some(RenderedWallpaper {
             info: self.info,
             original: self.original,
             image,
+            opaque,
         })
     }
 }

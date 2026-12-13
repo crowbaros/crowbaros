@@ -235,8 +235,11 @@ of the new palette together. Each participating output holds its old
 picture over the new one at decreasing opacity. A deadline releases the
 old frames even without a redraw. Native painting resumes within the
 existing frame budget. A newer choice retires the outgoing frames.
-Rapid browsing, reduced motion, trial cancellation, recovery, lock,
-Studio Mode and outputs without an exact backing size skip the fade.
+Rapid browsing, reduced motion, trial cancellation, the shell recovery
+shortcut, lock, compositor disconnection, Studio Mode and outputs without
+an exact backing size skip the fade. The wallpaper worker checks opacity
+once per transfer. If any outgoing pixel is translucent or transparent,
+the shell switches directly to the new picture.
 
 **Preview.** The [launcher](../../base/launcher/README.md#desktop-previews)
 keeps one temporary overlay per desktop. It verifies the caller, reserves

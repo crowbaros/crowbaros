@@ -95,6 +95,7 @@ pub(crate) fn transition(
         || saved.preferences.reduced_motion
         || cx.reduce_motion()
         || m.lock.is_some()
+        || !m.snapshot.connected
         || m.snapshot.locked
         || returning
         || native::in_studio(Some(&saved.catalog), saved.preferences.studio)
@@ -107,7 +108,7 @@ pub(crate) fn transition(
         return;
     }
     let start = cx.background_executor().now();
-    if !m.motion.settled(start) || !switched || immediate {
+    if !m.motion.settled(start) || !switched || immediate || m.wallpaper.as_ref().is_some_and(|old| !old.opaque) {
         return;
     }
     if let Some(view) = m.popover::<ThemeSwitcher>().and_then(|w| w.read(cx).ok())
