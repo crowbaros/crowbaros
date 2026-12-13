@@ -237,9 +237,14 @@ old frames even without a redraw. Native painting resumes within the
 existing frame budget. A newer choice retires the outgoing frames.
 Rapid browsing, reduced motion, trial cancellation, the shell recovery
 shortcut, lock, compositor disconnection, Studio Mode and outputs without
-an exact backing size skip the fade. The wallpaper worker checks opacity
-once per transfer. If any outgoing pixel is translucent or transparent,
-the shell switches directly to the new picture.
+an exact backing size skip the fade. The shell checks opacity once per
+decoded wallpaper from the launcher. If any outgoing pixel is translucent
+or transparent, the shell switches directly to the new picture.
+
+Each layer records the image it drew. Only a matching image can fade out
+on that layer. Built-in pictures load through GPUI. A fade requires both
+images to be ready and holds the decoded outgoing image for its duration.
+A late decode can refresh a layer, which always draws the current choice.
 
 **Preview.** The [launcher](../../base/launcher/README.md#desktop-previews)
 keeps one temporary overlay per desktop. It verifies the caller, reserves

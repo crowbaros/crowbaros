@@ -1077,10 +1077,23 @@ fn an_external_pin_cannot_replace_wallpaper_focus_with_follow(cx: &mut TestAppCo
     }
 }
 
+fn open_ready_backgrounds(ui: &Switcher, cx: &mut TestAppContext) {
+    let resource = crate::ui::asset(crate::theme::Wallpaper::Nightwatch.asset_name()).into();
+    cx.update(|cx| {
+        crate::chrome::open_backgrounds(&ui.model, cx);
+        cx.fetch_asset::<gpui::ImgResourceLoader>(&resource);
+    });
+    cx.run_until_parked();
+    assert!(
+        cx.update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource))
+            .is_some_and(|image| image.is_ok())
+    );
+}
+
 #[gpui::test]
 fn a_cancelled_arrow_burst_cannot_suppress_a_later_preview_elsewhere(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
-    cx.update(|cx| crate::chrome::open_backgrounds(&ui.model, cx));
+    open_ready_backgrounds(&ui, cx);
     ui.keys("right right escape");
     assert!(ui.trials().is_empty());
     assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
@@ -1090,7 +1103,7 @@ fn a_cancelled_arrow_burst_cannot_suppress_a_later_preview_elsewhere(cx: &mut Te
 #[gpui::test]
 fn a_refused_arrow_burst_cannot_suppress_a_later_preview_elsewhere(cx: &mut TestAppContext) {
     let mut ui = Switcher::fixture(false, Reply::Refuse, cx);
-    cx.update(|cx| crate::chrome::open_backgrounds(&ui.model, cx));
+    open_ready_backgrounds(&ui, cx);
     ui.keys("right right");
     assert_eq!(ui.trials().len(), 1);
     expect_settled_preview(&ui, cx);
@@ -1101,7 +1114,7 @@ fn expect_settled_preview(ui: &Switcher, cx: &mut TestAppContext) {
     let mut studio = theme_catalog::fallback(false, None);
     studio.saved.revision = 3;
     studio.saved.trial_sequence = Some(4);
-    studio.saved.preferences.wallpaper = crate::theme::Wallpaper::QuietSignal;
+    studio.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
     cx.update(|cx| crate::apply_appearance(&ui.model, studio, cx));
     assert!(ui.model.read_with(cx, |m, _| m.motion.fading.is_some()));
 }
@@ -1109,7 +1122,7 @@ fn expect_settled_preview(ui: &Switcher, cx: &mut TestAppContext) {
 #[gpui::test]
 fn coalesced_arrows_skip_motion_even_when_the_last_picture_takes_time(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
-    cx.update(|cx| crate::chrome::open_backgrounds(&ui.model, cx));
+    open_ready_backgrounds(&ui, cx);
     ui.keys("right right");
     assert_eq!(ui.trials().len(), 1);
     assert_eq!(ui.trials()[0]["id"], "nord");

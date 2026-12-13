@@ -872,6 +872,8 @@ starts. A palette change that keeps the same picture needs no fade.
 Rapid arrow presses, a return from a preview, the shell recovery shortcut
 and Studio Mode take effect immediately. An outgoing picture with transparent
 pixels also switches immediately so the next picture cannot show through.
+A display only fades a picture it has drawn. If the next built-in picture
+is still loading, the shell shows it directly when ready.
 Changing the picture again ends the previous fade. Locking the desktop,
 losing the compositor or enabling reduced motion releases the old frames
 and prevents another fade while that condition lasts. An output without

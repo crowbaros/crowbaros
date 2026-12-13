@@ -15,11 +15,23 @@ pub(crate) struct Motion {
     pub(crate) fading: Option<Outgoing>,
 }
 
+pub(crate) enum Picture {
+    Builtin(Wallpaper, Arc<RenderImage>),
+    Supplied(Arc<RenderImage>),
+}
+
+impl Picture {
+    pub(crate) fn image(&self) -> &Arc<RenderImage> {
+        match self {
+            Self::Builtin(_, image) | Self::Supplied(image) => image,
+        }
+    }
+}
+
 pub(crate) struct Outgoing {
     pub(crate) start: Instant,
     pub(crate) layers: Vec<(AnyWindowHandle, Size<DevicePixels>)>,
-    pub(crate) wallpaper: Wallpaper,
-    pub(crate) picture: Option<Arc<RenderImage>>,
+    pub(crate) picture: Picture,
     pub(crate) native: Vec<Arc<RenderImage>>,
     pub(crate) _release: Task<()>,
 }
@@ -42,7 +54,10 @@ impl Motion {
         let Some(fade) = self.fading.take() else {
             return Vec::new();
         };
-        for image in fade.picture.into_iter().chain(fade.native) {
+        if let Picture::Supplied(image) = fade.picture {
+            cx.drop_image(image, None);
+        }
+        for image in fade.native {
             cx.drop_image(image, None);
         }
         fade.layers

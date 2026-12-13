@@ -11,7 +11,7 @@ use crate::{
     lock,
     model::{
         Model,
-        motion::{FADE, Outgoing},
+        motion::{FADE, Outgoing, Picture},
     },
     theme,
     ui::{asset, layer},
@@ -44,6 +44,7 @@ fn sync_backgrounds(model: &Entity<Model>, cx: &mut App) {
             };
             if background.physical_size != pixels {
                 background.physical_size = pixels;
+                background.shown = None;
                 background.exact = window.set_layer_pixel_size(native::supported_size(pixels).then_some(pixels));
                 cx.notify();
             }
@@ -57,6 +58,7 @@ fn sync_backgrounds(model: &Entity<Model>, cx: &mut App) {
                 display_id,
                 physical_size,
                 exact,
+                shown: None,
                 frame_pending: false,
             })
         }) {
@@ -66,14 +68,16 @@ fn sync_backgrounds(model: &Entity<Model>, cx: &mut App) {
     sync_native(model, cx);
 }
 
-fn exact_layers(cx: &App) -> Vec<(AnyWindowHandle, Size<DevicePixels>)> {
-    cx.windows()
-        .into_iter()
-        .filter_map(|handle| {
-            let layer = handle.downcast::<Background>()?.read(cx).ok()?;
-            layer.exact.then_some((handle, layer.physical_size))
-        })
-        .collect()
+fn exact_layers(cx: &App) -> impl Iterator<Item = (AnyWindowHandle, &Background)> {
+    cx.windows().into_iter().filter_map(move |handle| {
+        let layer = handle.downcast::<Background>()?.read(cx).ok()?;
+        layer.exact.then_some((handle, layer))
+    })
+}
+
+fn builtin(wallpaper: theme::Wallpaper, cx: &mut App) -> Option<Arc<RenderImage>> {
+    cx.fetch_asset::<ImgResourceLoader>(&asset(wallpaper.asset_name()).into())?
+        .ok()
 }
 
 pub(crate) fn transition(
@@ -116,8 +120,23 @@ pub(crate) fn transition(
     {
         return;
     }
-    let layers = exact_layers(cx);
-    if layers.is_empty() {
+    let old = match &m.wallpaper {
+        Some(old) => Picture::Supplied(old.image.clone()),
+        None => {
+            let Some(image) = builtin(m.preferences.wallpaper, cx) else {
+                return;
+            };
+            Picture::Builtin(m.preferences.wallpaper, image)
+        }
+    };
+    let layers: Vec<_> = exact_layers(cx)
+        .filter_map(|(handle, layer)| {
+            let size = layer.physical_size;
+            let image = m.native.image(size);
+            (layer.shown == Some(image.as_ref().unwrap_or_else(|| old.image()).id)).then_some((handle, size))
+        })
+        .collect();
+    if layers.is_empty() || (picture.is_none() && builtin(saved.preferences.wallpaper, cx).is_none()) {
         return;
     }
     let timer = cx.background_executor().timer(FADE);
@@ -126,11 +145,11 @@ pub(crate) fn transition(
         let Some(model) = weak.upgrade() else { return };
         cx.update(|cx| finish_transition(&model, cx));
     });
+    m.wallpaper = None;
     m.motion.fading = Some(Outgoing {
         layers,
         start,
-        wallpaper: m.preferences.wallpaper,
-        picture: m.wallpaper.take().map(|old| old.image),
+        picture: old,
         native: m.native.sync(None, []),
         _release: release,
     });
@@ -155,7 +174,9 @@ pub(crate) fn finish_transition(model: &Entity<Model>, cx: &mut App) {
 
 pub(crate) fn sync_native(model: &Entity<Model>, cx: &mut App) {
     let evicted = model.update(cx, |m, cx| {
-        let layers = exact_layers(cx);
+        let layers: Vec<_> = exact_layers(cx)
+            .map(|(handle, layer)| (handle, layer.physical_size))
+            .collect();
         if let Some(fade) = &mut m.motion.fading {
             fade.layers.retain(|layer| layers.contains(layer));
             if fade.layers.is_empty() {
@@ -235,25 +256,18 @@ struct Background {
     display_id: DisplayId,
     physical_size: Size<DevicePixels>,
     exact: bool,
+    shown: Option<ImageId>,
     frame_pending: bool,
 }
 
-fn artwork(
-    fallback: &'static str,
-    ordinary: Option<Arc<RenderImage>>,
-    exact: Option<Arc<RenderImage>>,
-    window: &Window,
-) -> Div {
+fn artwork(picture: &Picture, exact: Option<Arc<RenderImage>>, window: &Window) -> Div {
     let layer = div().absolute().inset_0();
     if let Some(image) = exact {
         return layer.child(img(image).size_full().object_fit(ObjectFit::Fill));
     }
-    if let Some(image) = ordinary {
-        return layer.child(img(image).size_full().object_fit(ObjectFit::Cover));
-    }
-    let image = img(asset(fallback));
+    let image = img(picture.image().clone());
     let vp = window.viewport_size();
-    if fallback == theme::Wallpaper::Nightwatch.asset_name()
+    if matches!(picture, Picture::Builtin(theme::Wallpaper::Nightwatch, _))
         && let Some((width, height)) = lock::nightwatch_size(vp.width.into(), vp.height.into())
     {
         return layer
@@ -284,17 +298,25 @@ fn artwork(
 impl Render for Background {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
+        self.shown = None;
         let Some(fallback) = background_asset(&m.preferences, m.themes.as_ref()) else {
             return div().size_full().bg(rgb(m.palette().canvas));
         };
+        let desktop = div().relative().size_full().overflow_hidden().bg(rgb(lock::LOCK_VOID));
+        let picture = match &m.wallpaper {
+            Some(current) => Picture::Supplied(current.image.clone()),
+            None => {
+                let wallpaper = m.preferences.wallpaper;
+                let Some(Ok(image)) = window.use_asset::<ImgResourceLoader>(&asset(fallback).into(), cx) else {
+                    return desktop;
+                };
+                Picture::Builtin(wallpaper, image)
+            }
+        };
+        let m = self.model.read(cx);
         let native = self.exact.then(|| m.native.image(self.physical_size)).flatten();
-        let current = artwork(fallback, m.wallpaper.as_ref().map(|p| p.image.clone()), native, window);
-        let desktop = div()
-            .relative()
-            .size_full()
-            .overflow_hidden()
-            .bg(rgb(lock::LOCK_VOID))
-            .child(current);
+        self.shown = Some(native.as_ref().unwrap_or_else(|| picture.image()).id);
+        let desktop = desktop.child(artwork(&picture, native, window));
         if cx.reduce_motion() && m.motion.fading.is_some() {
             let model = self.model.clone();
             cx.defer(move |cx| finish_transition(&model, cx));
@@ -303,6 +325,7 @@ impl Render for Background {
         let now = cx.background_executor().now();
         if self.exact
             && m.lock.is_none()
+            && m.snapshot.connected
             && !m.snapshot.locked
             && let Some(previous) = &m.motion.fading
             && previous.layers.contains(&(window.window_handle(), self.physical_size))
@@ -314,12 +337,7 @@ impl Render for Background {
                 .iter()
                 .find(|frame| frame.size(0) == self.physical_size)
                 .cloned();
-            let outgoing = artwork(
-                previous.wallpaper.asset_name(),
-                previous.picture.clone(),
-                native,
-                window,
-            );
+            let outgoing = artwork(&previous.picture, native, window);
             if !self.frame_pending {
                 self.frame_pending = true;
                 cx.on_next_frame(window, |layer, _, cx| {

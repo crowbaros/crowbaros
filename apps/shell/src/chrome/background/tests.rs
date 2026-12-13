@@ -689,6 +689,13 @@ fn native_artwork_releases_the_previous_frame_before_resuming_at_output_size(cx:
     cx.run_until_parked();
     let native = |cx: &TestAppContext| model.read_with(cx, |m, _| m.native.image(size));
     let original = native(cx).unwrap();
+    assert!(
+        original
+            .as_bytes(0)
+            .unwrap()
+            .chunks_exact(4)
+            .all(|pixel| pixel[3] == u8::MAX)
+    );
     assert_eq!(draw(layer, cx), 0);
     assert!(displayed(layer, &original, cx));
     let mut next = ember("open-vein.webp", &"b2".repeat(16));
@@ -730,7 +737,10 @@ fn nightwatch_fades_the_exposed_ground_only_to_the_left_of_its_artwork(cx: &mut 
     });
     let layer = backgrounds(cx)[&id];
     cx.simulate_window_resize(layer.into(), bounds.size);
-    draw(layer, cx);
+    cx.run_until_parked();
+    assert_eq!(draw(layer, cx), 0);
+    let ready = cx.update(|cx| super::builtin(Wallpaper::Nightwatch, cx)).unwrap();
+    assert!(displayed(layer, &ready, cx));
     cx.executor().advance_clock(Duration::from_secs(1));
     cx.update(|cx| apply_appearance(&model, picture(2, crate::theme::Theme::Light), cx));
     cx.executor().advance_clock(Duration::from_millis(120));
@@ -754,8 +764,13 @@ fn unavailable_art_ends_a_fade_even_when_the_fallback_picture_is_already_current
     let old = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
     let mut builtin = theme_catalog::fallback(false, None);
     builtin.saved.revision = 2;
+    let wallpaper = builtin.saved.preferences.wallpaper;
+    cx.update(|cx| super::builtin(wallpaper, cx));
+    cx.run_until_parked();
+    let ready = cx.update(|cx| super::builtin(wallpaper, cx)).unwrap();
     cx.update(|cx| apply_appearance(&model, builtin.clone(), cx));
     assert_eq!(draw(layer, cx), 1);
+    assert!(displayed(layer, &ready, cx));
     builtin.saved.revision = 3;
     builtin.saved.wallpaper = picture(3, Theme::Dark).saved.wallpaper;
     cx.update(|cx| apply_appearance(&model, builtin, cx));
@@ -841,4 +856,80 @@ fn a_transparent_png_cannot_reveal_the_next_picture_through_a_fade(cx: &mut Test
         cx.executor().advance_clock(Duration::from_secs(1));
         cx.run_until_parked();
     }
+}
+
+#[gpui::test]
+fn decoding_an_earlier_builtin_after_replacement_never_paints_it_over_the_new_picture(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, theme::Theme, theme_catalog, ui::asset};
+    let model = connected_model(cx);
+    let mut first = theme_catalog::fallback(false, None);
+    first.saved.revision = 1;
+    let resource = asset(first.saved.preferences.wallpaper.asset_name()).into();
+    cx.update(|cx| apply_appearance(&model, first, cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.update(|cx| open_backgrounds(&model, cx));
+    let layer = backgrounds(cx)[&DisplayId::new(1)];
+    cx.simulate_window_resize(layer.into(), size(px(80.), px(60.)));
+    draw(layer, cx);
+    assert!(
+        cx.update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource))
+            .is_none()
+    );
+    let next = picture(2, Theme::Light);
+    let latest = next.image.as_ref().unwrap().image.clone();
+    cx.update(|cx| apply_appearance(&model, next, cx));
+    cx.run_until_parked();
+    let late = cx
+        .update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource))
+        .unwrap()
+        .unwrap();
+    let requested = draw(layer, cx);
+    assert!(displayed(layer, &latest, cx));
+    assert!(!displayed(layer, &late, cx));
+    assert_eq!(requested, 0);
+    assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
+}
+
+#[gpui::test]
+fn a_cold_builtin_target_never_fades_toward_a_blank_layer(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, theme_catalog, ui::asset};
+    let (model, layer) = moving_desktop(cx);
+    let mut next = theme_catalog::fallback(false, None);
+    next.saved.revision = 2;
+    let resource = asset(next.saved.preferences.wallpaper.asset_name()).into();
+    assert!(!cx.read(|cx| cx.has_asset::<gpui::ImgResourceLoader>(&resource)));
+    cx.update(|cx| apply_appearance(&model, next, cx));
+    assert_eq!(draw(layer, cx), 0);
+    cx.run_until_parked();
+    let ready = cx
+        .update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource))
+        .unwrap()
+        .unwrap();
+    assert_eq!(draw(layer, cx), 0);
+    assert!(displayed(layer, &ready, cx));
+    assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
+}
+
+#[gpui::test]
+fn a_builtin_ready_between_draws_cannot_first_appear_during_a_fade(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, theme::Theme, theme_catalog, ui::asset};
+    let (model, layer) = moving_desktop(cx);
+    let mut first = theme_catalog::fallback(true, None);
+    first.saved.revision = 2;
+    let resource = asset(first.saved.preferences.wallpaper.asset_name()).into();
+    cx.update(|cx| {
+        apply_appearance(&model, first, cx);
+        assert!(cx.fetch_asset::<gpui::ImgResourceLoader>(&resource).is_none());
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let ready = cx
+        .update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource))
+        .unwrap()
+        .unwrap();
+    assert!(!displayed(layer, &ready, cx), "no draw between the two updates");
+    cx.update(|cx| apply_appearance(&model, picture(3, Theme::Light), cx));
+    let requested = draw(layer, cx);
+    assert!(!displayed(layer, &ready, cx), "the fade introduced an unseen picture");
+    assert_eq!(requested, 0);
 }

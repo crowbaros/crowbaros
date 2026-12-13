@@ -175,7 +175,11 @@ impl ThemeSwitcher {
         if let Some(pending) = &self.pending {
             let choice = &pending.choice;
             let active = &saved.catalog.active;
-            return self.browser.themes[choice.index].id == active.theme_id
+            return self
+                .browser
+                .themes
+                .get(choice.index)
+                .is_some_and(|theme| theme.id == active.theme_id)
                 && (choice.background.is_none() || choice.background == active.background);
         }
         self.live
