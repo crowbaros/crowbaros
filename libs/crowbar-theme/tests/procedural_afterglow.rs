@@ -21,7 +21,10 @@ fn draw(file: &str, width: u32, height: u32) -> Vec<u8> {
         panic!("could not draw {file} at {width} × {height}");
     };
     assert_eq!(pixels.len(), (width * height * 4) as usize);
-    assert!(pixels.chunks_exact(4).all(|pixel| pixel[3] == 255), "{file} opacity");
+    assert!(
+        pixels.as_chunks::<4>().0.iter().all(|pixel| pixel[3] == 255),
+        "{file} opacity"
+    );
     pixels
 }
 
@@ -125,7 +128,7 @@ fn wide_and_tall_displays_keep_the_center_of_the_scene_with_fresh_grain() {
         for (width, height) in [(320, 90), (100, 180)] {
             let crop = draw(file, width, height);
             let mut difference = 0_u32;
-            for (i, pixel) in crop.chunks_exact(4).enumerate() {
+            for (i, pixel) in crop.as_chunks::<4>().0.iter().enumerate() {
                 let x = i as u32 % width + (320 - width) / 2;
                 let y = i as u32 / width + (180 - height) / 2;
                 let offset = ((y * 320 + x) * 4) as usize;
@@ -138,6 +141,14 @@ fn wide_and_tall_displays_keep_the_center_of_the_scene_with_fresh_grain() {
                 "{file} at {width} × {height} differed by {difference}"
             );
         }
+    }
+}
+
+#[test]
+fn subpixel_stars_keep_the_twilight_sky_dark() {
+    let vesper = draw("vesper.webp", 32, 18);
+    for pixel in &vesper.as_chunks::<4>().0[..32 * 4] {
+        assert!(pixel[..3].iter().all(|&channel| channel < 60), "{pixel:?}");
     }
 }
 
@@ -164,7 +175,21 @@ fn invalid_sizes_stop_before_work_and_narrow_displays_draw_every_study() {
 #[test]
 fn each_study_honors_cancellation_before_and_during_a_render() {
     for file in FILES {
-        for (width, height, stop) in [(MAX_EDGE, 2048, 1), (2048, MAX_EDGE, 1), (3840, 2160, 100)] {
+        let total = Cell::new(0);
+        assert!(
+            render("afterglow", file, 64, 36, &|| {
+                total.set(total.get() + 1);
+                false
+            })
+            .is_some()
+        );
+        assert!(total.get() >= 36);
+        for (width, height, stop) in [
+            (MAX_EDGE, 2048, 1),
+            (2048, MAX_EDGE, 1),
+            (3840, 2160, 100),
+            (64, 36, total.get() - 1),
+        ] {
             let checks = Cell::new(0);
             let cancelled = || {
                 checks.set(checks.get() + 1);

@@ -30,25 +30,45 @@ impl<'a> Study<'a> {
     }
 
     pub(super) fn noise(&mut self, scale: usize, octaves: usize, falloff: f64, stretch: f64) -> Option<Field<'a>> {
-        let frame = self.frame;
-        let mut layers = Vec::with_capacity(octaves);
-        for i in 0..octaves {
+        self.field((0..octaves).map(|i| {
             let rows = scale << i;
             let cols = ((rows as f64 * 16.0 / 9.0 / stretch).round_ties_even() as usize).max(2);
+            (cols, rows, falloff.powi(i as i32) as f32)
+        }))
+    }
+
+    pub(super) fn field(&mut self, layers: impl IntoIterator<Item = (usize, usize, f32)>) -> Option<Field<'a>> {
+        self.build_field(layers, false)
+    }
+
+    pub(super) fn field_with_origin(
+        &mut self,
+        layers: impl IntoIterator<Item = (usize, usize, f32)>,
+    ) -> Option<Field<'a>> {
+        self.build_field(layers, true)
+    }
+
+    fn build_field(&mut self, grids: impl IntoIterator<Item = (usize, usize, f32)>, origin: bool) -> Option<Field<'a>> {
+        let frame = self.frame;
+        let width = frame.width + usize::from(origin);
+        let grids = grids.into_iter();
+        let mut layers = Vec::new();
+        layers.try_reserve_exact(grids.size_hint().0).ok()?;
+        for (cols, rows, amplitude) in grids {
             let mut grid = Vec::new();
             grid.try_reserve_exact(rows * cols).ok()?;
             for _ in 0..rows {
                 frame.check()?;
                 grid.extend((0..cols).map(|_| self.rng.normal()));
             }
-            let x = Axis::new(frame, cols, frame.width, frame.full_width)?;
-            let y = Axis::new(frame, rows, frame.height, frame.full_height)?;
+            let x = Axis::new(frame, cols, frame.width, frame.full_width, origin)?;
+            let y = Axis::new(frame, rows, frame.height, frame.full_height, origin)?;
             layers.push(Octave {
-                amplitude: falloff.powi(i as i32) as f32,
+                amplitude,
                 grid,
                 cols,
-                cache: vec![0.0; frame.width * y.taps],
-                indices: vec![usize::MAX; y.taps],
+                cache: filled(width * y.taps, 0.0)?,
+                indices: filled(y.taps, usize::MAX)?,
                 x,
                 y,
             });
@@ -56,7 +76,7 @@ impl<'a> Study<'a> {
         Some(Field {
             frame,
             layers,
-            line: vec![0.0; frame.width],
+            line: filled(width, 0.0)?,
         })
     }
 
@@ -78,11 +98,18 @@ impl<'a> Study<'a> {
             self.frame.check()?;
             let cols = scale << i;
             let grid: Vec<_> = (0..cols).map(|_| self.rng.normal()).collect();
-            Axis::new(self.frame, cols, width, extent)?.sample(&grid, &mut line);
+            Axis::new(self.frame, cols, width, extent, false)?.sample(&grid, &mut line);
             add(&mut sum, &line, falloff.powi(i as i32) as f32);
         }
         Some(sum)
     }
+}
+
+pub(super) fn filled<T: Copy>(length: usize, value: T) -> Option<Vec<T>> {
+    let mut line = Vec::new();
+    line.try_reserve_exact(length).ok()?;
+    line.resize(length, value);
+    Some(line)
 }
 
 pub(super) struct Field<'a> {
@@ -145,18 +172,25 @@ struct Axis {
 }
 
 impl Axis {
-    fn new(frame: &Frame<'_>, samples: usize, length: usize, extent: f32) -> Option<Self> {
+    fn new(frame: &Frame<'_>, samples: usize, length: usize, extent: f32, origin: bool) -> Option<Self> {
         let spacing = samples as f64 / f64::from(extent);
         let footprint = spacing.max(1.0);
         let taps = ((4.0 * footprint).ceil() as usize).min(samples);
         let inset = (f64::from(extent) - length as f64) * 0.5;
-        let mut starts = Vec::with_capacity(length);
-        let mut weights = Vec::with_capacity(length * taps);
-        for i in 0..length {
+        let mut starts = Vec::new();
+        let mut weights = Vec::new();
+        let positions = origin
+            .then_some(0.0)
+            .into_iter()
+            .chain((0..length).map(|i| inset + i as f64));
+        let count = length + usize::from(origin);
+        starts.try_reserve_exact(count).ok()?;
+        weights.try_reserve_exact(count * taps).ok()?;
+        for (i, position) in positions.enumerate() {
             if i % 1024 == 0 {
                 frame.check()?;
             }
-            let center = (inset + i as f64 + 0.5) * spacing;
+            let center = (position + 0.5) * spacing;
             let start = ((center - 2.0 * footprint + 0.5) as usize).min(samples - taps);
             starts.push(start);
             let kernel = |n: usize| cubic((n as f64 + 0.5 - center) / footprint);
