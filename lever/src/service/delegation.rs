@@ -472,7 +472,7 @@ impl Service {
         let models: Vec<_> = self
             .customized_models_for(instance, catalog, false)
             .into_iter()
-            .filter(|m| !m.added)
+            .filter(|m| !m.added && (supported.is_empty() || factory::review_model(inst.kind, &m.id)))
             .map(|m| ReviewModel {
                 efforts: self.effort_levels(instance, &m.id).map(|levels| {
                     levels

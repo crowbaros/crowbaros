@@ -6,6 +6,7 @@ mod discoverer;
 mod jsonc;
 mod permissions;
 mod probe;
+pub(crate) mod review;
 #[cfg(test)]
 mod tests;
 
@@ -64,8 +65,11 @@ pub(crate) fn builtin_instance() -> HarnessInstanceConfig {
 
 fn spawn_opencode(
     config: &HarnessConfig,
-    options: HarnessLaunchOptions,
+    mut options: HarnessLaunchOptions,
 ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
+    if let Some(target) = options.review.take() {
+        return review::spawn(config, options, target);
+    }
     Ok(Box::new(AcpHarness::spawn_with_dialect(
         config,
         options,
@@ -155,7 +159,7 @@ fn opencode_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) 
 /// Description of the OpenCode harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     identifies_review_caller: true,
-    review_efforts: &[],
+    review_efforts: &["minimal", "low", "medium", "high", "xhigh", "max"],
     default_accent: HarnessKind::OpenCode.default_accent(),
     builtin_id: Some(BUILTIN_INSTANCE_ID),
     allow_builtin_suffix: false,

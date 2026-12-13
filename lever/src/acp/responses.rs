@@ -115,6 +115,11 @@ impl AcpHarness {
                 });
             }
             PendingRpc::Initialize => self.on_initialize_result(result, events),
+            PendingRpc::ResumeReview {
+                thread_id,
+                turn,
+                session_id,
+            } => self.review_resumed(thread_id, turn, session_id, result, events),
             PendingRpc::ProbeModels { cwd } => self.on_probe_models_result(cwd, result, events),
             PendingRpc::CloseProbe => {}
             PendingRpc::NewSession {
@@ -184,6 +189,7 @@ impl AcpHarness {
                     result: Err(message),
                 });
             }
+            PendingRpc::ResumeReview { thread_id, turn, .. } => events.push(super::review::failed(&thread_id, turn)),
             PendingRpc::Initialize => events.push(HarnessEvent::InitializeFailed {
                 message: self.redact_for_thread(None, &raw_msg),
             }),
@@ -308,7 +314,53 @@ impl AcpHarness {
         }
     }
 
+    fn review_resumed(
+        &mut self,
+        thread_id: String,
+        turn: u64,
+        session_id: String,
+        result: Value,
+        events: &mut Vec<HarnessEvent>,
+    ) {
+        let Some(review) = self.session_modes.review.as_ref().filter(|r| r.selections(&result)) else {
+            events.push(super::review::failed(&thread_id, turn));
+            return;
+        };
+        let model = review.target.model.clone();
+        let Ok(options) = serde_json::from_value::<Vec<_>>(result["configOptions"].clone()) else {
+            events.push(super::review::failed(&thread_id, turn));
+            return;
+        };
+        if !self.bind_session(&thread_id, &session_id) {
+            events.push(super::review::failed(&thread_id, turn));
+            return;
+        }
+        self.take_effort(&session_id, &options);
+        self.session_modes
+            .confirmed
+            .insert(session_id.clone(), crate::harness::REVIEW_ACCESS.id());
+        self.session_models.insert(session_id.clone(), model.clone());
+        events.push(HarnessEvent::SessionReady {
+            thread_id,
+            session_id,
+            afresh: false,
+            catalog: None,
+            current_model: Some(model),
+        });
+    }
+
     fn on_initialize_result(&mut self, result: Value, events: &mut Vec<HarnessEvent>) {
+        if self
+            .session_modes
+            .review
+            .as_ref()
+            .is_some_and(|r| !r.supported(&result))
+        {
+            events.push(HarnessEvent::InitializeFailed {
+                message: "The harness cannot confirm review support.".into(),
+            });
+            return;
+        }
         match serde_json::from_value::<InitializeResponse>(result) {
             Ok(resp) if resp.protocol_version == ProtocolVersion::V1 => {
                 self.initialized = true;

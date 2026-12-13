@@ -72,7 +72,21 @@ pub(crate) fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
     registration(kind).spec
 }
 
+pub(crate) fn review_model(kind: HarnessKind, model: &str) -> bool {
+    kind != HarnessKind::OpenCode || opencode::review::free_model(model)
+}
+
 pub(crate) fn review_efforts(instance: &HarnessInstanceConfig, version: Option<&str>) -> &'static [&'static str] {
+    if instance.kind == HarnessKind::OpenCode
+        && (version != Some(opencode::review::VERSION)
+            || !opencode::review::supported_launch(
+                &crowbar_protocol::lever::expand_tilde(&instance.program).to_string_lossy(),
+                &instance.effective_args(),
+                instance.free_hosted_models,
+            ))
+    {
+        return &[];
+    }
     if instance.kind == HarnessKind::ClaudeCode && (!instance.args.is_empty() || !claude::supports_review(version)) {
         return &[];
     }
@@ -173,6 +187,22 @@ mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn opencode_review_targets_require_free_models_and_the_verified_cli() {
+        let mut instance = builtin_opencode();
+        assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
+        instance.free_hosted_models = true;
+        for version in [None, Some("2.4.4"), Some("2.4.6")] {
+            assert!(review_efforts(&instance, version).is_empty());
+        }
+        assert!(review_efforts(&instance, Some("2.4.5")).contains(&"high"));
+        instance.args.push("--config".into());
+        assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
+        instance.args.pop();
+        instance.program = "./opencode".into();
+        assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
+    }
 
     #[test]
     fn claude_review_targets_require_a_known_capable_version_and_no_extra_arguments() {

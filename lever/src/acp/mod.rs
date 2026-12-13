@@ -19,6 +19,7 @@ mod discovery;
 mod format;
 mod history;
 mod responses;
+mod review;
 mod sessions;
 mod transport;
 mod updates;
@@ -32,6 +33,7 @@ pub(crate) use dialect::{
     WorkerBatch, WorkerLinks,
 };
 pub(crate) use discovery::AcpSessionDiscoverer;
+pub(crate) use review::AcpReview;
 
 #[cfg(test)]
 pub(crate) mod testing {
@@ -176,6 +178,11 @@ pub(super) enum PendingRpc {
         session_id: String,
     },
     Initialize,
+    ResumeReview {
+        thread_id: String,
+        turn: u64,
+        session_id: String,
+    },
     ProbeModels {
         cwd: String,
     },
@@ -306,6 +313,7 @@ struct AcpCapabilities {
 
 #[derive(Default)]
 struct SessionModes {
+    review: Option<Box<AcpReview>>,
     confirmed: HashMap<String, String>,
     failures: Vec<HarnessEvent>,
 }
@@ -433,7 +441,18 @@ impl AcpHarness {
             env_set.push(("WAYLAND_DISPLAY".to_string(), socket.to_string_lossy().into_owned()));
         }
         let cmd = config.command(&config.args, &env_set, &env_remove);
-        let transport = AcpTransport::new(HarnessProcess::launch(&config.name, cmd, cgroup_dir.as_deref())?);
+        Self::start(config, cmd, cgroup_dir.as_deref(), dialect, home, None)
+    }
+
+    pub(crate) fn start(
+        config: &HarnessConfig,
+        cmd: std::process::Command,
+        cgroup_dir: Option<&Path>,
+        dialect: Box<dyn AcpDialect>,
+        home: PathBuf,
+        review: Option<Box<AcpReview>>,
+    ) -> Result<Self, HarnessSpawnError> {
+        let transport = AcpTransport::new(HarnessProcess::launch(&config.name, cmd, cgroup_dir)?);
         let mut capabilities = ClientCapabilities::new().subagents(SubagentCapabilities::new());
         if dialect.question_forms().is_some() {
             capabilities =
@@ -461,7 +480,10 @@ impl AcpHarness {
             pending: HashMap::new(),
             permissions: HashMap::new(),
             next_permission: 1,
-            session_modes: SessionModes::default(),
+            session_modes: SessionModes {
+                review,
+                ..Default::default()
+            },
             home,
             session_gen: HashMap::new(),
             thread_to_session: HashMap::new(),
@@ -492,7 +514,49 @@ impl AcpHarness {
         Ok(harness)
     }
 
+    fn review_notification(&self, value: &Value, events: &mut Vec<HarnessEvent>) -> bool {
+        let params = &value["params"];
+        let u = &params["update"];
+        if value["method"] == "session/update" && u["sessionUpdate"] == "available_commands_update" {
+            return false;
+        }
+        let allowed = value["method"] == "session/update"
+            && self.dialect.extract_child_meta(u).is_none()
+            && self.dialect.extract_child_meta(params).is_none()
+            && params["sessionId"]
+                .as_str()
+                .is_some_and(|id| self.session_to_thread.contains_key(id))
+            && match u["sessionUpdate"].as_str() {
+                Some("agent_message_chunk" | "agent_thought_chunk" | "usage_update" | "session_info_update") => true,
+                Some("tool_call") => u["kind"] == "read" && u["name"] == "read",
+                Some("tool_call_update") => {
+                    (u["kind"].is_null() || u["kind"] == "read") && (u["name"].is_null() || u["name"] == "read")
+                }
+                _ => false,
+            };
+        if !allowed {
+            for pending in self.pending.values() {
+                match pending {
+                    PendingRpc::Prompt { thread_id, turn, .. } => events.push(HarnessEvent::PromptFinished {
+                        thread_id: thread_id.clone(),
+                        turn: *turn,
+                        outcome: crate::harness::TurnOutcome::Failed(
+                            "The harness reported unexpected activity during a read-only review.".into(),
+                        ),
+                    }),
+                    PendingRpc::ResumeReview { thread_id, turn, .. } => events.push(review::failed(thread_id, *turn)),
+                    _ => {}
+                }
+            }
+            events.push(HarnessEvent::Exited);
+        }
+        allowed
+    }
+
     fn worker_fd(&self) -> Option<RawFd> {
+        if let Some(review) = &self.session_modes.review {
+            return review.fd();
+        }
         self.pending.values().find_map(|rpc| match rpc {
             PendingRpc::Prompt {
                 workers: Some(workers), ..
@@ -567,6 +631,13 @@ impl AcpHarness {
         attachments: crate::harness::PromptAttachments<'_>,
         text: &str,
     ) -> i64 {
+        let literal;
+        let text = if self.session_modes.review.is_some() && text.trim_start().starts_with('/') {
+            literal = format!("Review request\n\n{text}");
+            &literal
+        } else {
+            text
+        };
         let req = PromptRequest::new(
             SessionId::new(session_id.to_string()),
             prompt_blocks(
@@ -587,11 +658,21 @@ impl AcpHarness {
         // A notification that carries `"id": null` is still a notification.
         let has_id = value.get("id").is_some_and(|id| !id.is_null());
 
+        if self.session_modes.review.is_some() && has_method && !has_id && !self.review_notification(&value, events) {
+            return;
+        }
         if has_method && has_id {
             if let Ok(id) = serde_json::from_value::<RequestId>(value["id"].clone()) {
                 let method = value.get("method").and_then(Value::as_str).unwrap_or("");
                 if method == CLIENT_METHOD_NAMES.session_request_permission {
-                    self.handle_permission_request(id, value.get("params"), events);
+                    if self.session_modes.review.is_some() {
+                        self.transport.send_result_response(
+                            id,
+                            RequestPermissionResponse::new(RequestPermissionOutcome::Cancelled),
+                        );
+                    } else {
+                        self.handle_permission_request(id, value.get("params"), events);
+                    }
                 } else if method == CLIENT_METHOD_NAMES.elicitation_create && self.dialect.question_forms().is_some() {
                     self.handle_question_form(id, value.get("params"), events);
                 } else {
@@ -651,7 +732,13 @@ impl Harness for AcpHarness {
 
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
         let mut events = std::mem::take(&mut self.session_modes.failures);
-        if !self.poll_workers(&mut events) {
+        if self
+            .session_modes
+            .review
+            .as_mut()
+            .is_some_and(|r| !r.poll(&mut self.transport, &mut self.pending, &mut events))
+            || !self.poll_workers(&mut events)
+        {
             return events;
         }
         if !self.drain_messages(&mut events) {
@@ -688,6 +775,21 @@ impl Harness for AcpHarness {
 
     fn stop(self: Box<Self>) -> Vec<Departing> {
         self.transport.process.stop().into_iter().collect()
+    }
+
+    fn opening_session(&self) -> bool {
+        self.session_modes.review.is_some() && self.thread_to_session.is_empty()
+    }
+
+    fn allows_fresh_fallback(&self) -> bool {
+        self.session_modes.review.is_none()
+    }
+
+    fn review_process_cwd(&self) -> Option<PathBuf> {
+        self.session_modes
+            .review
+            .as_ref()
+            .map(|_| PathBuf::from(format!("/proc/{}/cwd", self.transport.process.pid())))
     }
 
     fn is_initialized(&self) -> bool {
@@ -844,6 +946,12 @@ impl Harness for AcpHarness {
         existing_session_id: Option<&str>,
         mcp_servers: &[McpServerSpec],
     ) {
+        if let Some(review) = self.session_modes.review.as_mut() {
+            if !mcp_servers.is_empty() || !review.begin(thread_id, turn, cwd, existing_session_id) {
+                self.session_modes.failures.push(review::failed(thread_id, turn));
+            }
+            return;
+        }
         let cur_epoch = self.current_session_gen(thread_id);
         for pending in self.pending.values_mut() {
             match pending {
@@ -962,6 +1070,9 @@ impl Harness for AcpHarness {
     }
 
     fn can_steer(&self, session_id: &str) -> bool {
+        if self.session_modes.review.is_some() {
+            return false;
+        }
         if !self.caps.prompt_steering {
             return self.capabilities().supports_steering;
         }
