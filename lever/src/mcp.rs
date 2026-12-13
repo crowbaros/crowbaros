@@ -1173,6 +1173,58 @@ mod tests {
     use super::*;
 
     #[test]
+    fn review_tools_require_the_adapters_own_caller_field() {
+        let input = [
+            "review_targets",
+            "delegate",
+            "task_result",
+            "cancel_task",
+            "read_thread",
+        ]
+        .into_iter()
+        .map(|tool| {
+            json!({
+                "jsonrpc":"2.0","id":1,"method":"tools/call",
+                "params":{"name":tool,"_meta":{"sessionId":"main"}}
+            })
+            .to_string()
+                + "\n"
+        })
+        .collect::<String>();
+        let mut seen = Vec::new();
+        serve_stdio_with_tools(
+            input.as_bytes(),
+            Vec::new(),
+            Some("vendor/sessionID"),
+            Vec::new,
+            |_, _, meta| {
+                seen.push(meta.map(str::to_owned));
+                ToolCallOutcome {
+                    ok: true,
+                    text: String::new(),
+                    image: None,
+                }
+            },
+        )
+        .unwrap();
+        assert_eq!(seen, [None, None, None, None, Some("main".into())]);
+    }
+
+    #[test]
+    fn review_tools_are_reserved_and_only_listed_for_eligible_harnesses() {
+        let shared = tool_definitions();
+        for tool in ["review_targets", "delegate", "task_result", "cancel_task"] {
+            assert!(is_builtin_tool(tool), "{tool}");
+            assert!(!shared.as_array().unwrap().iter().any(|t| t["name"] == tool));
+            let reads = matches!(tool, "review_targets" | "task_result");
+            assert_eq!(AUTO_ALLOWED_BUILTIN_TOOLS.contains(&tool), reads);
+            if !reads {
+                assert_eq!(call_timeout(tool), BRIDGE_LONG_CALL_TIMEOUT);
+            }
+        }
+    }
+
+    #[test]
     fn preferred_caller_keys_keep_both_session_fallbacks() {
         for key in ["sessionId", "session_id"] {
             let params = json!({"_meta":{key:"main"}});

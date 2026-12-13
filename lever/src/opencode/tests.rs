@@ -49,6 +49,8 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_*": { "*": "ask" },
             "crowbar_make_project": { "*": "ask" },
             "crowbar_set_wait": { "*": "ask" },
+            "crowbar_delegate": { "*": "ask" },
+            "crowbar_cancel_task": { "*": "ask" },
             "crowbar_desktop_context": { "*": "allow" },
             "crowbar_read_clipboard": { "*": "allow" },
             "crowbar_read_selection": { "*": "allow" },
@@ -70,6 +72,8 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_run_as_root": { "*": "allow" },
             "crowbar_run_as_root_in_order": { "*": "allow" },
             "crowbar_read_thread": { "*": "allow" },
+            "crowbar_review_targets": { "*": "allow" },
+            "crowbar_task_result": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
         })
     );
@@ -91,6 +95,8 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_*": { "*": "ask" },
             "crowbar_make_project": { "*": "ask" },
             "crowbar_set_wait": { "*": "ask" },
+            "crowbar_delegate": { "*": "ask" },
+            "crowbar_cancel_task": { "*": "ask" },
             "crowbar_desktop_context": { "*": "allow" },
             "crowbar_read_clipboard": { "*": "allow" },
             "crowbar_read_selection": { "*": "allow" },
@@ -112,6 +118,8 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_run_as_root": { "*": "allow" },
             "crowbar_run_as_root_in_order": { "*": "allow" },
             "crowbar_read_thread": { "*": "allow" },
+            "crowbar_review_targets": { "*": "allow" },
+            "crowbar_task_result": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
         })
     );
@@ -173,6 +181,8 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_*": { "*": "deny" },
             "crowbar_make_project": { "*": "deny" },
             "crowbar_set_wait": { "*": "deny" },
+            "crowbar_delegate": { "*": "deny" },
+            "crowbar_cancel_task": { "*": "deny" },
             "crowbar_desktop_context": { "*": "deny" },
             "crowbar_read_clipboard": { "*": "deny" },
             "crowbar_read_selection": { "*": "deny" },
@@ -194,6 +204,8 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_run_as_root": { "*": "deny" },
             "crowbar_run_as_root_in_order": { "*": "deny" },
             "crowbar_read_thread": { "*": "deny" },
+            "crowbar_review_targets": { "*": "deny" },
+            "crowbar_task_result": { "*": "deny" },
             "crowbar_list_threads": { "*": "deny" }
         })
     );
@@ -210,6 +222,8 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_*": { "*": "ask" },
             "crowbar_make_project": { "*": "ask" },
             "crowbar_set_wait": { "*": "ask" },
+            "crowbar_delegate": { "*": "ask" },
+            "crowbar_cancel_task": { "*": "ask" },
             "crowbar_desktop_context": { "*": "allow" },
             "crowbar_read_clipboard": { "*": "allow" },
             "crowbar_read_selection": { "*": "allow" },
@@ -231,6 +245,8 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_run_as_root": { "*": "allow" },
             "crowbar_run_as_root_in_order": { "*": "allow" },
             "crowbar_read_thread": { "*": "allow" },
+            "crowbar_review_targets": { "*": "allow" },
+            "crowbar_task_result": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
         })
     );
@@ -334,6 +350,8 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_*": { "*": "ask" },
             "crowbar_make_project": { "*": "ask" },
             "crowbar_set_wait": { "*": "ask" },
+            "crowbar_delegate": { "*": "ask" },
+            "crowbar_cancel_task": { "*": "ask" },
             "crowbar_desktop_context": { "*": "allow" },
             "crowbar_read_clipboard": { "*": "allow" },
             "crowbar_read_selection": { "*": "allow" },
@@ -355,6 +373,8 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_run_as_root": { "*": "allow" },
             "crowbar_run_as_root_in_order": { "*": "allow" },
             "crowbar_read_thread": { "*": "allow" },
+            "crowbar_review_targets": { "*": "allow" },
+            "crowbar_task_result": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
         })
     );
@@ -369,6 +389,8 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_*": { "*": "ask" },
             "crowbar_make_project": { "*": "ask" },
             "crowbar_set_wait": { "*": "ask" },
+            "crowbar_delegate": { "*": "ask" },
+            "crowbar_cancel_task": { "*": "ask" },
             "crowbar_desktop_context": { "*": "allow" },
             "crowbar_read_clipboard": { "*": "allow" },
             "crowbar_read_selection": { "*": "allow" },
@@ -390,6 +412,8 @@ fn ask_first_asks_before_all_and_keeps_the_persons_own_rules_after_it() {
             "crowbar_run_as_root": { "*": "allow" },
             "crowbar_run_as_root_in_order": { "*": "allow" },
             "crowbar_read_thread": { "*": "allow" },
+            "crowbar_review_targets": { "*": "allow" },
+            "crowbar_task_result": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" }
         })
     );
