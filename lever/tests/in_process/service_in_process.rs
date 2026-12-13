@@ -16109,3 +16109,184 @@ fn task_recovery_preserves_an_unanswered_request_when_shutdown_cannot_save_the_o
     assert_eq!(handle.spawns(), 0);
     svc.shutdown(&mut log).unwrap();
 }
+
+fn task_delivery(db: &rusqlite::Connection) -> String {
+    db.query_row("SELECT delivery FROM task_groups WHERE id='group'", [], |row| {
+        row.get(0)
+    })
+    .unwrap()
+}
+
+fn task_cancellations(handle: &FakeHarnessHandle) -> Vec<String> {
+    handle
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::CancelSession { session_id } => Some(session_id),
+            RecordedCall::SendPrompt { .. } => panic!("Unexpected prompt"),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn attached_work_stops_from_the_idle_parent_without_touching_another_thread() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+    db.execute_batch("UPDATE task_groups SET delivery='collecting'")
+        .unwrap();
+    let other = svc
+        .handle_request(2, true, false, &json!({"op":"send","text":"Other"}), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &other, "s-other", "ask-first");
+    let queued = svc
+        .handle_request(
+            2,
+            true,
+            false,
+            &json!({"op":"send","thread":child,"text":"Follow up"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    handle.take_calls();
+    let stop = svc.handle_request(1, false, false, &json!({"op":"stop","thread":"parent"}), &mut log);
+    assert_eq!(stop.reply.unwrap()["reply"], "ok");
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    assert_eq!(task_delivery(&db), "suppressed");
+    assert!(
+        stop.broadcasts
+            .iter()
+            .any(|b| b.thread_id == child && b.message["event"] == "queued" && b.message["state"] == "dropped")
+    );
+    let again = svc
+        .handle_request(1, true, false, &json!({"op":"stop","thread":"parent"}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(again["reply"], "ok");
+    assert!(task_cancellations(&handle).iter().all(|s| s == "s-review"));
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    let events = task_events(&mut svc, &mut log);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["state"], "stopped");
+    assert_eq!(task_delivery(&db), "suppressed");
+    assert!(task_cancellations(&handle).is_empty());
+    finish_turn(&mut svc, &handle, &mut log, &other, 1);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert_eq!(
+        db.query_row("SELECT state FROM turns WHERE thread_id=?1", [&other], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "done"
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn attached_work_on_a_later_turn_survives_a_stale_stop_but_not_a_parent_stop() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _db, child) = assigned_turn(&dir);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    let saved = task_events(&mut svc, &mut log);
+    assert_eq!(saved[0]["state"], "done");
+    let send = json!({"op":"send","thread":child,"text":"Follow up"});
+    let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+    assert_eq!(sent["turn"], 2, "{sent}");
+    let queued = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    handle.take_calls();
+    for (id, turn) in [(child.as_str(), 1), ("parent", 2)] {
+        let effects = svc.handle_request(1, false, false, &json!({"op":"stop","thread":id,"turn":turn}), &mut log);
+        assert_eq!(effects.reply.unwrap()["reply"], "ok");
+        assert!(effects.broadcasts.iter().all(|b| b.message["state"] != "dropped"));
+        assert!(task_cancellations(&handle).is_empty());
+    }
+    let stop = svc.handle_request(1, true, false, &json!({"op":"stop","thread":"parent"}), &mut log);
+    assert_eq!(stop.reply.unwrap()["reply"], "ok");
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    assert!(
+        stop.broadcasts
+            .iter()
+            .any(|b| b.thread_id == child && b.message["state"] == "dropped")
+    );
+    finish_turn(&mut svc, &handle, &mut log, &child, 2);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert_eq!(task_in_parent(&mut svc, &mut log), saved[0]);
+    assert!(task_cancellations(&handle).is_empty());
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn attached_work_stops_even_when_lever_cannot_save_the_hold_yet() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+    db.execute_batch(
+        "UPDATE task_groups SET delivery='collecting';
+      CREATE TRIGGER refuse_hold BEFORE UPDATE OF delivery ON task_groups BEGIN SELECT RAISE(ABORT,'full'); END;",
+    )
+    .unwrap();
+    handle.take_calls();
+    let stop = svc.handle_request(1, true, false, &json!({"op":"stop","thread":"parent"}), &mut log);
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    assert_eq!(stop.reply.unwrap()["code"], "storage-error");
+    assert_eq!(task_delivery(&db), "collecting");
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert!((1..=250).contains(&svc.poll_timeout_ms()));
+    db.execute_batch("DROP TRIGGER refuse_hold").unwrap();
+    let events = task_events(&mut svc, &mut log);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["state"], "stopped");
+    assert_eq!(task_delivery(&db), "suppressed");
+    svc.shutdown(&mut log).unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    assert_eq!(task_delivery(&db), "suppressed");
+    assert_eq!(task_in_parent(&mut svc, &mut log), events[0]);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert_eq!(handle.spawns(), 0);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn attached_work_is_stopped_on_archive_and_the_parent_waits_for_the_child_before_deletion() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+    db.execute_batch("UPDATE task_groups SET delivery='collecting'")
+        .unwrap();
+    handle.take_calls();
+    for id in ["parent", child.as_str()] {
+        let deleted = svc
+            .handle_request(1, true, false, &json!({"op":"delete","thread":id}), &mut log)
+            .reply
+            .unwrap();
+        assert_eq!(deleted["code"], "working", "{deleted}");
+    }
+    let archived = svc.handle_request(1, true, false, &json!({"op":"archive","thread":"parent"}), &mut log);
+    assert_eq!(archived.reply.unwrap()["reply"], "archived");
+    assert_eq!(task_delivery(&db), "suppressed");
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert_eq!(task_events(&mut svc, &mut log)[0]["state"], "stopped");
+    let restored = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"archive","thread":"parent","archived":false}),
+        &mut log,
+    );
+    assert_eq!(restored.reply.unwrap()["archived"], false);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert!(task_cancellations(&handle).is_empty());
+    assert_eq!(task_delivery(&db), "suppressed");
+    let deleted = svc
+        .handle_request(1, true, false, &json!({"op":"delete","thread":"parent"}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(deleted["code"], "working");
+    svc.shutdown(&mut log).unwrap();
+}
