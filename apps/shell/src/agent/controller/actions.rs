@@ -286,7 +286,7 @@ impl AgentController {
                     if self.state.list_view() || self.state.thread().is_none() {
                         FocusTarget::Surface
                     } else {
-                        FocusTarget::Composer
+                        self.in_hand.focus(&self.state)
                     },
                 ));
             }

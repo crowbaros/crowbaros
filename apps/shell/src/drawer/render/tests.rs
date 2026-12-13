@@ -2233,6 +2233,46 @@ fn closing_a_review_externally_remembers_which_part_had_focus(cx: &mut gpui::Tes
 }
 
 #[gpui::test]
+fn cancelling_a_sidebar_deletion_restores_the_open_reviews_position_and_focus(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{ThreadAction, wire::parse_agent_event};
+    use gpui::{point, px, size};
+    use serde_json::json;
+    let model = open_review(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(parse_agent_event(&json!({
+            "reply":"resumed","thread":"child","parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            "turns":[{"turn":1,"message":"Review brief","state":"done","answer":"The answer wraps over many lines. ".repeat(300)}]
+        })).unwrap());
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1600., true, cx));
+    win.simulate_resize(size(px(1200.), px(700.)));
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(v.scroll.active.handle.max_offset().y > px(500.));
+        v.scroll.active.handle.set_offset(point(px(0.), px(-415.)));
+        w.focus(&v.focus.clone(), cx);
+        w.refresh();
+    });
+    win.run_until_parked();
+    for action in [
+        ThreadAction::AskDeleteThread("parent".into()),
+        ThreadAction::CancelDelete,
+    ] {
+        win.update(|w, cx| view.update(cx, |v, cx| v.action(action, w, cx)));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+    }
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!((v.scroll.active.handle.offset().y + px(415.)).abs() <= px(1.));
+        assert!(v.focus.is_focused(w));
+    });
+}
+
+#[gpui::test]
 fn going_back_from_a_review_restores_the_parent_and_keeps_the_child_place_separate(cx: &mut gpui::TestAppContext) {
     use crate::agent::{ThreadAction, wire::parse_agent_event};
     use gpui::{Focusable, point, px, size};

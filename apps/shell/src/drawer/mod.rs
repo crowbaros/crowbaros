@@ -580,16 +580,25 @@ impl AgentSurface {
     /// Dispatches an `AgentIntent` from a view handler where `window` is at
     /// hand, returning `true` if any effects were emitted.
     pub(crate) fn dispatch_intent(&mut self, intent: AgentIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if matches!(
-            intent,
+        let leaving = match &intent {
             AgentIntent::Action(
-                ThreadAction::Open(_) | ThreadAction::OpenDraft(_) | ThreadAction::New | ThreadAction::List
-            ) | AgentIntent::Pick(agent::slash::Run::New | agent::slash::Run::Threads)
-        ) || matches!(
-            intent,
-            AgentIntent::Enter | AgentIntent::TakeMenuRow | AgentIntent::ClickMenuRow(_)
-        ) && self.model.read(cx).agent.current_draft().starts_with('/')
-        {
+                ThreadAction::Open(_)
+                | ThreadAction::OpenDraft(_)
+                | ThreadAction::New
+                | ThreadAction::List
+                | ThreadAction::AskDelete
+                | ThreadAction::AskDeleteThread(_),
+            )
+            | AgentIntent::Pick(agent::slash::Run::New | agent::slash::Run::Threads | agent::slash::Run::Delete) => {
+                true
+            }
+            AgentIntent::Enter | AgentIntent::TakeMenuRow | AgentIntent::ClickMenuRow(_) => {
+                let agent = &self.model.read(cx).agent;
+                agent.current_draft().starts_with('/') && agent.pending_question().is_none()
+            }
+            _ => false,
+        };
+        if leaving {
             self.remember_place(Some(window), cx);
         }
         let effects = self.model.update(cx, |m, _| m.agent.handle_intent(intent));
