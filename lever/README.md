@@ -1666,9 +1666,10 @@ first turn together. Follow [tasks](#tasks) to see how the review ends.
 Repeat the same request with the same key on that turn to get the same
 receipt, even after a restart. If the child has been deleted the receipt
 omits `child`. Reusing the key for another choice or brief gives
-`invalid-request`. A parent can have one active review. A reviewer
-cannot give another review. These results stay in the record and never
-wake the parent.
+`invalid-request`. A parent can have one active review, including a
+running or queued follow-up in a child. A reviewer cannot request
+another review or list review targets. These results stay in the record
+and never wake the parent.
 
 The parent can keep working. Its folder and access must still cover the
 review. Lever refuses a change of folder, harness or access while the
@@ -1680,8 +1681,11 @@ The child opens a fresh session in the parent's folder. Use the real
 folder path without symbolic links. Before sending the brief Lever checks
 the project limits and live session again. If the checks fail, the task
 shows the failure and the harness gets no brief. Open the child for the
-answer or to follow up with text. The same checks apply to the follow-up.
-The child keeps its folder, harness, Model, effort and access. It receives
+answer or to follow up with text. Lever checks the live session and
+project limits before steering, too. If Codex cannot verify the requested
+access or needs more than one page to list its tool servers, Lever
+withholds the message. The child keeps its folder, harness, Model, effort
+and access even after a failed check. It receives
 no Crowbar tools, parent messages, desktop context or shares. Lever gives
 it a title without a Model call and leaves the person's last pick alone.
 
@@ -2396,9 +2400,10 @@ attached children, including their follow-ups, even while the parent is
 idle. It also suppresses any outstanding return to that parent. To stop
 just one child, use its thread ID. The other children can finish.
 
-With the current `turn`, Stop reaches active tasks assigned on that turn.
-A delayed Stop for an older turn can still withdraw its requests and stop
-its native subagents. It leaves newer turns, queued messages and steers alone.
+With a `turn`, Stop reaches active tasks assigned on that turn, even if
+the parent has moved on. A delayed Stop for an older turn can still
+withdraw its requests and stop its native subagents. It leaves the
+parent's newer turns, queued messages and steers alone.
 If Lever cannot read which turn is latest, it reports `storage-error`
 and asks only the work it can match to the requested turn to stop.
 

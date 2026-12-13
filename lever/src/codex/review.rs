@@ -61,14 +61,19 @@ impl Review {
         if config["agents"]["enabled"] != false
             || config["web_search"] != "disabled"
             || DISABLED.iter().any(|flag| config["features"][*flag] != false)
-            || !config["notify"].is_null()
-            || !config["hooks"].is_null()
-            || !config["profile"].is_null()
-            || !config["plugins"]
-                .as_object()
-                .is_some_and(|p| p.values().all(|v| v["enabled"] == false))
         {
             return Err("Lever could not verify that Codex disabled extra tools for this review.".into());
+        }
+        for setting in ["notify", "hooks", "profile"] {
+            if !config[setting].is_null() {
+                return Err(format!("Use a Codex instance without {setting} for a review."));
+            }
+        }
+        if !config["plugins"]
+            .as_object()
+            .is_some_and(|p| p.values().all(|v| v["enabled"] == false))
+        {
+            return Err("Codex must confirm that all plugins are disabled for a review.".into());
         }
         let servers = config["mcp_servers"]
             .as_object()

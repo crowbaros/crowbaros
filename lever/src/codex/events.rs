@@ -628,6 +628,9 @@ impl Codex {
 
     fn checked_access(&mut self, mut access: Access, result: &Value) -> Result<(), String> {
         let p = &mut self.protocol;
+        if p.review.is_some() && result.get("requirements").is_none() {
+            return Err("Codex did not report its access requirements for this review.".into());
+        }
         access.limit(result)?;
         match p.work.as_ref() {
             Some(Work::Probe(_)) => {
@@ -641,8 +644,10 @@ impl Codex {
                 }
             }
             Some(Work::Open { .. } | Work::Send { .. }) => {
-                let selected = if self.unsaved || p.review.is_some() {
-                    access.unattended(&p.cwd)?
+                let selected = if p.review.is_some() {
+                    access.for_review(&p.cwd)?
+                } else if self.unsaved {
+                    access.for_title(&p.cwd)?
                 } else {
                     access.select(&p.requested, &p.cwd)?
                 };
@@ -703,7 +708,7 @@ impl Codex {
 
     fn stop_for_access(&mut self, message: &str) {
         let p = &mut self.protocol;
-        if !self.unsaved {
+        if !self.unsaved && p.review.is_none() {
             p.events.push(Event::AccessChanged {
                 thread_id: p.thread.clone(),
                 mode: crowbar_protocol::lever::CHOOSE_ACCESS.into(),

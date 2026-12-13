@@ -65,13 +65,6 @@ impl Service {
         let mut broadcasts = if scoped {
             let mut events = self.withdraw_stopped_work(thread_id, requested_turn, false, log);
             events.extend(self.stop_turn(thread_id, requested_turn, false, log));
-            if !unreadable {
-                return RequestOutcome {
-                    reply: Some(ok_reply()),
-                    subscribe: None,
-                    broadcasts: events,
-                };
-            }
             events
         } else {
             Vec::new()
@@ -88,7 +81,7 @@ impl Service {
             broadcasts.extend(self.stop_thread(thread_id, requested_turn, log));
         }
         let children_saved = !children.iter().any(|id| self.recorded().stop_pending(Some(id)));
-        if !scoped || !children.is_empty() {
+        if !scoped || !read || !children.is_empty() {
             broadcasts.extend(self.save_stop(
                 PendingStop::Tasks {
                     thread: Some(thread_id.into()),
@@ -121,7 +114,12 @@ impl Service {
     }
 
     pub(super) fn stop_incompatible_reviews(&mut self, thread: &str, mode: &str, log: &mut Log) -> Vec<Broadcast> {
-        if mode == "full-access" || super::delegation::access_covers_review(mode) {
+        if let Some(id) = self
+            .harnesses
+            .instance_of(&super::HarnessKey::Thread(thread.to_owned()))
+            && let Some(instance) = self.instance_config(id)
+            && super::delegation::access_covers_review(instance.kind, mode)
+        {
             return Vec::new();
         }
         let mut events = Vec::new();

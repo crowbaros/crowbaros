@@ -5,8 +5,8 @@ use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::store::ThreadMeta;
 use crowbar_protocol::lever::{
-    AccessMode, ErrorCode, HarnessInstanceConfig, InstanceState, ProjectDelegation, Reply, ReviewModel, ReviewRequest,
-    ReviewStatus, ReviewTarget,
+    AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, ProjectDelegation, Reply, ReviewModel,
+    ReviewRequest, ReviewStatus, ReviewTarget,
 };
 
 fn storage(err: String) -> RequestOutcome {
@@ -17,8 +17,12 @@ fn refused(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::Refused, message)
 }
 
-pub(super) fn access_covers_review(mode: &str) -> bool {
-    AccessMode::parse(mode).is_some_and(|mode| REVIEW_ACCESS.within(mode))
+pub(super) fn access_covers_review(kind: HarnessKind, mode: &str) -> bool {
+    if kind.configured_access() {
+        AccessMode::parse(mode).is_some_and(|mode| REVIEW_ACCESS.within(mode))
+    } else {
+        mode == "full-access"
+    }
 }
 
 pub(super) fn check_review_change(
@@ -291,14 +295,12 @@ impl Service {
         let Some(inst) = self.instance_config(&id) else {
             return Ok(false);
         };
-        if !inst.kind.configured_access() {
-            return Ok(parent.mode == "full-access");
-        }
-        Ok(access_covers_review(&parent.mode)
-            && self
-                .recorded()
-                .access_config(thread)?
-                .is_some_and(|(_, cwd)| cwd == parent.cwd))
+        Ok(access_covers_review(inst.kind, &parent.mode)
+            && (!inst.kind.configured_access()
+                || self
+                    .recorded()
+                    .access_config(thread)?
+                    .is_some_and(|(_, cwd)| cwd == parent.cwd)))
     }
 
     fn review_target(
@@ -383,5 +385,19 @@ impl Service {
             return Err(ReviewStatus::NoModels);
         }
         Ok(models)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HarnessKind, access_covers_review};
+
+    #[test]
+    fn a_mode_name_only_grants_the_access_its_harness_defines() {
+        assert!(access_covers_review(HarnessKind::Codex, "read-only+never"));
+        assert!(!access_covers_review(HarnessKind::Acp, "read-only+never"));
+        assert!(!access_covers_review(HarnessKind::Acp, "unrestricted"));
+        assert!(access_covers_review(HarnessKind::Acp, "full-access"));
+        assert!(!access_covers_review(HarnessKind::Codex, "full-access"));
     }
 }
