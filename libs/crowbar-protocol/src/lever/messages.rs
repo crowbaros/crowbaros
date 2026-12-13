@@ -12,8 +12,8 @@ use super::serde_helpers::{
 };
 use super::thread::{
     ActWire, DirListing, DocumentAttachmentWire, ImageAttachmentWire, NoteWire, PendingMoveWire, QueuedWire,
-    RequestWire, ResumedWire, SendDocument, SendImage, SteerWire, SubagentEventWire, TaskHistory, TextSliceWire,
-    ThreadMoveWire, ThreadSummary, TurnText, TurnsWire, WaitWire,
+    RequestWire, ResumedWire, SendDocument, SendImage, SteerWire, SubagentEventWire, TaskHistory, TaskSummary,
+    TextSliceWire, ThreadMoveWire, ThreadSummary, TurnText, TurnsWire, WaitWire,
 };
 use super::words::{ClosedWhy, ErrorCode, TurnOrigin};
 use serde::{Deserialize, Deserializer, Serialize};
@@ -684,6 +684,10 @@ pub enum Event {
         turn: u64,
         #[serde(flatten)]
         request: ShareRequestWire,
+    },
+    Task {
+        thread: String,
+        task: TaskSummary,
     },
     Subagent {
         thread: String,

@@ -95,6 +95,9 @@ fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
     place as u64
 }
 
+const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
+                    t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512)";
+
 fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let child = match r.get::<_, Option<String>>(9)? {
         Some(thread) => Some(TaskChild {
@@ -139,22 +142,95 @@ impl Store {
             .map_err(|e| format!("could not read the task's parent: {e}"))
     }
 
+    pub(crate) fn is_assigned_turn(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE child_thread=?1 AND child_turn=?2 AND ended_at IS NULL)",
+                params![thread, turn as i64],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("could not check the turn's task: {e}"))
+    }
+
+    pub(crate) fn finish_task(
+        &self,
+        thread: &str,
+        turn: u64,
+        now: i64,
+    ) -> Result<Option<(String, TaskSummary)>, String> {
+        self.all_or_none("save the task outcome", || {
+            let count = self
+                .conn
+                .execute(
+                    "UPDATE tasks AS t SET state=c.state,ended_at=?3
+                 FROM turns c
+                 WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.ended_at IS NULL
+                   AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                   AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL",
+                    params![thread, turn as i64, now],
+                )
+                .map_err(|e| format!("could not finish the task: {e}"))?;
+            if count == 0 {
+                if self.is_assigned_turn(thread, turn)? {
+                    return Err("The assigned turn has no saved ending.".into());
+                }
+                return Ok(None);
+            }
+            self.task_for_child(thread)
+        })
+    }
+
+    pub(crate) fn task_for_child(&self, thread: &str) -> Result<Option<(String, TaskSummary)>, String> {
+        self.conn
+            .query_row(
+                &format!(
+                    "SELECT g.parent_thread,{TASK_COLUMNS}
+             FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE t.child_thread=?1"
+                ),
+                [thread],
+                |row| Ok((row.get(0)?, task_summary(row)?)),
+            )
+            .optional()
+            .map_err(|e| format!("could not read the child's task: {e}"))
+    }
+
+    fn attach_tasks(&self, thread: &str, first: i64, last: i64, turns: &mut [TurnRecord]) -> Result<(), String> {
+        let failed = |e| format!("could not read the turns' tasks: {e}");
+        let mut stmt = self
+            .conn
+            .prepare(&format!(
+                "SELECT g.seq,{TASK_COLUMNS} FROM task_groups g JOIN tasks t ON t.group_id=g.id
+             WHERE g.parent_thread=?1 AND g.parent_turn BETWEEN ?2 AND ?3
+             ORDER BY g.seq,t.position"
+            ))
+            .map_err(failed)?;
+        let rows = stmt
+            .query_map(params![thread, first, last], task_summary)
+            .map_err(failed)?;
+        for row in rows {
+            let task = row.map_err(failed)?;
+            if let Ok(index) = turns.binary_search_by_key(&task.turn, |turn| turn.turn) {
+                turns[index].tasks.push(task);
+            }
+        }
+        Ok(())
+    }
+
     pub(crate) fn task_history(&self, thread: &str, before: Option<u64>) -> Result<TaskHistory, String> {
         const GROUPS: i64 = 16;
         let parent = self.task_parent(thread)?;
         let failed = |e| format!("could not read task history: {e}");
         let mut stmt = self
             .conn
-            .prepare(
-                "SELECT g.seq,g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
-                    t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512)
+            .prepare(&format!(
+                "SELECT g.seq,{TASK_COLUMNS}
              FROM (SELECT seq,id,parent_turn FROM task_groups
                    WHERE parent_thread=?1 AND seq < ?2
                      AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
                    ORDER BY seq DESC LIMIT ?3) g
              JOIN tasks t ON t.group_id=g.id
-             ORDER BY g.seq DESC,t.position",
-            )
+             ORDER BY g.seq DESC,t.position"
+            ))
             .map_err(failed)?;
         let mut rows = stmt
             .query(params![
@@ -1918,57 +1994,7 @@ impl Store {
     }
 
     pub fn list_threads(&self) -> Result<Vec<ThreadSummary>, String> {
-        let mut stmt = self
-            .conn
-            .prepare(
-                "SELECT t.id, t.title, t.cwd, t.model, t.created_at, t.updated_at, \
-                        (SELECT COUNT(*) FROM turns WHERE thread_id = t.id), \
-                        (SELECT state FROM turns WHERE thread_id = t.id ORDER BY turn_number DESC LIMIT 1), \
-                        EXISTS (SELECT 1 FROM requests WHERE thread_id = t.id AND state = 'waiting'), \
-                        t.mode, t.archived, t.effort, \
-                        EXISTS (SELECT 1 FROM subagents WHERE thread_id = t.id AND state = 'working'), \
-                        (SELECT COUNT(*) FROM subagents WHERE thread_id = t.id), \
-                        t.harness_instance, t.harness_name, t.unread \
-                 FROM threads t \
-                 ORDER BY t.updated_at DESC, t.rowid DESC",
-            )
-            .map_err(|e| format!("could not prepare thread list query: {e}"))?;
-        let rows = stmt
-            .query_map([], |r| {
-                let turn_state = r
-                    .get::<_, Option<String>>(7)?
-                    .map_or(ThreadState::Idle, ThreadState::from);
-                let subagent_working: bool = r.get(12)?;
-                let working = turn_state == ThreadState::Working || subagent_working;
-                let state = if working { ThreadState::Working } else { turn_state };
-                Ok(ThreadSummary {
-                    archived: r.get(10)?,
-                    id: r.get(0)?,
-                    title: r.get(1)?,
-                    cwd: r.get(2)?,
-                    harness_instance: r.get(14)?,
-                    harness_name: r.get(15)?,
-                    model: r.get(3)?,
-                    effort: r.get(11)?,
-                    started: r.get(4)?,
-                    updated: r.get(5)?,
-                    turns: r.get::<_, i64>(6)? as u64,
-                    state,
-                    working,
-                    waiting: r.get(8)?,
-                    mode: r
-                        .get::<_, Option<String>>(9)?
-                        .unwrap_or_else(|| STARTING_MODE.to_string()),
-                    subagents: r.get::<_, i64>(13)? as u64,
-                    unread: r.get(16)?,
-                })
-            })
-            .map_err(|e| format!("could not query threads: {e}"))?;
-        let mut out = Vec::new();
-        for row in rows {
-            out.push(row.map_err(|e| format!("could not read thread row: {e}"))?);
-        }
-        Ok(out)
+        self.thread_summaries(true, -1, 0)
     }
 
     /// Lists a page of threads along with the total matching count.
@@ -1986,6 +2012,11 @@ impl Store {
                 |r| r.get(0),
             )
             .map_err(|e| format!("could not count threads: {e}"))?;
+        let page = self.thread_summaries(include_archived, limit as i64, offset as i64)?;
+        Ok((page, total as usize))
+    }
+
+    fn thread_summaries(&self, include_archived: bool, limit: i64, offset: i64) -> Result<Vec<ThreadSummary>, String> {
         let mut stmt = self
             .conn
             .prepare(
@@ -1996,15 +2027,18 @@ impl Store {
                         t.mode, t.archived, t.effort, \
                         EXISTS (SELECT 1 FROM subagents WHERE thread_id = t.id AND state = 'working'), \
                         (SELECT COUNT(*) FROM subagents WHERE thread_id = t.id), \
-                        t.harness_instance, t.harness_name, t.unread \
+                        t.harness_instance, t.harness_name, t.unread, \
+                        g.parent_thread, g.parent_turn, g.id, task.id \
                  FROM threads t \
+                 LEFT JOIN tasks task ON task.child_thread=t.id \
+                 LEFT JOIN task_groups g ON g.id=task.group_id \
                  WHERE (?1 OR t.archived = 0) \
                  ORDER BY t.updated_at DESC, t.rowid DESC \
                  LIMIT ?2 OFFSET ?3",
             )
             .map_err(|e| format!("could not prepare thread page query: {e}"))?;
         let rows = stmt
-            .query_map(params![include_archived, limit as i64, offset as i64], |r| {
+            .query_map(params![include_archived, limit, offset], |r| {
                 let turn_state = r
                     .get::<_, Option<String>>(7)?
                     .map_or(ThreadState::Idle, ThreadState::from);
@@ -2012,6 +2046,17 @@ impl Store {
                 let working = turn_state == ThreadState::Working || subagent_working;
                 let state = if working { ThreadState::Working } else { turn_state };
                 Ok(ThreadSummary {
+                    parent: r
+                        .get::<_, Option<String>>(17)?
+                        .map(|thread| -> rusqlite::Result<_> {
+                            Ok(TaskParent {
+                                thread,
+                                turn: r.get::<_, i64>(18)? as u64,
+                                group: r.get(19)?,
+                                task: r.get(20)?,
+                            })
+                        })
+                        .transpose()?,
                     archived: r.get(10)?,
                     id: r.get(0)?,
                     title: r.get(1)?,
@@ -2038,7 +2083,7 @@ impl Store {
         for row in rows {
             out.push(row.map_err(|e| format!("could not read thread page row: {e}"))?);
         }
-        Ok((out, total as usize))
+        Ok(out)
     }
 
     pub fn archive_thread(&self, thread: &str, archived: bool) -> Result<(), String> {
@@ -2236,6 +2281,7 @@ impl Store {
                     share_requests: Vec::new(),
                     notes: Vec::new(),
                     subagents: Vec::new(),
+                    tasks: Vec::new(),
                     steered: Vec::new(),
                     queued: Vec::new(),
                 })
@@ -2245,6 +2291,8 @@ impl Store {
         for row in turn_rows {
             turns.push(row.map_err(|e| format!("could not read turn row: {e}"))?);
         }
+
+        self.attach_tasks(thread_id, first, last, &mut turns)?;
 
         let mut act_stmt = self
             .conn
@@ -2392,6 +2440,7 @@ impl Store {
                 .iter()
                 .any(|t| t.subagents.iter().any(|s| s.state == SubagentState::Working));
         Ok(Some(ThreadRecord {
+            parent: self.task_parent(thread_id)?,
             id: header.id,
             title: header.title,
             cwd: header.cwd,

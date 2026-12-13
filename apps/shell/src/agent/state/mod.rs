@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Core Agent state machine updated by Lever surface events.
 
-use crowbar_protocol::lever::{HarnessInstanceStatus, InstanceState};
+use crowbar_protocol::lever::{HarnessInstanceStatus, InstanceState, TaskParent, TaskSummary};
 use serde::Serialize;
 mod events;
 mod models;
@@ -146,6 +146,10 @@ impl std::ops::DerefMut for InstanceCatalog {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct ThreadInstanceState {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    parent: Option<Box<TaskParent>>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    earlier_tasks: Vec<TaskSummary>,
     #[serde(default, rename = "thread_instance", skip_serializing_if = "Option::is_none")]
     target: Option<String>,
     #[serde(default, rename = "session_instance", skip_serializing_if = "Option::is_none")]
@@ -166,10 +170,7 @@ impl ThreadInstanceState {
     }
 
     fn clear(&mut self) {
-        self.target = None;
-        self.session = None;
-        self.pending_move = None;
-        self.moves.clear();
+        *self = Self::default();
     }
 }
 
@@ -444,6 +445,16 @@ impl AgentState {
         self.thread_mark == Mark::Working
             || self.turns.last().is_some_and(|t| matches!(t.state, TurnState::Working))
             || self.subagent_working()
+    }
+
+    pub(crate) fn elapsed_time_running(&self) -> bool {
+        self.working()
+            || self
+                .thread_instance
+                .earlier_tasks
+                .iter()
+                .chain(self.turns.iter().flat_map(|turn| &turn.tasks))
+                .any(|task| task.state.is_active())
     }
 
     /// Stop is offered while the thread works, or while a request of its
@@ -867,6 +878,8 @@ impl AgentState {
         self.thread = Some(resumed.thread);
         self.cwd = (!resumed.cwd.is_empty()).then_some(resumed.cwd);
         self.thread_instance = ThreadInstanceState {
+            parent: resumed.parent,
+            earlier_tasks: resumed.earlier_tasks,
             target: resumed.instance,
             session: resumed.session_instance,
             pending_move: resumed.pending_move,
@@ -1032,6 +1045,14 @@ impl AgentState {
 
     pub(crate) fn harnesses(&self) -> &[String] {
         &self.harnesses
+    }
+
+    pub(crate) fn task_parent(&self) -> Option<&TaskParent> {
+        self.thread_instance.parent.as_deref()
+    }
+
+    pub(crate) fn earlier_tasks(&self) -> impl Iterator<Item = &TaskSummary> {
+        TaskSummary::active_groups(&self.thread_instance.earlier_tasks)
     }
 
     pub(crate) fn thread_instance(&self) -> Option<&str> {

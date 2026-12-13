@@ -18,7 +18,7 @@ use crate::store::{
     ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{
-    Event as WireEvent, NoteWire, QueuedState, RequestState, SubagentState, TaskHistory, TurnState,
+    Event as WireEvent, NoteWire, QueuedState, RequestState, SubagentState, TaskHistory, TaskSummary, TurnState,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -38,7 +38,18 @@ pub(super) struct Recorder<'a> {
     turns: &'a mut TurnTracker,
 }
 
+fn task_event(thread: String, task: TaskSummary) -> Broadcast {
+    Broadcast {
+        thread_id: thread.clone(),
+        message: WireEvent::Task { thread, task }.into(),
+    }
+}
+
 impl<'a> Recorded<'a> {
+    pub(super) fn task_pending(&self, thread: &str) -> bool {
+        self.journal.task_pending(thread)
+    }
+
     pub(super) fn new(store: &'a Store, journal: &'a WriteBehindJournal, turns: &'a TurnTracker) -> Self {
         Self { store, journal, turns }
     }
@@ -444,6 +455,28 @@ impl<'a> Recorder<'a> {
         self.journal.flush(self.store);
     }
 
+    pub(super) fn finish_tasks(&mut self, buffered: impl Fn(&str) -> bool, log: &mut Log) -> Vec<Broadcast> {
+        let mut events = Vec::new();
+        for (thread, turn) in self.journal.take_task_endings() {
+            if self.turns.has_live_session_work(&thread)
+                || self.journal.task_waits_for_writes(&thread)
+                || buffered(&thread)
+            {
+                self.journal.keep_task_ending(thread, turn, false);
+                continue;
+            }
+            match self.store.finish_task(&thread, turn, unix_now()) {
+                Ok(Some((parent, task))) => events.push(task_event(parent, task)),
+                Ok(None) => {}
+                Err(err) => {
+                    store_failed(log, &err);
+                    self.journal.keep_task_ending(thread, turn, true);
+                }
+            }
+        }
+        events
+    }
+
     /// Begins a turn with a message and attachment metadata in one
     /// SQLite transaction, on a thread that begins with it when `new_thread`
     /// says what the thread is.
@@ -643,14 +676,18 @@ impl<'a> Recorder<'a> {
 
     /// Deletes a thread's record, and forgets what the turns kept of the
     /// thread between its turns.
-    pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<(), String> {
+    pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Option<Broadcast>, String> {
+        let assignment = self.store.task_for_child(thread_id)?;
         self.store.delete_thread(thread_id, unix_now())?;
         self.turns.forget_subagent_thread(thread_id);
         self.turns.lift_held_stop(thread_id);
         self.turns.drain_done(thread_id);
         self.turns.take_session_reset(thread_id);
         self.turns.purge_desktop_context(thread_id);
-        Ok(())
+        Ok(assignment.map(|(thread, mut task)| {
+            task.child = None;
+            task_event(thread, task)
+        }))
     }
 
     /// Takes a piece of a turn's answer as the harness sends it. What of it
@@ -885,6 +922,14 @@ impl<'a> Recorder<'a> {
         if let Err(err) = self.store.finish_turn(thread_id, turn, &state, error, unix_now()) {
             store_failed(log, &err);
             self.journal.push_turn_ending(thread_id, turn, state, error);
+        }
+        match self.store.is_assigned_turn(thread_id, turn) {
+            Ok(false) => {}
+            Ok(true) => self.journal.keep_task_ending(thread_id.into(), turn, false),
+            Err(err) => {
+                store_failed(log, &err);
+                self.journal.keep_task_ending(thread_id.into(), turn, true);
+            }
         }
     }
 

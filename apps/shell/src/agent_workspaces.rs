@@ -455,6 +455,7 @@ mod tests {
 
     fn summary(thread: &str, title: &str) -> ThreadSummary {
         ThreadSummary {
+            parent: None,
             archived: false,
             thread: thread.into(),
             title: title.into(),

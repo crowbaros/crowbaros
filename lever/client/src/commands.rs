@@ -4,10 +4,10 @@
 
 use crate::connection::{Connection, plain};
 use crate::ended::Ended;
-use crate::render::{mode_name, refused};
+use crate::render::{mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
     ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstancesSnapshot, NewThreadStart, Reply, TaskState, ThreadState,
+    InstancesSnapshot, NewThreadStart, Reply, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::Result;
@@ -376,13 +376,7 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
         };
         if before.is_none() {
             if let Some(parent) = page.parent {
-                println!(
-                    "{} from {} · turn {} · {}",
-                    plain(&parent.task),
-                    plain(&parent.thread),
-                    parent.turn,
-                    plain(&parent.group)
-                );
+                println!("{}", task_origin(&parent));
             } else if page.tasks.is_empty() {
                 println!("No tasks for this thread.");
             }
@@ -393,25 +387,7 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                 println!("{} · turn {}", plain(&task.group), task.turn);
                 group = Some(&task.group);
             }
-            let target = match &task.effort {
-                Some(e) => format!("{} · {}", plain(&task.model), plain(e)),
-                None => plain(&task.model).to_string(),
-            };
-            let result = match &task.child {
-                Some(child) => format!(" · {} turn {}", plain(&child.thread), child.turn),
-                None if task.state == TaskState::Refused => String::new(),
-                None => " · child unavailable".into(),
-            };
-            println!(
-                "  {}  {} · {} · {}{result}",
-                plain(&task.id),
-                plain(&task.instance),
-                target,
-                plain(task.state.as_str())
-            );
-            if let Some(error) = &task.error {
-                println!("    {}", plain(error));
-            }
+            println!("  {}", task_line(task));
         }
         let Some(cursor) = page.before else {
             return Ok(Ended::Done);

@@ -211,6 +211,7 @@ fn changes_thread_list(message: &EventFrame) -> bool {
                 | WireEvent::ShareRequest { .. }
                 | WireEvent::Message { .. }
                 | WireEvent::ThreadUpdated { .. }
+                | WireEvent::Task { .. }
                 | WireEvent::Subagent { .. }
                 | WireEvent::Done { .. }
                 | WireEvent::Stopped { .. }

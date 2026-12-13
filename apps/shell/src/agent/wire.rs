@@ -104,6 +104,8 @@ pub(super) fn status_from_wire(status: crowbar_protocol::lever::StatusInfo) -> S
 
 pub(super) fn resumed_from_wire(resumed: ResumedWire) -> ResumedThread {
     ResumedThread {
+        parent: resumed.parent,
+        earlier_tasks: resumed.earlier_tasks,
         thread: resumed.thread,
         title: resumed.title,
         cwd: resumed.cwd,
@@ -370,6 +372,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             turn,
             request: share_request_from_wire(request),
         }),
+        WireEvent::Task { thread, task } => Some(AgentEvent::Task { thread, task }),
         WireEvent::Subagent { thread, turn, subagent } => Some(AgentEvent::Subagent {
             thread,
             turn,
@@ -563,6 +566,7 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         requests: t.requests.into_iter().map(request_from_wire).collect(),
         share_requests: t.share_requests.into_iter().map(share_request_from_wire).collect(),
         subagents: t.subagents.into_iter().map(subagent_from_wire).collect(),
+        tasks: t.tasks,
         mode: t.mode,
         answer: t.answer,
         state,

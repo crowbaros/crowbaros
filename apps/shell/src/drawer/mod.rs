@@ -432,7 +432,7 @@ impl AgentSurface {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let alive = this.update(cx, |this, cx| {
-                    if this.model.read(cx).agent.state().working() {
+                    if this.model.read(cx).agent.state().elapsed_time_running() {
                         cx.notify();
                     }
                 });

@@ -2673,3 +2673,98 @@ fn a_refused_assignment_rolls_back_its_group_child_and_first_turn() {
     store.close().unwrap();
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+#[test]
+fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
+    let store = store_in_temp("task-recovery");
+    let path = store.path().to_owned();
+    for id in [
+        "parent", "done", "failed", "stopped", "running", "worker", "question", "removed", "again",
+    ] {
+        begin_thread(&store, id, "Review");
+        if id != "running" {
+            let state = match id {
+                "failed" => TurnState::Failed,
+                "stopped" => TurnState::Stopped,
+                _ => TurnState::Done,
+            };
+            store
+                .finish_turn(id, 1, &state, Some("Private child detail"), 15)
+                .unwrap();
+        }
+    }
+    store.create_turn("done", "Follow up", None, None, 16).unwrap();
+    store.finish_turn("done", 2, &TurnState::Failed, None, 19).unwrap();
+    store
+        .create_turn("again", "", None, Some(TurnOrigin::Harness), 16)
+        .unwrap();
+    store.conn.execute_batch(
+        "INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
+           VALUES ('helper','worker',1,'session','Check','working',12,1);
+         INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
+           VALUES ('ask','question',1,'command','Check','[]','waiting',1),
+                  ('later','done',2,'command','Check','[]','waiting',2);
+         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,return_turn,created_at) VALUES
+           ('first','parent',1,'a','hash','collecting',NULL,10),
+           ('second','parent',1,'b','hash','manual',NULL,10),
+           ('third','parent',1,'c','hash','suppressed',NULL,10),
+           ('fourth','parent',1,'d','hash','ready',NULL,10),
+           ('fifth','parent',1,'e','hash','delivered',1,10);
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn) VALUES
+           ('done','first',0,'one','example','/tmp','read-only','working',10,NULL,'done',1),
+           ('failed','first',1,'one','example','/tmp','read-only','starting',10,NULL,'failed',1),
+           ('stopped','first',2,'one','example','/tmp','read-only','working',10,NULL,'stopped',1),
+           ('running','second',0,'one','example','/tmp','read-only','starting',10,NULL,'running',1),
+           ('worker','second',1,'one','example','/tmp','read-only','working',10,NULL,'worker',1),
+           ('question','second',2,'one','example','/tmp','read-only','working',10,NULL,'question',1),
+           ('removed','third',0,'one','example','/tmp','read-only','working',10,NULL,'removed',1),
+           ('again','third',1,'one','example','/tmp','read-only','working',10,NULL,'again',1),
+           ('saved','fourth',0,'one','example','/tmp','read-only','done',10,18,NULL,NULL),
+           ('refusal','fifth',0,'one','example','/tmp','read-only','refused',10,11,NULL,NULL);
+         DELETE FROM threads WHERE id='removed';"
+    ).unwrap();
+    store.conn.execute_batch(
+        "CREATE TRIGGER refuse_hold BEFORE UPDATE OF delivery ON task_groups BEGIN SELECT RAISE(ABORT,'full'); END;"
+    ).unwrap();
+    store.close().unwrap();
+    assert!(Store::open(&path, 25).is_err());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let pending: i64 = db
+        .query_row("SELECT count(*) FROM tasks WHERE ended_at IS NULL", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(pending, 8);
+    db.execute_batch("DROP TRIGGER refuse_hold").unwrap();
+    drop(db);
+    for now in [30, 40] {
+        let store = Store::open(&path, now).unwrap();
+        let history = store.task_history("parent", None).unwrap();
+        assert_eq!(history.tasks.len(), 10);
+        for task in history.tasks {
+            let (state, ended) = match task.id.as_str() {
+                "done" | "failed" | "stopped" => (task.id.as_str(), 15),
+                "saved" => ("done", 18),
+                "refusal" => ("refused", 11),
+                _ => ("interrupted", 30),
+            };
+            assert_eq!(task.state.as_str(), state, "{}", task.id);
+            assert_eq!(task.ended, Some(ended), "{}", task.id);
+            assert!(task.error.is_none());
+        }
+        let mut statement = store
+            .conn
+            .prepare("SELECT delivery FROM task_groups ORDER BY seq")
+            .unwrap();
+        let delivery = statement
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        assert_eq!(delivery, ["held", "manual", "suppressed", "held", "delivered"]);
+        drop(statement);
+        assert_eq!(store.get_thread("parent").unwrap().unwrap().turns.len(), 1);
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

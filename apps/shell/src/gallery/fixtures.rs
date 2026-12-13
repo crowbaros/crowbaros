@@ -206,6 +206,7 @@ pub(super) fn turn(number: u64, message: &str, answer: &str, state: TurnState, a
     let now = unix_now();
     let working = matches!(state, TurnState::Working);
     Turn {
+        tasks: Vec::new(),
         turn: number,
         message: message.into(),
         context: Some(context()),
@@ -242,6 +243,8 @@ pub(super) fn answers() -> Vec<RequestAnswer> {
 pub(super) fn resumed(thread: &str, title: &str, cwd: &str, turns: Vec<Turn>) -> ResumedThread {
     let working = turns.last().is_some_and(|t| matches!(t.state, TurnState::Working));
     ResumedThread {
+        parent: None,
+        earlier_tasks: Vec::new(),
         thread: thread.into(),
         title: title.into(),
         cwd: cwd.into(),
@@ -687,6 +690,7 @@ pub(super) fn summary(
     subagents: u64,
 ) -> ThreadSummary {
     ThreadSummary {
+        parent: None,
         archived: false,
         thread: thread.into(),
         title: title.into(),
@@ -1003,6 +1007,8 @@ pub(super) fn moved_thread() -> ResumedThread {
         ),
     ];
     ResumedThread {
+        parent: None,
+        earlier_tasks: Vec::new(),
         thread: "t-moved".into(),
         title: "Audit lock screen unlock focus restore".into(),
         cwd: "/home/crowbar/Code/crowbaros".into(),

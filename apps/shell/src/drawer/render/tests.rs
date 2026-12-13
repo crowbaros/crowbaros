@@ -86,6 +86,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         sending: None,
     };
     let turn = Turn {
+        tasks: Vec::new(),
         turn: 1,
         message: "List it".into(),
         context: None,
@@ -205,6 +206,7 @@ fn a_wait_says_what_it_waits_on_how_it_stands_and_a_turn_it_started_says_so() {
 #[test]
 fn a_failed_newest_turn_offers_to_send_its_message_again() {
     let failed = Turn {
+        tasks: Vec::new(),
         turn: 3,
         message: "Find the backup".into(),
         context: None,
@@ -554,6 +556,7 @@ fn turn_contexts_include_steer_deltas_in_delivery_order() {
         })),
     };
     let mut turn = crate::agent::Turn {
+        tasks: Vec::new(),
         turn: 2,
         message: "continue".into(),
         context: None,
@@ -796,6 +799,7 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
     assert_eq!(initial_visual_share_row(&snap, &targets), 1);
 
     snap.state.push_turn_for_test(Turn {
+        tasks: Vec::new(),
         turn: 1,
         message: "check display".into(),
         context: None,
@@ -1019,6 +1023,8 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     );
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            parent: None,
+            earlier_tasks: Vec::new(),
             thread: "t-1".into(),
             title: "Move".into(),
             cwd: "/tmp".into(),
@@ -1185,6 +1191,8 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     fallback_only.set_connected_for_test(true);
     fallback_only.apply(
         AgentEvent::Resumed(ResumedThread {
+            parent: None,
+            earlier_tasks: Vec::new(),
             thread: "t-3".into(),
             title: "Fallback".into(),
             cwd: "/tmp".into(),
@@ -1835,4 +1843,25 @@ fn toggle_from_bar_restores_minimized_popped_out_agent_window_and_puts_visible_a
     });
     cx.update(|cx| crate::drawer::toggle_from_bar(&model, 1280., cx));
     assert!(model.read_with(cx, |m, _| m.agent_window.is_none()));
+}
+
+#[test]
+fn a_task_distinguishes_waiting_work_from_a_refusal_and_a_deleted_child() {
+    use super::turn::task_status;
+    use crowbar_protocol::lever::{TaskState, TaskSummary};
+
+    let mut task: TaskSummary = serde_json::from_value(serde_json::json!({
+        "id":"review","group":"checks","turn":7,"position":0,"state":"working",
+        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
+    }))
+    .unwrap();
+    assert_eq!(task_status(&task, false, true), "Working");
+    assert_eq!(task_status(&task, true, true), "Waiting for you");
+    assert_eq!(task_status(&task, true, false), "Offline");
+    task.state = TaskState::Done;
+    assert_eq!(task_status(&task, true, true), "Done");
+    task.child = None;
+    assert_eq!(task_status(&task, false, true), "Child unavailable");
+    task.state = TaskState::Refused;
+    assert_eq!(task_status(&task, false, true), "Refused");
 }

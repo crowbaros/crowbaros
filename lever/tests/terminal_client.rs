@@ -280,6 +280,24 @@ fn collect(stream: impl Read + Send + 'static) -> (Arc<Mutex<String>>, JoinHandl
     (collected, reader)
 }
 
+fn answer_hint(stderr: &str) -> Option<&str> {
+    let (complete, _) = stderr.rsplit_once('\n')?;
+    complete
+        .lines()
+        .find(|line| line.trim_start().starts_with("Answer with: crowbar-agent --resume "))
+}
+
+#[test]
+fn an_answer_hint_waits_for_the_whole_line() {
+    let hint = "  Answer with: crowbar-agent --resume t-example --answer r-example <once|no>";
+    let before = "[request] Run: echo hi\n";
+    for end in 0..=hint.len() {
+        assert_eq!(answer_hint(&format!("{before}{}", &hint[..end])), None);
+    }
+    let output = format!("{before}{hint}\n[request] answered: once");
+    assert_eq!(answer_hint(&output), Some(hint));
+}
+
 impl Running {
     fn start(mut command: Command) -> Running {
         let mut child = command.spawn().expect("crowbar-agent runs");
@@ -308,6 +326,30 @@ impl Running {
         wait_for(&format!("{text:?} on stderr"), || {
             self.err.lock().unwrap().contains(text)
         });
+    }
+
+    fn answer_ids(&self) -> (String, String) {
+        wait_for("the answer hint on stderr", || {
+            answer_hint(&self.err.lock().unwrap()).is_some()
+        });
+        let err = self.err.lock().unwrap();
+        let hint = answer_hint(&err).unwrap();
+        let words: Vec<_> = hint.split_whitespace().collect();
+        let [
+            "Answer",
+            "with:",
+            "crowbar-agent",
+            "--resume",
+            thread,
+            "--answer",
+            request,
+            _,
+        ] = words[..]
+        else {
+            panic!("unexpected answer hint: {hint}");
+        };
+        assert!(thread.starts_with("t-") && request.starts_with("r-"), "{hint}");
+        (thread.to_owned(), request.to_owned())
     }
 
     fn ended(&mut self) -> i32 {
@@ -810,6 +852,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let ev_message = find_event("message");
     let ev_act = find_event("act");
     let ev_note = find_event("note");
+    let ev_task = find_event("task");
+    let mut stale_task = ev_task.clone();
+    stale_task["task"]["state"] = json!("working");
+    stale_task["task"]["child"] = json!({"thread":"gone","turn":1});
+    stale_task["task"].as_object_mut().unwrap().remove("ended");
     let ev_updated = find_event("thread-updated");
     let ev_text = find_event("text");
     let ev_done = find_event("done");
@@ -889,6 +936,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                         &ev_message,
                         &ev_act,
                         &ev_request,
+                        &ev_task,
+                        &ev_task,
+                        &stale_task,
                         &ev_note,
                         &ev_updated,
                         &ev_text,
@@ -1001,6 +1051,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "{done:?}"
     );
     assert!(done.err.contains("[update] Cache warm"), "{done:?}");
+    assert_eq!(done.err.matches("[task] turn 1 · task-a").count(), 1, "{done:?}");
+    assert!(done.err.contains("done · child unavailable"), "{done:?}");
+    assert!(!done.err.contains("gone"), "{done:?}");
 
     let stopped = lab.run(&["Stop me"], "");
     assert_eq!(stopped.status, 130, "{stopped:?}");
@@ -1215,6 +1268,18 @@ fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
     assert!(work.contains("one · high · done · child turn 1"));
     assert_eq!(result.out.matches("Unavailable").count(), 18);
     assert!(!result.out.contains("Private"));
+    let history = lab.run(&["--resume", &parent], "");
+    assert_eq!(history.status, 0, "{history:?}");
+    assert_eq!(history.err.matches("first-task").count(), 1, "{history:?}");
+    assert!(history.err.contains("one · high · done · child turn 1"), "{history:?}");
+    assert!(!history.err.contains("Private") && !history.out.contains("Private"));
+    let child = lab.run(&["--resume", "child"], "");
+    assert!(
+        child
+            .err
+            .contains(&format!("first-task from {parent} · turn 1 · group-03")),
+        "{child:?}"
+    );
     let origin = tasks("child");
     assert_eq!(origin.out, format!("first-task from {parent} · turn 1 · group-03\n"));
     db.execute("DELETE FROM threads WHERE id='child'", []).unwrap();
@@ -1528,18 +1593,7 @@ fn a_request_shows_its_command_and_is_answered_from_another_terminal() {
     let lab = Lab::with_script(script);
     let mut waiting = Running::start(lab.agent(&["please run it"]));
     waiting.wait_for_err("[request] Run: echo hi && id -un");
-    waiting.wait_for_err("Answer with: crowbar-agent --resume ");
-    let hint = waiting
-        .err
-        .lock()
-        .unwrap()
-        .lines()
-        .find(|line| line.contains("Answer with:"))
-        .unwrap()
-        .to_string();
-    let words: Vec<&str> = hint.split_whitespace().collect();
-    let (thread, request) = (words[4].to_string(), words[6].to_string());
-    assert!(thread.starts_with("t-") && request.starts_with("r-"), "{hint}");
+    let (thread, request) = waiting.answer_ids();
 
     let listed = lab.run(&["--list"], "");
     assert!(listed.out.contains("(waiting for you)"), "{listed:?}");
@@ -2460,18 +2514,7 @@ fn subagents_show_in_list_resume_and_live_and_their_requests_are_answered() {
     let mut running = Running::start(lab.agent(&["check config"]));
     running.wait_for_err("[subagent] Inspect config (working)");
     running.wait_for_err("[request (Inspect config)] Read: /tmp/.env");
-    running.wait_for_err("Answer with: crowbar-agent --resume ");
-
-    let hint = running
-        .err
-        .lock()
-        .unwrap()
-        .lines()
-        .find(|line| line.contains("Answer with:"))
-        .unwrap()
-        .to_string();
-    let words: Vec<&str> = hint.split_whitespace().collect();
-    let (thread, request) = (words[4].to_string(), words[6].to_string());
+    let (thread, request) = running.answer_ids();
 
     let listed = lab.run(&["--list"], "");
     assert_eq!(listed.status, 0, "{listed:?}");

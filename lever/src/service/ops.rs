@@ -1185,7 +1185,7 @@ impl Service {
             effort: parsed.requested_effort,
         };
         if let SendOrigin::Client(client) = origin
-            && (self.recorded().has_queued(tid) || steer_pending)
+            && (self.recorded().has_queued(tid) || steer_pending || self.recorded().task_pending(tid))
         {
             if requested_different_target {
                 if self.any_free_models_stale_for(&instance_id) {
