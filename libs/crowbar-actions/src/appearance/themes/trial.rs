@@ -14,7 +14,19 @@ pub struct ThemeTrial {
 impl ThemeTrial {
     /// Read and validate the choice without creating any account files.
     pub fn stage(paths: &AppearancePaths, id: &str, background: Option<&str>) -> Result<Self, AppearanceError> {
-        let prepared = PreparedTheme::stage(paths, Some(id), background)?;
+        Self::from_prepared(PreparedTheme::stage(paths, Some(id), background)?)
+    }
+
+    /// Preview a wallpaper of the verified saved design without reapplying its palette.
+    pub fn stage_background(paths: &AppearancePaths, id: &str, background: &str) -> Result<Self, AppearanceError> {
+        let prepared = PreparedTheme::stage(paths, None, Some(background))?;
+        if prepared.theme.id != id {
+            return Err(ActionError::conflict("Choose a wallpaper of the current theme.").into());
+        }
+        Self::from_prepared(prepared)
+    }
+
+    fn from_prepared(prepared: PreparedTheme) -> Result<Self, AppearanceError> {
         let wallpaper = prepared
             .background
             .as_ref()

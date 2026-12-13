@@ -7,7 +7,7 @@ use crate::ActionError;
 use crowbar_ipc::{current_euid, line::line_exchange_stream, peer_uid};
 use crowbar_protocol::launcher::{
     CONNECTED_TRIAL, MAX_REPLY_BYTES, ONE_SHOT_TRIAL, PersonRequest, Reply, TrialApplied, TrialCanceled, TrialCommand,
-    TrialDraft, TrialInfo, TrialStatus,
+    TrialDraft, TrialInfo, TrialReview, TrialStatus,
 };
 use crowbar_theme::{validate_filename, validate_slug, wallpaper};
 use serde::de::DeserializeOwned;
@@ -26,7 +26,13 @@ impl ConnectedTrial {
     /// Stage a switcher preview on an authenticated launcher connection.
     pub fn start_on(socket: UnixStream, args: &ThemePreviewArgs) -> Result<Self, ActionError> {
         check_choice(&args.id, args.background.as_deref())?;
-        stage_on(socket, args, true)
+        stage_on(socket, args, true, None)
+    }
+
+    /// Connect a switcher preview to the catalog tile and saved appearance shown on screen.
+    pub fn browse_on(socket: UnixStream, args: &ThemePreviewArgs, review: TrialReview) -> Result<Self, ActionError> {
+        check_choice(&args.id, args.background.as_deref())?;
+        stage_on(socket, args, true, Some(review))
     }
 
     /// Apply this exact preview through a second connection to the same launcher.
@@ -172,19 +178,30 @@ fn valid(info: &TrialInfo) -> bool {
 
 fn preview(paths: &AppearancePaths, args: &ThemePreviewArgs, connected: bool) -> Result<ConnectedTrial, ActionError> {
     check_choice(&args.id, args.background.as_deref())?;
-    stage_on(connect(paths)?.ok_or_else(unavailable)?, args, connected)
+    stage_on(connect(paths)?.ok_or_else(unavailable)?, args, connected, None)
 }
 
-fn stage_on(mut socket: UnixStream, args: &ThemePreviewArgs, connected: bool) -> Result<ConnectedTrial, ActionError> {
-    let info: TrialInfo = request(
-        &mut socket,
-        TrialCommand::Preview {
+fn stage_on(
+    mut socket: UnixStream,
+    args: &ThemePreviewArgs,
+    connected: bool,
+    review: Option<TrialReview>,
+) -> Result<ConnectedTrial, ActionError> {
+    let command = match review {
+        Some(review) => TrialCommand::Browse {
+            id: args.id.clone(),
+            background: args.background.clone(),
+            review,
+        },
+        None => TrialCommand::Preview {
             id: args.id.clone(),
             background: args.background.clone(),
             connected,
         },
-    )?;
+    };
+    let info: TrialInfo = request(&mut socket, command)?;
     if !valid(&info)
+        || review.is_some_and(|shown| shown.base_revision != info.base_revision)
         || info.theme_id != args.id
         || (!connected && info.expires_in_seconds > ONE_SHOT_TRIAL.as_secs())
         || args

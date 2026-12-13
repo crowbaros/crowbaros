@@ -28,7 +28,7 @@ mod browse;
 mod trial;
 pub use browse::{ThemeGuide, ThemeHint, ThemePicture};
 pub use trial::{
-    TrialApplied, TrialCanceled, TrialCommand, TrialDraft, TrialInfo, TrialLock, TrialPalette, TrialStatus,
+    TrialApplied, TrialCanceled, TrialCommand, TrialDraft, TrialInfo, TrialLock, TrialPalette, TrialReview, TrialStatus,
 };
 
 /// Single-use invitation sent only to the editor started by Customize.

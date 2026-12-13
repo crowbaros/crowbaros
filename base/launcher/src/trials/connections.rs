@@ -365,6 +365,56 @@ fn the_switcher_gets_path_free_browsing_hints_and_only_the_reviewed_catalog_art(
 }
 
 #[test]
+fn a_live_tile_must_match_the_reviewed_design_picture_and_saved_revision() {
+    use serde_json::json;
+
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let paths = d.paths();
+    let harbor = d.home.store().get_theme("harbor").unwrap();
+    let design = appearance::catalog_fingerprint(&harbor).unwrap();
+    let digest = appearance::preview_background(&paths, &harbor, "west.png")
+        .unwrap()
+        .digest;
+    let request = |revision, design: [u8; 32], digest: [u8; 32], only| {
+        json!({"op":"theme_trial", "command":{"action":"browse","id":"harbor","background":"west.png",
+            "review":{"base_revision":revision,"design":design,"digest":digest,"wallpaper_only":only}}})
+    };
+    let mut owner = d.shell_line(request(0, design, digest, false));
+    let receipt = next(&mut owner);
+    assert_eq!(receipt["ok"], true, "{receipt}");
+    let shown = d.snapshot();
+    assert_eq!(shown["trial_sequence"], receipt["sequence"]);
+    assert_eq!(shown["active"]["theme_id"], "harbor");
+    for invalid in [
+        request(1, design, digest, false),
+        request(0, [0; 32], digest, false),
+        request(0, design, [0; 32], false),
+        request(0, design, digest, true),
+    ] {
+        assert_eq!(next(&mut d.shell_line(invalid))["ok"], false);
+        assert_eq!(d.snapshot(), shown);
+    }
+    assert!(!d.home.store().appearance_directory().exists());
+    drop(owner);
+    appearance::apply_theme_result(&paths, "harbor", Some("east.png")).unwrap();
+    let mut change = d.shell_line(request(1, design, digest, true));
+    let photo = next(&mut change);
+    assert_eq!(photo["ok"], true, "{photo}");
+    let applied = next(&mut d.shell(Request::ThemeTrial {
+        command: TrialCommand::Apply {
+            id: "harbor".into(),
+            background: Some("west.png".into()),
+            trial_id: Some(photo["trial_id"].as_str().unwrap().into()),
+        },
+    }));
+    assert_eq!(applied["ok"], true, "{applied}");
+    assert_eq!(applied["appearance"]["revision"], 2);
+    assert_eq!(applied["appearance"]["selected_background"], "west.png");
+    assert_eq!(d.home.store().appearance_history().unwrap().len(), 2);
+}
+
+#[test]
 fn switcher_arrows_replace_a_connected_preview_and_only_enter_can_commit_it_once() {
     let d = Desktop::new();
     let _watch = d.watch();

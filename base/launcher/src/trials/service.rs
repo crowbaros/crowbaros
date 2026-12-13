@@ -4,7 +4,7 @@ use super::{Client, Session, Ticket, stale};
 use crate::{InFlight, WriteLocks, person_state, sys::Account};
 use crowbar_actions::{
     ActionError,
-    appearance::{self, AppearanceError, AppearancePaths, ThemeTrial},
+    appearance::{self, AppearanceError, AppearancePaths, ThemePreviewArgs, ThemeTrial},
 };
 use crowbar_ipc::{
     cgroup::{self, CgroupCaller, DEFAULT_LEVER_CGROUP_PATH},
@@ -12,7 +12,9 @@ use crowbar_ipc::{
     peer_cred,
     process::peer_invocation,
 };
-use crowbar_protocol::launcher::{Reply, TrialApplied, TrialCanceled, TrialCommand, TrialPalette, TrialStatus};
+use crowbar_protocol::launcher::{
+    Reply, TrialApplied, TrialCanceled, TrialCommand, TrialPalette, TrialReview, TrialStatus,
+};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use serde_json::Value;
@@ -202,10 +204,13 @@ impl Trials {
         stream: &UnixStream,
         paths: &AppearancePaths,
         client: &Client,
-        id: &str,
-        background: Option<&str>,
+        args: ThemePreviewArgs,
         connected: bool,
+        review: Option<TrialReview>,
     ) -> Result<(Value, Option<Ticket>), ActionError> {
+        if review.is_some() && *client != Client::Shell {
+            return Err(stale());
+        }
         let token = super::trial_id()?;
         let saved = paths
             .theme_store()
@@ -219,16 +224,29 @@ impl Trials {
         if !self.with(|s, _| s.preparing(&ticket)) {
             return Err(stale());
         }
-        let result = ThemeTrial::stage(paths, id, background)
-            .map_err(safe_error)
-            .and_then(|choice| {
-                if *client == Client::Shell && choice.replaces_pin() {
-                    return Err(ActionError::conflict(
-                        "Follow the theme wallpaper before previewing a different picture.",
-                    ));
-                }
-                Ok(choice)
-            });
+        let result = match review {
+            Some(tile) if tile.wallpaper_only => args
+                .background
+                .as_deref()
+                .ok_or_else(stale)
+                .and_then(|name| ThemeTrial::stage_background(paths, &args.id, name).map_err(safe_error)),
+            _ => ThemeTrial::stage(paths, &args.id, args.background.as_deref()).map_err(safe_error),
+        }
+        .and_then(|choice| {
+            if let Some(tile) = review
+                && (tile.base_revision != choice.base_revision()
+                    || tile.design != appearance::catalog_fingerprint(choice.design())?
+                    || tile.digest.is_some() && tile.digest != choice.background_digest())
+            {
+                return Err(stale());
+            }
+            if *client == Client::Shell && choice.replaces_pin() {
+                return Err(ActionError::conflict(
+                    "Follow the theme wallpaper before previewing a different picture.",
+                ));
+            }
+            Ok(choice)
+        });
         self.with(|s, now| {
             if result.is_err() || disconnected(stream) {
                 s.abort(&ticket);
@@ -302,7 +320,7 @@ impl Trials {
         stream: &UnixStream,
         command: TrialCommand,
     ) -> Result<(Value, Option<Ticket>), ActionError> {
-        if !matches!(command, TrialCommand::Preview { .. })
+        if !matches!(command, TrialCommand::Preview { .. } | TrialCommand::Browse { .. })
             && self.with(|s, _| s.visible().is_some() || s.pending.is_some())
             && let Ok(saved) = paths.theme_store().display_appearance()
         {
@@ -313,7 +331,26 @@ impl Trials {
                 id,
                 background,
                 connected,
-            } => return self.stage(stream, paths, client, &id, background.as_deref(), connected),
+            } => {
+                return self.stage(
+                    stream,
+                    paths,
+                    client,
+                    ThemePreviewArgs { id, background },
+                    connected,
+                    None,
+                );
+            }
+            TrialCommand::Browse { id, background, review } => {
+                return self.stage(
+                    stream,
+                    paths,
+                    client,
+                    ThemePreviewArgs { id, background },
+                    true,
+                    Some(review),
+                );
+            }
             TrialCommand::Accept {
                 invitation,
                 base_revision,

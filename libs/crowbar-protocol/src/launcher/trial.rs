@@ -10,6 +10,17 @@ pub struct TrialLock {
     pub locked: bool,
 }
 
+/// The saved desktop and catalog tile the person reviewed in the switcher.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct TrialReview {
+    pub base_revision: u64,
+    pub design: [u8; 32],
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub digest: Option<[u8; 32]>,
+    pub wallpaper_only: bool,
+}
+
 /// A temporary appearance change. Ownership always comes from the connection.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "action", rename_all = "snake_case", deny_unknown_fields)]
@@ -25,6 +36,13 @@ pub enum TrialCommand {
         background: Option<String>,
         #[serde(default, skip_serializing_if = "is_false")]
         connected: bool,
+    },
+    /// Preview a reviewed shell tile for the lifetime of the connection.
+    Browse {
+        id: String,
+        #[serde(deserialize_with = "Option::deserialize")]
+        background: Option<String>,
+        review: TrialReview,
     },
     /// Keep a reviewed selection, or resolve an explicitly different choice.
     Apply {
