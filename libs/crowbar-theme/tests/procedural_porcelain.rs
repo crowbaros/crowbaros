@@ -69,3 +69,19 @@ fn steep_keeps_the_cobalt_saucer_and_window_reflected_in_the_tea() {
         ],
     );
 }
+
+#[test]
+fn sunlit_clay_places_the_seeded_sprigs_vase_and_bowl_in_window_light() {
+    check_study(
+        "sunlit-clay.webp",
+        &[
+            (26, 37, [229, 220, 201]),
+            (182, 55, [35, 56, 57]),
+            (175, 106, [240, 240, 232]),
+            (179, 111, [82, 110, 134]),
+            (144, 123, [185, 136, 62]),
+            (144, 132, [40, 58, 70]),
+            (235, 138, [191, 178, 156]),
+        ],
+    );
+}

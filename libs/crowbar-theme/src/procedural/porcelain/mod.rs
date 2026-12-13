@@ -4,6 +4,7 @@ mod ink;
 mod inlay;
 mod slip;
 mod steep;
+mod sunlit_clay;
 
 use super::{
     Frame, Painter,
@@ -16,6 +17,7 @@ const HEIGHT: f32 = 1440.0;
 
 pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
+        "sunlit-clay.webp" => Some(sunlit_clay::paint),
         "slip.webp" => Some(slip::paint),
         "steep.webp" => Some(steep::paint),
         "inlay.webp" => Some(inlay::paint),
@@ -93,4 +95,18 @@ fn draw(frame: &Frame<'_>, mut rng: Random, shade: impl Fn(usize, usize, f32, f3
         }
     }
     Some(pixels)
+}
+
+fn uniform(rng: &mut Random, min: f64, max: f64) -> f64 {
+    min + (max - min) * rng.uniform()
+}
+
+fn index(rng: &mut Random, count: u32) -> usize {
+    let threshold = count.wrapping_neg() % count;
+    loop {
+        let value = u64::from(rng.half()) * u64::from(count);
+        if value as u32 >= threshold {
+            return (value >> 32) as usize;
+        }
+    }
 }
