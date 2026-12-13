@@ -132,7 +132,7 @@ impl Random {
         (self.word() >> 11) as f64 / (1_u64 << 53) as f64
     }
 
-    fn fraction(&mut self) -> f32 {
+    pub(super) fn fraction(&mut self) -> f32 {
         (self.half() >> 8) as f32 / (1 << 24) as f32
     }
 

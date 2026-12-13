@@ -8,6 +8,7 @@ mod dusk;
 mod ember;
 mod evergreen;
 mod field;
+mod glacier;
 mod graphite;
 mod patch;
 mod porcelain;
@@ -32,6 +33,7 @@ fn painter(family: &str, file: &str) -> Option<Painter> {
         "dusk" => dusk::painter(file),
         "ember" => ember::painter(file),
         "evergreen" => evergreen::painter(file),
+        "glacier" => glacier::painter(file),
         "graphite" => graphite::painter(file),
         "porcelain" => porcelain::painter(file),
         _ => None,

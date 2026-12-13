@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Frame, color::Rgb, random::Random};
+use std::ops::Range;
 
 pub(super) struct Study<'a> {
     frame: &'a Frame<'a>,
@@ -42,18 +43,30 @@ impl<'a> Study<'a> {
     }
 
     pub(super) fn field(&mut self, layers: impl IntoIterator<Item = (usize, usize, f32)>) -> Option<Field<'a>> {
-        self.build_field(layers, false)
+        self.field_at(self.frame, layers)
+    }
+
+    pub(super) fn field_at<'b>(
+        &mut self,
+        frame: &'b Frame<'b>,
+        layers: impl IntoIterator<Item = (usize, usize, f32)>,
+    ) -> Option<Field<'b>> {
+        self.build_field(frame, layers, false)
     }
 
     pub(super) fn field_with_origin(
         &mut self,
         layers: impl IntoIterator<Item = (usize, usize, f32)>,
     ) -> Option<Field<'a>> {
-        self.build_field(layers, true)
+        self.build_field(self.frame, layers, true)
     }
 
-    fn build_field(&mut self, grids: impl IntoIterator<Item = (usize, usize, f32)>, origin: bool) -> Option<Field<'a>> {
-        let frame = self.frame;
+    fn build_field<'b>(
+        &mut self,
+        frame: &'b Frame<'b>,
+        grids: impl IntoIterator<Item = (usize, usize, f32)>,
+        origin: bool,
+    ) -> Option<Field<'b>> {
         let width = frame.width + usize::from(origin);
         let grids = grids.into_iter();
         let mut layers = Vec::new();
@@ -147,11 +160,16 @@ impl Field<'_> {
     }
 
     pub(super) fn row(&mut self, row: usize) -> Option<&[f32]> {
-        self.line.fill(0.0);
+        self.span(row, 0..self.line.len())
+    }
+
+    pub(super) fn span(&mut self, row: usize, cols: Range<usize>) -> Option<&[f32]> {
+        let line = &mut self.line[cols.clone()];
+        line.fill(0.0);
         for layer in &mut self.layers {
-            layer.accumulate(self.frame, row, &mut self.line)?;
+            layer.accumulate(self.frame, row, cols.clone(), line)?;
         }
-        Some(&self.line)
+        Some(line)
     }
 }
 
@@ -172,20 +190,21 @@ struct Octave {
 }
 
 impl Octave {
-    fn accumulate(&mut self, frame: &Frame<'_>, row: usize, sum: &mut [f32]) -> Option<()> {
+    fn accumulate(&mut self, frame: &Frame<'_>, row: usize, cols: Range<usize>, sum: &mut [f32]) -> Option<()> {
         let (top, weights) = self.y.kernel(row);
         for (i, &weight) in weights.iter().enumerate() {
             let index = top + i;
             let slot = index % self.y.taps;
-            let first = slot * sum.len();
-            let line = &mut self.cache[first..first + sum.len()];
+            let width = self.x.starts.len();
+            let first = slot * width;
+            let line = &mut self.cache[first..first + width];
             if self.indices[slot] != index {
                 frame.check()?;
                 let start = index * self.cols;
                 self.x.sample(&self.grid[start..start + self.cols], line);
                 self.indices[slot] = index;
             }
-            add(sum, line, self.amplitude * weight);
+            add(sum, &line[cols.clone()], self.amplitude * weight);
         }
         Some(())
     }
