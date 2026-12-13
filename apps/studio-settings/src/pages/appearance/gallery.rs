@@ -4,9 +4,10 @@ use super::{
     AppearancePage, AppearanceState, Palette, Settings, Wallpaper, appearance, choice_hover, tab_focus, toggled,
 };
 use crowbar_theme::Theme as Design;
+use crowbar_ui::{TextInput, TextInputEvent};
 use gpui::{
-    Context, Div, FocusHandle, FontWeight, KeyDownEvent, ObjectFit, RenderImage, Role, Stateful, Window, div, img,
-    prelude::*, px, rgb,
+    Context, Div, FocusHandle, Focusable, FontWeight, KeyDownEvent, ObjectFit, RenderImage, Role, Stateful, Window,
+    div, img, prelude::*, px, rgb,
 };
 use std::sync::Arc;
 
@@ -37,7 +38,7 @@ impl Row {
 
     fn count(self, state: &AppearanceState) -> usize {
         match self {
-            Self::Theme => state.catalog.len(),
+            Self::Theme => state.results().len(),
             Self::Wallpaper => state.chosen_design().map_or(0, |d| d.backgrounds.len()),
         }
     }
@@ -45,7 +46,10 @@ impl Row {
     fn selected(self, state: &AppearanceState) -> Option<usize> {
         let design = state.chosen_design()?;
         match self {
-            Self::Theme => state.catalog.iter().position(|entry| entry == design),
+            Self::Theme => state
+                .results()
+                .iter()
+                .position(|&i| state.catalog.get(i) == Some(design)),
             Self::Wallpaper => {
                 let picture = state.selected_picture()?;
                 design.backgrounds.iter().position(|name| name == picture)
@@ -120,14 +124,43 @@ struct Pictures {
 }
 
 pub(super) struct Gallery {
+    search: gpui::Entity<TextInput>,
+    _subscription: gpui::Subscription,
     themes: Strip,
     wallpapers: Strip,
     pictures: Pictures,
 }
 
 impl Gallery {
-    pub(super) fn new(cx: &mut Context<Settings>) -> Self {
+    pub(super) fn new(window: &mut Window, cx: &mut Context<Settings>) -> Self {
+        let search = cx.new(|cx| {
+            TextInput::new("Search themes   Ctrl F", 128, cx)
+                .with_text_size(13.)
+                .with_inner_height(20.)
+                .with_inner_padding(4.)
+                .with_aria_label("Search themes")
+        });
+        let subscription = cx.subscribe_in(&search, window, |this: &mut Settings, _, event, window, cx| {
+            let page = &mut this.pages.appearance;
+            match event {
+                TextInputEvent::Changed => {
+                    page.gallery.themes.reset();
+                    page.state.results = None;
+                    cx.notify();
+                }
+                TextInputEvent::Submit => {
+                    if page.choose(Row::Theme, 0, window, cx) {
+                        this.close_guard.keep_editing();
+                    }
+                }
+                TextInputEvent::Cancel => {
+                    page.dismiss_search(window, cx);
+                }
+            }
+        });
         Self {
+            search,
+            _subscription: subscription,
             themes: Strip::new(Row::Theme, cx),
             wallpapers: Strip::new(Row::Wallpaper, cx),
             pictures: Pictures::default(),
@@ -175,6 +208,34 @@ fn origin(design: &Design) -> &'static str {
 }
 
 impl AppearanceState {
+    fn results(&self) -> &[usize] {
+        self.results.as_deref().unwrap_or_default()
+    }
+
+    fn filter_themes(&mut self, query: &str) {
+        let query = query.to_lowercase();
+        self.results = Some(
+            self.catalog
+                .iter()
+                .enumerate()
+                .filter_map(|(i, theme)| {
+                    if query.trim().is_empty() {
+                        return Some(i);
+                    }
+                    let words = format!(
+                        "{} {} {} {}",
+                        theme.name,
+                        theme.id,
+                        theme.appearance.label(),
+                        origin(theme)
+                    )
+                    .to_lowercase();
+                    query.split_whitespace().all(|word| words.contains(word)).then_some(i)
+                })
+                .collect(),
+        );
+    }
+
     fn design_name(&self, design: &Design) -> String {
         if self
             .catalog
@@ -195,8 +256,43 @@ impl AppearanceState {
 }
 
 impl AppearancePage {
+    pub(crate) fn focus_search(&self, window: &mut Window, cx: &mut Context<Settings>) {
+        if !self.state.in_flight() {
+            window.focus(&self.gallery.search.focus_handle(cx), cx);
+            cx.notify();
+        }
+    }
+
+    pub(super) fn dismiss_search(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        let input = &self.gallery.search;
+        if input.read(cx).is_empty() && !input.focus_handle(cx).is_focused(window) {
+            return false;
+        }
+        input.update(cx, |input, cx| input.clear(cx));
+        self.state.filter_themes("");
+        let selected = Row::Theme.selected(&self.state).unwrap_or(0);
+        window.focus(self.gallery.themes.reveal(selected), cx);
+        cx.notify();
+        true
+    }
+
     pub(crate) fn prepare_gallery(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        let palette = self.state.active_palette();
         let gallery = &mut self.gallery;
+        gallery.search.update(cx, |input, _| {
+            input.set_palette(palette);
+            input.set_disabled(self.state.in_flight());
+            if self.state.results.is_none() {
+                self.state.filter_themes(input.text());
+            }
+        });
+        if self.state.read == super::ReadState::Ready
+            && self.state.results().is_empty()
+            && (gallery.themes.pager_focused(window)
+                || gallery.themes.choices.iter().any(|handle| handle.is_focused(window)))
+        {
+            window.focus(&gallery.search.focus_handle(cx), cx);
+        }
         gallery.themes.follow(Row::Theme, &self.state, window, cx);
         let design = self.state.chosen_design();
         let switched = gallery.pictures.design.as_ref() != design;
@@ -209,7 +305,11 @@ impl AppearancePage {
                 || gallery.wallpapers.choices.iter().any(|f| f.is_focused(window)))
         {
             let selected = Row::Theme.selected(&self.state).unwrap_or(0);
-            window.focus(gallery.themes.reveal(selected), cx);
+            if self.state.results().is_empty() {
+                window.focus(&gallery.search.focus_handle(cx), cx);
+            } else {
+                window.focus(gallery.themes.reveal(selected), cx);
+            }
         }
         gallery.wallpapers.follow(Row::Wallpaper, &self.state, window, cx);
         let pictures = &mut gallery.pictures;
@@ -269,7 +369,7 @@ impl AppearancePage {
             return false;
         }
         let changed = match row {
-            Row::Theme => self.state.choose_design(index),
+            Row::Theme => self.state.choose_design(self.state.results()[index]),
             Row::Wallpaper => {
                 let previews = &self.gallery.pictures;
                 let digest = index
@@ -345,7 +445,11 @@ impl AppearancePage {
                 if !enabled || page.state.in_flight() {
                     return;
                 }
+                let current_count = row.count(&page.state);
                 let strip = page.gallery.strip_mut(row);
+                if forward && strip.first + step >= current_count {
+                    return;
+                }
                 strip.first = if forward {
                     strip.first + step
                 } else {
@@ -371,6 +475,9 @@ impl AppearancePage {
                     .text_size(px(14.))
                     .child(row.label()),
             )
+            .when(row == Row::Theme, |d| {
+                d.child(div().w(px(184.)).min_w_0().child(self.gallery.search.clone()))
+            })
             .child(div().flex_1())
             .when(count > row.size(), |d| {
                 d.child(
@@ -431,7 +538,7 @@ impl AppearancePage {
     }
 
     fn design_card(&self, index: usize, p: Palette, window: &Window, cx: &Context<Settings>) -> Stateful<Div> {
-        let theme = &self.state.catalog[index];
+        let theme = &self.state.catalog[self.state.results()[index]];
         let selected = self.gallery.themes.selected == Some(index);
         let origin = origin(theme);
         let colors = self.state.swatch_palette(theme);
@@ -439,7 +546,7 @@ impl AppearancePage {
         let subtitle = if name != theme.name {
             format!("{origin} · {}", theme.id)
         } else {
-            format!("{origin} · {}", super::Theme::from(theme.appearance).label())
+            format!("{origin} · {}", theme.appearance.label())
         };
         self.radio(Row::Theme, index, p, window, cx)
             .aria_label(format!("Theme: {name}"))
@@ -555,6 +662,19 @@ impl AppearancePage {
         let count = row.count(&self.state);
         let end = (first + row.size()).min(count);
         let mut group = div().flex().flex_col().gap_2().child(self.heading(row, p, window, cx));
+        if count == 0 && row == Row::Theme && self.state.read == super::ReadState::Ready {
+            let empty = "No themes match your search";
+            return group.child(
+                div()
+                    .id("no-themes")
+                    .role(Role::Status)
+                    .aria_label(empty)
+                    .py_3()
+                    .text_color(rgb(p.muted))
+                    .text_size(px(13.))
+                    .child(empty),
+            );
+        }
         if count == 0 {
             return group.child(div().text_color(rgb(p.muted)).text_size(px(13.)).child(
                 if self.state.read != super::ReadState::Ready {

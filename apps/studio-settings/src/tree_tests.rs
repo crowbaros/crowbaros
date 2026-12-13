@@ -403,6 +403,58 @@ mod tests {
     }
 
     #[gpui::test]
+    fn search_filters_without_editing_and_escape_keeps_the_selected_second_picture(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        let initial = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        focused_radio(cx, "Theme: Nullkeel Dark");
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("HaRbOr personal");
+        cx.run_until_parked();
+        let report = assert_window_tree(cx);
+        assert!(report.find(Role::TextInput, "Search themes").is_some());
+        assert!(report.find(Role::RadioButton, "Theme: Nullkeel Dark").is_none());
+        assert_eq!(
+            report.find(Role::RadioButton, "Theme: Harbor").unwrap().toggled,
+            Some(Toggled::False)
+        );
+        assert!(report.find(Role::Button, "Save changes").unwrap().disabled);
+        keypress(cx, "enter");
+        focused_radio(cx, "Theme: Harbor");
+        cx.simulate_keystrokes("down right");
+        focused_radio(cx, "Wallpaper: harbor-west.png");
+        cx.simulate_keystrokes("ctrl-f ctrl-a");
+        cx.simulate_input("missing design");
+        keypress(cx, "enter");
+        let empty = assert_window_tree(cx);
+        assert!(empty.find(Role::Status, "No themes match your search").is_some());
+        assert_eq!(
+            empty
+                .find(Role::RadioButton, "Wallpaper: harbor-west.png")
+                .unwrap()
+                .toggled,
+            Some(Toggled::True)
+        );
+        assert_eq!(store.display_appearance().unwrap(), initial);
+        keypress(cx, "escape");
+        focused_radio(cx, "Theme: Harbor");
+        assert!(assert_window_tree(cx).find(Role::Button, "Previous themes").is_some());
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(saved.revision(), initial.revision() + 1);
+        assert!(saved.matches_theme(&harbor));
+        assert_eq!(saved.identity(&store).selected_background(), Some("harbor-west.png"));
+    }
+
+    #[gpui::test]
     fn keyboard_opens_the_whole_catalog_and_saves_a_personal_second_background(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);

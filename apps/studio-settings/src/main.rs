@@ -29,7 +29,10 @@ use gpui::{
 use pages::common::{PageAction, page_action_button, page_button, tab_focus};
 use pages::{Backends, FooterMode, PageId, Pages, SettingsPage};
 
-actions!(studio, [Next, Previous, Save, Undo, Reload, Quit, CancelClose]);
+actions!(
+    studio,
+    [Next, Previous, Save, Undo, Reload, Quit, CancelClose, SearchThemes]
+);
 
 pub(crate) struct Settings {
     root: FocusHandle,
@@ -388,6 +391,11 @@ impl Render for Settings {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::reload))
             .on_action(cx.listener(Self::quit))
+            .on_action(cx.listener(|this, _: &SearchThemes, window, cx| {
+                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                    this.pages.appearance.focus_search(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Next, w, cx| {
                 w.focus_next(cx);
                 cx.notify();
@@ -399,11 +407,10 @@ impl Render for Settings {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CancelClose, window, cx| {
-                if this.pages.active_mut(this.page).cancel_escape(window, cx) {
-                    return;
-                }
                 if this.close_guard.confirming_close {
                     this.dismiss_close_confirmation(window, cx);
+                } else {
+                    this.pages.active_mut(this.page).cancel_escape(window, cx);
                 }
             }))
             .size_full()
@@ -501,6 +508,7 @@ fn bind_settings_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", Next, Some("StudioSettings")),
         KeyBinding::new("shift-tab", Previous, Some("StudioSettings")),
+        KeyBinding::new("ctrl-f", SearchThemes, Some("StudioSettings")),
         KeyBinding::new("ctrl-s", Save, Some("StudioSettings")),
         KeyBinding::new("ctrl-z", Undo, Some("StudioSettings")),
         KeyBinding::new("ctrl-q", Quit, Some("StudioSettings")),

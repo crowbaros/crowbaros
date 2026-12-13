@@ -34,6 +34,7 @@ pub(crate) struct AppearanceState {
     selection: AppearanceEdits,
     live_theme: theme::LiveTheme,
     catalog: Vec<crowbar_theme::Theme>,
+    results: Option<Vec<usize>>,
     catalog_draft: Option<catalog::Draft>,
     pub(crate) previewing: bool,
     pub(crate) load_error: bool,
@@ -104,6 +105,7 @@ impl AppearanceState {
             selection: AppearanceEdits::default(),
             live_theme,
             catalog: Vec::new(),
+            results: None,
             catalog_draft: None,
             previewing: false,
             load_error: false,
@@ -521,11 +523,11 @@ struct ToggleRowSpec<'a> {
 }
 
 impl AppearancePage {
-    pub(crate) fn new(paths: AppearancePaths, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(paths: AppearancePaths, window: &mut Window, cx: &mut Context<Settings>) -> Self {
         let state = AppearanceState::new(paths, theme::LiveTheme::initial(), ReadState::Loading);
         Self {
             state,
-            gallery: gallery::Gallery::new(cx),
+            gallery: gallery::Gallery::new(window, cx),
             studio_handle: tab_focus(cx),
             reduced_motion_handle: tab_focus(cx),
         }
@@ -556,6 +558,7 @@ impl AppearancePage {
         catalog: Vec<crowbar_theme::Theme>,
     ) {
         self.state.catalog = catalog::ordered(catalog);
+        self.state.results = None;
         self.gallery.invalidate_pictures();
         self.state
             .apply_external_snapshot(snapshot.revision, snapshot.active_theme);
@@ -635,6 +638,10 @@ impl AppearancePage {
 }
 
 impl SettingsPage for AppearancePage {
+    fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        self.dismiss_search(window, cx)
+    }
+
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
         let Some(paths) = self.state.begin_reload() else {
             return false;

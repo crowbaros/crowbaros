@@ -197,7 +197,7 @@ impl Pages {
         let input_paths = InputPaths::in_dir(paths.config_dir().to_path_buf());
         let power_paths = PowerPaths::in_dir(paths.config_dir().to_path_buf());
         Self {
-            appearance: appearance::AppearancePage::new(paths, cx),
+            appearance: appearance::AppearancePage::new(paths, window, cx),
             displays: displays::DisplaysPage::new(backends.fulcrum, cx),
             network: network::NetworkPage::new(backends.network, window, cx),
             sound: sound::SoundPage::new(backends.audio, cx),
