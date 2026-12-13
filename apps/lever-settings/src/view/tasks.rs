@@ -2,6 +2,40 @@
 use super::*;
 
 impl LeverSettingsView {
+    pub(crate) fn spawn_project_limit(&mut self, cx: &mut Context<Self>) {
+        if self.checking_folder {
+            return;
+        }
+        let folder = self.project_folder_input.read(cx).text().to_string();
+        let Some(change) = self.state.begin_project_limit(&folder) else {
+            cx.notify();
+            return;
+        };
+        self.checking_folder = true;
+        cx.notify();
+        let backend = Arc::clone(&self.backend);
+        cx.spawn(async move |this, cx| {
+            let (change, result) = cx
+                .background_executor()
+                .spawn(async move {
+                    let result = change.save(backend.as_ref());
+                    (change, result)
+                })
+                .await;
+            let _ = this.update(cx, |this, cx| {
+                this.checking_folder = false;
+                if this.state.finish_project_change(change, result)
+                    && this.project_folder_input.read(cx).text() == folder
+                {
+                    this.project_folder_input
+                        .update(cx, |i, cx| i.set_text(String::new(), cx));
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     pub(crate) fn spawn_preload_selected_models(&self, cx: &mut Context<Self>) {
         let Some(id) = self.state.selected_models_fetch_target() else {
             return;

@@ -566,6 +566,7 @@ pub struct SettingsManager {
     error: Option<String>,
     last_raw: Option<Vec<u8>>,
     revisions: HashMap<String, String>,
+    project_revision: u64,
 }
 
 impl SettingsManager {
@@ -586,6 +587,7 @@ impl SettingsManager {
             error,
             last_raw,
             revisions: HashMap::new(),
+            project_revision: 0,
         }
     }
 
@@ -600,6 +602,7 @@ impl SettingsManager {
             error: None,
             last_raw: None,
             revisions: HashMap::new(),
+            project_revision: 0,
         }
     }
 
@@ -669,6 +672,7 @@ impl SettingsManager {
             ReadSettings::Error(err) => {
                 let changed = self.error.as_deref() != Some(err.as_str());
                 self.revisions.clear();
+                self.project_revision = self.project_revision.wrapping_add(1);
                 self.error = Some(err.clone());
                 self.last_raw = None;
                 if changed {
@@ -680,7 +684,14 @@ impl SettingsManager {
         }
     }
 
+    pub(crate) fn project_revision(&self) -> u64 {
+        self.project_revision
+    }
+
     fn activate(&mut self, next: LeverSettings) {
+        if self.settings.instances != next.instances || self.settings.project_delegation != next.project_delegation {
+            self.project_revision = self.project_revision.wrapping_add(1);
+        }
         self.revisions.retain(|id, _| {
             next.instance(id)
                 .is_some_and(|instance| self.settings.instance(id) == Some(instance))

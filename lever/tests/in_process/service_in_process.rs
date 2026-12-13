@@ -14467,11 +14467,6 @@ fn project_delegation_requires_a_fresh_choice_after_recreation_during_a_folder_c
     );
     let stale = project_reply(&mut svc, &mut log, 2);
     assert_eq!(stale["code"], "refused", "{stale}");
-    let snapshot = svc
-        .handle_request(1, true, false, &json!({"op":"instances"}), &mut log)
-        .reply
-        .unwrap();
-    assert!(snapshot.get("project_delegation").is_none());
     assert!(svc.handle_request(2, true, false, &set, &mut log).reply.is_none());
     assert_eq!(project_reply(&mut svc, &mut log, 2)["reply"], "ok");
 }

@@ -480,6 +480,7 @@ impl Service {
         if let Err(err) = settings::validate_projects(&projects) {
             return error_outcome(ErrorCode::InvalidRequest, &err);
         }
+        let revision = self.instances.settings.project_revision();
         if projects
             .iter()
             .any(|rule| !expected.iter().any(|old| old.folder == rule.folder))
@@ -487,9 +488,16 @@ impl Service {
             if let Err(outcome) = self.check_project_change(&expected, &projects) {
                 return outcome;
             }
-            return self.check_project_folders(peer_id, super::ProjectCheck::Save { expected, projects });
+            return self.check_project_folders(
+                peer_id,
+                super::ProjectCheck::Save {
+                    revision,
+                    expected,
+                    projects,
+                },
+            );
         }
-        self.save_project_delegation(expected, projects, true, log)
+        self.save_project_delegation(revision, expected, projects, true, log)
     }
 
     fn check_project_change(
@@ -519,6 +527,7 @@ impl Service {
 
     pub(in super::super) fn save_project_delegation(
         &mut self,
+        revision: u64,
         expected: Vec<ProjectDelegation>,
         projects: Vec<ProjectDelegation>,
         folders_available: bool,
@@ -527,8 +536,14 @@ impl Service {
         if let Err(outcome) = self.check_project_change(&expected, &projects) {
             return outcome;
         }
+        if self.instances.settings.project_revision() != revision {
+            return settings_changed();
+        }
         if !folders_available {
-            return error_outcome(ErrorCode::ProjectError, "Choose an existing project folder.");
+            return error_outcome(
+                ErrorCode::ProjectError,
+                "Lever could not verify the folder. Check that it exists and try again.",
+            );
         }
         let settings = &mut self.instances.settings;
         let current = settings.settings();

@@ -15,6 +15,7 @@ pub(in super::super) enum ProjectCheck {
         rules: Vec<ProjectDelegation>,
     },
     Save {
+        revision: u64,
         expected: Vec<ProjectDelegation>,
         projects: Vec<ProjectDelegation>,
     },
@@ -26,7 +27,7 @@ impl ProjectCheck {
             Self::Review { cwd, rules, .. } => std::iter::once(PathBuf::from(cwd))
                 .chain(rules.iter().map(|r| PathBuf::from(&r.folder)))
                 .collect(),
-            Self::Save { expected, projects } => projects
+            Self::Save { expected, projects, .. } => projects
                 .iter()
                 .filter(|new| !expected.iter().any(|old| old.folder == new.folder))
                 .map(|r| PathBuf::from(&r.folder))
@@ -39,10 +40,10 @@ fn resolve(folders: Vec<PathBuf>) -> Option<Vec<PathBuf>> {
     folders
         .into_iter()
         .map(|path| {
-            if !path.is_absolute() || !path.is_dir() {
+            if !path.is_absolute() {
                 return None;
             }
-            path.canonicalize().ok()
+            path.canonicalize().ok().filter(|p| p.is_dir())
         })
         .collect()
 }

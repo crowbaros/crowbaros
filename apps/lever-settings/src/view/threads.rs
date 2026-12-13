@@ -26,7 +26,8 @@ fn project_limits(
 ) -> gpui::Div {
     let snapshot = state.snapshot();
     let rules = &snapshot.project_delegation;
-    let enabled = state.connected && snapshot.settings_error.is_none() && state.confirm.is_none();
+    let enabled =
+        !view.checking_folder && state.connected && snapshot.settings_error.is_none() && state.confirm.is_none();
     let focus = view.focus_for("project-limits", cx);
     let summary = match rules.len() {
         0 => "Choose which harnesses may take tasks in a project.".into(),
@@ -69,19 +70,16 @@ fn project_limits(
                     .child(div().flex_1().min_w_0().child(view.project_folder_input.clone()))
                     .child(subtle_button(
                         "limit-folder",
-                        "Limit folder",
+                        if view.checking_folder {
+                            "Checking…"
+                        } else {
+                            "Limit folder"
+                        },
                         false,
                         false,
                         enabled,
                         WidgetCtx::new(&add, add.is_focused(window), palette),
-                        view.action_cb(cx, |this, _, cx| {
-                            let folder = this.project_folder_input.read(cx).text().to_string();
-                            if this.state.add_project_limit(&folder, this.backend.as_ref()) {
-                                this.project_folder_input
-                                    .update(cx, |i, cx| i.set_text(String::new(), cx));
-                            }
-                            cx.notify();
-                        }),
+                        view.action_cb(cx, |this, _, cx| this.spawn_project_limit(cx)),
                     )),
             )
             .child(

@@ -39,6 +39,7 @@ impl Service {
         }
     }
 
+    /// Descriptors that wake Lever for waits, actions and project folder checks.
     pub fn wait_poll_fds(&self) -> Vec<std::os::fd::RawFd> {
         let mut fds = self.wait_source_fds();
         fds.extend(self.project_check_fds());
@@ -125,9 +126,11 @@ impl Service {
                     cwd,
                     rules,
                 } => self.checked_review_targets(&thread, instance.as_deref(), &cwd, &rules, resolved.as_deref()),
-                ProjectCheck::Save { expected, projects } => {
-                    self.save_project_delegation(expected, projects, resolved.is_some(), log)
-                }
+                ProjectCheck::Save {
+                    revision,
+                    expected,
+                    projects,
+                } => self.save_project_delegation(revision, expected, projects, resolved.is_some(), log),
             };
             if let Some(message) = outcome.reply {
                 effects.replies.push(wire::PeerReply {

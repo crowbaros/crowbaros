@@ -147,6 +147,18 @@ pub(crate) struct SnapshotDiff {
     pub(crate) selected_offer_stale: bool,
 }
 
+pub(crate) struct ProjectLimitChange {
+    seq: u64,
+    expected: Vec<ProjectDelegation>,
+    projects: Vec<ProjectDelegation>,
+}
+
+impl ProjectLimitChange {
+    pub(crate) fn save(&self, backend: &dyn LeverBackend) -> Result<(), BackendError> {
+        backend.set_project_delegation(self.expected.clone(), self.projects.clone())
+    }
+}
+
 #[derive(Clone, Debug)]
 pub(crate) struct LeverSettingsState {
     pub(crate) page: PageId,
@@ -568,17 +580,20 @@ impl LeverSettingsState {
         }
     }
 
-    pub(crate) fn add_project_limit(&mut self, folder: &str, backend: &dyn LeverBackend) -> bool {
+    pub(crate) fn begin_project_limit(&mut self, folder: &str) -> Option<ProjectLimitChange> {
         let mut projects = self.instances.project_delegation.clone();
-        if projects.iter().any(|p| p.folder == folder) {
+        if projects
+            .iter()
+            .any(|p| std::path::Path::new(&p.folder) == std::path::Path::new(folder))
+        {
             self.refusal_error = Some("This folder already has a delegation limit.".into());
-            return false;
+            return None;
         }
         projects.push(ProjectDelegation {
             folder: folder.into(),
             allowed: Default::default(),
         });
-        self.save_project_limits(projects, backend)
+        self.project_change(projects)
     }
 
     pub(crate) fn allow_in_project(&mut self, folder: &str, id: &str, allow: bool, backend: &dyn LeverBackend) -> bool {
@@ -607,15 +622,43 @@ impl LeverSettingsState {
         self.save_project_limits(projects, backend)
     }
 
-    fn save_project_limits(&mut self, projects: Vec<ProjectDelegation>, backend: &dyn LeverBackend) -> bool {
+    fn project_change(&mut self, projects: Vec<ProjectDelegation>) -> Option<ProjectLimitChange> {
         if !self.require_connected() || self.instances.settings_error.is_some() {
-            return false;
+            return None;
         }
         self.refusal_error = None;
-        match backend.set_project_delegation(self.instances.project_delegation.clone(), projects.clone()) {
+        Some(ProjectLimitChange {
+            seq: self.snapshot_seq,
+            expected: self.instances.project_delegation.clone(),
+            projects,
+        })
+    }
+
+    fn save_project_limits(&mut self, projects: Vec<ProjectDelegation>, backend: &dyn LeverBackend) -> bool {
+        let Some(change) = self.project_change(projects) else {
+            return false;
+        };
+        let result = change.save(backend);
+        self.finish_project_change(change, result)
+    }
+
+    pub(crate) fn finish_project_change(
+        &mut self,
+        change: ProjectLimitChange,
+        result: Result<(), BackendError>,
+    ) -> bool {
+        if self.snapshot_seq != change.seq {
+            if let Err(err) = &result
+                && self.connected
+            {
+                self.refusal_error = Some(err.to_string());
+            }
+            return result.is_ok() && self.instances.project_delegation == change.projects;
+        }
+        match result {
             Ok(()) => {
                 self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
-                self.instances.project_delegation = projects;
+                self.instances.project_delegation = change.projects;
                 self.notice = Some("Saved project delegation limits.".into());
                 true
             }
