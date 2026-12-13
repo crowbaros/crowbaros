@@ -98,11 +98,11 @@ and seeded noise. It reads no input artwork.
 
 | File | Seed | Bytes |
 | --- | ---: | ---: |
-| [theme.json](theme.json) | | 2,307 |
+| [theme.json](theme.json) | | 2,262 |
 | [wallpapers/moonrise.webp](wallpapers/moonrise.webp) | 91701 | 240,164 |
 | [wallpapers/first-bell.webp](wallpapers/first-bell.webp) | 91702 | 258,552 |
 | [NOTICES.txt](NOTICES.txt) | | 3,397 |
-| **Total** | | **504,420** |
+| **Total** | | **504,375** |
 
 Include the copyright and permission notices with copies or substantial
 portions. Ship **NOTICES.txt** with the bundle and with any shared export,

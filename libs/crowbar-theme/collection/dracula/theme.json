@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "Zeno Rocha and Lucas de França",
   "license": "MIT",
-  "credits": "Dracula Classic and Alucard Classic · Desktop adaptation by CrowbarOS contributors · Include NOTICES.txt",
+  "credits": "Classic and Alucard · CrowbarOS roles · Include NOTICES.txt",
   "default_variant": "classic",
   "variants": {
     "classic": {
