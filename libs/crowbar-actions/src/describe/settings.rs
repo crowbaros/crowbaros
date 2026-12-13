@@ -42,7 +42,7 @@ pub(super) fn trial_schema(seconds: u64) -> Value {
             "base_revision":{"type":"integer","minimum":0,"maximum":u64::MAX},
             "theme_id":theme_id_schema(),
             "background":{"type":["string","null"],"minLength":1,"maxLength":255},
-            "keeps_photo":{"type":"boolean","description":"The person's photo stays visible instead of the theme background."},
+            "keeps_photo":{"type":"boolean","description":"The preview keeps the person's photo."},
             "expires_in_seconds":{"type":"integer","minimum":1,"maximum":seconds}
         }
     })
@@ -210,7 +210,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             }),
             output_schema: {
                 let mut schema = appearance_output_schema();
-                schema["properties"]["trial"] = trial_schema(120);
+                schema["properties"]["trial"] = trial_schema(crowbar_protocol::launcher::CONNECTED_TRIAL.as_secs());
                 schema
             },
         },

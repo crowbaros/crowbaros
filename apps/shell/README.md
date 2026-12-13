@@ -833,6 +833,20 @@ without rereading the launcher or redrawing shell surfaces. Only the
 latest complete update waits for GPUI. A still desktop makes no
 appearance requests and schedules no redraw to check for changes.
 
+A [desktop preview](../../base/launcher/README.md#desktop-previews)
+arrives on the same subscription. The snapshot carries `trial_sequence`
+with the saved revision. If a newer notice arrives while a picture is
+loading, the worker discards the stale result. On disconnect it clears
+the preview, using the cached committed choice for that revision or the
+built-in fallback with the latest Studio Mode and motion settings until
+a fresh snapshot arrives.
+
+A separate [lock reporter](src/theme_catalog/locks.rs) writes Fulcrum's
+lock state back over the open watch even during picture transfers.
+It preserves a lock followed immediately by an unlock and reports the
+current state again after reconnect. Only ordinary frame colors travel
+to Fulcrum. Its trusted asks retain their fixed palette.
+
 Run `cargo test --locked --all-features -p crowbaros-shell theme_catalog`
 for startup, idle behavior, reconnection and missed updates.
 

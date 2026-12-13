@@ -10,13 +10,10 @@ mod tests;
 
 use crowbar_actions::{ActionError, appearance::ThemeTrial};
 use crowbar_ipc::process::Invocation;
-use crowbar_protocol::launcher::TrialInfo;
+use crowbar_protocol::launcher::{CONNECTED_TRIAL, ONE_SHOT_TRIAL, TrialInfo};
 use std::io::Read;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
-
-const ONE_SHOT: Duration = Duration::from_secs(30);
-const CONNECTED: Duration = Duration::from_secs(120);
+use std::time::Instant;
 
 #[derive(Clone, PartialEq, Eq)]
 enum Client {
@@ -140,7 +137,7 @@ impl Session {
             id: trial_id()?,
             client: client.clone(),
             connected,
-            until: now + if connected { CONNECTED } else { ONE_SHOT },
+            until: now + if connected { CONNECTED_TRIAL } else { ONE_SHOT_TRIAL },
         };
         self.pending = Some(ticket.clone());
         Ok(ticket)

@@ -54,7 +54,13 @@ to find a saved change. `crowbar theme undo` reverses the latest edit.
 Give it a revision number to undo an earlier edit and keep unrelated work.
 The last 30 choices and any pinned revisions stay on this account.
 
-Temporary desktop previews and a known-good reset are next.
+To try a theme across the desktop, run [`crowbar theme preview nord`](../../libs/crowbar-actions/README.md#desktop-previews).
+The command prints how to keep or cancel that choice. The trial expires
+after 30 seconds. It leaves history, the portal and app files alone.
+The shell, frames and participating native apps follow the preview.
+`crowbar appearance get` shows your trial separately from the saved choice.
+
+A known-good reset is next.
 The [first acceptance journey](roadmap.md#1-foundation)
 ties these changes together. The rest of these pages describe the target.
 Proposed commands, manifest fields and shortcuts need implementation before use.

@@ -2,6 +2,7 @@
 
 use super::{ActionDescriptor, ActionId, settings};
 use crate::appearance::THEME_PAGE_LIMIT;
+use crowbar_protocol::launcher::ONE_SHOT_TRIAL;
 use crowbar_theme::validation::{BUNDLE_SCHEMA_VERSION, LEGACY_BUNDLE_SCHEMA_VERSION};
 use serde_json::{Value, json};
 
@@ -63,17 +64,17 @@ fn change(id: ActionId, summary: &str, description: &str, input_schema: Value) -
 
 pub(super) fn preview(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {
-        thing:id.thing().into(),
-        act:id.act().into(),
-        summary:"Try a theme on the desktop for up to 30 seconds.".into(),
-        description:"Preview a theme in the shell, frames and participating apps. A personal picture stays unless you name a background. Studio Mode stays neutral. The same terminal or Agent thread can replace, apply or cancel its trial. No preferences, history or external app settings are written.".into(),
-        mutates:true,
-        needs_root:false,
-        input_schema:json!({
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: format!("Try a theme on the desktop for up to {} seconds.", ONE_SHOT_TRIAL.as_secs()),
+        description: "Preview a theme in the shell, frames and participating apps. A personal picture stays unless you name a background. Studio Mode stays neutral. The same terminal or Agent thread can replace, apply or cancel its trial. No preferences, history or external app settings are written.".into(),
+        mutates: true,
+        needs_root: false,
+        input_schema: json!({
             "type":"object", "additionalProperties":false, "required":["id"],
             "properties":{"id":settings::theme_id_schema(),"background":background_schema()}
         }),
-        output_schema:settings::trial_schema(30),
+        output_schema: settings::trial_schema(ONE_SHOT_TRIAL.as_secs()),
     }
 }
 

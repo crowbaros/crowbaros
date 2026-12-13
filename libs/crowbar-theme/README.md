@@ -155,6 +155,12 @@ A healthy subscription has no retry timer.
 A missing store returns to revision zero. A damaged reference gives the
 display its fallback until a readable revision returns.
 
+Use `spawn_with_revision` when combining a saved palette with a temporary
+one. The revision number and colors come from the same snapshot.
+The [native UI](../crowbar-ui/README.md#following-appearance) follows
+trial palettes separately. A store subscription alone, including the
+portal's light or dark preference, sees committed changes only.
+
 The launcher uses `ThemeWatcher::with_catalog` to include installed and
 personal themes. It watches the catalog roots before listing their
 entries. In each root it follows up to 128 bundle directories, including

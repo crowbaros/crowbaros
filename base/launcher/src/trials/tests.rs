@@ -4,6 +4,7 @@ use super::*;
 use crate::tests::Home;
 use crowbar_actions::appearance::AppearancePaths;
 use crowbar_ipc::process::Invocation;
+use std::time::Duration;
 
 fn terminal(leader: u32) -> Client {
     Client::Person {
@@ -116,10 +117,10 @@ fn disconnect_expiry_lock_and_a_new_service_each_drop_the_overlay() {
     assert!(s.visible().is_none());
     let timed = s.reserve(&who, false, now).unwrap();
     let info = s.publish(&timed, preview("Two"), now).unwrap();
-    assert_eq!(info.expires_in_seconds, ONE_SHOT.as_secs());
-    s.expire((now + ONE_SHOT).checked_sub(Duration::from_millis(1)).unwrap());
+    assert_eq!(info.expires_in_seconds, ONE_SHOT_TRIAL.as_secs());
+    s.expire((now + ONE_SHOT_TRIAL).checked_sub(Duration::from_millis(1)).unwrap());
     assert!(s.visible().is_some());
-    s.expire(now + ONE_SHOT);
+    s.expire(now + ONE_SHOT_TRIAL);
     assert!(s.visible().is_none());
     let locked = s.reserve(&who, false, now).unwrap();
     s.publish(&locked, preview("Three"), now).unwrap();

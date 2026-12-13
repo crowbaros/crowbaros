@@ -5,15 +5,17 @@ installs in `/usr/local/bin`. Its runit service is
 [`../desktop/launcher-run`](../desktop/launcher-run). The desktop's other
 helpers are in [`../helpers/`](../helpers/README.md).
 
-It runs as root, then as the person. It binds the shell's launcher socket (`/run/crowbar-launch/socket`), becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, keeps the person's accessibility bus running beside it (AT-SPI's `at-spi-bus-launcher --launch-immediately`, which runs a bus at `/run/user/1003/at-spi/bus`, started again whenever it ends, and left alone while one that D-Bus activation started answers, setting `org.a11y.Status.IsEnabled` to true on the session bus so AccessKit apps wake without setting `ScreenReaderEnabled`), binds the person's private launch socket at `/run/user/1003/crowbar-launcher/socket`, and starts desktop entries with `gio launch` (with optional file or link arguments). On the shell's socket, it takes requests from the shell's user ID alone: launching apps, reading the person's saved appearance and their Input and Power preferences with size and ownership checks, reading and saving where the person left the Agent's surface (`drawer.json`: the drawer's width as a part of its display's, and whether the surface is a window, the only two values a request may say; the launcher is the one writer of that file, always as `{"fraction":…,"popped":…}` with `"fraction":null` for the width the drawer starts with), quick controls (the power words `suspend`, `reboot`, and `poweroff` become `power sleep`, `power restart`, and `power off`, which it asks the root helper for as the person, on a thread of its own, so the shell stays off the root helper's socket), and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. On the person's socket (`0700` directory, `0600` socket), it takes two requests from the person's user ID alone and refuses every other: `launch`, so `crowbar apps start` starts an app as the person's app outside any Lever thread's control group (the person's own start, or a thread's with `for: "person"`; a thread's own app starts on its own socket instead), and `save_drawer_place`, the same request as the shell's with the same checks and the same writer, so Lever Settings saves where the Agent's surface shows without writing the file itself. That socket offers no read of the place. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. `crowbar-launcher pick-files BUS-ADDRESS single|multiple` asks the file chooser portal on that bus and prints the chosen paths as a JSON array. The launcher runs it for the shell's `pick_files`: the launcher dropped from root without starting a new program, so the kernel keeps its `/proc` entries root's, and the portal, which identifies a caller by them, refuses it. Every app, and the bus itself, gets the bus's address, and what tells Qt and Chromium to offer the tree of their controls (`QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, `ACCESSIBILITY_ENABLED=1`; GTK 4 needs nothing). On a machine with no NVIDIA display device, it also gets what keeps NVIDIA's Vulkan and EGL drivers out of it (`VK_LOADER_DRIVERS_DISABLE`, `__EGL_VENDOR_LIBRARY_FILENAMES`; [`../person/`](../person/README.md)), read again at each start.
+It runs as root, then as the person. It binds the shell's launcher socket (`/run/crowbar-launch/socket`), becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, keeps the person's accessibility bus running beside it (AT-SPI's `at-spi-bus-launcher --launch-immediately`, which runs a bus at `/run/user/1003/at-spi/bus`, started again whenever it ends, and left alone while one that D-Bus activation started answers, setting `org.a11y.Status.IsEnabled` to true on the session bus so AccessKit apps wake without setting `ScreenReaderEnabled`), binds the person's private launch socket at `/run/user/1003/crowbar-launcher/socket`, and starts desktop entries with `gio launch` (with optional file or link arguments). On the shell's socket, it takes requests from the shell's user ID alone: launching apps, reading the person's saved appearance and their Input and Power preferences with size and ownership checks, reading and saving where the person left the Agent's surface (`drawer.json`: the drawer's width as a part of its display's, and whether the surface is a window, the only two values a request may say; the launcher is the one writer of that file, always as `{"fraction":…,"popped":…}` with `"fraction":null` for the width the drawer starts with), quick controls (the power words `suspend`, `reboot`, and `poweroff` become `power sleep`, `power restart`, and `power off`, which it asks the root helper for as the person, on a thread of its own, so the shell stays off the root helper's socket), and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. On the person's socket (`0700` directory, `0600` socket), it accepts requests only from the person's user ID. It serves `launch`, so `crowbar apps start` starts an app as the person's app outside any Lever thread's control group (the person's own start, or a thread's with `for: "person"`; a thread's own app starts on its own socket instead), and `save_drawer_place`, the same request as the shell's with the same checks and the same writer, so Lever Settings saves where the Agent's surface shows without writing the file itself. That socket offers no read of the place. It also serves [desktop previews](#desktop-previews) and native palette subscriptions. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. `crowbar-launcher pick-files BUS-ADDRESS single|multiple` asks the file chooser portal on that bus and prints the chosen paths as a JSON array. The launcher runs it for the shell's `pick_files`: the launcher dropped from root without starting a new program, so the kernel keeps its `/proc` entries root's, and the portal, which identifies a caller by them, refuses it. Every app, and the bus itself, gets the bus's address, and what tells Qt and Chromium to offer the tree of their controls (`QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, `ACCESSIBILITY_ENABLED=1`; GTK 4 needs nothing). On a machine with no NVIDIA display device, it also gets what keeps NVIDIA's Vulkan and EGL drivers out of it (`VK_LOADER_DRIVERS_DISABLE`, `__EGL_VENDOR_LIBRARY_FILENAMES`; [`../person/`](../person/README.md)), read again at each start.
 
-It checks its peers with `SO_PEERCRED`. Each connection takes one line of
-JSON (`crowbar_ipc::line`). The shell's [appearance watch](#what-it-serves-the-shell)
-returns a stream of notifications. Other requests receive one reply.
-Each listener handles up to 16 concurrent requests on separate threads.
-The shell's watch has one additional slot after the request is decoded.
-Requests that write the person's state or controls serialize per resource while
-reads run lock-free. The environment it gives
+It checks peers with `SO_PEERCRED`. Each connection starts with a JSON
+line (`crowbar_ipc::line`). The shell's [appearance watch](#what-it-serves-the-shell)
+and native palette watches stream notifications. Other requests receive
+one reply. Each listener handles up to 16 concurrent requests. After
+decoding, watches move to separate slots for one shell watch and up to
+64 native watches. Excess connections are refused. A connected trial
+owner keeps an ordinary request slot until its trial ends.
+Writes to the person's state or controls serialize per resource.
+The environment it gives
 an app is `crowbar_person::app_environment`
 ([`../person/`](../person/README.md)), which the unlock helper gives the
 keyring's daemon too.
@@ -54,7 +56,8 @@ desktop environment and outside the thread's control group. The person socket
 lives in the person's private runtime directory (`0700` directory, `0600`
 socket), checks `SO_PEERCRED` against the person's UID alone, accepts up to
 64 KiB per line (`crowbar_ipc::line::MAX_LAUNCH_REQUEST_BYTES`), and serves
-only `launch`. When `gio launch` fails, the refusal carries the bounded line
+`launch`, `save_drawer_place`, `theme_trial` and `watch_theme_trial`.
+When `gio launch` fails, the refusal carries the bounded line
 `gio` itself wrote to the apps' log, so callers see what went wrong.
 
 ## Application settings at sign-in
@@ -65,6 +68,39 @@ for the latest saved appearance. It creates no settings for an empty
 account. Failure in one app leaves the desktop usable. The person can run
 `crowbar appearance sync` for a report and another attempt.
 
+## Desktop previews
+
+Both sockets take [`theme_trial`](../../libs/crowbar-protocol/src/launcher/trial.rs)
+with one command. `preview` stages a catalog ID and optional background
+in memory. `current` returns the caller's own receipt, if any. `cancel`
+requires its ID. `apply` accepts an optional ID to require that exact
+trial. It uses the [appearance actions](../../libs/crowbar-actions/README.md#desktop-previews)
+and returns the saved revision and application report. The switcher's
+direct writes cannot silently replace another person's active trial.
+
+The [session](src/trials/mod.rs) starts locked. The shell sends
+`{"locked":false}` on its open `watch_appearance` connection when
+Fulcrum reports an unlocked desktop. A lock or a lost shell connection
+clears both the displayed and pending selection. The launcher reserves a
+sequence before decoding. Stale results cannot replace a newer choice.
+One staging worker at a time can prepare a picture. Expiry uses a
+monotonic deadline. A restart forgets every trial.
+
+The shell has its own identity. On the person's socket the launcher
+identifies an Agent thread from the peer's control group. For other
+commands it uses the terminal session leader, or the parent process
+when detached, with the process start time. A connected editor also
+has to match the calling process. The launcher accepts no caller-supplied
+owner name. A personal trial can displace an unattended one. The reverse
+is refused. Unconnected trials expire within 30 seconds. Connected ones
+end on disconnect or after at most two minutes.
+
+On the person's socket, `watch_theme_trial` immediately sends the current
+palette and then any changes. Each line fits in 8 KiB and has a sequence
+and `active`, which is null when the overlay ends. Apps apply the latest
+saved Studio Mode setting. Neither the shell snapshot nor the palette
+watch carries an owner, trial ID or personal path.
+
 ## What it serves the shell
 
 The shell opens one `watch_appearance` connection. The launcher arms a
@@ -72,12 +108,15 @@ The shell opens one `watch_appearance` connection. The launcher arms a
 revision and both theme catalogs before sending its first line. It sends
 another after a burst of changes or a watch overflow. Each line fits in
 128 bytes and gives the connection's sequence number and the committed
-revision. A catalog edit can advance the sequence alone. An unreadable
+revision. A catalog edit, trial or lock report can advance the sequence
+alone. An unreadable
 revision is reported as null. The watch has its own slot, sleeps while
 the desktop is still and ends when the shell disconnects.
 
 The shell reads `appearance` on a separate connection. The launcher takes
 preferences, palette and picture header from one [saved revision](../../libs/crowbar-theme/README.md#saved-revisions).
+A trial adds `trial_sequence` and overlays its design and picture while
+keeping the committed revision, Studio Mode and motion preference.
 The reply includes up to 128 installed themes within a 512 KiB limit.
 Before the first save, revision zero gives Nullkeel Dark with Signal
 Feather, Studio Mode off and reduced motion on. Starting a session writes
@@ -104,8 +143,10 @@ opens the fixed configuration directory without following symlinks, requires
 a regular file owned by the person with one link, and validates dimensions
 and the exact length before reading pixels. A wallpaper is at most 4096 pixels
 on either side and 4,194,304 pixels total. The shared format is in
-[`crowbar-theme`](../../libs/crowbar-theme/src/wallpaper.rs). A transfer checks
-the committed pixel digest before returning base64 on one JSON line. The
+[`crowbar-theme`](../../libs/crowbar-theme/src/wallpaper.rs). For a committed picture the
+launcher verifies the stored digest. For a trial it matches the requested
+revision to the staged pixels held in memory. It returns base64 on one
+JSON line. The
 shell never opens or decodes a source image. No request can supply a path.
 
 On a bundled data transfer, the launcher checks the active revision and

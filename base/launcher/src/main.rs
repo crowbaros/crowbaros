@@ -12,11 +12,9 @@
 //! drawn icons, and quick controls (audio, Wi-Fi, Bluetooth,
 //! backlight, themes, power). On a second socket inside the person's private
 //! runtime directory (`/run/user/<uid>/crowbar-launcher/socket`), it takes
-//! two requests from the person's user ID alone: `launch` (with optional file
-//! or link arguments), so `crowbar apps start` starts apps as the
-//! person's apps from a terminal, console, SSH, or Lever thread tool call,
-//! and `save_drawer_place`, so Lever Settings saves where the Agent's surface
-//! shows through the launcher, which alone writes that file.
+//! requests only from the person's account. It launches apps with optional
+//! files or links, saves the placement of the Agent's surface, coordinates
+//! desktop previews and streams the trial palette to native apps.
 //!
 //! Before it serves, it starts the person's session bus, and it
 //! keeps it running. Beside it, it keeps the person's accessibility bus

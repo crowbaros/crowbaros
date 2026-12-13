@@ -6,7 +6,8 @@ use super::{
 use crate::ActionError;
 use crowbar_ipc::{current_euid, line::line_exchange_stream, peer_uid};
 use crowbar_protocol::launcher::{
-    MAX_REPLY_BYTES, PersonRequest, Reply, TrialApplied, TrialCanceled, TrialCommand, TrialInfo, TrialStatus,
+    CONNECTED_TRIAL, MAX_REPLY_BYTES, ONE_SHOT_TRIAL, PersonRequest, Reply, TrialApplied, TrialCanceled, TrialCommand,
+    TrialInfo, TrialStatus,
 };
 use crowbar_theme::{validate_filename, validate_slug, wallpaper};
 use serde::de::DeserializeOwned;
@@ -92,7 +93,7 @@ fn check_choice(id: &str, name: Option<&str>) -> Result<(), ActionError> {
 fn valid(info: &TrialInfo) -> bool {
     valid_id(&info.trial_id)
         && info.sequence != 0
-        && (1..=120).contains(&info.expires_in_seconds)
+        && (1..=CONNECTED_TRIAL.as_secs()).contains(&info.expires_in_seconds)
         && check_choice(&info.theme_id, info.background.as_deref()).is_ok()
 }
 
@@ -109,7 +110,7 @@ fn preview(paths: &AppearancePaths, args: &ThemePreviewArgs, connected: bool) ->
     )?;
     if !valid(&info)
         || info.theme_id != args.id
-        || (!connected && info.expires_in_seconds > 30)
+        || (!connected && info.expires_in_seconds > ONE_SHOT_TRIAL.as_secs())
         || args
             .background
             .as_ref()

@@ -3,9 +3,10 @@
 //! its two sockets are, the request each one reads, the reply it writes to
 //! each, and the limits both ends hold to.
 //!
-//! A client writes one request as a line of JSON. [`Request::WatchAppearance`]
-//! returns a stream of lines. Other requests return one line
-//! ([`crowbar_ipc::line`]). The shell's socket reads a
+//! A client starts with one JSON line. [`Request::WatchAppearance`] also
+//! accepts [`TrialLock`] lines from the shell. That subscription and
+//! [`PersonRequest::WatchThemeTrial`] return streams. Other requests return
+//! one line ([`crowbar_ipc::line`]). The shell's socket reads a
 //! [`Request`] from the shell's user ID alone. The person's socket reads a
 //! [`PersonRequest`] from the person's user ID alone. The launcher service
 //! deserializes these types and its clients serialize them, so an op or a
@@ -86,6 +87,12 @@ pub const MAX_APPEARANCE_EVENT_BYTES: usize = 128;
 
 /// The largest palette notification a native app accepts, including the newline.
 pub const MAX_TRIAL_PALETTE_BYTES: usize = 8192;
+
+/// A terminal or Agent thread can keep a preview for this long.
+pub const ONE_SHOT_TRIAL: Duration = Duration::from_secs(30);
+
+/// A connected editor's preview ends by this deadline even if the editor hangs.
+pub const CONNECTED_TRIAL: Duration = Duration::from_secs(120);
 
 /// The longest reply to [`Request::LauncherEntries`], newline included. The
 /// launcher service writes no more and the shell reads no more.
@@ -206,10 +213,10 @@ pub enum Request {
     },
     /// Use the next background of the theme in use. Replies with [`ThemeApplied`].
     CycleBackground {},
-    /// Follow the committed revision and catalog on this connection. Replies with
-    /// [`AppearanceChanged`] when armed, then after each burst of changes.
+    /// Follow commits, catalog edits and trials. Send [`TrialLock`] on the same
+    /// connection. Receive [`AppearanceChanged`] when armed and after changes.
     WatchAppearance {},
-    /// The committed appearance and catalog. Replies with [`AppearanceSnapshot`].
+    /// The saved revision, current trial if any and catalog. Replies with [`AppearanceSnapshot`].
     Appearance {},
     /// The pixels of the person's own wallpaper, if it is still at this
     /// revision. Replies with [`WallpaperData`].
@@ -344,8 +351,8 @@ pub enum Request {
 /// One request on the person's socket. `op` names it, and a field it does
 /// not name is refused.
 ///
-/// Each one is written as the [`Request`] of the same name is, so a client
-/// that only launches sends the same line to either socket.
+/// Shared operations have the same JSON form on both sockets. Only the
+/// person's socket accepts [`PersonRequest::WatchThemeTrial`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PersonRequest {
