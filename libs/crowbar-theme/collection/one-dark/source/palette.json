@@ -1,0 +1,100 @@
+{
+  "atom": {
+    "dark": {
+      "name": "One Dark Syntax",
+      "repository": "atom/one-dark-syntax",
+      "tag": "v1.8.4",
+      "commit": "915922e9051c18b33e5213f7d2cd10f99630aeb2",
+      "swatches": {
+        "mono-1": [220, 14, 71, "#abb2bf"],
+        "mono-2": [220, 9, 55, "#828997"],
+        "mono-3": [220, 10, 40, "#5c6370"],
+        "hue-1": [187, 47, 55, "#56b6c2"],
+        "hue-2": [207, 82, 66, "#61afef"],
+        "hue-3": [286, 60, 67, "#c678dd"],
+        "hue-4": [95, 38, 62, "#98c379"],
+        "hue-5": [355, 65, 65, "#e06c75"],
+        "hue-5-2": [5, 48, 51, "#be5046"],
+        "hue-6": [29, 54, 61, "#d19a66"],
+        "hue-6-2": [39, 67, 69, "#e5c07b"],
+        "syntax-bg": [220, 13, 18, "#282c34"],
+        "syntax-accent": [220, 100, 66, "#528bff"],
+        "syntax-color-renamed": [208, 100, 60, "#33a0ff"],
+        "syntax-color-added": [150, 60, 54, "#43d08a"],
+        "syntax-color-modified": [40, 60, 70, "#e0c285"],
+        "syntax-color-removed": [0, 70, 60, "#e05252"],
+        "syntax-gutter": [220, 14, 45, "#636d83"],
+        "syntax-selection-color": [220, 13, 28, "#3e4451"],
+        "syntax-gutter-background-color-selected": [220, 13, 26, "#3a3f4b"],
+        "syntax-deprecated-fg": [40, 60, 20, "#523d14"],
+        "syntax-illegal-fg": [0, 0, 100, "#ffffff"]
+      },
+      "overlays": {
+        "syntax-guide": ["#abb2bf", 15],
+        "syntax-result-marker-color": ["#528bff", 24],
+        "syntax-cursor-line": ["#99bbff", 4]
+      }
+    },
+    "light": {
+      "name": "One Light Syntax",
+      "repository": "atom/one-light-syntax",
+      "tag": "v1.8.4",
+      "commit": "977085b7c09fce702d2e0010a2258f488e51c001",
+      "swatches": {
+        "mono-1": [230, 8, 24, "#383a42"],
+        "mono-2": [230, 6, 44, "#696c77"],
+        "mono-3": [230, 4, 64, "#a0a1a7"],
+        "hue-1": [198, 99, 37, "#0184bc"],
+        "hue-2": [221, 87, 60, "#4078f2"],
+        "hue-3": [301, 63, 40, "#a626a4"],
+        "hue-4": [119, 34, 47, "#50a14f"],
+        "hue-5": [5, 74, 59, "#e45649"],
+        "hue-5-2": [344, 84, 43, "#ca1243"],
+        "hue-6": [41, 99, 30, "#986801"],
+        "hue-6-2": [41, 99, 38, "#c18401"],
+        "syntax-bg": [230, 1, 98, "#fafafa"],
+        "syntax-accent": [230, 100, 66, "#526fff"],
+        "syntax-color-renamed": [208, 100, 66, "#52aeff"],
+        "syntax-color-added": [132, 60, 44, "#2db448"],
+        "syntax-color-modified": [40, 90, 50, "#f2a60d"],
+        "syntax-color-removed": [0, 100, 54, "#ff1414"],
+        "syntax-gutter": [230, 1, 62, "#9d9d9f"],
+        "syntax-selection-color": [230, 1, 90, "#e5e5e6"],
+        "syntax-gutter-background-color-selected": [230, 1, 90, "#e5e5e6"],
+        "syntax-deprecated-fg": [40, 90, 0, "#000000"],
+        "syntax-illegal-fg": [0, 0, 100, "#ffffff"]
+      },
+      "overlays": {
+        "syntax-guide": ["#383a42", 20],
+        "syntax-result-marker-color": ["#526fff", 20],
+        "syntax-cursor-line": ["#383a42", 5]
+      }
+    }
+  },
+  "crowbaros": {
+    "roles": {
+      "canvas": ["syntax-bg", null, null],
+      "surface": ["syntax-bg", 14, 94],
+      "surface_elevated": ["syntax-bg", 20, 100],
+      "text": ["mono-1", 90, null],
+      "muted": ["mono-3", 76, 35],
+      "line": ["syntax-gutter", 51, 53],
+      "accent": ["hue-2", null, 50],
+      "on_accent": ["syntax-bg", null, null],
+      "focus": ["hue-3", 90, 23],
+      "danger": ["hue-5", 80, 38],
+      "warning": ["hue-6", 72, 23],
+      "success": ["hue-4", 65, 28]
+    },
+    "ansi": [
+      ["mono-3", 62, 13], ["hue-5", 68, 39],
+      ["hue-4", null, 28], ["hue-6-2", null, 24],
+      ["hue-2", null, 43], ["hue-3", null, 32],
+      ["hue-1", null, 26], ["mono-1", null, 37],
+      ["mono-2", 67, 24], ["hue-5", 80, 47],
+      ["hue-4", 77, 36], ["hue-6-2", 82, 30],
+      ["hue-2", 78, 53], ["hue-3", 79, null],
+      ["hue-1", 70, 33], ["mono-1", 91, 45]
+    ]
+  }
+}

@@ -1,0 +1,76 @@
+{
+  "schema_version": 2,
+  "id": "one-dark",
+  "name": "One Dark",
+  "version": "1.0.0",
+  "author": "simurai and Atom contributors",
+  "license": "MIT",
+  "credits": "v1.8.4 © GitHub Inc. · CrowbarOS roles · Include LICENSES.txt",
+  "default_variant": "dark",
+  "variants": {
+    "dark": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#282c34",
+        "surface": "#1f2228",
+        "surface_elevated": "#2c313a",
+        "text": "#e2e4e9",
+        "muted": "#bcc0c8",
+        "line": "#717c94",
+        "accent": "#61afef",
+        "on_accent": "#282c34",
+        "focus": "#eed6f5",
+        "danger": "#edabb0",
+        "warning": "#deb691",
+        "success": "#a0c884",
+        "ansi": [
+          "#949ba8", "#e27881", "#98c379", "#e5c07b",
+          "#61afef", "#c678dd", "#56b6c2", "#abb2bf",
+          "#a3a8b2", "#edabb0", "#c1dbae", "#f0dab2",
+          "#99ccf5", "#dba9ea", "#8fced6", "#e5e7eb"
+        ]
+      },
+      "wallpapers": ["nightside", "dayside"],
+      "default_wallpaper": "nightside"
+    },
+    "light": {
+      "appearance": "light",
+      "colors": {
+        "canvas": "#fafafa",
+        "surface": "#f0f0f0",
+        "surface_elevated": "#ffffff",
+        "text": "#383a42",
+        "muted": "#56575d",
+        "line": "#868688",
+        "accent": "#1157ee",
+        "on_accent": "#fafafa",
+        "focus": "#60165e",
+        "danger": "#a92519",
+        "warning": "#755001",
+        "success": "#30602f",
+        "ansi": [
+          "#202022", "#ad261a", "#30602f", "#7a5301",
+          "#0e4bcd", "#851e83", "#015d84", "#575966",
+          "#3a3b41", "#d12e1f", "#3e7b3d", "#986801",
+          "#1f61ef", "#a626a4", "#0175a7", "#6a6d7c"
+        ]
+      },
+      "wallpapers": ["dayside", "nightside"],
+      "default_wallpaper": "dayside"
+    }
+  },
+  "wallpapers": {
+    "nightside": {
+      "file": "nightside.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Nightside · Original ringed planet study for One Dark · Keep LICENSES.txt"
+    },
+    "dayside": {
+      "file": "dayside.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Dayside · Original ringed planet study for One Light · Keep LICENSES.txt"
+    }
+  }
+}
