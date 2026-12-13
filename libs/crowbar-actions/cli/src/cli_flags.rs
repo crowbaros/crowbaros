@@ -78,14 +78,38 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             };
             Ok(json!({"offset": offset.parse::<usize>().map_err(|_| usage())?}))
         }
-        ActionId::ThemeApply => match flags {
-            [id] if !id.starts_with('-') => Ok(json!({"id": id})),
-            [id, background] if !id.starts_with('-') && !background.starts_with('-') => {
-                Ok(json!({"id": id, "background": background}))
+        ActionId::ThemePreview | ActionId::ThemeApply => {
+            let usage = || {
+                ActionError::invalid_input(if id == ActionId::ThemePreview {
+                    "Usage: crowbar theme preview <id> [<background>]"
+                } else {
+                    "Usage: crowbar theme apply <id> [<background>] [--trial <trial-id>]"
+                })
+            };
+            let (selection, trial) = match flags {
+                [rest @ .., flag, value] if id == ActionId::ThemeApply && flag == "--trial" => {
+                    (rest, Some(value.as_str()))
+                }
+                [rest @ .., flag] if id == ActionId::ThemeApply && flag.starts_with("--trial=") => {
+                    (rest, flag.strip_prefix("--trial="))
+                }
+                _ => (flags, None),
+            };
+            let mut result = match selection {
+                [name] if !name.starts_with('-') => json!({"id":name}),
+                [name, background] if !name.starts_with('-') && !background.starts_with('-') => {
+                    json!({"id":name,"background":background})
+                }
+                _ => return Err(usage()),
+            };
+            if let Some(trial) = trial {
+                result["trial_id"] = json!(trial);
             }
-            _ => Err(ActionError::invalid_input(
-                "Usage: crowbar theme apply <id> [<background>]",
-            )),
+            Ok(result)
+        }
+        ActionId::ThemeCancel => match flags {
+            [id] => Ok(json!({"trial_id":id})),
+            _ => Err(ActionError::invalid_input("Usage: crowbar theme cancel <trial-id>")),
         },
         ActionId::WallpaperSet => match flags {
             [background] if !background.starts_with('-') => Ok(json!({"background": background})),

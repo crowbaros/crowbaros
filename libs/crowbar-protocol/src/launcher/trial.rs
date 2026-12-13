@@ -56,6 +56,7 @@ pub struct TrialInfo {
     pub sequence: u64,
     pub base_revision: u64,
     pub theme_id: String,
+    #[serde(deserialize_with = "Option::deserialize")]
     pub background: Option<String>,
     pub keeps_photo: bool,
     pub expires_in_seconds: u64,

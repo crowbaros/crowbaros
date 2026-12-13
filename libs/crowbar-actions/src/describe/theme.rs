@@ -61,14 +61,49 @@ fn change(id: ActionId, summary: &str, description: &str, input_schema: Value) -
     }
 }
 
+pub(super) fn preview(id: ActionId) -> ActionDescriptor {
+    ActionDescriptor {
+        thing:id.thing().into(),
+        act:id.act().into(),
+        summary:"Try a theme on the desktop for up to 30 seconds.".into(),
+        description:"Preview a theme in the shell, frames and participating apps. A personal picture stays unless you name a background. Studio Mode stays neutral. The same terminal or Agent thread can replace, apply or cancel its trial. No preferences, history or external app settings are written.".into(),
+        mutates:true,
+        needs_root:false,
+        input_schema:json!({
+            "type":"object", "additionalProperties":false, "required":["id"],
+            "properties":{"id":settings::theme_id_schema(),"background":background_schema()}
+        }),
+        output_schema:settings::trial_schema(30),
+    }
+}
+
+pub(super) fn cancel(id: ActionId) -> ActionDescriptor {
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: "Cancel your desktop preview.".into(),
+        description: "Discard this caller's trial and show the latest saved choice. No revision is written.".into(),
+        mutates: true,
+        needs_root: false,
+        input_schema: json!({
+            "type":"object","additionalProperties":false,"required":["trial_id"],
+            "properties":{"trial_id":settings::trial_id_schema()}
+        }),
+        output_schema: json!({
+            "type":"object","additionalProperties":false,"required":["revision"],
+            "properties":{"revision":{"type":"integer","minimum":0,"maximum":u64::MAX}}
+        }),
+    }
+}
+
 pub(super) fn apply(id: ActionId) -> ActionDescriptor {
     change(
         id,
         "Apply a theme by catalog ID.",
-        "Choose an installed or personal theme and replace the wallpaper. Omit the filename to keep the same theme's background when available, otherwise use its first background. Studio Mode and motion preferences stay as saved.",
+        "Keep this caller's matching preview, including the exact picture. Supply trial_id to refuse a stale or missing trial. A different choice without trial_id applies a fresh theme, keeping its current background when available or choosing the first. Studio Mode and motion stay as saved.",
         json!({
             "type": "object", "additionalProperties": false, "required": ["id"],
-            "properties": { "id": settings::theme_id_schema(), "background": background_schema() }
+            "properties": { "id": settings::theme_id_schema(), "background": background_schema(), "trial_id": settings::trial_id_schema() }
         }),
     )
 }

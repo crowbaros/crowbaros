@@ -336,13 +336,13 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
     refresh
 }
 
-fn follow_appearance(model: Entity<Model>, appearance: theme_catalog::Watch, cx: &mut App) {
-    cx.set_global(appearance.locks.clone());
-    if let Some(initial) = appearance.initial() {
+fn follow_appearance(model: Entity<Model>, watch: theme_catalog::Watch, cx: &mut App) {
+    cx.set_global(watch.locks.clone());
+    if let Some(initial) = watch.initial() {
         apply_appearance(&model, initial, cx);
     }
     cx.spawn(async move |cx| {
-        while let Some(update) = appearance.next().await {
+        while let Some(update) = watch.next().await {
             cx.update(|cx| {
                 if apply_appearance(&model, update, cx) {
                     cx.refresh_windows();

@@ -3,6 +3,7 @@
 
 mod history;
 mod theme;
+mod trials;
 
 use crowbar_actions::{
     ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, ErrorKind, appearance::AppearancePaths,

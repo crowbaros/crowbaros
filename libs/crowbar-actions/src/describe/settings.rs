@@ -28,6 +28,26 @@ pub(super) fn theme_id_schema() -> Value {
     })
 }
 
+pub(super) fn trial_id_schema() -> Value {
+    json!({"type":"string", "pattern":"^[0-9a-f]{32}$", "description":"The trial ID returned by theme preview."})
+}
+
+pub(super) fn trial_schema(seconds: u64) -> Value {
+    json!({
+        "type":"object", "additionalProperties":false,
+        "required":["trial_id","sequence","base_revision","theme_id","background","keeps_photo","expires_in_seconds"],
+        "properties":{
+            "trial_id":trial_id_schema(),
+            "sequence":{"type":"integer","minimum":1,"maximum":u64::MAX},
+            "base_revision":{"type":"integer","minimum":0,"maximum":u64::MAX},
+            "theme_id":theme_id_schema(),
+            "background":{"type":["string","null"],"minLength":1,"maxLength":255},
+            "keeps_photo":{"type":"boolean","description":"The person's photo stays visible instead of the theme background."},
+            "expires_in_seconds":{"type":"integer","minimum":1,"maximum":seconds}
+        }
+    })
+}
+
 pub(super) fn wallpaper_slugs() -> Vec<&'static str> {
     Wallpaper::ALL.iter().copied().map(Wallpaper::slug).collect()
 }
@@ -180,7 +200,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Read the person's desktop appearance settings.".to_string(),
-            description: "Read the saved revision and theme ID, its family and background, the built-in wallpaper choice, the origin and revision of separate wallpaper pixels, Studio Mode and reduced motion. Studio Mode preserves the saved design.".to_string(),
+            description: "Read the saved revision and theme ID, its family and background, the built-in wallpaper choice, the origin and revision of separate wallpaper pixels, Studio Mode and reduced motion. Studio Mode preserves the saved design. The optional trial field describes only the caller's temporary preview.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -188,7 +208,11 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "properties": {},
                 "additionalProperties": false
             }),
-            output_schema: appearance_output_schema(),
+            output_schema: {
+                let mut schema = appearance_output_schema();
+                schema["properties"]["trial"] = trial_schema(120);
+                schema
+            },
         },
         Action::AppearanceSync => ActionDescriptor {
             thing: id.thing().into(),

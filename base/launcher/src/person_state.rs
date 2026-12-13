@@ -1,110 +1,47 @@
 //! Person-owned state served to the shell: fixed preference files, bounded
 //! wallpaper transfer, and theme catalog operations.
 
-use crate::{
-    sys::Account,
-    trials::{Trials, Wake},
-};
+use crate::sys::Account;
 use base64::Engine;
 use crowbar_actions::{
     ErrorKind,
     appearance::{AppearanceError, AppearancePaths, SaveResult, ThemeTrial},
 };
-use crowbar_fs::dir_watcher::{ChangeSource, SnapshotWatcher};
 use crowbar_fs::{
     PERSON_CONFIG_DIR, ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow, person_config_dir,
 };
-use crowbar_ipc::line::write_json_line;
-use crowbar_protocol::launcher::TrialLock;
 use crowbar_protocol::launcher::{
-    AppearanceChanged, AppearanceSnapshot, MAX_APPEARANCE_REPLY_BYTES, MAX_DOCK_PINS, OriginalArtwork, Reply,
-    ThemeApplied, Themes, WallpaperData, is_dock_pin_id,
+    AppearanceSnapshot, MAX_APPEARANCE_REPLY_BYTES, MAX_DOCK_PINS, OriginalArtwork, Reply, ThemeApplied, Themes,
+    WallpaperData, is_dock_pin_id,
 };
 use crowbar_protocol::lever::DrawerPlace;
 use crowbar_theme::{
-    ActiveTheme, Theme, ThemeStore, ThemeWatcher, preferences::AppearancePreferences, store::SavedAppearance, wallpaper,
+    ActiveTheme, Theme, ThemeStore, preferences::AppearancePreferences, store::SavedAppearance, wallpaper,
 };
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
-use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 const MAX_PREFERENCES: usize = 64 << 10;
 
-fn theme_store(home: &Path) -> ThemeStore {
+pub(crate) fn theme_store(home: &Path) -> ThemeStore {
     ThemeStore::new(
         person_config_dir(home),
         PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR),
     )
 }
 
-fn read_appearance(store: &ThemeStore, uid: u32) -> Result<SavedAppearance, String> {
+pub(crate) fn read_appearance(store: &ThemeStore, uid: u32) -> Result<SavedAppearance, String> {
     if uid != crate::sys::uid() {
         return Err("The saved appearance must belong to the person.".into());
     }
     store
         .display_appearance()
         .map_err(|_| "Cannot read the saved appearance revision.".into())
-}
-
-struct AppearanceWatch(ThemeWatcher);
-
-impl SnapshotWatcher for AppearanceWatch {
-    type Snapshot = ();
-
-    fn watcher_mut(&mut self) -> &mut impl ChangeSource {
-        &mut self.0
-    }
-
-    fn capture_if_changed(&mut self) -> Option<()> {
-        Some(())
-    }
-}
-
-pub(super) fn watch_appearance(person: &Account, stream: UnixStream, trials: &Trials, buffered: &[u8]) {
-    let store = theme_store(&person.dir);
-    let Ok(listener) = trials.listen() else { return };
-    let signal = listener.signal.clone();
-    let watch = ThemeWatcher::with_catalog(store.clone()).and_then(|source| {
-        AppearanceWatch(source).watch_in_thread(
-            "appearance-changes",
-            move |()| !matches!(signal.send(&[1]), Err(error) if error.kind() != std::io::ErrorKind::WouldBlock),
-        )
-    });
-    let Ok(_watch) = watch else {
-        let _ = write_json_line(
-            &mut &stream,
-            &Reply::<AppearanceChanged>::refused("Cannot watch the saved appearance."),
-        );
-        return;
-    };
-    let mut reader = std::io::BufReader::new(buffered.chain(&stream));
-    let mut queued = !buffered.is_empty();
-    for sequence in 1..=u64::MAX {
-        let revision = read_appearance(&store, person.uid).ok().map(|saved| saved.revision());
-        if write_json_line(&mut &stream, &Reply::Accepted(AppearanceChanged { sequence, revision })).is_err() {
-            return;
-        }
-        if !queued && reader.buffer().is_empty() {
-            match listener.wait(&stream, trials.deadline()) {
-                Ok(Wake::Change) => continue,
-                Ok(Wake::Peer) => {}
-                Err(_) => return,
-            }
-        }
-        queued = false;
-        let Ok(line) = crowbar_ipc::line::read_buffered_request_line(&mut reader, 128) else {
-            return;
-        };
-        let Ok(lock) = serde_json::from_slice::<TrialLock>(&line) else {
-            return;
-        };
-        trials.set_locked(lock.locked);
-    }
 }
 
 type Overlay = Option<(u64, Arc<ThemeTrial>)>;

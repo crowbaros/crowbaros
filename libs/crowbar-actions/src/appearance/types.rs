@@ -88,7 +88,31 @@ pub struct ThemeListArgs {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
+pub struct ThemePreviewArgs {
+    pub id: String,
+    #[serde(
+        default,
+        deserialize_with = "settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub background: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeCancelArgs {
+    pub trial_id: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub struct ThemeApplyArgs {
+    #[serde(
+        default,
+        deserialize_with = "settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub trial_id: Option<String>,
     pub id: String,
     #[serde(
         default,
@@ -175,6 +199,7 @@ impl Motion for NoAnimations {
 pub struct AppearancePaths {
     store: ThemeStore,
     pub(super) session_bus: Option<String>,
+    pub(super) launcher_socket: Option<PathBuf>,
 }
 
 impl AppearancePaths {
@@ -182,10 +207,14 @@ impl AppearancePaths {
     /// falling back to `$HOME/.config/crowbaros`).
     pub fn for_user() -> Result<Self, ActionError> {
         let config_dir = settings_store::user_crowbar_config_dir()?;
-        Ok(Self::in_dir(
-            config_dir,
-            PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR),
-        ))
+        let mut paths = Self::in_dir(config_dir, PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR));
+        if std::env::var_os(crowbar_protocol::launcher::SOCKET_ENV).is_some_and(|v| !v.is_empty())
+            || std::env::var_os("HOME")
+                .is_some_and(|home| crowbar_fs::person_config_dir(&PathBuf::from(home)) == paths.config_dir())
+        {
+            paths.launcher_socket = Some(crate::apps::default_launcher_socket_path());
+        }
+        Ok(paths)
     }
 
     /// Construct isolated paths rooted in `config_dir` and `system_themes_dir`,
@@ -194,6 +223,7 @@ impl AppearancePaths {
     pub fn in_dir(config_dir: PathBuf, system_themes_dir: PathBuf) -> Self {
         Self {
             store: ThemeStore::new(config_dir, system_themes_dir),
+            launcher_socket: None,
             session_bus: None,
         }
     }
@@ -207,6 +237,12 @@ impl AppearancePaths {
     /// Use the person's session bus when the caller runs outside the app environment.
     pub fn with_session_bus(mut self, address: String) -> Self {
         self.session_bus = Some(address);
+        self
+    }
+
+    /// Connect to the person-side socket serving this account's configuration.
+    pub fn with_launcher_socket(mut self, path: PathBuf) -> Self {
+        self.launcher_socket = Some(path);
         self
     }
 
@@ -233,6 +269,7 @@ impl From<&ThemeStore> for AppearancePaths {
     fn from(store: &ThemeStore) -> Self {
         Self {
             store: store.clone(),
+            launcher_socket: None,
             session_bus: None,
         }
     }

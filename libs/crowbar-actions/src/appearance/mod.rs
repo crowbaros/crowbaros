@@ -9,11 +9,13 @@ mod report;
 mod revision;
 mod store;
 mod themes;
+mod trials;
 mod types;
 
 #[cfg(test)]
 mod tests;
 
+pub use crowbar_protocol::launcher::{TrialCanceled, TrialInfo};
 pub use crowbar_theme::preferences::{AppearanceIdentity, WallpaperSource};
 pub use crowbar_theme::store::{ChangeSource, HistoryEntry, HistoryValues};
 pub use crowbar_theme::wallpaper::Origin as WallpaperOrigin;
@@ -33,8 +35,11 @@ pub use themes::{
     cycle_background_result, delete_custom_theme, list_themes, load_identity, preview_background, save_catalog_checked,
     save_custom_theme, set_background, theme_catalog,
 };
+pub use trials::{
+    ConnectedTrial, ThemeApplied, apply_named_theme, cancel_trial, connected_trial, current_trial, preview_theme,
+};
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths, AppearancePreferences,
-    AppearanceSetArgs, Motion, NoAnimations, Theme, ThemeApplyArgs, ThemeEntry, ThemeList, ThemeListArgs, Wallpaper,
-    WallpaperKind, WallpaperNextArgs, WallpaperSetArgs,
+    AppearanceSetArgs, Motion, NoAnimations, Theme, ThemeApplyArgs, ThemeCancelArgs, ThemeEntry, ThemeList,
+    ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperKind, WallpaperNextArgs, WallpaperSetArgs,
 };

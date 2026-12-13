@@ -24,6 +24,7 @@
 
 mod accessibility_bus;
 mod app;
+mod appearance_watch;
 mod entries;
 mod file_picker;
 mod person_state;
@@ -545,7 +546,7 @@ impl ShellServer {
                 connection,
                 "appearance-watch",
                 move |stream| {
-                    person_state::watch_appearance(&person, stream, &writes.trials, &buffered);
+                    appearance_watch::serve(&person, stream, &writes.trials, &buffered);
                     writes.trials.set_locked(true);
                 },
             ));

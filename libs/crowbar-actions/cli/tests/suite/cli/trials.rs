@@ -1,0 +1,223 @@
+// SPDX-License-Identifier: MIT
+
+use super::{TempHome, Value};
+use crowbar_actions::appearance::{self, AppReport, AppStatus};
+use crowbar_ipc::line::{read_request_line, write_json_line};
+use crowbar_protocol::launcher::{MAX_PERSON_REQUEST_BYTES, SOCKET_ENV};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use serde_json::json;
+use std::{os::unix::net::UnixListener, process::Output, time::Duration};
+
+const ID: &str = "3af88b65005bb172f48b3939a834d933";
+
+fn run(home: &TempHome, args: &[&str], command: Value, reply: Value) -> Output {
+    let path = home.root.join("launcher");
+    let listener = UnixListener::bind(&path).unwrap();
+    let thread = std::thread::spawn(move || {
+        let mut fds = [PollFd::new(&listener, PollFlags::IN)];
+        let timeout = Timespec::try_from(Duration::from_secs(5)).unwrap();
+        assert_eq!(poll(&mut fds, Some(&timeout)).unwrap(), 1, "missing launcher command");
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let line = read_request_line(&mut stream, MAX_PERSON_REQUEST_BYTES).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<Value>(&line).unwrap(),
+            json!({"op":"theme_trial","command":command})
+        );
+        write_json_line(&mut stream, &reply).unwrap();
+    });
+    let output = home.run_with_env(args, None, &[(SOCKET_ENV, path.to_str().unwrap())]);
+    thread.join().unwrap();
+    std::fs::remove_file(path).unwrap();
+    output
+}
+
+fn read(out: Output) -> Value {
+    assert!(out.status.success(), "{out:?}");
+    serde_json::from_slice(&out.stdout).unwrap()
+}
+
+fn trial() -> Value {
+    json!({"trial_id":ID,"sequence":2,"base_revision":0,"theme_id":"nord","background":"quiet-signal.png","keeps_photo":false,"expires_in_seconds":29})
+}
+
+#[test]
+fn preview_and_cancel_are_discoverable_and_leave_the_saved_appearance_alone() {
+    let home = TempHome::new("trials");
+    let catalog = read(home.run(&["describe"], None));
+    let action = |act: &str| {
+        catalog["actions"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|a| a["thing"] == "theme" && a["act"] == act)
+            .unwrap()
+    };
+    for act in ["preview", "cancel", "apply"] {
+        let d = action(act);
+        assert_eq!(d["mutates"], true);
+        assert_eq!(d["needs_root"], false);
+        let out = home.run(&["theme", act, "--help"], None);
+        assert!(out.status.success());
+        assert!(String::from_utf8(out.stdout).unwrap().contains("--input"));
+    }
+    assert_eq!(
+        action("cancel")["input_schema"]["properties"]["trial_id"],
+        action("apply")["input_schema"]["properties"]["trial_id"]
+    );
+    let preview = json!({"action":"preview","id":"nord","background":"quiet-signal.png"});
+    let mut receipt = trial();
+    receipt["ok"] = json!(true);
+    let result = run(
+        &home,
+        &["theme", "preview", "nord", "quiet-signal.png", "--json"],
+        preview.clone(),
+        receipt.clone(),
+    );
+    assert_eq!(read(result), trial());
+    let from_agent = run(
+        &home,
+        &[
+            "theme",
+            "preview",
+            "--json",
+            "--input",
+            r#"{"id":"nord","background":"quiet-signal.png"}"#,
+        ],
+        preview.clone(),
+        receipt.clone(),
+    );
+    assert_eq!(read(from_agent), trial());
+    let human = run(
+        &home,
+        &["theme", "preview", "nord", "quiet-signal.png"],
+        preview,
+        receipt,
+    );
+    let help = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        help.contains(&format!("crowbar theme apply nord --trial {ID}"))
+            && help.contains(&format!("crowbar theme cancel {ID}")),
+        "{help}"
+    );
+    let active = read(run(
+        &home,
+        &["appearance", "get", "--json"],
+        json!({"action":"current"}),
+        json!({"ok":true,"trial":trial()}),
+    ));
+    assert_eq!(active["theme_id"], "nullkeel-dark");
+    assert_eq!(active["revision"], 0);
+    assert_eq!(active["trial"], trial());
+    let result = read(run(
+        &home,
+        &["theme", "cancel", ID, "--json"],
+        json!({"action":"cancel","trial_id":ID}),
+        json!({"ok":true,"revision":3}),
+    ));
+    assert_eq!(result, json!({"revision":3}));
+    assert!(!home.xdg_config.exists());
+}
+
+#[test]
+fn apply_returns_the_launchers_revision_and_app_warning_without_a_second_local_write() {
+    let home = TempHome::new("trial-apply");
+    let mut saved = appearance::get(&home.appearance_paths()).unwrap();
+    saved.theme_id = "nord".into();
+    saved.revision = 14;
+    let report = AppReport {
+        revision: 14,
+        gtk3: AppStatus::WriteFailed,
+        ..Default::default()
+    };
+    let reply = json!({"ok":true,"appearance":saved,"applications":report});
+    for (args, command) in [
+        (
+            vec!["theme", "apply", "nord", "--trial", ID, "--json"],
+            json!({"action":"apply","id":"nord","trial_id":ID}),
+        ),
+        (
+            vec!["theme", "apply", "nord", "--json"],
+            json!({"action":"apply","id":"nord"}),
+        ),
+        (
+            vec![
+                "theme",
+                "apply",
+                "--input",
+                r#"{"id":"nord","trial_id":"3af88b65005bb172f48b3939a834d933"}"#,
+                "--json",
+            ],
+            json!({"action":"apply","id":"nord","trial_id":ID}),
+        ),
+    ] {
+        let result = read(run(&home, &args, command, reply.clone()));
+        assert_eq!(result["revision"], 14);
+        assert_eq!(result["applications"]["gtk3"], "write-failed");
+        assert!(result["warnings"][0].as_str().unwrap().contains("GTK 3"));
+        assert!(!home.xdg_config.exists());
+    }
+}
+
+#[test]
+fn an_invalid_expired_or_lost_trial_cannot_turn_into_a_fresh_apply() {
+    let home = TempHome::new("trial-errors");
+    for args in [
+        &["theme", "preview", "--input", "null"][..],
+        &["theme", "preview", "--input", r#"{"id":"nord","background":null}"#],
+        &["theme", "preview", "--input", r#"{"id":"nord","connected":true}"#],
+        &["theme", "preview", "../nord"],
+        &["theme", "preview", "nord", "../private.png"],
+        &["theme", "cancel", "wrong"],
+        &["theme", "cancel", "--input", "null"],
+        &["theme", "apply", "nord", "--trial", "short"],
+        &["theme", "apply", "--input", r#"{"id":"nord","trial_id":null}"#],
+    ] {
+        assert_eq!(home.run(args, None).status.code(), Some(2), "{args:?}");
+    }
+    for args in [
+        &["theme", "preview", "nord"][..],
+        &["theme", "apply", "nord", "--trial", ID],
+        &["theme", "cancel", ID],
+    ] {
+        assert_eq!(
+            home.run_with_env(args, None, &[(SOCKET_ENV, home.root.join("absent").to_str().unwrap())])
+                .status
+                .code(),
+            Some(4),
+            "{args:?}"
+        );
+    }
+    let args = ["theme", "apply", "nord", "--trial", ID, "--json"];
+    let apply = json!({"action":"apply","id":"nord","trial_id":ID});
+    let conflict = run(
+        &home,
+        &args,
+        apply.clone(),
+        json!({"ok":false,"error":{"kind":"conflict","message":"Expired."}}),
+    );
+    assert_eq!(conflict.status.code(), Some(3));
+    let wrong = run(&home, &args, apply, json!({"ok":true,"theme_id":"nord","revision":1}));
+    assert!(!wrong.status.success());
+    let fallback = run(
+        &home,
+        &["theme", "apply", "nord"],
+        json!({"action":"apply","id":"nord"}),
+        json!({"ok":true}),
+    );
+    assert!(!fallback.status.success());
+    let preview = json!({"action":"preview","id":"nord"});
+    for field in ["trial_id", "theme_id", "background", "sequence", "expires_in_seconds"] {
+        let mut reply = trial();
+        reply["ok"] = json!(true);
+        reply[field] = match field {
+            "trial_id" => json!("bogus"),
+            "theme_id" => json!("different"),
+            "background" => json!("../bad.png"),
+            _ => json!(0),
+        };
+        let out = run(&home, &["theme", "preview", "nord"], preview.clone(), reply);
+        assert!(!out.status.success());
+    }
+    assert!(!home.xdg_config.exists());
+}

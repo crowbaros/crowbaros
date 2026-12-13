@@ -1,0 +1,202 @@
+// SPDX-License-Identifier: MIT
+
+use super::{
+    AppReport, Appearance, AppearancePaths, ThemeApplyArgs, ThemeCancelArgs, ThemePreviewArgs, apply_theme_result,
+};
+use crate::ActionError;
+use crowbar_ipc::{current_euid, line::line_exchange_stream, peer_uid};
+use crowbar_protocol::launcher::{
+    MAX_REPLY_BYTES, PersonRequest, Reply, TrialApplied, TrialCanceled, TrialCommand, TrialInfo, TrialStatus,
+};
+use crowbar_theme::{validate_filename, validate_slug, wallpaper};
+use serde::de::DeserializeOwned;
+use std::{io, os::unix::net::UnixStream, time::Duration};
+
+/// The committed choice and the application settings projected from the same revision.
+pub type ThemeApplied = TrialApplied<Appearance, AppReport>;
+
+/// A desktop preview that ends when its owner drops this handle.
+pub struct ConnectedTrial {
+    info: TrialInfo,
+    _owner: UnixStream,
+}
+
+impl ConnectedTrial {
+    /// The receipt needed to keep or cancel this exact choice.
+    pub fn info(&self) -> &TrialInfo {
+        &self.info
+    }
+}
+
+fn unavailable() -> ActionError {
+    ActionError::unavailable("A desktop preview needs the launcher in a running CrowbarOS session.")
+}
+
+fn invalid_reply() -> ActionError {
+    ActionError::io("The launcher did not confirm this appearance request. Check the current appearance.")
+}
+
+fn connect(paths: &AppearancePaths) -> Result<Option<UnixStream>, ActionError> {
+    let Some(path) = &paths.launcher_socket else {
+        return Ok(None);
+    };
+    match UnixStream::connect(path) {
+        Ok(socket) if peer_uid(&socket).is_ok_and(|uid| uid == current_euid()) => Ok(Some(socket)),
+        Ok(_) => Err(ActionError::permission_denied(
+            "The launcher must run as the current person.",
+        )),
+        Err(error) if matches!(error.kind(), io::ErrorKind::NotFound | io::ErrorKind::ConnectionRefused) => Ok(None),
+        Err(_) => Err(unavailable()),
+    }
+}
+
+fn request<T: DeserializeOwned>(socket: &mut UnixStream, command: TrialCommand) -> Result<T, ActionError> {
+    let timeout = if matches!(command, TrialCommand::Current {}) {
+        Duration::from_secs(2)
+    } else {
+        Duration::from_secs(30)
+    };
+    let reply = line_exchange_stream::<_, Reply<T>>(
+        socket,
+        &PersonRequest::ThemeTrial { command },
+        MAX_REPLY_BYTES,
+        timeout,
+        Duration::from_secs(2),
+    )
+    .map_err(|_| invalid_reply())?;
+    match reply {
+        Reply::Accepted(value) => Ok(value),
+        Reply::Refused(error) => Err(serde_json::from_value(error).unwrap_or_else(|_| unavailable())),
+    }
+}
+
+fn valid_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
+}
+
+fn check_id(id: &str) -> Result<(), ActionError> {
+    if !valid_id(id) {
+        return Err(ActionError::invalid_input("Use the trial ID from theme preview."));
+    }
+    Ok(())
+}
+
+fn check_choice(id: &str, name: Option<&str>) -> Result<(), ActionError> {
+    validate_slug(id).map_err(|_| ActionError::invalid_input("Invalid theme ID."))?;
+    if let Some(file) = name {
+        validate_filename(file).map_err(|_| ActionError::invalid_input("Invalid background filename."))?;
+    }
+    Ok(())
+}
+
+fn valid(info: &TrialInfo) -> bool {
+    valid_id(&info.trial_id)
+        && info.sequence != 0
+        && (1..=120).contains(&info.expires_in_seconds)
+        && check_choice(&info.theme_id, info.background.as_deref()).is_ok()
+}
+
+fn preview(paths: &AppearancePaths, args: &ThemePreviewArgs, connected: bool) -> Result<ConnectedTrial, ActionError> {
+    check_choice(&args.id, args.background.as_deref())?;
+    let mut socket = connect(paths)?.ok_or_else(unavailable)?;
+    let info: TrialInfo = request(
+        &mut socket,
+        TrialCommand::Preview {
+            id: args.id.clone(),
+            background: args.background.clone(),
+            connected,
+        },
+    )?;
+    if !valid(&info)
+        || info.theme_id != args.id
+        || (!connected && info.expires_in_seconds > 30)
+        || args
+            .background
+            .as_ref()
+            .is_some_and(|bg| info.keeps_photo || info.background.as_ref() != Some(bg))
+    {
+        return Err(invalid_reply());
+    }
+    Ok(ConnectedTrial { info, _owner: socket })
+}
+
+/// Stage a short-lived preview for the calling terminal or Agent thread.
+pub fn preview_theme(paths: &AppearancePaths, args: &ThemePreviewArgs) -> Result<TrialInfo, ActionError> {
+    Ok(preview(paths, args, false)?.info)
+}
+
+/// Keep the trial connected for a native editor until dismissal, lock or expiry.
+pub fn connected_trial(paths: &AppearancePaths, args: &ThemePreviewArgs) -> Result<ConnectedTrial, ActionError> {
+    preview(paths, args, true)
+}
+
+/// Return the caller's own trial, if any. An offline account has no trial.
+pub fn current_trial(paths: &AppearancePaths) -> Result<Option<TrialInfo>, ActionError> {
+    let Some(mut socket) = connect(paths)? else {
+        return Ok(None);
+    };
+    let status: TrialStatus = request(&mut socket, TrialCommand::Current {})?;
+    if status.trial.as_ref().is_some_and(|info| !valid(info)) {
+        return Err(invalid_reply());
+    }
+    Ok(status.trial)
+}
+
+/// Discard a matching preview without changing the saved appearance.
+pub fn cancel_trial(paths: &AppearancePaths, args: &ThemeCancelArgs) -> Result<TrialCanceled, ActionError> {
+    check_id(&args.trial_id)?;
+    let mut socket = connect(paths)?.ok_or_else(unavailable)?;
+    request(
+        &mut socket,
+        TrialCommand::Cancel {
+            trial_id: args.trial_id.clone(),
+        },
+    )
+}
+
+/// Keep a trial or apply a catalog selection directly when the launcher is offline.
+pub fn apply_named_theme(paths: &AppearancePaths, args: &ThemeApplyArgs) -> Result<ThemeApplied, ActionError> {
+    check_choice(&args.id, args.background.as_deref())?;
+    if let Some(id) = &args.trial_id {
+        check_id(id)?;
+    }
+    let Some(mut socket) = connect(paths)? else {
+        if args.trial_id.is_some() {
+            return Err(unavailable());
+        }
+        let saved = apply_theme_result(paths, &args.id, args.background.as_deref())
+            .map_err(|error| ActionError::new(error.kind(), error.to_string()))?;
+        return Ok(TrialApplied {
+            appearance: saved.appearance,
+            applications: saved.applications.ok_or_else(invalid_reply)?,
+        });
+    };
+    let receipt: ThemeApplied = request(
+        &mut socket,
+        TrialCommand::Apply {
+            id: args.id.clone(),
+            background: args.background.clone(),
+            trial_id: args.trial_id.clone(),
+        },
+    )?;
+    let saved = &receipt.appearance;
+    if saved.revision == 0
+        || saved.revision != receipt.applications.revision
+        || saved.theme_id != args.id
+        || args
+            .background
+            .as_ref()
+            .is_some_and(|file| saved.selected_background.as_ref() != Some(file))
+        || [&saved.background, &saved.selected_background]
+            .into_iter()
+            .flatten()
+            .any(|name| validate_filename(name).is_err())
+        || [&saved.wallpaper_revision, &saved.background_revision]
+            .into_iter()
+            .flatten()
+            .any(|id| !wallpaper::valid_revision(id))
+    {
+        return Err(invalid_reply());
+    }
+    Ok(receipt)
+}
