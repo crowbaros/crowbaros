@@ -449,6 +449,12 @@ impl AgentState {
 
     pub(crate) fn elapsed_time_running(&self) -> bool {
         self.working()
+            || self
+                .thread_instance
+                .earlier_tasks
+                .iter()
+                .chain(self.turns.iter().flat_map(|turn| &turn.tasks))
+                .any(|task| task.state.is_active())
     }
 
     /// Stop is offered while the thread works, or while a request of its

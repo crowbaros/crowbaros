@@ -88,9 +88,9 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   with `--resume ID`, or alongside a message).
 - **[Tasks](../README.md#tasks).** `crowbar-agent tasks THREAD` lists the
   assignments given by a thread and shows who gave it work. The terminal
-  shows a `[task]` line on standard error for each assignment on its turn
-  and when its status changes. Use `--resume ID` on the child to see the
-  parent link and read the child's answer.
+  shows a `[task]` line on standard error with the parent turn number for
+  each assignment and when its status changes. Use `--resume ID` on the
+  child to see the parent link and read the child's answer.
 - **Reviewers.** `crowbar-agent reviewers THREAD` shows the thread's mode,
   when the Agent may delegate, the access a review requires, and each
   harness's cached Models, efforts and reason it cannot review.

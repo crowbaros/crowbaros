@@ -495,7 +495,8 @@ impl AgentState {
                         .count();
                     tasks.insert(start + offset, task);
                 } else {
-                    tasks.push(task);
+                    let after = tasks.partition_point(|old| old.turn <= task.turn);
+                    tasks.insert(after, task);
                 }
                 true
             }

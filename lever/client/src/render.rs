@@ -159,7 +159,7 @@ impl ThreadActivity {
             return Ok(());
         }
         answer.make_way()?;
-        eprintln!("[task] {}", task_line(task));
+        eprintln!("[task] turn {} · {}", task.turn, task_line(task));
         self.tasks.insert(task.id.clone(), task.clone());
         Ok(())
     }

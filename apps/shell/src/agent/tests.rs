@@ -7163,9 +7163,9 @@ fn task_rows_replay_once_on_their_own_turn_and_follow_the_record_on_reconnect() 
     };
     let resume = |current, earlier| {
         parse_agent_event(&json!({
-        "reply":"resumed","thread":"parent","earlier_tasks":earlier,
-        "turns":[{"turn":9,"message":"Review","tasks":current,"subagents":[{"subagent":"native","title":"Look","state":"done"}]}]
-    })).unwrap()
+            "reply":"resumed","thread":"parent","earlier_tasks":earlier,
+            "turns":[{"turn":9,"message":"Review","tasks":current,"subagents":[{"subagent":"native","title":"Look","state":"done"}]}]
+        })).unwrap()
     };
     let event = |thread: &str, task: &serde_json::Value| {
         parse_agent_event(&json!({
