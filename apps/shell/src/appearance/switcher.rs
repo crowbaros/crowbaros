@@ -22,7 +22,10 @@ use crowbar_actions::appearance::{ConnectedTrial, ThemePreviewArgs};
 use crowbar_protocol::launcher::{ThemeApplied, ThemeHint, TrialReview};
 use crowbar_ui::{FocusPool, TextInput, TextInputEvent};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
-use std::{sync::Arc, time::Duration};
+use std::{
+    sync::Arc,
+    time::{Duration, Instant},
+};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SwitcherControl {
@@ -138,6 +141,8 @@ pub(crate) struct ThemeSwitcher {
     focus_visible: bool,
     pictures: Pictures,
     pending: Option<Pending>,
+    last_move: Option<Instant>,
+    rapid: bool,
     live: Option<Live>,
     loading: Option<Task<()>>,
     busy: bool,
@@ -153,7 +158,6 @@ impl Popover for ThemeSwitcher {
         self.loading = None;
         self.live = None;
         self.pictures.clear(w);
-        self.model.update(cx, |m, _| m.motion.end_browse());
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         w.remove_window();
         cx.refresh_windows();
@@ -161,6 +165,24 @@ impl Popover for ThemeSwitcher {
 }
 
 impl ThemeSwitcher {
+    pub(crate) fn rapid_preview(&self, saved: &crate::theme::Appearance) -> bool {
+        let Some(sequence) = saved.trial_sequence else {
+            return false;
+        };
+        if !self.rapid || self.browser.revision != saved.revision {
+            return false;
+        }
+        if let Some(pending) = &self.pending {
+            let choice = &pending.choice;
+            let active = &saved.catalog.active;
+            return self.browser.themes[choice.index].id == active.theme_id
+                && (choice.background.is_none() || choice.background == active.background);
+        }
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.owner.info().sequence == sequence)
+    }
+
     fn backgrounds(&self) -> &[String] {
         let Some(index) = self.browser.index() else { return &[] };
         if self.browser.pin.is_some()
@@ -332,8 +354,11 @@ impl ThemeSwitcher {
         if self.live.as_ref().is_some_and(|live| live.matches(&choice)) {
             return;
         }
-        self.model
-            .update(cx, |m, cx| m.motion.browse(cx.background_executor().now()));
+        let now = cx.background_executor().now();
+        self.rapid = self
+            .last_move
+            .replace(now)
+            .is_some_and(|last| now.duration_since(last) < crate::model::motion::FADE);
         if self.browser.is_saved(&choice) && self.browser.active.is_some() {
             self.live = None;
             return;
@@ -507,6 +532,8 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
                     focus_visible: false,
                     pictures: Pictures::default(),
                     pending: None,
+                    last_move: None,
+                    rapid: false,
                     live: None,
                     loading: None,
                     busy: false,

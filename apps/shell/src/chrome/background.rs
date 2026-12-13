@@ -7,6 +7,7 @@ use gpui::{
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
+    appearance::switcher::ThemeSwitcher,
     lock,
     model::{
         Model,
@@ -14,7 +15,7 @@ use crate::{
     },
     theme,
     ui::{asset, layer},
-    wallpaper::native,
+    wallpaper::{RenderedWallpaper, native},
 };
 
 #[cfg(test)]
@@ -78,18 +79,20 @@ fn exact_layers(cx: &App) -> Vec<(AnyWindowHandle, Size<DevicePixels>)> {
 pub(crate) fn transition(
     m: &mut Model,
     saved: &theme::Appearance,
-    picture_changed: bool,
-    loaded: bool,
+    picture: Option<&RenderedWallpaper>,
     cx: &mut Context<Model>,
 ) {
-    let switched = picture_changed || (!loaded && m.preferences.wallpaper != saved.preferences.wallpaper);
+    let switched = m.wallpaper_info != saved.wallpaper
+        || (picture.is_none() && m.preferences.wallpaper != saved.preferences.wallpaper);
     let choice = switched
         || saved.trial_sequence != m.trial_sequence
         || m.themes
             .as_ref()
             .is_some_and(|catalog| catalog.active.colors != saved.catalog.active.colors);
     let returning = saved.trial_sequence.is_none() && (m.trial_sequence.is_some() || saved.revision == 0);
-    let immediate = saved.preferences.reduced_motion
+    let immediate = saved.wallpaper.as_ref() != picture.map(|p| &p.info)
+        || m.wallpaper_info.as_ref() != m.wallpaper.as_ref().map(|p| &p.info)
+        || saved.preferences.reduced_motion
         || cx.reduce_motion()
         || m.lock.is_some()
         || m.snapshot.locked
@@ -100,14 +103,15 @@ pub(crate) fn transition(
         return;
     }
     m.motion.finish(cx);
+    if m.themes.is_none() || !choice {
+        return;
+    }
     let start = cx.background_executor().now();
-    if m.themes.is_none()
-        || !choice
-        || !m.motion.settled(start, saved.trial_sequence.is_some())
-        || !switched
-        || immediate
-        || saved.wallpaper.is_some() != loaded
-        || m.wallpaper_info.is_some() != m.wallpaper.is_some()
+    if !m.motion.settled(start) || !switched || immediate {
+        return;
+    }
+    if let Some(view) = m.popover::<ThemeSwitcher>().and_then(|w| w.read(cx).ok())
+        && view.rapid_preview(saved)
     {
         return;
     }

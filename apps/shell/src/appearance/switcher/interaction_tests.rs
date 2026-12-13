@@ -1083,6 +1083,19 @@ fn a_cancelled_arrow_burst_cannot_suppress_a_later_preview_elsewhere(cx: &mut Te
     ui.keys("right right escape");
     assert!(ui.trials().is_empty());
     assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+    expect_settled_preview(&ui, cx);
+}
+
+#[gpui::test]
+fn a_refused_arrow_burst_cannot_suppress_a_later_preview_elsewhere(cx: &mut TestAppContext) {
+    let mut ui = Switcher::fixture(false, Reply::Refuse, cx);
+    cx.update(|cx| crate::chrome::open_backgrounds(&ui.model, cx));
+    ui.keys("right right");
+    assert_eq!(ui.trials().len(), 1);
+    expect_settled_preview(&ui, cx);
+}
+
+fn expect_settled_preview(ui: &Switcher, cx: &mut TestAppContext) {
     cx.executor().advance_clock(Duration::from_secs(2));
     let mut studio = theme_catalog::fallback(false, None);
     studio.saved.revision = 3;

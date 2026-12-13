@@ -741,3 +741,20 @@ fn nightwatch_fades_the_exposed_ground_only_to_the_left_of_its_artwork(cx: &mut 
         })
         .unwrap();
 }
+
+#[gpui::test]
+fn unavailable_art_ends_a_fade_even_when_the_fallback_picture_is_already_current(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, theme::Theme, theme_catalog};
+    let (model, layer) = moving_desktop(cx);
+    let old = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
+    let mut builtin = theme_catalog::fallback(false, None);
+    builtin.saved.revision = 2;
+    cx.update(|cx| apply_appearance(&model, builtin.clone(), cx));
+    assert_eq!(draw(layer, cx), 1);
+    builtin.saved.revision = 3;
+    builtin.saved.wallpaper = picture(3, Theme::Dark).saved.wallpaper;
+    cx.update(|cx| apply_appearance(&model, builtin, cx));
+    assert!(!displayed(layer, &old, cx));
+    draw(layer, cx);
+    assert_eq!(draw(layer, cx), 0);
+}

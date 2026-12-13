@@ -12,8 +12,6 @@ pub(crate) const FADE: Duration = Duration::from_millis(240);
 #[derive(Default)]
 pub(crate) struct Motion {
     last_choice: Option<Instant>,
-    last_key: Option<Instant>,
-    rapid: bool,
     pub(crate) fading: Option<Outgoing>,
 }
 
@@ -34,22 +32,10 @@ impl Outgoing {
 }
 
 impl Motion {
-    pub(crate) fn browse(&mut self, now: Instant) {
-        self.rapid = self
-            .last_key
+    pub(crate) fn settled(&mut self, now: Instant) -> bool {
+        self.last_choice
             .replace(now)
-            .is_some_and(|last| now.duration_since(last) < FADE);
-    }
-
-    pub(crate) fn end_browse(&mut self) {
-        self.last_key = None;
-        self.rapid = false;
-    }
-
-    pub(crate) fn settled(&mut self, now: Instant, preview: bool) -> bool {
-        let rapid = std::mem::take(&mut self.rapid);
-        let last = self.last_choice.replace(now);
-        !(preview && rapid) && last.is_none_or(|last| now.duration_since(last) >= FADE)
+            .is_none_or(|last| now.duration_since(last) >= FADE)
     }
 
     pub(crate) fn finish(&mut self, cx: &mut App) -> Vec<(AnyWindowHandle, Size<DevicePixels>)> {
