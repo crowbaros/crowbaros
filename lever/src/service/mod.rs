@@ -948,10 +948,11 @@ impl Service {
     fn close_record(mut self, log: &mut Log) -> Result<(), String> {
         // Flush pending endings before marking remaining working/waiting state closed so shutdown leaves SQLite consistent.
         self.record().save_endings();
-        if let Err(err) = self.store.interrupt_all_working(unix_now()) {
-            store_failed(log, &err);
-        }
-        if let Err(err) = self.store.withdraw_all_waiting() {
+        if let Err(err) = self
+            .store
+            .interrupt_all_working(unix_now())
+            .and_then(|_| self.store.withdraw_all_waiting())
+        {
             store_failed(log, &err);
         }
         self.record().save_endings();
