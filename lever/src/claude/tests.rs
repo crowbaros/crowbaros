@@ -1216,3 +1216,72 @@ fn user_message_line_embeds_pdf_documents_and_falls_back_for_other_or_oversized(
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+fn claude_thread_config() -> crate::harness::HarnessConfig {
+    crate::harness::HarnessConfig {
+        id: "claude-code".into(),
+        name: "Claude Code".into(),
+        program: "/bin/false".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        kind: crowbar_protocol::lever::HarnessKind::ClaudeCode,
+    }
+}
+
+#[test]
+fn claude_catalog_offers_efforts_without_answering_unrequested_probes() {
+    use super::ClaudeHarness;
+    use crate::harness::{Harness, HarnessEvent, HarnessLaunchOptions};
+
+    let options = HarnessLaunchOptions {
+        thread_id: Some("parent".into()),
+        ..Default::default()
+    };
+    let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    let catalog = parse_initialize_catalog(&json!({"models":[
+        {"value":"default"},
+        {"value":"sonnet","supportsEffort":true,"supportedEffortLevels":["high"]}
+    ]}));
+    let mut events = Vec::new();
+    harness.session_ready(
+        "parent".into(),
+        new_uuid_v4(),
+        false,
+        catalog,
+        "full-access".into(),
+        &mut events,
+    );
+    assert!(matches!(events.as_slice(), [HarnessEvent::SessionReady { .. }]));
+    assert_eq!(harness.catalog_efforts("sonnet").unwrap()[0].id, "high");
+    harness.pending_events.clear();
+    harness.probe_models("/tmp");
+    assert!(matches!(
+        harness.pending_events.make_contiguous(),
+        [HarnessEvent::ModelsProbed { .. }]
+    ));
+}
+
+#[test]
+fn claude_review_refuses_extra_arguments_before_starting_the_cli() {
+    use super::ClaudeHarness;
+    use crate::harness::{Harness, HarnessEvent, HarnessLaunchOptions, ReviewSession};
+
+    let mut config = claude_thread_config();
+    config.args.push("--dangerously-skip-permissions".into());
+    let options = HarnessLaunchOptions {
+        thread_id: Some("review".into()),
+        review: Some(ReviewSession {
+            cwd: "/tmp".into(),
+            model: "sonnet".into(),
+            effort: "high".into(),
+        }),
+        ..Default::default()
+    };
+    let mut harness = ClaudeHarness::spawn_with_options(&config, options).unwrap();
+    harness.ensure_session("review", 1, "/tmp", None, &[]);
+    assert!(harness.transport.is_none());
+    assert!(
+        matches!(harness.pending_events.back(), Some(HarnessEvent::SessionFailed {message, ..}) if message.contains("extra arguments"))
+    );
+}

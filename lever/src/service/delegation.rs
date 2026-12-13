@@ -406,10 +406,12 @@ impl Service {
         compatible: bool,
         limits: Option<&[&ProjectDelegation]>,
     ) -> ReviewTarget {
-        let (status, models) = match self.review_models(inst, cwd, limits) {
+        let instance = self.instance_status(inst);
+        let supported = factory::review_efforts(inst, instance.version.as_deref());
+        let (status, models) = match self.review_models(inst, cwd, limits, instance.state, supported) {
             Err(status) => (status, Vec::new()),
             Ok(models) if !compatible => (ReviewStatus::IncompatibleAccess, models),
-            Ok(models) if !factory::describe(inst.kind).review_efforts.is_empty() => (ReviewStatus::Available, models),
+            Ok(models) if !supported.is_empty() => (ReviewStatus::Available, models),
             Ok(models) => (ReviewStatus::Unverified, models),
         };
         ReviewTarget {
@@ -437,6 +439,8 @@ impl Service {
         inst: &HarnessInstanceConfig,
         cwd: &str,
         limits: Option<&[&ProjectDelegation]>,
+        state: InstanceState,
+        supported: &[&str],
     ) -> Result<Vec<ReviewModel>, ReviewStatus> {
         if !inst.enabled {
             return Err(ReviewStatus::Off);
@@ -447,7 +451,7 @@ impl Service {
         let catalog = self
             .model_catalog(instance, &dir)
             .filter(|_| !self.any_free_models_stale_for(instance) && !self.models_refresh_pending(instance));
-        match self.instance_status(inst).state {
+        match state {
             InstanceState::Off => return Err(ReviewStatus::Off),
             InstanceState::Locked => return Err(ReviewStatus::Locked),
             InstanceState::NotInstalled => return Err(ReviewStatus::NotInstalled),
@@ -465,7 +469,6 @@ impl Service {
         if !catalog.supported {
             return Err(ReviewStatus::NoModelSelection);
         }
-        let supported = factory::describe(inst.kind).review_efforts;
         let models: Vec<_> = self
             .customized_models_for(instance, catalog, false)
             .into_iter()

@@ -239,8 +239,6 @@ pub(crate) fn thread_args(session_id: &str, resume: bool, mcp_config_path: &Path
         "--permission-prompt-tool".into(),
         "stdio".into(),
         "--include-partial-messages".into(),
-        "--allow-dangerously-skip-permissions".into(),
-        "--permission-mode=default".into(),
         "--mcp-config".into(),
         mcp_config_path.to_string_lossy().into_owned(),
     ];

@@ -54,6 +54,8 @@ assignment from the turn that asked to the answer that came back.
 
 [#1048](https://github.com/crowbaros/crowbaros/issues/1048) · **Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
 
+[Claude Code checks and limits](lever-claude-review-2026-12-13.md)
+
 Verify the effective folder, Model, effort and tool restrictions of a Claude
 Code session before sending a brief or follow-up. A mode alone cannot
 qualify the session.

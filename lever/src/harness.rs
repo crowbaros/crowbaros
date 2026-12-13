@@ -655,6 +655,10 @@ pub trait Harness {
     /// Current effort selector of `session_id`, if its Model exposes efforts.
     fn session_effort(&self, session_id: &str) -> Option<&EffortSelector>;
 
+    fn catalog_efforts(&self, _model: &str) -> Option<&[EffortOption]> {
+        None
+    }
+
     fn can_prompt_for_title(&self, _session_id: &str) -> bool {
         true
     }
@@ -664,6 +668,10 @@ pub trait Harness {
     }
 
     fn session_continuation_key(&self) -> Option<&str> {
+        None
+    }
+
+    fn review_process_cwd(&self) -> Option<PathBuf> {
         None
     }
 
