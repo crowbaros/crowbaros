@@ -2,7 +2,13 @@
 
 #![cfg(feature = "procedural")]
 
-use crowbar_theme::procedural::{render, supports};
+use crowbar_theme::{
+    ThemeStore,
+    procedural::{MAX_EDGE, render, supports},
+};
+use std::{cell::Cell, path::Path};
+
+const FILES: [&str; 5] = ["lightwell.webp", "quarry.webp", "lathe.webp", "fold.webp", "index.webp"];
 
 fn draw(file: &str, width: u32, height: u32) -> Vec<u8> {
     assert!(supports("graphite", file));
@@ -16,7 +22,7 @@ fn draw(file: &str, width: u32, height: u32) -> Vec<u8> {
 
 fn check_study(file: &str, samples: &[(usize, usize, [u8; 3])]) {
     let pixels = draw(file, 320, 180);
-    assert!(pixels == draw(file, 320, 180), "{file} lost its grain on a second draw");
+    assert!(pixels == draw(file, 320, 180), "{file} changed on a second draw");
     for &(x, y, expected) in samples {
         let start = (y * 320 + x) * 4;
         let actual = &pixels[start..start + 3];
@@ -24,6 +30,31 @@ fn check_study(file: &str, samples: &[(usize, usize, [u8; 3])]) {
             actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
             "{file} at ({x}, {y}) gave {actual:?}, expected {expected:?}"
         );
+    }
+}
+
+#[test]
+fn both_graphite_variants_resolve_only_exact_family_and_file_pairs() {
+    let config = tempfile::tempdir().unwrap();
+    let system = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let store = ThemeStore::new(config.path().to_owned(), system.to_owned());
+    for id in ["graphite", "graphite-daylight"] {
+        let entry = store.get_theme(id).unwrap();
+        assert_eq!(entry.backgrounds.len(), FILES.len());
+        for file in entry.backgrounds {
+            assert!(FILES.contains(&file.as_str()) && supports("graphite", &file), "{file}");
+        }
+    }
+    for (family, file) in [
+        ("Graphite", "fold.webp"),
+        ("graphite-daylight", "quarry.webp"),
+        ("unknown", "fold.webp"),
+        ("graphite", "wallpapers/fold.webp"),
+        ("graphite", "fold"),
+        ("graphite", "ash-isle.webp"),
+    ] {
+        assert!(!supports(family, file));
+        assert!(render(family, file, 32, 18, &|| panic!("unknown artwork ran")).is_none());
     }
 }
 
@@ -121,5 +152,57 @@ fn lightwell_crops_keep_the_clouds_and_concrete_under_fresh_grain() {
         let lighting = patches.into_iter().map(i32::abs).sum::<i32>();
         assert!(grain > area, "the crop copied individual pixels");
         assert!(lighting < area, "the light over the concrete shifted");
+    }
+}
+
+#[test]
+fn fold_draws_fine_grain_above_the_authoring_resolution() {
+    let pixels = draw("fold.webp", MAX_EDGE, 1);
+    let metal = &pixels.as_chunks::<4>().0[..6400];
+    let changes = metal
+        .windows(2)
+        .filter(|pair| pair[0][1].abs_diff(pair[1][1]) >= 2)
+        .count();
+    assert!(changes > metal.len() / 3, "the brushed metal lost its grain");
+}
+
+#[test]
+fn graphite_uses_only_the_visible_area_even_at_extreme_aspect_ratios() {
+    for file in FILES {
+        for (w, h) in [(1, 1), (1, MAX_EDGE), (MAX_EDGE, 1)] {
+            draw(file, w, h);
+        }
+        for (w, h) in [
+            (0, 1),
+            (1, 0),
+            (1, MAX_EDGE + 1),
+            (MAX_EDGE + 1, 1),
+            (MAX_EDGE, 2049),
+            (2049, MAX_EDGE),
+            (u32::MAX, u32::MAX),
+        ] {
+            assert!(render("graphite", file, w, h, &|| panic!("invalid size ran")).is_none());
+        }
+    }
+}
+
+#[test]
+fn cancelling_during_preparation_or_shading_discards_every_study() {
+    for file in FILES {
+        let calls = Cell::new(0);
+        let paint = |stop| {
+            calls.set(0);
+            render("graphite", file, 73, 96, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == stop
+            })
+        };
+        assert!(paint(0).is_some());
+        let total = calls.get();
+        assert!(total > 96);
+        for stop in [1, 12, total - 48] {
+            assert!(paint(stop).is_none(), "{file} ignored cancellation");
+            assert_eq!(calls.get(), stop);
+        }
     }
 }
