@@ -30,13 +30,7 @@ pub fn read(path: &Path) -> Result<Vec<u8>, String> {
 
 /// Decode one local wallpaper thumbnail with the same input limits and orientation as the desktop.
 pub fn thumbnail(bytes: Vec<u8>) -> Result<RgbaImage, String> {
-    if bytes.len() as u64 > MAX_FILE {
-        return Err("Image exceeds 64 MiB.".into());
-    }
-    let image = decode(bytes)?;
-    Ok(image
-        .thumbnail(image.width().min(384), image.height().min(216))
-        .into_rgba8())
+    Ok(reduce(wallpaper_pixels(bytes)?))
 }
 
 /// Reduce a stored wallpaper to the same bounds as catalog thumbnails.
@@ -44,9 +38,14 @@ pub fn wallpaper_thumbnail(bytes: &[u8]) -> Result<RgbaImage, String> {
     let (info, pixels) = wallpaper::decode(bytes)?;
     let image = RgbaImage::from_raw(info.width, info.height, pixels.to_vec())
         .ok_or_else(|| "Invalid saved wallpaper dimensions.".to_owned())?;
-    Ok(image::DynamicImage::ImageRgba8(image)
-        .thumbnail(info.width.min(384), info.height.min(216))
-        .into_rgba8())
+    Ok(reduce(image))
+}
+
+fn reduce(image: RgbaImage) -> RgbaImage {
+    let image = image::DynamicImage::ImageRgba8(image);
+    image
+        .thumbnail(image.width().min(384), image.height().min(216))
+        .into_rgba8()
 }
 
 /// Decode a bounded source image and size it for the desktop.
@@ -91,6 +90,23 @@ pub(super) fn decode(bytes: impl AsRef<[u8]>) -> Result<image::DynamicImage, Str
 mod tests {
     use super::*;
     use crate::{Appearance, ThemeStore, extract};
+    #[test]
+    fn catalog_and_saved_thumbnails_agree_after_desktop_downsampling() {
+        let source = RgbaImage::from_fn(5000, 40, |x, y| {
+            image::Rgba([(x % 7 * 39) as u8, (y * 6) as u8, (x % 256) as u8, 255])
+        });
+        let mut encoded = Cursor::new(Vec::new());
+        source.write_to(&mut encoded, image::ImageFormat::Png).unwrap();
+        let bytes = encoded.into_inner();
+        let preview = thumbnail(bytes.clone()).unwrap();
+        let desktop = wallpaper_pixels(bytes).unwrap();
+        assert_eq!(desktop.width(), wallpaper::MAX_EDGE);
+        let record = wallpaper::encode(desktop.width(), desktop.height(), [4; 16], desktop.as_raw()).unwrap();
+        let saved = wallpaper_thumbnail(&record).unwrap();
+        assert_eq!(preview.dimensions(), saved.dimensions());
+        assert!(preview == saved);
+    }
+
     #[test]
     fn saved_wallpaper_thumbnails_preserve_aspect_and_require_valid_pixels() {
         for (width, height, expected) in [(1200, 600, (384, 192)), (600, 1200, (108, 216)), (3, 1, (3, 1))] {
