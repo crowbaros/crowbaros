@@ -313,6 +313,14 @@ impl PreparedTheme {
     ) -> Result<(), AppearanceError> {
         self.expected
             .check(current, &[AppearanceField::Theme, AppearanceField::Wallpaper])?;
+        if self.expected.choice().personalization().accents(&self.theme)
+            != current.choice().personalization().accents(&self.theme)
+        {
+            return Err(AppearanceError::Conflict {
+                fields: vec![AppearanceField::Accent],
+                latest: Box::new(current.clone()),
+            });
+        }
         self.verify(paths, current)?;
         if self.selection == Selection::Wallpaper {
             let bg = self

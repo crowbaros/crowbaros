@@ -11,7 +11,7 @@ fn revision() -> Value {
 fn fields() -> Value {
     json!({
         "type": "array",
-        "items": { "type": "string", "enum": ["theme", "wallpaper", "studio", "reduced-motion"] }
+        "items": { "type": "string", "enum": ["theme", "accent", "wallpaper", "studio", "reduced-motion"] }
     })
 }
 
@@ -20,12 +20,13 @@ fn choices() -> Value {
         "type": "object",
         "additionalProperties": false,
         "required": [
-            "theme_id", "personal_theme", "background", "background_revision",
+            "theme_id", "personal_theme", "accent", "background", "background_revision",
             "wallpaper", "picture", "studio", "reduced_motion"
         ],
         "properties": {
             "theme_id": { "type": "string" },
             "personal_theme": { "type": "boolean" },
+            "accent": settings::accent_schema(),
             "background": { "type": ["string", "null"] },
             "background_revision": { "type": ["string", "null"] },
             "wallpaper": { "type": "string", "enum": settings::wallpaper_slugs() },
@@ -170,7 +171,7 @@ pub(super) fn restore(id: ActionId) -> ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "Restore a saved appearance as a new revision.".into(),
-        description: "Restore the complete saved theme, wallpaper, Studio Mode and reduced motion choices. If they already match, nothing changes. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
+        description: "Restore the saved theme, its accent adjustment, the accent lock, wallpaper, Studio Mode and reduced motion. Keep other themes' adjustments. If they already match, nothing changes. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
         mutates: true,
         needs_root: false,
         input_schema: target(),

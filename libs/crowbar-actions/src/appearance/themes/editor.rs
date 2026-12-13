@@ -95,6 +95,8 @@ pub fn preview_wallpaper(
 #[derive(Clone, Copy)]
 pub struct CatalogEdit<'a> {
     pub theme: &'a Theme,
+    pub personalization: Option<&'a crowbar_theme::store::Personalization>,
+    pub expected_revision: Option<u64>,
     pub background: Option<&'a str>,
     pub digest: Option<[u8; 32]>,
     pub studio: Option<bool>,
@@ -126,7 +128,7 @@ pub fn save_catalog_checked(
     {
         return Err(ActionError::conflict("This wallpaper changed. Review it and choose it again.").into());
     }
-    let mut lock = revision::lock(paths)?;
+    let mut lock = revision::lock_at(paths, edit.expected_revision)?;
     let (current, before) = revision::read_locked(paths, &lock);
     let mut fields = vec![AppearanceField::Theme, AppearanceField::Wallpaper];
     if edit.studio.is_some() {
@@ -136,6 +138,7 @@ pub fn save_catalog_checked(
         fields.push(AppearanceField::ReducedMotion);
     }
     expected.check(&current, &fields)?;
+    expected.stage_edits(&mut lock, &current, edit.personalization)?;
     if let Some(bg) = &prepared.background
         && preset
     {

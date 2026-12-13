@@ -77,6 +77,8 @@ impl PendingSave {
         let saved = if let Some(choice) = self.catalog_draft {
             let edit = appearance::CatalogEdit {
                 theme: &choice.theme,
+                personalization: self.selection.personalization.as_ref(),
+                expected_revision: None,
                 background: choice.background.as_deref(),
                 digest: choice.digest,
                 studio: self.selection.studio.then_some(self.draft.studio),
@@ -358,7 +360,7 @@ impl AppearanceState {
             paths: self.paths.clone(),
             expected,
             draft: self.draft.clone(),
-            selection: self.selection,
+            selection: self.selection.clone(),
             catalog_draft: self.catalog_draft.clone(),
         })
     }
@@ -1855,6 +1857,7 @@ mod tests {
                 wallpaper: Some(Wallpaper::QuietSignal),
                 studio: Some(false),
                 reduced_motion: Some(false),
+                ..Default::default()
             },
         )
         .unwrap();
@@ -1890,6 +1893,7 @@ mod tests {
                 wallpaper: Some(Wallpaper::Nightwatch),
                 studio: Some(false),
                 reduced_motion: Some(false),
+                ..Default::default()
             },
         )
         .unwrap();

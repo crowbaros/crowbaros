@@ -4,7 +4,12 @@ use crate::error::ActionError;
 use crate::settings_store;
 use crowbar_theme::preferences::InvalidName;
 pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
-use crowbar_theme::{ThemeStore, store::SavedAppearance, wallpaper::Origin};
+use crowbar_theme::{
+    ThemeStore,
+    personalization::{Accent, Resolved},
+    store::{Personalization, SavedAppearance},
+    wallpaper::Origin,
+};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -33,6 +38,8 @@ pub struct Appearance {
     pub revision: u64,
     pub theme_id: String,
     pub personal_theme: bool,
+    pub accent: Resolved<Accent>,
+    pub theme_accent: Option<Accent>,
     pub background: Option<String>,
     pub background_revision: Option<String>,
     pub selected_background: Option<String>,
@@ -57,6 +64,8 @@ impl Appearance {
             revision: saved.revision(),
             theme_id: identity.theme_id,
             personal_theme: saved.personal_theme(),
+            accent: saved.accent(),
+            theme_accent: saved.accents().adjustment,
             background: identity.background,
             background_revision: identity.background_revision,
             selected_background,
@@ -168,6 +177,38 @@ pub struct ThemeList {
     pub next_offset: Option<usize>,
 }
 
+/// Set or clear the adjustment for one design while preserving any separate lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(try_from = "String", into = "String")]
+pub enum AccentEdit {
+    Set(Accent),
+    Inherit,
+}
+
+impl TryFrom<String> for AccentEdit {
+    type Error = &'static str;
+
+    fn try_from(input: String) -> Result<Self, Self::Error> {
+        let message = "Choose an accent like #ff8c42 or use inherit.";
+        if input == "inherit" {
+            return Ok(Self::Inherit);
+        }
+        if input.len() != 7 || !input.starts_with('#') {
+            return Err(message);
+        }
+        input.parse().map(Self::Set).map_err(|_| message)
+    }
+}
+
+impl From<AccentEdit> for String {
+    fn from(edit: AccentEdit) -> Self {
+        match edit {
+            AccentEdit::Set(color) => color.to_string(),
+            AccentEdit::Inherit => "inherit".into(),
+        }
+    }
+}
+
 /// Typed arguments for `appearance set`. At least one field must be specified.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -180,11 +221,34 @@ pub struct AppearanceSetArgs {
     pub studio: Option<bool>,
     #[serde(default)]
     pub reduced_motion: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub accent: Option<AccentEdit>,
+    #[serde(
+        default,
+        deserialize_with = "settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub lock_accent: Option<bool>,
+    #[serde(
+        default,
+        deserialize_with = "settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_revision: Option<u64>,
 }
 
 impl AppearanceSetArgs {
     pub fn is_empty(&self) -> bool {
-        self.theme.is_none() && self.wallpaper.is_none() && self.studio.is_none() && self.reduced_motion.is_none()
+        self.theme.is_none()
+            && self.wallpaper.is_none()
+            && self.studio.is_none()
+            && self.reduced_motion.is_none()
+            && self.accent.is_none()
+            && self.lock_accent.is_none()
     }
 }
 
@@ -292,8 +356,9 @@ impl From<&ThemeStore> for AppearancePaths {
 
 /// Fields explicitly chosen in a draft, including choices that match the
 /// starting revision but differ from a more recent change.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppearanceEdits {
+    pub personalization: Option<Personalization>,
     pub theme: bool,
     pub wallpaper: bool,
     pub studio: bool,
@@ -301,7 +366,7 @@ pub struct AppearanceEdits {
 }
 
 impl AppearanceEdits {
-    pub fn any(self) -> bool {
-        self.theme || self.wallpaper || self.studio || self.reduced_motion
+    pub fn any(&self) -> bool {
+        self.personalization.is_some() || self.theme || self.wallpaper || self.studio || self.reduced_motion
     }
 }

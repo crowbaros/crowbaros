@@ -49,8 +49,8 @@ pub use trials::{
     current_trial, preview_theme,
 };
 pub use types::{
-    APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths, AppearancePreferences,
-    AppearanceResetArgs, AppearanceSetArgs, Motion, NoAnimations, Theme, ThemeApplyArgs, ThemeCancelArgs, ThemeEntry,
-    ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperFollowArgs, WallpaperKind, WallpaperNextArgs,
-    WallpaperPinArgs, WallpaperSetArgs,
+    APPEARANCE_SCHEMA_VERSION, AccentEdit, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths,
+    AppearancePreferences, AppearanceResetArgs, AppearanceSetArgs, Motion, NoAnimations, Theme, ThemeApplyArgs,
+    ThemeCancelArgs, ThemeEntry, ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperFollowArgs,
+    WallpaperKind, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
 };

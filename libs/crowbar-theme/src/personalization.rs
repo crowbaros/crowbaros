@@ -20,6 +20,25 @@ pub enum Source {
     Default,
 }
 
+impl Source {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Protected => "Protected surface",
+            Self::Accessibility => "Adjusted for contrast",
+            Self::Studio => "Studio Mode",
+            Self::Fallback => "Display fallback",
+            Self::Locked => "Locked across themes",
+            Self::App => "App preference",
+            Self::Profile => "Profile",
+            Self::Adjustment => "This theme",
+            Self::Style => "Style",
+            Self::Variant => "Variant",
+            Self::Author => "Theme default",
+            Self::Default => "CrowbarOS default",
+        }
+    }
+}
+
 /// Inputs for one field. Supply a style only for geometry and materials.
 #[derive(Clone, Debug, Default)]
 pub struct Field<T> {
@@ -43,6 +62,16 @@ pub struct Resolved<T> {
     pub source: Source,
     pub choice: T,
     pub choice_source: Source,
+}
+
+impl Resolved<Accent> {
+    pub fn explanation(self) -> String {
+        let selected = format!("{} · {}", self.choice, self.choice_source.label());
+        if self.source == self.choice_source {
+            return selected;
+        }
+        format!("{} · {} (keeps {selected})", self.value, self.source.label())
+    }
 }
 
 impl<T: Clone> Field<T> {

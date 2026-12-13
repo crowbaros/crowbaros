@@ -53,6 +53,22 @@ pub(super) fn wallpaper_slugs() -> Vec<&'static str> {
     Wallpaper::ALL.iter().copied().map(Wallpaper::slug).collect()
 }
 
+pub(super) fn accent_schema() -> Value {
+    let color = json!({"type":"string","pattern":"^#[0-9a-f]{6}$"});
+    let chosen = json!({"type":"string","enum":["locked","adjustment","author"]});
+    json!({
+        "type":"object", "additionalProperties":false,
+        "description":"The displayed accent and its source. The choice and its source survive Studio Mode and contrast adjustments.",
+        "required":["value","source","choice","choice_source"],
+        "properties":{
+            "value":color,
+            "source":{"type":"string","enum":["accessibility","studio","locked","adjustment","author"]},
+            "choice":color,
+            "choice_source":chosen
+        }
+    })
+}
+
 pub(super) fn appearance_output_schema() -> Value {
     let pixels = json!({ "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$" });
     json!({
@@ -60,6 +76,8 @@ pub(super) fn appearance_output_schema() -> Value {
         "properties": {
             "revision": { "type": "integer", "minimum": 0, "maximum": u64::MAX, "description": "Saved revision, or zero for an empty account." },
             "theme_id": theme_id_schema(),
+            "accent": accent_schema(),
+            "theme_accent": { "type": ["string", "null"], "pattern": "^#[0-9a-f]{6}$", "description": "This theme's adjustment, even under a lock. Null means inherited." },
             "personal_theme": { "type": "boolean", "description": "Whether the saved design is a personal theme." },
             "background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Saved background filename in the theme." },
             "background_revision": pixels,
@@ -91,7 +109,7 @@ pub(super) fn appearance_output_schema() -> Value {
                 "description": "Whether the active revision has separate wallpaper pixels."
             }
         },
-        "required": ["revision", "theme_id", "personal_theme", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper", "automation_paused"],
+        "required": ["revision", "theme_id", "personal_theme", "accent", "theme_accent", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "wallpaper_pinned", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper", "automation_paused"],
         "additionalProperties": false
     })
 }
@@ -203,7 +221,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Read the person's desktop appearance settings.".to_string(),
-            description: "Read the saved revision and theme ID, its family and background, the built-in wallpaper choice, the origin and revision of separate wallpaper pixels, Studio Mode and reduced motion. Studio Mode preserves the saved design. The optional trial field describes only the caller's temporary preview.".to_string(),
+            description: "Read the saved revision and theme ID, the displayed and chosen accent with their sources, the theme's own adjustment, its family and background, the built-in wallpaper choice, the origin and revision of separate wallpaper pixels, Studio Mode and reduced motion. Studio Mode preserves the saved design. The optional trial field describes only the caller's temporary preview.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -241,7 +259,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Change the person's desktop appearance settings.".to_string(),
-            description: "Change one or more desktop appearance settings (theme, wallpaper, studio, reduced_motion). Setting theme or wallpaper chooses a built-in design. Setting wallpaper clears the separate picture. Studio Mode and motion edits preserve the saved design. Saves one revision atomically, then updates app theme files as needed.".to_string(),
+            description: "Change at least one setting. Set accent to a color like #ff8c42 or use inherit to clear this theme's adjustment. Lock the chosen accent across themes with lock_accent or unlock to reveal the local choice. Setting theme or wallpaper selects a built-in design for the edit. Setting wallpaper clears the separate picture. Save one revision, then update app theme files as needed.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -257,6 +275,14 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         "enum": wallpaper_slugs(),
                         "description": "Built-in wallpaper: 'signal-feather', 'nightwatch', or 'quiet-signal'. Explicitly setting this clears any separate picture."
                     },
+                    "accent": {
+                        "oneOf": [
+                            { "type": "string", "pattern": "^#[0-9A-Fa-f]{6}$", "description": "Accent for this design, beneath any lock." },
+                            { "type": "string", "enum": ["inherit"], "description": "Use the inherited accent for this design." }
+                        ]
+                    },
+                    "lock_accent": { "type": "boolean", "description": "True keeps the chosen accent across themes. False releases it." },
+                    "expected_revision": { "type": "integer", "minimum": 0, "maximum": u64::MAX, "description": "Optional guard from appearance get. Zero selects an empty account. Include a setting to change." },
                     "studio": {
                         "type": "boolean",
                         "description": "Enable or disable Studio Mode neutral grays."

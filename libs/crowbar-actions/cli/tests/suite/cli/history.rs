@@ -622,3 +622,68 @@ fn pin_and_unpin_reject_a_stale_history_review() {
     let unpinned = result(&home, &["appearance", "pin", "1", "--expected-revision=2", "--remove"]);
     assert_eq!(unpinned, json!({"revision": 1, "pinned": false}));
 }
+
+#[test]
+fn an_accent_has_the_same_source_in_the_terminal_and_action_results() {
+    let home = TempHome::new("accent");
+    let help = run(&home, &["appearance", "set", "--help"], None);
+    for flag in ["--accent", "inherit", "--lock-accent", "--expected-revision"] {
+        assert!(help.contains(flag), "{help}");
+    }
+    let first = result(
+        &home,
+        &["appearance", "set", "--accent", "#FF8C42", "--expected-revision=0"],
+    );
+    assert_eq!(first["accent"]["value"], "#ff8c42");
+    assert_eq!(first["accent"]["source"], "adjustment");
+    assert_eq!(first["theme_accent"], "#ff8c42");
+    assert_eq!(first["revision"], 1);
+    let local = run(&home, &["appearance", "get"], None);
+    assert!(local.contains("#ff8c42 · This theme"), "{local}");
+    let locked = result(&home, &["appearance", "set", "--lock-accent=true", "--studio", "true"]);
+    assert_eq!(locked["accent"]["source"], "studio");
+    assert_eq!(locked["accent"]["choice_source"], "locked");
+    let human = run(&home, &["appearance", "get"], None);
+    assert!(
+        human.contains("Studio Mode") && human.contains("#ff8c42 · Locked across themes"),
+        "{human}"
+    );
+    let cleared = result(&home, &["appearance", "set", "--accent=inherit", "--studio=false"]);
+    assert_eq!(cleared["accent"]["source"], "locked");
+    assert!(cleared["theme_accent"].is_null());
+    let returned = result(
+        &home,
+        &[
+            "appearance",
+            "set",
+            "--input",
+            r#"{"lock_accent":false,"expected_revision":3}"#,
+        ],
+    );
+    assert_eq!(returned["accent"]["source"], "author");
+    let page = result(&home, &["appearance", "history"]);
+    assert_eq!(page["entries"][0]["fields"], json!(["accent"]));
+    assert_eq!(page["entries"][0]["before"]["accent"], cleared["accent"]);
+    let report = run(&home, &["appearance", "history"], None);
+    assert!(
+        report.contains("#ff8c42 · Locked across themes") && report.contains("Theme default"),
+        "{report}"
+    );
+    for word in ["red", "#123", "ff8c42", "#01020304", "#00000g", " #FF00FF"] {
+        refused(&home, &["appearance", "set", "--accent", word], ErrorKind::InvalidInput);
+    }
+    refused(
+        &home,
+        &["appearance", "set", "--expected-revision", "0", "--lock-accent", "true"],
+        ErrorKind::Conflict,
+    );
+    refused(
+        &home,
+        &["appearance", "set", "--expected-revision", "4"],
+        ErrorKind::InvalidInput,
+    );
+    assert_eq!(result(&home, &["appearance", "get"])["revision"], 4);
+    let undo = result(&home, &["theme", "undo"]);
+    assert_eq!(undo["accent"], cleared["accent"]);
+    assert_eq!(undo["applications"]["revision"], 5);
+}

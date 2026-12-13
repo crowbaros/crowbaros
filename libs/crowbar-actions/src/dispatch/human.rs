@@ -61,6 +61,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("theme-id: {}", app.theme_id),
                     format!("personal-theme: {}", app.personal_theme),
                     format!("theme: {}", app.theme),
+                    format!("accent: {}", app.accent.explanation()),
                     format!(
                         "background: {}",
                         app.background.as_deref().unwrap_or("none").escape_debug()
@@ -79,6 +80,11 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     format!("reduced-motion: {}", app.reduced_motion),
                     format!("automation-paused: {}", app.automation_paused),
                 ];
+                if let Some(local) = app.theme_accent
+                    && app.accent.choice_source == crowbar_theme::personalization::Source::Locked
+                {
+                    lines.push(format!("theme-accent: {local}"));
+                }
                 if let Some(revision) = app.background_revision {
                     lines.push(format!("background-revision: {revision}"));
                 }

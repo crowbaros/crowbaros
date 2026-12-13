@@ -27,13 +27,14 @@ fn fields(changes: &[AppearanceField]) -> String {
     changes.iter().map(|field| field.label()).collect::<Vec<_>>().join(", ")
 }
 
-fn choice(values: &HistoryValues, field: AppearanceField) -> &str {
+fn choice(values: &HistoryValues, field: AppearanceField) -> String {
     let toggle = |enabled| if enabled { "on" } else { "off" };
-    match field {
+    let value = match field {
         AppearanceField::Theme => &values.theme_id,
+        AppearanceField::Accent => return values.accent.explanation(),
         AppearanceField::Wallpaper => {
             let Some(info) = &values.picture else {
-                return values.wallpaper.slug();
+                return values.wallpaper.slug().to_owned();
             };
             match info.origin {
                 WallpaperOrigin::Personal => "personal picture",
@@ -47,7 +48,8 @@ fn choice(values: &HistoryValues, field: AppearanceField) -> &str {
         }
         AppearanceField::Studio => toggle(values.studio),
         AppearanceField::ReducedMotion => toggle(values.reduced_motion),
-    }
+    };
+    printable(value)
 }
 
 fn changes(entry: &HistoryEntry) -> String {
@@ -56,8 +58,8 @@ fn changes(entry: &HistoryEntry) -> String {
         items.push(printable(&entry.after.theme_id));
     }
     for &field in &entry.fields {
-        let before = printable(choice(&entry.before, field));
-        let after = printable(choice(&entry.after, field));
+        let before = choice(&entry.before, field);
+        let after = choice(&entry.after, field);
         let label = field.label();
         if before == after {
             items.push(format!("updated {label} ({after})"));

@@ -51,6 +51,10 @@ impl Personalization {
         self.for_id(&theme.id, !theme.builtin)
     }
 
+    pub fn saved_accents(&self, saved: &SavedAppearance) -> Accents {
+        self.for_id(saved.theme_id(), saved.personal_theme())
+    }
+
     pub fn set_accent(&mut self, theme: &Theme, accent: Option<Accent>) {
         self.adjust(key(&theme.id, !theme.builtin), accent);
     }
@@ -82,7 +86,7 @@ impl SavedAppearance {
     }
 
     pub fn accents(&self) -> Accents {
-        self.personalization.for_id(self.theme_id(), self.personal_theme())
+        self.personalization.saved_accents(self)
     }
 
     pub fn accent(&self) -> Resolved<Accent> {

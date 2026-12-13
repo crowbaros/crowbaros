@@ -195,14 +195,7 @@ fn writer(paths: &AppearancePaths, expected: Option<u64>) -> Result<AppearanceLo
     if let Some(value) = expected {
         valid_revision(value)?;
     }
-    let lock = revision::lock(paths)?;
-    if expected.is_some_and(|number| number != lock.current().revision()) {
-        return Err(ActionError::conflict(format!(
-            "The appearance changed. Review revision {} before choosing again.",
-            lock.current().revision()
-        )));
-    }
-    Ok(lock)
+    revision::lock_at(paths, expected)
 }
 
 /// Remove one unpinned prior choice while keeping the active desktop.
@@ -277,9 +270,12 @@ fn apply(
     };
     let appearance = Appearance::from_saved(lock.current(), &paths.theme_store());
     let update_apps = status == HistoryStatus::Applied
-        && fields
-            .iter()
-            .any(|f| matches!(f, AppearanceField::Theme | AppearanceField::Studio));
+        && fields.iter().any(|f| {
+            matches!(
+                f,
+                AppearanceField::Theme | AppearanceField::Studio | AppearanceField::Accent
+            )
+        });
     let applications = update_apps.then(|| {
         let changed = before != lock.current().effective_colors();
         super::projection::project(paths, lock, changed)

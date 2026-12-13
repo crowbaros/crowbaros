@@ -216,7 +216,7 @@ fn shortest_match(pattern: &str, at: &str) -> String {
             c
         };
         assert!(
-            one.is_ascii_alphanumeric() || one == '/',
+            one.is_ascii_alphanumeric() || matches!(one, '/' | '#'),
             "{at}: this test cannot write a string for `{one}` in the pattern {pattern:?}"
         );
         let least = match chars.peek().copied() {

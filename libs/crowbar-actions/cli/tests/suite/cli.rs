@@ -203,6 +203,8 @@ fn a_cli_motion_edit_preserves_the_catalog_choice_and_personal_picture() {
         answer,
         serde_json::json!({
             "revision": before.revision() + 1, "theme_id": "nord", "personal_theme": false,
+            "accent": {"source": "author", "choice_source":"author", "value": "#c2dfe7", "choice":"#c2dfe7"},
+            "theme_accent": null,
             "background": identity.background, "background_revision": identity.background_revision,
             "selected_background": null, "wallpaper_origin": "personal", "wallpaper_pinned":true,
             "wallpaper_revision": before.wallpaper_info().unwrap().revision,

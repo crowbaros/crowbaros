@@ -24,6 +24,9 @@ pub(crate) fn action_help(id: ActionId) -> String {
         ActionId::AppearanceSet => format!(
             "Usage: crowbar appearance set [--theme <dark|light|warm-paper>] \\\n\
              \x20                            [--wallpaper <signal-feather|nightwatch|quiet-signal>] \\\n\
+             \x20                            [--accent <'#rrggbb'|inherit>] \\\n\
+             \x20                            [--lock-accent <true|false>] \\\n\
+             \x20                            [--expected-revision <number>] \\\n\
              \x20                            [--studio <true|false>] \\\n\
              \x20                            [--reduced-motion <true|false>] \\\n\
              \x20                            [--json] [--input <json|->]\n\n{}\n",

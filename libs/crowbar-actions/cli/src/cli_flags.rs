@@ -269,6 +269,20 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
                         let wp = Wallpaper::from_str(&val)?;
                         map.insert("wallpaper".to_string(), Value::from(wp.slug()));
                     }
+                    "--accent" => {
+                        map.insert("accent".into(), Value::from(take_val(&mut i)?));
+                    }
+                    "--lock-accent" => {
+                        map.insert("lock_accent".into(), Value::from(parse_bool(flag, &take_val(&mut i)?)?));
+                    }
+                    "--expected-revision" => {
+                        let revision = take_val(&mut i)?.parse::<u64>().map_err(|_| {
+                            ActionError::invalid_input("Expected a revision number from 'crowbar appearance get'.")
+                        })?;
+                        if map.insert("expected_revision".into(), Value::from(revision)).is_some() {
+                            return Err(ActionError::invalid_input("Supply a single expected revision."));
+                        }
+                    }
                     "--studio" => {
                         let val = take_val(&mut i)?;
                         map.insert("studio".to_string(), Value::from(parse_bool(flag, &val)?));

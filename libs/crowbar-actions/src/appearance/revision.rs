@@ -31,6 +31,7 @@ pub(super) fn store_error(error: io::Error) -> ActionError {
         io::ErrorKind::InvalidData | io::ErrorKind::UnexpectedEof | io::ErrorKind::FileTooLarge => {
             ActionError::corrupt_state(error.to_string())
         }
+        io::ErrorKind::InvalidInput => ActionError::invalid_input(error.to_string()),
         io::ErrorKind::PermissionDenied => ActionError::permission_denied(error.to_string()),
         io::ErrorKind::WouldBlock => ActionError::conflict(error.to_string()),
         _ => ActionError::io(error.to_string()),
@@ -40,6 +41,17 @@ pub(super) fn store_error(error: io::Error) -> ActionError {
 pub(super) fn lock(paths: &AppearancePaths) -> Result<AppearanceLock, ActionError> {
     let writer = paths.theme_store().lock_appearance().map_err(store_error)?;
     Ok(writer.with_agent_source(crate::root_helper::thread_id_from_env().is_some()))
+}
+
+pub(super) fn lock_at(paths: &AppearancePaths, expected: Option<u64>) -> Result<AppearanceLock, ActionError> {
+    let lock = lock(paths)?;
+    if expected.is_some_and(|number| number != lock.current().revision()) {
+        return Err(ActionError::conflict(format!(
+            "The appearance changed. Review revision {} before choosing again.",
+            lock.current().revision()
+        )));
+    }
+    Ok(lock)
 }
 
 /// A path-free snapshot of the values a draft started from, including the
@@ -82,6 +94,25 @@ impl AppearanceRevision {
         self.builtin_wallpaper
     }
 
+    pub(super) fn stage_edits(
+        &self,
+        lock: &mut AppearanceLock,
+        current: &Self,
+        edits: Option<&crowbar_theme::store::Personalization>,
+    ) -> Result<(), AppearanceError> {
+        let Some(draft) = edits else { return Ok(()) };
+        lock.stage_personalization(self.choice(), draft).map_err(|error| {
+            if error.kind() == io::ErrorKind::WouldBlock {
+                AppearanceError::Conflict {
+                    fields: vec![AppearanceField::Accent],
+                    latest: Box::new(current.clone()),
+                }
+            } else {
+                store_error(error).into()
+            }
+        })
+    }
+
     pub(super) fn check(&self, current: &Self, fields: &[AppearanceField]) -> Result<(), AppearanceError> {
         if !fields.is_empty() && self.choice.last_reset() != current.choice.last_reset() {
             return Err(AppearanceError::Conflict {
@@ -94,6 +125,7 @@ impl AppearanceRevision {
             .copied()
             .filter(|field| match field {
                 AppearanceField::Theme => !self.choice.same_design(&current.choice),
+                AppearanceField::Accent => self.choice.accents() != current.choice.accents(),
                 AppearanceField::Wallpaper => {
                     self.choice.wallpaper_info() != current.choice.wallpaper_info()
                         || self.preferences.wallpaper != current.preferences.wallpaper

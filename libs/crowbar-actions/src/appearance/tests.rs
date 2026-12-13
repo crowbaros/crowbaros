@@ -68,6 +68,8 @@ fn every_reader_returns_unsaved_defaults_without_creating_files() {
             revision: 0,
             wallpaper_pinned: false,
             theme_id: "nullkeel-dark".into(),
+            accent: crowbar_theme::personalization::Accents::default().resolve(&Theme::Dark.builtin().colors, false),
+            theme_accent: None,
             personal_theme: false,
             background: Some("signal-feather.png".into()),
             background_revision: None,
@@ -105,6 +107,7 @@ fn set_publishes_one_revision_and_writes_the_app_files() {
             wallpaper: Some(Wallpaper::Nightwatch),
             studio: Some(false),
             reduced_motion: Some(false),
+            ..Default::default()
         },
     )
     .unwrap();
@@ -115,6 +118,8 @@ fn set_publishes_one_revision_and_writes_the_app_files() {
             wallpaper_pinned: false,
             theme_id: "nullkeel-light".into(),
             personal_theme: false,
+            accent: crowbar_theme::personalization::Accents::default().resolve(&Theme::Light.builtin().colors, false),
+            theme_accent: None,
             background: Some("nightwatch.png".into()),
             background_revision: None,
             selected_background: Some("nightwatch.png".into()),
@@ -977,6 +982,8 @@ fn a_shadowed_builtin_keeps_its_own_thumbnails_and_selected_artwork() {
     let two = preview_background(&fx.paths, &builtin, name).unwrap();
     assert_ne!(one.digest, two.digest);
     let mut draft = CatalogEdit {
+        personalization: None,
+        expected_revision: None,
         theme: &builtin,
         background: Some(name),
         digest: Some(one.digest),
@@ -1012,6 +1019,8 @@ fn editing_only_the_current_designs_background_records_a_wallpaper_change() {
     let store = fx.paths.theme_store();
     let theme = store.get_theme("fixture").unwrap();
     let edit = CatalogEdit {
+        personalization: None,
+        expected_revision: None,
         theme: &theme,
         background: Some("second.png"),
         digest: None,
@@ -1066,6 +1075,8 @@ fn a_catalog_draft_commits_the_chosen_art_and_switches_as_one_change() {
     assert_eq!((picture.width, picture.height), (1, 1));
     assert!(!fx.paths.theme_store().appearance_directory().exists());
     let draft = CatalogEdit {
+        personalization: None,
+        expected_revision: None,
         theme: &theme,
         background: Some("second.png"),
         digest: Some(picture.digest),
@@ -1104,6 +1115,8 @@ fn a_catalog_draft_refuses_replaced_art_or_design_and_merges_untouched_fields() 
     let theme = store.get_theme("fixture").unwrap();
     let picture = preview_background(&fx.paths, &theme, "second.png").unwrap();
     let draft = CatalogEdit {
+        personalization: None,
+        expected_revision: None,
         theme: &theme,
         background: Some("second.png"),
         digest: Some(picture.digest),
@@ -1154,6 +1167,8 @@ fn choosing_a_catalog_design_preserves_a_personal_picture_until_a_background_is_
     let base = revision(&fx);
     let theme = store.get_theme("fixture").unwrap();
     let mut draft = CatalogEdit {
+        personalization: None,
+        expected_revision: None,
         theme: &theme,
         background: None,
         digest: None,
@@ -2214,6 +2229,8 @@ fn the_action_reports_catalog_selection_and_displayed_pixels_from_one_committed_
             serde_json::json!({
                 "theme_id": case.expected.theme_id, "revision": 1,
                 "personal_theme": case.expected.theme_id == "harbor",
+                "accent": { "source": "author", "choice_source": "author", "choice": crowbar_theme::hex(case.active.colors.accent), "value": crowbar_theme::hex(case.active.colors.accent) },
+                "theme_accent": null,
                 "background": case.expected.background, "background_revision": case.expected.background_revision,
                 "selected_background": case.selected, "wallpaper_origin": origin, "wallpaper_revision": pixels,
                 "wallpaper_pinned": matches!(origin,"personal"|"ambiguous"),
@@ -3097,4 +3114,67 @@ fn history_requires_a_readable_builtin_picture_before_publishing_a_restore() {
     )
     .unwrap();
     assert!(history::builtin_available(&path));
+}
+
+#[test]
+fn queries_explain_adjustments_and_locks_while_named_trials_match_their_commit() {
+    let fx = Fixture::new("accent");
+    save_own_themes(&fx);
+    let run = |thing, act, args| run_json(thing, act, args, &fx.paths).unwrap().1;
+    let get = || run("appearance", "get", json!({}));
+    assert_eq!(get()["accent"]["source"], "author");
+    let first = run("appearance", "set", json!({"accent":"#ff8c42","expected_revision":0}));
+    assert_eq!(first["revision"], 1);
+    assert_eq!(
+        first["accent"],
+        json!({"value":"#ff8c42","choice":"#ff8c42","source":"adjustment","choice_source":"adjustment"})
+    );
+    assert_eq!(get()["accent"], first["accent"]);
+    let lock = run("appearance", "set", json!({"lock_accent":true,"studio":true}));
+    assert_eq!(lock["accent"]["choice_source"], "locked");
+    assert_eq!(lock["accent"]["source"], "studio");
+    assert_eq!(lock["accent"]["choice"], "#ff8c42");
+    assert_eq!(
+        lock["accent"]["value"],
+        crowbar_theme::hex(crowbar_theme::ThemeColors::studio_neutral().accent)
+    );
+    let clear = run("appearance", "set", json!({"studio":false}));
+    assert_eq!(clear["accent"]["source"], "locked");
+    let trial = ThemeTrial::stage(&fx.paths, "fixture", None).unwrap();
+    let shown = trial.active(false);
+    assert!(crowbar_theme::contrast_ratio(0xff8c42, shown.colors.surface_elevated) < 4.5);
+    assert!(crowbar_theme::contrast_ratio(shown.colors.accent, shown.colors.surface_elevated) >= 4.5);
+    assert_ne!(shown.colors.accent, trial.design().colors.accent);
+    assert_eq!(trial.active(true).colors, crowbar_theme::ThemeColors::studio_neutral());
+    let kept = trial.apply(&fx.paths, false, || true).unwrap();
+    assert_eq!(kept.active_theme.colors, shown.colors);
+    assert_eq!(get()["accent"]["value"], crowbar_theme::hex(shown.colors.accent));
+    assert_eq!(get()["accent"]["source"], "accessibility");
+    assert_eq!(get()["accent"]["choice"], "#ff8c42");
+    assert_eq!(get()["accent"]["choice_source"], "locked");
+    let stale = ThemeTrial::stage(&fx.paths, "plain", None).unwrap();
+    let release = run("appearance", "set", json!({"lock_accent":false}));
+    assert_eq!(release["theme_id"], "fixture");
+    assert_eq!(release["accent"]["source"], "author");
+    assert_eq!(
+        stale.apply(&fx.paths, false, || true).unwrap_err().kind(),
+        ErrorKind::Conflict
+    );
+    let dark = run("appearance", "set", json!({"theme":"dark"}));
+    assert_eq!(dark["accent"], first["accent"]);
+    let inherit = run("appearance", "set", json!({"accent":"inherit"}));
+    assert_eq!(inherit["accent"]["source"], "author");
+    assert_eq!(inherit["accent"]["value"], "#49d7e8");
+    let reviewed = get();
+    for (args, kind) in [
+        (json!({"accent":"#eeeeee","expected_revision":1}), ErrorKind::Conflict),
+        (json!({"lock_accent":true,"expected_revision":0}), ErrorKind::Conflict),
+        (json!({"expected_revision":1}), ErrorKind::InvalidInput),
+        (json!({"accent":null}), ErrorKind::InvalidInput),
+        (json!({"accent":"invalid"}), ErrorKind::InvalidInput),
+        (json!({"lock_accent":null}), ErrorKind::InvalidInput),
+    ] {
+        assert_eq!(run_json("appearance", "set", args, &fx.paths).unwrap_err().kind, kind);
+        assert_eq!(get(), reviewed);
+    }
 }
