@@ -96,12 +96,14 @@ impl<'a> Study<'a> {
         width: usize,
         extent: f32,
     ) -> Option<Vec<f32>> {
-        let mut sum = vec![0.0; width];
-        let mut line = vec![0.0; width];
+        let mut sum = filled(width, 0.0)?;
+        let mut line = filled(width, 0.0)?;
         for i in 0..octaves {
             self.frame.check()?;
             let cols = scale << i;
-            let grid: Vec<_> = (0..cols).map(|_| self.rng.normal()).collect();
+            let mut grid = Vec::new();
+            grid.try_reserve_exact(cols).ok()?;
+            grid.extend((0..cols).map(|_| self.rng.normal()));
             Axis::new(self.frame, cols, width, extent, false)?.sample(&grid, &mut line);
             add(&mut sum, &line, falloff.powi(i as i32) as f32);
         }
