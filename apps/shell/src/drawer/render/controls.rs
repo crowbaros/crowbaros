@@ -167,6 +167,10 @@ pub(super) struct ToggleSpec {
 }
 
 impl AgentSurface {
+    pub(super) fn thread_control(&self, id: String) -> impl IntoElement {
+        tracked(&self.frame, id, true)
+    }
+
     pub(super) fn button(
         &self,
         id: impl Into<ElementId>,
@@ -288,7 +292,7 @@ impl AgentSurface {
                 })
             })
             .child(label)
-            .child(tracked(&self.frame, control, true))
+            .child(self.thread_control(control))
             .on_click(cx.listener(move |this, _, w, cx| {
                 if enabled {
                     this.action(click.clone(), w, cx);
@@ -360,7 +364,7 @@ impl AgentSurface {
                         .child(note),
                 )
             })
-            .child(tracked(&self.frame, control, true))
+            .child(self.thread_control(control))
             .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
             .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
                 cx.stop_propagation();
@@ -422,7 +426,7 @@ impl AgentSurface {
                     .flex_none()
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }, color, 12.)),
             )
-            .child(tracked(&self.frame, control, true))
+            .child(self.thread_control(control))
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.action(action.clone(), w, cx);
             }))
@@ -460,7 +464,7 @@ impl AgentSurface {
                     .child(icon(if open { "chevron-down" } else { "chevron-right" }, color, 14.)),
             )
             .child(text)
-            .child(tracked(&self.frame, control, true))
+            .child(self.thread_control(control))
             .on_click(cx.listener(move |this, _, w, cx| {
                 this.action(action.clone(), w, cx);
                 w.focus(&this.input.focus_handle(cx), cx);
