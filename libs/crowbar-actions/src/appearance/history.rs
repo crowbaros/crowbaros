@@ -2,7 +2,7 @@
 
 use super::{AppReport, Appearance, AppearanceField, AppearancePaths, NoAnimations, revision, store};
 use crate::ActionError;
-use crowbar_theme::store::{AppearanceLock, HistoryEntry, HistoryPlan};
+use crowbar_theme::store::{AppearanceLock, HistoryEntry, HistoryPlan, shell_asset_path};
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -148,9 +148,13 @@ pub struct HistoryScene {
     pub picture_available: bool,
 }
 
+pub(super) fn builtin_available(asset: &std::path::Path) -> bool {
+    use crowbar_theme::images;
+    images::read(asset).is_ok_and(|bytes| images::validate(&bytes).is_ok())
+}
+
 /// Inspect the saved assets, even when the original design has left the catalog.
 pub fn history_scene(paths: &AppearancePaths, revision: u64) -> Result<HistoryScene, ActionError> {
-    use crowbar_theme::{images, store::shell_asset_path};
     valid_revision(revision)?;
     let store = paths.theme_store();
     let saved = store.history_choice(revision).map_err(error)?;
@@ -158,8 +162,7 @@ pub fn history_scene(paths: &AppearancePaths, revision: u64) -> Result<HistorySc
     let picture_available = if saved.wallpaper_info().is_some() {
         saved.wallpaper_bytes(&store).is_ok()
     } else {
-        images::read(&shell_asset_path(saved.preferences().wallpaper.asset_name()))
-            .is_ok_and(|bytes| images::validate(&bytes).is_ok())
+        builtin_available(&shell_asset_path(saved.preferences().wallpaper.asset_name()))
     };
     Ok(HistoryScene {
         name: active.theme_name,
@@ -256,6 +259,13 @@ fn apply(
     } else if fields.is_empty() {
         HistoryStatus::Unchanged
     } else {
+        if let Some(wallpaper) = plan.builtin_wallpaper()
+            && !builtin_available(&shell_asset_path(wallpaper.asset_name()))
+        {
+            return Err(ActionError::unavailable(
+                "The saved wallpaper is missing or damaged. Repair it before restoring this appearance.",
+            ));
+        }
         store::with_motion(&NoAnimations, plan.reduced_motion(), || lock.apply_history(plan))?;
         HistoryStatus::Applied
     };

@@ -101,6 +101,15 @@ impl HistoryPlan {
         &self.conflicts
     }
 
+    /// The installed image a client needs when the choice has no retained pixels.
+    pub fn builtin_wallpaper(&self) -> Option<Wallpaper> {
+        self.next
+            .artwork
+            .picture
+            .is_none()
+            .then_some(self.next.artwork.wallpaper)
+    }
+
     pub fn reduced_motion(&self) -> bool {
         self.next.reduced_motion
     }

@@ -172,6 +172,11 @@ fn restoring_a_retained_choice_recovers_the_original_design_and_bundled_pixels_u
         .commit_builtin(&AppearancePreferences::default(), WallpaperEdit::Restore)
         .unwrap();
     let plan = writer.prepare_restore(1).unwrap();
+    assert_eq!(plan.builtin_wallpaper(), None);
+    assert_eq!(
+        writer.prepare_restore(2).unwrap().builtin_wallpaper(),
+        Some(AppearancePreferences::default().wallpaper)
+    );
     assert_eq!(
         plan.fields(),
         [

@@ -3079,3 +3079,19 @@ fn history_scenes_use_retained_colors_without_returning_pixels_or_substituting_c
     assert_eq!(fs::read(store.active_path()).unwrap(), before);
     assert!(history_scene(&fx.paths, 2).unwrap().picture_available);
 }
+
+#[test]
+fn history_requires_a_readable_builtin_picture_before_publishing_a_restore() {
+    let fx = Fixture::new("history-builtin");
+    let path = fx.paths.config_dir().join("wallpaper.png");
+    assert!(!history::builtin_available(&path));
+    fs::create_dir_all(fx.paths.config_dir()).unwrap();
+    fs::write(&path, b"broken").unwrap();
+    assert!(!history::builtin_available(&path));
+    fs::copy(
+        crowbar_theme::store::shell_asset_path(Wallpaper::Nightwatch.asset_name()),
+        &path,
+    )
+    .unwrap();
+    assert!(history::builtin_available(&path));
+}
