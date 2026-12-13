@@ -1290,6 +1290,74 @@ fn removing_instance_unblocks_pending_models_and_bad_settings_blocks_writes() {
 }
 
 #[test]
+fn only_the_person_can_change_delegation_and_the_choice_outlasts_a_restart() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "models":[{"id":"one","name":"One"}],
+            "turns":[{"steps":[{"kind":"text","text":"done"}]}]
+        }),
+    );
+    let path = dir.0.join("lever.json");
+    let mut cfg = json!({"version":1,"instances":[
+        {"id":"alpha","kind":"acp","name":"Alpha","program":stub_bin(),"args":["--script",script]}
+    ]});
+    write_atomic(&path, &serde_json::to_vec(&cfg).unwrap());
+    let extra = vec!["--settings".into(), path.to_str().unwrap().into()];
+    let start = || RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut lever = start();
+    let mut p = handshake(&lever.person);
+    let mut surface = handshake(&lever.surface);
+    let (tid, turn) = send_on(&mut p, "alpha", "hello");
+    turn_events(&mut p, &tid, turn);
+    let query = json!({"op":"review-targets","thread":tid,"instance":"alpha"});
+    let first = ask_lever(&mut p, query.clone());
+    assert_eq!(first["delegation"], "whenever-useful", "{first}");
+    assert_eq!(first["targets"][0]["status"], "incompatible-access");
+    let ask = json!({"when":"ask-before-delegating","disabled":["alpha"]});
+    let save = json!({"op":"set-delegation","expected":{},"delegation":ask});
+    assert_eq!(ask_lever(&mut surface, save.clone())["code"], "unsupported");
+    assert_eq!(ask_lever(&mut p, save.clone())["reply"], "ok");
+    let snapshot = ask_lever(&mut p, json!({"op":"instances"}));
+    assert_eq!(snapshot["delegation"], ask);
+    assert_eq!(find_instance(&snapshot, "alpha")["enabled"], true);
+    let restricted = ask_lever(&mut surface, query.clone());
+    assert_eq!(restricted["delegation"], "ask-before-delegating");
+    assert_eq!(restricted["targets"][0]["status"], "delegation-off");
+    assert_eq!(restricted["targets"][0]["models"], json!([]));
+    assert_eq!(ask_lever(&mut p, save.clone())["code"], "refused");
+    for bad in [
+        json!({"when":"always"}),
+        json!({"unknown":true}),
+        json!({"disabled":["bad id"]}),
+    ] {
+        let reply = ask_lever(&mut p, json!({"op":"set-delegation","expected":ask,"delegation":bad}));
+        assert_eq!(reply["code"], "invalid-request", "{reply}");
+    }
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    let mut lever = start();
+    let mut p = handshake(&lever.person);
+    assert_eq!(ask_lever(&mut p, json!({"op":"instances"}))["delegation"], ask);
+    let only = json!({"when":"only-when-i-ask"});
+    cfg["delegation"] = only.clone();
+    write_atomic(&path, &serde_json::to_vec(&cfg).unwrap());
+    wait_for_instances(&mut p, |r| r["delegation"] == only);
+    let latest = ask_lever(&mut p, query.clone());
+    assert_eq!(latest["delegation"], "only-when-i-ask");
+    assert_ne!(latest["targets"][0]["status"], "delegation-off");
+    cfg["delegation"] = json!({"when":"yes"});
+    write_atomic(&path, &serde_json::to_vec(&cfg).unwrap());
+    let broken = wait_for_instances(&mut p, |r| r["settings_error"].is_string());
+    assert_eq!(broken["delegation"], only);
+    assert_eq!(ask_lever(&mut p, query)["targets"][0]["status"], "settings-error");
+    assert_eq!(ask_lever(&mut p, save)["code"], "settings-error");
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn review_targets_explain_unavailable_instances_without_disclosing_settings() {
     let dir = TempDir::new();
     let script = write_script(
