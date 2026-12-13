@@ -120,7 +120,8 @@ fn draw(
 }
 
 fn glow(distance: f32, width: f32) -> f32 {
-    bell(distance / width)
+    let t = distance / width;
+    if t.abs() > 11.0 { 0.0 } else { bell(t) }
 }
 
 fn blend(back: f32, front: f32, amount: f32) -> f32 {

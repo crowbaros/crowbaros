@@ -104,8 +104,9 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
         let waves = waves.at(p) + 0.4 * ripples.at(p);
         let reflection = SHORE - water + waves * (2.0 + water * 0.073);
         let row = (reflection / p.pitch - (frame.full_height - frame.height as f32) * 0.5) as usize;
-        let y = frame.y(row.min(frame.height - 1)) * HEIGHT as f32;
-        let mirrored = shore(Pixel { y, ..p });
+        let row = row.min(frame.height - 1);
+        let y = frame.y(row) * HEIGHT as f32;
+        let mirrored = shore(Pixel { row, y, ..p });
         let mut lake = 60.0 + 0.51 * mirrored.min(208.0) - 0.088 * water + 3.0 * waves;
         lake += 24.0 * glow(p.x - 1420.0, (175.0 + waves * 28.0).max(12.0)) * glow(water, 380.0);
         if water < 1.5 {

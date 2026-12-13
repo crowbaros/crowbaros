@@ -20,14 +20,16 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
             + 0.03 * streaks.at(p)
             + 0.045 * wash.at(p);
         let concrete = 1.0 + grain;
-        let wall = opening(p, concrete, sky.at(p));
-        let mut light = stair(p, concrete, wall);
-        for (edge, side, level) in [(485.0, -1.0, 26.0), (2760.0, 1.0, 13.0)] {
-            let d = side * (p.x - edge);
-            let pier = (level + 16.0 * glow(d, 240.0)) * concrete;
-            light = blend(light, pier, p.edge(d)) + 26.0 * glow(d, 1.5);
-        }
-        p.silver(light)
+        let left = 485.0 - p.x;
+        let right = p.x - 2760.0;
+        let (d, level) = if left > right { (left, 26.0) } else { (right, 13.0) };
+        let pier = (level + 16.0 * glow(d, 240.0)) * concrete;
+        let light = if d >= 0.5 * p.pitch {
+            pier
+        } else {
+            blend(stair(p, concrete, sky.at(p)), pier, p.edge(d))
+        };
+        p.silver(light + 26.0 * glow(d, 1.5))
     })
 }
 
@@ -57,16 +59,18 @@ fn opening(p: Pixel, concrete: f32, cloud: f32) -> f32 {
     blend(wall, inside, p.edge(-distance))
 }
 
-fn stair(p: Pixel, concrete: f32, mut light: f32) -> f32 {
+fn stair(p: Pixel, concrete: f32, cloud: f32) -> f32 {
     let span = (2340.0 - p.x).max(0.0);
     let flight = 944.0 + 18.0 * (span / 30.0).ceil();
-    let rail = 805.0 + 0.6 * span;
-    if ((p.x - 2250.0).rem_euclid(180.0) - 90.0).abs() < 2.0 && p.y > rail {
-        light = 29.0;
-    }
-    let railing = 19.0 + 50.0 * glow(p.y - rail + 3.0, 1.0);
-    light = blend(light, railing, p.edge(4.0 - (p.y - rail).abs()));
     let shade = 11.0 + 21.0 * glow(p.x - 1880.0, 920.0) * glow(p.y - flight, 350.0);
     let steps = shade * concrete + 28.0 * glow(p.y - flight, 2.0);
+    if p.y - flight >= 0.5 * p.pitch {
+        return steps;
+    }
+    let rail = 805.0 + 0.6 * span;
+    let post = p.y > rail && ((p.x - 2250.0).rem_euclid(180.0) - 90.0).abs() < 2.0;
+    let wall = if post { 29.0 } else { opening(p, concrete, cloud) };
+    let railing = 19.0 + 50.0 * glow(p.y - rail + 3.0, 1.0);
+    let light = blend(wall, railing, p.edge(4.0 - (p.y - rail).abs()));
     blend(light, steps, p.edge(p.y - flight))
 }
