@@ -4,11 +4,16 @@ use super::instances::{ProjectCheck, ReviewFolders};
 use super::wire::{RequestOutcome, error_outcome};
 use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
-use crate::store::{ReviewReturn, ThreadMeta};
+use crate::store::{ReviewGroup, ReviewPlan, ReviewReturn, ThreadMeta};
 use crowbar_protocol::lever::{
-    AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, ProjectDelegation, Reply, ReviewModel,
-    ReviewRequest, ReviewStatus, ReviewTarget,
+    AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, MAX_ACTIVE_REVIEWS, ProjectDelegation,
+    Reply, ReviewModel, ReviewStatus, ReviewTarget,
 };
+
+enum ReviewChoice {
+    Available(String),
+    Unavailable(&'static str),
+}
 
 fn storage(err: String) -> RequestOutcome {
     error_outcome(ErrorCode::StorageError, &err)
@@ -38,7 +43,7 @@ pub(super) fn check_review_change(
             "A review keeps its original folder, harness, Model, effort and read-only access.".into(),
         ));
     }
-    if changes_scope && record.review_busy(thread, None).map_err(storage)? {
+    if changes_scope && record.review_count(thread, None).map_err(storage)? != 0 {
         return Err((
             ErrorCode::Refused,
             "Finish the active review before changing this thread’s folder or access.".into(),
@@ -51,7 +56,7 @@ impl Service {
     pub(super) fn handle_review(
         &mut self,
         peer: u64,
-        request: ReviewRequest,
+        request: ReviewGroup,
         caller: Option<Box<ReviewCaller>>,
     ) -> RequestOutcome {
         let parent = match self.admit_review(&request) {
@@ -68,7 +73,7 @@ impl Service {
         )
     }
 
-    pub(super) fn admit_review(&self, request: &ReviewRequest) -> Result<ThreadMeta, RequestOutcome> {
+    pub(super) fn admit_review(&self, request: &ReviewGroup) -> Result<ThreadMeta, RequestOutcome> {
         let record = self.recorded();
         if let Some((receipt, same)) = record.prior_review(request).map_err(storage)? {
             if !same {
@@ -92,30 +97,29 @@ impl Service {
                 "Choose an existing parent turn.",
             ));
         }
-        if record.review_busy(&request.thread, None).map_err(storage)? {
-            return Err(refused("This thread already has a review in progress."));
+        if record.review_count(&request.thread, None).map_err(storage)? >= MAX_ACTIVE_REVIEWS {
+            return Err(refused("This parent already has three active reviews."));
         }
         Ok(parent)
     }
 
-    pub(super) fn check_review_choice(
+    fn review_limits<'a>(
         &self,
         thread: &str,
         parent: &ThreadMeta,
-        instance: &str,
-        session: &ReviewSession,
-        folders: &ReviewFolders,
+        cwd: &str,
+        folders: &'a ReviewFolders,
         resolved: Option<&[bool]>,
-    ) -> Result<String, RequestOutcome> {
+    ) -> Result<Vec<&'a ProjectDelegation>, RequestOutcome> {
         let record = self.recorded();
         if record.being_deleted(thread) || record.stop_pending(Some(thread)) {
             return Err(refused("The parent is being deleted or stopped."));
         }
-        if parent.cwd != session.cwd {
+        if parent.cwd != cwd {
             return Err(refused("The parent is no longer in the review’s folder."));
         }
         if !self.review_settings_current(folders.revision)
-            || session.cwd != folders.cwd
+            || cwd != folders.cwd
             || self.project_delegation() != folders.rules
         {
             return Err(refused(
@@ -125,35 +129,92 @@ impl Service {
         let matches = resolved
             .filter(|items| items.len() == folders.rules.len())
             .ok_or_else(|| refused("Check the review folders. The parent needs a real folder without links."))?;
-        let limits = folders
+        if !self.review_access_fits(thread, parent).map_err(storage)? {
+            return Err(refused(ReviewStatus::IncompatibleAccess.label()));
+        }
+        Ok(folders
             .rules
             .iter()
             .zip(matches)
             .filter_map(|(rule, applies)| applies.then_some(rule))
-            .collect::<Vec<_>>();
-        let inst = self
-            .instance_config(instance)
-            .ok_or_else(|| refused("There is no such review harness."))?;
-        let compatible = self.review_access_fits(thread, parent).map_err(storage)?;
-        let target = self.review_target(inst, &parent.cwd, compatible, Some(&limits));
-        if target.status != ReviewStatus::Available {
-            return Err(refused(target.status.label()));
+            .collect())
+    }
+
+    fn review_choice(
+        &self,
+        instance: &str,
+        model: &str,
+        effort: &str,
+        cwd: &str,
+        limits: &[&ProjectDelegation],
+    ) -> Result<ReviewChoice, RequestOutcome> {
+        let delegation = self
+            .delegation_settings()
+            .ok_or_else(|| refused(ReviewStatus::SettingsError.label()))?;
+        if delegation.disabled.iter().any(|id| id == instance) {
+            return Err(refused(ReviewStatus::DelegationOff.label()));
         }
-        let Some(model) = target.models.iter().find(|m| m.id == session.model) else {
-            return Err(refused(
+        if limits.iter().any(|rule| !rule.allowed.iter().any(|id| id == instance)) {
+            return Err(refused(ReviewStatus::ProjectRestricted.label()));
+        }
+        let Some(inst) = self.instance_config(instance) else {
+            return Ok(ReviewChoice::Unavailable("There is no such review harness."));
+        };
+        let target = self.review_target(inst, cwd, true, Some(limits));
+        if target.status != ReviewStatus::Available {
+            return Ok(ReviewChoice::Unavailable(target.status.label()));
+        }
+        let Some(offered) = target.models.iter().find(|m| m.id == model) else {
+            return Ok(ReviewChoice::Unavailable(
                 "This harness does not offer the requested Model in the parent’s folder.",
             ));
         };
-        if !model
+        if !offered
             .efforts
             .as_ref()
-            .is_some_and(|efforts| efforts.contains(&session.effort))
+            .is_some_and(|options| options.iter().any(|e| e == effort))
         {
-            return Err(refused(
+            return Ok(ReviewChoice::Unavailable(
                 "That effort is unavailable for reviews. Check the choices with crowbar-agent reviewers THREAD.",
             ));
         }
-        Ok(target.name)
+        Ok(ReviewChoice::Available(target.name))
+    }
+
+    pub(super) fn plan_reviews(
+        &self,
+        request: &ReviewGroup,
+        parent: &ThreadMeta,
+        folders: &ReviewFolders,
+        resolved: Option<&[bool]>,
+    ) -> Result<Vec<ReviewPlan>, RequestOutcome> {
+        let limits = self.review_limits(&request.thread, parent, &parent.cwd, folders, resolved)?;
+        let mut plans = Vec::new();
+        let mut refusals = Vec::new();
+        for (index, choice) in request.assignments.iter().enumerate() {
+            let plan =
+                match self.review_choice(&choice.instance, &choice.model, &choice.effort, &parent.cwd, &limits)? {
+                    ReviewChoice::Available(name) => ReviewPlan::Launch {
+                        child: format!("t-{}", crate::sys::random_hex(6)),
+                        name,
+                    },
+                    ReviewChoice::Unavailable(reason) => {
+                        refusals.push(format!("Review {} ({}): {reason}", index + 1, choice.instance));
+                        ReviewPlan::Refused(reason)
+                    }
+                };
+            plans.push(plan);
+        }
+        let count = plans.len() - refusals.len();
+        if count == 0 {
+            return Err(refused(&refusals.join("\n")));
+        }
+        if self.recorded().review_count(&request.thread, None).map_err(storage)? + count > MAX_ACTIVE_REVIEWS {
+            return Err(refused(
+                "A parent can have at most three active reviews. Wait for a review or a follow-up to finish.",
+            ));
+        }
+        Ok(plans)
     }
 
     pub(super) fn review_prompt_allowed(
@@ -180,8 +241,11 @@ impl Service {
             ));
         }
         let parent = self.review_parent(&thread)?;
-        self.check_review_choice(&thread, &parent, instance, session, folders, resolved)?;
-        Ok(())
+        let limits = self.review_limits(&thread, &parent, &session.cwd, folders, resolved)?;
+        match self.review_choice(instance, &session.model, &session.effort, &session.cwd, &limits)? {
+            ReviewChoice::Available(_) => Ok(()),
+            ReviewChoice::Unavailable(message) => Err(refused(message)),
+        }
     }
 
     pub(super) fn review_return_text(&self, target: &ReviewReturn) -> Result<Option<String>, String> {
