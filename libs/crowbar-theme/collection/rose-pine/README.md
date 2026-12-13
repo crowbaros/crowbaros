@@ -78,11 +78,11 @@ The other Dawn slots mix their own Foot ink toward black as follows.
 
 | File | Content | Bytes |
 | --- | --- | ---: |
-| [theme.json](theme.json) | Three palettes, choices and credits | 3,173 |
+| [theme.json](theme.json) | Three palettes, choices and credits | 3,123 |
 | [NOTICES](NOTICES) | All three MIT notices | 3,435 |
 | [alpine-nocturne.webp](wallpapers/alpine-nocturne.webp) | Moonlight, seed 91601 | 209,546 |
 | [first-bloom.webp](wallpapers/first-bloom.webp) | Sunrise, seed 91602 | 203,756 |
-| **Total** | **Manifest, notices and one copy of each print** | **419,910** |
+| **Total** | **Manifest, notices and one copy of each print** | **419,860** |
 
 The two static 2560 × 1440 WebPs total 413,302 bytes. CrowbarOS
 contributors created the role mapping, [renderer](source/rose_pine.py)
