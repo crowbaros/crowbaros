@@ -309,3 +309,49 @@ fn opencode_review_deletes_unverified_files_after_the_instance_is_removed() {
     assert!(reply["warning"].is_null(), "{reply}");
     assert!(!home.exists());
 }
+
+#[test]
+fn opencode_review_keeps_its_private_store_if_the_instance_changes_during_verification() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    fs::write(dir.0.join("case"), "hold").unwrap();
+    let receipt = launch(&mut peer, &parent, "replace");
+    wait_until("session check", || dir.0.join("checking").exists());
+    let path = dir.0.join("settings.json");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let instances = settings["instances"].as_array_mut().unwrap();
+    *instances.iter_mut().find(|i| i["id"] == "work").unwrap() =
+        codex_instance("work", "Replacement", &dir.0.join("other"));
+    fs::write(&path, settings.to_string()).unwrap();
+    wait_until("instance replaced", || {
+        call(&mut peer, json!({"op":"instances"}))["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == "work" && i["name"] == "Replacement")
+    });
+    fs::write(dir.0.join("release"), "").unwrap();
+    assert_eq!(review_ended(&mut watcher, &receipt)["state"], "failed");
+    assert!(!calls(&dir.0).contains("Review fixture"));
+    let child = receipt["child"].as_str().unwrap();
+    let home = dir.0.join("state/review-homes").join(child);
+    assert!(home.join("saved").exists());
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":child,"text":"Withheld follow-up"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(&mut peer, child, 2);
+    let failure = events.last().unwrap();
+    assert_eq!(failure["event"], "failed", "{failure}");
+    assert!(
+        failure["message"].as_str().unwrap().contains("review store"),
+        "{failure}"
+    );
+    let reply = call(&mut peer, json!({"op":"delete","thread":child}));
+    assert_eq!(reply["reply"], "deleted", "{reply}");
+    assert!(!home.exists(), "{reply}");
+    assert!(reply["warning"].is_null(), "{reply}");
+}

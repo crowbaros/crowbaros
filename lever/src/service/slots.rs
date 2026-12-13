@@ -698,12 +698,28 @@ impl Service {
             .map(|tid| self.recorded().review_session(tid, instance_id))
             .transpose()?
             .flatten();
-        let pre_resolved = if review.is_some()
-            && self
-                .continuation_key_for_instance(instance_id)
+        let thread_id = key.thread_id().map(str::to_string);
+        let session_continuation_key = thread_id
+            .as_deref()
+            .map(|tid| self.recorded().meta(tid))
+            .transpose()?
+            .flatten()
+            .filter(|meta| self.resolve_session_instance(meta).as_deref() == Some(instance_id))
+            .and_then(|meta| meta.session_continuation_key);
+        let private_review = review.is_some()
+            && session_continuation_key
                 .as_deref()
-                .is_some_and(crate::factory::private_review_store)
+                .is_some_and(crate::factory::private_review_store);
+        if review.is_some()
+            && private_review
+                != self
+                    .continuation_key_for_instance(instance_id)
+                    .as_deref()
+                    .is_some_and(crate::factory::private_review_store)
         {
+            return Err("The configured harness no longer matches the review store.".into());
+        }
+        let pre_resolved = if private_review {
             let instance = self
                 .instance_config(instance_id)
                 .ok_or("This review harness is no longer configured.")?;
@@ -746,14 +762,6 @@ impl Service {
         }
         let free_hosted_models = self.free_hosted_models_for(instance_id);
         self.refresh_actions();
-        let thread_id = key.thread_id().map(str::to_string);
-        let session_continuation_key = thread_id
-            .as_deref()
-            .map(|tid| self.recorded().meta(tid))
-            .transpose()?
-            .flatten()
-            .filter(|meta| self.resolve_session_instance(meta).as_deref() == Some(instance_id))
-            .and_then(|meta| meta.session_continuation_key);
         let cgroup_dir = thread_id
             .as_deref()
             .and_then(|tid| self.cgroups.prepare_thread_group(tid, log));
