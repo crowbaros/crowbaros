@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearancePage, AppearanceState, Palette, ReadState, Settings, catalog, desktop, tab_focus};
+use super::{AppearancePage, AppearanceState, Palette, ReadState, Settings, accents, catalog, desktop, tab_focus};
 use crate::pages::{
     AppStarter,
     common::{PageAction, page_action_button},
@@ -9,6 +9,7 @@ use crowbar_actions::apps::AppsStartArgs;
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
 pub(super) struct Inspector {
+    pub(super) accents: accents::Controls,
     details: FocusHandle,
     reset: FocusHandle,
     studio: FocusHandle,
@@ -29,13 +30,15 @@ impl Inspector {
     }
 
     pub(super) fn focused(&self, window: &Window) -> bool {
-        [&self.details, &self.reset, &self.studio, &self.history]
-            .iter()
-            .any(|focus| focus.is_focused(window))
+        self.accents.focused(window)
+            || [&self.details, &self.reset, &self.studio, &self.history]
+                .iter()
+                .any(|focus| focus.is_focused(window))
     }
 
     pub(super) fn new(start_app: AppStarter, cx: &mut Context<Settings>) -> Self {
         Self {
+            accents: accents::Controls::new(cx),
             details: tab_focus(cx),
             reset: tab_focus(cx),
             studio: tab_focus(cx),
@@ -116,7 +119,7 @@ fn variant(state: &AppearanceState) -> String {
     )
 }
 
-fn details(state: &AppearanceState, p: Palette) -> Div {
+fn details(state: &AppearanceState, accents: Div, p: Palette) -> Div {
     let (name, source) = picture_description(state);
     let prefs = state.displayed();
     let switch = |value, changed| {
@@ -136,6 +139,7 @@ fn details(state: &AppearanceState, p: Palette) -> Div {
         .py_2()
         .bg(rgb(p.surface))
         .rounded(px(8.))
+        .child(accents)
         .child(status("variant-source", format!("Variant: {}", variant(state)), p.text))
         .child(status(
             "wallpaper-source",
@@ -159,7 +163,7 @@ fn details(state: &AppearanceState, p: Palette) -> Div {
             div()
                 .text_size(px(12.))
                 .text_color(rgb(p.muted))
-                .child("Reset theme keeps locked pictures and global settings. Save to apply."),
+                .child("Reset theme keeps locks and global settings. Save to apply."),
         )
 }
 
@@ -171,6 +175,8 @@ impl AppearancePage {
                 window.focus(&self.inspector.details, cx);
             }
             self.scroll.scroll_to_item(0);
+        } else if self.inspector.accents.focused(window) {
+            window.focus(&self.inspector.details, cx);
         }
         cx.notify();
     }
@@ -266,7 +272,7 @@ impl AppearancePage {
                 .px_2()
                 .h(px(32.))
                 .text_size(px(12.))
-                .aria_description("Use this theme's default wallpaper and keep global settings. Alt R"),
+                .aria_description("Reset this theme's accent and wallpaper. Keep locks and global settings. Alt R"),
             )
             .child(
                 page_action_button(
@@ -404,6 +410,8 @@ impl AppearancePage {
             .when_some(self.inspector.notice, |d, message| {
                 d.child(status("studio-launch", message, p.text))
             })
-            .when(self.inspector.expanded, |d| d.child(details(state, p)))
+            .when(self.inspector.expanded, |d| {
+                d.child(details(state, self.inspector.accents.render(state, p, window, cx), p))
+            })
     }
 }

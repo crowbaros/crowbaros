@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Window-tree audit and tree-driven click tests for Studio Settings (#542).
 
+mod accents;
 mod history;
 
 pub(crate) fn add_harbor(paths: &crowbar_actions::appearance::AppearancePaths) -> crowbar_theme::Theme {

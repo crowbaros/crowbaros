@@ -1,0 +1,111 @@
+// SPDX-License-Identifier: MIT
+
+use super::tests::{click_control, fake_backends, keypress};
+use crate::Settings;
+use crowbar_actions::appearance;
+use crowbar_ui::{assert_window_tree, capture_window_tree};
+use gpui::{Role, TestAppContext, Toggled, VisualTestContext, px, size};
+
+fn focused(cx: &mut VisualTestContext, role: Role, label: &str) {
+    let tree = capture_window_tree(cx).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    let control = report.find(role, label).unwrap();
+    assert_eq!(control.id, tree.focus, "{label}");
+    let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+    let bounds = control.bounds.unwrap();
+    let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+    assert!(
+        bounds.x0 > 0. && bounds.x1 <= 800. * scale && bounds.y0 > 0. && bounds.y1 < save.y0,
+        "{label} {bounds:?}"
+    );
+}
+
+fn source(cx: &mut VisualTestContext, text: &str) {
+    let report = assert_window_tree(cx);
+    let label = format!("Accent: {text}");
+    assert!(report.find(Role::Status, &label).is_some(), "{label}");
+}
+
+#[gpui::test]
+fn the_accent_inspector_follows_the_draft_and_returns_focus_on_escape(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let store = paths.theme_store();
+    let saved = store.display_appearance().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (settings, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    source(cx, "#49d7e8 · Theme default");
+    click_control(cx, Role::RadioButton, "Accent: Orange");
+    focused(cx, Role::RadioButton, "Accent: Orange");
+    source(cx, "#ff8c42 · This theme");
+    assert_eq!(store.display_appearance().unwrap(), saved);
+    assert_eq!(
+        cx.read(|cx| settings.read(cx).pages.appearance.active_palette().accent),
+        0xff8c42
+    );
+    keypress(cx, "right");
+    focused(cx, Role::RadioButton, "Accent: Green");
+    keypress(cx, "left");
+    assert_eq!(
+        assert_window_tree(cx)
+            .find(Role::RadioButton, "Accent: Orange")
+            .unwrap()
+            .toggled,
+        Some(Toggled::True)
+    );
+    keypress(cx, "ctrl-s");
+    let edited = appearance::get(&paths).unwrap();
+    assert_eq!(edited.revision, saved.revision() + 1);
+    source(cx, &edited.accent.explanation());
+    assert_eq!(edited.theme_accent.unwrap().rgb(), 0xff8c42);
+    click_control(cx, Role::Button, "Lock across themes");
+    focused(cx, Role::Button, "Unlock accent");
+    source(cx, "#ff8c42 · Locked across themes");
+    keypress(cx, "alt-r");
+    source(cx, "#ff8c42 · Locked across themes");
+    keypress(cx, "ctrl-s");
+    let locked = appearance::get(&paths).unwrap();
+    assert!(locked.theme_accent.is_none());
+    assert_eq!(locked.revision, edited.revision + 1);
+    source(cx, &locked.accent.explanation());
+    keypress(cx, "enter");
+    focused(cx, Role::Button, "Lock across themes");
+    source(cx, "#49d7e8 · Theme default");
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Inspect");
+    keypress(cx, "ctrl-z");
+    assert_eq!(appearance::get(&paths).unwrap(), locked);
+}
+
+#[gpui::test]
+fn an_inherited_accent_clears_one_design_and_preserves_the_other(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let store = paths.theme_store();
+    let before = store.display_appearance().unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Orange");
+    click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
+    click_control(cx, Role::RadioButton, "Accent: Blue");
+    click_control(cx, Role::RadioButton, "Theme: Nullkeel Dark");
+    source(cx, "#ff8c42 · This theme");
+    click_control(cx, Role::Button, "Use inherited value");
+    focused(cx, Role::Button, "Use inherited value");
+    source(cx, "#49d7e8 · Theme default");
+    keypress(cx, "ctrl-s");
+    let saved = store.display_appearance().unwrap();
+    assert_eq!(saved.revision(), before.revision() + 1);
+    assert!(saved.accents().adjustment.is_none());
+    let light = crowbar_theme::builtin::nullkeel_light();
+    assert_eq!(
+        saved.personalization().accents(&light).adjustment.unwrap().rgb(),
+        0x587dfb
+    );
+}

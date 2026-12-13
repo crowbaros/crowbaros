@@ -128,6 +128,10 @@ impl std::fmt::Display for Accent {
 }
 
 impl Accent {
+    pub const fn from_rgb(red: u8, green: u8, blue: u8) -> Self {
+        Self(crate::from_rgb(red, green, blue))
+    }
+
     pub fn rgb(self) -> u32 {
         self.0
     }

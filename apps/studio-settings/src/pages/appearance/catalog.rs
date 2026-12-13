@@ -109,6 +109,7 @@ impl AppearanceState {
         let Some(theme) = self.chosen_design().filter(|_| self.can_reset()).cloned() else {
             return false;
         };
+        self.set_theme_accent(None);
         let locked = self.photo_lock();
         let first = theme.backgrounds.first();
         let at_default = self

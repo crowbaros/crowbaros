@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Appearance page: theme, wallpaper, Studio Mode, and reduced motion.
 
+mod accents;
 mod catalog;
 mod desktop;
 mod gallery;
@@ -208,7 +209,8 @@ impl AppearanceState {
         if self.displayed().studio {
             Palette::studio_neutral()
         } else {
-            Palette::from_theme(theme)
+            let colors = self.accents(Some(theme)).colors(&theme.colors, false);
+            Palette::from_colors(&colors, theme.appearance.is_dark())
         }
     }
 
@@ -217,8 +219,15 @@ impl AppearanceState {
     }
 
     pub(crate) fn active_palette(&self) -> Palette {
-        if let Some(draft) = &self.catalog_draft {
-            return self.swatch_palette(&draft.theme);
+        if self.targets_theme() || self.selection.personalization.is_some() {
+            if let Some(design) = self.chosen_design() {
+                return self.swatch_palette(design);
+            }
+            if let Some(saved) = self.latest_revision() {
+                let studio = self.displayed().studio;
+                let colors = self.accents(None).colors(saved.choice().colors(), studio);
+                return Palette::from_colors(&colors, studio || self.live_theme.is_dark());
+            }
         }
         self.live_theme
             .resolve(self.previewing.then_some(&self.displayed()), self.targets_theme())
