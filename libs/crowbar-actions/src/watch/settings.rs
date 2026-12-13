@@ -9,8 +9,8 @@ use rustix::io::Errno;
 use rustix::pipe::PipeFlags;
 
 use super::inotify::DirFileWatcher;
-use crate::appearance::{self, Appearance, AppearancePaths, AppearancePreferences};
-use crate::error::ActionError;
+use crate::appearance::{self, Appearance, AppearancePaths, AppearancePreferences, AppearanceRevision};
+use crate::error::{ActionError, ErrorKind};
 use crate::input::{self, INPUT_FILE_NAME, InputPaths, InputSettings};
 use crate::power::{self, POWER_FILE_NAME, PowerPaths, PowerSettings};
 
@@ -28,6 +28,7 @@ fn timespec_from_duration(d: Duration) -> Timespec {
 /// Snapshot emitted by [`AppearanceWatcher`] when appearance files change on disk.
 #[derive(Clone, Debug)]
 pub struct AppearanceSnapshot {
+    pub revision: Result<AppearanceRevision, ActionError>,
     /// Raw schema-1 `appearance.json` preferences, or `Err` if the file became invalid.
     pub preferences: Result<Option<AppearancePreferences>, ActionError>,
     /// Effective appearance (defaults when `appearance.json` is absent), or `Err` if invalid.
@@ -38,14 +39,20 @@ pub struct AppearanceSnapshot {
 
 impl AppearanceSnapshot {
     fn capture(paths: &AppearancePaths) -> Self {
-        let preferences = appearance::load_preferences(paths);
-        let custom_wallpaper = paths.custom_wallpaper_path().is_file();
-        let appearance = preferences
+        let (revision, active_theme) = match appearance::load_for_edit(paths) {
+            Ok((revision, active)) => (Ok(revision), active),
+            Err(error) => (Err(error), appearance::load_active_theme(paths)),
+        };
+        let preferences = revision
             .as_ref()
-            .map(|opt| Appearance::from_preferences(&opt.clone().unwrap_or_default(), custom_wallpaper))
+            .map(|value| value.saved().cloned())
             .map_err(Clone::clone);
-        let active_theme = appearance::load_active_theme(paths);
+        let appearance = revision
+            .as_ref()
+            .map(AppearanceRevision::legacy_appearance)
+            .map_err(Clone::clone);
         Self {
+            revision,
             preferences,
             appearance,
             active_theme,
@@ -53,7 +60,7 @@ impl AppearanceSnapshot {
     }
 
     fn matches_observed(&self, other: &Self) -> bool {
-        self.preferences == other.preferences
+        self.revision == other.revision
             && self.appearance == other.appearance
             && self.active_theme.theme_id == other.active_theme.theme_id
             && self.active_theme.studio == other.active_theme.studio
@@ -90,6 +97,9 @@ trait SnapshotWatcher: Send + 'static {
 
     fn watcher_mut(&mut self) -> &mut DirFileWatcher;
     fn capture_if_changed(&mut self) -> Option<Self::Snapshot>;
+    fn retry_pending(&self) -> bool {
+        false
+    }
 }
 
 fn wait_change_generic<W: SnapshotWatcher>(instance: &mut W, timeout: Duration) -> Option<W::Snapshot> {
@@ -99,11 +109,22 @@ fn wait_change_generic<W: SnapshotWatcher>(instance: &mut W, timeout: Duration) 
         if remaining.is_zero() {
             return None;
         }
-        let ts = timespec_from_duration(remaining);
+        let retry = instance.retry_pending();
+        let ts = timespec_from_duration(if retry {
+            remaining.min(COALESCE_WINDOW)
+        } else {
+            remaining
+        });
         let revents = {
             let mut fds = [PollFd::new(instance.watcher_mut(), PollFlags::IN)];
             match poll(&mut fds, Some(&ts)) {
                 Err(Errno::INTR) => continue,
+                Ok(0) if retry => {
+                    if let Some(next) = instance.capture_if_changed() {
+                        return Some(next);
+                    }
+                    continue;
+                }
                 Err(_) | Ok(0) => return None,
                 Ok(_) => fds[0].revents(),
             }
@@ -177,10 +198,17 @@ impl SnapshotWatcher for AppearanceWatcher {
         let next = AppearanceSnapshot::capture(&self.paths);
         if !next.matches_observed(&self.last) {
             self.last = next.clone();
-            Some(next)
+            (!self.retry_pending()).then_some(next)
         } else {
             None
         }
+    }
+
+    fn retry_pending(&self) -> bool {
+        self.last
+            .revision
+            .as_ref()
+            .is_err_and(|error| error.kind == ErrorKind::Conflict)
     }
 }
 
@@ -376,13 +404,24 @@ where
     F: FnMut(W::Snapshot) -> bool,
 {
     loop {
+        let retry = instance
+            .retry_pending()
+            .then(|| timespec_from_duration(COALESCE_WINDOW));
         let (stop_revents, watch_revents) = {
             let mut pfds = [
                 PollFd::new(&stop_read, PollFlags::IN),
                 PollFd::new(instance.watcher_mut(), PollFlags::IN),
             ];
-            match poll(&mut pfds, None) {
+            match poll(&mut pfds, retry.as_ref()) {
                 Err(Errno::INTR) => continue,
+                Ok(0) => {
+                    if let Some(next) = instance.capture_if_changed()
+                        && !on_change(next)
+                    {
+                        break;
+                    }
+                    continue;
+                }
                 Err(_) => break,
                 Ok(_) => (pfds[0].revents(), pfds[1].revents()),
             }

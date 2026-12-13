@@ -82,9 +82,11 @@ rendering.
 
 ## Wallpaper and PDF text
 
-**Set as wallpaper** saves the image with its current rotation. Viewer reduces
-it to at most 4,194,304 pixels and 4,096 pixels on either side, then atomically
-replaces `~/.config/crowbaros/wallpaper.rgba`. The launcher validates and sends
+**Set as wallpaper** saves the image with its current rotation. Viewer reads
+the appearance revision, reduces the image to at most 4,194,304 pixels and
+4,096 pixels on either side, then asks the [appearance actions](../../libs/crowbar-actions/README.md#concurrent-edits)
+to replace the wallpaper. Set and Restore leave a newer picture in place
+if another app changes it during the operation. The launcher validates and sends
 those normalized pixels to the shell, which follows changes and restores the
 saved background when it starts. The shell never opens the source image or
 runs its image decoder. **Restore wallpaper** removes that override and returns

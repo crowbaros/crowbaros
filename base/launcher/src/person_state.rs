@@ -225,12 +225,12 @@ pub(super) fn apply_theme(person: &Account, id: &str, background: Option<&str>) 
     if let Some(background) = background {
         crowbar_theme::validate_filename(background)?;
     }
-    crowbar_actions::appearance::apply_theme(&appearance_paths(person), id, background)?;
+    crowbar_actions::appearance::apply_theme(&appearance_paths(person), id, background).map_err(|e| e.to_string())?;
     Ok(crate::done())
 }
 
 pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
-    crowbar_actions::appearance::cycle_background(&appearance_paths(person))?;
+    crowbar_actions::appearance::cycle_background(&appearance_paths(person)).map_err(|e| e.to_string())?;
     Ok(crate::done())
 }
 
@@ -582,6 +582,7 @@ mod tests {
     }
 
     fn holds(home: &Home, id: &str, background: Option<&str>) {
+        std::fs::write(home.folder().join("appearance.lock"), []).unwrap();
         catalog(home)
             .apply_with_wallpaper(id, background, None, background.map(|_| "00".repeat(16)))
             .unwrap();
@@ -659,7 +660,7 @@ mod tests {
                 asked.folder().join(wallpaper::FILE_NAME).exists(),
                 background_after.is_some()
             );
-            assert!(!asked.folder().join("appearance.lock").exists());
+            assert!(asked.folder().join("appearance.lock").is_file());
         }
     }
 

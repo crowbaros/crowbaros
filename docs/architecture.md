@@ -415,6 +415,13 @@ and retains control of trusted surfaces. Lever discovers the actions in
 the ordinary catalog. The [migration](appearance/architecture.md#storage-and-migration)
 accounts for today's separate preferences and active theme files.
 
+The [appearance actions](../libs/crowbar-actions/README.md#concurrent-edits)
+serialize catalog, Settings and Viewer writes with one per-person lock.
+An editor keeps a revision with its draft. At commit the action rechecks
+the edited fields and any staged catalog image, merges unrelated changes,
+and reports conflicts with the latest revision. The lock covers writers.
+The legacy files still have separate publication points.
+
 The catalog ID and background identify the selected design. The
 [wallpaper header](../libs/crowbar-theme/README.md) identifies the source
 of the displayed pixels. Viewer marks a personal picture and the catalog

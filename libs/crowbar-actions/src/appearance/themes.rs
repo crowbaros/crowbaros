@@ -1,11 +1,17 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceIdentity, AppearancePaths, WallpaperOrigin, load_preferences};
+mod catalog;
+
+pub use catalog::{delete_custom_theme, save_custom_theme};
+
+use super::{
+    AppearanceError, AppearanceField, AppearanceIdentity, AppearancePaths, AppearanceRevision, WallpaperOrigin,
+    load_for_edit, load_preferences, pictures, publication, revision,
+};
 use crate::error::ActionError;
-use crowbar_theme::{ActiveTheme, images};
-use std::fs::File;
-use std::io::{ErrorKind, Read};
-use std::path::Path;
+use crowbar_theme::{ActiveTheme, Theme, ThemeStore, images, wallpaper};
+use sha2::{Digest, Sha256};
+use std::{io::ErrorKind, path::PathBuf};
 
 /// Read the full catalog selection and wallpaper origin with the save path's
 /// strict preference checks. The schema-1 action response stays separate.
@@ -21,140 +27,173 @@ pub fn load_identity(paths: &AppearancePaths) -> Result<AppearanceIdentity, Acti
     })
 }
 
-/// Applies the theme `id` from the person's catalog, a built-in one or one of
-/// their own, and publishes its background's pixels as the desktop's wallpaper.
-///
-/// `background` names one of the theme's backgrounds. With none, the theme
-/// keeps the background it already shows, or takes its first.
-///
-/// This is the one way a program applies a theme. An `id` no theme has is
-/// refused as a theme not found, and a `background` the theme does not hold
-/// as one that is not the theme's, before anything is written. Neither is
-/// checked for its form: a caller that takes `id` or `background` from
-/// another program and owes it a reply about their form checks that itself.
-///
-/// The background is decoded to bounded pixels before anything is written, so
-/// one that cannot be read leaves the active theme as it was. Then the theme
-/// store activates the theme, and last the pixels replace `wallpaper.rgba`
-/// under a fresh revision. A theme with no background removes that file.
-///
-/// `appearance set` names only the three built-in themes and wallpapers, so
-/// this takes what it cannot say. It leaves Studio Mode and reduced motion as
-/// they are. It does not hold `appearance.lock`, so it neither waits for a
-/// settings save in progress nor keeps one out.
-pub fn apply_theme(paths: &AppearancePaths, id: &str, background: Option<&str>) -> Result<ActiveTheme, String> {
-    let store = paths.theme_store();
-    let theme = store.get_theme(id).ok_or("Theme not found.")?;
-    let previous = store.load_active();
-    let selected = background
-        .map(str::to_owned)
-        .or_else(|| {
-            (previous.theme_id == id)
-                .then_some(previous.background)
-                .flatten()
-                .filter(|bg| theme.backgrounds.contains(bg))
+/// Apply a catalog entry with its chosen background, retaining the current
+/// choice for the same theme when possible and otherwise taking its first.
+pub fn apply_theme(
+    paths: &AppearancePaths,
+    id: &str,
+    background: Option<&str>,
+) -> Result<ActiveTheme, AppearanceError> {
+    PreparedTheme::stage(paths, Some(id), background)?.commit(paths)
+}
+
+/// Advance from the starting background and refuse to overwrite a concurrent choice.
+pub fn cycle_background(paths: &AppearancePaths) -> Result<ActiveTheme, AppearanceError> {
+    PreparedTheme::stage(paths, None, None)?.commit(paths)
+}
+
+struct Background {
+    name: String,
+    source: PathBuf,
+    digest: [u8; 32],
+    pixels: Vec<u8>,
+}
+
+impl Background {
+    fn stage(store: &ThemeStore, theme: &Theme, name: String) -> Result<Self, ActionError> {
+        if !theme.backgrounds.contains(&name) {
+            return Err(ActionError::invalid_input(
+                "This background does not belong to the theme.",
+            ));
+        }
+        let source = store
+            .resolve_background_path(theme, Some(&name))
+            .ok_or_else(|| ActionError::invalid_input("Theme background is missing."))?;
+        let bytes = images::read(&source).map_err(ActionError::io)?;
+        let digest = Sha256::digest(&bytes).into();
+        let image = images::wallpaper_pixels(bytes).map_err(ActionError::invalid_input)?;
+        let pixels = pictures::encode(WallpaperOrigin::Bundled, image.width(), image.height(), image.as_raw())?;
+        Ok(Self {
+            name,
+            source,
+            digest,
+            pixels,
         })
-        .or_else(|| theme.backgrounds.first().cloned());
-    if selected.as_ref().is_some_and(|bg| !theme.backgrounds.contains(bg)) {
-        return Err("This background does not belong to the theme.".into());
     }
-    let pixels = if let Some(bg) = selected.as_deref() {
-        let path = store
-            .resolve_background_path(&theme, Some(bg))
-            .ok_or("Theme background is missing.")?;
-        Some(images::load(&path)?)
-    } else {
-        None
-    };
-    let payload = pixels
-        .map(|pixels| {
-            let mut revision = [0; 16];
-            File::open("/dev/urandom")
-                .and_then(|mut f| f.read_exact(&mut revision))
-                .map_err(|e| e.to_string())?;
-            WallpaperOrigin::Bundled.encode(pixels.width(), pixels.height(), revision, pixels.as_raw())
+
+    fn matches(&self, store: &ThemeStore, theme: &Theme) -> bool {
+        store.resolve_background_path(theme, Some(&self.name)).as_ref() == Some(&self.source)
+            && images::read(&self.source).is_ok_and(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)) == self.digest)
+    }
+}
+
+pub(super) struct PreparedTheme {
+    expected: AppearanceRevision,
+    theme: Theme,
+    background: Option<Background>,
+}
+
+impl PreparedTheme {
+    pub(super) fn stage(
+        paths: &AppearancePaths,
+        id: Option<&str>,
+        background: Option<&str>,
+    ) -> Result<Self, AppearanceError> {
+        let (expected, active) = load_for_edit(paths)?;
+        let store = paths.theme_store();
+        let theme = store.get_theme(id.unwrap_or(&active.theme_id)).ok_or_else(|| {
+            ActionError::invalid_input(if id.is_some() {
+                "Theme not found."
+            } else {
+                "Active theme is missing."
+            })
+        })?;
+        Self::prepare(&store, expected, active, theme, background, id.is_none())
+    }
+
+    fn prepare(
+        store: &ThemeStore,
+        expected: AppearanceRevision,
+        active: ActiveTheme,
+        theme: Theme,
+        background: Option<&str>,
+        cycle: bool,
+    ) -> Result<Self, AppearanceError> {
+        let current = active
+            .background
+            .filter(|bg| theme.id == active.theme_id && theme.backgrounds.contains(bg));
+        let selected = if !cycle {
+            background
+                .map(str::to_owned)
+                .or(current)
+                .or_else(|| theme.backgrounds.first().cloned())
+        } else {
+            if theme.backgrounds.is_empty() {
+                return Err(ActionError::invalid_input("This theme has no backgrounds.").into());
+            }
+            let next = current
+                .as_ref()
+                .and_then(|bg| theme.backgrounds.iter().position(|b| b == bg))
+                .map_or(0, |i| (i + 1) % theme.backgrounds.len());
+            Some(theme.backgrounds[next].clone())
+        };
+        let background = selected
+            .map(|name| Background::stage(store, &theme, name))
+            .transpose()?;
+        Ok(Self {
+            expected,
+            theme,
+            background,
         })
-        .transpose()?;
-    let revision = payload
-        .as_deref()
-        .map(crowbar_theme::wallpaper::decode)
-        .transpose()?
-        .map(|(info, _)| info.revision);
-    let active = store.apply_with_wallpaper(id, selected.as_deref(), None, revision)?;
-    if previous.colors != active.colors {
+    }
+
+    pub(super) fn commit(self, paths: &AppearancePaths) -> Result<ActiveTheme, AppearanceError> {
+        let lock = revision::lock(paths)?;
+        let (current, before) = revision::read_locked(paths)?;
+        let active = self.commit_locked(paths, &current)?;
+        finish(paths, lock, &before, active)
+    }
+
+    fn commit_locked(
+        self,
+        paths: &AppearancePaths,
+        current: &AppearanceRevision,
+    ) -> Result<ActiveTheme, AppearanceError> {
+        self.expected
+            .check(current, &[AppearanceField::Theme, AppearanceField::Wallpaper])?;
+        let store = paths.theme_store();
+        let conflict = |field| AppearanceError::Conflict {
+            fields: vec![field],
+            latest: Box::new(current.clone()),
+        };
+        if store.get_theme(&self.theme.id).as_ref() != Some(&self.theme) {
+            return Err(conflict(AppearanceField::Theme));
+        }
+        let background = self.background.as_ref();
+        if background.is_some_and(|bg| !bg.matches(&store, &self.theme)) {
+            return Err(conflict(AppearanceField::Wallpaper));
+        }
+        let pixels = background.map(|bg| bg.pixels.as_slice());
+        let revision = pixels
+            .map(wallpaper::decode)
+            .transpose()
+            .map_err(ActionError::internal)?
+            .map(|(info, _)| info.revision);
+        let (active, saved) = store
+            .prepare_selection(&self.theme.id, background.map(|bg| bg.name.as_str()), None, revision)
+            .map_err(ActionError::io)?;
+        publication::publish(paths, &saved, &active, pixels)?;
+        Ok(active)
+    }
+}
+
+fn finish(
+    paths: &AppearancePaths,
+    lock: std::fs::File,
+    before: &ActiveTheme,
+    active: ActiveTheme,
+) -> Result<ActiveTheme, AppearanceError> {
+    let sync = crowbar_fs::sync_parent_dir(&paths.appearance_path());
+    let files = paths.theme_store().write_app_files(&active);
+    drop(lock);
+    if before.colors != active.colors {
         super::ghostty::reload(paths);
     }
-    let path = paths.custom_wallpaper_path();
-    if let Some(bytes) = payload {
-        replace_wallpaper(&path, &bytes)?;
-    } else {
-        match std::fs::remove_file(path) {
-            Ok(()) => (),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => (),
-            Err(e) => return Err(e.to_string()),
-        }
-    }
+    sync.map_err(|e| ActionError::io(format!("Theme applied, but saving the folder to disk failed: {e}")))?;
+    files.map_err(|error| {
+        ActionError::io(format!(
+            "Theme applied, but application files could not be synced: {error}"
+        ))
+    })?;
     Ok(active)
-}
-
-fn replace_wallpaper(path: &Path, bytes: &[u8]) -> Result<(), String> {
-    crowbar_fs::write_atomic(
-        path,
-        bytes,
-        crowbar_fs::WriteOptions::private().with_refuse_symlink_ancestors(true),
-    )
-    .map_err(|e| format!("Failed to write '{}': {e}", path.display()))
-}
-
-/// Moves the active theme on to its next background, and from its last back
-/// to its first, publishing the pixels as [`apply_theme`] does.
-///
-/// This is the one way a program cycles the background. An active theme the
-/// catalog no longer holds, and one with no backgrounds, are refused before
-/// anything is written.
-pub fn cycle_background(paths: &AppearancePaths) -> Result<ActiveTheme, String> {
-    let store = paths.theme_store();
-    let active = store.load_active();
-    let theme = store.get_theme(&active.theme_id).ok_or("Active theme is missing.")?;
-    if theme.backgrounds.is_empty() {
-        return Err("This theme has no backgrounds.".into());
-    }
-    let next = active
-        .background
-        .as_ref()
-        .and_then(|bg| theme.backgrounds.iter().position(|b| b == bg))
-        .map_or(0, |i| (i + 1) % theme.backgrounds.len());
-    apply_theme(paths, &theme.id, Some(&theme.backgrounds[next]))
-}
-
-/// Delete a personal catalog entry and display its replacement if it is active.
-pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), String> {
-    use rustix::fs::{CWD, RenameFlags, renameat_with};
-
-    let store = paths.theme_store();
-    let folder = store.user_themes_dir().join(id);
-    if !store
-        .get_theme(id)
-        .is_some_and(|t| !t.builtin && t.root_dir.as_ref() == Some(&folder))
-    {
-        return Err("Choose an installed custom theme.".into());
-    }
-    if store.load_active().theme_id != id {
-        return store.delete_custom_theme(id);
-    }
-    crowbar_fs::refuse_symlink_ancestors(&folder).map_err(|e| e.to_string())?;
-    let pending = folder.with_file_name(format!(".removing-{id}"));
-    let move_folder = |from: &Path, to: &Path| renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE);
-    move_folder(&folder, &pending).map_err(|e| format!("Could not set aside the personal theme: {e}"))?;
-    let replacement = if store.get_theme(id).is_some() {
-        id
-    } else {
-        "nullkeel-dark"
-    };
-    if let Err(error) = apply_theme(paths, replacement, None) {
-        move_folder(&pending, &folder)
-            .map_err(|e| format!("{error} Could not restore the personal theme folder: {e}"))?;
-        return Err(error);
-    }
-    std::fs::remove_dir_all(pending).map_err(|e| format!("Theme switched, but the personal files remain: {e}"))
 }

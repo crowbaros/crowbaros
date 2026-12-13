@@ -2,9 +2,9 @@
 
 use crate::error::ActionError;
 use crate::settings_store;
+use crowbar_theme::ThemeStore;
 use crowbar_theme::preferences::InvalidName;
 pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
-use crowbar_theme::{ActiveTheme, ThemeStore};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -155,26 +155,18 @@ impl From<&ThemeStore> for AppearancePaths {
     }
 }
 
-/// An explicit built-in choice can replace an installed theme even when
-/// the saved appearance category and wallpaper name stay the same.
+/// Fields explicitly chosen in a draft, including choices that match the
+/// starting revision but differ from a more recent change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BuiltinSelection {
-    #[default]
-    Unchanged,
-    /// Choose a built-in theme and keep the wallpaper override.
-    Theme,
-    /// Choose a built-in wallpaper and clear the wallpaper override.
-    Wallpaper,
+pub struct AppearanceEdits {
+    pub theme: bool,
+    pub wallpaper: bool,
+    pub studio: bool,
+    pub reduced_motion: bool,
 }
 
-/// Result of a committed appearance change, including the synchronized
-/// [`ActiveTheme`] and any non-fatal post-commit warnings.
-#[derive(Clone, Debug)]
-pub struct SaveResult {
-    pub appearance: Appearance,
-    pub active_theme: ActiveTheme,
-    /// Set if preferences committed, but clearing `wallpaper.rgba` failed.
-    pub custom_wallpaper_warning: Option<String>,
-    /// Set if preferences committed, but syncing `current-theme.json`/Foot/GTK failed.
-    pub theme_sync_warning: Option<String>,
+impl AppearanceEdits {
+    pub fn any(self) -> bool {
+        self.theme || self.wallpaper || self.studio || self.reduced_motion
+    }
 }

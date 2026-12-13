@@ -135,13 +135,6 @@ impl Exception {
 /// Every bypass that stays for now.
 const EXCEPTIONS: &[Exception] = &[
     Exception {
-        surface: "Viewer",
-        rule: "Studio Settings — Appearance",
-        file: "apps/viewer/src/wallpaper.rs",
-        token: "wallpaper::FILE_NAME",
-        bypasses: "It saves the image the person is viewing as the custom wallpaper, and removes it, with a writer of its own. No action sets a wallpaper from an image, and `apply_theme`'s writer differs: it refuses a symbolic link in any folder above the file where Viewer checks two, makes a missing folder private, ignores a folder that cannot be synced, and words each refusal another way.",
-    },
-    Exception {
         surface: "Base's launcher",
         rule: "Studio Settings — Appearance",
         file: "base/launcher/src/person_state.rs",
@@ -194,7 +187,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             (
                 "apps/studio-settings/src/pages/appearance.rs",
                 &[
-                    "crowbar_actions::appearance::load_preferences",
+                    "crowbar_actions::appearance::load_for_edit",
                     "crowbar_actions::appearance::save_checked",
                 ],
             ),
@@ -536,6 +529,53 @@ const COVERED_SURFACES: &[ParityRule] = &[
         forbidden_writes: &[(
             Scan::EveryDesktopSurface,
             &["crowbar_theme::validation", "\"theme.json\""],
+        )],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
+        surface: "Viewer wallpaper",
+        actions: &[],
+        required_calls: &[(
+            "apps/viewer/src/wallpaper.rs",
+            &[
+                "crowbar_actions::appearance::load_for_edit",
+                "crowbar_actions::appearance::set_personal_wallpaper",
+                "crowbar_actions::appearance::restore_wallpaper",
+            ],
+        )],
+        forbidden_writes: &[],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
+        surface: "Theme Studio catalog",
+        actions: &[],
+        required_calls: &[
+            (
+                "apps/theme-studio/src/lib.rs",
+                &[
+                    "crowbar_actions::appearance::apply_theme",
+                    "crowbar_actions::appearance::cycle_background",
+                    "crowbar_actions::appearance::save_custom_theme",
+                ],
+            ),
+            (
+                "apps/theme-studio/src/ui.rs",
+                &[
+                    "crowbar_actions::appearance::save_custom_theme",
+                    "crowbar_actions::appearance::delete_custom_theme",
+                ],
+            ),
+        ],
+        forbidden_writes: &[(
+            Scan::Only(&["apps/theme-studio/src"]),
+            &[
+                ".save_custom_theme(",
+                ".delete_custom_theme(",
+                ".apply_theme(",
+                ".apply_with_wallpaper(",
+            ],
         )],
         forbidden_files: &[],
         only_options: &[],
@@ -1306,7 +1346,7 @@ mod tests {
         let page = "apps/studio-settings/src/pages/appearance.rs";
         let delegating = concat!(
             "use crowbar_actions::appearance::{self, AppearancePaths, NoAnimations};\n",
-            "fn load(paths: &AppearancePaths) { let _ = appearance::load_preferences(paths); }\n",
+            "fn load(paths: &AppearancePaths) { let _ = appearance::load_for_edit(paths); }\n",
             "fn save(paths: &AppearancePaths) { let _ = appearance::save_checked(paths, &NoAnimations); }\n",
         );
         fake.write(page, delegating);

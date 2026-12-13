@@ -626,9 +626,8 @@ or software):
 
 A bypass that stays for now is an entry in `EXCEPTIONS`, beside the rules,
 which names the app, the rule it trips, the file, the token, and what the
-file does with code of its own. Viewer saves the image the person is viewing
-as the custom wallpaper with a writer of its own, and Studio Settings'
-Default Apps page reads desktop entries with a reader of its own. The check
+file does with code of its own. Studio Settings' Default Apps page reads
+desktop entries with a reader of its own. The check
 fails when an exception no longer matches anything, so a bypass that is
 fixed takes its exception with it.
 
@@ -699,14 +698,44 @@ and neither is a named action:
   with none named, the one it already shows or its first.
 - `cycle_background(paths)` moves the active theme on to its next background.
 
-Both write the files above, and publish the background's pixels as
-`wallpaper.rgba`, or remove that file when the theme has no background. They
-leave `studio` and `reduced_motion` as they are, and do not take
-`appearance.lock`. Base's launcher calls them for the shell's theme switcher.
+Base's launcher calls both functions for the shell's theme switcher.
+They preserve Studio Mode and reduced motion. A theme with a background
+publishes its pixels in `wallpaper.rgba`. A theme without one clears the file.
 
-Studio Settings uses the `appearance set` sync rules in `save_checked`. An explicit
-choice counts even when the category or wallpaper name matches the one
-in `appearance.json`, such as choosing Dark while using Tokyo Night.
+### Concurrent edits
+
+Catalog changes, Studio Settings, Viewer and `appearance set` share
+`appearance.lock` in the person's configuration directory. A writer waits
+up to one second for the lock. Image conversion happens outside the lock.
+The catalog checks the chosen theme, image location and SHA-256 of the
+source bytes again under the lock before publishing the prepared pixels.
+Theme Studio stages a new folder privately and refuses a name already in
+use. It checks the manifest and every copied image again before moving
+the folder into the catalog. Deleting an active personal override stages
+the installed design that it will reveal. A cleanup failure after the
+switch reports that some personal files remain.
+
+`load_for_edit` returns the active theme and an `AppearanceRevision`.
+Keep that revision with the draft. It distinguishes catalog IDs within
+the same tone and tracks the chosen background and wallpaper header.
+`save_checked` applies only edited fields to the latest preferences.
+An explicit choice counts even when the category or wallpaper name
+matches the saved one, such as choosing Dark while using Tokyo Night.
+Viewer calls `set_personal_wallpaper` or `restore_wallpaper` with the
+revision from before conversion. An overlapping edit returns
+`AppearanceError::Conflict` with the affected fields and latest revision.
+The caller keeps its draft for review.
+
+The appearance watcher retries a read that timed out waiting for a
+writer. It resumes waiting for file events after a successful read.
+
+The catalog stages the two legacy JSON files and any replacement pixels
+before installation. An ordinary installation error rolls back the files
+already replaced and restores the personal folder. A failure to restore
+retains the backup. A later app configuration error reports that the
+theme was applied. These separate file operations cannot protect a save
+from a process or system crash. The [migration plan](../../docs/appearance/architecture.md#storage-and-migration)
+defines the single durable record.
 
 Fulcrum has no window or workspace animations and exposes no reduced-motion
 IPC. The `crowbar` command and Studio Settings both use `NoAnimations`, so a

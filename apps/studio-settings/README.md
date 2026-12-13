@@ -108,8 +108,15 @@ or compositor restart without opening Settings. Invalid saved files leave the
 compositor's defaults in place and are reported in the shell log.
 Preferences are schema 1 JSON at `$XDG_CONFIG_HOME/crowbaros/appearance.json`
 (falling back to `~/.config/crowbaros/appearance.json`). New files are mode 0600.
-Unknown/malformed data is rejected. Save locks, checks for external changes,
-stages/syncs the file, then renames it. Fulcrum has no animations, so Save
+Unknown or malformed data is rejected. Save checks the draft against a
+[revision](../../libs/crowbar-actions/README.md#concurrent-edits) under
+the same lock as the catalog and Viewer. Independent changes merge. If
+another app changed a field in the draft, the message names that field
+and the draft stays open. Theme and wallpaper choices count separately.
+Reload to pick up the saved choice. If a newer choice arrives while
+Settings is saving, Settings checks the saved values again and keeps
+any warning about the save visible.
+Fulcrum has no animations, so Save
 keeps the motion preference in the file and asks nothing of the compositor.
 `--print-settings` reads preferences headlessly.
 

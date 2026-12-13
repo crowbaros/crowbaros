@@ -36,6 +36,12 @@ the functions Base's launcher calls for the shell's theme switcher.
 Theme Studio hands them the directories of its own theme store, so they write
 where it lists and saves.
 
+Save and Delete share the [appearance lock](../../libs/crowbar-actions/README.md#concurrent-edits).
+Choose an unused name. Both the editor and `--extract` check every copied
+image before adding the design. The editor also applies it. The command
+leaves the active choice alone. If a different choice wins during
+conversion, review it before trying again.
+
 ## Review scenes
 
 Choose **Review scenes** in the toolbar. **Previous theme** and **Next theme**

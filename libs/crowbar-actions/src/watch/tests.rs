@@ -66,6 +66,52 @@ fn watcher_detects_first_save_and_subsequent_reduced_motion_only_change() {
 }
 
 #[test]
+fn a_watcher_that_started_during_a_long_save_recovers_without_another_file_change() {
+    let (root, paths) = temp_paths("startup-lock");
+    set(
+        &paths,
+        &AppearanceSetArgs {
+            theme: Some(Theme::Light),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let lock = fs::File::open(paths.config_dir().join("appearance.lock")).unwrap();
+    lock.lock().unwrap();
+    let (mut watcher, (handle, rx)) = std::thread::scope(|scope| {
+        let spawned = scope.spawn(|| AppearanceWatcher::spawn(paths.clone()).unwrap());
+        (AppearanceWatcher::new(paths.clone()).unwrap(), spawned.join().unwrap())
+    });
+    drop(lock);
+    let snapshot = watcher.wait_change(Duration::from_secs(2)).unwrap();
+    assert_eq!(snapshot.revision.unwrap().theme_id(), "nullkeel-light");
+    let snapshot = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(snapshot.revision.unwrap().theme_id(), "nullkeel-light");
+    assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+    drop(handle);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn replacing_an_existing_personal_photo_delivers_a_new_revision() {
+    use crate::appearance::{load_for_edit, set_personal_wallpaper};
+    let (root, paths) = temp_paths("changed-photo");
+    let (start, _) = load_for_edit(&paths).unwrap();
+    set_personal_wallpaper(&paths, &start, 1, 1, &[1; 4]).unwrap();
+    let (first, _) = load_for_edit(&paths).unwrap();
+    assert!(!start.legacy_appearance().custom_wallpaper);
+    assert!(first.legacy_appearance().custom_wallpaper);
+    let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
+    set_personal_wallpaper(&paths, &first, 1, 1, &[2; 4]).unwrap();
+    let snapshot = watcher.wait_change(Duration::from_secs(2)).unwrap();
+    assert!(snapshot.appearance.unwrap().custom_wallpaper);
+    let second = snapshot.revision.unwrap();
+    assert_ne!(second, first);
+    assert_eq!(second, load_for_edit(&paths).unwrap().0);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn watcher_rearms_when_config_dir_is_replaced_in_place() {
     let (root, paths) = temp_paths("dir-replaced");
     set(

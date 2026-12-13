@@ -8,13 +8,13 @@ use std::path::PathBuf;
 /// named, the one it already shows or its first, through the appearance
 /// actions' library.
 pub fn apply_theme(store: &ThemeStore, id: &str, background: Option<&str>) -> Result<ActiveTheme, String> {
-    crowbar_actions::appearance::apply_theme(&AppearancePaths::from(store), id, background)
+    crowbar_actions::appearance::apply_theme(&AppearancePaths::from(store), id, background).map_err(|e| e.to_string())
 }
 
 /// Moves the active theme of `store` on to its next background, through the
 /// appearance actions' library.
 pub fn cycle_background(store: &ThemeStore) -> Result<ActiveTheme, String> {
-    crowbar_actions::appearance::cycle_background(&AppearancePaths::from(store))
+    crowbar_actions::appearance::cycle_background(&AppearancePaths::from(store)).map_err(|e| e.to_string())
 }
 
 /// Report contrast gaps for the same synthetic scenes as the window, without opening a theme store.
@@ -77,15 +77,15 @@ pub fn command(args: &[String], store: &ThemeStore) -> Result<String, String> {
                 .chain(args[4..].iter())
                 .map(PathBuf::from)
                 .collect();
-            for path in &backgrounds {
-                images::load(path)?;
-            }
-            let theme = store.save_custom_theme(
+            let theme = crowbar_actions::appearance::save_custom_theme(
+                &AppearancePaths::from(store),
                 &args[2],
                 extract::palette_from_accent(candidates[0], appearance),
                 appearance,
                 &backgrounds,
-            )?;
+                false,
+            )
+            .map_err(|e| e.to_string())?;
             Ok(format!("Saved {}", theme.id))
         }
         _ => Err(USAGE.into()),
@@ -221,6 +221,7 @@ mod tests {
         }
 
         fn holds(&self, id: &str, background: Option<&str>) -> ActiveTheme {
+            std::fs::write(self.store.config_dir().join("appearance.lock"), []).unwrap();
             let active = self
                 .store
                 .apply_with_wallpaper(id, background, None, background.map(|_| "00".repeat(16)))

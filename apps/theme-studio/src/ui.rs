@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 mod review;
 
+use crowbar_actions::appearance::{self, AppearancePaths};
 use crowbar_theme::{Appearance, Theme as Bundle, ThemeColors, ThemeStore, extract, images};
 use crowbar_ui::{
     ButtonVariant, DraftGuard, FONT_MONO, FONT_UI, FocusPool, UiPalette, WindowControlFocus, action_button,
@@ -256,10 +257,8 @@ impl Studio {
                         crowbaros_theme_studio::apply_theme(&store, &id, None)?.theme_name
                     ),
                     Action::Delete(id) => {
-                        crowbar_actions::appearance::delete_custom_theme(
-                            &crowbar_actions::appearance::AppearancePaths::from(&store),
-                            &id,
-                        )?;
+                        appearance::delete_custom_theme(&AppearancePaths::from(&store), &id)
+                            .map_err(|e| e.to_string())?;
                         "Theme deleted.".into()
                     }
                     Action::Load(append) => {
@@ -284,12 +283,15 @@ impl Studio {
                         if backgrounds.is_empty() {
                             return Err("Load an image first.".into());
                         }
-                        let id = crowbar_theme::slugify(&name);
-                        if store.get_theme(&id).is_some() {
-                            return Err("That theme name is already used. Choose another name.".into());
-                        }
-                        let theme = store.save_custom_theme(&name, colors, mode, &backgrounds)?;
-                        crowbaros_theme_studio::apply_theme(&store, &theme.id, None)?;
+                        let theme = appearance::save_custom_theme(
+                            &AppearancePaths::from(&store),
+                            &name,
+                            colors,
+                            mode,
+                            &backgrounds,
+                            true,
+                        )
+                        .map_err(|e| e.to_string())?;
                         format!("Saved and applied {}", theme.name)
                     }
                     _ => unreachable!(),

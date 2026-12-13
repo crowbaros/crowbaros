@@ -37,6 +37,29 @@ impl ThemeStore {
         studio: Option<bool>,
         revision: Option<String>,
     ) -> Result<ActiveTheme, String> {
+        let (active, saved) = self.prepare_selection(theme_id, background, studio, revision)?;
+        let mut saved_bytes =
+            serde_json::to_vec_pretty(&saved).map_err(|e| format!("Failed to serialize appearance.json: {e}"))?;
+        saved_bytes.push(b'\n');
+        atomic_write(&self.appearance_path(), &saved_bytes)?;
+
+        let mut active_bytes =
+            serde_json::to_vec_pretty(&active).map_err(|e| format!("Failed to serialize active theme: {e}"))?;
+        active_bytes.push(b'\n');
+        atomic_write(&self.current_theme_path(), &active_bytes)?;
+
+        self.write_app_files(&active)?;
+        Ok(active)
+    }
+
+    /// Build the matching legacy selections before publishing them with staged pixels.
+    pub fn prepare_selection(
+        &self,
+        theme_id: &str,
+        background: Option<&str>,
+        studio: Option<bool>,
+        revision: Option<String>,
+    ) -> Result<(ActiveTheme, AppearancePreferences), String> {
         if let Some(value) = &revision
             && (background.is_none() || !crate::wallpaper::valid_revision(value))
         {
@@ -108,18 +131,12 @@ impl ThemeStore {
         };
 
         let saved = AppearancePreferences::beside(&active, prev_saved.as_ref());
-        let mut saved_bytes =
-            serde_json::to_vec_pretty(&saved).map_err(|e| format!("Failed to serialize appearance.json: {e}"))?;
-        saved_bytes.push(b'\n');
-        atomic_write(&self.appearance_path(), &saved_bytes)?;
+        Ok((active, saved))
+    }
 
-        // Write current-theme.json after appearance.json so its mtime stays >= appearance.json for load_active().
-        let mut active_bytes =
-            serde_json::to_vec_pretty(&active).map_err(|e| format!("Failed to serialize active theme: {e}"))?;
-        active_bytes.push(b'\n');
-        atomic_write(&self.current_theme_path(), &active_bytes)?;
-
-        let foot_ini = render_foot_ini(&active);
+    /// Render the managed application files for a committed selection.
+    pub fn write_app_files(&self, active: &ActiveTheme) -> Result<(), String> {
+        let foot_ini = render_foot_ini(active);
         atomic_write(&self.xdg_config_dir.join("foot/theme.ini"), foot_ini.as_bytes())?;
 
         let foot_config = self.xdg_config_dir.join("foot/foot.ini");
@@ -138,11 +155,8 @@ impl ThemeStore {
                 .as_bytes(),
             )?;
         }
-        atomic_write(
-            &self.config_dir.join("ghostty.conf"),
-            render_ghostty(&active).as_bytes(),
-        )?;
-        let gtk_css = render_gtk_css(&active);
+        atomic_write(&self.config_dir.join("ghostty.conf"), render_ghostty(active).as_bytes())?;
+        let gtk_css = render_gtk_css(active);
         atomic_write(&self.xdg_config_dir.join("gtk-3.0/colors.css"), gtk_css.as_bytes())?;
         atomic_write(&self.xdg_config_dir.join("gtk-4.0/colors.css"), gtk_css.as_bytes())?;
 
@@ -153,7 +167,7 @@ impl ThemeStore {
             }
         }
         self.write_gtk_settings(active.studio || active.appearance.is_dark())?;
-        Ok(active)
+        Ok(())
     }
 
     /// Save a custom theme under `<config_dir>/themes/<slug>/`, copying valid background images

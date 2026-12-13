@@ -1,35 +1,30 @@
 // SPDX-License-Identifier: MIT
 
 use super::types::{
-    APPEARANCE_SCHEMA_VERSION, Appearance, AppearancePaths, AppearancePreferences, AppearanceSetArgs, BuiltinSelection,
-    Motion, NoAnimations, SaveResult,
+    APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearancePaths, AppearancePreferences, AppearanceSetArgs,
+    Motion, NoAnimations,
 };
 use crate::error::ActionError;
-use crate::settings_store::{self, StoreSpec};
+use crate::settings_store;
 use crowbar_theme::{ActiveTheme, ThemeStore};
 use std::fs::{self, OpenOptions};
 use std::path::Path;
 
-const APPEARANCE_SPEC: StoreSpec = StoreSpec {
-    title: "Preferences",
-    noun: "preferences",
-    temp_prefix: "appearance",
-    max_bytes: 65_536,
-    expected_schema: APPEARANCE_SCHEMA_VERSION,
-    write_denied_hint: Some("Restore write permission for your account, then choose Save changes again."),
-    save_failed_hint: Some("Check available space and write access, then try Save changes again."),
-    lock_conflict_msg: "Another settings save is in progress. Try again.",
+use super::revision::{
+    APPEARANCE_SPEC, AppearanceError, AppearanceField, AppearanceRevision, load_preferences, lock, read_locked,
 };
 
-/// Load the raw schema-1 `appearance.json` preferences, returning `Ok(None)`
-/// when the file does not exist yet.
-pub fn load_preferences(paths: &AppearancePaths) -> Result<Option<AppearancePreferences>, ActionError> {
-    settings_store::load_bounded_json(
-        &APPEARANCE_SPEC,
-        &paths.appearance_path(),
-        |prefs: &AppearancePreferences| prefs.schema_version,
-        |_| Ok(()),
-    )
+/// Result of a committed appearance change, including the synchronized
+/// [`ActiveTheme`] and any non-fatal post-commit warnings.
+#[derive(Clone, Debug)]
+pub struct SaveResult {
+    pub appearance: Appearance,
+    pub revision: AppearanceRevision,
+    pub active_theme: ActiveTheme,
+    /// Set if preferences committed, but clearing `wallpaper.rgba` failed.
+    pub custom_wallpaper_warning: Option<String>,
+    /// Set if preferences committed, but syncing `current-theme.json`/Foot/GTK failed.
+    pub theme_sync_warning: Option<String>,
 }
 
 /// Read the person's current appearance settings (`appearance get`).
@@ -87,59 +82,65 @@ pub fn set_with_motion(
             "Provide at least one setting to change: theme, wallpaper, studio, or reduced_motion.",
         ));
     }
-    let clear_custom_wallpaper = args.wallpaper.is_some();
-    let theme_sync = ThemeSyncMode::for_edit(args.theme.is_some() || clear_custom_wallpaper, args.studio.is_some());
-    commit_preferences(
-        paths,
-        None,
-        |current| {
-            let mut next = current.cloned().unwrap_or_default();
-            if let Some(theme) = args.theme {
-                next.theme = theme;
-            }
-            if let Some(wallpaper) = args.wallpaper {
-                next.wallpaper = wallpaper;
-            }
-            if let Some(studio) = args.studio {
-                next.studio = studio;
-            }
-            if let Some(reduced_motion) = args.reduced_motion {
-                next.reduced_motion = reduced_motion;
-            }
-            (next, theme_sync, clear_custom_wallpaper)
-        },
-        motion,
-    )
+    let _lock = lock(paths)?;
+    let (current, _) = read_locked(paths)?;
+    commit_preferences(paths, current.preferences(), args, motion)
 }
 
-/// Save a complete [`AppearancePreferences`] draft with optimistic concurrency
-/// checking against `expected` (used by Studio Settings' explicit Save/Undo).
+impl AppearanceEdits {
+    /// A wallpaper-only edit keeps a built-in theme. It replaces a catalog
+    /// theme that the built-in picker cannot represent.
+    pub fn targets_theme(self, initial: &AppearanceRevision, latest: &AppearanceRevision) -> bool {
+        self.theme
+            || (self.wallpaper
+                && [initial, latest]
+                    .iter()
+                    .any(|rev| rev.theme_id() != rev.preferences().theme.theme_id()))
+    }
+}
+
+/// Merge a draft against its starting revision. An explicit choice can
+/// replace a catalog entry even if the schema-1 preference does not change.
 pub fn save_checked(
     paths: &AppearancePaths,
     draft: &AppearancePreferences,
-    expected: &Option<AppearancePreferences>,
-    selection: BuiltinSelection,
+    expected: &AppearanceRevision,
+    selection: AppearanceEdits,
     motion: &(impl Motion + ?Sized),
-) -> Result<SaveResult, ActionError> {
+) -> Result<SaveResult, AppearanceError> {
     if draft.schema_version != APPEARANCE_SCHEMA_VERSION {
-        return Err(ActionError::invalid_input("Unsupported settings version."));
+        return Err(ActionError::invalid_input("Unsupported settings version.").into());
     }
-    commit_preferences(
-        paths,
-        Some(expected),
-        |current| {
-            let saved = current
-                .cloned()
-                .unwrap_or_else(|| AppearancePreferences::beside(&load_active_theme(paths), None));
-            let clear_wallpaper = selection == BuiltinSelection::Wallpaper || saved.wallpaper != draft.wallpaper;
-            let sync = ThemeSyncMode::for_edit(
-                clear_wallpaper || selection == BuiltinSelection::Theme || saved.theme != draft.theme,
-                saved.studio != draft.studio,
-            );
-            (draft.clone(), sync, clear_wallpaper)
-        },
-        motion,
-    )
+    let base = expected.preferences();
+    let selected = AppearanceEdits {
+        theme: base.theme != draft.theme || selection.theme,
+        wallpaper: base.wallpaper != draft.wallpaper || selection.wallpaper,
+        studio: base.studio != draft.studio || selection.studio,
+        reduced_motion: base.reduced_motion != draft.reduced_motion || selection.reduced_motion,
+    };
+    let changes = AppearanceSetArgs {
+        theme: selected.theme.then_some(draft.theme),
+        wallpaper: selected.wallpaper.then_some(draft.wallpaper),
+        studio: selected.studio.then_some(draft.studio),
+        reduced_motion: selected.reduced_motion.then_some(draft.reduced_motion),
+    };
+    let _lock = lock(paths)?;
+    let (current, _) = read_locked(paths)?;
+    let mut fields = Vec::new();
+    if selected.targets_theme(expected, &current) {
+        fields.push(AppearanceField::Theme);
+    }
+    if changes.wallpaper.is_some() {
+        fields.push(AppearanceField::Wallpaper);
+    }
+    if changes.studio.is_some() {
+        fields.push(AppearanceField::Studio);
+    }
+    if changes.reduced_motion.is_some() {
+        fields.push(AppearanceField::ReducedMotion);
+    }
+    expected.check(&current, &fields)?;
+    Ok(commit_preferences(paths, current.preferences(), &changes, motion)?)
 }
 
 fn current_theme_is_up_to_date(current_theme_path: &Path, appearance_path: &Path) -> bool {
@@ -152,29 +153,26 @@ fn current_theme_is_up_to_date(current_theme_path: &Path, appearance_path: &Path
     }
 }
 
-fn commit_preferences<F>(
+fn commit_preferences(
     paths: &AppearancePaths,
-    expected: Option<&Option<AppearancePreferences>>,
-    build_next: F,
+    current: &AppearancePreferences,
+    changes: &AppearanceSetArgs,
     motion: &(impl Motion + ?Sized),
-) -> Result<SaveResult, ActionError>
-where
-    F: FnOnce(Option<&AppearancePreferences>) -> (AppearancePreferences, ThemeSyncMode, bool),
-{
+) -> Result<SaveResult, ActionError> {
     let parent = paths.config_dir();
     let appearance_path = paths.appearance_path();
-    let _lock = settings_store::open_and_acquire_lock(&APPEARANCE_SPEC, parent, &parent.join("appearance.lock"))?;
-
-    let current = load_preferences(paths)?;
-    if let Some(expected) = expected
-        && &current != expected
-    {
-        return Err(ActionError::conflict(
-            "Preferences changed in another window. Use Reload saved, then make your changes again.",
-        ));
-    }
-
-    let (draft, theme_sync, clear_custom_wallpaper) = build_next(current.as_ref());
+    let clear_custom_wallpaper = changes.wallpaper.is_some();
+    let theme_sync = ThemeSyncMode::for_edit(
+        changes.theme.is_some() || clear_custom_wallpaper,
+        changes.studio.is_some(),
+    );
+    let draft = AppearancePreferences {
+        theme: changes.theme.unwrap_or(current.theme),
+        wallpaper: changes.wallpaper.unwrap_or(current.wallpaper),
+        studio: changes.studio.unwrap_or(current.studio),
+        reduced_motion: changes.reduced_motion.unwrap_or(current.reduced_motion),
+        schema_version: APPEARANCE_SCHEMA_VERSION,
+    };
 
     // Snapshot before writing `appearance.json` so mtime freshness reflects pre-save state.
     let theme_store = paths.theme_store();
@@ -187,10 +185,6 @@ where
     } else {
         None
     };
-
-    if draft.schema_version != APPEARANCE_SCHEMA_VERSION {
-        return Err(ActionError::invalid_input("Unsupported settings version."));
-    }
 
     let previous = motion.reduced().map_err(ActionError::unavailable)?;
     settings_store::commit_staged_json(
@@ -218,21 +212,13 @@ where
         },
     )?;
 
-    let mut custom_wallpaper_warning = None;
-    if clear_custom_wallpaper {
-        let wallpaper_path = paths.custom_wallpaper_path();
-        match fs::remove_file(&wallpaper_path) {
-            Ok(()) => {
-                let _ = crowbar_fs::sync_parent_dir(&appearance_path);
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                custom_wallpaper_warning = Some(format!(
-                    "Appearance saved, but the custom wallpaper could not be cleared: {error}."
-                ));
-            }
-        }
-    }
+    let custom_wallpaper_warning = if clear_custom_wallpaper {
+        super::pictures::publish(paths, None)
+            .err()
+            .map(|e| format!("Appearance saved. {e}"))
+    } else {
+        None
+    };
 
     let (active_theme, theme_sync_warning) = if theme_sync == ThemeSyncMode::SkipIfPresent && current_theme_up_to_date {
         match preserve_current_theme_mtime(&theme_store.current_theme_path(), &appearance_path) {
@@ -258,10 +244,10 @@ where
             ),
         }
     };
-    let custom_wallpaper = paths.custom_wallpaper_path().is_file();
-
+    let (revision, _) = read_locked(paths)?;
     Ok(SaveResult {
-        appearance: Appearance::from_preferences(&draft, custom_wallpaper),
+        appearance: revision.legacy_appearance(),
+        revision,
         active_theme,
         custom_wallpaper_warning,
         theme_sync_warning,
