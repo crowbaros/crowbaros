@@ -134,6 +134,34 @@ fn a_late_frame_cannot_replace_the_latest_selection_even_when_switching_back() {
 }
 
 #[test]
+fn same_named_studies_are_distinct_on_disk_and_in_a_new_shell_session() {
+    let temp = tempfile::tempdir().unwrap();
+    let directory = temp.path().join("cache");
+    let size = pixels(128, 72);
+    let render = |family: &str| {
+        let art = OriginalArtwork {
+            family: family.into(),
+            file: "fold.webp".into(),
+            theme_id: family.into(),
+        };
+        let mut state = Native {
+            directory: Some(directory.clone()),
+            ..Default::default()
+        };
+        state.sync(Some(&art), [size]);
+        let job = state.start().unwrap();
+        assert_eq!(state.finish(job.draw()), Some(size));
+        state.image(size).unwrap().as_bytes(0).unwrap().to_vec()
+    };
+    let graphite = render("graphite");
+    let afterglow = render("afterglow");
+    assert_ne!(graphite, afterglow);
+    assert_eq!(std::fs::read_dir(&directory).unwrap().count(), 2);
+    assert_eq!(render("afterglow"), afterglow);
+    assert_eq!(render("graphite"), graphite);
+}
+
+#[test]
 fn a_native_frame_above_the_photo_limit_reaches_gpui_without_resizing() {
     let temp = tempfile::tempdir().unwrap();
     let mut state = Native {

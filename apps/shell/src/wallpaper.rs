@@ -70,6 +70,12 @@ fn fetch(
     if actual != info {
         bail!("Wallpaper changed during transfer");
     }
+    let original = original.filter(|art| {
+        actual.origin == wallpaper::Origin::Bundled
+            && art.theme_id.len() <= 64
+            && crowbar_theme::validate_slug(&art.theme_id).is_ok()
+            && crowbar_theme::procedural::supports(&art.family, &art.file)
+    });
     Ok(Update::Changed(Some(CustomWallpaper {
         info: actual,
         original,
@@ -180,6 +186,49 @@ mod tests {
                 wallpaper::Origin::Personal | wallpaper::Origin::Ambiguous => wallpaper::Origin::Bundled,
             };
             assert!(load(mismatched).is_err(), "{}", case.name);
+        }
+    }
+
+    #[test]
+    fn an_unusable_original_hint_never_displaces_the_bounded_picture() {
+        let art = OriginalArtwork {
+            family: "ember".into(),
+            theme_id: "ember".into(),
+            file: "open-vein.webp".into(),
+        };
+        for (origin, hint, expected) in [
+            (wallpaper::Origin::Bundled, art.clone(), Some(art.clone())),
+            (wallpaper::Origin::Personal, art.clone(), None),
+            (wallpaper::Origin::Ambiguous, art.clone(), None),
+            (
+                wallpaper::Origin::Bundled,
+                OriginalArtwork {
+                    theme_id: "a".repeat(65),
+                    ..art.clone()
+                },
+                None,
+            ),
+            (
+                wallpaper::Origin::Bundled,
+                OriginalArtwork {
+                    file: "unknown.webp".into(),
+                    ..art
+                },
+                None,
+            ),
+        ] {
+            let bytes = origin.encode(1, 1, [7; 16], &[12, 34, 56, 255]).unwrap();
+            let (info, _) = wallpaper::decode(&bytes).unwrap();
+            let Update::Changed(Some(loaded)) = fetch(
+                None,
+                || Ok(Some(info.clone())),
+                |_| Ok((STANDARD.encode(&bytes), Some(hint.clone()))),
+            )
+            .unwrap() else {
+                panic!("Missing picture")
+            };
+            assert_eq!(loaded.original, expected);
+            assert_eq!(loaded.rgba, [12, 34, 56, 255]);
         }
     }
 
