@@ -147,7 +147,7 @@ Keep these numbers stable when updating status.
 | **Q2** | A task can be research, writing, troubleshooting or desktop work. It needs no project or Git repository. | **Partial** · Lever accepts review assignments. Start general work with read-only research in a plain thread. [B6] [L07] [L28] [L31] |
 | **Q3** | Let the person choose **Only when I ask**, **Ask before delegating** or **Whenever useful**. Default to **Whenever useful**. | **In use** · [Lever Settings](../../apps/lever-settings/README.md#pages-and-live-sync) controls the preference. Harness checks still apply. The bridge asks the person when a stricter preference requires it. [B2] [C2] |
 | **Q4** | Keep attached work under its parent. Let the person make a child independent without losing its history. | **Partial** · Search can find a child. Promotion still needs to transfer control of the branch. [C4] [L09] |
-| **Q5** | Show purpose, elapsed time, progress and requests on the turn that asked. A waiting request above the composer opens the right child. | **In use** · The child has its own composer and Stop. Open it to inspect, answer or steer. A graphical walkthrough remains open. [C4] [C5] [L11] |
+| **Q5** | Show purpose, elapsed time, progress and requests on the turn that asked. Choose **Waiting for you** above the parent conversation to open the child that asked. | **In use** · The child has its own composer and Stop. Open it to inspect, answer or steer. A graphical walkthrough remains open. [C4] [C5] [L11] |
 | **Q6** | Let a capable harness use its native workers for concurrent edits within its permissions. Allow separate Lever children to edit only when their assignments permit it. | **Partial** · The drawer can show [Swarm workers](antigravity-worker-rows-2026-12-12.md). Lever’s own review children stay read-only. [B6] [L31] |
 
 ### Q7 to Q13. Who can take a task
@@ -211,7 +211,7 @@ Keep these numbers stable when updating status.
 | **Q41** | Use the mark to communicate progress without opening the drawer. Offer a brief summary on hover or by keyboard and go straight to the chosen request. | **Partial** · The mark and parent row show activity. Direct navigation from a summary still needs work. [C4] [L23] |
 | **Q42** | Keep one answer in the parent. Identify agreement, dissent, missing evidence, decisions and next steps. Keep each source accessible. | **In use** · The skill asks for citations to the assigned turns. The scripted trials verify delivery. A live assessment remains open. [C1] [C6] [L06] |
 | **Q43** | Offer meaningful drawer operations through ordinary language, with the same permissions and protected asks. | **Partial** · The bridge supports review operations. Apply the same rule to each new control, including teams, group Stop and workspace visits. [C2] [L13] [L20] [L29] |
-| **Q44** | Use progressive disclosure throughout. Start with a conversation. Keep the details and control close to the task, with no separate advanced mode or required setup. | **Rule** · A first-time user can ask for help without setting up a team. Test new controls with that path and with an experienced user’s explicit choices. [C4] [C5] [L11] [L22] |
+| **Q44** | Use progressive disclosure throughout. Start with a conversation. Keep the details and control close to the task, with no separate advanced mode or required setup. | **Rule** · Test new controls both when someone asks for help for the first time and when they choose every team member explicitly. [C4] [C5] [L11] [L22] |
 
 ### Q45 to Q52. Limits, trust and recovery
 
@@ -237,7 +237,7 @@ Keep these numbers stable when updating status.
 | **Q57** | Allow automatic integration only within the assignment and permissions, with a recovery point, reversible effects and no unresolved conflicts. | **Planned** · Check the combined result. Escalate conflicts and protected acts. Always wait for the person’s selection when they requested alternatives. [L35] |
 | **Q58** | Reverse only the work attributable to the selection. Preserve intervening edits by the person and other threads. | **Planned** · When contributions cannot be separated, show the conflict before making changes. [L36] |
 | **Q59** | Preview undo for an individual change, turn, task, group or thread. Show what goes, what stays and what cannot be reversed. | **Planned** · Recheck a preview against later edits. Let the person recover the undo itself where practical. [L36] [L37] |
-| **Q60** | Identify known irreversible effects before acting, obtain required approval and keep those limits visible in history and recovery. | **Planned** · Restoring files cannot retract a message, a submission to a Model or a purchase. [L12] [L35] [L36] [L39] |
+| **Q60** | Identify known irreversible effects before acting. Wait for the person’s yes where required. Keep those limits visible in history and recovery. | **Planned** · Restoring files cannot retract a message, a submission to a Model or a purchase. [L12] [L35] [L36] [L39] |
 | **Q61** | Reclaim disposable copies only after safe integration or explicit discard. Keep unique work. Show storage, retention and cleanup choices in Lever Settings. | **Planned** · Test dirty and unpushed work, ordinary folders and interrupted cleanup. [L38] |
 
 ### Q62 to Q65. How to deliver the work

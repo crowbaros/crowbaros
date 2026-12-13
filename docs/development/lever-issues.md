@@ -55,8 +55,8 @@ assignment from the turn that asked to the answer that came back.
 [#1048](https://github.com/crowbaros/crowbaros/issues/1048) · **Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
 
 Verify the effective folder, Model, effort and tool restrictions of a Claude
-Code session before sending a brief or follow-up. A permission mode alone
-cannot qualify the session.
+Code session before sending a brief or follow-up. A mode alone cannot
+qualify the session.
 
 - From a Full access parent, read a fixture and show that a write, access
   request, external tool and native helper cannot widen access.
@@ -205,8 +205,9 @@ live provider trial.
 
 - Inspect a mixed group on narrow, wide and popped-out surfaces. Confirm
   purpose, harness icon, Model, effort, access when known, time, progress,
-  folding, earlier pages, a waiting child, drafts, reading position and
-  keyboard focus.
+  folding, earlier pages, drafts, reading position and keyboard focus.
+  Choose **Waiting for you** above the parent conversation and verify
+  that it opens the child that asked, including in the side-by-side view.
 - Close, reopen and reconnect with an unfinished answer. Stop one child, then
   the parent. Save sanitized evidence for the exact main commit, naming what
   the check did not cover.
@@ -626,19 +627,23 @@ with the project copy facility in [#737](https://github.com/crowbaros/crowbaros/
 [#1086](https://github.com/crowbaros/crowbaros/issues/1086) · **Needs** [L33](#l33-choose-shared-work-or-a-copy-for-each-assignment), [System copies](#os-prerequisites) · [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Use a system copy for a system experiment. Inside the copy the Agent can act
-as root without an ask. Applying a selection to the real machine requires the
-person’s protected approval.
+as root without an ask. Wait for the person’s yes to the protected ask
+before applying the selection to the real machine.
 
-- Try a change inside a disposable system copy. Refuse the real-system ask
-  and verify the original is unchanged. Verify an accepted selection applies
-  only the approved effects.
+- Try a change inside a disposable system copy. Refuse the ask and verify
+  the original is unchanged. Repeat with a yes and verify that only the
+  changes shown in the ask reach the real machine.
 - Handle failure, unavailable isolation and a stale selection without falling
   back to the real system. Identify consequences a copy cannot reverse.
 
 ## 8. Working across machines
 
 Send a task to a paired machine. A lost connection must leave a single owner
-and a way to find out what happened.
+and a way to find out what happened. When the Agent’s home is shared,
+check that [roles](#l19-use-a-saved-role-with-different-models) and
+[teams](#l20-assemble-and-reuse-a-team-by-name) travel between paired
+machines while their execution history stays local. A single remote
+task needs no saved team.
 
 ### L40. Give one task to a paired machine
 

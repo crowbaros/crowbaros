@@ -731,8 +731,8 @@ from what [Lever supports today](../lever/README.md#review).
   the task origins and the authority to stop attached work with the
   thread. Verify the destination session, folder and access before
   disclosing results. A failed move cannot transfer a confirmation.
-  A request relayed by another thread keeps its origin. The relay cannot
-  supply the person's approval.
+  A request relayed by another thread keeps its origin. The thread that
+  relays it cannot answer for the person.
 - **The record determines delivery.** Lever commits the task and child
   turn together before sending a prompt. It commits the claim on the
   results and the parent's return turn together. A return turn has its
