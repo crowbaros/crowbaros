@@ -506,7 +506,9 @@ impl Service {
             let parent = &target.parent;
             if started.contains(parent)
                 || self.recorded().return_waits_for_work(parent)
-                || self.thread_harness(parent).is_some_and(|h| h.has_pending_events())
+                || self
+                    .thread_harness(parent)
+                    .is_some_and(crate::harness::Harness::has_pending_events)
                 || !self.free_for_machine_turn(parent)
             {
                 self.record().keep_return(target, false);
