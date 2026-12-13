@@ -78,3 +78,90 @@ impl<T: Clone> Field<T> {
         }
     }
 }
+
+/// A 24-bit sRGB accent serialized as a six-digit hex color.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(transparent)]
+pub struct Accent(#[serde(with = "crate::color::hex_rgb")] u32);
+
+impl std::str::FromStr for Accent {
+    type Err = String;
+
+    fn from_str(text: &str) -> Result<Self, Self::Err> {
+        crate::parse_hex(text).map(Self)
+    }
+}
+
+impl std::fmt::Display for Accent {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&crate::hex(self.0))
+    }
+}
+
+impl Accent {
+    pub fn rgb(self) -> u32 {
+        self.0
+    }
+
+    fn readable(self, colors: &crate::ThemeColors) -> Self {
+        let surfaces = [colors.canvas, colors.surface, colors.surface_elevated];
+        let contrast = |ink| {
+            surfaces
+                .into_iter()
+                .map(|bg| crate::contrast_ratio(ink, bg))
+                .fold(21., f64::min)
+        };
+        if contrast(self.0) >= 4.5 {
+            return self;
+        }
+        let candidate = surfaces
+            .into_iter()
+            .map(|bg| crate::ensure_contrast(self.0, bg, 4.5))
+            .find(|ink| contrast(*ink) >= 4.5)
+            .unwrap_or_else(|| if contrast(0) > contrast(0xffffff) { 0 } else { 0xffffff });
+        Self(candidate)
+    }
+}
+
+/// The selected design's adjustment and the independent cross-theme lock.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Accents {
+    pub adjustment: Option<Accent>,
+    pub locked: Option<Accent>,
+}
+
+impl Accents {
+    pub fn resolve(self, colors: &crate::ThemeColors, studio: bool) -> Resolved<Accent> {
+        let mut field = Field {
+            locked: self.locked,
+            adjustment: self.adjustment,
+            author: Some(Accent(colors.accent)),
+            studio: studio.then(|| Accent(crate::ThemeColors::studio_neutral().accent)),
+            ..Field::default()
+        };
+        let default = Accent(colors.accent);
+        let resolved = field.resolve(default);
+        if !matches!(resolved.source, Source::Locked | Source::Adjustment) {
+            return resolved;
+        }
+        let fill = resolved.choice.readable(colors);
+        if fill == resolved.choice {
+            return resolved;
+        }
+        field.accessibility = Some(fill);
+        field.resolve(default)
+    }
+
+    pub fn colors(self, colors: &crate::ThemeColors, studio: bool) -> crate::ThemeColors {
+        if studio {
+            return crate::ThemeColors::studio_neutral();
+        }
+        let mut result = colors.clone();
+        if self != Self::default() {
+            result.accent = self.resolve(colors, false).value.rgb();
+            result.on_accent = crate::ensure_contrast(colors.on_accent, result.accent, 4.5);
+        }
+        result
+    }
+}
