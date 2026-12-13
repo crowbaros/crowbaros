@@ -338,6 +338,33 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
         close_active_popover(&model, cx);
         return;
     }
+    show(model, None, cx);
+}
+
+pub(crate) fn open_backgrounds(model: Entity<Model>, cx: &mut App) {
+    let m = model.read(cx);
+    let initial = if m.wallpaper_info.as_ref().is_some_and(|info| info.origin.pinned()) {
+        Some(SwitcherControl::Follow)
+    } else {
+        m.themes.as_ref().and_then(|catalog| {
+            let active = catalog
+                .themes
+                .iter()
+                .find(|theme| catalog.active_in_catalog && theme.id == catalog.active.theme_id)?;
+            let selected = active
+                .backgrounds
+                .iter()
+                .find(|name| Some(*name) == catalog.active.background.as_ref());
+            selected
+                .or_else(|| active.backgrounds.first())
+                .cloned()
+                .map(SwitcherControl::Background)
+        })
+    };
+    show(model, initial, cx);
+}
+
+fn show(model: Entity<Model>, initial: Option<SwitcherControl>, cx: &mut App) {
     close_active_popover(&model, cx);
     let shared = model.clone();
     match cx.open_window(
@@ -352,13 +379,15 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
         ),
         move |w, cx| {
             let focus = cx.focus_handle();
-            w.focus(&focus, cx);
+            let mut controls = FocusPool::new();
+            let target = initial.map(|control| controls.handle(control, cx));
+            w.focus(target.as_ref().unwrap_or(&focus), cx);
             cx.new(|_| ThemeSwitcher {
                 model: shared,
                 focus,
                 busy: false,
                 message: None,
-                controls: FocusPool::new(),
+                controls,
             })
         },
     ) {

@@ -77,6 +77,12 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::Picker(kind) => clipboard_picker::toggle(model.clone(), kind, cx),
             Event::Screenshot => screenshot::start(model, cx),
+            Event::ThemeSwitcher => appearance::toggle_theme_switcher(model.clone(), cx),
+            Event::BackgroundSwitcher => appearance::switcher::open_backgrounds(model.clone(), cx),
+            Event::AppearanceSettings => {
+                close_active_popover(model, cx);
+                model::launch_app(model, "com.crowbaros.StudioSettings.desktop", cx);
+            }
             Event::ResetAppearance => {
                 close_active_popover(model, cx);
                 let current = model.read(cx);

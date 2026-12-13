@@ -4,10 +4,20 @@ use crate::{
     State,
     model::{human_holds::HumanInput, shares::InputSource},
     seat::{
-        ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_C, KEY_DOWN, KEY_ESC, KEY_F, KEY_L, KEY_LEFT, KEY_M, KEY_PRINT,
-        KEY_Q, KEY_R, KEY_RIGHT, KEY_S, KEY_SPACE, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER, media_key_event,
+        ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_A, KEY_B, KEY_C, KEY_DOWN, KEY_ESC, KEY_F, KEY_L, KEY_LEFT, KEY_M,
+        KEY_PRINT, KEY_Q, KEY_R, KEY_RIGHT, KEY_S, KEY_SPACE, KEY_T, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER,
+        media_key_event,
     },
 };
+
+fn appearance_shortcut(key: u32) -> Option<&'static str> {
+    match key {
+        KEY_T => Some("theme_switcher"),
+        KEY_B => Some("background_switcher"),
+        KEY_A => Some("appearance_settings"),
+        _ => None,
+    }
+}
 
 impl State {
     /// Every key from every backend enters here: the evdev code, whether it
@@ -92,6 +102,18 @@ impl State {
                 return;
             }
             self.seat.withhold_key(key);
+            return;
+        }
+        if pressed
+            && held(&SUPER)
+            && held(&SHIFT)
+            && !held(&CTRL)
+            && !held(&ALT)
+            && let Some(event) = appearance_shortcut(key)
+        {
+            if self.seat.withhold_key(key) && !self.locked() && !self.ask_live() {
+                self.control_event(event);
+            }
             return;
         }
         if pressed && key == KEY_R && held(&SUPER) && held(&CTRL) && held(&SHIFT) && !held(&ALT) {

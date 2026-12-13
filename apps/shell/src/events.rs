@@ -6,6 +6,9 @@ pub(crate) enum Event {
     Toggle,
     /// The person pressed Super+Enter for their default terminal.
     Terminal,
+    ThemeSwitcher,
+    BackgroundSwitcher,
+    AppearanceSettings,
     ResetAppearance,
     Screenshot,
     Picker(crate::compositor::Kind),
@@ -101,6 +104,9 @@ impl From<crate::compositor::Event> for Event {
         match event {
             Told::Toggle => Event::Toggle,
             Told::Terminal => Event::Terminal,
+            Told::ThemeSwitcher => Event::ThemeSwitcher,
+            Told::BackgroundSwitcher => Event::BackgroundSwitcher,
+            Told::AppearanceSettings => Event::AppearanceSettings,
             Told::ResetAppearance => Event::ResetAppearance,
             Told::Screenshot => Event::Screenshot,
             Told::Picker(kind) => Event::Picker(kind),
