@@ -179,6 +179,7 @@ pub(crate) fn fallback(reduced_motion: bool, catalog: Option<&ThemeCatalog>) -> 
             trial_sequence: None,
             wallpaper: None,
             catalog: ThemeCatalog {
+                active_in_catalog: false,
                 active,
                 shipped_backgrounds: vec![preferences.wallpaper.background_filename().to_owned()],
                 original_family: None,

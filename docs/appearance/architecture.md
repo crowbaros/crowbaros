@@ -252,6 +252,12 @@ outstanding frame command, the shell sends Nullkeel Dark's frame and
 canvas colors before waiting for the launcher. If Fulcrum refuses them,
 the shell retries once.
 
+The launcher checks the saved design against the catalog, including
+its origin and unmasked palette. The switcher marks a design and
+offers its background controls only on a match. Choosing a picture
+rechecks the design without applying a theme, even if a personal copy
+appears between opening the switcher and choosing the picture.
+
 When a reset fails, the launcher reports the saved revision it can
 verify at refusal. The shell keeps the embedded appearance through that
 revision. If the launcher is unreachable or cannot verify the record,

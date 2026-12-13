@@ -194,8 +194,8 @@ save, Restore or Undo keeps that number and the pause on automation.
 
 Displaying the reset revision needs no catalog lookup. The person can
 choose another wallpaper immediately. That edit checks that the catalog
-still has the saved design. If a personal theme shadows Nullkeel Dark,
-choose a design explicitly before changing its wallpaper.
+still lists the saved design and wallpaper. If a personal theme shadows
+Nullkeel Dark, choose a design explicitly before changing its wallpaper.
 
 If an older pinned record is missing or damaged, the page containing it
 reports its revision and stops. Other pages, Undo and Restore of healthy

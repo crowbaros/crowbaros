@@ -233,6 +233,8 @@ pub enum Request {
         )]
         background: Option<String>,
     },
+    /// Choose a named background only while this design is in use. Replies with [`ThemeApplied`].
+    SetBackground { id: String, background: String },
     /// Use the next background of the theme in use. Replies with [`ThemeApplied`].
     CycleBackground {},
     /// Restore the embedded appearance. A save returns [`ThemeApplied`], a failed write [`ResetRefusal`].
@@ -542,6 +544,9 @@ pub struct ResetRefusal {
 pub struct Themes<Active, Theme> {
     /// The theme in use, with no path to its background.
     pub active: Active,
+    /// Whether the catalog matches the active design, including its origin and unmasked colors.
+    #[serde(default)]
+    pub active_in_catalog: bool,
     /// The installed themes, built-in ones first.
     pub themes: Vec<Theme>,
     /// Background names in the active theme that resolve to the shell's own artwork.
@@ -986,7 +991,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 31;
+    const REQUEST_VARIANTS: usize = 32;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1020,6 +1025,7 @@ mod tests {
             Request::Power { .. } => 28,
             Request::ThemeTrial { .. } => 29,
             Request::ResetAppearance {} => 30,
+            Request::SetBackground { .. } => 31,
             Request::OpenTerminal {} => 0,
         }
     }
@@ -1048,6 +1054,13 @@ mod tests {
                     background: Some("nightwatch.png".into()),
                 },
                 json!({"op": "apply_theme", "id": "dark", "background": "nightwatch.png"}),
+            ),
+            (
+                Request::SetBackground {
+                    id: "dark".into(),
+                    background: "nightwatch.png".into(),
+                },
+                json!({"op": "set_background", "id": "dark", "background":"nightwatch.png"}),
             ),
             (Request::CycleBackground {}, json!({"op": "cycle_background"})),
             (Request::ResetAppearance {}, json!({"op": "reset_appearance"})),
@@ -1772,6 +1785,7 @@ mod tests {
                     preferences: json!({"theme":"dark"}),
                     catalog: Themes {
                         active: json!({"theme_id": "nord", "background_path": null}),
+                        active_in_catalog: true,
                         themes: vec![json!({"id": "nord"}), json!({"id": "fixture"})],
                         shipped_backgrounds: vec![],
                         original_family: None,
@@ -1784,6 +1798,7 @@ mod tests {
                     "preferences": {"theme":"dark"},
                     "wallpaper": {"revision": REVISION, "width": 2, "height": 1},
                     "active": {"theme_id": "nord", "background_path": null},
+                    "active_in_catalog": true,
                     "themes": [{"id": "nord"}, {"id": "fixture"}],
                 }),
             ),
@@ -1955,6 +1970,7 @@ mod tests {
                 preferences: json!({"theme": "dark"}),
                 catalog: Themes {
                     active: json!({"theme_id": "nord"}),
+                    active_in_catalog: true,
                     themes: vec![json!({"id": "nord"})],
                     shipped_backgrounds: vec!["signal-feather.png".into()],
                     original_family: Some("ember".into()),

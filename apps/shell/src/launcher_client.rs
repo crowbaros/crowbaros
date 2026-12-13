@@ -330,6 +330,17 @@ impl LauncherClient {
         .map(|saved| saved.notice)
     }
 
+    pub(crate) fn set_background(&self, id: &str, background: &str) -> Result<Option<String>> {
+        self.theme_applied(
+            &Request::SetBackground {
+                id: id.to_owned(),
+                background: background.to_owned(),
+            },
+            Some(id),
+        )
+        .map(|saved| saved.notice)
+    }
+
     /// Cycles to the next background of the active theme.
     pub(crate) fn cycle_background(&self) -> Result<Option<String>> {
         self.theme_applied(&Request::CycleBackground {}, None)
@@ -600,6 +611,10 @@ mod tests {
                     json!({"ok":true,"theme_id":"dark","revision":2}),
                 ),
                 (
+                    json!({"op":"set_background","id":"dark","background":"nightwatch.png"}),
+                    json!({"ok":true,"theme_id":"dark","revision":3}),
+                ),
+                (
                     json!({"op":"cycle_background"}),
                     json!({"ok":true,"theme_id":"dark","revision":3,"notice":"Theme applied. Check Foot settings."}),
                 ),
@@ -628,6 +643,7 @@ mod tests {
         let client = LauncherClient::with_socket(path);
         assert_eq!(client.apply_theme("dark", None).unwrap(), None);
         assert_eq!(client.apply_theme("dark", Some("nightwatch.png")).unwrap(), None);
+        assert_eq!(client.set_background("dark", "nightwatch.png").unwrap(), None);
         assert_eq!(
             client.cycle_background().unwrap().as_deref(),
             Some("Theme applied. Check Foot settings.")
@@ -1327,6 +1343,7 @@ mod tests {
         assert_eq!(
             told(client.appearance().map(|s| s.catalog)),
             Ok(ThemeCatalog {
+                active_in_catalog: false,
                 active,
                 themes: vec![crowbar_theme::Theme { builtin: false, ..nord }],
                 shipped_backgrounds: Vec::new(),
@@ -1532,6 +1549,7 @@ mod tests {
             revision: 0,
             preferences: Preferences::default(),
             catalog: ThemeCatalog {
+                active_in_catalog: true,
                 active,
                 themes: store.list_themes(),
                 shipped_backgrounds: Vec::new(),

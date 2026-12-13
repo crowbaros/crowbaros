@@ -283,6 +283,7 @@ fn appearance_in(store: &ThemeStore, uid: u32, trial: Overlay) -> Result<Snapsho
         preferences,
         catalog: Themes {
             active,
+            active_in_catalog: selected.is_some(),
             themes: Vec::new(),
             shipped_backgrounds,
             original_family,
@@ -343,6 +344,16 @@ pub(super) fn apply_theme(person: &Account, id: &str, background: Option<&str>) 
         crowbar_theme::validate_filename(background).map_err(|_| "Invalid background filename.")?;
     }
     theme_applied(crowbar_actions::appearance::apply_theme_result(
+        &appearance_paths(person),
+        id,
+        background,
+    ))
+}
+
+pub(super) fn set_background(person: &Account, id: &str, background: &str) -> Result<Value, String> {
+    crowbar_theme::validate_slug(id).map_err(|_| "Invalid theme ID.")?;
+    crowbar_theme::validate_filename(background).map_err(|_| "Invalid background filename.")?;
+    theme_applied(crowbar_actions::appearance::set_background_for(
         &appearance_paths(person),
         id,
         background,

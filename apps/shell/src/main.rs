@@ -758,6 +758,7 @@ mod tests {
                 revision: 1,
                 preferences: updated.clone(),
                 catalog: theme::ThemeCatalog {
+                    active_in_catalog: false,
                     active: crowbar_theme::ActiveTheme::from_theme(updated.theme.builtin(), false, None),
                     themes: Vec::new(),
                     shipped_backgrounds: Vec::new(),

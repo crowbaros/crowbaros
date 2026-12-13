@@ -269,6 +269,7 @@ impl Delivery {
                 saved.preferences.reduced_motion = motion;
                 saved.catalog.active =
                     crowbar_theme::ActiveTheme::from_theme(saved.preferences.theme.builtin(), studio, None);
+                saved.catalog.active_in_catalog = false;
                 saved.catalog.original_family = None;
                 saved.catalog.shipped_backgrounds.clear();
                 saved.wallpaper = None;

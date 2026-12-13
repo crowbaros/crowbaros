@@ -85,6 +85,10 @@ impl Desktop {
     }
 
     fn shell(&self, request: Request) -> Stream {
+        self.shell_line(serde_json::to_value(request).unwrap())
+    }
+
+    fn shell_line(&self, request: Value) -> Stream {
         let (mut client, server) = pair();
         let shell = self.shell.clone();
         std::thread::spawn(move || shell.serve_shell_connection(server, Path::new("/no-picker"), &mut SystemRunner));
@@ -489,6 +493,38 @@ fn recovery_refresh_reports_the_saved_revision_even_when_the_lock_state_is_uncha
 }
 
 #[test]
+fn recovery_rechecks_the_design_before_a_named_shell_background_edit() {
+    let d = Desktop::new();
+    let store = d.home.store();
+    let choose = || {
+        next(&mut d.shell_line(serde_json::json!({
+            "op":"set_background","id":"nullkeel-dark","background":"nightwatch.png"
+        })))
+    };
+    assert_eq!(next(&mut d.shell(Request::ResetAppearance {}))["revision"], 1);
+    assert_eq!(choose()["revision"], 2);
+    assert_eq!(d.snapshot()["active"]["background"], "nightwatch.png");
+    assert_eq!(next(&mut d.shell(Request::ResetAppearance {}))["revision"], 3);
+    assert_eq!(d.snapshot()["active_in_catalog"], true);
+    let theme = crowbar_theme::builtin::nullkeel_dark();
+    let folder = store.user_themes_dir().join(&theme.id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+    assert!(!store.get_theme(&theme.id).unwrap().builtin);
+    assert_eq!(d.snapshot()["active_in_catalog"], false);
+    assert_eq!(choose()["ok"], false);
+    assert_eq!(d.snapshot()["revision"], 3);
+    assert_eq!(d.snapshot()["active"]["background"], "signal-feather.png");
+    assert!(!appearance::get(&d.paths()).unwrap().personal_theme);
+    appearance::apply_theme_result(&d.paths(), "harbor", None).unwrap();
+    let foreign = next(&mut d.shell_line(serde_json::json!({
+        "op":"set_background","id":"nullkeel-dark","background":"west.png"
+    })));
+    assert_eq!(foreign["ok"], false);
+    assert_eq!(d.snapshot()["revision"], 4);
+}
+
+#[test]
 fn recovery_allows_a_new_wallpaper_from_the_shell() {
     let d = Desktop::new();
     assert_eq!(next(&mut d.shell(Request::ResetAppearance {}))["revision"], 1);
@@ -517,6 +553,7 @@ fn recovery_marks_the_embedded_background_even_when_a_personal_theme_shadows_dar
     let saved = appearance::get(&d.paths()).unwrap();
     let snapshot = d.snapshot();
     assert_eq!(snapshot["active"]["theme_name"], "Nullkeel Dark");
+    assert_eq!(snapshot["active_in_catalog"], false);
     assert_eq!(saved.selected_background.as_deref(), Some("signal-feather.png"));
     assert_eq!(
         snapshot["shipped_backgrounds"],

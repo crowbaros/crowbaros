@@ -596,6 +596,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             &[
                 "crowbar_actions::appearance::apply_theme_result",
                 "crowbar_actions::appearance::cycle_background_result",
+                "crowbar_actions::appearance::set_background_for",
             ],
         )],
         forbidden_writes: &[],

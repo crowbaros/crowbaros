@@ -29,6 +29,7 @@ fn only_a_matching_bundled_revision_outside_studio_mode_can_select_a_painter() {
     active.background = Some(art.file.clone());
     active.background_revision = Some(revision.clone());
     let mut catalog = ThemeCatalog {
+        active_in_catalog: false,
         active,
         themes: Vec::new(),
         shipped_backgrounds: Vec::new(),

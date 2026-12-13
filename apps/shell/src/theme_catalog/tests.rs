@@ -71,6 +71,7 @@ fn choice(revision: u64, theme: Theme) -> Appearance {
             ..Preferences::default()
         },
         catalog: ThemeCatalog {
+            active_in_catalog: false,
             active: crowbar_theme::ActiveTheme::from_theme(theme.builtin(), false, None),
             themes: Vec::new(),
             shipped_backgrounds: Vec::new(),

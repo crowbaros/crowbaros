@@ -137,13 +137,21 @@ The appearance watch and trial commands check the most recent reset
 number. An immediate status query or cancellation after a terminal
 reset cannot reuse an old preview while notification is pending.
 
-Successful `apply_theme`, `cycle_background` and `reset_appearance` replies include the
-`theme_id` and `revision` that request committed. If writing app
+Successful `apply_theme`, `set_background`, `cycle_background` and
+`reset_appearance` replies include the `theme_id` and `revision` that
+request committed. If writing app
 configuration fails after the choice commits, the successful reply
 includes a short `notice` naming the app to check. Replies omit the person's file paths.
 
 The `appearance` reply includes the active catalog ID and palette and omits
-background paths. Its optional `shipped_backgrounds`
+background paths. The launcher sets `active_in_catalog` when the catalog
+matches the active design, including its origin and colors under Studio
+Mode. A personal copy with the same ID cannot supply the recovered
+desktop's wallpaper controls. A `set_background` request names the
+design and file. The action rechecks the current design before saving
+the picture. Only `apply_theme` selects a different catalog design.
+
+The optional `shipped_backgrounds`
 lists the active theme's background names that resolve to the artwork the
 shell ships. If this list is absent the switcher leaves built-in wallpaper
 choices unmarked.

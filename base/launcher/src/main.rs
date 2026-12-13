@@ -226,6 +226,12 @@ fn dispatch(
                 .trials
                 .shell_edit(|| person_state::apply_theme(person, &id, background.as_deref()))
         }
+        Request::SetBackground { id, background } => {
+            let _guard = WriteLocks::lock(&writes.theme);
+            writes
+                .trials
+                .shell_edit(|| person_state::set_background(person, &id, &background))
+        }
         Request::CycleBackground {} => {
             let _guard = WriteLocks::lock(&writes.theme);
             writes.trials.shell_edit(|| person_state::cycle_background(person))
@@ -1457,6 +1463,7 @@ mod tests {
             json!({"op":"watch_appearance"}),
             json!({"op":"apply_theme","id":"nord"}),
             json!({"op":"cycle_background"}),
+            json!({"op":"set_background","id":"nullkeel-dark","background":"nightwatch.png"}),
         ] {
             let line = format!("{request}\n");
             assert_eq!(ask(line.as_bytes(), SHELL_UID + 1, &person).0["ok"], false);
@@ -1468,6 +1475,9 @@ mod tests {
             json!({"op":"apply_theme","id":"nord","background":"../escape.png"}),
             json!({"op":"apply_theme","id":"nord","path":"/etc/shadow"}),
             json!({"op":"cycle_background","id":"nord"}),
+            json!({"op":"set_background","id":"nullkeel-dark","background":"../escape.png"}),
+            json!({"op":"set_background","id":"../escape","background":"nightwatch.png"}),
+            json!({"op":"set_background","id":"nullkeel-dark","background":"nightwatch.png","path":"/etc/shadow"}),
         ] {
             let line = format!("{request}\n");
             let (reply, ran) = ask(line.as_bytes(), SHELL_UID, &person);
@@ -2498,7 +2508,7 @@ mod tests {
             catalog,
             json!({
                 "ok": true, "revision": saved.revision(), "preferences": saved.preferences(),
-                "active": active, "themes": themes, "wallpaper": saved.wallpaper_info()
+                "active": active, "active_in_catalog": true, "themes": themes, "wallpaper": saved.wallpaper_info()
             })
         );
         assert_eq!(

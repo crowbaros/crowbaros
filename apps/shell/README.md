@@ -918,6 +918,9 @@ with swatches, the active theme’s backgrounds, Next background, and Create
 theme… . Escape or a click outside dismisses it; Tab and Enter operate its
 controls. Theme metadata and bounded wallpaper pixels come from Base’s
 launcher as the person, without granting the shell access to their home.
+The active mark and background controls require a matching catalog
+design. A personal copy of Dark stays available as a separate choice
+after recovery. A background button can change only the picture.
 
 Scroll to **Ember** for the dark palette and Open Vein, or **Ember
 Daylight** for Ash Isle. The choice takes effect without a separate Save.
