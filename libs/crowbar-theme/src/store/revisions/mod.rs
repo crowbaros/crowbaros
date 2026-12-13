@@ -54,6 +54,7 @@ pub struct SavedAppearance {
     previous: Option<String>,
     unix_seconds: u64,
     source: ChangeSource,
+    from_agent: bool,
     before: Before,
     generation: u64,
     design: Design,
@@ -142,6 +143,7 @@ impl SavedAppearance {
             previous: None,
             unix_seconds: 0,
             source: ChangeSource::Appearance,
+            from_agent: false,
             before: Before::default(),
             generation: active.generation,
             design: Design {
@@ -405,6 +407,7 @@ fn committed(dir: &Path) -> io::Result<Option<(Head, SavedAppearance)>> {
 pub struct AppearanceLock {
     pub(super) store: ThemeStore,
     _lock: fs::File,
+    from_agent: bool,
     current: SavedAppearance,
 }
 
@@ -447,8 +450,15 @@ impl AppearanceLock {
         Ok(Self {
             store: store.clone(),
             _lock: lock,
+            from_agent: false,
             current: store.display_appearance()?,
         })
+    }
+
+    /// Label edits requested by an Agent thread without recording its identity.
+    pub fn with_agent_source(mut self, from_agent: bool) -> Self {
+        self.from_agent = from_agent;
+        self
     }
 
     pub fn current(&self) -> &SavedAppearance {
@@ -563,6 +573,7 @@ impl AppearanceLock {
             .ok_or_else(|| invalid("Appearance revision exhausted."))?;
         next.previous = previous.as_ref().map(|head| head.record.clone());
         next.source = source;
+        next.from_agent = self.from_agent;
         next.unix_seconds = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
             .map_err(io::Error::other)?

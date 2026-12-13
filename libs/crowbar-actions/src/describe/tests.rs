@@ -284,3 +284,30 @@ fn the_actions_on_windows_have_their_names() {
         &json!(["id", "app_id", "title", "workspace", "display", "focused", "minimized"])
     );
 }
+
+#[test]
+fn history_actions_describe_local_choices_and_guarded_decisions() {
+    let list = descriptor_for(ActionId::AppearanceHistory);
+    let pin = descriptor_for(ActionId::AppearancePin);
+    let restore = descriptor_for(ActionId::AppearanceRestore);
+    let undo = descriptor_for(ActionId::ThemeUndo);
+    for action in [&list, &pin, &restore, &undo] {
+        assert!(!action.needs_root);
+        assert_eq!(action.mutates, action.act != "history");
+        assert_eq!(action.input_schema["additionalProperties"], false);
+        assert_eq!(action.output_schema["additionalProperties"], false);
+    }
+    let entries = &list.output_schema["properties"]["entries"];
+    assert_eq!(entries["maxItems"], 30);
+    assert_eq!(entries["items"]["properties"]["from_agent"]["type"], "boolean");
+    assert_eq!(pin.input_schema["required"], json!(["revision"]));
+    assert_eq!(restore.input_schema["required"], json!(["revision"]));
+    assert_eq!(
+        undo.input_schema["properties"]["overlap"]["enum"],
+        json!(["keep", "replace"])
+    );
+    assert_eq!(
+        undo.output_schema["properties"]["status"]["enum"],
+        json!(["applied", "unchanged", "needs-decision"])
+    );
+}

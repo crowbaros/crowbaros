@@ -111,9 +111,12 @@ the active record back through the latest 30 committed appearances and
 includes older pins, newest first. It reports the revision, time in Unix
 seconds, operation, pin state, affected fields and choices before and after.
 The operation identifies an appearance edit, theme selection, wallpaper
-edit, restore or Undo. History stays in the person's account. It contains
-no source image paths, window contents or screenshots. Unpublished objects,
-drafts and previews never appear in this list.
+edit, restore or Undo. The `from_agent` flag records whether the action
+ran in an Agent thread. This is a display hint and grants no authority.
+History stays in the person's account. It contains no thread identifiers,
+source image paths, window contents or screenshots. Unpublished objects,
+drafts and previews never appear in this list. See the
+[history commands](../crowbar-actions/README.md#history-and-undo).
 
 `AppearanceLock::set_pinned` updates the active reference atomically
 without committing a new choice. Up to 2,048 pins fit within the 256 KiB

@@ -49,6 +49,27 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar wallpaper next [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::AppearanceHistory => format!(
+            "Usage: crowbar appearance history [--before REV] [--json]\n\
+             \x20      crowbar appearance history --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::AppearancePin => format!(
+            "Usage: crowbar appearance pin REV [--remove] [--json]\n\
+             \x20      crowbar appearance pin --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::AppearanceRestore => format!(
+            "Usage: crowbar appearance restore REV [--expected-revision N] [--json]\n\
+             \x20      crowbar appearance restore --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::ThemeUndo => format!(
+            "Usage: crowbar theme undo [REV] [--expected-revision N] [--json]\n\
+             \x20      crowbar theme undo REV --overlap keep|replace --expected-revision N [--json]\n\
+             \x20      crowbar theme undo --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::ThemeValidate => format!(
             "Usage: crowbar theme validate <path> [--parent <path>] [--json]\n\
              \x20      crowbar theme validate --input <json|-> [--json]\n\n{}\n\nUse absolute paths in JSON input. Command arguments may use relative paths.\n",

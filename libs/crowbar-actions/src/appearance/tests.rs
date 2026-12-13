@@ -1987,3 +1987,147 @@ fn a_refusal_before_publication_cannot_start_projection() {
     assert_eq!(sync_apps(&fx.paths).unwrap_err().kind, ErrorKind::CorruptState);
     assert_eq!(outputs(), original);
 }
+
+#[test]
+fn a_reviewed_undo_preserves_later_choices_and_does_not_apply_anything_while_waiting() {
+    let fx = Fixture::new("review-undo");
+    let store = fx.paths.theme_store();
+    let first = AppearanceSetArgs {
+        theme: Some(Theme::Light),
+        studio: Some(true),
+        ..Default::default()
+    };
+    set(&fx.paths, &first).unwrap();
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            theme: Some(Theme::WarmPaper),
+            reduced_motion: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let snapshot = || {
+        (
+            store.active_fingerprint(),
+            store.display_appearance().unwrap(),
+            fs::read(fx.paths.xdg_config_dir().join("foot/theme.ini")).unwrap(),
+        )
+    };
+    let prior = snapshot();
+    let mut args = ThemeUndoArgs {
+        revision: Some(1),
+        ..Default::default()
+    };
+    let question = undo(&fx.paths, &args).unwrap();
+    assert_eq!(question.status, HistoryStatus::NeedsDecision);
+    assert_eq!(question.source_revision, 1);
+    assert_eq!(question.revision, 2);
+    assert_eq!(question.fields, [AppearanceField::Studio]);
+    assert_eq!(question.conflicts, [AppearanceField::Theme]);
+    assert_eq!(snapshot(), prior);
+    args.overlap = Some(Overlap::Keep);
+    assert_eq!(undo(&fx.paths, &args).unwrap_err().kind, ErrorKind::InvalidInput);
+    assert_eq!(snapshot(), prior);
+    args.expected_revision = Some(question.revision);
+    let kept = undo(&fx.paths, &args).unwrap();
+    assert_eq!(kept.status, HistoryStatus::Applied);
+    assert_eq!(kept.revision, 3);
+    assert_eq!(kept.conflicts, [AppearanceField::Theme]);
+    let after = snapshot();
+    assert_eq!(after.1.theme_id(), "warm-paper");
+    assert!(!after.1.preferences().studio);
+    assert!(!after.1.preferences().reduced_motion);
+    assert_eq!(
+        after.2,
+        crowbar_theme::render_foot_ini(&after.1.active(&store)).as_bytes()
+    );
+    args.overlap = Some(Overlap::Replace);
+    assert_eq!(undo(&fx.paths, &args).unwrap_err().kind, ErrorKind::Conflict);
+    assert_eq!(snapshot(), after);
+    args.expected_revision = Some(kept.revision);
+    let reversed = undo(&fx.paths, &args).unwrap();
+    assert_eq!(reversed.revision, 4);
+    assert_eq!(reversed.fields, [AppearanceField::Theme]);
+    assert_eq!(store.load_active().theme_id, "nullkeel-dark");
+    assert!(!get(&fx.paths).unwrap().reduced_motion);
+    let page = history(&fx.paths, &AppearanceHistoryArgs::default()).unwrap();
+    assert_eq!(page.entries.len(), 4);
+    assert_eq!(page.entries[0].source, ChangeSource::Undo);
+}
+
+#[test]
+fn local_history_pages_cover_pins_beyond_the_recent_window_without_repeating_entries() {
+    let fx = Fixture::new("history-pages");
+    let paths = &fx.paths;
+    let store = paths.theme_store();
+    assert_eq!(
+        history(paths, &AppearanceHistoryArgs::default()).unwrap().entries.len(),
+        0
+    );
+    assert!(!store.config_dir().exists());
+    for index in 1..=34 {
+        set(
+            paths,
+            &AppearanceSetArgs {
+                reduced_motion: Some(index % 2 == 0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        if index <= 3 {
+            pin(
+                paths,
+                &AppearancePinArgs {
+                    revision: index,
+                    remove: false,
+                },
+            )
+            .unwrap();
+        }
+    }
+    let first = history(paths, &AppearanceHistoryArgs::default()).unwrap();
+    assert_eq!(first.entries.len(), 30);
+    assert_eq!(first.next_before, Some(5));
+    let second = history(
+        paths,
+        &AppearanceHistoryArgs {
+            before: first.next_before,
+        },
+    )
+    .unwrap();
+    assert!(second.entries.iter().all(|e| e.pinned));
+    assert_eq!(second.entries.iter().map(|e| e.revision).collect::<Vec<_>>(), [3, 2, 1]);
+    assert_eq!(second.next_before, None);
+    assert!(serde_json::to_vec_pretty(&first).unwrap().len() < 256 * 1024);
+    pin(
+        paths,
+        &AppearancePinArgs {
+            revision: 2,
+            remove: true,
+        },
+    )
+    .unwrap();
+    let args = AppearanceRestoreArgs {
+        revision: 2,
+        expected_revision: Some(34),
+    };
+    assert_eq!(restore(paths, &args).unwrap_err().kind, ErrorKind::InvalidInput);
+    let args = AppearanceRestoreArgs { revision: 1, ..args };
+    let restored = restore(paths, &args).unwrap();
+    assert_eq!(restored.revision, 35);
+    assert_eq!(restored.fields, [AppearanceField::ReducedMotion]);
+    assert!(!get(paths).unwrap().reduced_motion);
+    assert_eq!(restore(paths, &args).unwrap_err().kind, ErrorKind::Conflict);
+    let same = restore(
+        paths,
+        &AppearanceRestoreArgs {
+            expected_revision: None,
+            ..args
+        },
+    )
+    .unwrap();
+    assert_eq!(same.status, HistoryStatus::Unchanged);
+    assert_eq!(same.revision, 35);
+    assert_eq!(store.appearance_history().unwrap()[0].source, ChangeSource::Restore);
+}

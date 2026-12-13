@@ -131,30 +131,13 @@ fn commit_preferences(
         WallpaperEdit::Keep
     };
     let sync_apps = selected || changes.studio.is_some() || lock.current().revision() == 0;
-    let previous = motion.reduced().map_err(ActionError::unavailable)?;
-    if let Err(error) = motion.set_reduced(draft.reduced_motion) {
-        return match motion.set_reduced(previous) {
-            Ok(()) => Err(ActionError::unavailable(error)),
-            Err(rollback) => Err(ActionError::unavailable(format!(
-                "{error} Could not restore desktop motion: {rollback}"
-            ))),
-        };
-    }
-    let result = if selected {
-        lock.commit_builtin(&draft, picture)
-    } else {
-        lock.commit(&draft, None, picture)
-    };
-    if let Err(error) = result {
-        let mut failure = store_error(error);
-        failure.message = match motion.set_reduced(previous) {
-            Ok(()) => format!("Could not save preferences. Desktop motion was restored. {failure}"),
-            Err(rollback) => {
-                format!("Could not save preferences ({failure}). Could not restore desktop motion ({rollback}).")
-            }
-        };
-        return Err(failure);
-    }
+    with_motion(motion, draft.reduced_motion, || {
+        if selected {
+            lock.commit_builtin(&draft, picture)
+        } else {
+            lock.commit(&draft, None, picture)
+        }
+    })?;
     let (revision, active_theme) = read_locked(paths, &lock);
     let appearance = Appearance::from_saved(revision.choice(), &paths.theme_store());
     let applications = sync_apps.then(|| super::projection::project(paths, lock, false));
@@ -168,4 +151,31 @@ fn commit_preferences(
         theme_sync_warning,
         applications,
     })
+}
+
+pub(super) fn with_motion(
+    motion: &(impl Motion + ?Sized),
+    reduced: bool,
+    publish: impl FnOnce() -> std::io::Result<()>,
+) -> Result<(), ActionError> {
+    let previous = motion.reduced().map_err(ActionError::unavailable)?;
+    if let Err(error) = motion.set_reduced(reduced) {
+        return match motion.set_reduced(previous) {
+            Ok(()) => Err(ActionError::unavailable(error)),
+            Err(rollback) => Err(ActionError::unavailable(format!(
+                "{error} Could not restore desktop motion: {rollback}"
+            ))),
+        };
+    }
+    if let Err(error) = publish() {
+        let mut failure = store_error(error);
+        failure.message = match motion.set_reduced(previous) {
+            Ok(()) => format!("Could not save preferences. Desktop motion was restored. {failure}"),
+            Err(rollback) => {
+                format!("Could not save preferences ({failure}). Could not restore desktop motion ({rollback}).")
+            }
+        };
+        return Err(failure);
+    }
+    Ok(())
 }

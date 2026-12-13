@@ -30,6 +30,8 @@ conventions:
      - `theme apply`, `wallpaper set` and `wallpaper next`
        (`mutates: true`, `needs_root: false`) choose a catalog design or
        one of its backgrounds.
+     - [`appearance history`](#history-and-undo) (`mutates: false`, `needs_root: false`)
+     - `appearance pin`, `appearance restore` and `theme undo` (`mutates: true`, `needs_root: false`)
      - [`theme validate`](#theme-validation) (`mutates: false`,
        `needs_root: false`) checks a local bundle offline.
    - App actions:
@@ -175,7 +177,10 @@ conventions:
        (`crowbar windows unminimize <window>` or `--window <0x...>`).
    - When Lever turns an action into an MCP tool on its `crowbar` tool server,
      the tool name is `<thing>_<act>` with hyphens normalized to underscores
-     (for example `appearance_get`, `appearance_set`, `theme_validate`, `apps_list`, `apps_start`,
+     (for example `appearance_get`, `appearance_set`, `appearance_sync`,
+     `appearance_history`, `appearance_pin`, `appearance_restore`,
+     `theme_list`, `theme_apply`, `theme_undo`, `theme_validate`,
+     `wallpaper_set`, `wallpaper_next`, `apps_list`, `apps_start`,
      `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
      `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_search`, `software_show`,
@@ -814,6 +819,59 @@ to restore retains the folder privately.
 Fulcrum has no window or workspace animations and exposes no reduced-motion
 IPC. The `crowbar` command and Studio Settings both use `NoAnimations`, so a
 save works identically on the desktop, at a console, and over SSH.
+
+### History and Undo
+
+Read the [local history](../crowbar-theme/README.md#local-history) with
+`crowbar appearance history`. Changes appear newest first, up to 30 per
+page. The terminal shows UTC time, the kind of edit, its changed fields
+and a label for edits made in an Agent thread. The action records only
+a yes or no for the thread hint. It never saves a thread ID or relies
+on the hint for authorization. Picture descriptions contain metadata only.
+In JSON, pass `next_before` as `before` to read the next page, stopping
+when the cursor is null.
+
+```sh
+crowbar appearance history --json
+crowbar appearance history --before 37
+crowbar appearance pin 28
+crowbar appearance pin 28 --remove
+```
+
+Pin a revision to keep it beyond the latest 30 changes. Removing an
+older pin can release the choice and its images immediately. Neither
+operation changes the active revision.
+
+Use `crowbar theme undo` for the last change or name a revision, as in
+`crowbar theme undo 34`. Suppose revision 34 changed the theme and Studio
+Mode. Revision 35 changed reduced motion and revision 36 changed Studio
+Mode again. Undo reports `needs-decision`, lists the theme in `fields`
+and Studio Mode in `conflicts`, and leaves revision 36 active. Choose one
+of the following after reviewing the later edits.
+
+| Decision | Command |
+| --- | --- |
+| Undo the theme change and keep the later Studio Mode setting | `crowbar theme undo 34 --overlap keep --expected-revision 36` |
+| Undo both changes from revision 34 | `crowbar theme undo 34 --overlap replace --expected-revision 36` |
+
+Both choices preserve the motion preference. A new save after review
+invalidates either command. Read history again before deciding. To
+restore an entire retained appearance, use a command such as
+`crowbar appearance restore 28 --expected-revision 36` while 28 is
+retained and 36 is still current. Restore verifies the original pixels
+even if their catalog entry has gone away. Missing or damaged pixels
+prevent that restore.
+
+A successful change returns `applied` with the source and new revision.
+A request that would change nothing returns `unchanged` without an entry.
+When Restore or Undo changes the theme or Studio Mode, `warnings` names
+apps that need attention or a restart. The revision stays saved if an
+app update fails. Fix the app configuration and run
+[`crowbar appearance sync`](#retrying-application-settings) to retry the
+latest revision without adding another history entry.
+
+The source and expected revision are positive integers. Omit optional
+arguments to use their defaults. An explicit JSON `null` is invalid.
 
 ## Build and test
 

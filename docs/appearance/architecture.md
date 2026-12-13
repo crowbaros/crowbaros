@@ -133,9 +133,10 @@ No source image path goes in the record.
    into place without replacing an existing store. Publish later revisions
    by atomically replacing `appearance/active.json`. Readers take no lock.
    They see a complete choice across a restart or interrupted save.
-4. Keep the latest 30 revisions and the pixels they reference. If the
-   active reference or a required object is damaged or unsupported,
-   report it and leave the saved files alone. A display can fall back to
+4. Keep the latest 30 revisions plus pins and the pixels needed to
+   restore or undo each change. If the active reference or a required
+   object is damaged or unsupported, report it and leave the saved files
+   alone. A display can fall back to
    embedded Nullkeel Dark. [Recovery](../../libs/crowbar-theme/README.md#recovery)
    needs a complete, verified set of files.
 
@@ -203,12 +204,18 @@ restart needs per app. A failed update leaves the desktop committed.
 At session start and on [`appearance sync`](../../libs/crowbar-actions/README.md#retrying-application-settings),
 use the latest revision under the lock. No retry publishes a revision.
 
-**Undo.** Store the affected fields, before and after values, source, time
-and release references locally. Restore by creating a revision. For selective
-Undo, reverse only fields still matching that edit and present overlaps.
-Keep 30 committed appearances plus pins. Render history from fixtures.
-Exclude history from sync. Recovery uses built-in defaults independently
-of the installed catalog, pauses rules and retains personal work. Fulcrum
+**Undo.** Keep the operation, time, Agent thread hint and prior values
+of changed fields in each private record. [History and Undo](../../libs/crowbar-actions/README.md#history-and-undo)
+read the last 30 committed choices plus pins. Restore the full choice or
+reverse a named change as a new revision. If any field no longer matches,
+show the overlaps before writing. Bind the decision to the reviewed
+revision. A later unrelated edit survives either decision. Restoring or
+undoing a theme or Studio Mode change updates the same managed files
+and reports any failures and restart needs in `warnings`. History stays
+local and includes no screenshots. Render thumbnails from fixtures.
+
+**Recovery.** Use built-in defaults independently of the installed
+catalog, pause rules and retain personal work. Fulcrum
 can draw safe frames immediately and request the account-side reset through
 the shell and launcher. The terminal action must work without a healthy GUI.
 
@@ -220,6 +227,8 @@ read and edit built-in preferences with `appearance get` and `appearance set`.
 bundle and `theme apply ID [BACKGROUND]` chooses a catalog design.
 `wallpaper set BACKGROUND` and `wallpaper next` use the active design.
 The `appearance sync` action retries app settings for the latest save.
+`appearance history` lists local changes and `appearance pin` retains one.
+`appearance restore` brings back a saved choice and `theme undo` reverses one edit.
 The saved appearance identifies the catalog entry, theme background,
 wallpaper origin and pixel revision even in Studio Mode. Each write
 reports the revision it committed.
@@ -236,7 +245,8 @@ Update the command, generated catalog and readers together.
 | `theme preview`, `theme cancel` | Selection or trial ID | Trial ID, sequence and base revision, or restored current revision |
 | `theme apply`, `theme random` | ID and variant, trial ID, or favorites filter | Actual chosen ID, revision and integration results |
 | `wallpaper set`, `wallpaper next` | Local image or theme background, optional display | Source, pin state and effective background |
-| `theme undo`, `appearance restore` | Last change or retained entry | Restored fields, conflicts and new revision |
+| `appearance history`, `appearance pin` | Older-page cursor or retained revision and optional removal | Local changes or the resulting pin state |
+| `theme undo`, `appearance restore` | Last change or retained entry and optional expected revision | Restored fields, conflicts and resulting revision |
 | `appearance reset` | Recovery request | Safe appearance and paused rules |
 | `theme create`, `theme edit`, `theme export` | Draft inputs, patch or destination | Draft ID, validation, excluded assets or package result |
 | `theme install`, `theme update` | Validated local bundle or pinned source | Installed identity or update comparison, with activation separate |

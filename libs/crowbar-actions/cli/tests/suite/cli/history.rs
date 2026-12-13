@@ -1,0 +1,303 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+use serde_json::json;
+
+fn run(home: &TempHome, args: &[&str], input: Option<&str>) -> String {
+    let out = home.run(args, input);
+    assert!(
+        out.status.success(),
+        "{args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap()
+}
+
+fn result(home: &TempHome, args: &[&str]) -> Value {
+    let mut args = args.to_vec();
+    args.push("--json");
+    serde_json::from_str(&run(home, &args, None)).unwrap()
+}
+
+fn refused(home: &TempHome, args: &[&str], kind: ErrorKind) {
+    let mut args = args.to_vec();
+    args.push("--json");
+    let out = home.run(&args, None);
+    assert_eq!(
+        out.status.code(),
+        Some(i32::from(kind.exit_code())),
+        "{args:?}: {out:?}"
+    );
+    assert!(out.stdout.is_empty());
+    let err: Value = serde_json::from_slice(&out.stderr).unwrap();
+    assert_eq!(err["error"]["kind"], kind.as_str());
+}
+
+fn two_edits(home: &TempHome) {
+    result(home, &["appearance", "set", "--theme", "light", "--studio", "true"]);
+    result(home, &["appearance", "set", "--theme", "warm-paper"]);
+}
+
+#[test]
+fn history_is_read_only_and_pins_do_not_create_new_revisions() {
+    let home = TempHome::new("history");
+    let empty = result(&home, &["appearance", "history"]);
+    assert_eq!(empty["entries"], json!([]));
+    assert!(!home.xdg_config.exists());
+    two_edits(&home);
+    let pinned = result(&home, &["appearance", "pin", "1"]);
+    assert_eq!(pinned, json!({"revision": 1, "pinned": true}));
+    let entries = &result(&home, &["appearance", "history"])["entries"];
+    assert_eq!(entries.as_array().unwrap().len(), 2);
+    assert_eq!(entries[0]["revision"], 2);
+    assert_eq!(entries[0]["before"], entries[1]["after"]);
+    assert_eq!(entries[1]["before"]["theme_id"], "nullkeel-dark");
+    assert_eq!(entries[1]["after"]["theme_id"], "nullkeel-light");
+    assert_eq!(entries[1]["fields"], json!(["theme", "studio"]));
+    assert_eq!(entries[1]["pinned"], true);
+    assert_eq!(
+        result(&home, &["appearance", "history", "--before=2"])["entries"],
+        json!([entries[1]])
+    );
+    let human = run(&home, &["appearance", "history", "--before", "2"], None);
+    assert!(
+        human.contains("pinned")
+            && human.contains("nullkeel-dark → nullkeel-light")
+            && human.contains("Studio Mode off → on")
+            && !human.contains("warm-paper"),
+        "{human}"
+    );
+    let unpinned = result(&home, &["appearance", "pin", "1", "--remove"]);
+    assert_eq!(unpinned, json!({"revision": 1, "pinned": false}));
+    assert_eq!(result(&home, &["appearance", "history"])["entries"][1]["pinned"], false);
+}
+
+#[test]
+fn undo_waits_for_a_decision_then_keeps_the_later_theme_and_rejects_stale_retries() {
+    let home = TempHome::new("history-keep");
+    two_edits(&home);
+    let head = home.appearance_paths().theme_store().active_path();
+    let before = fs::read(&head).unwrap();
+    let question = result(&home, &["theme", "undo", "1"]);
+    assert_eq!(question["status"], "needs-decision");
+    assert_eq!(question["source_revision"], 1);
+    assert_eq!(question["revision"], 2);
+    assert_eq!(question["conflicts"], json!(["theme"]));
+    assert_eq!(question["fields"], json!(["studio"]));
+    let human = run(&home, &["theme", "undo", "1"], None);
+    assert!(human.contains("Studio Mode") && human.contains("theme"), "{human}");
+    for choice in ["keep", "replace"] {
+        assert!(
+            human.contains(&format!(
+                "crowbar theme undo 1 --overlap {choice} --expected-revision 2"
+            )),
+            "{human}"
+        );
+    }
+    assert_eq!(fs::read(&head).unwrap(), before);
+    let answer = result(
+        &home,
+        &["theme", "undo", "1", "--overlap", "keep", "--expected-revision", "2"],
+    );
+    assert_eq!(answer["status"], "applied");
+    assert_eq!(answer["revision"], 3);
+    assert_eq!(answer["fields"], json!(["studio"]));
+    let saved = result(&home, &["appearance", "get"]);
+    assert_eq!(saved["studio"], false);
+    assert_eq!(saved["theme"], "warm-paper");
+    let after = fs::read(&head).unwrap();
+    refused(
+        &home,
+        &["theme", "undo", "1", "--overlap=replace", "--expected-revision=2"],
+        ErrorKind::Conflict,
+    );
+    refused(
+        &home,
+        &["appearance", "restore", "1", "--expected-revision", "2"],
+        ErrorKind::Conflict,
+    );
+    assert_eq!(fs::read(&head).unwrap(), after);
+}
+
+#[test]
+fn replacing_an_overlap_restoring_and_undoing_the_latest_each_record_one_change() {
+    let home = TempHome::new("history-replace");
+    two_edits(&home);
+    let undo = run(
+        &home,
+        &["theme", "undo", "--input", "-", "--json"],
+        Some(r#"{"revision":1,"overlap":"replace","expected_revision":2}"#),
+    );
+    let undo: Value = serde_json::from_str(&undo).unwrap();
+    assert_eq!(undo["revision"], 3);
+    assert_eq!(undo["fields"], json!(["theme", "studio"]));
+    assert_eq!(result(&home, &["appearance", "get"])["theme"], "dark");
+    let restored = result(&home, &["appearance", "restore", "1", "--expected-revision=3"]);
+    assert_eq!(restored["revision"], 4);
+    let saved = result(&home, &["appearance", "get"]);
+    assert_eq!(saved["theme"], "light");
+    assert_eq!(saved["studio"], true);
+    assert_eq!(result(&home, &["appearance", "restore", "1"])["status"], "unchanged");
+    let latest = result(&home, &["theme", "undo"]);
+    assert_eq!(latest["source_revision"], 4);
+    assert_eq!(latest["revision"], 5);
+    let entries = &result(&home, &["appearance", "history"])["entries"];
+    assert_eq!(entries[0]["source"], "undo");
+    assert_eq!(entries[1]["source"], "restore");
+    assert_eq!(entries[0]["after"], entries[2]["after"]);
+}
+
+#[test]
+fn local_history_lists_picture_metadata_without_files_or_pixels() {
+    use crowbar_actions::appearance::{load_for_edit, set_personal_wallpaper};
+    let home = TempHome::new("history-wallpaper");
+    let paths = home.appearance_paths();
+    let (draft, _) = load_for_edit(&paths).unwrap();
+    set_personal_wallpaper(&paths, &draft, 1, 1, &[25, 50, 75, 255]).unwrap();
+    let history = result(&home, &["appearance", "history"]);
+    let picture = &history["entries"][0]["after"]["picture"];
+    assert_eq!(picture["origin"], "personal");
+    assert_eq!(picture["width"], 1);
+    assert_eq!(picture["height"], 1);
+    assert_eq!(picture.as_object().unwrap().len(), 4);
+    let human = run(&home, &["appearance", "history"], None);
+    assert!(human.contains("signal-feather → personal picture"), "{human}");
+    for text in [history.to_string(), human] {
+        assert!(!text.contains(home.root.to_str().unwrap()));
+        assert!(!text.contains(".rgba"));
+        assert!(!text.contains("25,50,75,255"));
+    }
+}
+
+#[test]
+fn invalid_history_arguments_never_change_the_published_revision() {
+    let home = TempHome::new("history-invalid");
+    two_edits(&home);
+    let head = home.appearance_paths().theme_store().active_path();
+    let before = fs::read(&head).unwrap();
+    for args in [
+        &["appearance", "history", "1"][..],
+        &["appearance", "history", "--before", "0"],
+        &["appearance", "history", "--before", "2", "--before=1"],
+        &["appearance", "pin"],
+        &["appearance", "pin", "1", "--remove", "--remove"],
+        &["appearance", "pin", "1", "--remove=false"],
+        &["appearance", "restore", "-1"],
+        &["appearance", "restore", "18446744073709551616"],
+        &["appearance", "restore", "1", "--overlap", "keep"],
+        &["theme", "undo", "1", "2"],
+        &["theme", "undo", "1", "--overlap", "replace"],
+        &["theme", "undo", "--overlap", "keep", "--expected-revision", "2"],
+        &["theme", "undo", "1", "--overlap=unknown", "--expected-revision", "2"],
+        &["theme", "undo", "--input", r#"{"revision":1,"force":true}"#],
+    ] {
+        refused(&home, args, ErrorKind::InvalidInput);
+        assert_eq!(fs::read(&head).unwrap(), before, "{args:?}");
+    }
+}
+
+#[test]
+fn history_marks_agent_changes_without_recording_the_thread_id() {
+    let home = TempHome::new("history-agent");
+    let out = home.run_with_env(
+        &["appearance", "set", "--theme", "light"],
+        None,
+        &[("CROWBAR_THREAD_ID", "example")],
+    );
+    assert!(out.status.success(), "{out:?}");
+    result(&home, &["appearance", "set", "--studio", "true"]);
+    let history = result(&home, &["appearance", "history"]);
+    assert_eq!(history["entries"][0]["from_agent"], false);
+    assert_eq!(history["entries"][1]["from_agent"], true);
+    assert!(!history.to_string().contains("example"));
+    let human = run(&home, &["appearance", "history"], None);
+    assert!(human.contains("Agent") && !human.contains("example"), "{human}");
+}
+
+#[test]
+fn history_help_spells_out_the_guarded_commands_and_json_input() {
+    let home = TempHome::new("history-help");
+    for (thing, act, flag) in [
+        ("appearance", "history", "--before"),
+        ("appearance", "pin", "--remove"),
+        ("appearance", "restore", "--expected-revision"),
+        ("theme", "undo", "--overlap"),
+    ] {
+        let help = run(&home, &[thing, act, "--help"], None);
+        assert!(
+            help.contains(&format!("crowbar {thing} {act}")) && help.contains(flag),
+            "{help}"
+        );
+        assert!(help.contains("--input") && help.contains("--json"), "{help}");
+    }
+    assert!(!home.xdg_config.exists());
+}
+
+#[test]
+fn explicit_null_cannot_select_another_revision_or_drop_a_guard() {
+    for args in [
+        &["theme", "undo", "--input", "null"][..],
+        &["theme", "undo", "--input", r#"{"revision":null}"#],
+        &["theme", "undo", "--input", r#"{"overlap":null}"#],
+        &[
+            "appearance",
+            "restore",
+            "--input",
+            r#"{"revision":1,"expected_revision":null}"#,
+        ],
+        &["appearance", "history", "--input", r#"{"before":null}"#],
+    ] {
+        let home = TempHome::new("history-null");
+        two_edits(&home);
+        let head = home.appearance_paths().theme_store().active_path();
+        let before = fs::read(&head).unwrap();
+        refused(&home, args, ErrorKind::InvalidInput);
+        assert_eq!(fs::read(&head).unwrap(), before, "{args:?}");
+    }
+}
+
+#[test]
+fn a_restore_survives_an_app_write_failure_and_sync_repairs_the_saved_choice() {
+    let home = TempHome::new("history-sync");
+    let css = home.xdg_config.join("gtk-4.0/colors.css");
+    let foot = home.xdg_config.join("foot/theme.ini");
+    result(&home, &["appearance", "set", "--theme", "light"]);
+    let light_css = fs::read(&css).unwrap();
+    let light_foot = fs::read(&foot).unwrap();
+    result(&home, &["appearance", "set", "--theme", "warm-paper"]);
+    assert_ne!(fs::read(&foot).unwrap(), light_foot);
+    fs::remove_file(&css).unwrap();
+    fs::create_dir(&css).unwrap();
+
+    let restored = result(&home, &["appearance", "restore", "1", "--expected-revision", "2"]);
+    assert_eq!(restored["status"], "applied");
+    assert_eq!(restored["revision"], 3);
+    assert_eq!(result(&home, &["appearance", "get"])["theme"], "light");
+    assert_eq!(fs::read(&foot).unwrap(), light_foot);
+    let warnings = restored["warnings"].as_array().unwrap();
+    assert!(
+        warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|msg| msg.contains("GTK 4") && msg.contains("crowbar appearance sync")),
+        "{warnings:?}"
+    );
+    assert!(
+        warnings
+            .iter()
+            .filter_map(Value::as_str)
+            .any(|msg| msg.contains("Reopen") && msg.contains("Foot")),
+        "{warnings:?}"
+    );
+    assert!(!restored.to_string().contains(home.root.to_str().unwrap()));
+
+    let before = result(&home, &["appearance", "history"]);
+    assert_eq!(before["entries"][0]["source"], "restore");
+    fs::remove_dir(&css).unwrap();
+    let retry = result(&home, &["appearance", "sync"]);
+    assert_eq!(retry["revision"], 3);
+    assert_eq!(retry["gtk4"], "restart-required");
+    assert_eq!(retry["foot"], "unchanged");
+    assert_eq!(fs::read(&css).unwrap(), light_css);
+    assert_eq!(result(&home, &["appearance", "history"]), before);
+}

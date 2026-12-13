@@ -202,7 +202,11 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::ThemeList
         | ActionId::ThemeApply
         | ActionId::WallpaperSet
-        | ActionId::WallpaperNext => Some(AppearancePaths::for_user().map_err(|e| (e, json_requested))?),
+        | ActionId::WallpaperNext
+        | ActionId::AppearanceHistory
+        | ActionId::AppearancePin
+        | ActionId::AppearanceRestore
+        | ActionId::ThemeUndo => Some(AppearancePaths::for_user().map_err(|e| (e, json_requested))?),
         _ => None,
     };
     let input_paths = match id {

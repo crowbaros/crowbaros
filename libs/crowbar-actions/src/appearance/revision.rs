@@ -2,6 +2,7 @@
 
 use super::types::{AppearancePaths, AppearancePreferences};
 use crate::error::{ActionError, ErrorKind};
+pub use crowbar_theme::store::AppearanceField;
 use crowbar_theme::{
     ActiveTheme, ThemeStore,
     store::{AppearanceLock, SavedAppearance},
@@ -29,26 +30,8 @@ pub(super) fn store_error(error: io::Error) -> ActionError {
 }
 
 pub(super) fn lock(paths: &AppearancePaths) -> Result<AppearanceLock, ActionError> {
-    paths.theme_store().lock_appearance().map_err(store_error)
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum AppearanceField {
-    Theme,
-    Wallpaper,
-    Studio,
-    ReducedMotion,
-}
-
-impl AppearanceField {
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Theme => "theme",
-            Self::Wallpaper => "wallpaper",
-            Self::Studio => "Studio Mode",
-            Self::ReducedMotion => "reduced motion",
-        }
-    }
+    let writer = paths.theme_store().lock_appearance().map_err(store_error)?;
+    Ok(writer.with_agent_source(crate::root_helper::thread_id_from_env().is_some()))
 }
 
 /// A path-free snapshot of the values a draft started from, including the
