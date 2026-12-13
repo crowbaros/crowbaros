@@ -1,0 +1,669 @@
+# Lever issues and acceptance checks
+
+Each delivery below has one observable outcome. Start at the
+[Lever plan](lever-plan.md) for the eight goals, current behavior and
+65 decisions. [Tracker #1046](https://github.com/crowbaros/crowbaros/issues/1046)
+holds the GitHub sub-issues. The [first 16 pieces](lever-plan.md#merged-work)
+are already on main.
+
+Follow the **Needs** references. A, B and C identify merged work.
+L identifies another delivery here. GitHub tracks the remaining
+issue dependencies. The OS prerequisites below also apply where
+listed, even when they have no issue of their own. If a prerequisite
+splits, follow the issue that supplies the required capability.
+
+Keep each pull request useful on its own. Split a large delivery when
+it has independently testable parts. Preserve native helpers and the
+ordinary thread throughout. Keep the [same ownership and access checks](../architecture.md#delegation-between-threads)
+across the drawer, terminal, skills and natural language. Follow the
+[repository checks](../../AGENTS.md#checks). Record what ran, what
+was simulated and what remains unknown. Add new evidence in a new
+record and update the links and status when a delivery lands.
+
+## OS prerequisites
+
+Use the [OS milestones](../VISION.md#what-we-build-first) for the
+capability each task needs. A whole milestone need not be complete.
+
+| Capability | Milestone | What to check first |
+| --- | --- | --- |
+| Agent’s home | 4 | Scoped, versioned definitions in the Agent’s home, with secrets stored separately. |
+| Thread workspaces | 6 | Fulcrum must identify a thread’s windows and input and enforce the person’s priority. |
+| Project copies | 8 | Use the project copy facility in [#737](https://github.com/crowbaros/crowbaros/issues/737). If that work splits, follow the issue that supplies copies for Git and ordinary folders. |
+| Project history | 8 | Keep the project state before a turn and enough evidence to distinguish later contributions. |
+| System copies | 8 | Isolate changes to a system copy and require a protected ask to apply them to the real system. |
+| Pairing | 7 | Pair machines, verify the destination and route requests to the person, including from a machine without a display. |
+
+## Find a delivery
+
+- [1. Threads working together](#1-threads-working-together) · L01–L10
+- [2. Seeing the work](#2-seeing-the-work) · L11–L12
+- [3. Coordinating work](#3-coordinating-work) · L13–L18
+- [4. Teams and roles](#4-teams-and-roles) · L19–L22
+- [5. Managing activity](#5-managing-activity) · L23–L27
+- [6. Working alongside the Agent](#6-working-alongside-the-agent) · L28–L30
+- [7. Room to experiment](#7-room-to-experiment) · L31–L39
+- [8. Working across machines](#8-working-across-machines) · L40–L41
+
+## 1. Threads working together
+
+Ask for a second opinion without setting up a project or a team. Follow the
+assignment from the turn that asked to the answer that came back.
+
+### L01. Qualify Claude Code for read-only reviews
+
+**Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
+
+Verify the effective folder, Model, effort and tool restrictions of a Claude
+Code session before sending a brief or follow-up. A permission mode alone
+cannot qualify the session.
+
+- From a Full access parent, read a fixture and show that a write, access
+  request, external tool and native helper cannot widen access.
+- Withhold the brief when verification fails, the folder is missing or policy
+  has changed. Exercise Stop and record the CLI version and any limits.
+
+### L02. Qualify Antigravity for read-only reviews
+
+**Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
+
+Use the official `agy` CLI for every Model call. Verify the session and its
+workers before sharing a brief or follow-up. Plan mode alone proves too
+little.
+
+- Check folder, Model, effort and the effective policy. Refuse a mismatch or
+  unknown worker privileges without sending the brief.
+- Show that a command, tool or returning Swarm worker cannot widen access.
+  Stop the whole review, account for late events and publish sanitized
+  evidence.
+
+### L03. Qualify OpenCode for read-only reviews
+
+**Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
+
+OpenCode can already request reviews. Establish separately what an OpenCode
+child can do in a project with its own configuration.
+
+- Verify folder, Model, effort and policy at launch and on follow-up. A Plan
+  label, a project override or an unverified tool server must never suffice.
+- Prove a file read works while writes, requests for broader access and
+  unrestricted helpers do not. Exercise Stop, stale settings and a refused
+  launch with no brief. Record the CLI version and evidence.
+
+### L04. Identify the Claude Code session requesting work
+
+**Needs** [C2](lever-plan.md#the-first-council) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+
+Expose delegation from a Claude Code parent only when Lever can distinguish
+the main session from its native tasks on every call. Preserve the existing
+reviewer restrictions.
+
+- Have the parent and a native task attempt the same operation. Only the
+  authenticated main session on its active turn can submit or cancel work.
+- Reject missing or ambiguous identity, replay after Stop and a late
+  confirmation. Check that an ordinary native task still works.
+
+### L05. Identify the Antigravity session requesting work
+
+**Needs** [C2](lever-plan.md#the-first-council) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+
+Check caller identity through the official `agy` CLI. A thread token, worker
+name or local record cannot establish who issued a tool call.
+
+- Exercise the main session, a Swarm worker and a worker returning on a later
+  turn. Only the verified main caller may delegate. Keep delegation
+  unavailable if the CLI cannot identify the caller.
+- Reject ambiguous and stale calls before allocation, including a delayed
+  confirmation. Keep worker questions and reports attached to their owner.
+
+### L06. Demonstrate a live council with three providers
+
+**Needs** [L01](#l01-qualify-claude-code-for-read-only-reviews), [L02](#l02-qualify-antigravity-for-read-only-reviews), [C6](lever-plan.md#the-first-council) · [Q42](lever-plan.md#q38-to-q44-progressive-disclosure), [Q65](lever-plan.md#q62-to-q65-how-to-deliver-the-work)
+
+Use an eligible Codex or OpenCode parent, an approved fixture and authorized
+accounts. Ask for Claude Opus, Gemini Neon through the official `agy` CLI and
+GPT 6.3 Astra. The council must use each requested instance, Model and
+effort. Publish a new sanitized record.
+
+- On one revision, verify three overlapping independent sessions and the
+  actual Model and effort of each. Reopen the drawer connection, inspect a
+  child and check one synthesis with citations, disagreements and missing
+  evidence.
+- Repeat with the middle reviewer stopped. Record which client actions ran. A
+  graphical walkthrough has its own issue. A missing member, substitution or
+  scripted reply leaves the live demonstration open.
+
+### L07. Give a read-only research task outside a project
+
+**Needs** [C2](lever-plan.md#the-first-council) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q7](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q11](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q13](lever-plan.md#q7-to-q13-who-can-take-a-task)
+
+Let a person ask for a research task from a plain thread. Use a native helper
+when it fits, or create a distinct child when the work needs its own thread.
+Keep the current review contract intact. If access is unclear, require the
+person to choose a compatible limit before sending the brief.
+
+- Without a repository or project registration, inspect one child, its brief
+  and its result on both clients. Show the parent working or waiting and
+  deliver the result without polling.
+- Test explicit context, an unavailable target and a refusal before launch.
+  Preserve the parent’s settings, shares and queued input.
+
+### L08. Give an idle child another assignment
+
+**Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [C1](lever-plan.md#the-first-council) · [Q22](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q29](lever-plan.md#q22-to-q29-tasks-groups-and-ownership)
+
+Let a parent continue with an idle child it owns or request a fresh child. A
+new task has its own identity and result. Independent reviews still start
+fresh.
+
+- Finish two assignments in one child, reopen both results and retry the
+  second request. Expect distinct assigned turns and one return per task.
+- Reject a busy, foreign or ineligible child. Interleave a personal follow-up
+  and prove it replaces neither result.
+
+### L09. Make an attached branch independent
+
+**Needs** [B5](lever-plan.md#one-local-assignment), [C1](lever-plan.md#the-first-council) · [Q4](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q26](lever-plan.md#q22-to-q29-tasks-groups-and-ownership)
+
+Let the person promote a child with its attached work. Keep the original
+task, answer and source link. Explain what will continue before detaching.
+Cover deeper branches with store fixtures until nested work is available.
+
+- After promotion and restart, Stop on the former parent leaves the branch
+  running. Stop on its new root still reaches its attached work.
+- Race promotion with Stop and result delivery. Keep one owner, preserve
+  earlier outcomes and prevent a second return or a grant of access.
+
+### L10. Move a parent while its children keep working
+
+**Needs** [B6](lever-plan.md#one-local-assignment), [C1](lever-plan.md#the-first-council) · [Q28](lever-plan.md#q22-to-q29-tasks-groups-and-ownership)
+
+Let the person change the parent’s harness while compatible children work.
+Preserve ordinary same-instance Model changes on an idle parent. Keep
+ownership with the thread throughout the handoff.
+
+- Move with one working child and one waiting request. Show the new parent
+  the assignments, progress, available results and pending decisions. Deliver
+  each group at most once.
+- Refuse incompatible recipients before disclosing results. Test cancellation
+  and failure during the move, ownership after restart and a concurrent Stop.
+  Never reuse a different session’s access confirmation.
+
+## 2. Seeing the work
+
+A person can close the drawer, return to the same task and check what the
+answer rests on. A hidden drawer must never stop the work.
+
+### L11. Check the review drawer on a running desktop
+
+**Needs** [C5](lever-plan.md#the-first-council), [C6](lever-plan.md#the-first-council) · [Q5](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q38](lever-plan.md#q38-to-q44-progressive-disclosure), [Q40](lever-plan.md#q38-to-q44-progressive-disclosure), [Q44](lever-plan.md#q38-to-q44-progressive-disclosure), [Q65](lever-plan.md#q62-to-q65-how-to-deliver-the-work)
+
+Exercise the grouped drawer in the graphical guest when the person requests
+the lab run. This check can use deterministic harnesses independently of the
+live provider trial.
+
+- Inspect a mixed group on narrow, wide and popped-out surfaces. Confirm
+  purpose, harness icon, Model, effort, access when known, time, progress,
+  folding, earlier pages, a waiting child, drafts, reading position and
+  keyboard focus.
+- Close, reopen and reconnect with an unfinished answer. Stop one child, then
+  the parent. Save sanitized evidence for the exact main commit, naming what
+  the check did not cover.
+
+### L12. Trace findings to the work a reviewer saw
+
+**Needs** [C1](lever-plan.md#the-first-council), [C5](lever-plan.md#the-first-council) · [Q18](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q38](lever-plan.md#q38-to-q44-progressive-disclosure), [Q50](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q51](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Show the source task, effective access and outcome behind a finding. Link the
+assigned turn, observed revision, changes, tests and permitted captures. Mark
+known irreversible effects in advance and in history. Distinguish observed
+facts from claims.
+
+- Review a revision, change a file or setting, show the finding may be stale
+  and request a focused recheck without rewriting the original answer.
+- Cover a mutable folder, an unknown revision, a truncated answer and a
+  deleted child. Respect retention and share boundaries. Exclude credentials
+  and private reasoning.
+
+## 3. Coordinating work
+
+A parent can give related tasks, leave them to run and intervene without
+disturbing unrelated work. Keep independent reviews separate even when
+collaboration is available.
+
+### L13. Stop one named group without stopping its siblings
+
+**Needs** [B5](lever-plan.md#one-local-assignment), [C3](lever-plan.md#the-first-council) · [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q23](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q26](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q43](lever-plan.md#q38-to-q44-progressive-disclosure)
+
+Let the person or an authorized parent stop one attached group by its
+identity. Preserve completed work and make the scope clear beside child,
+thread and global Stop.
+
+- Run two groups in one parent. Stop one while it has active work. Only that
+  group loses its outstanding starts and pending automatic return. Ensure a
+  late confirmation cannot revive it.
+- Restart and deliver late events. Check the drawer and natural-language
+  controls. Confirm no relaunch or duplicate return and show the same
+  completed outcomes in the terminal and drawer.
+
+### L14. Resume interrupted assignments deliberately
+
+**Needs** [B5](lever-plan.md#one-local-assignment), [C1](lever-plan.md#the-first-council) · [Q27](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+
+Offer recovery for one task or a whole interrupted group. Distinguish work
+never confirmed from a saved answer or an interrupted parent turn.
+
+- Interrupt before a prompt, after a result and after claiming a return. Show
+  what can safely continue and keep completed answers unchanged.
+- Resume one task and then the remaining group. Recheck policy and ownership,
+  never silently repeat an uncertain effect, and ensure a stopped group stays
+  stopped.
+
+### L15. Retry only failures known to be safe
+
+**Needs** [L14](#l14-resume-interrupted-assignments-deliberately) · [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+
+Bound retries for transient failures and stop on repeated failure. Surface
+usage limits, denials and unavailable choices while independent tasks
+continue.
+
+- Inject a retryable failure before dispatch, recover with bounded backoff,
+  and exhaust the retry limit in a second case. Stop must cancel a scheduled
+  retry.
+- Simulate a lost acknowledgement after an external effect. Require
+  deliberate recovery. Report partial results, preserve refusals and never
+  change the chosen Model silently.
+
+### L16. Start a task when its prerequisites finish
+
+**Needs** [C3](lever-plan.md#the-first-council), [L14](#l14-resume-interrupted-assignments-deliberately), [L07](#l07-give-a-read-only-research-task-outside-a-project) · [Q13](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q24](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q25](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q27](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q48](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q49](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+
+Let a parent arrange research tasks in sequence alongside independent tasks.
+Lever starts eligible work without keeping the parent Model active. Support
+waiting for a chosen set of tasks or continuing as results arrive.
+
+- Complete two prerequisite tasks in either order and across restart. Show
+  partial results and whether the parent is waiting. Start the dependent task
+  once after both succeed. Keep the council’s one ordered report.
+- Reject a cycle before launch. Explain which failed or stopped prerequisite
+  holds a task. An unrelated branch must still finish.
+
+### L17. Let collaborating threads exchange visible messages
+
+**Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [C3](lever-plan.md#the-first-council) · [Q16](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q23](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q24](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q35](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q49](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q51](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+
+Let collaborators send direct messages across harnesses and join a group
+discussion through Lever’s MCP bridge. Keep both visible to the person and
+parent. Default to independent work. Preserve the sender and request origin
+across relays.
+
+- Exchange a message across harnesses and reopen the record as the parent and
+  as the person. Block cross-group reads and writes for independent
+  reviewers, including via tools.
+- Reject attempts to grant access, answer a protected ask or pass on a share.
+  Bound automatic replies, report a loop and let Stop break it.
+
+### L18. Delegate within a bounded branch
+
+**Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [L09](#l09-make-an-attached-branch-independent), [L13](#l13-stop-one-named-group-without-stopping-its-siblings), [L17](#l17-let-collaborating-threads-exchange-visible-messages) · [Q9](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q26](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q49](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+
+Allow eligible collaborators to delegate within limits set in Lever Settings.
+Start with three levels and eight active delegated threads per originating
+thread. Keep the independent review path closed to nested calls.
+
+- Exercise the last permitted and first refused levels and counts, including
+  simultaneous submissions. Count each active child once. Apply every
+  ancestor’s access limit.
+- Stop a task and its descendants without disturbing siblings. Check
+  promotion and global Stop, reject loops and preserve native subagent
+  ownership.
+
+## 4. Teams and roles
+
+A person can save how a team works, use it on another project and choose when
+to keep context. The first conversation still needs no setup.
+
+### L19. Use a saved role with different Models
+
+**Needs** [C2](lever-plan.md#the-first-council), [Agent’s home](#os-prerequisites) · [Q31](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q32](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q36](lever-plan.md#q30-to-q37-teams-roles-and-the-composer)
+
+Keep readable, versioned role instructions in the Agent’s home. Apply global,
+machine, harness and project scope. Edit them in Lever Settings. Keep
+credentials and runtime history elsewhere.
+
+- Run one reviewer role with two eligible Models without changing its
+  instructions. Prove the role cannot override project rules or select a
+  missing Model.
+- Round-trip a personal definition without overwriting it. Include small
+  researcher, implementer, reviewer and tester examples and mark unsupported
+  kinds of work clearly.
+
+### L20. Assemble and reuse a team by name
+
+**Needs** [L19](#l19-use-a-saved-role-with-different-models), [C3](lever-plan.md#the-first-council) · [Q30](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q32](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q35](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q36](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q43](lever-plan.md#q38-to-q44-progressive-disclosure), [Q46](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+
+Save a named set of roles and choices in the Agent’s home, edit it in Lever
+Settings and call it from the drawer, ordinary language or a skill. Offer
+team discovery and submission through Lever’s MCP bridge. A single assignment
+still needs no team.
+
+- Run an example team on a single enabled harness and again with different
+  eligible choices. Reuse a shared definition without sharing execution
+  history. Give each run fresh task identities and check each explicit
+  choice.
+- Handle a missing member before submission. Respect personal definitions,
+  allow an explicit revision of the team and verify that project restrictions
+  win over skill instructions.
+
+### L21. Return to a teammate within one project
+
+**Needs** [L08](#l08-give-an-idle-child-another-assignment), [L20](#l20-assemble-and-reuse-a-team-by-name) · [Q29](lever-plan.md#q22-to-q29-tasks-groups-and-ownership), [Q33](lever-plan.md#q30-to-q37-teams-roles-and-the-composer)
+
+Let a member retain its thread and role within a project while idle processes
+shut down. Keep reusable definitions separate from local project knowledge.
+
+- Return to the same project after a restart, reuse the right member and
+  inspect both task results. Repeat in a different project without carrying
+  over the earlier thread.
+- Start fresh in the original project. A deleted thread stays deleted and an
+  independent reviewer never inherits another assignment’s conversation.
+
+### L22. Choose a file, teammate or skill in the composer
+
+**Needs** [L20](#l20-assemble-and-reuse-a-team-by-name) · [Q30](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q34](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q44](lever-plan.md#q38-to-q44-progressive-disclosure)
+
+Extend the `@` file picker with harnesses, Models, roles and teams.
+Distinguish removable targets from files and skills. Use `$` for skills and
+`/team` to manage the current team.
+
+- Resolve a file and role with the same name, remove one by keyboard and send
+  the other. Preserve ordinary file selection, draft text and focus across
+  Back.
+- Exercise ambiguous and unavailable targets, a skill invocation and a team
+  edit. The same permission and confirmation checks apply to direct and
+  natural-language requests.
+
+## 5. Managing activity
+
+The mark leads to work that needs the person. A busy project can wait or
+pause without making every other thread wait.
+
+### L23. Go from the Agent’s mark to a waiting child
+
+**Needs** [C4](lever-plan.md#the-first-council), [C5](lever-plan.md#the-first-council) · [Q37](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q41](lever-plan.md#q38-to-q44-progressive-disclosure)
+
+Show a short summary of work and pending requests on hover over the existing
+mark, with a keyboard route to the same information. Open a specific request
+only when the person chooses it.
+
+- Run two projects with matching request IDs. Open the right child, answer
+  there and return to the previous place with its draft intact.
+- Withdraw or finish the question while the summary is visible. Never raise
+  the drawer on its own or navigate to an unrelated request.
+
+### L24. Inspect activity across the machine
+
+**Needs** [L23](#l23-go-from-the-agents-mark-to-a-waiting-child), [B5](lever-plan.md#one-local-assignment) · [Q37](lever-plan.md#q30-to-q37-teams-roles-and-the-composer)
+
+Make an optional Activity view inside the Agent’s surface. Keep the ordinary
+thread as the starting point. Show active, waiting and finished work and the
+processes responsible for resource use.
+
+- Inspect simultaneous projects and native helpers, identify which thread
+  started a process and reach its place in the drawer. Reconcile activity
+  after reconnect.
+- Show the effects of Stop before a scoped intervention. Check that a
+  finished child, a missing process and a detached thread do not inflate
+  active counts.
+
+### L25. Queue assignments that exceed a project budget
+
+**Needs** [C3](lever-plan.md#the-first-council), [B5](lever-plan.md#one-local-assignment) · [Q45](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+
+Set concurrency defaults in Lever Settings with project overrides. Explain
+why a task is waiting. Queue only work admitted under the new policy and
+preserve existing request identities.
+
+- Exhaust capacity in one project, let another progress and free a slot. The
+  next admitted task launches once with fresh project and access checks.
+- Repeat the key and restart with work queued. Stop or revoke access before a
+  slot opens and verify the task never launches.
+
+### L26. Show and limit resource use by project
+
+**Needs** [L24](#l24-inspect-activity-across-the-machine), [L25](#l25-queue-assignments-that-exceed-a-project-budget) · [Q37](lever-plan.md#q30-to-q37-teams-roles-and-the-composer), [Q45](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+
+Use thread process ownership to account for CPU and memory. Apply CPU and
+memory budgets and show reported token usage and cost separately from
+estimates.
+
+- Run concurrent fixtures with different limits. Attribute each process once,
+  enforce the budget where supported and show which project reached it.
+- Record unsupported accounting as unknown. Check a missing price, a reported
+  cost and an estimate. Never infer an exact charge or bill a process to a
+  different project.
+
+### L27. Pause and resume an attached group
+
+**Needs** [L13](#l13-stop-one-named-group-without-stopping-its-siblings), [L25](#l25-queue-assignments-that-exceed-a-project-budget) · [Q52](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
+
+Pause new starts immediately. Suspend running work only at supported safe
+points. Show what is paused, what is finishing an operation and what cannot
+suspend.
+
+- Pause a group with queued, running and waiting tasks. Leave a sibling group
+  alone. Resume without duplicating work or bypassing fresh policy checks.
+- Exercise Stop while paused, a restart and an outstanding request. A late
+  response must not resume the group or replay an uncertain effect.
+
+## 6. Working alongside the Agent
+
+The person can go from an assignment to the actual window and help there. The
+person keeps priority over input.
+
+### L28. Give a delegated desktop task its own workspace
+
+**Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project), [Thread workspaces](#os-prerequisites) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q14](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
+
+Extend assignments beyond read-only research. Let an eligible child use its
+own windows, processes, pointer, keyboard and waits within the assignment.
+Preserve the separate restrictions on reviewers.
+
+- Open an app from a child and attribute its window and process to that
+  child. Confirm that the child has no parent share or root allowance and
+  cannot operate an unrelated window.
+- Exercise the person taking input, lock, lost workspace and Stop. Check both
+  ends of any Fulcrum protocol change with fixtures.
+
+### L29. Visit a child’s workspace from its row
+
+**Needs** [L28](#l28-give-a-delegated-desktop-task-its-own-workspace), [C5](lever-plan.md#the-first-council) · [Q15](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q19](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q43](lever-plan.md#q38-to-q44-progressive-disclosure)
+
+Let the person jump to the workspace a selected child already owns, work
+beside it and bring a chosen window back. Keep conversation navigation
+available without a preview.
+
+- Open two children, visit the intended app and return to the same drawer
+  position. Bring one window over and verify its owner and access rules
+  remain correct.
+- Handle a closed window and disconnected compositor without redirecting
+  input. Exercising this action through the Agent must honor the same rules.
+
+### L30. Preview a child’s workspace only while visible
+
+**Needs** [L29](#l29-visit-a-childs-workspace-from-its-row) · [Q15](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
+
+Request a live preview from Fulcrum for visible, permitted work. The person
+can still read the child’s record and inspect its results when a preview is
+unavailable.
+
+- Display two authorized previews. Hide, scroll away, fold or close a row and
+  prove the hidden stream stops. Visit the right workspace from its preview.
+- Revoke permission or lock the desktop. Clear stale imagery and prevent a
+  different thread’s window or a protected surface from appearing.
+
+## 7. Room to experiment
+
+Ask for three versions of a change. Try each in its own workspace, combine
+two and undo one contribution without losing an edit made in the meantime.
+
+### L31. Warn when delegated edits overlap
+
+**Needs** [L07](#l07-give-a-read-only-research-task-outside-a-project) · [Q2](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q6](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Allow explicitly authorized shared edits with a compatible harness. Compare
+declared work and observed changes, warn about collisions and offer a way to
+stop. Keep independent reviews read-only.
+
+- Run two disjoint edits and then two touching the same file. Show the owners
+  and uncertainty before a risky integration. Keep the person’s intervening
+  edit.
+- Refuse broader access or an unverifiable target. Cover native workers and
+  ordinary filesystem activity without silently blocking unrelated writes.
+
+### L32. Start a delegated task in a project copy
+
+**Needs** [L31](#l31-warn-when-delegated-edits-overlap), [Project copies](#os-prerequisites) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q14](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q53](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q54](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Bind a managed project copy to a child. Verify the working folder and apply
+the original project’s restrictions. Reuse the facility in [#737](https://github.com/crowbaros/crowbaros/issues/737). Independent
+top-level threads and project settings stay in that issue.
+
+- Exercise Git and plain folders. Start from current work, including intended
+  uncommitted changes, or select a clean revision, branch or earlier point.
+  Exclude sensitive and generated content as appropriate.
+- Interrupt creation before dispatch. Keep the original intact, never launch
+  against the wrong path and retain unique work for recovery.
+
+### L33. Choose shared work or a copy for each assignment
+
+**Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q8](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q17](lever-plan.md#q14-to-q21-what-the-operating-system-contributes), [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Show where the task will work and let the person override the default within
+policy. Share research, read-only reviews and disjoint edits. Separate
+competing approaches or likely overlaps.
+
+- Test each default, a person’s override and a conflict discovered during
+  admission. Show the actual folder or copy used and record the choice.
+- If a required copy is unavailable, refuse the task and leave the original
+  alone. Route system experiments only to a supported system copy and keep
+  reviews read-only.
+
+### L34. Try competing versions before choosing one
+
+**Needs** [L29](#l29-visit-a-childs-workspace-from-its-row), [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q56](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Give each alternative an independent writable copy and workspace. Let the
+person compare working versions, inspect changes and evidence, ask for
+another iteration or discard the alternatives.
+
+- Run three versions from the same starting state. Visit each one and revise
+  one without changing the others or the original. Record the selection for
+  integration.
+- Preserve every unchosen alternative until the person decides. Test a failed
+  version, a restart and explicit discard with unique work.
+
+### L35. Integrate selected changes with a recovery point
+
+**Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q56](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q57](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Apply only authorized, reversible, conflict-free changes within the
+assignment. Keep a recovery point before applying them. Allow automatic
+integration when these checks pass. For alternatives, wait for the person to
+select changes from one or more copies.
+
+- Combine two selected changes, keep a later edit in the original and recover
+  from interruption using the saved recovery point. Verify checks against the
+  result.
+- Escalate conflicts and protected actions before applying them. Show known
+  irreversible consequences and leave unchosen alternatives untouched.
+
+### L36. Undo just the changes attributable to one task
+
+**Needs** [L35](#l35-integrate-selected-changes-with-a-recovery-point), [Project history](#os-prerequisites) · [Q51](lever-plan.md#q45-to-q52-limits-trust-and-recovery), [Q58](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q59](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Use project history and evidence of ownership to reverse one change, turn or
+task while keeping intervening edits by the person and other threads.
+
+- Interleave two tasks with a human edit to the same file. Preview and
+  reverse one task and verify the other edits remain, including across
+  restart.
+- When edits cannot be separated, show the conflict and leave the project
+  intact. Identify irreversible external effects that restoring files cannot
+  undo.
+
+### L37. Preview and undo a group or thread
+
+**Needs** [L36](#l36-undo-just-the-changes-attributable-to-one-task) · [Q59](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Use the same selective undo for a group or thread. Show precisely what will
+change, what will remain and where the person must decide. Keep a way to
+recover the undo when practical.
+
+- Preview a group spanning two child tasks. Include a later unrelated edit
+  and a recorded external effect. Cancel without changing anything, then
+  apply the selected reversal.
+- Change a file between preview and confirmation. Invalidate the stale
+  preview, show the conflict and cover recovery from an interrupted undo.
+
+### L38. Keep unique work when reclaiming copies
+
+**Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy), [L35](#l35-integrate-selected-changes-with-a-recovery-point) · [Q61](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Show storage and retention choices in Lever Settings. Reclaim disposable
+copies only after safe integration or explicit discard. Coordinate deletion
+with the project copy facility in [#737](https://github.com/crowbaros/crowbaros/issues/737).
+
+- Exercise integrated, discarded, dirty and unpushed work, including a plain
+  folder with unique files. Retain every unintegrated change without an
+  explicit decision.
+- Interrupt cleanup and repeat it. Verify the original is untouched, retained
+  history remains usable and storage totals reflect what is left.
+
+### L39. Try a delegated change in a system copy
+
+**Needs** [L33](#l33-choose-shared-work-or-a-copy-for-each-assignment), [System copies](#os-prerequisites) · [Q55](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
+
+Use a system copy for a system experiment. Inside the copy the Agent can act
+as root without an ask. Applying a selection to the real machine requires the
+person’s protected approval.
+
+- Try a change inside a disposable system copy. Refuse the real-system ask
+  and verify the original is unchanged. Verify an accepted selection applies
+  only the approved effects.
+- Handle failure, unavailable isolation and a stale selection without falling
+  back to the real system. Identify consequences a copy cannot reverse.
+
+## 8. Working across machines
+
+Send a task to a paired machine. A lost connection must leave a single owner
+and a way to find out what happened.
+
+### L40. Give one task to a paired machine
+
+**Needs** [B5](lever-plan.md#one-local-assignment), [C1](lever-plan.md#the-first-council), [Pairing](#os-prerequisites) · [Q20](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
+
+Resolve the chosen machine, instance, Model, effort and access at the
+destination. Keep each thread’s record and enforcement on its own machine.
+Offer only work the destination can verify.
+
+- Start one assignment, lose the connection before acknowledgement and
+  reconnect. Match the receipt, result and Stop to one remote child. Never
+  move a share or root allowance.
+- Cover a remote request from a machine without a display, lost pairing and a
+  stopped parent. Report uncertainty until the home machine confirms what
+  happened.
+
+### L41. Coordinate one group across paired machines
+
+**Needs** [L40](#l40-give-one-task-to-a-paired-machine), [L13](#l13-stop-one-named-group-without-stopping-its-siblings), [C3](lever-plan.md#the-first-council) · [Q20](lever-plan.md#q14-to-q21-what-the-operating-system-contributes)
+
+Keep a fixed group’s membership and origin while its tasks run on different
+paired machines. Apply local policy independently at every destination.
+
+- Finish in reverse order with one remote member offline. Reconnect and
+  deliver one attributed result per task and at most one automatic parent
+  turn.
+- Exercise duplicate delivery, a scoped Stop and a lost pairing. Preserve
+  partial results, reject replay and never substitute another machine
+  silently.

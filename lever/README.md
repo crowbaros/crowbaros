@@ -523,7 +523,9 @@ the same change to review independently. Open the group in the drawer
 to inspect an answer, ask a follow-up or stop a reviewer. The parent
 gets one report and cites the child turns in its answer. The
 [council check](../docs/development/lever-council-2026-12-13.md)
-records what ran with each parent harness.
+records what ran with each parent harness. The
+[Lever plan](../docs/development/lever-plan.md) distinguishes these
+reviews from planned work such as reusable teams and project copies.
 
 Lever links skills from `/usr/share/crowbaros/skills/` into the shared
 `~/.agents/skills/` folder and the skills folders of active or existing
