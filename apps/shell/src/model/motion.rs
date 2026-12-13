@@ -9,6 +9,10 @@ use std::{
 
 pub(crate) const FADE: Duration = Duration::from_millis(240);
 
+pub(crate) struct ReturnToSaved;
+
+impl gpui::EventEmitter<ReturnToSaved> for super::Model {}
+
 pub(crate) struct InterruptFade;
 
 impl gpui::EventEmitter<InterruptFade> for super::Model {}

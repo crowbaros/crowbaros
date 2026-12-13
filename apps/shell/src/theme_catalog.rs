@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 mod locks;
+mod previews;
 mod recovery;
 pub(crate) use locks::LockReporter;
-pub(crate) use recovery::{Preview, Recovery, fallback};
+pub(crate) use previews::Preview;
+pub(crate) use recovery::{Recovery, fallback};
 
 use crate::launcher_client::{AppearanceStream, LauncherClient};
 use crate::theme::Appearance;
@@ -57,7 +59,7 @@ pub(crate) fn watch(
         return Ok(None);
     }
     let locks = LockReporter::start()?;
-    let recovery = Recovery::new(set_theme);
+    let recovery = Recovery::new(locks.clone(), set_theme);
     let guard = recovery.clone();
     let lock_writer = locks.clone();
     let (stop, worker) = UnixStream::pair()?;
@@ -68,7 +70,6 @@ pub(crate) fn watch(
             let mut delivery = Delivery {
                 sender,
                 sent: None,
-                committed: None,
                 locks: lock_writer,
                 recovery: guard,
                 retry_frame: false,
@@ -76,6 +77,7 @@ pub(crate) fn watch(
             };
             let mut delay = Duration::from_millis(200);
             while let Err(error) = delivery.follow(&launcher, &worker, &mut delay) {
+                delivery.recovery.detach();
                 delivery.clear_trial();
                 log::warn!("Following the saved appearance: {error}");
                 if !matches!(wait(&worker, None, Some(delay)), Ok(Wake::Retry)) {
@@ -149,7 +151,6 @@ fn poll_sockets(stop: &UnixStream, stream: Option<&UnixStream>, retry: Option<Du
 struct Delivery {
     sender: async_channel::Sender<Update>,
     sent: Option<Update>,
-    committed: Option<Update>,
     locks: LockReporter,
     recovery: Recovery,
     retry_frame: bool,
@@ -222,6 +223,9 @@ impl Delivery {
                 self.clear_trial();
                 return Ok(());
             }
+            if !self.recovery.published(&saved) {
+                return Ok(());
+            }
             let image = wallpaper::load(
                 launcher,
                 saved.wallpaper.as_ref(),
@@ -256,25 +260,8 @@ impl Delivery {
             return;
         };
         let restored = self
-            .committed
-            .take()
-            .filter(|cache| cache.saved.revision == last.saved.revision)
-            .unwrap_or_else(|| {
-                let mut saved = last.saved.clone();
-                let studio = saved.preferences.studio;
-                let motion = saved.preferences.reduced_motion;
-                saved.trial_sequence = None;
-                saved.preferences = crate::theme::before_any_is_read();
-                saved.preferences.studio = studio;
-                saved.preferences.reduced_motion = motion;
-                saved.catalog.active =
-                    crowbar_theme::ActiveTheme::from_theme(saved.preferences.theme.builtin(), studio, None);
-                saved.catalog.active_in_catalog = false;
-                saved.catalog.original_family = None;
-                saved.catalog.shipped_backgrounds.clear();
-                saved.wallpaper = None;
-                Update { saved, image: None }
-            });
+            .recovery
+            .committed(last.saved.revision, &last.saved.preferences, Some(&last.saved.catalog));
         self.retry_picture = false;
         if self.send(restored).is_ok() {
             self.frame();
@@ -309,12 +296,10 @@ impl Delivery {
         if !self.recovery.accepts_snapshot(&update.saved) {
             return Ok(());
         }
+        self.recovery.remember(&update);
         self.sender
             .force_send(update.clone())
             .map_err(|_| anyhow::anyhow!("Shell closed"))?;
-        if update.saved.trial_sequence.is_none() {
-            self.committed = Some(update.clone());
-        }
         self.sent = Some(update);
         Ok(())
     }

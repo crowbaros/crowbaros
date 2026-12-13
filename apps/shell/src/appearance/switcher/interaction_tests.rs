@@ -20,6 +20,9 @@ enum Reply {
     Ready,
     Warning,
     Refuse,
+    RefuseSecond,
+    Withhold,
+    WithholdSecond,
     Unavailable,
 }
 
@@ -85,7 +88,12 @@ impl Switcher {
                 let command = &request["command"];
                 let reply = match request["op"].as_str().unwrap() {
                     "browse_themes" if scenario == Reply::Unavailable => json!({"ok":false,"error":"No catalog"}),
-                    "theme_trial" if scenario == Reply::Refuse => json!({"ok":false,"error":"Preview refused"}),
+                    "theme_trial"
+                        if scenario == Reply::Refuse
+                            || scenario == Reply::RefuseSecond && sequence == 1 && command["action"] == "browse" =>
+                    {
+                        json!({"ok":false,"error":"Preview refused"})
+                    }
                     "browse_themes" => json!({"ok":true,"revision":revision,"choices":choices}),
                     "theme_thumbnail" => json!({
                         "ok":true,"design":request["design"],"background":request["background"],
@@ -101,6 +109,9 @@ impl Switcher {
                     "theme_trial" if command["action"] == "browse" => {
                         sequence += 1;
                         connected.lock().unwrap().push(stream.try_clone().unwrap());
+                        if matches!((scenario, sequence), (Reply::Withhold, 1) | (Reply::WithholdSecond, 2)) {
+                            continue;
+                        }
                         let background = command["background"].as_str().or_else(|| {
                             choices
                                 .iter()
@@ -140,7 +151,7 @@ impl Switcher {
             });
         }
         cx.update(|cx| {
-            cx.set_global(theme_catalog::Recovery::default());
+            crate::install_appearance(&model, theme_catalog::Recovery::default(), cx);
             crate::ui::bind_keys(cx);
             crowbar_ui::bind_text_input_keys(cx);
             crate::apply_appearance(&model, current, cx);
@@ -1135,6 +1146,7 @@ fn coalesced_arrows_skip_motion_even_when_the_last_picture_takes_time(cx: &mut T
     let mut last = theme_catalog::fallback(false, None);
     last.saved.revision = 3;
     last.saved.trial_sequence = Some(1);
+    last.saved.requires_receipt = true;
     last.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
     last.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
     cx.update(|cx| crate::apply_appearance(&ui.model, last, cx));
@@ -1154,6 +1166,7 @@ fn first_arrow_picture(ui: &Switcher, cx: &mut TestAppContext) -> theme_catalog:
     let mut first = theme_catalog::fallback(false, None);
     first.saved.revision = 3;
     first.saved.trial_sequence = Some(1);
+    first.saved.requires_receipt = true;
     first.saved.catalog = ui.model.read_with(cx, |m, _| m.themes.clone().unwrap());
     first.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(design, false, background);
     let pixels = crate::wallpaper::CustomWallpaper {
@@ -1238,6 +1251,7 @@ fn an_arrow_burst_ends_an_existing_fade_before_the_next_picture_arrives(cx: &mut
     let mut next = theme_catalog::fallback(false, None);
     next.saved.revision = 3;
     next.saved.trial_sequence = Some(2);
+    next.saved.requires_receipt = true;
     next.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
     next.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
     cx.update(|cx| crate::apply_appearance(&ui.model, next, cx));
@@ -1473,4 +1487,318 @@ fn reversing_an_arrow_burst_after_a_replacement_receipt_requests_a_fresh_trial(c
     ui.observe(3);
     ui.keys("enter");
     assert_eq!(ui.trials().last().unwrap()["trial_id"], format!("{:032x}", 3));
+}
+
+#[gpui::test]
+fn cancelling_an_installed_arrow_burst_trial_before_its_first_draw_keeps_the_saved_desktop(cx: &mut TestAppContext) {
+    use gpui::AppContext;
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    ui.keys("right");
+    let trial = first_arrow_picture(&ui, cx);
+    let image = trial.image.as_ref().unwrap().image.clone();
+    let initial = ui.model.read_with(cx, |m, _| (m.preferences.clone(), m.themes.clone()));
+    let layer = cx.read(|cx| {
+        cx.windows()
+            .into_iter()
+            .find(|w| w.downcast::<ThemeSwitcher>().is_none())
+            .unwrap()
+    });
+    assert!(cx.update(|cx| crate::apply_appearance(&ui.model, trial.clone(), cx)));
+    assert!(ui.model.read_with(cx, |m, _| m.trial_sequence == Some(1)));
+    cx.update_window(layer, |_, w, _| assert!(!w.has_image_atlas_entry(&image)))
+        .unwrap();
+    ui.keys("escape");
+    ui.assert_disconnected();
+    cx.update_window(layer, |_, w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+        assert!(!w.has_image_atlas_entry(&image));
+    })
+    .unwrap();
+    ui.model.read_with(cx, |m, _| {
+        assert_eq!((&m.preferences, &m.themes), (&initial.0, &initial.1));
+        assert!(m.trial_sequence.is_none());
+        assert!(m.wallpaper.is_none());
+        assert!(m.motion.fading.is_none());
+    });
+    assert_saved_after_queued_picture(&ui, trial, cx);
+}
+
+#[gpui::test]
+fn an_arrow_burst_display_deadline_retires_the_picture_even_while_busy(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    ui.keys("right");
+    let trial = first_arrow_picture(&ui, cx);
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        view.update(cx, |s, _| s.busy = true);
+    });
+    cx.executor().advance_clock(Duration::from_secs(11));
+    cx.run_until_parked();
+    assert_saved_after_queued_picture(&ui, trial, cx);
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn an_arrow_burst_worker_prepared_before_reconnect_cannot_contact_the_new_launcher(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.window.simulate_keystrokes("right");
+    ui.window.run_until_parked();
+    let start = ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        view.read(cx).prepare_preview(cx).unwrap()
+    });
+    cx.update(|cx| cx.set_global(theme_catalog::Recovery::default()));
+    let result = std::thread::spawn(start).join().unwrap();
+    assert!(ui.trials().is_empty());
+    assert!(result.is_err());
+}
+
+#[gpui::test]
+fn an_arrow_burst_publication_before_the_worker_reply_cannot_paint_after_escape(cx: &mut TestAppContext) {
+    let mut ui = Switcher::fixture(false, Reply::Withhold, cx);
+    open_ready_backgrounds(&ui, cx);
+    ui.window.simulate_keystrokes("right");
+    ui.window.run_until_parked();
+    let start = ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        view.read(cx).prepare_preview(cx).unwrap()
+    });
+    let worker = std::thread::spawn(start);
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    while ui.owners.lock().unwrap().is_empty() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::yield_now();
+    }
+    let first = first_arrow_picture(&ui, cx);
+    assert_saved_after_queued_picture(&ui, first.clone(), cx);
+    ui.keys("escape");
+    assert!(worker.join().unwrap().is_err());
+    ui.assert_disconnected();
+    assert_saved_after_queued_picture(&ui, first, cx);
+    expect_settled_preview(&ui, cx);
+}
+
+#[gpui::test]
+fn an_arrow_burst_reversal_while_the_next_reply_is_withheld_requests_a_new_receipt(cx: &mut TestAppContext) {
+    let mut ui = Switcher::fixture(false, Reply::WithholdSecond, cx);
+    open_ready_backgrounds(&ui, cx);
+    ui.keys("right");
+    let first = first_arrow_picture(&ui, cx);
+    ui.window.simulate_keystrokes("right");
+    ui.window.run_until_parked();
+    let start = ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        view.read(cx).prepare_preview(cx).unwrap()
+    });
+    let worker = std::thread::spawn(start);
+    let until = std::time::Instant::now() + Duration::from_secs(3);
+    while ui.owners.lock().unwrap().len() < 2 {
+        assert!(std::time::Instant::now() < until);
+        std::thread::yield_now();
+    }
+    ui.keys("left");
+    assert!(worker.join().unwrap().is_err());
+    let commands = ui.trials();
+    assert_eq!(commands.len(), 3);
+    assert_eq!(commands[2]["id"], commands[0]["id"]);
+    assert_saved_after_queued_picture(&ui, first, cx);
+    ui.observe(3);
+    ui.keys("enter");
+    assert_eq!(ui.trials().last().unwrap()["trial_id"], format!("{:032x}", 3));
+}
+
+#[gpui::test]
+fn an_arrow_burst_must_not_restore_an_older_commit_if_the_saved_revision_has_advanced(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    ui.keys("right");
+    let mut trial = first_arrow_picture(&ui, cx);
+    trial.saved.revision = 4;
+    trial.saved.preferences.studio = true;
+    trial.saved.preferences.reduced_motion = true;
+    assert!(cx.update(|cx| crate::apply_appearance(&ui.model, trial, cx)));
+    ui.keys("escape");
+    ui.assert_disconnected();
+    ui.model.read_with(cx, |m, _| {
+        assert_eq!(m.appearance_revision, 4);
+        assert!(m.preferences.studio && m.preferences.reduced_motion);
+        assert!(m.trial_sequence.is_none());
+        assert!(m.wallpaper.is_none());
+        assert!(m.motion.fading.is_none());
+    });
+}
+
+#[gpui::test]
+fn an_arrow_burst_accept_or_customize_keeps_the_installed_choice_until_the_launcher_follows_up(
+    cx: &mut TestAppContext,
+) {
+    for key in ["enter", "ctrl-e"] {
+        let mut ui = Switcher::open(false, cx);
+        ui.keys("right");
+        let first = first_arrow_picture(&ui, cx);
+        assert!(cx.update(|cx| crate::apply_appearance(&ui.model, first.clone(), cx)));
+        ui.keys(key);
+        ui.assert_disconnected();
+        if key == "enter" {
+            assert_eq!(ui.trials()[1]["action"], "apply");
+        } else {
+            assert_eq!(ui.calls("customize_theme").len(), 1);
+        }
+        ui.model.read_with(cx, |m, _| {
+            assert!(m.active_popover.is_none());
+            assert_eq!(m.trial_sequence, Some(1));
+            assert_eq!(m.themes.as_ref(), Some(&first.saved.catalog));
+            assert_eq!(
+                m.wallpaper.as_ref().unwrap().image.id,
+                first.image.as_ref().unwrap().image.id
+            );
+        });
+    }
+}
+
+#[gpui::test]
+fn cancelling_an_arrow_burst_cannot_replace_a_newer_commit_or_an_external_trial(cx: &mut TestAppContext) {
+    for sequence in [None, Some(2)] {
+        let mut ui = Switcher::open(false, cx);
+        ui.keys("right");
+        let first = first_arrow_picture(&ui, cx);
+        assert!(cx.update(|cx| crate::apply_appearance(&ui.model, first.clone(), cx)));
+        let mut current = theme_catalog::fallback(true, Some(&first.saved.catalog));
+        current.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
+        current.saved.trial_sequence = sequence;
+        current.saved.revision = if sequence.is_none() { 4 } else { 3 };
+        current.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
+        assert!(cx.update(|cx| crate::apply_appearance(&ui.model, current.clone(), cx)));
+        ui.keys("escape");
+        ui.assert_disconnected();
+        ui.model.read_with(cx, |m, _| {
+            assert_eq!(m.appearance_revision, current.saved.revision);
+            assert_eq!(m.trial_sequence, sequence);
+            assert_eq!(m.themes.as_ref(), Some(&current.saved.catalog));
+            assert_eq!(m.preferences, current.saved.preferences);
+        });
+    }
+}
+
+#[gpui::test]
+fn returning_to_saved_after_an_arrow_burst_reinstates_the_original_pixels(cx: &mut TestAppContext) {
+    use crowbar_theme::wallpaper::{Info, Origin};
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    let mut saved = theme_catalog::fallback(false, None);
+    saved.saved.revision = 3;
+    saved.saved.catalog = ui.model.read_with(cx, |m, _| m.themes.clone().unwrap());
+    let custom = crate::wallpaper::CustomWallpaper {
+        info: Info {
+            revision: "cd".repeat(16),
+            width: 1,
+            height: 1,
+            origin: Origin::Bundled,
+        },
+        original: None,
+        rgba: vec![220, 190, 70, 255],
+    };
+    saved.saved.wallpaper = Some(custom.info.clone());
+    saved.image = custom.into_render_image();
+    let original = saved.image.as_ref().unwrap().image.clone();
+    assert!(cx.update(|cx| crate::apply_appearance(&ui.model, saved.clone(), cx)));
+    ui.keys("right");
+    let first = first_arrow_picture(&ui, cx);
+    assert!(cx.update(|cx| crate::apply_appearance(&ui.model, first, cx)));
+    ui.keys("left");
+    ui.assert_disconnected();
+    ui.model.read_with(cx, |m, _| {
+        assert!(m.trial_sequence.is_none());
+        assert_eq!(m.themes.as_ref(), Some(&saved.saved.catalog));
+        assert_eq!(m.wallpaper.as_ref().unwrap().image.id, original.id);
+        assert!(m.motion.fading.is_none());
+    });
+}
+
+#[gpui::test]
+fn selecting_the_live_tile_during_an_arrow_burst_cancels_the_queued_choice(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.observe(1);
+    ui.window.simulate_keystrokes("right");
+    ui.window.run_until_parked();
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        view.update(cx, |this, cx| {
+            this.activate(super::SwitcherControl::Theme(nullkeel_light().id), w, cx);
+        });
+    });
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert_eq!(ui.trials().len(), 1);
+    ui.keys("enter");
+    assert_eq!(ui.trials()[1]["trial_id"], format!("{:032x}", 1));
+}
+
+#[gpui::test]
+fn an_external_preview_of_the_queued_tile_does_not_inherit_an_arrow_burst(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    ui.window.simulate_keystrokes("right right");
+    ui.window.run_until_parked();
+    assert!(ui.trials().is_empty());
+    let mut external = theme_catalog::fallback(false, None);
+    external.saved.revision = 3;
+    external.saved.trial_sequence = Some(1);
+    external.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
+    external.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
+    assert!(cx.update(|cx| crate::apply_appearance(&ui.model, external, cx)));
+    assert!(ui.model.read_with(cx, |m, _| m.motion.fading.is_some()));
+}
+
+#[gpui::test]
+fn a_refused_replacement_in_an_arrow_burst_leaves_the_last_visible_receipt_usable(cx: &mut TestAppContext) {
+    let mut ui = Switcher::fixture(false, Reply::RefuseSecond, cx);
+    ui.keys("right");
+    let first = first_arrow_picture(&ui, cx);
+    assert!(cx.update(|cx| crate::apply_appearance(&ui.model, first.clone(), cx)));
+    ui.keys("right");
+    assert_eq!(ui.trials().len(), 2);
+    ui.model.read_with(cx, |m, _| {
+        assert_eq!(m.trial_sequence, Some(1));
+        assert_eq!(m.themes.as_ref(), Some(&first.saved.catalog));
+        assert_eq!(
+            m.wallpaper.as_ref().unwrap().image.id,
+            first.image.as_ref().unwrap().image.id
+        );
+    });
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        assert!(view.read(cx).displayed(cx).is_some());
+        view.update(cx, |this, cx| this.activate(super::SwitcherControl::Keep, w, cx));
+    });
+    cx.run_until_parked();
+    assert_eq!(ui.trials()[2]["trial_id"], format!("{:032x}", 1));
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn cancelling_an_arrow_burst_uses_a_newer_commit_waiting_in_the_delivery_queue(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    let first = first_arrow_picture(&ui, cx);
+    assert!(cx.update(|cx| crate::apply_appearance(&ui.model, first.clone(), cx)));
+    let mut current = theme_catalog::fallback(true, Some(&first.saved.catalog));
+    current.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
+    current.saved.revision = 4;
+    current.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
+    cx.update(|cx| cx.global::<theme_catalog::Recovery>().remember(&current));
+    ui.keys("escape");
+    ui.assert_disconnected();
+    ui.model.read_with(cx, |m, _| {
+        assert_eq!(m.appearance_revision, 4);
+        assert!(m.trial_sequence.is_none());
+        assert_eq!(m.themes.as_ref(), Some(&current.saved.catalog));
+        assert_eq!(m.preferences, current.saved.preferences);
+    });
+    assert!(!cx.update(|cx| crate::apply_appearance(&ui.model, current, cx)));
 }

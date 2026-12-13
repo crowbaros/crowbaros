@@ -56,6 +56,16 @@ impl PendingPreview {
         }
     }
 
+    pub(crate) fn cancel(&self) -> bool {
+        let mut connection = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        connection.canceled = true;
+        if let Some(socket) = connection.socket.take() {
+            let _ = socket.shutdown(Shutdown::Both);
+            return true;
+        }
+        false
+    }
+
     pub(crate) fn finish(self) {
         self.0
             .lock()
@@ -67,11 +77,7 @@ impl PendingPreview {
 
 impl Drop for PendingPreview {
     fn drop(&mut self) {
-        let mut connection = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        connection.canceled = true;
-        if let Some(socket) = connection.socket.take() {
-            let _ = socket.shutdown(Shutdown::Both);
-        }
+        self.cancel();
     }
 }
 

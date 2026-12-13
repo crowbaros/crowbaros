@@ -65,6 +65,7 @@ impl Service {
 fn choice(revision: u64, theme: Theme) -> Appearance {
     Appearance {
         trial_sequence: None,
+        requires_receipt: false,
         revision,
         preferences: Preferences {
             theme,
@@ -954,7 +955,7 @@ fn a_retired_trial_already_in_the_queue_cannot_reach_the_shell() {
     let mut earlier = choice(3, Theme::Light);
     earlier.trial_sequence = Some(4);
     let preview = watcher.recovery.preview();
-    preview.record()(4);
+    preview.recorder().record(4);
     event(&mut stream, 2, 3);
     service.reply(&earlier);
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), earlier.catalog.active.colors);
@@ -984,7 +985,7 @@ fn a_retired_trial_finishing_its_download_cannot_set_the_frame_colors() {
     trial.trial_sequence = Some(10);
     trial.wallpaper = Some(info.clone());
     let preview = watcher.recovery.preview();
-    preview.record()(10);
+    preview.recorder().record(10);
     event(&mut stream, 2, 3);
     service.reply(&trial);
     let mut download = service.request(Request::WallpaperData {
@@ -1016,8 +1017,8 @@ fn a_retired_trial_from_an_old_watch_cannot_hide_the_first_trial_after_restart()
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
     assert_eq!(take(&watcher).saved, saved);
     let old = watcher.recovery.preview();
-    old.record()(18);
-    assert!(!watcher.recovery.accepts_trial(1));
+    old.recorder().record(18);
+    assert!(!watcher.recovery.accepts_trial(1, false));
     assert!(old.current());
     drop(stream);
     let mut fresh = service.request(Request::WatchAppearance {});
@@ -1027,7 +1028,7 @@ fn a_retired_trial_from_an_old_watch_cannot_hide_the_first_trial_after_restart()
     let mut request = service.request(Request::Appearance {});
     assert!(!old.current());
     drop(old);
-    assert!(watcher.recovery.accepts_trial(1));
+    assert!(watcher.recovery.accepts_trial(1, false));
     write_json_line(&mut request, &Reply::Accepted(&new_trial)).unwrap();
     assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), new_trial.catalog.active.colors);
     assert_eq!(take(&watcher).saved, new_trial);
@@ -1037,15 +1038,110 @@ fn a_retired_trial_from_an_old_watch_cannot_hide_the_first_trial_after_restart()
 fn a_retired_trial_recorded_after_dismissal_blocks_retries_and_preserves_a_newer_preview() {
     let gate = Recovery::default();
     let earlier = gate.preview();
-    let record = earlier.record();
+    let recorder = earlier.recorder();
     drop(earlier);
-    record(4);
-    assert!(!gate.accepts_trial(4));
+    recorder.record(4);
+    assert!(!gate.accepts_trial(4, false));
     let next = gate.preview();
-    next.record()(8);
-    assert!(!gate.accepts_trial(7));
-    assert!(gate.accepts_trial(8));
+    next.recorder().record(8);
+    assert!(!gate.accepts_trial(7, false));
+    assert!(gate.accepts_trial(8, false));
     drop(next);
-    assert!(!gate.accepts_trial(8));
-    assert!(gate.accepts_trial(9));
+    assert!(!gate.accepts_trial(8, false));
+    assert!(gate.accepts_trial(9, false));
+}
+
+#[test]
+fn a_retired_trial_and_pending_request_expire_as_soon_as_the_watch_disconnects() {
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let saved = choice(3, Theme::Dark);
+    event(&mut stream, 1, 3);
+    service.reply(&saved);
+    assert_eq!(take(&watcher).saved, saved);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+    let old = watcher.recovery.preview();
+    old.recorder().record(20);
+    let pending = watcher.recovery.preview();
+    let mut shown = choice(3, Theme::Light);
+    shown.trial_sequence = Some(20);
+    event(&mut stream, 2, 3);
+    service.reply(&shown);
+    assert_eq!(take(&watcher).saved, shown);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), shown.catalog.active.colors);
+    drop(stream);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, saved);
+    assert!(!old.current());
+    assert!(!pending.current());
+    let replacement = watcher.recovery.preview();
+    replacement.recorder().record(1);
+    assert!(replacement.current());
+    let mut fresh = service.request(Request::WatchAppearance {});
+    shown.trial_sequence = Some(1);
+    event(&mut fresh, 1, 3);
+    service.reply(&shown);
+    assert_eq!(take(&watcher).saved, shown);
+    assert!(replacement.current());
+    drop(old);
+    assert!(watcher.recovery.accepts_trial(1, false));
+}
+
+#[test]
+fn an_early_switcher_publication_waits_for_a_receipt_then_rereads_the_current_choice() {
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    watcher.locks.set(false);
+    let read_refresh = |stream: &mut UnixStream| {
+        let msg = read_request_line(stream, 128).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&msg).unwrap(),
+            json!({"locked":false})
+        );
+    };
+    read_refresh(&mut stream);
+    event(&mut stream, 1, 3);
+    let saved = choice(3, Theme::Dark);
+    service.reply(&saved);
+    assert_eq!(take(&watcher).saved, saved);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+    let first = watcher.recovery.preview();
+    first.recorder().record(1);
+    let pending = watcher.recovery.preview();
+    let mut earlier = choice(3, Theme::Light);
+    earlier.trial_sequence = Some(2);
+    earlier.requires_receipt = true;
+    event(&mut stream, 2, 3);
+    service.reply(&earlier);
+    assert!(frames.recv_timeout(Duration::from_millis(100)).is_err());
+    assert!(watcher.initial().is_none());
+    let until = std::time::Instant::now() + TIMEOUT;
+    while first.current() {
+        assert!(std::time::Instant::now() < until);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    pending.recorder().record(2);
+    read_refresh(&mut stream);
+    event(&mut stream, 3, 3);
+    let mut current = earlier;
+    current.preferences.reduced_motion = false;
+    service.reply(&current);
+    assert_eq!(take(&watcher).saved, current);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), current.catalog.active.colors);
+    assert!(pending.current());
+    assert!(!service.ready(Duration::from_millis(100)));
+}
+
+#[test]
+fn a_retired_trial_in_the_old_watch_queue_cannot_advance_the_new_watch_counter() {
+    let gate = Recovery::default();
+    let mut queued = choice(7, Theme::Light);
+    queued.trial_sequence = Some(28);
+    queued.requires_receipt = true;
+    assert!(!gate.accepts_snapshot(&queued));
+    let fresh = gate.preview();
+    fresh.recorder().record(1);
+    assert!(fresh.current());
+    queued.trial_sequence = Some(1);
+    assert!(gate.accepts_snapshot(&queued));
 }

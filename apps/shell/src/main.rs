@@ -358,9 +358,32 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
     refresh
 }
 
+fn install_appearance(model: &Entity<Model>, recovery: theme_catalog::Recovery, cx: &mut App) {
+    cx.set_global(recovery);
+    cx.subscribe(model, |model, _: &model::motion::ReturnToSaved, cx| {
+        let installed = model.read(cx);
+        let gate = cx.global::<theme_catalog::Recovery>();
+        if installed.requires_receipt
+            && installed
+                .trial_sequence
+                .is_some_and(|seq| !gate.accepts_trial(seq, true))
+        {
+            let saved = gate.committed(
+                installed.appearance_revision,
+                &installed.preferences,
+                installed.themes.as_ref(),
+            );
+            if apply_appearance(&model, saved, cx) {
+                cx.refresh_windows();
+            }
+        }
+    })
+    .detach();
+}
+
 fn follow_appearance(model: Entity<Model>, watch: theme_catalog::Watch, cx: &mut App) {
     cx.set_global(watch.locks.clone());
-    cx.set_global(watch.recovery.clone());
+    install_appearance(&model, watch.recovery.clone(), cx);
     if let Some(initial) = watch.initial() {
         apply_appearance(&model, initial, cx);
     }
@@ -379,14 +402,18 @@ fn follow_appearance(model: Entity<Model>, watch: theme_catalog::Watch, cx: &mut
 /// Applies a saved appearance read from the launcher service. True if it
 /// changed what the shell shows.
 fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &mut App) -> bool {
-    let theme_catalog::Update { saved, image } = update;
-    if let Some(sequence) = saved.trial_sequence
+    let saved = &update.saved;
+    if (saved.trial_sequence.is_some() || saved.requires_receipt)
         && cx
             .try_global::<theme_catalog::Recovery>()
-            .is_some_and(|gate| !gate.accepts_trial(sequence))
+            .map_or(saved.requires_receipt, |gate| !gate.accepts_snapshot(saved))
     {
         return false;
     }
+    if let Some(gate) = cx.try_global::<theme_catalog::Recovery>() {
+        gate.remember(&update);
+    }
+    let theme_catalog::Update { saved, image } = update;
     let current = model.read(cx);
     let picture_changed = current.wallpaper.as_ref().map(|p| &p.info) != image.as_ref().map(|p| &p.info);
     let preferences_changed = current.preferences != saved.preferences;
@@ -397,6 +424,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         && current.wallpaper_info == saved.wallpaper
         && current.appearance_revision == saved.revision
         && current.trial_sequence == saved.trial_sequence
+        && current.requires_receipt == saved.requires_receipt
     {
         return false;
     }
@@ -420,6 +448,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         m.themes = Some(saved.catalog);
         m.appearance_revision = saved.revision;
         m.trial_sequence = saved.trial_sequence;
+        m.requires_receipt = saved.requires_receipt;
         m.wallpaper_info = saved.wallpaper;
         if picture_changed {
             log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });
@@ -804,6 +833,7 @@ mod tests {
         let update = theme_catalog::Update {
             saved: theme::Appearance {
                 trial_sequence: None,
+                requires_receipt: false,
                 revision: 1,
                 preferences: updated.clone(),
                 catalog: theme::ThemeCatalog {

@@ -250,6 +250,7 @@ fn ember(file: &str, revision: &str) -> crate::theme_catalog::Update {
     crate::theme_catalog::Update {
         saved: crate::theme::Appearance {
             trial_sequence: None,
+            requires_receipt: false,
             revision: 1,
             preferences: crate::theme::Preferences::default(),
             catalog: ThemeCatalog {

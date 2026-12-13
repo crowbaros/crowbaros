@@ -66,12 +66,11 @@ struct Live {
 enum Visibility {
     Waiting { _timeout: Task<()> },
     Shown,
-    Ended,
 }
 
 impl Live {
     fn matches(&self, choice: &Choice) -> bool {
-        if !self.preview.current() || matches!(self.visibility, Visibility::Ended) {
+        if !self.preview.current() {
             return false;
         }
         self.choice == *choice
@@ -80,23 +79,24 @@ impl Live {
                 && choice.background == self.owner.info().background
     }
 
-    fn waiting(pending: Pending, owner: ConnectedTrial, cx: &mut Context<ThemeSwitcher>) -> Self {
+    fn waiting(pending: Pending, owner: ConnectedTrial, w: &mut Window, cx: &mut Context<ThemeSwitcher>) -> Self {
         pending.connection.finish();
         let sequence = owner.info().sequence;
         let wait = Duration::from_secs(owner.info().expires_in_seconds.min(10));
-        let timeout = cx.spawn(async move |view, cx| {
+        let timeout = cx.spawn_in(w, async move |view, cx| {
             cx.background_executor().timer(wait).await;
-            let _ = view.update(cx, |this, cx| {
-                let displayed = this.displayed(cx).is_some();
+            let _ = view.update_in(cx, |this, w, cx| {
+                let displayed = this.installed(cx).is_some();
                 if let Some(live) = &mut this.live
                     && live.owner.info().sequence == sequence
                     && matches!(live.visibility, Visibility::Waiting { .. })
                 {
-                    live.visibility = if displayed {
-                        Visibility::Shown
+                    if displayed {
+                        live.visibility = Visibility::Shown;
                     } else {
-                        Visibility::Ended
-                    };
+                        this.end_preview(w, cx);
+                        this.restore_desktop(cx);
+                    }
                     cx.notify();
                 }
             });
@@ -164,6 +164,21 @@ pub(crate) struct ThemeSwitcher {
 
 impl Popover for ThemeSwitcher {
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.dismiss(w, cx);
+        self.restore_desktop(cx);
+    }
+}
+
+impl ThemeSwitcher {
+    fn restore_desktop(&self, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, cx| {
+            if m.requires_receipt {
+                cx.emit(crate::model::motion::ReturnToSaved);
+            }
+        });
+    }
+
+    fn dismiss(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.pending = None;
         self.loading = None;
         self.live = None;
@@ -172,31 +187,21 @@ impl Popover for ThemeSwitcher {
         w.remove_window();
         cx.refresh_windows();
     }
-}
 
-impl ThemeSwitcher {
     pub(crate) fn rapid_preview(&self, saved: &crate::theme::Appearance) -> bool {
         let Some(sequence) = saved.trial_sequence else {
             return false;
         };
-        if self.browser.revision != saved.revision {
+        if !saved.requires_receipt || self.browser.revision != saved.revision {
             return false;
         }
         self.live
             .as_ref()
-            .is_some_and(|live| live.rapid && live.preview.current() && live.owner.info().sequence == sequence)
-            || self.pending.as_ref().is_some_and(|pending| {
-                if !pending.rapid || !pending.preview.current() {
-                    return false;
-                }
-                let choice = &pending.choice;
-                let active = &saved.catalog.active;
-                self.browser
-                    .themes
-                    .get(choice.index)
-                    .is_some_and(|theme| theme.id == active.theme_id)
-                    && (choice.background.is_none() || choice.background == active.background)
-            })
+            .is_some_and(|live| live.rapid && live.preview.matches(sequence))
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|pending| pending.rapid && pending.preview.matches(sequence))
     }
 
     fn backgrounds(&self) -> &[String] {
@@ -277,7 +282,7 @@ impl ThemeSwitcher {
                         this.focus_cursor(w, cx);
                     }
                 }
-                this.schedule_preview(cx);
+                this.schedule_preview(w, cx);
                 cx.notify();
             });
         }));
@@ -285,7 +290,7 @@ impl ThemeSwitcher {
 
     fn sync(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
-        let displayed = self.displayed(cx).is_some();
+        let displayed = self.installed(cx).is_some();
         if !self.busy && self.browser.changed(model) {
             let focused = self.cursor_focused(w)
                 || self
@@ -322,21 +327,35 @@ impl ThemeSwitcher {
                     || !matches!(live.visibility, Visibility::Waiting { .. })
                     || model.trial_sequence.is_some_and(|seq| seq > live.owner.info().sequence))
             {
-                let focused = self.cursor_focused(w);
-                self.live = None;
-                self.browser.reselect(None);
-                if self.backgrounds().is_empty() {
-                    self.browser.wallpapers = false;
-                }
-                if focused {
-                    self.focus_cursor(w, cx);
-                }
-                self.message = Some("Preview ended. Choose a theme to try it again.".into());
+                self.end_preview(w, cx);
             }
         }
     }
 
+    fn end_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let focused = self.cursor_focused(w);
+        self.live = None;
+        if self.pending.is_some() || self.busy {
+            return;
+        }
+        self.browser.reselect(None);
+        if self.backgrounds().is_empty() {
+            self.browser.wallpapers = false;
+        }
+        if focused {
+            self.focus_cursor(w, cx);
+        }
+        self.message = Some("Preview ended. Choose a theme to try it again.".into());
+    }
+
     fn displayed(&self, cx: &App) -> Option<&Live> {
+        if self.pending.is_some() {
+            return None;
+        }
+        self.installed(cx)
+    }
+
+    fn installed(&self, cx: &App) -> Option<&Live> {
         let live = self.live.as_ref()?;
         let receipt = live.owner.info();
         let m = self.model.read(cx);
@@ -346,8 +365,6 @@ impl ThemeSwitcher {
             .as_ref()
             .is_none_or(|info| m.wallpaper.as_ref().is_some_and(|w| &w.info == info));
         (live.preview.current()
-            && self.pending.is_none()
-            && !matches!(live.visibility, Visibility::Ended)
             && m.trial_sequence == Some(receipt.sequence)
             && m.appearance_revision == receipt.base_revision
             && catalog.active_in_catalog
@@ -367,7 +384,7 @@ impl ThemeSwitcher {
         if self.pending.as_ref().is_some_and(|pending| pending.choice == choice) {
             return;
         }
-        self.pending = None;
+        let in_flight = self.pending.take().is_some_and(|pending| pending.connection.cancel());
         self.message = None;
         self.warning = None;
         let now = cx.background_executor().now();
@@ -385,11 +402,12 @@ impl ThemeSwitcher {
                 }
             });
         }
-        if self.live.as_ref().is_some_and(|live| live.matches(&choice)) {
+        if !in_flight && self.live.as_ref().is_some_and(|live| live.matches(&choice)) {
             return;
         }
         if self.browser.is_saved(&choice) && self.browser.active.is_some() {
             self.live = None;
+            self.restore_desktop(cx);
             return;
         }
         self.pending = Some(Pending {
@@ -399,33 +417,37 @@ impl ThemeSwitcher {
             connection: PendingPreview::default(),
             work: None,
         });
-        self.schedule_preview(cx);
+        self.schedule_preview(w, cx);
     }
 
-    fn schedule_preview(&mut self, cx: &mut Context<Self>) {
+    fn schedule_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let Some(pending) = &mut self.pending else { return };
         if self.loading.is_some() || pending.work.is_some() {
             return;
         }
-        pending.work = Some(cx.spawn(async move |this, cx| {
+        pending.work = Some(cx.spawn_in(w, async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(45)).await;
             let Ok(start) = this.update(cx, |this, cx| this.prepare_preview(cx)) else {
                 return;
             };
             let Some(start) = start else {
                 let _ = this.update(cx, |this, cx| {
-                    this.pending = None;
-                    this.message = Some("This design is unavailable. Reopen Themes and try again.".into());
+                    let reconnected = this.pending.take().is_some_and(|pending| !pending.preview.current());
+                    this.message = Some(if reconnected {
+                        "The desktop reconnected. Choose a theme to preview it.".into()
+                    } else {
+                        "This design is unavailable. Reopen Themes and try again.".into()
+                    });
                     cx.notify();
                 });
                 return;
             };
             let result = cx.background_executor().spawn(async move { start() }).await;
-            let _ = this.update(cx, |this, cx| {
+            let _ = this.update_in(cx, |this, w, cx| {
                 let Some(pending) = this.pending.take() else { return };
                 match result {
                     Ok(owner) if pending.preview.current() => {
-                        this.live = Some(Live::waiting(pending, owner, cx));
+                        this.live = Some(Live::waiting(pending, owner, w, cx));
                         this.message = None;
                     }
                     _ => {
@@ -466,10 +488,11 @@ impl ThemeSwitcher {
         };
         let client = self.model.read(cx).launcher_client.clone();
         let start = pending.connection.start(client, args, review);
-        let record = pending.preview.record();
+        let recorder = pending.preview.recorder();
         Some(move || {
+            anyhow::ensure!(recorder.active(), "Preview ended");
             let owner = start()?;
-            record(owner.info().sequence);
+            recorder.record(owner.info().sequence);
             Ok(owner)
         })
     }
@@ -508,6 +531,7 @@ impl ThemeSwitcher {
                         this.live = None;
                         this.warning = Some((revision, message));
                     }
+                    (Operation::Keep(_) | Operation::Customize(Some(_)), Ok(_)) => return this.dismiss(w, cx),
                     (_, Ok(_)) => return this.close(w, cx),
                 }
                 cx.notify();

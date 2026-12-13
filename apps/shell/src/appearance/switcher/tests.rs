@@ -13,6 +13,7 @@ fn open_switcher(
     let design = crowbar_theme::builtin::nullkeel_dark();
     let saved = crate::theme::Appearance {
         trial_sequence: None,
+        requires_receipt: false,
         revision: 3,
         preferences: Default::default(),
         catalog: ThemeCatalog {

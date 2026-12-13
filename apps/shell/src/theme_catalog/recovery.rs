@@ -1,53 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+use super::previews::{Preview, Previews};
 use super::{LauncherClient, LockReporter, Subscription, Update};
 use crate::theme::{Appearance, Preferences, ThemeCatalog};
 use crowbar_theme::ThemeColors;
-use std::sync::{
-    Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
-    atomic::{AtomicU64, Ordering},
-};
-
-pub(crate) struct Preview {
-    retired: Weak<AtomicU64>,
-    receipt: Arc<OnceLock<Receipt>>,
-}
-
-struct Receipt {
-    retired: Weak<AtomicU64>,
-    sequence: u64,
-}
-
-impl Drop for Receipt {
-    fn drop(&mut self) {
-        if let Some(retired) = self.retired.upgrade() {
-            retired.fetch_max(self.sequence, Ordering::AcqRel);
-        }
-    }
-}
-
-impl Preview {
-    pub(crate) fn record(&self) -> impl FnOnce(u64) + Send + 'static + use<> {
-        let retired = self.retired.clone();
-        let receipt = Arc::downgrade(&self.receipt);
-        move |sequence| {
-            let Some(through) = retired.upgrade() else { return };
-            through.fetch_max(sequence.saturating_sub(1), Ordering::AcqRel);
-            let trial = Receipt { retired, sequence };
-            if let Some(slot) = receipt.upgrade() {
-                let _ = slot.set(trial);
-            }
-        }
-    }
-
-    pub(crate) fn current(&self) -> bool {
-        self.retired.upgrade().is_some_and(|retired| {
-            self.receipt
-                .get()
-                .is_none_or(|receipt| receipt.sequence > retired.load(Ordering::Acquire))
-        })
-    }
-}
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
 enum Outcome {
     Saved(u64),
@@ -57,8 +14,9 @@ enum Outcome {
 
 #[derive(Default)]
 struct State {
-    watch: Weak<Subscription>,
-    retired_trials: Arc<AtomicU64>,
+    watch: Option<Weak<Subscription>>,
+    trials: Arc<Previews>,
+    committed: Option<Update>,
     latest: u64,
     retired_through: Option<u64>,
     generation: u64,
@@ -77,14 +35,19 @@ type FrameWriter = dyn FnMut(&ThemeColors) -> anyhow::Result<()> + Send;
 pub(crate) struct Recovery {
     state: Arc<Mutex<State>>,
     frames: Option<Arc<Mutex<FrameWriter>>>,
+    locks: Option<LockReporter>,
 }
 
 impl gpui::Global for Recovery {}
 
 impl Recovery {
-    pub(super) fn new(set_theme: impl FnMut(&ThemeColors) -> anyhow::Result<()> + Send + 'static) -> Self {
+    pub(super) fn new(
+        locks: LockReporter,
+        set_theme: impl FnMut(&ThemeColors) -> anyhow::Result<()> + Send + 'static,
+    ) -> Self {
         Self {
             frames: Some(Arc::new(Mutex::new(set_theme))),
+            locks: Some(locks),
             ..Self::default()
         }
     }
@@ -95,19 +58,63 @@ impl Recovery {
 
     pub(super) fn attach(&self, watch: &Arc<Subscription>) {
         let mut state = self.state();
-        state.watch = Arc::downgrade(watch);
-        state.retired_trials = Arc::default();
+        state.watch = Some(Arc::downgrade(watch));
     }
 
-    pub(crate) fn preview(&self) -> Preview {
-        Preview {
-            retired: Arc::downgrade(&self.state().retired_trials),
-            receipt: Arc::default(),
+    pub(super) fn detach(&self) {
+        let mut state = self.state();
+        if state.watch.take().is_some() {
+            state.trials = Arc::default();
         }
     }
 
-    pub(crate) fn accepts_trial(&self, sequence: u64) -> bool {
-        sequence > self.state().retired_trials.load(Ordering::Acquire)
+    pub(crate) fn preview(&self) -> Preview {
+        Preview::new(&self.state().trials, self.locks.clone())
+    }
+
+    pub(crate) fn accepts_trial(&self, sequence: u64, requires_receipt: bool) -> bool {
+        self.state().trials.accepts(sequence, requires_receipt)
+    }
+
+    pub(crate) fn remember(&self, update: &Update) {
+        if update.saved.trial_sequence.is_some() {
+            return;
+        }
+        let mut state = self.state();
+        if state
+            .committed
+            .as_ref()
+            .is_none_or(|last| last.saved.revision <= update.saved.revision)
+        {
+            state.committed = Some(update.clone());
+        }
+    }
+
+    pub(crate) fn committed(&self, revision: u64, preferences: &Preferences, catalog: Option<&ThemeCatalog>) -> Update {
+        if let Some(saved) = self
+            .state()
+            .committed
+            .as_ref()
+            .filter(|saved| saved.saved.revision >= revision)
+        {
+            return saved.clone();
+        }
+        let mut safe = fallback(preferences.reduced_motion, catalog);
+        safe.saved.revision = revision;
+        safe.saved.preferences.studio = preferences.studio;
+        safe.saved.catalog.active =
+            crowbar_theme::ActiveTheme::from_theme(safe.saved.preferences.theme.builtin(), preferences.studio, None);
+        safe.saved.catalog.shipped_backgrounds.clear();
+        safe
+    }
+
+    pub(super) fn published(&self, saved: &Appearance) -> bool {
+        if let Some(sequence) = saved.trial_sequence
+            && saved.requires_receipt
+        {
+            return self.state().trials.published(sequence);
+        }
+        self.accepts_snapshot(saved)
     }
 
     pub(super) fn start_read(&self, revision: u64) -> Option<u64> {
@@ -125,8 +132,12 @@ impl Recovery {
         state.accepts(revision)
     }
 
-    pub(super) fn accepts_snapshot(&self, saved: &Appearance) -> bool {
-        self.accepts(saved.revision) && saved.trial_sequence.is_none_or(|sequence| self.accepts_trial(sequence))
+    pub(crate) fn accepts_snapshot(&self, saved: &Appearance) -> bool {
+        self.accepts(saved.revision)
+            && match saved.trial_sequence {
+                Some(sequence) => self.accepts_trial(sequence, saved.requires_receipt),
+                None => !saved.requires_receipt,
+            }
     }
 
     pub(super) fn frame(&self, saved: Option<&Appearance>, colors: &ThemeColors) -> anyhow::Result<()> {
@@ -177,7 +188,7 @@ impl Recovery {
     }
 
     fn unconfirmed(&self) {
-        let watch = self.state().watch.upgrade();
+        let watch = self.state().watch.as_ref().and_then(Weak::upgrade);
         let mut inbox = watch
             .as_ref()
             .map(|watch| watch.reader.lock().unwrap_or_else(PoisonError::into_inner));
@@ -239,6 +250,7 @@ pub(crate) fn fallback(reduced_motion: bool, catalog: Option<&ThemeCatalog>) -> 
         saved: Appearance {
             revision: 0,
             trial_sequence: None,
+            requires_receipt: false,
             wallpaper: None,
             catalog: ThemeCatalog {
                 active_in_catalog: false,

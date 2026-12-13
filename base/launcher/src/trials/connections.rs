@@ -216,6 +216,7 @@ fn shell_and_native_clients_follow_the_preview_and_cancel_reveals_the_latest_sav
     let snapshot = d.snapshot();
     assert_eq!(snapshot["active"]["theme_id"], "harbor");
     assert_eq!(snapshot["trial_sequence"], opened["sequence"]);
+    assert!(snapshot.get("requires_receipt").is_none());
     assert_eq!(snapshot["active"]["background"], "west.png");
     assert_eq!(
         snapshot["wallpaper"]["revision"],
@@ -401,6 +402,7 @@ fn a_live_tile_must_match_the_reviewed_design_picture_and_saved_revision() {
     assert_eq!(receipt["ok"], true, "{receipt}");
     let shown = d.snapshot();
     assert_eq!(shown["trial_sequence"], receipt["sequence"]);
+    assert_eq!(shown["requires_receipt"], true);
     assert_eq!(shown["active"]["theme_id"], "harbor");
     for invalid in [
         request(1, design, digest, false),
@@ -521,6 +523,7 @@ fn customize_hands_the_exact_picture_to_settings_without_publishing_or_flashing_
     assert_eq!(transferred["active"], shown["active"]);
     assert_eq!(transferred["revision"], 0);
     assert_eq!(transferred["trial_sequence"], accepted.owner.info().sequence);
+    assert!(transferred.get("requires_receipt").is_none());
     assert!(!d.home.store().appearance_directory().exists());
     let mut native = d.person(PersonRequest::WatchThemeTrial {});
     assert_eq!(next(&mut native)["active"]["background"], "west.png");

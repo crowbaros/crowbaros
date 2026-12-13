@@ -1626,6 +1626,7 @@ mod tests {
         active.background_path = None;
         let listing = Reply::Accepted(Appearance {
             trial_sequence: None,
+            requires_receipt: false,
             revision: 0,
             preferences: Preferences::default(),
             catalog: ThemeCatalog {

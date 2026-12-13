@@ -616,6 +616,9 @@ pub struct AppearanceSnapshot<Preferences, Catalog, Info> {
     /// The temporary overlay on this revision. Its owner and trial ID stay private.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub trial_sequence: Option<u64>,
+    /// The shell must match this temporary overlay to a connected switcher receipt.
+    #[serde(default, skip_serializing_if = "is_false")]
+    pub requires_receipt: bool,
     #[serde(deserialize_with = "object")]
     pub preferences: Preferences,
     /// The installed [`Themes`] and the active palette.
@@ -1852,6 +1855,7 @@ mod tests {
             (
                 accepted(AppearanceSnapshot {
                     trial_sequence: None,
+                    requires_receipt: false,
                     revision: 7,
                     preferences: json!({"theme":"dark"}),
                     catalog: Themes {
@@ -2037,6 +2041,7 @@ mod tests {
         for wallpaper in [None, Some(header())] {
             back(AppearanceSnapshot {
                 trial_sequence: Some(4),
+                requires_receipt: true,
                 revision: 2,
                 preferences: json!({"theme": "dark"}),
                 catalog: Themes {
