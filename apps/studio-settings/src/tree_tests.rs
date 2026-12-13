@@ -515,6 +515,9 @@ mod tests {
                     .toggled,
                 Some(Toggled::True)
             );
+            keypress(cx, "ctrl-h");
+            focused_radio(cx, "Theme: Harbor");
+            assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_some());
             assert_eq!(store.display_appearance().unwrap(), baseline);
             assert!(!peer.is_finished());
             keypress(cx, finish);

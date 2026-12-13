@@ -311,7 +311,7 @@ fn a_restore_warning_survives_its_own_notification_and_a_later_change_cancels_co
                     .appearance
                     .observe(snapshot, appearance::theme_catalog(&paths));
                 cx.notify();
-            })
+            });
         });
         cx.run_until_parked();
     };
