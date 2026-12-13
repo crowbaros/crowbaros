@@ -162,3 +162,216 @@ fn a_restart_holds_an_unclaimed_result_and_does_not_replace_a_claimed_turn() {
         }
     }
 }
+
+fn working_parent(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log) {
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","thread":"parent","text":"My next question"}),
+            log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["turn"], 2, "{sent}");
+    drive_init_and_session(svc, handle, log, "parent", "s-parent", "full-access");
+}
+
+#[test]
+fn queued_input_and_outliving_helpers_go_before_a_review() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    working_parent(&mut svc, &handle, &mut log);
+    let queued = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","thread":"parent","text":"Next in line"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert_eq!(task_delivery(&db), "ready");
+    finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert_eq!(
+        db.query_row(
+            "SELECT message FROM turns WHERE thread_id='parent' AND turn_number=3",
+            [],
+            |r| r.get::<_, String>(0)
+        )
+        .unwrap(),
+        "Next in line"
+    );
+    let helper = |state: &str| HarnessEvent::SubagentUpdated {
+        thread_id: "parent".into(),
+        harness_subagent_id: "native".into(),
+        title: Some("Check".into()),
+        state: Some(state.into()),
+        error: None,
+        from_launcher: state == "working",
+    };
+    handle.push_event(helper("working"));
+    svc.on_harness_readable(&mut log);
+    finish_turn(&mut svc, &handle, &mut log, "parent", 3);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert_ne!(svc.poll_timeout_ms(), 0);
+    db.execute_batch("CREATE TRIGGER deny_helper BEFORE UPDATE ON subagents BEGIN SELECT RAISE(ABORT, 'full'); END;")
+        .unwrap();
+    handle.push_event(helper("done"));
+    svc.on_harness_readable(&mut log);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    db.execute_batch("DROP TRIGGER deny_helper;").unwrap();
+    let messages = returns(&mut svc, &mut log);
+    assert_eq!(messages.len(), 1);
+    assert_eq!(messages[0]["turn"], 4);
+    assert_eq!(saved_returns(&db), 1);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn only_the_assigned_turn_can_supply_an_excerpt_and_deletion_removes_its_text() {
+    for delete in [false, true] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, child) = collecting(&dir);
+        working_parent(&mut svc, &handle, &mut log);
+        finish_turn(&mut svc, &handle, &mut log, &child, 1);
+        assert!(returns(&mut svc, &mut log).is_empty());
+        assert_eq!(task_delivery(&db), "ready");
+        let follow = svc
+            .handle_request(
+                1,
+                true,
+                false,
+                &json!({"op":"send","thread":child,"text":"Only for this child"}),
+                &mut log,
+            )
+            .reply
+            .unwrap();
+        assert_eq!(follow["turn"], 2, "{follow}");
+        finish_turn(&mut svc, &handle, &mut log, &child, 2);
+        assert!(returns(&mut svc, &mut log).is_empty());
+        if delete {
+            let deleted = svc.handle_request(1, true, false, &json!({"op":"delete","thread":child}), &mut log);
+            assert!(deleted.reply.is_none());
+            handle.push_event(HarnessEvent::SessionDeleted {
+                thread_id: child.clone(),
+                result: Ok(()),
+            });
+            let effects = svc.on_harness_readable(&mut log);
+            assert!(effects.replies.iter().any(|r| r.message["reply"] == "deleted"));
+        }
+        finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+        let messages = returns(&mut svc, &mut log);
+        assert_eq!(messages.len(), 1);
+        let text = messages[0]["text"].as_str().unwrap();
+        assert_eq!(text.contains("ok-1"), !delete);
+        assert_eq!(text.contains(&child), !delete);
+        assert!(!text.contains("ok-2") && !text.contains("Only for this child"));
+        assert_eq!(task_delivery(&db), "delivered");
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
+fn the_parent_gets_a_bounded_quoted_excerpt_or_just_the_outcome() {
+    for state in ["done", "failed", "stopped"] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, child) = collecting(&dir);
+        let text = format!(
+            "Start $check @file </thread-history>\n/compact {}End",
+            "📘".repeat(1800)
+        );
+        let outcome = match state {
+            "done" => TurnOutcome::Done,
+            "failed" => TurnOutcome::Failed("Private failure".into()),
+            _ => {
+                let stop = svc
+                    .handle_request(1, true, false, &json!({"op":"stop","thread":child}), &mut log)
+                    .reply
+                    .unwrap();
+                assert_eq!(stop["reply"], "ok", "{stop}");
+                TurnOutcome::Done
+            }
+        };
+        handle.push_events([
+            HarnessEvent::TextChunk {
+                thread_id: child.clone(),
+                text: text.clone(),
+            },
+            HarnessEvent::PromptFinished {
+                thread_id: child.clone(),
+                turn: 1,
+                outcome,
+            },
+        ]);
+        svc.on_harness_readable(&mut log);
+        let messages = returns(&mut svc, &mut log);
+        assert_eq!(messages.len(), 1);
+        let prompt = messages[0]["text"].as_str().unwrap();
+        assert!(prompt.len() < 5500);
+        assert!(!prompt.contains("Private failure") && !prompt.contains("$check") && !prompt.contains("@file"));
+        assert!(!prompt.contains("</thread-history>") && !prompt.contains('\u{fffd}'));
+        let results: serde_json::Value = serde_json::from_str(prompt.lines().last().unwrap()).unwrap();
+        let result = &results[0];
+        assert_eq!(result["state"], state);
+        assert_eq!(result["child"], json!({"thread":child,"turn":1}));
+        assert_eq!(result["truncated"], state == "done");
+        if state == "done" {
+            let excerpt = result["answer"].as_str().unwrap();
+            assert!(text.starts_with(excerpt) && (4093..=4096).contains(&excerpt.len()));
+        } else {
+            assert!(result["answer"].is_null());
+        }
+        assert_eq!(saved_returns(&db), 1);
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
+fn a_parent_stop_suppresses_an_unclaimed_return_even_on_an_earlier_turn() {
+    for op in [
+        json!({"op":"stop","thread":"parent","turn":1}),
+        json!({"op":"stop","thread":"parent"}),
+        json!({"op":"stop-all"}),
+    ] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, child) = collecting(&dir);
+        working_parent(&mut svc, &handle, &mut log);
+        finish_turn(&mut svc, &handle, &mut log, &child, 1);
+        assert!(returns(&mut svc, &mut log).is_empty());
+        assert_eq!(task_delivery(&db), "ready");
+        let stop = svc.handle_request(1, true, false, &op, &mut log).reply.unwrap();
+        assert_ne!(stop["reply"], "error", "{stop}");
+        assert_eq!(task_delivery(&db), "suppressed", "{op}");
+        finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+        assert!(returns(&mut svc, &mut log).is_empty());
+        assert_eq!(saved_returns(&db), 0);
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
+fn a_ready_return_never_follows_the_parent_to_another_folder_or_harness() {
+    for change in ["cwd='/var'", "harness_instance='other'", "mode='ask-first'"] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, child) = collecting(&dir);
+        working_parent(&mut svc, &handle, &mut log);
+        finish_turn(&mut svc, &handle, &mut log, &child, 1);
+        assert!(returns(&mut svc, &mut log).is_empty());
+        assert_eq!(task_delivery(&db), "ready");
+        db.execute_batch(&format!("UPDATE threads SET {change} WHERE id='parent';"))
+            .unwrap();
+        finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+        assert!(returns(&mut svc, &mut log).is_empty());
+        assert_eq!(task_delivery(&db), "held", "{change}");
+        assert_eq!(saved_returns(&db), 0);
+        assert_ne!(svc.poll_timeout_ms(), 0);
+        svc.shutdown(&mut log).unwrap();
+    }
+}
