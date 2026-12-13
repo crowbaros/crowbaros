@@ -45,8 +45,9 @@ installed programs, home and machine ID. Rebuilding Base leaves this guest
 on its existing version. A provider can still expire a sign-in.
 
 Shut down from inside the guest or run `base/void_base.py stop` before
-switching modes. The window title identifies the mode.
-The persistent window ignores the close button to avoid cutting power.
+switching modes. The window title identifies the mode. The persistent
+window ignores the close button. Avoid QEMU's **Machine → Quit** menu
+item, which can cut power before the guest finishes writing to disk.
 If SSH is down, `stop` leaves the persistent guest running so you can shut it
 down from the desktop or serial console. Both modes share the SSH port,
 console and monitor. Only one can run at a time.
@@ -56,13 +57,18 @@ Plain `boot` and `check` also use a fresh copy. Each clean boot replaces
 the last clean disk and its firmware settings. Neither mode imports changes
 from the other.
 
-The persistent disk, UEFI variables, copy of the SSH key and SSH host key
-record live together in `.local/vms/base/` outside git. Keep that directory
-private and back it up as a unit. If a file is missing, boot stops and names
-the file to restore. Anyone with the disk or the build's SSH key may have
-access to your accounts. To start a new persistent guest, shut down, move
-that whole directory to a safe location, build the image you want and boot
-with `--persistent`. Keep the old directory to return to it later.
+Each checkout has its own persistent guest in `.local/vms/base/`. All
+checkouts use the same SSH port by default. The directory holds the disk,
+UEFI variables, a copy of the SSH key and the SSH host key record. If a file
+is missing, boot stops and names the file to restore. Keep the directory
+private. Anyone with the disk or the SSH key may have access to your accounts.
+
+**Back up the guest before removing the checkout or cleaning ignored files.**
+Git ignores the guest, so `git clean` with `-x` or `-X` can delete it. Shut
+down and copy the whole directory somewhere private outside the checkout.
+To start a new persistent guest, move the directory aside while the VM is
+off, build the image you want and boot with `--persistent`. Keep the old
+directory to return to it later.
 
 ## What it builds
 
