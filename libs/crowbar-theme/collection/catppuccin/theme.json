@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "Catppuccin Org",
   "license": "MIT",
-  "credits": "@catppuccin/palette v1.8.0 · Roles by CrowbarOS contributors. Include both MIT notices in notices/.",
+  "credits": "@catppuccin/palette v1.8.0 · CrowbarOS roles · Include notices/",
   "default_variant": "mocha",
   "variants": {
     "latte": {
@@ -22,9 +22,9 @@
         "accent": "#1d61e9",
         "on_accent": "#ffffff",
         "focus": "#441d78",
-        "danger": "#d20f39",
-        "warning": "#8a5812",
-        "success": "#2c6e1e",
+        "danger": "#b50d31",
+        "warning": "#7d5010",
+        "success": "#29661c",
         "ansi": [
           "#5c5f77", "#d20f39", "#2d721f", "#8f5b13",
           "#1b5cdd", "#964c82", "#127277", "#484a50",
@@ -47,7 +47,7 @@
         "accent": "#8caaee",
         "on_accent": "#232634",
         "focus": "#f4dcd7",
-        "danger": "#e78284",
+        "danger": "#f0b2b3",
         "warning": "#e5c890",
         "success": "#a6d189",
         "ansi": [
@@ -72,7 +72,7 @@
         "accent": "#8aadf4",
         "on_accent": "#181926",
         "focus": "#f4dbd6",
-        "danger": "#ed8796",
+        "danger": "#f098a5",
         "warning": "#eed49f",
         "success": "#a6da95",
         "ansi": [

@@ -3,7 +3,7 @@
 #![cfg(feature = "validation")]
 
 use crowbar_theme::{
-    Appearance, ThemeColors, ThemeStore, builtin_theme, mix, parse_hex, review,
+    Appearance, ThemeColors, ThemeStore, builtin_theme, contrast_ratio, mix, parse_hex, review,
     validation::{LocalCatalog, ResolvedBundle, resolve_bundle},
     wallpaper,
 };
@@ -44,6 +44,20 @@ fn the_four_flavors_resolve_offline_and_pass_every_review_pair() {
         for pair in pairs {
             assert!(pair.passes(), "{id} · {pair}");
         }
+        let c = &variant.colors;
+        for ground in [c.canvas, c.surface, c.surface_elevated] {
+            let selected = review::selection(c, ground);
+            for ink in [c.text, c.muted, c.focus, c.warning, c.success, c.danger] {
+                let ratio = contrast_ratio(ink, selected);
+                assert!(ratio >= 4.5, "{id} · #{ink:06x} on #{selected:06x} · {ratio:.3}");
+            }
+        }
+        let [_, motion, effects, blur, contrast] = review::overlays(c);
+        assert!(motion.instant);
+        for fallback in [effects, blur, contrast] {
+            assert!(fallback.opaque);
+            assert_eq!(fallback.on_dark.background, fallback.on_light.background);
+        }
     }
 }
 
@@ -79,9 +93,9 @@ fn the_role_map_starts_from_the_authored_swatches_and_ordered_ansi_inks() {
                 accent: mix(swatch("blue"), 0, 0.05),
                 on_accent: 0xffffff,
                 focus: mix(swatch("mauve"), 0, 0.50),
-                danger: swatch("red"),
-                warning: mix(swatch("yellow"), 0, 0.38),
-                success: mix(swatch("green"), 0, 0.31),
+                danger: mix(swatch("red"), 0, 0.14),
+                warning: mix(swatch("yellow"), 0, 0.44),
+                success: mix(swatch("green"), 0, 0.36),
                 ansi,
             }
         } else {
@@ -104,7 +118,11 @@ fn the_role_map_starts_from_the_authored_swatches_and_ordered_ansi_inks() {
                 accent: swatch("blue"),
                 on_accent: swatch("crust"),
                 focus,
-                danger: swatch("red"),
+                danger: match id {
+                    "frappe" => mix(swatch("red"), 0xffffff, 0.38),
+                    "macchiato" => mix(swatch("red"), 0xffffff, 0.14),
+                    _ => swatch("red"),
+                },
                 warning: swatch("yellow"),
                 success: swatch("green"),
                 ansi,

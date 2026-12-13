@@ -56,13 +56,14 @@ integer. Black and white mean `#000000` and `#ffffff`.
 | `accent` | blue 5% toward black | blue |
 | `on_accent` | white | crust |
 | `focus` | mauve 50% toward black | rosewater |
-| `danger` | red | red |
-| `warning` | yellow 38% toward black | yellow |
-| `success` | green 31% toward black | green |
+| `danger` | red 14% toward black | red, with the tints below |
+| `warning` | yellow 44% toward black | yellow |
+| `success` | green 36% toward black | green |
 
 Latte needs deeper inks for muted text on selected rows, accents and
-status labels on pale backgrounds, and focus on the meter track. On
-Frappé alone, move `line` 25% toward overlay1 and `focus` 16% toward
+status labels and code on pale selections, and focus on the meter track.
+To keep errors readable on selected rows, mix red toward white by 38% in
+Frappé and 14% in Macchiato. Mocha keeps red unchanged. On Frappé alone, move `line` 25% toward overlay1 and `focus` 16% toward
 white to separate the track from both the canvas and the meter fill.
 Terminal selection uses `line` and the shared
 [selection ink](../../src/lib.rs) derived from `text`.
@@ -78,13 +79,13 @@ serve as foreground inks on Latte's pale canvas.
 
 | File | Contents | Bytes |
 | --- | --- | ---: |
-| [theme.json](theme.json) | Four palettes, defaults and credits | 3,877 |
+| [theme.json](theme.json) | Four palettes, defaults and credits | 3,842 |
 | [first-pour.webp](wallpapers/first-pour.webp) | Morning sun, seed 56307 | 195,124 |
 | [last-pour.webp](wallpapers/last-pour.webp) | Crescent moon, seed 83062 | 169,100 |
 | [Catppuccin.txt](notices/Catppuccin.txt) | Upstream MIT notice, copyright 2021 Catppuccin | 1,067 |
 | [CrowbarOS.txt](notices/CrowbarOS.txt) | MIT notice, copyright 2026 CrowbarOS contributors | 1,079 |
 
-The five files total **370,247 bytes** with each shared image counted
+The five files total **370,212 bytes** with each shared image counted
 once. This README and `source/` stay outside the payload. Packaging
 overhead and installed Base image size remain unmeasured.
 
@@ -120,14 +121,16 @@ The [family tests](../../tests/catppuccin.rs) resolve against an empty
 catalog, rebuild every role from the reference, exercise the saved Mocha
 choices and reopen full and single-flavor drafts with notices. Each flavor
 passed all 76 [review pairs](../../src/review/mod.rs) without validation
-warnings. The lowest text ratio in each flavor was on the terminal
+warnings. Separate tests check syntax and status text on all three
+selected surfaces and opaque fallbacks when effects or blur are unavailable.
+The lowest text ratio in each flavor was on the terminal
 selection. Minimum ratios below are rounded down to three decimals.
 
 | Flavor | Text | Edges | Muted | ANSI | Status | Focus outline | Overlays |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Latte | 4.508 | 3.139 | 4.666 | 4.801 | 4.801 | 8.457 | 6.214 |
-| Frappé | 4.502 | 3.066 | 4.626 | 4.534 | 4.646 | 6.455 | 6.616 |
-| Macchiato | 4.510 | 3.154 | 5.619 | 5.194 | 5.964 | 7.690 | 8.015 |
+| Latte | 4.508 | 3.139 | 4.666 | 4.801 | 6.055 | 8.457 | 6.214 |
+| Frappé | 4.502 | 3.066 | 4.626 | 4.534 | 6.875 | 6.455 | 6.616 |
+| Macchiato | 4.510 | 3.154 | 5.619 | 5.194 | 6.828 | 7.690 | 8.015 |
 | Mocha | 4.511 | 3.358 | 6.347 | 5.810 | 7.083 | 8.873 | 9.128 |
 
 Static [scene](../../src/review/scenes.rs) samples show the focus outline
