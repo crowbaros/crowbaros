@@ -59,11 +59,13 @@ pub struct ReviewMember {
 }
 
 pub const MAX_ACTIVE_REVIEWS: usize = 3;
+pub const MAX_REVIEW_PURPOSE_CHARS: usize = 96;
 
 /// One independently selected reviewer and the brief sent to its session.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewAssignment {
+    pub purpose: Option<String>,
     pub instance: String,
     pub model: String,
     pub effort: String,

@@ -1960,6 +1960,14 @@ fn old_thread_records_need_no_task_fields_and_task_events_share_the_turn_summary
     assert_eq!(thread, "parent");
     assert_eq!(turn.tasks, vec![task]);
     assert_eq!(serde_json::to_value(&turn.tasks[0]).unwrap(), summary);
+    let mut named = summary;
+    named["group_purpose"] = json!("Reviewing the change");
+    named["purpose"] = json!("Checking recovery");
+    let event = json!({"event":"task","thread":"parent","task":named});
+    let ServerMessage::Event(Event::Task { task, .. }) = ServerMessage::try_from_value(&event).unwrap() else {
+        panic!("missing named task");
+    };
+    assert_eq!(serde_json::to_value(task).unwrap(), named);
 }
 
 #[test]

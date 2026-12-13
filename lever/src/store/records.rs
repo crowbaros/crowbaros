@@ -10,6 +10,7 @@ pub(crate) struct ReviewGroup {
     pub thread: String,
     pub turn: u64,
     pub key: String,
+    pub purpose: Option<String>,
     pub assignments: Vec<ReviewAssignment>,
 }
 
@@ -19,7 +20,9 @@ impl From<ReviewRequest> for ReviewGroup {
             thread: request.thread,
             turn: request.turn,
             key: request.key,
+            purpose: None,
             assignments: vec![ReviewAssignment {
+                purpose: None,
                 instance: request.instance,
                 model: request.model,
                 effort: request.effort,

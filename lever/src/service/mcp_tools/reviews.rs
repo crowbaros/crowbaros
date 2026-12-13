@@ -64,6 +64,7 @@ struct Discovery {
 #[serde(deny_unknown_fields)]
 struct Submission {
     key: String,
+    purpose: Option<String>,
     assignments: Vec<ReviewAssignment>,
 }
 
@@ -145,7 +146,11 @@ impl Service {
                 ReviewTool::Targets(instance)
             }
             mcp::TOOL_DELEGATE => {
-                let Submission { key, assignments } = serde_json::from_value(args).map_err(|_| {
+                let Submission {
+                    key,
+                    purpose,
+                    assignments,
+                } = serde_json::from_value(args).map_err(|_| {
                     bad_request(
                         "Give a key and one to three assignments, each with an instance, Model, effort and brief.",
                     )
@@ -154,6 +159,7 @@ impl Service {
                     thread: thread.into(),
                     turn,
                     key,
+                    purpose,
                     assignments,
                 };
                 super::super::decode::validate_review(&request)?;

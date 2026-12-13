@@ -2994,9 +2994,11 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         thread: "parent".into(),
         turn: 1,
         key: "check".into(),
+        purpose: None,
         assignments: ["one", "two", "three"]
             .into_iter()
             .map(|instance| crowbar_protocol::lever::ReviewAssignment {
+                purpose: None,
                 instance: instance.into(),
                 model: "selected".into(),
                 effort: "high".into(),

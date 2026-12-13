@@ -98,7 +98,7 @@ fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
 }
 
 const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
-                    t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512)";
+                    t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512),g.purpose,t.purpose";
 
 fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let child = match r.get::<_, Option<String>>(9)? {
@@ -121,6 +121,8 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         started: r.get(11)?,
         ended: r.get(12)?,
         error: r.get(13)?,
+        group_purpose: r.get(14)?,
+        purpose: r.get(15)?,
     })
 }
 
@@ -285,7 +287,7 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-             FROM (SELECT seq,id,parent_turn FROM task_groups
+             FROM (SELECT seq,id,parent_turn,purpose FROM task_groups
                    WHERE parent_thread=?1 AND seq < ?2
                      AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
                    ORDER BY seq DESC LIMIT ?3) g
