@@ -112,7 +112,10 @@ impl Browser {
         self.load(paths, cx);
     }
 
-    pub(super) fn observe(&mut self) {
+    pub(super) fn observe(&mut self, changed: bool) {
+        if changed || self.prompt.is_some() {
+            self.note = Some("The appearance changed. Review the latest choices.".into());
+        }
         self.invalidated = true;
     }
 
@@ -121,7 +124,6 @@ impl Browser {
             if self.prompt.is_some() {
                 window.focus(&self.controls.compare, cx);
             }
-            self.note = Some("The appearance changed. Review the latest choices.".into());
             self.refresh(state.paths.clone(), cx);
         }
     }

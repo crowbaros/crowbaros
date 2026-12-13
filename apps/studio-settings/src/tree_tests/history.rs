@@ -284,3 +284,98 @@ fn a_personal_picture_stays_out_of_the_comparison_and_studio_uses_neutral_colors
     keypress(cx, "escape");
     assert_eq!(store.display_appearance().unwrap().revision(), 3);
 }
+
+#[gpui::test]
+fn a_restore_warning_survives_its_own_notification_and_a_later_change_cancels_confirmation(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let css = paths.xdg_config_dir().join("gtk-4.0/colors.css");
+    fs::remove_file(&css).unwrap();
+    fs::create_dir(&css).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    let notify = |cx: &mut VisualTestContext| {
+        let (revision, active_theme) = appearance::load_for_edit(&paths).unwrap();
+        let snapshot = crowbar_actions::watch::AppearanceSnapshot {
+            revision: Ok(revision),
+            preferences: appearance::load_preferences(&paths),
+            appearance: appearance::get(&paths),
+            active_theme,
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |settings, cx| {
+                settings
+                    .pages
+                    .appearance
+                    .observe(snapshot, appearance::theme_catalog(&paths));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+    };
+    keypress(cx, "ctrl-h");
+    keypress(cx, "enter");
+    keypress(cx, "enter");
+    status(cx, "Current · 4 · Harbor");
+    let report = assert_window_tree(cx);
+    let warning = &report
+        .controls
+        .iter()
+        .find(|c| c.name.contains("crowbar appearance sync"))
+        .unwrap()
+        .name;
+    assert!(warning.contains("GTK 4"));
+    notify(cx);
+    status(cx, warning);
+    keypress(cx, "u");
+    status(cx, "Undo the restore at revision 4?");
+    fs::remove_dir(css).unwrap();
+    appearance::apply_theme(&paths, "nullkeel-light", None).unwrap();
+    notify(cx);
+    status(cx, "Current · 5 · Nullkeel Light");
+    status(cx, "The appearance changed. Review the latest choices.");
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Button, "Undo restore").is_none());
+    assert!(report.find(Role::Status, warning).is_none());
+    assert_eq!(
+        capture_window_tree(cx).unwrap().focus,
+        report.find(Role::Group, "Compare appearances").unwrap().id
+    );
+    keypress(cx, "escape");
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .all(|c| !c.name.contains("Saved revision 4"))
+    );
+}
+
+#[gpui::test]
+fn stale_removal_keeps_the_reviewed_entry_and_a_damaged_history_can_be_reloaded(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let store = paths.theme_store();
+    let cx = open(paths.clone(), backends, cx);
+    keypress(cx, "delete");
+    status(cx, "Remove revision 2 from history?");
+    appearance::apply_theme(&paths, "nullkeel-light", None).unwrap();
+    let bytes = fs::read(store.active_path()).unwrap();
+    keypress(cx, "enter");
+    assert_eq!(fs::read(store.active_path()).unwrap(), bytes);
+    assert!(store.history_choice(2).is_ok());
+    status(cx, "Current · 4 · Nullkeel Light");
+    status(cx, "The appearance changed. Review revision 4 before choosing again.");
+    fs::write(store.active_path(), b"{").unwrap();
+    click_control(cx, Role::Button, "Refresh");
+    status(cx, "History unavailable");
+    fs::write(store.active_path(), bytes).unwrap();
+    click_control(cx, Role::Button, "Refresh");
+    status(cx, "Current · 4 · Nullkeel Light");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "History unavailable")
+            .is_none()
+    );
+}

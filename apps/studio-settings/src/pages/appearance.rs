@@ -712,14 +712,20 @@ impl AppearancePage {
         snapshot: crowbar_actions::watch::AppearanceSnapshot,
         catalog: Vec<crowbar_theme::Theme>,
     ) {
-        if let Some(history) = &mut self.history {
-            history.observe();
-        }
+        let revision = |state: &AppearanceState| state.latest_revision().map(|entry| entry.choice().revision());
+        let previous = revision(&self.state);
         self.state.catalog = catalog::ordered(catalog);
         self.state.results = None;
         self.pictures.invalidate();
         self.state
             .apply_external_snapshot(snapshot.revision, snapshot.active_theme);
+        if let Some(history) = &mut self.history {
+            let changed = self.state.load_error || revision(&self.state) != previous;
+            if changed {
+                self.state.status.clear();
+            }
+            history.observe(changed);
+        }
     }
 
     fn toggle_row(
