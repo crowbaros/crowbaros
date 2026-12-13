@@ -127,6 +127,10 @@ fn card(card: &Card, current: bool, p: Palette) -> Div {
             format!("Accent: {}", entry.after.accent.explanation()),
             p.text,
         ))
+        .when_some(entry.after.masked_accent(), |d, local| {
+            let id = if current { "current-local" } else { "selected-local" };
+            d.child(status(id, local, p.muted))
+        })
         .child(status(switch_id, switches, p.muted).truncate())
         .when(!card.scene.in_catalog, |d| {
             d.child(status(asset_id, "Design unavailable · saved colors", p.focus))

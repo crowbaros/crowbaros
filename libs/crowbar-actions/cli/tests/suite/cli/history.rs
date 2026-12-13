@@ -687,3 +687,24 @@ fn an_accent_has_the_same_source_in_the_terminal_and_action_results() {
     assert_eq!(undo["accent"], cleared["accent"]);
     assert_eq!(undo["applications"]["revision"], 5);
 }
+
+#[test]
+fn a_masked_accent_edit_remains_visible_in_history_before_unlocking() {
+    let home = TempHome::new("hidden-accent");
+    let first = result(
+        &home,
+        &["appearance", "set", "--accent", "#ff8c42", "--lock-accent", "true"],
+    );
+    let next = result(&home, &["appearance", "set", "--accent", "#46c992"]);
+    assert_eq!(first["accent"], next["accent"]);
+    let page = result(&home, &["appearance", "history"]);
+    let row = &page["entries"][0];
+    assert_eq!(row["before"]["theme_accent"], first["theme_accent"]);
+    assert_eq!(row["after"]["theme_accent"], next["theme_accent"]);
+    assert_eq!(row["fields"], json!(["accent"]));
+    let report = run(&home, &["appearance", "history"], None);
+    assert!(report.contains("This theme: #46c992"), "{report}");
+    let undo = result(&home, &["theme", "undo"]);
+    assert_eq!(undo["accent"], first["accent"]);
+    assert_eq!(undo["theme_accent"], first["theme_accent"]);
+}

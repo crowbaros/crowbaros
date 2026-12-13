@@ -5,7 +5,7 @@ use super::{
     AppearanceLock, Artwork, CatalogBackground, Design, Head, SavedAppearance, ThemeStore, Wallpaper, committed,
     retention, wallpaper,
 };
-use crate::personalization::{Accent, Resolved};
+use crate::personalization::{Accent, Resolved, Source};
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -49,6 +49,7 @@ pub struct HistoryValues {
     pub theme_id: String,
     pub personal_theme: bool,
     pub accent: Resolved<Accent>,
+    pub theme_accent: Option<Accent>,
     pub background: Option<String>,
     pub background_revision: Option<String>,
     pub wallpaper: Wallpaper,
@@ -57,12 +58,19 @@ pub struct HistoryValues {
     pub reduced_motion: bool,
 }
 
+impl HistoryValues {
+    pub fn masked_accent(&self) -> Option<String> {
+        (self.accent.choice_source == Source::Locked).then(|| Accent::adjustment_label(self.theme_accent))
+    }
+}
+
 impl From<&SavedAppearance> for HistoryValues {
     fn from(saved: &SavedAppearance) -> Self {
         Self {
             theme_id: saved.design.theme_id.clone(),
             personal_theme: saved.design.personal_theme,
             accent: saved.accent(),
+            theme_accent: saved.accents().adjustment,
             background: saved.background.filename.clone(),
             background_revision: saved.background.revision.clone(),
             wallpaper: saved.artwork.wallpaper,

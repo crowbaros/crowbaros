@@ -547,3 +547,36 @@ fn history_explains_the_same_accent_as_the_inspector_and_restores_its_source(cx:
     keypress(cx, "ctrl-i");
     status(cx, &later);
 }
+
+#[gpui::test]
+fn history_compares_masked_accent_edits_and_restores_them_with_the_lock_intact(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let change = |color: &str, lock| {
+        appearance::set(
+            &paths,
+            &appearance::AppearanceSetArgs {
+                accent: Some(appearance::AccentEdit::Set(color.parse().unwrap())),
+                lock_accent: lock,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    let first = change("#ff8c42", Some(true));
+    let latest = change("#46c992", None);
+    assert_eq!(first.accent, latest.accent);
+    let cx = open(paths.clone(), backends, cx);
+    status(cx, "This theme: #46c992");
+    status(cx, "This theme: #ff8c42");
+    keypress(cx, "enter");
+    keypress(cx, "enter");
+    let restored = appearance::get(&paths).unwrap();
+    assert_eq!(restored.accent, first.accent);
+    assert_eq!(restored.theme_accent, first.theme_accent);
+    keypress(cx, "u");
+    keypress(cx, "enter");
+    let undone = appearance::get(&paths).unwrap();
+    assert_eq!(undone.accent, latest.accent);
+    assert_eq!(undone.theme_accent, latest.theme_accent);
+}

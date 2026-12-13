@@ -69,6 +69,10 @@ pub(super) fn accent_schema() -> Value {
     })
 }
 
+pub(super) fn theme_accent_schema() -> Value {
+    json!({ "type": ["string", "null"], "pattern": "^#[0-9a-f]{6}$", "description": "This theme's adjustment, even under a lock. Null means inherited." })
+}
+
 pub(super) fn appearance_output_schema() -> Value {
     let pixels = json!({ "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$" });
     json!({
@@ -77,7 +81,7 @@ pub(super) fn appearance_output_schema() -> Value {
             "revision": { "type": "integer", "minimum": 0, "maximum": u64::MAX, "description": "Saved revision, or zero for an empty account." },
             "theme_id": theme_id_schema(),
             "accent": accent_schema(),
-            "theme_accent": { "type": ["string", "null"], "pattern": "^#[0-9a-f]{6}$", "description": "This theme's adjustment, even under a lock. Null means inherited." },
+            "theme_accent": theme_accent_schema(),
             "personal_theme": { "type": "boolean", "description": "Whether the saved design is a personal theme." },
             "background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Saved background filename in the theme." },
             "background_revision": pixels,

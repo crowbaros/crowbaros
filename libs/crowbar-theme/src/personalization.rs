@@ -128,6 +128,11 @@ impl std::fmt::Display for Accent {
 }
 
 impl Accent {
+    pub fn adjustment_label(adjustment: Option<Self>) -> String {
+        let color = adjustment.map_or_else(|| "Inherited".to_owned(), |value| value.to_string());
+        format!("This theme: {color}")
+    }
+
     pub const fn from_rgb(red: u8, green: u8, blue: u8) -> Self {
         Self(crate::from_rgb(red, green, blue))
     }

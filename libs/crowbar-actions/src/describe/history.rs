@@ -20,13 +20,14 @@ fn choices() -> Value {
         "type": "object",
         "additionalProperties": false,
         "required": [
-            "theme_id", "personal_theme", "accent", "background", "background_revision",
+            "theme_id", "personal_theme", "accent", "theme_accent", "background", "background_revision",
             "wallpaper", "picture", "studio", "reduced_motion"
         ],
         "properties": {
             "theme_id": { "type": "string" },
             "personal_theme": { "type": "boolean" },
             "accent": settings::accent_schema(),
+            "theme_accent": settings::theme_accent_schema(),
             "background": { "type": ["string", "null"] },
             "background_revision": { "type": ["string", "null"] },
             "wallpaper": { "type": "string", "enum": settings::wallpaper_slugs() },

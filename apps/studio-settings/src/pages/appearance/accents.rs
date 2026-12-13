@@ -211,9 +211,7 @@ impl Controls {
             .h(px(32.))
             .text_size(px(12.))
         };
-        let local = accents
-            .adjustment
-            .map_or_else(|| "Inherited".to_owned(), |color| color.to_string());
+        let local = Accent::adjustment_label(accents.adjustment);
         div()
             .flex()
             .flex_col()
@@ -269,10 +267,10 @@ impl Controls {
                         div()
                             .id("theme-accent-source")
                             .role(Role::Status)
-                            .aria_label(format!("This theme: {local}"))
+                            .aria_label(local.clone())
                             .text_size(px(12.))
                             .text_color(rgb(p.muted))
-                            .child(format!("This theme: {local}")),
+                            .child(local),
                     ),
             )
     }

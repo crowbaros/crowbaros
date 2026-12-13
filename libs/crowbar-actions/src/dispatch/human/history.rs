@@ -31,7 +31,14 @@ fn choice(values: &HistoryValues, field: AppearanceField) -> String {
     let toggle = |enabled| if enabled { "on" } else { "off" };
     let value = match field {
         AppearanceField::Theme => &values.theme_id,
-        AppearanceField::Accent => return values.accent.explanation(),
+        AppearanceField::Accent => {
+            let mut explanation = values.accent.explanation();
+            if let Some(local) = values.masked_accent() {
+                explanation.push_str(" · ");
+                explanation.push_str(&local);
+            }
+            return explanation;
+        }
         AppearanceField::Wallpaper => {
             let Some(info) = &values.picture else {
                 return values.wallpaper.slug().to_owned();
