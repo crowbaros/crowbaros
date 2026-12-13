@@ -403,8 +403,12 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
     if catalog_changed {
         log::info!("SHELL theme={}", saved.catalog.active.theme_id);
     }
+    let rapid = current
+        .popover::<appearance::switcher::ThemeSwitcher>()
+        .and_then(|w| w.read(cx).ok())
+        .is_some_and(|view| view.rapid_preview(&saved));
     model.update(cx, |m, cx| {
-        chrome::transition(m, &saved, image.as_ref(), cx);
+        chrome::transition(m, &saved, image.as_ref(), rapid, cx);
         m.preferences = saved.preferences;
         m.themes = Some(saved.catalog);
         m.appearance_revision = saved.revision;

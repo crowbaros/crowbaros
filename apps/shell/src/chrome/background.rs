@@ -7,7 +7,6 @@ use gpui::{
 use std::{collections::HashMap, sync::Arc};
 
 use crate::{
-    appearance::switcher::ThemeSwitcher,
     lock,
     model::{
         Model,
@@ -84,6 +83,7 @@ pub(crate) fn transition(
     m: &mut Model,
     saved: &theme::Appearance,
     picture: Option<&RenderedWallpaper>,
+    rapid: bool,
     cx: &mut Context<Model>,
 ) {
     let switched = m.wallpaper_info != saved.wallpaper
@@ -94,7 +94,8 @@ pub(crate) fn transition(
             .as_ref()
             .is_some_and(|catalog| catalog.active.colors != saved.catalog.active.colors);
     let returning = saved.trial_sequence.is_none() && (m.trial_sequence.is_some() || saved.revision == 0);
-    let immediate = saved.wallpaper.as_ref() != picture.map(|p| &p.info)
+    let immediate = rapid
+        || saved.wallpaper.as_ref() != picture.map(|p| &p.info)
         || m.wallpaper_info.as_ref() != m.wallpaper.as_ref().map(|p| &p.info)
         || saved.preferences.reduced_motion
         || cx.reduce_motion()
@@ -113,11 +114,6 @@ pub(crate) fn transition(
     }
     let start = cx.background_executor().now();
     if !m.motion.settled(start) || !switched || immediate || m.wallpaper.as_ref().is_some_and(|old| !old.opaque) {
-        return;
-    }
-    if let Some(view) = m.popover::<ThemeSwitcher>().and_then(|w| w.read(cx).ok())
-        && view.rapid_preview(saved)
-    {
         return;
     }
     let old = match &m.wallpaper {
