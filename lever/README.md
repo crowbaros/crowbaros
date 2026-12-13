@@ -1778,6 +1778,9 @@ a request that cannot fit the confirmation, including JSON over 16 KiB.
 A disconnected caller or a Stop withdraws a pending confirmation.
 A late answer cannot launch a task.
 
+The [parallel review check](../docs/development/lever-parallel-reviews-2026-12-13.md)
+records the requests and delivery order with OpenCode and Codex parents.
+
 #### `review-targets`
 
 Run `crowbar-agent reviewers THREAD [--harness ID]` to check a thread's
