@@ -12,7 +12,7 @@ mod tributary;
 use super::{
     ASPECT, Frame, Painter,
     color::{Rgb, bell, clamp, rgb},
-    field::{Field, Study},
+    field::{Field, Study, filled},
     random::Random,
 };
 
@@ -53,11 +53,4 @@ fn ink(hex: u32) -> Rgb {
 
 fn grain(color: Rgb, rng: &mut Random) -> [u8; 4] {
     (color + rgb(1, 1, 1) * (1.1 * rng.normal())).pixel(0.0)
-}
-
-fn filled<T: Copy>(length: usize, value: T) -> Option<Vec<T>> {
-    let mut values = Vec::new();
-    values.try_reserve_exact(length).ok()?;
-    values.resize(length, value);
-    Some(values)
 }
