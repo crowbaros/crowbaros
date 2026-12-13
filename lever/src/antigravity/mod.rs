@@ -61,7 +61,7 @@ fn session_folder(config: &HarnessConfig, home: &Path) -> PathBuf {
 }
 
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
-    supports_reviews: false,
+    review_efforts: &[],
     default_accent: KIND.default_accent(),
     builtin_id: Some(ANTIGRAVITY_INSTANCE_ID),
     allow_builtin_suffix: true,

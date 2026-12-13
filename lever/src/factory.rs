@@ -98,7 +98,11 @@ impl HarnessFactory for ProductionHarnessFactory {
         options: HarnessLaunchOptions,
     ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
         let spec = describe(config.kind);
-        if options.review.is_some() && !spec.supports_reviews {
+        if options
+            .review
+            .as_ref()
+            .is_some_and(|review| !spec.review_efforts.contains(&review.effort.as_str()))
+        {
             return Err(HarnessSpawnError::Harness(
                 "This harness cannot verify a read-only review.".into(),
             ));

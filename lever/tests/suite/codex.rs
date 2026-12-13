@@ -1137,11 +1137,18 @@ fn review_offers_only_effort_levels_that_codex_keeps_with_helpers_off() {
     let dir = TempDir::new();
     std::fs::write(dir.0.join("extra-effort"), "").unwrap();
     let (_lever, mut peer, parent) = review_parent(&dir.0);
-    let target = call(&mut peer,json!({"op":"review-targets","thread":parent,"instance":"fixture"}));
-    assert_eq!(target["targets"][0]["models"][0]["efforts"],json!(["high"]),"{target}");
-    let mut request = review(&parent,"level","Check.");
+    let target = call(
+        &mut peer,
+        json!({"op":"review-targets","thread":parent,"instance":"fixture"}),
+    );
+    assert_eq!(
+        target["targets"][0]["models"][0]["efforts"],
+        json!(["high"]),
+        "{target}"
+    );
+    let mut request = review(&parent, "level", "Check.");
     request["effort"] = json!("ultra");
-    let result = call(&mut peer,request);
-    assert_eq!(result["code"],"refused","{result}");
+    let result = call(&mut peer, request);
+    assert_eq!(result["code"], "refused", "{result}");
     assert!(!dir.0.join("review-opened").exists());
 }

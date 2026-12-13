@@ -300,7 +300,7 @@ impl Service {
         let (status, models) = match self.review_models(inst, cwd, limits) {
             Err(status) => (status, Vec::new()),
             Ok(models) if !compatible => (ReviewStatus::IncompatibleAccess, models),
-            Ok(models) if factory::describe(inst.kind).supports_reviews => (ReviewStatus::Available, models),
+            Ok(models) if !factory::describe(inst.kind).review_efforts.is_empty() => (ReviewStatus::Available, models),
             Ok(models) => (ReviewStatus::Unverified, models),
         };
         ReviewTarget {
@@ -351,16 +351,22 @@ impl Service {
         if !catalog.supported {
             return Err(ReviewStatus::NoModelSelection);
         }
+        let supported = factory::describe(inst.kind).review_efforts;
         let models: Vec<_> = self
             .customized_models_for(instance, catalog, false)
             .into_iter()
             .filter(|m| !m.added)
             .map(|m| ReviewModel {
-                efforts: self
-                    .effort_levels(instance, &m.id)
-                    .map(|levels| levels.iter().map(|level| level.id.clone()).collect()),
+                efforts: self.effort_levels(instance, &m.id).map(|levels| {
+                    levels
+                        .iter()
+                        .filter(|level| supported.is_empty() || supported.contains(&level.id.as_str()))
+                        .map(|level| level.id.clone())
+                        .collect()
+                }),
                 id: m.id,
             })
+            .filter(|model| supported.is_empty() || model.efforts.as_ref().is_some_and(|levels| !levels.is_empty()))
             .collect();
         if models.is_empty() {
             return Err(ReviewStatus::NoModels);

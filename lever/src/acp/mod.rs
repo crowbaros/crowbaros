@@ -91,7 +91,7 @@ fn acp_continuation_key(instance: &HarnessInstanceConfig, _home_dir: &Path) -> S
 
 /// Description of the generic Agent Client Protocol harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
-    supports_reviews: false,
+    review_efforts: &[],
     default_accent: HarnessKind::Acp.default_accent(),
     builtin_id: None,
     allow_builtin_suffix: false,
