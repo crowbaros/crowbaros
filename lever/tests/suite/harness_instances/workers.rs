@@ -742,6 +742,8 @@ fn antigravity_keeps_delegation_closed_for_the_coordinator_and_new_and_returning
     assert_eq!(turn_events(&mut peer, &thread, 1).last().unwrap()["event"], "done");
     let first = resume(&mut peer, &thread)["turns"][0].clone();
     assert_eq!(first["requests"].as_array().unwrap().len(), 1);
+    assert_eq!(first["requests"][0]["request"], question["request"]);
+    assert_eq!(first["requests"][0]["subagent"], question["subagent"]);
     let row = &first["subagents"][0];
     assert_eq!(row["subagent"], question["subagent"]);
     assert_eq!(row["messages"][1], json!({"role":"answer","text":"Oak checked."}));
@@ -749,6 +751,7 @@ fn antigravity_keeps_delegation_closed_for_the_coordinator_and_new_and_returning
     let request = read_until(&mut peer, |v| v["event"] == "request");
     assert_eq!(request["turn"], turn);
     assert_eq!(request["title"], "Worker from an earlier turn · Print a word");
+    assert!(request["subagent"].is_null());
     check_swarm_bridge(&dir);
     assert_eq!(
         ask_lever(&mut peer, json!({"op":"stop","thread":thread}))["reply"],
@@ -768,6 +771,8 @@ fn antigravity_keeps_delegation_closed_for_the_coordinator_and_new_and_returning
     assert_eq!(saved["turns"][0], first);
     let requests = saved["turns"][1]["requests"].as_array().unwrap();
     assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["request"], request["request"]);
+    assert!(requests[0]["subagent"].is_null());
     assert_eq!(requests[0]["state"], "withdrawn");
     assert_eq!(
         ask_lever(&mut peer, json!({"op":"tasks","thread":thread}))["tasks"],

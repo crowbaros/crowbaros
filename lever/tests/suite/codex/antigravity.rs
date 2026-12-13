@@ -123,43 +123,51 @@ fn antigravity_cannot_receive_a_review_followup_when_it_replaces_a_verified_inst
 }
 
 #[test]
-fn a_late_bridge_confirmation_cannot_delegate_after_antigravity_replaces_the_parent_instance() {
-    let dir = TempDir::new();
-    let (lever, mut peer, parent) = review_parent(&dir.0);
-    let mut person = handshake(&lever.person);
-    let settings = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
-    assert_eq!(call(&mut person, settings)["reply"], "ok");
-    let turn = send_calls(
-        &dir.0,
-        &mut peer,
-        &parent,
-        json!([bridge_assignment("first", "Withheld brief")]),
-    );
-    let request = read_until(&mut peer, |v| v["event"] == "request");
-    assert_eq!(request["title"], "delegate");
-    assert_eq!(request["state"], "waiting");
-    let mut replacement = reviewer(&dir, "gemini-4-neon");
-    replacement["id"] = json!("fixture");
-    let changed = call(&mut person, json!({"op":"update-instance","instance":replacement}));
-    assert_eq!(changed["reply"], "instance");
-    assert_eq!(changed["instance"]["kind"], "antigravity");
-    let answer = call(
-        &mut person,
-        json!({"op":"answer","thread":parent,"request":request["request"],"answer":"once"}),
-    );
-    assert_eq!(answer["reply"], "ok");
-    let result = tool_results(&mut peer, &parent, turn);
-    assert!(
-        result["replies"][0]["error"]
-            .as_str()
-            .unwrap()
-            .contains("live main session"),
-        "{result}"
-    );
-    assert_eq!(
-        call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"],
-        json!([])
-    );
-    assert!(!dir.0.join("review-opened").exists());
-    assert_eq!(session_starts(&dir.0.join("stub.log")), 0);
+fn a_late_bridge_confirmation_expires_when_parent_settings_change_or_antigravity_takes_over() {
+    for kind in ["codex", "antigravity"] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let mut person = handshake(&lever.person);
+        let settings = json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}});
+        assert_eq!(call(&mut person, settings)["reply"], "ok");
+        let turn = send_calls(
+            &dir.0,
+            &mut peer,
+            &parent,
+            json!([bridge_assignment("first", "Withheld brief")]),
+        );
+        let request = read_until(&mut peer, |v| v["event"] == "request");
+        assert_eq!(request["title"], "delegate");
+        assert_eq!(request["state"], "waiting");
+        let mut replacement = if kind == "antigravity" {
+            reviewer(&dir, "gemini-4-neon")
+        } else {
+            let mut codex = codex_instance("fixture", "Fixture", &dir.0);
+            codex["env"] = json!({"EXAMPLE_SETTING":"changed"});
+            codex
+        };
+        replacement["id"] = json!("fixture");
+        let changed = call(&mut person, json!({"op":"update-instance","instance":replacement}));
+        assert_eq!(changed["reply"], "instance");
+        assert_eq!(changed["instance"]["kind"], kind);
+        let answer = call(
+            &mut person,
+            json!({"op":"answer","thread":parent,"request":request["request"],"answer":"once"}),
+        );
+        assert_eq!(answer["reply"], "ok");
+        let result = tool_results(&mut peer, &parent, turn);
+        assert!(
+            result["replies"][0]["error"]
+                .as_str()
+                .unwrap()
+                .contains("live main session"),
+            "{result}"
+        );
+        assert_eq!(
+            call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"],
+            json!([])
+        );
+        assert!(!dir.0.join("review-opened").exists());
+        assert_eq!(session_starts(&dir.0.join("stub.log")), 0);
+    }
 }
