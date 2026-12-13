@@ -74,7 +74,10 @@ impl AppReport {
             .apps()
             .into_iter()
             .filter(|(_, status)| status.needs_attention())
-            .map(|(name, status)| format!("{name} {}", status.message()))
+            .map(|(name, status)| match status {
+                AppStatus::PersonalConfig => format!("Check the personal configuration for {name}"),
+                _ => format!("{name} {}", status.message()),
+            })
             .collect::<Vec<_>>();
         (!messages.is_empty()).then(|| format!("{}. Run crowbar appearance sync to retry.", messages.join(". ")))
     }

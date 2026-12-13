@@ -7,6 +7,7 @@ use crate::{
 };
 use crowbar_fs::{ReadError, WriteOptions};
 use std::{
+    fs::Permissions,
     io::{self, Read, Write},
     path::Path,
 };
@@ -119,14 +120,21 @@ fn generated(path: &Path, contents: &str) -> io::Result<FileStatus> {
     Ok(FileStatus::Written)
 }
 
-fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+fn stage(path: &Path, bytes: &[u8], mode: Option<Permissions>) -> io::Result<tempfile::NamedTempFile> {
     let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
     crowbar_fs::refuse_symlink_ancestors(parent)?;
     crowbar_fs::ensure_dir(parent, OPTIONS.dir_mode)?;
     let mut file = tempfile::NamedTempFile::new_in(parent)?;
     file.write_all(bytes)?;
+    if let Some(mode) = mode {
+        file.as_file().set_permissions(mode)?;
+    }
     file.as_file().sync_all()?;
-    file.persist_noclobber(path)?;
+    Ok(file)
+}
+
+fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    stage(path, bytes, None)?.persist_noclobber(path)?;
     crowbar_fs::sync_parent_dir(path)
 }
 
@@ -219,15 +227,93 @@ fn gtk_settings(path: &Path, dark: bool) -> io::Result<FileStatus> {
             create(path, render_gtk_settings("", dark).as_bytes())?;
             return Ok(FileStatus::Written);
         }
+        Err(_) if path.symlink_metadata().is_ok_and(|m| m.is_dir()) => return Err(io::ErrorKind::IsADirectory.into()),
         Err(_) => return Ok(FileStatus::Personal),
     };
     let contents = render_gtk_settings(&existing, dark);
     if contents == existing {
         return Ok(FileStatus::Unchanged);
     }
-    if read(path).map_err(io::Error::other)?.as_deref() != Some(existing.as_bytes()) {
+    if contents.len() as u64 > MAX_JSON_BYTES {
+        return Ok(FileStatus::Personal);
+    }
+    let metadata = path.symlink_metadata()?;
+    if !metadata.is_file() {
         return Err(io::ErrorKind::WouldBlock.into());
     }
-    crowbar_fs::write_atomic_preserving_mode(path, contents.as_bytes(), OPTIONS)?;
+    let file = stage(path, contents.as_bytes(), Some(metadata.permissions()))?;
+    publish_settings(path, &existing, file)
+}
+
+fn publish_settings(path: &Path, existing: &str, file: tempfile::NamedTempFile) -> io::Result<FileStatus> {
+    if path.symlink_metadata()?.permissions() != file.as_file().metadata()?.permissions()
+        || read(path).map_err(io::Error::other)?.as_deref() != Some(existing.as_bytes())
+    {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    file.persist(path)?;
+    crowbar_fs::sync_parent_dir(path)?;
     Ok(FileStatus::Written)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+    use std::os::unix::fs::PermissionsExt;
+
+    #[test]
+    fn gtk_preserves_an_edit_made_while_the_merged_file_is_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.ini");
+        let original = "[Settings]\ngtk-font-name=Inter 11\n";
+        let edited = "[Settings]\ngtk-font-name=Inter 15\n";
+        fs::write(&path, original).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
+        let merged = render_gtk_settings(original, true);
+        let staged = stage(&path, merged.as_bytes(), Some(path.metadata().unwrap().permissions())).unwrap();
+        fs::write(&path, edited).unwrap();
+        let outcome = publish_settings(&path, original, staged);
+        assert_eq!(fs::read_to_string(&path).unwrap(), edited);
+        assert_eq!(outcome.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(fs::read_dir(dir.path()).unwrap().count(), 1);
+        assert_eq!(gtk_settings(&path, true).unwrap(), FileStatus::Written);
+        assert_eq!(fs::read_to_string(&path).unwrap(), render_gtk_settings(edited, true));
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o640);
+    }
+
+    #[test]
+    fn gtk_respects_a_tighter_mode_set_while_the_merge_was_staged() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.ini");
+        let original = "[Settings]\n";
+        fs::write(&path, original).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o640)).unwrap();
+        let merged = render_gtk_settings(original, true);
+        let staged = stage(&path, merged.as_bytes(), Some(path.metadata().unwrap().permissions())).unwrap();
+        fs::set_permissions(&path, Permissions::from_mode(0o600)).unwrap();
+        let result = publish_settings(&path, original, staged);
+        assert_eq!(result.unwrap_err().kind(), io::ErrorKind::WouldBlock);
+        assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn gtk_never_writes_a_file_too_large_for_the_next_retry() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("settings.ini");
+        let original = format!("#{}\n", "x".repeat(MAX_JSON_BYTES as usize - 2));
+        fs::write(&path, &original).unwrap();
+        assert_eq!(gtk_settings(&path, true).unwrap(), FileStatus::Personal);
+        assert_eq!(fs::read_to_string(&path).unwrap(), original);
+    }
+
+    #[test]
+    fn gtk_reports_a_directory_in_place_of_settings_as_a_write_failure() {
+        let dir = tempfile::tempdir().unwrap();
+        assert_eq!(
+            gtk_settings(dir.path(), false).unwrap_err().kind(),
+            io::ErrorKind::IsADirectory
+        );
+    }
 }

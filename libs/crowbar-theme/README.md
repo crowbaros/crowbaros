@@ -142,8 +142,12 @@ Foot reads `foot/theme.ini`. GTK 3 and GTK 4 import `colors.css` in their
 respective settings directories. The store creates a missing entry file
 without replacing one that appeared during the save. Existing entry files
 stay in the person's control. In GTK 3's `settings.ini`, CrowbarOS manages
-only `gtk-application-prefer-dark-theme` under `[Settings]`. A linked,
-oversized or unreadable personal file is left alone. Ghostty can include
+only `gtk-application-prefer-dark-theme` under `[Settings]`. The writer
+syncs a temporary file, then rechecks the original contents and
+permissions immediately before replacement. An intervening edit stops
+the write. A retry merges the preference with the latest settings. A
+linked, oversized or unreadable personal file is left alone.
+Ghostty can include
 `../crowbaros/ghostty.conf` from `config` or `config.ghostty`. A personal
 configuration without the include receives no reload request.
 
