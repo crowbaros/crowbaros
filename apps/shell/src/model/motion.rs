@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use crate::theme::Wallpaper;
-use gpui::{App, RenderImage, Task};
+use gpui::{AnyWindowHandle, App, DevicePixels, RenderImage, Size, Task};
 use std::{
     sync::Arc,
     time::{Duration, Instant},
@@ -19,6 +19,7 @@ pub(crate) struct Motion {
 
 pub(crate) struct Outgoing {
     pub(crate) start: Instant,
+    pub(crate) layers: Vec<(AnyWindowHandle, Size<DevicePixels>)>,
     pub(crate) wallpaper: Wallpaper,
     pub(crate) picture: Option<Arc<RenderImage>>,
     pub(crate) native: Vec<Arc<RenderImage>>,
@@ -46,11 +47,13 @@ impl Motion {
         !(preview && rapid) && last.is_none_or(|last| now.duration_since(last) >= FADE)
     }
 
-    pub(crate) fn finish(&mut self, cx: &mut App) {
-        if let Some(fade) = self.fading.take() {
-            for image in fade.picture.into_iter().chain(fade.native) {
-                cx.drop_image(image, None);
-            }
+    pub(crate) fn finish(&mut self, cx: &mut App) -> Vec<(AnyWindowHandle, Size<DevicePixels>)> {
+        let Some(fade) = self.fading.take() else {
+            return Vec::new();
+        };
+        for image in fade.picture.into_iter().chain(fade.native) {
+            cx.drop_image(image, None);
         }
+        fade.layers
     }
 }

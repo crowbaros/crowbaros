@@ -73,6 +73,11 @@ pub(crate) fn transition(
     cx: &mut Context<Model>,
 ) {
     let switched = picture_changed || (!loaded && m.preferences.wallpaper != saved.preferences.wallpaper);
+    let choice = switched
+        || saved.trial_sequence != m.trial_sequence
+        || m.themes
+            .as_ref()
+            .is_some_and(|catalog| catalog.active.colors != saved.catalog.active.colors);
     let returning = saved.trial_sequence.is_none() && (m.trial_sequence.is_some() || saved.revision == 0);
     let immediate = saved.preferences.reduced_motion
         || cx.reduce_motion()
@@ -81,48 +86,63 @@ pub(crate) fn transition(
         || returning
         || native::in_studio(Some(&saved.catalog), saved.preferences.studio)
         || native::in_studio(m.themes.as_ref(), m.preferences.studio);
-    if !switched && !immediate {
+    if !choice && !immediate {
         return;
     }
     m.motion.finish(cx);
     let start = cx.background_executor().now();
     if m.themes.is_none()
-        || !switched
+        || !choice
         || !m.motion.settled(start, saved.trial_sequence.is_some())
+        || !switched
         || immediate
         || saved.wallpaper.is_some() != loaded
         || m.wallpaper_info.is_some() != m.wallpaper.is_some()
-        || !cx
-            .windows()
-            .into_iter()
-            .filter_map(|w| w.downcast::<Background>())
-            .any(|w| w.read(cx).is_ok_and(|b| b.exact))
     {
+        return;
+    }
+    let layers: Vec<_> = cx
+        .windows()
+        .into_iter()
+        .filter_map(|handle| {
+            let layer = handle.downcast::<Background>()?.read(cx).ok()?;
+            layer.exact.then_some((handle, layer.physical_size))
+        })
+        .collect();
+    if layers.is_empty() {
         return;
     }
     let timer = cx.background_executor().timer(FADE);
     let release = cx.spawn(async move |weak, cx| {
         timer.await;
         let Some(model) = weak.upgrade() else { return };
-        cx.update(|cx| {
-            model.update(cx, |m, cx| m.motion.finish(cx));
-            for window in cx.windows().into_iter().filter_map(|w| w.downcast::<Background>()) {
-                let _ = window.update(cx, |layer, _, cx| {
-                    if layer.exact {
-                        cx.notify();
-                    }
-                });
-            }
-            draw_next(&model, cx);
-        });
+        cx.update(|cx| finish_transition(&model, cx));
     });
     m.motion.fading = Some(Outgoing {
+        layers,
         start,
         wallpaper: m.preferences.wallpaper,
         picture: m.wallpaper.take().map(|old| old.image),
         native: m.native.sync(None, []),
         _release: release,
     });
+}
+
+pub(crate) fn finish_transition(model: &Entity<Model>, cx: &mut App) {
+    if model.read(cx).motion.fading.is_none() {
+        return;
+    }
+    let layers = model.update(cx, |m, cx| m.motion.finish(cx));
+    for (handle, size) in layers {
+        if let Some(window) = handle.downcast::<Background>() {
+            let _ = window.update(cx, |layer, _, cx| {
+                if layer.exact && layer.physical_size == size {
+                    cx.notify();
+                }
+            });
+        }
+    }
+    draw_next(model, cx);
 }
 
 pub(crate) fn sync_native(model: &Entity<Model>, cx: &mut App) {
@@ -266,6 +286,7 @@ impl Render for Background {
             && m.lock.is_none()
             && !m.snapshot.locked
             && let Some(previous) = &m.motion.fading
+            && previous.layers.contains(&(window.window_handle(), self.physical_size))
             && previous.opacity(now) > 0.
         {
             let opacity = previous.opacity(now);

@@ -496,6 +496,7 @@ pub(crate) fn set_lock_screen(model: &Entity<Model>, locked: bool, cx: &mut App)
     if model.read(cx).lock.is_some() {
         return;
     }
+    crate::chrome::finish_transition(model, cx);
     model.update(cx, |m, _| {
         m.pending_screenshot = None;
         m.last_region = None;

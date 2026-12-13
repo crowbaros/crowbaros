@@ -456,3 +456,78 @@ fn settled_choices_fade_the_picture_with_one_readable_palette_and_then_sleep(cx:
     cx.run_until_parked();
     assert_eq!(cx.frame_wake_count(layer.into()), wakes);
 }
+
+fn moving_desktop(cx: &mut TestAppContext) -> (gpui::Entity<crate::model::Model>, WindowHandle<Background>) {
+    let model = test_model(LauncherClient::default(), cx);
+    cx.update(|cx| {
+        crate::apply_appearance(&model, picture(1, crate::theme::Theme::Dark), cx);
+        open_backgrounds(&model, cx);
+    });
+    let layer = backgrounds(cx)[&DisplayId::new(1)];
+    cx.simulate_window_resize(layer.into(), size(px(80.), px(60.)));
+    assert_eq!(draw(layer, cx), 0);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    (model, layer)
+}
+
+#[gpui::test]
+fn a_palette_only_choice_during_a_fade_keeps_just_the_latest_picture(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, theme::Theme};
+    let (model, layer) = moving_desktop(cx);
+    let old = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
+    let mut next = picture(2, Theme::Light);
+    let image = next.image.as_ref().unwrap().image.clone();
+    cx.update(|cx| apply_appearance(&model, next.clone(), cx));
+    cx.executor().advance_clock(Duration::from_millis(170));
+    assert_eq!(draw(layer, cx), 1);
+    assert!(displayed(layer, &old, cx));
+    next.saved.revision = 3;
+    next.saved.preferences.theme = Theme::Dark;
+    next.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(Theme::Dark.builtin(), false, None);
+    cx.update(|cx| apply_appearance(&model, next, cx));
+    assert!(!displayed(layer, &old, cx));
+    assert!(model.read_with(cx, |m, _| m.palette().is_dark()));
+    assert!(draw(layer, cx) <= 1);
+    assert_eq!(draw(layer, cx), 0);
+    assert!(displayed(layer, &image, cx));
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.update(|cx| apply_appearance(&model, picture(4, Theme::Light), cx));
+    assert_eq!(draw(layer, cx), 0);
+    assert!(!displayed(layer, &image, cx));
+}
+
+#[gpui::test]
+fn a_display_joining_during_a_fade_starts_with_only_the_current_picture(cx: &mut TestAppContext) {
+    let (model, first) = moving_desktop(cx);
+    let next = picture(2, crate::theme::Theme::Light);
+    let current = next.image.as_ref().unwrap().image.clone();
+    cx.update(|cx| crate::apply_appearance(&model, next, cx));
+    assert_eq!(draw(first, cx), 1);
+    let id = DisplayId::new(28);
+    cx.simulate_display_added(id, None);
+    let second = backgrounds(cx)[&id];
+    cx.simulate_window_resize(second.into(), size(px(80.), px(60.)));
+    assert_eq!(draw(second, cx), 0);
+    assert!(displayed(second, &current, cx));
+    assert_eq!(draw(first, cx), 1);
+    let wakes = cx.frame_wake_count(second.into());
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(cx.frame_wake_count(second.into()), wakes);
+}
+
+#[gpui::test]
+fn locking_releases_the_outgoing_picture_even_if_unlocked_immediately(cx: &mut TestAppContext) {
+    let (model, layer) = moving_desktop(cx);
+    let old = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
+    cx.update(|cx| crate::apply_appearance(&model, picture(2, crate::theme::Theme::Light), cx));
+    assert_eq!(draw(layer, cx), 1);
+    cx.update(|cx| {
+        lock::set_lock_screen(&model, true, cx);
+        lock::set_lock_screen(&model, false, cx);
+    });
+    assert!(!displayed(layer, &old, cx));
+    assert!(draw(layer, cx) <= 1);
+    assert_eq!(draw(layer, cx), 0);
+    assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
+}
