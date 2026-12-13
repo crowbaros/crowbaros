@@ -195,6 +195,7 @@ enum WireEvent {
     Clipboard,
     Characters,
     Terminal,
+    ResetAppearance,
     Launcher,
     Locked,
     Unlocked,
@@ -230,6 +231,7 @@ impl WireEvent {
             Self::Clipboard => Some(Event::Picker(Kind::History)),
             Self::Characters => Some(Event::Picker(Kind::Characters)),
             Self::Terminal => Some(Event::Terminal),
+            Self::ResetAppearance => Some(Event::ResetAppearance),
             Self::Launcher => Some(Event::Toggle),
             Self::Locked => Some(Event::Lock(true)),
             Self::Unlocked => Some(Event::Lock(false)),
@@ -537,6 +539,7 @@ pub(crate) fn update_minimized_order(order: &mut Vec<String>, clients: &[Client]
 pub(crate) enum Event {
     Toggle,
     Terminal,
+    ResetAppearance,
     Screenshot,
     Picker(Kind),
     ClipboardChanged,

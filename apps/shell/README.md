@@ -234,6 +234,11 @@ historical behavior evidence, not a current Fedora workflow.
 - Super tapped alone toggles the launcher, an app the shell launches takes the
   keyboard with its first window, and the bar and dock mark a window that
   wants attention.
+- Super+Ctrl+Shift+R restores the embedded desktop on Fulcrum's
+  `reset_appearance` event. The shell discards temporary artwork and
+  asks the launcher to [reset the saved choice](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+  in the background. If the launcher is unavailable, use the terminal
+  action to make the choice permanent.
 - Super+Enter opens the person's default terminal: the app Studio Settings
   saved for Terminal in Default Applications (`x-scheme-handler/terminal` in
   `mimeapps.list`), or foot, which Base ships, when none is chosen or the one

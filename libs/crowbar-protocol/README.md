@@ -74,7 +74,8 @@ links none of what is here (`xtask` checks it,
   or cancel operation. `ONE_SHOT_TRIAL` and `CONNECTED_TRIAL` bound the
   lifetime. A native palette watch streams `Reply<TrialPalette<Active>>`
   lines up to 8 KiB with a sequence and a required nullable palette.
-  After `apply_theme` or `cycle_background`, `ThemeApplied` carries the
+  The shell's `reset_appearance` request takes no arguments. After
+  `reset_appearance`, `apply_theme` or `cycle_background`, `ThemeApplied` carries the
   committed ID and revision. Its optional `notice` names any app that needs
   attention without disclosing a personal path.
   Where the service passes a saved file's

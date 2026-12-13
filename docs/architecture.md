@@ -460,6 +460,16 @@ colors to Fulcrum through its existing `set_theme` request. Protected asks
 keep their own palette. The portal and generated app settings follow
 only published revisions.
 
+Fulcrum owns [Super+Ctrl+Shift+R](../compositor/README.md). The entire
+chord must come from the person on an unlocked desktop with no live ask.
+Fulcrum immediately restores its frame and background colors. The
+`reset_appearance` event tells the shell to draw the embedded defaults
+and ask the launcher for the same [recovery action](../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+the person can run from a terminal. The action verifies the head and
+retains history without needing the previous picture or the catalog.
+Each later record keeps the latest reset number. A preview or draft
+from before that revision cannot overwrite recovery.
+
 The catalog ID and background identify the selected design. The
 [wallpaper header](../libs/crowbar-theme/README.md) identifies the source
 of the displayed pixels. Viewer marks a personal picture and the catalog

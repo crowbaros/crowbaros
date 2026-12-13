@@ -126,7 +126,13 @@ Before the first save, revision zero gives Nullkeel Dark with Signal
 Feather, Studio Mode off and reduced motion on. Starting a session writes
 no appearance files. The launcher refuses a damaged revision.
 
-Successful `apply_theme` and `cycle_background` replies include the
+Only the shell socket accepts `reset_appearance`, with no arguments.
+The launcher drops pending and displayed previews, then calls the
+[recovery action](../../libs/crowbar-actions/README.md#recover-a-readable-desktop).
+The appearance watch also checks the most recent reset number so a
+terminal reset followed by another edit ends older previews.
+
+Successful `apply_theme`, `cycle_background` and `reset_appearance` replies include the
 `theme_id` and `revision` that request committed. If writing app
 configuration fails after the choice commits, the successful reply
 includes a short `notice` naming the app to check. Replies omit the person's file paths.

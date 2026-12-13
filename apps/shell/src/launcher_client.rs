@@ -296,14 +296,20 @@ impl LauncherClient {
             },
             Some(id),
         )
+        .map(|saved| saved.notice)
     }
 
     /// Cycles to the next background of the active theme.
     pub(crate) fn cycle_background(&self) -> Result<Option<String>> {
         self.theme_applied(&Request::CycleBackground {}, None)
+            .map(|saved| saved.notice)
     }
 
-    fn theme_applied(&self, request: &Request, expected: Option<&str>) -> Result<Option<String>> {
+    pub(crate) fn reset_appearance(&self) -> Result<ThemeApplied> {
+        self.theme_applied(&Request::ResetAppearance {}, Some("nullkeel-dark"))
+    }
+
+    fn theme_applied(&self, request: &Request, expected: Option<&str>) -> Result<ThemeApplied> {
         let applied: ThemeApplied = self.request(request)?;
         if applied.revision == 0
             || crowbar_theme::validate_slug(&applied.theme_id).is_err()
@@ -311,7 +317,7 @@ impl LauncherClient {
         {
             bail!("Invalid theme selection in launcher service response");
         }
-        Ok(applied.notice)
+        Ok(applied)
     }
 
     /// Launches a `.desktop` entry synchronously through Base's launcher
@@ -1434,6 +1440,23 @@ mod tests {
             told(client.open_screenshot("../notes.png")),
             Err("Invalid screenshot filename".to_string())
         );
+    }
+
+    #[test]
+    fn recovery_accepts_only_a_committed_embedded_dark_receipt() {
+        let (client, asked) = answering(vec![
+            line(json!({"ok":true, "theme_id":"nullkeel-dark", "revision":0})),
+            line(json!({"ok":true, "theme_id":"nord", "revision":4})),
+            line(json!({"ok":false, "error":"cannot save"})),
+            line(json!({"ok":true, "theme_id":"nullkeel-dark", "revision":5, "notice":"Check Foot."})),
+        ]);
+        for _ in 0..3 {
+            assert!(client.reset_appearance().is_err());
+        }
+        let saved = client.reset_appearance().unwrap();
+        assert_eq!(saved.revision, 5);
+        assert_eq!(saved.notice.as_deref(), Some("Check Foot."));
+        assert_eq!(asked.join().unwrap().len(), 4);
     }
 
     #[test]

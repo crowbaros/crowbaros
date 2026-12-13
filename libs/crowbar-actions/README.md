@@ -25,6 +25,7 @@ conventions:
      - `appearance get` (`mutates: false`, `needs_root: false`)
      - `appearance set` (`mutates: true`, `needs_root: false`)
      - `appearance sync` (`mutates: true`, `needs_root: false`)
+     - [`appearance reset`](#recover-a-readable-desktop) (`mutates: true`, `needs_root: false`)
      - [`theme list`](#themes-and-backgrounds) (`mutates: false`,
        `needs_root: false`) reads the catalog and the saved selection.
      - [`theme preview` and `theme cancel`](#desktop-previews)
@@ -684,11 +685,11 @@ active revision under `$XDG_CONFIG_HOME/crowbaros/appearance/active.json`
 (default `~/.config/crowbaros/appearance/active.json`). Until the first
 save, `appearance get` and `load_for_edit` return the embedded defaults
 without creating files. `load_preferences` returns `None` for that account.
-An invalid active reference, record or wallpaper header blocks reads and
-saves. Programs drawing the desktop can use `load_active_theme` to fall
+An invalid active reference, record or wallpaper header blocks ordinary
+reads and saves. Programs drawing the desktop can use `load_active_theme` to fall
 back to Nullkeel Dark.
 
-`appearance get` reads one saved revision. `appearance set`, `theme apply`,
+`appearance get` reads one saved revision. `appearance set`, `appearance reset`, `theme apply`,
 `wallpaper set`, `wallpaper next`, `appearance restore` and `theme undo`
 return the revision each committed or the current one if unchanged.
 These fields identify the saved choice even under Studio Mode.
@@ -704,6 +705,7 @@ These fields identify the saved choice even under Studio Mode.
 | `wallpaper_origin`, `wallpaper_revision` | [Pixel origin](../crowbar-theme/tests/fixtures/saved-appearance/README.md) and revision. The origin is `built-in` with a null revision, or `bundled`, `personal` or `ambiguous` with a pixel revision. |
 | `custom_wallpaper` | Whether the revision includes separate pixels, including bundled artwork. |
 | `studio`, `reduced_motion` | Studio Mode and motion preferences. |
+| `automation_paused` | Whether recovery has paused automatic appearance changes. |
 
 A motion-only edit preserves the design and skips app configuration when
 there is already a revision. Studio Mode masks the saved palette. An
@@ -716,6 +718,28 @@ Theme changes update `ghostty.conf`, `foot/theme.ini`, GTK 3 and 4
 and GTK entry files and preserves existing ones. Each app gets its own
 result. A warning about one app leaves the saved revision active and
 the other updates can finish.
+
+### Recover a readable desktop
+
+Run `crowbar appearance reset` from a terminal, including a text console
+without a running desktop. It takes no arguments. For a machine-readable
+receipt use `crowbar appearance reset --json`. On an unlocked desktop
+with no protected ask showing, **Super+Ctrl+Shift+R** also restores the
+frames and shell immediately.
+
+The new revision uses embedded Nullkeel Dark and Signal Feather. It
+turns off Studio Mode, retains reduced motion and pauses appearance
+rules. The desktop uses its standard opaque surfaces, frame geometry,
+fonts, sizes, icons and cursor. Personal themes and their files stay
+in place. A trial ends and a draft started before recovery needs review.
+Use [history](#history-and-undo) to inspect or restore an earlier choice.
+Restoring an appearance leaves automation paused.
+
+Missing or damaged wallpaper pixels can stay in history. Restoring a
+change that needs those pixels requires the intact picture. A damaged
+active reference or record needs [store repair](../crowbar-theme/README.md#recovery).
+A failed app update appears in `applications` and `warnings` alongside
+the saved revision.
 
 ### Retrying application settings
 

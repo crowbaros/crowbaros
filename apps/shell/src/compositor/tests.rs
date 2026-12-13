@@ -930,6 +930,7 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         (None, None) => true,
         (Some(Event::Toggle), Some(Event::Toggle))
         | (Some(Event::Terminal), Some(Event::Terminal))
+        | (Some(Event::ResetAppearance), Some(Event::ResetAppearance))
         | (Some(Event::Screenshot), Some(Event::Screenshot))
         | (Some(Event::ClipboardChanged), Some(Event::ClipboardChanged))
         | (Some(Event::StopAgent), Some(Event::StopAgent))
@@ -1087,6 +1088,7 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         ("snapshot.event.json", Event::Snapshot(pinned_desk())),
         ("stop_agent.event.json", Event::StopAgent),
         ("terminal.event.json", Event::Terminal),
+        ("reset_appearance.event.json", Event::ResetAppearance),
         (
             "summon.event.json",
             Event::Summon(Summon {
@@ -1780,4 +1782,15 @@ fn minimize_order_appends_newly_minimized_windows_and_prunes_unminimized_or_clos
 
     assert!(update_minimized_order(&mut order, &[make("0x2", true)]));
     assert_eq!(order, vec!["0x2"]);
+}
+
+#[test]
+fn recovery_needs_a_known_compositor_event() {
+    assert!(matches!(
+        shell_event(&serde_json::json!({"event":"reset_appearance"})),
+        Some(Event::ResetAppearance)
+    ));
+    assert!(shell_event(&serde_json::json!({"reply":"reset_appearance"})).is_none());
+    assert!(shell_event(&serde_json::json!({"event":["reset_appearance"]})).is_none());
+    assert!(shell_event(&serde_json::json!({"event":"reset"})).is_none());
 }

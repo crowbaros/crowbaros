@@ -60,7 +60,12 @@ after 30 seconds. It leaves history, the portal and app files alone.
 The shell, frames and participating native apps follow the preview.
 `crowbar appearance get` shows your trial separately from the saved choice.
 
-A known-good reset is next.
+If you cannot read the desktop, press **Super+Ctrl+Shift+R** while
+unlocked, or run [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+in a terminal. You get Nullkeel Dark with Signal Feather. Reduced motion,
+personal designs and history stay with the account. Appearance rules
+are paused.
+
 The [first acceptance journey](roadmap.md#1-foundation)
 ties these changes together. The rest of these pages describe the target.
 Proposed commands, manifest fields and shortcuts need implementation before use.

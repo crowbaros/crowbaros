@@ -511,3 +511,51 @@ fn a_stale_reference_during_a_wallpaper_transfer_also_discards_the_pending_trial
     assert_eq!(take(&watcher).saved, latest);
     assert!(frames.try_recv().is_err());
 }
+
+#[gpui::test]
+fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut gpui::TestAppContext) {
+    use crate::{events::Event, follow_appearance, handle_events, tests::test_model};
+
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let model = test_model(service.client.clone(), cx);
+    watcher.locks.set(false);
+    let mut reports = std::io::BufReader::new(stream.try_clone().unwrap());
+    let mut read_lock = || crowbar_ipc::line::read_buffered_request_line(&mut reports, 128).unwrap();
+    let first = read_lock();
+    let mut light = choice(5, Theme::Light);
+    light.trial_sequence = Some(7);
+    light.preferences.reduced_motion = false;
+    event(&mut stream, 1, 5);
+    service.reply(&light);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), light.catalog.active.colors);
+    cx.update(|cx| follow_appearance(model.clone(), watcher, cx));
+    assert!(!model.read_with(cx, |m, _| m.palette().is_dark()));
+    event(&mut stream, 2, 5);
+    let mut slow = service.request(Request::Appearance {});
+    let incoming = crate::compositor::Event::ResetAppearance;
+    cx.update(|cx| {
+        handle_events(&model, vec![Event::from(incoming)], cx);
+    });
+    let mut reset = service.request(Request::ResetAppearance {});
+    assert!(model.read_with(cx, |m, _| m.palette().is_dark()));
+    assert!(!model.read_with(cx, |m, _| m.preferences.reduced_motion));
+    assert!(model.read_with(cx, |m, _| m.wallpaper.is_none()));
+    let older = choice(5, Theme::WarmPaper);
+    write_json_line(&mut slow, &Reply::Accepted(older)).unwrap();
+    assert!(frames.recv_timeout(Duration::from_millis(100)).is_err());
+    write_json_line(
+        &mut reset,
+        &json!({"ok":true, "theme_id":"nullkeel-dark", "revision":6}),
+    )
+    .unwrap();
+    assert_eq!(read_lock(), first);
+    let dark = choice(6, Theme::Dark);
+    event(&mut stream, 3, 6);
+    service.reply(&dark);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), dark.catalog.active.colors);
+    event(&mut stream, 4, 5);
+    assert!(!service.ready(Duration::from_millis(100)));
+    cx.run_until_parked();
+    assert_eq!(model.read_with(cx, |m, _| m.preferences.clone()), dark.preferences);
+}

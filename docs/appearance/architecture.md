@@ -130,7 +130,8 @@ No source image path goes in the record.
 
 1. One writer holds `appearance.lock` across the edit. It reads the
    published choice, checks for conflicting edits and verifies the
-   current picture before saving.
+   current picture before saving. An explicit reset can leave an unreadable
+   picture in history.
 2. Stage the immutable record and any new pixels under their SHA-256
    digests. Each committed record gets an increasing revision number and
    links to its predecessor. Verify the objects before publication.
@@ -139,11 +140,9 @@ No source image path goes in the record.
    by atomically replacing `appearance/active.json`. Readers take no lock.
    They see a complete choice across a restart or interrupted save.
 4. Keep the latest 30 revisions plus pins and the pixels needed to
-   restore or undo each change. If the active reference or a required
-   object is damaged or unsupported, report it and leave the saved files
-   alone. A display can fall back to embedded Nullkeel Dark.
-   [Recovery](../../libs/crowbar-theme/README.md#recovery)
-   needs a complete, verified set of files.
+   restore or undo each change. An unreadable reference or active record
+   blocks publication, including recovery. A display can fall back to
+   embedded Nullkeel Dark while the person [repairs the store](../../libs/crowbar-theme/README.md#recovery).
 
 As variants, style, placement, adjustments, locks, app choices, profiles,
 rules and accessibility settings arrive, extend the record of intent.
@@ -242,10 +241,17 @@ undoing a theme or Studio Mode change updates the same managed files.
 failures and restart needs. History stays local and includes no
 screenshots. Render thumbnails from fixtures.
 
-**Recovery.** Use built-in defaults independently of the installed
-catalog, pause rules and retain personal work. Fulcrum
-can draw safe frames immediately and request the account-side reset through
-the shell and launcher. The terminal action must work without a healthy GUI.
+**Recovery.** Fulcrum handles a physical Super+Ctrl+Shift+R while
+unlocked and outside a live ask. It restores its default colors before
+sending the shell [`reset_appearance`](../../compositor/tests/fixtures/shell-control/reset_appearance.event.json).
+The shell switches to the embedded appearance immediately, then asks the
+launcher to reset the account. [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+calls the action directly and works without a GUI. A reset saves a fresh
+revision, retains reduced motion and pauses appearance rules. The record's
+`last_reset` is zero until recovery. It survives further saves, Restore
+and Undo. The launcher drops older trials and the editor refuses older
+drafts, even if the visible design is unchanged. Personal themes, pins
+and history remain available.
 
 ## Action contracts
 

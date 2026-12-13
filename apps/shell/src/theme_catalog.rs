@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 mod locks;
+mod recovery;
 pub(crate) use locks::LockReporter;
+pub(crate) use recovery::{Recovery, fallback};
 
 use crate::launcher_client::{AppearanceStream, LauncherClient};
 use crate::theme::Appearance;
@@ -19,17 +21,26 @@ pub(crate) struct Update {
 
 pub(crate) struct Watch {
     pub(crate) locks: LockReporter,
+    pub(crate) recovery: Recovery,
     updates: async_channel::Receiver<Update>,
     _stop: UnixStream,
 }
 
 impl Watch {
     pub(crate) fn initial(&self) -> Option<Update> {
-        self.updates.try_recv().ok()
+        self.updates
+            .try_recv()
+            .ok()
+            .filter(|update| self.recovery.accepts(update.saved.revision))
     }
 
     pub(crate) async fn next(&self) -> Option<Update> {
-        self.updates.recv().await.ok()
+        while let Ok(update) = self.updates.recv().await {
+            if self.recovery.accepts(update.saved.revision) {
+                return Some(update);
+            }
+        }
+        None
     }
 }
 
@@ -41,6 +52,8 @@ pub(crate) fn watch(
         return Ok(None);
     }
     let locks = LockReporter::start()?;
+    let recovery = Recovery::default();
+    let guard = recovery.clone();
     let lock_writer = locks.clone();
     let (stop, worker) = UnixStream::pair()?;
     let (sender, updates) = async_channel::bounded(1);
@@ -53,6 +66,7 @@ pub(crate) fn watch(
                 sent: None,
                 committed: None,
                 locks: lock_writer,
+                recovery: guard,
                 retry_frame: false,
                 retry_picture: false,
             };
@@ -68,6 +82,7 @@ pub(crate) fn watch(
         })?;
     Ok(Some(Watch {
         locks,
+        recovery,
         updates,
         _stop: stop,
     }))
@@ -105,6 +120,7 @@ struct Delivery<F> {
     sent: Option<Update>,
     committed: Option<Update>,
     locks: LockReporter,
+    recovery: Recovery,
     retry_frame: bool,
     retry_picture: bool,
 }
@@ -218,7 +234,13 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
     }
 
     fn update(&mut self, saved: Appearance, image: anyhow::Result<Option<RenderedWallpaper>>) -> anyhow::Result<()> {
-        let previous = self.sent.as_ref();
+        if !self.recovery.accepts(saved.revision) {
+            return Ok(());
+        }
+        let previous = self
+            .sent
+            .as_ref()
+            .filter(|last| self.recovery.accepts(last.saved.revision));
         let frame = previous.is_none_or(|last| last.saved.catalog.active.colors != saved.catalog.active.colors);
         self.retry_picture = image.is_err();
         let image = image.unwrap_or_else(|error| {
@@ -226,6 +248,7 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
             None
         });
         if let Some(last) = &mut self.sent
+            && self.recovery.accepts(last.saved.revision)
             && last.saved.trial_sequence == saved.trial_sequence
             && last.saved.catalog == saved.catalog
             && last.saved.preferences == saved.preferences
@@ -246,6 +269,9 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
     }
 
     fn send(&mut self, update: Update) -> anyhow::Result<()> {
+        if !self.recovery.accepts(update.saved.revision) {
+            return Ok(());
+        }
         self.sender
             .force_send(update.clone())
             .map_err(|_| anyhow::anyhow!("Shell closed"))?;
@@ -274,7 +300,12 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
     }
 
     fn frame(&mut self) {
-        if let Some(last) = &self.sent {
+        self.retry_frame = false;
+        if let Some(last) = self
+            .sent
+            .as_ref()
+            .filter(|last| self.recovery.accepts(last.saved.revision))
+        {
             self.retry_frame = (self.set_theme)(&last.saved.catalog.active.colors)
                 .inspect_err(|error| log::warn!("Applying compositor theme: {error}"))
                 .is_err();
