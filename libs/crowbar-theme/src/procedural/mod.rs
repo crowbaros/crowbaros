@@ -5,6 +5,7 @@ mod afterglow;
 mod bloom;
 mod color;
 mod ember;
+mod evergreen;
 mod field;
 mod graphite;
 mod patch;
@@ -27,6 +28,7 @@ fn painter(family: &str, file: &str) -> Option<Painter> {
     match family {
         "afterglow" => afterglow::painter(file),
         "ember" => ember::painter(file),
+        "evergreen" => evergreen::painter(file),
         "graphite" => graphite::painter(file),
         _ => None,
     }
