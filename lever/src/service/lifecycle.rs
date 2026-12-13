@@ -39,16 +39,25 @@ impl Service {
         if self.turns.deleting(thread) {
             return error_outcome(ErrorCode::Working, "This thread is being deleted.");
         }
-        let children = match self.recorded().attached_children(thread, None) {
-            Ok(children) => children,
-            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+        let archive = match end {
+            ThreadEnd::Archive { archived: None } => Some(true),
+            ThreadEnd::Archive {
+                archived: Some(Value::Bool(b)),
+            } => Some(*b),
+            ThreadEnd::Archive { .. } => {
+                return error_outcome(ErrorCode::InvalidRequest, "Expected archived to be a boolean.");
+            }
+            ThreadEnd::Delete => None,
         };
-        if let ThreadEnd::Archive { archived } = end {
-            let archived = match archived {
-                None => true,
-                Some(Value::Bool(b)) => *b,
-                _ => return error_outcome(ErrorCode::InvalidRequest, "Expected archived to be a boolean."),
-            };
+        let children = if archive == Some(false) {
+            Vec::new()
+        } else {
+            match self.recorded().attached_children(thread, None) {
+                Ok(children) => children,
+                Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+            }
+        };
+        if let Some(archived) = archive {
             if let Err(e) = self.record().archive(thread, archived) {
                 return error_outcome(ErrorCode::StorageError, &e);
             }
@@ -82,14 +91,23 @@ impl Service {
                 }
                 .into(),
             });
+            let reply = if archived
+                && (self.recorded().stop_pending(Some(thread))
+                    || children.iter().any(|id| self.recorded().stop_pending(Some(id))))
+            {
+                error_reply(
+                    ErrorCode::StorageError,
+                    "The thread is archived. Lever is still trying to save the Stop for outstanding work.",
+                )
+            } else {
+                WireReply::Archived {
+                    thread: thread.into(),
+                    archived,
+                }
+                .into()
+            };
             return RequestOutcome {
-                reply: Some(
-                    WireReply::Archived {
-                        thread: thread.to_string(),
-                        archived,
-                    }
-                    .into(),
-                ),
+                reply: Some(reply),
                 subscribe: None,
                 broadcasts,
             };

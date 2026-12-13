@@ -84,10 +84,15 @@ impl Service {
             },
             log,
         ));
-        let reply = if read && children_saved && !self.recorded().work_stop_pending(thread_id) {
-            ok_reply()
-        } else {
+        let reply = if !children_saved || self.recorded().work_stop_pending(thread_id) {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
+        } else if !read {
+            error_reply(
+                ErrorCode::StorageError,
+                "Lever asked the work it knows about to stop but could not check all attached threads.",
+            )
+        } else {
+            ok_reply()
         };
         RequestOutcome {
             reply: Some(reply),
