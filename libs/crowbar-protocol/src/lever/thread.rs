@@ -43,6 +43,18 @@ pub struct TaskSummary {
     pub error: Option<String>,
 }
 
+pub fn task_result_heading(message: &str) -> &str {
+    message
+        .lines()
+        .next()
+        .and_then(|line| line.strip_suffix('.'))
+        .filter(|line| {
+            line.strip_prefix("Review results for turn ")
+                .is_some_and(|n| n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty())
+        })
+        .unwrap_or("Review results")
+}
+
 impl TaskSummary {
     pub fn active_groups(tasks: &[Self]) -> impl Iterator<Item = &Self> {
         tasks

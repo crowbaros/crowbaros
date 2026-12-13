@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crowbar_protocol::lever::{TaskParent, TaskSummary};
+use crowbar_protocol::lever::{TaskParent, TaskSummary, TurnOrigin};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -103,8 +103,7 @@ pub(crate) enum AgentEvent {
         turn: u64,
         text: String,
         context: Option<DesktopContext>,
-        from_harness: bool,
-        from_wait: bool,
+        origin: Option<TurnOrigin>,
         images: Vec<ImageAttachmentWire>,
         documents: Vec<DocumentAttachmentWire>,
     },

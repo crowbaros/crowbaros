@@ -467,8 +467,7 @@ fn mark_transitions_and_drawer_lifecycle_emit_overlay_keyboard_and_reset_ephemer
         turn: 1,
         text: "run task".into(),
         context: None,
-        from_harness: false,
-        from_wait: false,
+        origin: None,
         images: Vec::new(),
         documents: Vec::new(),
     });
@@ -657,6 +656,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             ended: None,
             from_harness: false,
             from_wait: false,
+            from_task: false,
         }],
     }));
 
@@ -1402,6 +1402,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             ended: None,
             from_harness: false,
             from_wait: false,
+            from_task: false,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -2013,6 +2014,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             ended: None,
             from_harness: false,
             from_wait: false,
+            from_task: false,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -2148,6 +2150,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
             ended: None,
             from_harness: false,
             from_wait: false,
+            from_task: false,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -2444,6 +2447,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
             ended: None,
             from_harness: false,
             from_wait: false,
+            from_task: false,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -2723,8 +2727,7 @@ fn use_share_composer_tray_turn_uses_and_inline_card_lifecycle() {
         thread: "t-use".into(),
         turn: 1,
         text: "click in editor".into(),
-        from_harness: false,
-        from_wait: false,
+        origin: None,
         images: Vec::new(),
         documents: Vec::new(),
         context: None,
@@ -3365,6 +3368,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             ended: None,
             from_harness: false,
             from_wait: false,
+            from_task: false,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -4967,6 +4971,7 @@ fn answering_structured_question_emits_answer_question_command() {
             ended: None,
             from_harness: false,
             from_wait: false,
+            from_task: false,
         }],
     }));
     let _ = ctrl.handle_event(AgentEvent::Request {
@@ -5071,6 +5076,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             ended: None,
             from_harness: false,
             from_wait: false,
+            from_task: false,
         }],
     }));
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -5278,6 +5284,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             ended: None,
             from_harness: false,
             from_wait: false,
+            from_task: false,
         }],
     }));
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -5506,6 +5513,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
                 ended: None,
                 from_harness: false,
                 from_wait: false,
+                from_task: false,
             }],
         }));
         let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -5695,6 +5703,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
             ended: None,
             from_harness: false,
             from_wait: false,
+            from_task: false,
         }],
     };
     let _ = ctrl.handle_event(AgentEvent::Resumed(resumed_thread.clone()));

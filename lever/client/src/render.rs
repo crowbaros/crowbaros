@@ -565,10 +565,10 @@ pub(crate) fn write_answer(answer: &mut Answer, turn: &TurnWire) -> Result<()> {
 /// The line a turn begins with: the person's message, or, for a turn the
 /// harness began itself, as when a subagent reported, a mark saying so.
 pub(crate) fn message_line(origin: Option<&TurnOrigin>, text: &str) -> String {
-    if origin == Some(&TurnOrigin::Harness) {
-        "[the Agent went on after a subagent reported]".to_string()
-    } else {
-        format!("> {}", plain(text))
+    match origin {
+        Some(TurnOrigin::Harness) => "[the Agent went on after a subagent reported]".to_string(),
+        Some(TurnOrigin::TaskResult) => format!("[{}]", crowbar_protocol::lever::task_result_heading(text)),
+        _ => format!("> {}", plain(text)),
     }
 }
 

@@ -40,6 +40,7 @@ pub(crate) fn offers_send_again(turn: &agent::Turn, newest: bool, can_send: bool
         && matches!(turn.state, agent::TurnState::Failed(_))
         && !turn.from_harness
         && !turn.from_wait
+        && !turn.from_task
         && !turn.message.trim().is_empty()
         && draft.trim().is_empty()
 }
@@ -999,13 +1000,18 @@ impl AgentSurface {
         } = *view;
         let working = matches!(turn.state, agent::TurnState::Working);
         let mut turn_col = div().w_full().flex().flex_col().gap(px(12.));
-        if turn.from_harness {
+        if turn.from_harness || turn.from_task {
+            let label = if turn.from_task {
+                crowbar_protocol::lever::task_result_heading(&turn.message)
+            } else {
+                "The Agent went on after a subagent reported"
+            };
             turn_col = turn_col.child(
                 div()
                     .w_full()
                     .text_size(px(style::SMALL))
                     .text_color(rgb(p.muted))
-                    .child("The Agent went on after a subagent reported"),
+                    .child(label.to_owned()),
             );
         } else if turn.from_wait {
             // Wait-triggered turns are Lever system prompts, not user messages, so omit the user bubble.

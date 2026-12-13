@@ -399,6 +399,8 @@ pub(crate) struct Turn {
     /// A wait the thread set started this turn, with a message Lever wrote: it is not the person's.
     #[serde(skip_serializing_if = "std::ops::Not::not")]
     pub(crate) from_wait: bool,
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub(crate) from_task: bool,
     /// Messages the person sent while the turn worked, which the harness
     /// took into it, in the order it took them.
     #[serde(skip_serializing_if = "Vec::is_empty")]
