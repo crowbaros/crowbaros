@@ -2,7 +2,19 @@
 
 #![cfg(feature = "procedural")]
 
-use crowbar_theme::procedural::{render, supports};
+use crowbar_theme::{
+    ThemeStore,
+    procedural::{MAX_EDGE, render, supports},
+};
+use std::{cell::Cell, path::Path};
+
+const FILES: [&str; 5] = [
+    "soundings.webp",
+    "first-light.webp",
+    "pressure.webp",
+    "drift.webp",
+    "frostline.webp",
+];
 
 fn draw(file: &str, width: u32, height: u32) -> Vec<u8> {
     assert!(supports("glacier", file), "missing painter for {file}");
@@ -115,4 +127,116 @@ fn first_light_keeps_the_sun_mountain_shading_and_fjord_glitter() {
             (1089, 1402, [90, 132, 144]),
         ],
     );
+}
+
+#[test]
+fn both_glacier_variants_share_the_exact_family_and_wallpaper_names() {
+    let config = tempfile::tempdir().unwrap();
+    let system = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let store = ThemeStore::new(config.path().to_owned(), system.to_owned());
+    for id in ["glacier", "glacier-daylight"] {
+        let entry = store.get_theme(id).unwrap();
+        assert_eq!(entry.backgrounds.len(), FILES.len());
+        for file in FILES {
+            assert!(entry.backgrounds.iter().any(|name| name == file));
+            assert!(supports("glacier", file), "{id} lacks a painter for {file}");
+        }
+    }
+    for (family, file) in [
+        ("Glacier", "soundings.webp"),
+        ("glacier-daylight", "first-light.webp"),
+        ("unknown", "drift.webp"),
+        ("glacier", "first_light.webp"),
+        ("glacier", "pressure"),
+        ("glacier", "wallpapers/soundings.webp"),
+        ("glacier", "../drift.webp"),
+        ("glacier", "frostline.webp\0"),
+        ("glacier", "open-vein.webp"),
+    ] {
+        assert!(!supports(family, file));
+        assert!(render(family, file, 32, 18, &|| panic!("unknown artwork ran")).is_none());
+    }
+}
+
+#[test]
+fn wide_and_tall_frames_keep_the_center_of_each_scene_under_fresh_grain() {
+    for file in FILES {
+        let full = draw(file, 320, 180);
+        for (width, height) in [(320, 90), (100, 180)] {
+            let crop = draw(file, width, height);
+            let (w, h) = (width as usize, height as usize);
+            let mut difference = 0;
+            for (i, pixel) in crop.as_chunks::<4>().0.iter().enumerate() {
+                let x = i % w + (320 - w) / 2;
+                let y = i / w + (180 - h) / 2;
+                let offset = (y * 320 + x) * 4;
+                for (&a, &b) in pixel.iter().zip(&full[offset..offset + 3]) {
+                    difference += u32::from(a.abs_diff(b));
+                }
+            }
+            assert!(
+                (width * height * 3..width * height * 6).contains(&difference),
+                "{file} at {width} × {height} differed by {difference}"
+            );
+        }
+    }
+}
+
+#[test]
+fn each_study_rejects_invalid_sizes_and_draws_one_pixel_and_narrow_displays() {
+    for file in FILES {
+        for (width, height) in [
+            (0, 1),
+            (1, 0),
+            (MAX_EDGE + 1, 1),
+            (1, MAX_EDGE + 1),
+            (MAX_EDGE, 2049),
+            (2049, MAX_EDGE),
+            (u32::MAX, u32::MAX),
+        ] {
+            assert!(render("glacier", file, width, height, &|| panic!("invalid size ran")).is_none());
+        }
+        draw(file, 1, 1);
+        for (width, height) in [(MAX_EDGE, 1), (1, MAX_EDGE)] {
+            let line = draw(file, width, height);
+            let grain = line
+                .as_chunks::<4>()
+                .0
+                .windows(2)
+                .filter(|pair| pair[0][1].abs_diff(pair[1][1]) >= 2)
+                .count();
+            assert!(
+                grain > MAX_EDGE as usize / 4,
+                "{file} lost its grain at {width} × {height}"
+            );
+        }
+    }
+}
+
+#[test]
+fn cancellation_before_allocation_during_drawing_and_at_completion_discards_the_frame() {
+    for file in FILES {
+        let calls = Cell::new(0);
+        let paint = |width, height, stop| {
+            calls.set(0);
+            render("glacier", file, width, height, &|| {
+                calls.set(calls.get() + 1);
+                calls.get() == stop
+            })
+        };
+        assert!(paint(95, 54, 0).is_some());
+        let total = calls.get();
+        assert!(total > 54);
+        for (width, height, stop) in [
+            (MAX_EDGE, 2048, 1),
+            (2048, MAX_EDGE, 1),
+            (7680, 4320, 50),
+            (95, 54, total / 2),
+            (95, 54, total - 2),
+            (95, 54, total),
+        ] {
+            assert!(paint(width, height, stop).is_none(), "{file} ignored cancellation");
+            assert_eq!(calls.get(), stop, "{file} at {width} × {height}");
+        }
+    }
 }
