@@ -24,24 +24,36 @@ pub(super) fn sky<'a>(
         (140, 390, 0.16),
         (355, 800, 0.085),
     ])?;
-    let mut texture = clouds.plane(0_i16)?;
-    for (row, line) in texture.chunks_exact_mut(frame.width).enumerate() {
-        frame.check()?;
-        for (value, &sample) in line.iter_mut().zip(vapor.row(row)?) {
-            *value = (sample * 4096.0).round() as i16;
+    let compact = |sample: f32| (sample * 4096.0).round() as i16;
+    let texture = if clouds.height > 16 * frame.height {
+        None
+    } else {
+        let mut texture = clouds.plane(0_i16)?;
+        for (row, line) in texture.chunks_exact_mut(frame.width).enumerate() {
+            frame.check()?;
+            for (value, &sample) in line.iter_mut().zip(vapor.row(row)?) {
+                *value = compact(sample);
+            }
         }
-    }
-    drop(vapor);
+        Some(texture)
+    };
     let mut drift = study.field([(7, 16, 13.0)])?;
     let mut upper = filled(frame.width, 0.0)?;
     let mut lower = filled(frame.width, 0.0)?;
     let mut sample = |row: usize, line: &mut [f32]| -> Option<()> {
         let offset = drift.row(row)?;
         for (col, v) in line.iter_mut().enumerate() {
+            if col % 1024 == 0 {
+                frame.check()?;
+            }
             let x = frame.x(col) * WIDTH - 0.5;
             let shift = 0.000027 * (x - light).powi(2) + offset[col];
             let at = ((row as f32 + shift * scale) as usize).min(clouds.height - 1);
-            *v = f32::from(texture[at * frame.width + col]) / 4096.0;
+            let density = match &texture {
+                Some(values) => values[at * frame.width + col],
+                None => compact(vapor.sample(col, at)),
+            };
+            *v = f32::from(density) / 4096.0;
         }
         Some(())
     };

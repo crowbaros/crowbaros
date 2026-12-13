@@ -2,7 +2,19 @@
 
 #![cfg(feature = "procedural")]
 
-use crowbar_theme::procedural::{render, supports};
+use crowbar_theme::{
+    ThemeStore,
+    procedural::{MAX_EDGE, render, supports},
+};
+use std::{cell::Cell, path::Path};
+
+const FILES: [&str; 5] = [
+    "lilac-exchange.webp",
+    "hillside-local.webp",
+    "rain-delay.webp",
+    "rooftop-choir.webp",
+    "clear-channel.webp",
+];
 
 fn draw(file: &str, width: u32, height: u32) -> Vec<u8> {
     assert!(supports("dusk", file), "missing painter for {file}");
@@ -147,5 +159,111 @@ fn rain_delay_refracts_the_rose_and_lilac_streetlights_in_separate_drops() {
             low < 75 && high > 185,
             "missing refraction at ({x}, {y}), range {low}..{high}"
         );
+    }
+}
+
+#[test]
+fn dusk_and_daylight_share_only_the_five_exact_bundled_filenames() {
+    let config = tempfile::tempdir().unwrap();
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let store = ThemeStore::new(config.path().to_owned(), root.to_owned());
+    for name in ["dusk", "dusk-daylight"] {
+        let entry = store.get_theme(name).unwrap();
+        assert_eq!(entry.backgrounds.len(), FILES.len());
+        for file in FILES {
+            assert!(entry.backgrounds.iter().any(|item| item == file));
+            assert!(supports("dusk", file), "{name} lacks {file}");
+        }
+    }
+    for (family, file) in [
+        ("Dusk", "lilac-exchange.webp"),
+        ("dusk-daylight", "rooftop-choir.webp"),
+        ("unknown", "hillside-local.webp"),
+        ("dusk", "clear-channel"),
+        ("dusk", "wallpapers/clear-channel.webp"),
+        ("dusk", "rain-delay.webp\0"),
+        ("dusk", "open-vein.webp"),
+    ] {
+        assert!(!supports(family, file));
+        assert!(render(family, file, 32, 18, &|| panic!("unknown artwork ran")).is_none());
+    }
+}
+
+#[test]
+fn centered_crops_keep_the_city_in_place_and_draw_fresh_grain() {
+    for file in FILES {
+        let full = draw(file, 320, 180);
+        for (width, height) in [(320, 90), (100, 180), (320, 2)] {
+            let crop = draw(file, width, height);
+            let mut difference = 0;
+            for (i, pixel) in crop.as_chunks::<4>().0.iter().enumerate() {
+                let col = i as u32 % width + (320 - width) / 2;
+                let row = i as u32 / width + (180 - height) / 2;
+                let offset = ((320 * row + col) * 4) as usize;
+                for (a, b) in pixel.iter().zip(&full[offset..offset + 4]) {
+                    difference += u32::from(a.abs_diff(*b));
+                }
+            }
+            let area = width * height;
+            assert!(
+                (4 * area..7 * area).contains(&difference),
+                "{file} at {width} × {height} differed by {difference}"
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_sizes_stop_before_rendering_and_even_a_single_pixel_can_show_the_center() {
+    for file in FILES {
+        for (w, h) in [
+            (0, 1),
+            (1, 0),
+            (MAX_EDGE + 1, 1),
+            (1, MAX_EDGE + 1),
+            (MAX_EDGE, 2049),
+            (2049, MAX_EDGE),
+            (8192, 4097),
+            (u32::MAX, u32::MAX),
+        ] {
+            assert!(render("dusk", file, w, h, &|| panic!("invalid frame ran")).is_none());
+        }
+        draw(file, 1, 1);
+        draw(file, 1, MAX_EDGE);
+        let line = draw(file, MAX_EDGE, 1);
+        let changes = line
+            .as_chunks::<4>()
+            .0
+            .windows(2)
+            .filter(|p| p[0][0].abs_diff(p[1][0]) >= 2)
+            .count();
+        assert!(changes > MAX_EDGE as usize / 3, "{file} lost native grain");
+    }
+}
+
+#[test]
+fn cancellation_before_allocation_during_painting_and_at_the_last_row_discards_every_study() {
+    for file in FILES {
+        let count = Cell::new(0);
+        let paint = |w, h, stop| {
+            count.set(0);
+            render("dusk", file, w, h, &|| {
+                count.set(count.get() + 1);
+                count.get() == stop
+            })
+        };
+        assert!(paint(96, 54, 0).is_some());
+        let total = count.get();
+        assert!(total > 54);
+        for (w, h, stop) in [
+            (MAX_EDGE, 2048, 1),
+            (2048, MAX_EDGE, 1),
+            (7680, 4320, 100),
+            (96, 54, total / 2),
+            (96, 54, total - 1),
+        ] {
+            assert!(paint(w, h, stop).is_none(), "{file} ignored cancellation");
+            assert_eq!(count.get(), stop, "{file} at {w} × {h}");
+        }
     }
 }
