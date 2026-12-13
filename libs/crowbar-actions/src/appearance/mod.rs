@@ -29,9 +29,9 @@ pub use revision::{AppearanceError, AppearanceField, AppearanceRevision, load_fo
 pub use store::{SaveResult, get, load_active_theme, save_checked, set, set_with_motion};
 pub(crate) use themes::THEME_PAGE_LIMIT;
 pub use themes::{
-    BackgroundPreview, CatalogEdit, apply_theme, apply_theme_result, cycle_background, cycle_background_result,
-    delete_custom_theme, list_themes, load_identity, preview_background, save_catalog_checked, save_custom_theme,
-    set_background, theme_catalog,
+    BackgroundPreview, CatalogEdit, ThemeTrial, apply_theme, apply_theme_result, cycle_background,
+    cycle_background_result, delete_custom_theme, list_themes, load_identity, preview_background, save_catalog_checked,
+    save_custom_theme, set_background, theme_catalog,
 };
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths, AppearancePreferences,

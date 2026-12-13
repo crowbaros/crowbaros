@@ -765,6 +765,89 @@ fn choosing_a_catalog_design_preserves_a_personal_picture_until_a_background_is_
 }
 
 #[test]
+fn a_trial_stages_only_in_memory_then_keeps_the_previewed_picture_and_latest_switches() {
+    let fx = Fixture::new("trial");
+    save_own_themes(&fx);
+    let store = fx.paths.theme_store();
+    let trial = ThemeTrial::stage(&fx.paths, "fixture", Some("second.png")).unwrap();
+    assert_eq!(trial.base_revision(), 0);
+    let active = trial.active(false);
+    assert_eq!(active.theme_id, "fixture");
+    assert_eq!(active.background.as_deref(), Some("second.png"));
+    assert_eq!(active.background_path, None);
+    assert_eq!(active.colors, crowbar_theme::builtin::nord().colors);
+    assert_eq!(trial.active(true).colors, crowbar_theme::ThemeColors::studio_neutral());
+    let bytes = trial.pixels().unwrap().to_vec();
+    let (info, rgba) = crowbar_theme::wallpaper::decode(&bytes).unwrap();
+    assert_eq!(rgba, [200, 100, 10, 255]);
+    assert_eq!(active.background_revision, Some(info.revision.clone()));
+    assert_eq!(trial.wallpaper(), Some(&info));
+    assert_eq!(get(&fx.paths).unwrap().revision, 0);
+    assert_eq!(store.appearance_history().unwrap().len(), 0);
+    assert!(!store.appearance_directory().exists());
+    assert!(!fx.paths.config_dir().join("appearance.lock").exists());
+    assert!(!fx.paths.config_dir().join("ghostty.conf").exists());
+    assert!(!fx.paths.xdg_config_dir().join("gtk-3.0").exists());
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            studio: Some(true),
+            reduced_motion: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let kept = trial.apply(&fx.paths, true).unwrap();
+    assert_eq!(kept.appearance.revision, 2);
+    assert!(kept.appearance.studio && !kept.appearance.reduced_motion);
+    assert_eq!(kept.appearance.selected_background.as_deref(), Some("second.png"));
+    assert_eq!(wallpaper_bytes(&fx.paths).unwrap(), bytes);
+    assert_eq!(kept.applications.unwrap().revision, 2);
+    assert!(store.appearance_history().unwrap()[0].from_agent);
+}
+
+#[test]
+fn a_trial_protects_the_persons_photo_until_they_name_a_background() {
+    let fx = Fixture::new("trial-photo");
+    save_own_themes(&fx);
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[57; 4]).unwrap();
+    let original = wallpaper_bytes(&fx.paths);
+    let trial = ThemeTrial::stage(&fx.paths, "fixture", None).unwrap();
+    assert!(trial.keeps_photo());
+    assert!(trial.pixels().is_none());
+    assert_eq!(trial.active(false).background_revision, None);
+    let kept = trial.apply(&fx.paths, false).unwrap();
+    assert_eq!(kept.appearance.wallpaper_origin, WallpaperKind::Personal);
+    assert_eq!(wallpaper_bytes(&fx.paths), original);
+    let trial = ThemeTrial::stage(&fx.paths, "fixture", Some("second.png")).unwrap();
+    assert!(!trial.keeps_photo());
+    assert!(trial.pixels().is_some());
+    assert_eq!(wallpaper_bytes(&fx.paths), original);
+    let kept = trial.apply(&fx.paths, false).unwrap();
+    assert_eq!(kept.appearance.wallpaper_origin, WallpaperKind::Bundled);
+    assert_eq!(kept.appearance.selected_background.as_deref(), Some("second.png"));
+}
+
+#[test]
+fn keeping_a_trial_rechecks_the_reviewed_file_and_conflicting_saves() {
+    let fx = Fixture::new("trial-conflict");
+    save_own_themes(&fx);
+    let store = fx.paths.theme_store();
+    let trial = ThemeTrial::stage(&fx.paths, "fixture", Some("second.png")).unwrap();
+    let file = store.user_themes_dir().join("fixture/backgrounds/second.png");
+    fs::write(&file, ONE_BLUE_PIXEL_PNG).unwrap();
+    assert_eq!(trial.apply(&fx.paths, false).unwrap_err().kind(), ErrorKind::Conflict);
+    assert_eq!(get(&fx.paths).unwrap().revision, 0);
+    let trial = ThemeTrial::stage(&fx.paths, "plain", None).unwrap();
+    assert!(trial.pixels().is_none());
+    assert!(!trial.keeps_photo());
+    let saved = apply_theme_result(&fx.paths, "fixture", Some("first.png")).unwrap();
+    assert_eq!(trial.apply(&fx.paths, false).unwrap_err().kind(), ErrorKind::Conflict);
+    assert_eq!(get(&fx.paths).unwrap(), saved.appearance);
+    assert_eq!(store.appearance_history().unwrap().len(), 1);
+}
+
+#[test]
 fn named_actions_list_without_writing_and_apply_the_named_background_under_studio_mode() {
     let fx = Fixture::new("named");
     let run = |thing, act, args| run_json(thing, act, args, &fx.paths).unwrap().1;
