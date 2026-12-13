@@ -577,3 +577,134 @@ fn unsupported_layers_never_join_or_restart_an_existing_fade(cx: &mut TestAppCon
     assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
     assert_eq!(draw(second, cx), 0);
 }
+
+#[gpui::test]
+fn rapid_choices_and_cancel_drop_every_previous_picture_without_a_late_wake(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, theme::Theme};
+    let (model, layer) = moving_desktop(cx);
+    let saved = picture(1, Theme::Dark);
+    let mut previous: Vec<std::sync::Arc<gpui::RenderImage>> = Vec::new();
+    for (n, theme) in [(2, Theme::Light), (3, Theme::Dark), (4, Theme::WarmPaper)] {
+        let mut trial = picture(n, theme);
+        trial.saved.revision = 1;
+        trial.saved.trial_sequence = Some(u64::from(n));
+        let latest = trial.image.as_ref().unwrap().image.clone();
+        cx.update(|cx| apply_appearance(&model, trial, cx));
+        draw(layer, cx);
+        assert!(displayed(layer, &latest, cx));
+        assert_eq!(model.read_with(cx, |m, _| m.motion.fading.is_some()), n == 2);
+        if n > 2 {
+            assert_eq!(draw(layer, cx), 0);
+            for old in &previous {
+                assert!(!displayed(layer, old, cx));
+            }
+        }
+        previous.push(latest);
+        cx.executor().advance_clock(Duration::from_millis(50));
+    }
+    cx.executor().advance_clock(Duration::from_millis(300));
+    let mut final_trial = picture(5, Theme::Light);
+    final_trial.saved.revision = 1;
+    final_trial.saved.trial_sequence = Some(5);
+    previous.push(final_trial.image.as_ref().unwrap().image.clone());
+    cx.update(|cx| apply_appearance(&model, final_trial, cx));
+    assert_eq!(draw(layer, cx), 1);
+    cx.executor().advance_clock(Duration::from_millis(60));
+    let restored = saved.image.as_ref().unwrap().image.clone();
+    cx.update(|cx| apply_appearance(&model, saved, cx));
+    draw(layer, cx);
+    assert_eq!(draw(layer, cx), 0);
+    assert!(displayed(layer, &restored, cx));
+    for old in &previous {
+        assert!(!displayed(layer, old, cx));
+    }
+    assert!(model.read_with(cx, |m, _| m.trial_sequence.is_none() && m.palette().is_dark()));
+    cx.run_until_parked();
+    let wakes = cx.frame_wake_count(layer.into());
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(cx.frame_wake_count(layer.into()), wakes);
+}
+
+#[gpui::test]
+fn reduced_motion_studio_and_missing_pixels_apply_immediately(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, theme::Theme};
+    let (model, layer) = moving_desktop(cx);
+    let mut trial = picture(2, Theme::Light);
+    cx.update(|cx| apply_appearance(&model, trial.clone(), cx));
+    assert_eq!(draw(layer, cx), 1);
+    trial.saved.preferences.reduced_motion = true;
+    cx.update(|cx| apply_appearance(&model, trial, cx));
+    draw(layer, cx);
+    assert_eq!(draw(layer, cx), 0);
+    assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
+    let immediate = |next, cx: &mut TestAppContext| {
+        cx.executor().advance_clock(Duration::from_secs(1));
+        cx.update(|cx| apply_appearance(&model, next, cx));
+        assert_eq!(draw(layer, cx), 0);
+        assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
+    };
+    let mut reduced = picture(3, Theme::Dark);
+    reduced.saved.preferences.reduced_motion = true;
+    immediate(reduced, cx);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    immediate(picture(4, Theme::Light), cx);
+    cx.update(|cx| cx.set_reduce_motion(false));
+    let mut studio = picture(5, Theme::Dark);
+    studio.saved.preferences.studio = true;
+    immediate(studio, cx);
+    let mut neutral = picture(6, Theme::Dark);
+    neutral.saved.catalog.active.studio = true;
+    immediate(neutral, cx);
+    immediate(picture(7, Theme::Dark), cx);
+    let mut missing = picture(8, Theme::Light);
+    missing.image = None;
+    immediate(missing, cx);
+    immediate(picture(9, Theme::Light), cx);
+    immediate(crate::theme_catalog::fallback(false, None), cx);
+}
+
+#[gpui::test]
+fn native_artwork_releases_the_previous_frame_before_resuming_at_output_size(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, wallpaper::native::Native};
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| m.native = Native::default());
+    let id = DisplayId::new(1);
+    let size = pixels(144, 90);
+    let bounds = Bounds::new(point(px(0.), px(0.)), gpui::size(px(144.), px(90.)));
+    cx.simulate_display_geometry_change(id, bounds, Some(size));
+    let mut first = ember("lava-glass.webp", &"a1".repeat(16));
+    first.saved.preferences.reduced_motion = false;
+    cx.update(|cx| {
+        apply_appearance(&model, first, cx);
+        open_backgrounds(&model, cx);
+    });
+    let layer = backgrounds(cx)[&id];
+    cx.simulate_window_resize(layer.into(), bounds.size);
+    cx.run_until_parked();
+    let native = |cx: &TestAppContext| model.read_with(cx, |m, _| m.native.image(size));
+    let original = native(cx).unwrap();
+    assert_eq!(draw(layer, cx), 0);
+    assert!(displayed(layer, &original, cx));
+    let mut next = ember("open-vein.webp", &"b2".repeat(16));
+    next.saved.preferences.reduced_motion = false;
+    next.saved.revision = 2;
+    let ordinary = next.image.as_ref().unwrap().image.clone();
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.update(|cx| apply_appearance(&model, next, cx));
+    cx.run_until_parked();
+    cx.executor().advance_clock(Duration::from_millis(120));
+    assert_eq!(draw(layer, cx), 1);
+    assert!(native(cx).is_none());
+    assert!(displayed(layer, &original, cx));
+    assert!(displayed(layer, &ordinary, cx));
+    cx.executor().advance_clock(Duration::from_millis(120));
+    cx.run_until_parked();
+    assert!(!displayed(layer, &original, cx));
+    let finished = native(cx).unwrap();
+    assert_ne!(finished.as_bytes(0), original.as_bytes(0));
+    draw(layer, cx);
+    assert_eq!(draw(layer, cx), 0);
+    assert!(displayed(layer, &finished, cx));
+    assert!(!displayed(layer, &original, cx));
+}
