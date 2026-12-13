@@ -389,6 +389,7 @@ impl Store {
     /// Marks every currently-working turn and subagent as `interrupted` and
     /// returns the affected `(thread_id, turn_number)` pairs.
     pub fn interrupt_all_working(&self, now: i64) -> Result<Vec<(String, u64)>, String> {
+        super::schema::recover_tasks(&self.conn, now)?;
         let mut stmt = self
             .conn
             .prepare("SELECT thread_id, turn_number FROM turns WHERE state = 'working' ORDER BY id ASC")
