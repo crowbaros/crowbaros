@@ -2553,6 +2553,24 @@ fn reset_blocks_an_old_trial_and_a_draft_even_when_the_same_design_was_saved() {
 }
 
 #[test]
+fn recovery_allows_a_new_wallpaper_immediately_after_reset() {
+    let fx = Fixture::new("recovery-wallpaper");
+    let folder = fx.paths.system_themes_dir().join("nullkeel-dark/backgrounds");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("nightwatch.png"), ONE_BLUE_PIXEL_PNG).unwrap();
+    for (act, args) in [("next", json!({})), ("set", json!({"background":"nightwatch.png"}))] {
+        let safe = reset(&fx.paths).unwrap();
+        assert_eq!(safe.active_theme.background_path, None);
+        let (_, answer) = run_json("wallpaper", act, args, &fx.paths).unwrap();
+        assert_eq!(answer["revision"], safe.appearance.revision + 1);
+        assert_eq!(answer["selected_background"], "nightwatch.png");
+        assert_eq!(answer["automation_paused"], true);
+        assert_eq!(revision(&fx).choice().last_reset(), safe.appearance.revision);
+        assert_eq!(wallpaper_pixels(&fx).unwrap(), [10, 100, 200, 255]);
+    }
+}
+
+#[test]
 fn recovery_restores_the_embedded_palette_and_retains_a_shadowing_design_and_its_pixels() {
     let fx = Fixture::new("recovery-shadow");
     let store = fx.paths.theme_store();
@@ -2580,6 +2598,12 @@ fn recovery_restores_the_embedded_palette_and_retains_a_shadowing_design_and_its
         safe.appearance.selected_background.as_deref(),
         Some("signal-feather.png")
     );
+    assert_eq!(cycle_background(&fx.paths).unwrap_err().kind(), ErrorKind::Conflict);
+    assert_eq!(
+        set_background(&fx.paths, "nightwatch.png").unwrap_err().kind(),
+        ErrorKind::Conflict
+    );
+    assert_eq!(revision(&fx), safe.revision);
     assert_eq!(wallpaper_bytes(&fx.paths), None);
     assert_eq!(fs::read(&picture).unwrap(), ONE_BLUE_PIXEL_PNG);
     assert_eq!(fs::read(folder.join("theme.json")).unwrap(), json);

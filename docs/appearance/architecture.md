@@ -260,11 +260,11 @@ The worker includes notices waiting in the watch socket and its reader,
 taking the same lock as the appearance worker. Neither worker holds that
 lock during snapshot or picture transfers.
 
-An old snapshot request can read a subsequent save. Discard that reply
-without extending the range of rejected revisions. After recovery the
-shell reports the current lock state again. Each report prompts a fresh
-notice, so the shell can pick up a newer save or a reset whose notice
-arrived before the reply.
+An old snapshot request can read a subsequent save. The shell discards
+that reply without extending the range of rejected revisions. After
+recovery the shell reports the current lock state again. Each report
+prompts a fresh notice, so the shell can pick up a newer save or a reset
+whose notice arrived before the reply.
 
 [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 calls the action directly and works without a GUI. A reset saves a fresh

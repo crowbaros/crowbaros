@@ -489,6 +489,20 @@ fn recovery_refresh_reports_the_saved_revision_even_when_the_lock_state_is_uncha
 }
 
 #[test]
+fn recovery_allows_a_new_wallpaper_from_the_shell() {
+    let d = Desktop::new();
+    assert_eq!(next(&mut d.shell(Request::ResetAppearance {}))["revision"], 1);
+    let reply = next(&mut d.shell(Request::CycleBackground {}));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["revision"], 2);
+    let shown = d.snapshot();
+    assert_eq!(shown["revision"], 2);
+    assert_eq!(shown["active"]["background"], "nightwatch.png");
+    assert!(shown["wallpaper"].is_object());
+    assert!(appearance::get(&d.paths()).unwrap().automation_paused);
+}
+
+#[test]
 fn recovery_marks_the_embedded_background_even_when_a_personal_theme_shadows_dark() {
     let d = Desktop::new();
     let store = d.home.store();

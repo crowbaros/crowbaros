@@ -195,6 +195,9 @@ impl SavedAppearance {
 
     pub fn active(&self, store: &ThemeStore) -> ActiveTheme {
         let background_path = self.background.filename.as_deref().and_then(|name| {
+            if self.source == ChangeSource::Reset {
+                return None;
+            }
             let theme = self.selected_theme(store)?;
             store.resolve_background_path(&theme, Some(name))
         });
@@ -236,9 +239,6 @@ impl SavedAppearance {
     }
 
     fn selected_theme(&self, store: &ThemeStore) -> Option<crate::Theme> {
-        if self.source == ChangeSource::Reset {
-            return None;
-        }
         store
             .get_theme(&self.design.theme_id)
             .filter(|theme| self.matches_theme(theme))
