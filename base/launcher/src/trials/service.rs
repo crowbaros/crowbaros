@@ -157,6 +157,14 @@ impl Trials {
         self.with(|s, _| s.set_locked(locked));
     }
 
+    pub(crate) fn discard(&self) {
+        self.with(|s, _| s.discard());
+    }
+
+    pub(crate) fn observe_reset(&self, revision: u64) {
+        self.with(|s, _| s.observe_reset(revision));
+    }
+
     pub(crate) fn current(&self) -> Option<(u64, Arc<ThemeTrial>)> {
         self.with(|s, _| s.visible().map(|v| (v.ticket.sequence, v.choice.clone())))
     }
@@ -199,7 +207,14 @@ impl Trials {
         connected: bool,
     ) -> Result<(Value, Option<Ticket>), ActionError> {
         let token = super::trial_id()?;
-        let ticket = self.with(|s, now| s.reserve(client, connected, now, token))?;
+        let saved = paths
+            .theme_store()
+            .display_appearance()
+            .map_err(|_| ActionError::corrupt_state("Cannot read the saved appearance revision."))?;
+        let ticket = self.with(|s, now| {
+            s.observe_reset(saved.last_reset());
+            s.reserve(client, connected, now, token)
+        })?;
         let _staging = WriteLocks::lock(&self.staging);
         if !self.with(|s, _| s.preparing(&ticket)) {
             return Err(stale());

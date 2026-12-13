@@ -188,13 +188,6 @@ impl State {
         crate::model::windows::BACKGROUND,
     ];
 
-    pub(crate) fn set_theme_colors(&mut self, colors: [u32; 3]) {
-        if self.theme_colors != colors {
-            self.theme_colors = colors;
-            self.queue_redraw_all();
-        }
-    }
-
     /// Makes the compositor. It accepts no client until [`State::listen`].
     pub fn new() -> io::Result<Self> {
         let event_loop = EventLoop::new()?;

@@ -603,6 +603,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Desktop appearance recovery",
+        actions: &["AppearanceReset"],
+        required_calls: &[("base/launcher/src/main.rs", &["crowbar_actions::appearance::reset"])],
+        forbidden_writes: &[],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Desktop appearance trials",
         actions: &["ThemePreview", "ThemeCancel", "ThemeApply"],
         required_calls: &[(

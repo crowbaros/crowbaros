@@ -490,19 +490,17 @@ fn install(
     Ok(saved)
 }
 
-impl ThemeStore {
-    /// Publish embedded Nullkeel Dark and pause automation, even if the old picture is unreadable.
-    /// The returned writer holds the committed revision for application settings.
-    pub fn reset_appearance(&self, from_agent: bool) -> io::Result<AppearanceLock> {
-        let lock = files::lock(&self.config_dir().join(APPEARANCE_LOCK))?;
-        let current = read_choice(&self.appearance_directory(), Head::load_choice)?.map_or_default(|(_, saved)| saved);
+impl AppearanceLock {
+    pub(super) fn reset(store: &ThemeStore, from_agent: bool) -> io::Result<Self> {
+        let lock = files::lock(&store.config_dir().join(APPEARANCE_LOCK))?;
+        let current = read_choice(&store.appearance_directory(), Head::load_choice)?.map_or_default(|(_, saved)| saved);
         let next = SavedAppearance {
             reduced_motion: current.reduced_motion,
             generation: current.generation.saturating_add(1),
             ..SavedAppearance::default()
         };
-        let mut writer = AppearanceLock {
-            store: self.clone(),
+        let mut writer = Self {
+            store: store.clone(),
             _lock: lock,
             from_agent,
             current,
@@ -510,9 +508,7 @@ impl ThemeStore {
         writer.save(next, ChangeSource::Reset, None)?;
         Ok(writer)
     }
-}
 
-impl AppearanceLock {
     pub(super) fn acquire(store: &ThemeStore) -> io::Result<Self> {
         let lock = files::lock(&store.config_dir().join(APPEARANCE_LOCK))?;
         Ok(Self {

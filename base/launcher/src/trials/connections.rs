@@ -443,3 +443,57 @@ fn implicit_apply_keeps_the_preview_and_a_different_choice_resolves_fresh() {
     assert_ne!(d.snapshot()["wallpaper"], other);
     assert!(d.snapshot()["trial_sequence"].is_null());
 }
+
+#[test]
+fn both_recovery_paths_discard_a_connected_preview_and_disable_its_receipt() {
+    for from_shell in [false, true] {
+        let d = Desktop::new();
+        let mut watch = d.watch();
+        let mut native = d.person(PersonRequest::WatchThemeTrial {});
+        assert!(next(&mut native)["active"].is_null());
+        let mut owner = d.person(PersonRequest::ThemeTrial { command: preview(true) });
+        let opened = next(&mut owner);
+        let id = opened["trial_id"].as_str().unwrap();
+        assert_eq!(next(&mut native)["active"]["theme_id"], "harbor");
+        assert_eq!(next(&mut watch)["revision"], 0);
+        let revision = d.snapshot()["wallpaper"]["revision"].as_str().unwrap().to_owned();
+        if from_shell {
+            let request = Request::ResetAppearance {};
+            let receipt = next(&mut d.shell(request));
+            assert_eq!(receipt["ok"], true, "{receipt}");
+            assert_eq!(receipt["revision"], 1);
+            assert_eq!(receipt["theme_id"], "nullkeel-dark");
+            assert!(!receipt.to_string().contains(d.home.path().to_str().unwrap()));
+        } else {
+            appearance::reset(&d.paths()).unwrap();
+            appearance::set(
+                &d.paths(),
+                &AppearanceSetArgs {
+                    reduced_motion: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        assert!(next(&mut native)["active"].is_null());
+        let snapshot = d.snapshot();
+        assert!(snapshot.get("trial_sequence").is_none());
+        assert_eq!(snapshot["active"]["theme_id"], "nullkeel-dark");
+        assert!(snapshot["wallpaper"].is_null());
+        assert_eq!(next(&mut d.shell(Request::WallpaperData { revision }))["ok"], false);
+        assert_eq!(
+            d.command(TrialCommand::Apply {
+                id: "harbor".into(),
+                background: None,
+                trial_id: Some(id.to_owned())
+            })["ok"],
+            false
+        );
+        let saved = appearance::get(&d.paths()).unwrap();
+        assert!(saved.automation_paused);
+        assert_eq!(saved.revision, if from_shell { 1 } else { 2 });
+        let fresh = d.command(preview(false));
+        assert_eq!(fresh["base_revision"], saved.revision);
+        assert_eq!(next(&mut native)["active"]["theme_id"], "harbor");
+    }
+}

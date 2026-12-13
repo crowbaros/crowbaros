@@ -235,6 +235,8 @@ pub enum Request {
     },
     /// Use the next background of the theme in use. Replies with [`ThemeApplied`].
     CycleBackground {},
+    /// Restore the embedded appearance after the recovery gesture. Replies with [`ThemeApplied`].
+    ResetAppearance {},
     /// Follow commits, catalog edits and trials. Send [`TrialLock`] on the same
     /// connection. Receive [`AppearanceChanged`] when armed and after changes.
     WatchAppearance {},
@@ -977,7 +979,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 30;
+    const REQUEST_VARIANTS: usize = 31;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1010,6 +1012,7 @@ mod tests {
             Request::SetBluetoothPower { .. } => 27,
             Request::Power { .. } => 28,
             Request::ThemeTrial { .. } => 29,
+            Request::ResetAppearance {} => 30,
             Request::OpenTerminal {} => 0,
         }
     }
@@ -1040,6 +1043,7 @@ mod tests {
                 json!({"op": "apply_theme", "id": "dark", "background": "nightwatch.png"}),
             ),
             (Request::CycleBackground {}, json!({"op": "cycle_background"})),
+            (Request::ResetAppearance {}, json!({"op": "reset_appearance"})),
             (Request::Appearance {}, json!({"op": "appearance"})),
             (Request::WatchAppearance {}, json!({"op": "watch_appearance"})),
             (
@@ -1565,6 +1569,7 @@ mod tests {
     fn zero_arg_requests_use_struct_variants_and_reject_extra_fields() {
         for op in [
             "cycle_background",
+            "reset_appearance",
             "appearance",
             "watch_appearance",
             "input_preferences",

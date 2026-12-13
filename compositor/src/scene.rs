@@ -51,6 +51,13 @@ const AGENT_POINTER_OUTLINE: u32 = 0xff08_0d12;
 const AGENT_POINTER_RIM: u32 = 0xfff5_fafc;
 
 impl State {
+    pub(crate) fn set_theme_colors(&mut self, colors: [u32; 3]) {
+        if self.theme_colors != colors {
+            self.theme_colors = colors;
+            self.queue_redraw_all();
+        }
+    }
+
     /// What an output shows now.
     ///
     /// From the bottom: the background and bottom layers, the windows with

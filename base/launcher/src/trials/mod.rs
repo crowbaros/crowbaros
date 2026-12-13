@@ -82,6 +82,7 @@ impl Visible {
 struct Session {
     unlocked: bool,
     next: u64,
+    last_reset: u64,
     applying: bool,
     pending: Option<Ticket>,
     visible: Option<Visible>,
@@ -107,8 +108,19 @@ impl Session {
     fn set_locked(&mut self, locked: bool) {
         self.unlocked = !locked;
         if locked {
-            self.pending = None;
-            self.visible = None;
+            self.discard();
+        }
+    }
+
+    fn discard(&mut self) {
+        self.pending = None;
+        self.visible = None;
+    }
+
+    fn observe_reset(&mut self, revision: u64) {
+        if revision > self.last_reset {
+            self.last_reset = revision;
+            self.discard();
         }
     }
 
@@ -153,6 +165,9 @@ impl Session {
             return Err(stale());
         }
         self.pending = None;
+        if choice.base_revision() < self.last_reset {
+            return Err(stale());
+        }
         let shown = Visible {
             ticket: ticket.clone(),
             choice: Arc::new(choice),

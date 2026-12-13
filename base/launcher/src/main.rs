@@ -230,6 +230,14 @@ fn dispatch(
             let _guard = WriteLocks::lock(&writes.theme);
             writes.trials.shell_edit(|| person_state::cycle_background(person))
         }
+        Request::ResetAppearance {} => {
+            let _guard = WriteLocks::lock(&writes.theme);
+            writes.trials.discard();
+            let saved = crowbar_actions::appearance::reset(&person_state::appearance_paths(person))
+                .map_err(|error| person_state::theme_error(error.into()))?;
+            writes.trials.observe_reset(saved.appearance.revision);
+            person_state::theme_applied(Ok(saved))
+        }
         Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
         Request::WatchAppearance {} => Err("An appearance watch needs a connection".into()),
         Request::Appearance {} => Ok(Reply::Accepted(person_state::appearance(
