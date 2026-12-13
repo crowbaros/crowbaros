@@ -1,0 +1,310 @@
+use super::format::crowbar_mcp_tool_name;
+use crate::mcp;
+use crowbar_protocol::lever::MCP_TOOL_PREFIX;
+use serde_json::{Value, json};
+use std::collections::{HashMap, HashSet};
+
+pub(super) const DENIED: &str = "Only the main session on the current turn can use this tool.";
+const PROMPT: &str = "lever-prompt";
+const CALL: &str = "lever-delegation";
+
+pub(super) fn hooks() -> Value {
+    let names = mcp::REVIEW_TOOLS.join("|");
+    json!({
+        "UserPromptSubmit":[{"hookCallbackIds":[PROMPT]}],
+        "PreToolUse":[{"matcher":format!("^{MCP_TOOL_PREFIX}({names})$"),"hookCallbackIds":[CALL]}]
+    })
+}
+
+#[derive(Default)]
+enum Prompt {
+    #[default]
+    Idle,
+    Sent(String),
+    Started,
+    Active(String),
+}
+
+enum Call {
+    Observed(String, Value),
+    Verified(String, Value),
+    Claimed,
+}
+
+#[derive(Default)]
+pub(super) struct ParentCalls {
+    session: Option<String>,
+    prompt: Prompt,
+    calls: HashMap<String, Call>,
+}
+
+fn main_only(value: &Value) -> bool {
+    [
+        "agent_id",
+        "agentId",
+        "agent_type",
+        "subagent_type",
+        "parentToolUseId",
+        "isReplay",
+        "is_replay",
+    ]
+    .iter()
+    .all(|key| value.get(key).is_none())
+}
+
+impl ParentCalls {
+    pub(super) fn open(&mut self, session: &str) {
+        self.session = Some(session.into());
+    }
+
+    pub(super) fn ready(&self) -> bool {
+        self.session.is_some()
+    }
+
+    pub(super) fn begin(&mut self, uuid: &str) {
+        self.end();
+        self.prompt = Prompt::Sent(uuid.into());
+    }
+
+    pub(super) fn started(&mut self, uuid: &str, session: Option<&str>) {
+        if self.ready() && self.session.as_deref() == session && matches!(&self.prompt, Prompt::Sent(id) if id == uuid)
+        {
+            self.prompt = Prompt::Started;
+        }
+    }
+
+    pub(super) fn observe(&mut self, value: &Value, seen: &mut HashSet<String>) {
+        let message = &value["message"];
+        let Some(blocks) = message["content"].as_array() else {
+            return;
+        };
+        for block in blocks.iter().filter(|b| b["type"] == "tool_use") {
+            let Some(id) = block["id"].as_str().filter(|s| !s.trim().is_empty()) else {
+                continue;
+            };
+            self.finish(id);
+            let fresh = seen.insert(id.into());
+            let Some(tool) = block["name"]
+                .as_str()
+                .and_then(crowbar_mcp_tool_name)
+                .filter(|t| mcp::is_review_tool(t))
+            else {
+                continue;
+            };
+            if fresh
+                && matches!(self.prompt, Prompt::Active(_))
+                && self.session.as_deref() == value["session_id"].as_str()
+                && value.get("parent_tool_use_id") == Some(&Value::Null)
+                && main_only(value)
+                && message["role"] == "assistant"
+                && block["input"].is_object()
+            {
+                self.calls
+                    .insert(id.into(), Call::Observed(tool.into(), block["input"].clone()));
+            }
+        }
+    }
+
+    pub(super) fn callback(&mut self, req: &Value) -> Value {
+        let input = &req["input"];
+        let main = self.ready()
+            && main_only(req)
+            && req.get("parent_tool_use_id").is_none()
+            && self.session.as_deref() == input["session_id"].as_str()
+            && main_only(input)
+            && input.get("parent_tool_use_id").is_none();
+        if req["callback_id"] == PROMPT {
+            if main
+                && input["hook_event_name"] == "UserPromptSubmit"
+                && matches!(self.prompt, Prompt::Started)
+                && let Some(id) = input["prompt_id"].as_str().filter(|s| !s.trim().is_empty())
+            {
+                self.prompt = Prompt::Active(id.into());
+            }
+            return json!({});
+        }
+
+        let id = req["tool_use_id"].as_str().unwrap_or_default();
+        if input["tool_use_id"] != id
+            && let Some(other) = input["tool_use_id"].as_str()
+        {
+            self.finish(other);
+        }
+        if let Some(Call::Observed(tool, arguments)) = self.calls.remove(id)
+            && main
+            && req["callback_id"] == CALL
+            && input["hook_event_name"] == "PreToolUse"
+            && matches!(&self.prompt, Prompt::Active(prompt) if input["prompt_id"] == *prompt)
+            && input["mcp_server"]["name"] == mcp::MCP_SERVER_NAME
+            && input["mcp_server"]["source"] == "dynamic"
+            && input["tool_use_id"] == id
+            && input["tool_name"].as_str().and_then(crowbar_mcp_tool_name) == Some(&tool)
+            && input["tool_input"] == arguments
+        {
+            self.calls.insert(id.into(), Call::Verified(tool, arguments));
+            return json!({});
+        }
+        json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
+            "permissionDecisionReason":DENIED}})
+    }
+
+    pub(super) fn permits(&self, req: &Value, tool: &str) -> bool {
+        let Some(id) = req["tool_use_id"].as_str() else {
+            return false;
+        };
+        main_only(req)
+            && req.get("parent_tool_use_id").is_none()
+            && matches!(self.calls.get(id), Some(Call::Verified(name, input)) if name == tool && *input == req["input"])
+    }
+
+    pub(super) fn claim(&mut self, id: &str, tool: &str, arguments: &Value) -> bool {
+        if let Some(Call::Verified(name, input)) = self.calls.remove(id)
+            && name == tool
+            && input == *arguments
+        {
+            self.calls.insert(id.into(), Call::Claimed);
+            return true;
+        }
+        false
+    }
+
+    pub(super) fn current(&self, session: &str, id: &str) -> bool {
+        self.session.as_deref() == Some(session) && matches!(self.calls.get(id), Some(Call::Claimed))
+    }
+
+    pub(super) fn finish(&mut self, id: &str) {
+        self.calls.remove(id);
+    }
+
+    pub(super) fn end(&mut self) {
+        self.prompt = Prompt::Idle;
+        self.calls.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parent() -> ParentCalls {
+        let mut calls = ParentCalls::default();
+        calls.open("owner");
+        calls.begin("command");
+        calls.started("command", Some("owner"));
+        calls.callback(&json!({"callback_id":PROMPT,"input":{
+            "hook_event_name":"UserPromptSubmit","session_id":"owner","prompt_id":"prompt"
+        }}));
+        calls
+    }
+
+    fn message() -> Value {
+        json!({"session_id":"owner","parent_tool_use_id":null,"message":{"role":"assistant","content":[
+            {"type":"tool_use","id":"one","name":"mcp__crowbar__cancel_task","input":{"task":"item"}}
+        ]}})
+    }
+
+    fn hook() -> Value {
+        json!({"callback_id":CALL,"tool_use_id":"one","input":{
+            "session_id":"owner","prompt_id":"prompt","hook_event_name":"PreToolUse",
+            "tool_use_id":"one","tool_name":"mcp__crowbar__cancel_task","tool_input":{"task":"item"},
+            "mcp_server":{"name":"crowbar","source":"dynamic"}
+        }})
+    }
+
+    fn claim(calls: &mut ParentCalls) -> bool {
+        calls.claim("one", "cancel_task", &json!({"task":"item"}))
+    }
+
+    #[test]
+    fn claude_requires_the_main_message_and_hook_for_the_same_prompt_and_call() {
+        for (key, value) in [
+            ("session_id", json!("other")),
+            ("agent_id", json!("unknown")),
+            ("agentId", Value::Null),
+            ("parent_tool_use_id", json!("unseen")),
+            ("parent_tool_use_id", json!(false)),
+            ("isReplay", json!(true)),
+        ] {
+            let mut calls = parent();
+            let mut msg = message();
+            msg[key] = value;
+            calls.observe(&msg, &mut HashSet::new());
+            calls.callback(&hook());
+            assert!(!claim(&mut calls), "{key}");
+        }
+        let mut calls = parent();
+        let mut msg = message();
+        msg.as_object_mut().unwrap().remove("parent_tool_use_id");
+        calls.observe(&msg, &mut HashSet::new());
+        calls.callback(&hook());
+        assert!(!claim(&mut calls));
+
+        for (key, value) in [
+            ("session_id", Value::Null),
+            ("prompt_id", json!("old")),
+            ("agent_id", json!("helper")),
+            ("tool_name", json!("mcp__crowbar__delegate")),
+            ("tool_input", json!({"task":"other"})),
+            ("mcp_server", json!({"name":"crowbar","source":"project"})),
+            ("tool_use_id", json!("other")),
+        ] {
+            let mut calls = parent();
+            calls.observe(&message(), &mut HashSet::new());
+            let mut req = hook();
+            req["input"][key] = value;
+            let response = calls.callback(&req);
+            assert_eq!(response["hookSpecificOutput"]["permissionDecision"], "deny");
+            assert!(!claim(&mut calls), "{key}");
+        }
+    }
+
+    #[test]
+    fn a_prompt_from_another_command_cannot_enable_delegation() {
+        for (command, session) in [("other", Some("owner")), ("command", None), ("command", Some("other"))] {
+            let mut calls = ParentCalls::default();
+            calls.open("owner");
+            calls.begin("command");
+            calls.started(command, session);
+            calls.callback(&json!({"callback_id":PROMPT,"input":{
+                "hook_event_name":"UserPromptSubmit","session_id":"owner","prompt_id":"prompt"
+            }}));
+            calls.observe(&message(), &mut HashSet::new());
+            calls.callback(&hook());
+            assert!(!claim(&mut calls));
+        }
+    }
+
+    #[test]
+    fn claude_binds_a_single_call_to_its_arguments_until_the_result_or_stop() {
+        let verified = || {
+            let mut calls = parent();
+            calls.observe(&message(), &mut HashSet::new());
+            assert_eq!(calls.callback(&hook()), json!({}));
+            calls
+        };
+        assert!(!verified().claim("one", "task_result", &json!({"task":"item"})));
+        assert!(!verified().claim("one", "cancel_task", &json!({"task":"other"})));
+        let mut calls = verified();
+        assert!(claim(&mut calls));
+        assert!(calls.current("owner", "one"));
+        assert!(!calls.current("other", "one"));
+        assert!(!claim(&mut calls));
+        for stop in [true, false] {
+            let mut calls = verified();
+            assert!(claim(&mut calls));
+            if stop {
+                calls.end();
+            } else {
+                calls.finish("one");
+            }
+            assert!(!calls.current("owner", "one"));
+        }
+        let mut calls = parent();
+        calls.observe(&message(), &mut HashSet::new());
+        assert!(!claim(&mut calls));
+        let mut calls = verified();
+        calls.observe(&message(), &mut HashSet::from(["one".into()]));
+        calls.callback(&hook());
+        assert!(!claim(&mut calls));
+    }
+}

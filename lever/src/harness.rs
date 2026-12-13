@@ -695,6 +695,24 @@ pub trait Harness {
         None
     }
 
+    fn review_calls_ready(&self) -> bool {
+        true
+    }
+
+    fn claim_review_call(
+        &mut self,
+        _evidence: &str,
+        _tool: &str,
+        _arguments: &serde_json::Value,
+        _has_token: bool,
+    ) -> bool {
+        true
+    }
+
+    fn review_call_current(&self, session: &str, evidence: &str) -> bool {
+        session == evidence
+    }
+
     fn session_continuation_key(&self) -> Option<&str> {
         None
     }

@@ -1887,9 +1887,13 @@ fn call(peer: &mut UnixStream, request: Value) -> Value {
 }
 
 fn review_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
+    scripted_parent(dir, json!([]))
+}
+
+fn scripted_parent(dir: &Path, rules: Value) -> (RunningLever, UnixStream, String) {
     let cfg = dir.join("account");
     write_stub_account(&cfg, "person@example.org");
-    let script = common::write_script(dir, &json!({"version":"2.1.345"}));
+    let script = common::write_script(dir, &json!({"version":"2.1.345","rules":rules}));
     let mut instance = claude_instance_json("claude-code", "Claude Code", &script, None, Some(&cfg));
     instance["args"] = json!([]);
     instance["env"] = json!({"STUB_CLAUDE_SCRIPT":script, "STUB_CLAUDE_LOG":dir.join("log")});
@@ -2219,4 +2223,90 @@ fn claude_review_resumes_after_temporary_replacement_with_opencode_during_verifi
     let events = turn_events(&mut peer, child, 3);
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
     assert_eq!(text_of(&events), "Stub reply (prior=1): Follow up");
+}
+
+fn delegation(id: &str) -> Value {
+    json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"delegate","arguments":{
+        "key":"read","assignments":[{"instance":"claude-code","model":"sonnet","effort":"high","brief":"Check the fixture"}]
+    }})
+}
+
+#[test]
+fn claude_parent_alone_can_submit_and_cancel_on_its_own_turn() {
+    let dir = TempDir::new();
+    let cancel = |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"cancel_task","arguments":{"task":"receipt"}});
+    let rules = json!([
+        {"contains":"Choose a reviewer","steps":[
+            {"step":"call_mcp","id":"choices","server":"crowbar","tool":"review_targets","arguments":{},"ask":true},
+            {"step":"subagent","task_id":"native","tool_use_id":"launch","description":"Check","prompt":"Help","steps":[
+                delegation("worker"),{"step":"text","text":"Native reply"}
+            ]},
+            delegation("main"),
+            {"step":"subagent","task_id":"other","tool_use_id":"launch2","description":"Check","prompt":"Help","steps":[cancel("worker-stop")]},
+            {"step":"call_mcp","id":"read","server":"crowbar","tool":"task_result","arguments":{"task":"receipt"}},
+            cancel("main-stop"),
+            {"step":"text","text":"Parent reply"}
+        ]},
+        {"contains":"Check the fixture","steps":[{"step":"sleep_ms","ms":10000}]}
+    ]);
+    let (_lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let (_, n) = send_to(&mut peer, Some(&parent), None, "Choose a reviewer", &dir.0.join("work"));
+    let events = turn_events(&mut peer, &parent, n);
+    assert!(
+        events.iter().any(|e| e.to_string().contains("Native reply")),
+        "{events:?}"
+    );
+    let calls: Vec<_> = read_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(
+        json!(calls),
+        json!([
+            ["choices", true],
+            ["worker", false],
+            ["main", true],
+            ["worker-stop", false],
+            ["read", true],
+            ["main-stop", true]
+        ])
+    );
+    assert_eq!(turn_events(&mut peer, &parent, n + 1).last().unwrap()["event"], "done");
+    let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}));
+    assert_eq!(tasks["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(tasks["tasks"][0]["state"], "stopped", "{tasks}");
+}
+
+#[test]
+fn claude_parent_stop_retires_confirmation_and_rejects_a_repeated_call_id() {
+    let dir = TempDir::new();
+    let rules = json!([{"contains":"Try a review","steps":[delegation("attempt")]}]);
+    let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let mut person = handshake(&lever.person);
+    let saved = call(
+        &mut person,
+        json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}}),
+    );
+    assert_eq!(saved["reply"], "ok", "{saved}");
+    let send = |p: &mut UnixStream| send_to(p, Some(&parent), None, "Try a review", &dir.0.join("work")).1;
+    let n = send(&mut peer);
+    let event = read_until(&mut peer, |v| {
+        matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+    });
+    assert_eq!(event["state"], "waiting", "{event}");
+    assert_eq!(call(&mut person, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    let late = call(
+        &mut person,
+        json!({"op":"answer","thread":parent,"request":event["request"],"answer":"once"}),
+    );
+    assert_eq!(late["reply"], "error", "{late}");
+    turn_events(&mut peer, &parent, n);
+    let next = send(&mut peer);
+    let end = read_until(&mut peer, |v| {
+        v["turn"] == next && matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+    });
+    assert_eq!(end["event"], "done", "{end}");
+    let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
+    assert_eq!(tasks["tasks"], json!([]));
 }

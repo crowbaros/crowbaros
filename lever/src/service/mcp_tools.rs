@@ -172,6 +172,9 @@ impl Service {
         self.review_parent_slot(thread)
             .and_then(|instance| self.instance_config(instance))
             .is_some_and(|config| config.enabled && crate::factory::describe(config.kind).identifies_review_caller)
+            && self
+                .thread_harness(thread)
+                .is_some_and(crate::harness::Harness::review_calls_ready)
             && matches!(self.recorded().task_for_child(thread), Ok(None))
     }
 
@@ -384,7 +387,17 @@ impl Service {
             return mcp_error("Missing tool name.");
         }
 
-        let (thread_id, caller_session_id, is_subagent) = if let Some(sid) = meta_session {
+        let review = if mcp::is_review_tool(tool) {
+            match self.review_call(&owner_tid, &call, confirmed) {
+                Ok(review) => Some(review),
+                Err(err) => return review_reply(err),
+            }
+        } else {
+            None
+        };
+        let (thread_id, caller_session_id, is_subagent) = if let Some((caller, _)) = &review {
+            (owner_tid, Some(caller.session.clone()), false)
+        } else if let Some(sid) = meta_session {
             let Some(harness) = self.thread_harness(&owner_tid) else {
                 return mcp_error("No active harness session for this tool call.");
             };
@@ -421,17 +434,6 @@ impl Service {
             return mcp_error("Only the main thread can be made into a project, not a subagent.");
         }
 
-        let review = if mcp::is_review_tool(tool) {
-            if is_subagent {
-                return review_reply(stale_review_caller());
-            }
-            match self.review_call(&thread_id, &call, confirmed) {
-                Ok(review) => Some(review),
-                Err(err) => return review_reply(err),
-            }
-        } else {
-            None
-        };
         let caller_session = caller_session_id.as_deref();
         let Some(harness) = self.thread_harness(&thread_id) else {
             return mcp_error("No active harness session for this tool call.");

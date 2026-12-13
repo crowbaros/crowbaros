@@ -16,7 +16,13 @@ impl ClaudeHarness {
             "control_request" => self.handle_control_request(&value, events),
             "control_cancel_request" => self.handle_control_cancel(&value, events),
             "stream_event" => self.handle_stream_event(&value, events),
-            "assistant" => self.handle_assistant_message(&value, events),
+            "assistant" => {
+                if let Some(thread) = &self.options.thread_id {
+                    self.caller
+                        .observe(&value, self.thread_tool_ids.entry(thread.clone()).or_default());
+                }
+                self.handle_assistant_message(&value, events);
+            }
             "user" => self.handle_user_message(&value, events),
             "system" => self.handle_system_message(&value, events),
             "command_lifecycle" => self.handle_command_lifecycle(&value, events),
@@ -162,6 +168,9 @@ impl ClaudeHarness {
                 self.pending_session = None;
                 self.resuming_existing = false;
                 self.session_initialized = true;
+                if !self.options.unsaved && supports_review(body["claude_code_version"].as_str()) {
+                    self.caller.open(&session_id);
+                }
                 let (_, who) = body.get("account").map_or((false, None), parse_account_auth);
                 if who.is_some() {
                     self.signed_in_as = who;
@@ -357,6 +366,13 @@ impl ClaudeHarness {
             self.send_json(&error_control_response(request_id, "Missing request payload."));
             return;
         };
+        if req["subtype"] == "hook_callback" && self.options.review.is_none() {
+            let response = self.caller.callback(req);
+            self.send_json(&json!({"type":"control_response","response":{
+                "subtype":"success","request_id":request_id,"response":response
+            }}));
+            return;
+        }
         let Some(can_use) = parse_can_use_tool(request_id, req) else {
             self.send_json(&error_control_response(
                 request_id,
@@ -368,6 +384,21 @@ impl ClaudeHarness {
             self.send_json(&deny_control_response(
                 request_id,
                 "A review is read-only.",
+                false,
+                can_use.tool_use_id.as_deref(),
+            ));
+            return;
+        }
+        if let Some(tool) = crowbar_mcp_tool_name(&can_use.tool_name)
+            && crate::mcp::is_review_tool(tool)
+            && !self.caller.permits(req, tool)
+        {
+            if let Some(id) = can_use.tool_use_id.as_deref() {
+                self.caller.finish(id);
+            }
+            self.send_json(&deny_control_response(
+                request_id,
+                caller::DENIED,
                 false,
                 can_use.tool_use_id.as_deref(),
             ));
@@ -674,11 +705,6 @@ impl ClaudeHarness {
                     if call_id.is_empty() || name.is_empty() {
                         continue;
                     }
-                    self.thread_tool_ids
-                        .entry(thread_id.clone())
-                        .or_default()
-                        .insert(call_id.clone());
-
                     if matches!(name, "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode") {
                         continue;
                     }
@@ -801,6 +827,7 @@ impl ClaudeHarness {
             let Some(call_id) = block.get("tool_use_id").and_then(Value::as_str) else {
                 continue;
             };
+            self.caller.finish(call_id);
             let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
             if let Some((plan_path, content)) = self.pending_plan_writes.remove(call_id)
                 && !is_error
@@ -1022,6 +1049,7 @@ impl ClaudeHarness {
         };
         match state {
             "started" => {
+                self.caller.started(cmd_uuid, value["session_id"].as_str());
                 if let Some(pos) = self.pending_steers.iter().position(|s| s.uuid == cmd_uuid) {
                     let steer = self.pending_steers.remove(pos);
                     events.push(HarnessEvent::SteerAnswered {
@@ -1109,6 +1137,7 @@ impl ClaudeHarness {
             self.send_cancel_for_pending_steers();
             return;
         };
+        self.caller.end();
         let was_stopped = std::mem::take(&mut self.stop_requested);
         self.main_stream_saw_text = false;
 
@@ -1159,6 +1188,7 @@ impl ClaudeHarness {
     }
 
     pub(super) fn reset_thread_ephemeral(&mut self) {
+        self.caller = caller::ParentCalls::default();
         self.active_turn = None;
         self.deferred_turn_finish = None;
         self.stop_requested = false;

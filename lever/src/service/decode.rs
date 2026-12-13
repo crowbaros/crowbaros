@@ -45,6 +45,7 @@ pub(super) struct ReviewCaller {
     pub(super) auth: String,
     pub(super) token: String,
     pub(super) session: String,
+    pub(super) evidence: String,
 }
 
 /// A message for a thread, or one that begins a thread, that passed the

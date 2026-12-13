@@ -378,6 +378,8 @@ struct SharedState {
     session_allow_tools: HashSet<String>,
     control_replies: HashMap<String, Value>,
     steers: VecDeque<SteerMsg>,
+    hooks: Value,
+    last_task: Option<String>,
     mcp_servers: Value,
     session_id: String,
     prior_prompts: Vec<String>,
@@ -444,7 +446,6 @@ fn send_can_use_tool(
     suggestions: &[Value],
     blocked_path: Option<&str>,
 ) -> Option<Value> {
-    let req_id = format!("stub_req_{}", ctx.next_req_id.fetch_add(1, Ordering::Relaxed));
     let mut req = json!({
         "subtype": "can_use_tool",
         "tool_name": tool_name,
@@ -456,6 +457,11 @@ fn send_can_use_tool(
     if let Some(bp) = blocked_path {
         req["blocked_path"] = json!(bp);
     }
+    send_control(ctx, req)
+}
+
+fn send_control(ctx: &StubCtx<'_>, req: Value) -> Option<Value> {
+    let req_id = format!("stub_req_{}", ctx.next_req_id.fetch_add(1, Ordering::Relaxed));
     emit(
         ctx.out,
         &json!({
@@ -497,7 +503,20 @@ fn apply_permission_updates(guard: &mut SharedState, resp: &Value, fallback_tool
     let _ = fallback_tool;
 }
 
-fn run_mcp_tool_call(servers: &Value, server: &str, tool: &str, arguments: &Value) -> Result<String, String> {
+fn callback(ctx: &StubCtx<'_>, event: &str, mut input: Value) -> Option<Value> {
+    let guard = ctx.shared.0.lock().unwrap();
+    let callback = guard.hooks[event][0]["hookCallbackIds"][0].as_str()?.to_string();
+    input["hook_event_name"] = json!(event);
+    input["session_id"] = json!(guard.session_id);
+    input["prompt_id"] = json!(guard.prior_prompts.len().to_string());
+    drop(guard);
+    send_control(
+        ctx,
+        json!({"subtype":"hook_callback","callback_id":callback,"tool_use_id":input["tool_use_id"],"input":input}),
+    )
+}
+
+fn run_mcp_tool_call(servers: &Value, server: &str, tool: &str, arguments: &Value, id: &str) -> Result<String, String> {
     let entry = servers
         .get("mcpServers")
         .and_then(|m| m.get(server))
@@ -556,6 +575,7 @@ fn run_mcp_tool_call(servers: &Value, server: &str, tool: &str, arguments: &Valu
         "params": {
             "name": tool,
             "arguments": arguments,
+            "_meta":{"claudecode/toolUseId":id},
         }
     });
     writeln!(stdin, "{call}").map_err(|e| e.to_string())?;
@@ -575,7 +595,11 @@ fn run_mcp_tool_call(servers: &Value, server: &str, tool: &str, arguments: &Valu
         .and_then(Value::as_str)
         .unwrap_or("mcp ok")
         .to_string();
-    Ok(text)
+    if resp["result"]["isError"] == true {
+        Err(text)
+    } else {
+        Ok(text)
+    }
 }
 
 fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&str>, task_id_scope: Option<&str>) {
@@ -785,20 +809,35 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 ask,
             } => {
                 let raw_name = format!("mcp__{server}__{tool}");
+                let mut arguments = arguments.clone();
+                if arguments["task"] == "receipt" {
+                    arguments["task"] = json!(lock.lock().unwrap().last_task);
+                }
                 let mut tool_msg = json!({
                     "type": "assistant",
+                    "session_id":lock.lock().unwrap().session_id,
+                    "parent_tool_use_id":parent_tool_use_id,
                     "message": {
                         "role": "assistant",
                         "content": [{ "type": "tool_use", "id": id, "name": raw_name, "input": arguments }]
                     }
                 });
-                if let Some(pid) = parent_tool_use_id {
-                    tool_msg["parent_tool_use_id"] = json!(pid);
+                let mut input = json!({"tool_name":raw_name,"tool_input":arguments,"tool_use_id":id,
+                    "mcp_server":{"name":server,"source":"dynamic"}});
+                if let Some(agent) = task_id_scope {
+                    tool_msg["agent_id"] = json!(agent);
+                    input["agent_id"] = json!(agent);
                 }
                 emit(out, &tool_msg);
+                if matches!(
+                    tool.as_str(),
+                    "review_targets" | "delegate" | "cancel_task" | "task_result"
+                ) {
+                    callback(ctx, "PreToolUse", input);
+                }
 
                 let allowed = if *ask {
-                    let Some(resp) = send_can_use_tool(ctx, &raw_name, id, arguments, &[], None) else {
+                    let Some(resp) = send_can_use_tool(ctx, &raw_name, id, &arguments, &[], None) else {
                         return;
                     };
                     resp.get("behavior").and_then(Value::as_str) == Some("allow")
@@ -808,13 +847,26 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
 
                 let (text, is_error) = if allowed {
                     let servers = lock.lock().unwrap().mcp_servers.clone();
-                    match run_mcp_tool_call(&servers, server, tool, arguments) {
+                    match run_mcp_tool_call(&servers, server, tool, &arguments, id) {
                         Ok(t) => (t, false),
                         Err(e) => (e, true),
                     }
                 } else {
                     ("Refused MCP call.".to_string(), true)
                 };
+                {
+                    let mut guard = lock.lock().unwrap();
+                    if tool == "delegate"
+                        && !is_error
+                        && let Ok(receipt) = serde_json::from_str::<Value>(&text)
+                    {
+                        guard.last_task = receipt["task"].as_str().map(str::to_string);
+                    }
+                    append_log(
+                        guard.log_path.as_deref(),
+                        &json!({"event":"mcp","id":id,"ok":!is_error}),
+                    );
+                }
                 let mut user_msg = json!({
                     "type": "user",
                     "message": {
@@ -1109,6 +1161,8 @@ fn main() -> ExitCode {
             session_allow_tools: HashSet::new(),
             control_replies: HashMap::new(),
             steers: VecDeque::new(),
+            hooks: Value::Null,
+            last_task: None,
             mcp_servers,
             session_id: session_id.clone(),
             prior_prompts,
@@ -1142,6 +1196,7 @@ fn main() -> ExitCode {
                 let mut guard = lock.lock().unwrap();
                 match subtype {
                     "initialize" => {
+                        guard.hooks = req["hooks"].clone();
                         let init_err = std::env::var("STUB_CLAUDE_INIT_ERROR")
                             .ok()
                             .filter(|s| !s.is_empty())
@@ -1498,6 +1553,13 @@ fn main() -> ExitCode {
                         out: &out_w,
                         next_req_id: &req_id_w,
                     };
+                    if !review && !unsaved_run {
+                        emit(
+                            &out_w,
+                            &json!({"type":"command_lifecycle","session_id":sid_now,"command_uuid":uuid,"state":"started"}),
+                        );
+                        callback(&ctx, "UserPromptSubmit", json!({}));
+                    }
                     execute_steps(&ctx, &steps, None, None);
                     let (lock, cv) = &*shared_w;
                     let mut guard = lock.lock().unwrap();

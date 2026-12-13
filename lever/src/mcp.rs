@@ -69,6 +69,11 @@ pub const ENV_MCP_SESSION: &str = "CROWBAR_MCP_SESSION";
 /// disables fallback to the generic session fields.
 pub const ENV_MCP_META_SESSION_KEY: &str = "CROWBAR_MCP_META_SESSION_KEY";
 const ONLY_META_KEY: &str = "only:";
+const REVIEW_META_KEY: &str = "review:";
+
+pub(crate) fn review_meta_key(key: &str) -> (String, String) {
+    (ENV_MCP_META_SESSION_KEY.into(), format!("{REVIEW_META_KEY}{key}"))
+}
 
 pub(crate) fn only_meta_session_key(key: &str) -> (String, String) {
     (ENV_MCP_META_SESSION_KEY.into(), format!("{ONLY_META_KEY}{key}"))
@@ -158,11 +163,10 @@ fn call_timeout(tool: &str) -> Duration {
     }
 }
 
+pub(crate) const REVIEW_TOOLS: &[&str] = &[TOOL_REVIEW_TARGETS, TOOL_DELEGATE, TOOL_TASK_RESULT, TOOL_CANCEL_TASK];
+
 pub(crate) fn is_review_tool(tool: &str) -> bool {
-    matches!(
-        tool,
-        TOOL_REVIEW_TARGETS | TOOL_DELEGATE | TOOL_TASK_RESULT | TOOL_CANCEL_TASK
-    )
+    REVIEW_TOOLS.contains(&tool)
 }
 
 pub(crate) fn review_tool_definitions() -> Vec<Value> {
@@ -899,6 +903,7 @@ pub fn extract_meta_session(params: &Value, extra_key: Option<&str>) -> Option<S
         return session(key).map(str::to_owned);
     }
     extra_key
+        .filter(|key| !key.starts_with(REVIEW_META_KEY))
         .into_iter()
         .chain(["sessionId", "session_id"])
         .find_map(session)
@@ -1083,13 +1088,16 @@ where
                 let arguments = params.get("arguments").cloned().unwrap_or_else(|| json!({}));
                 let meta_session = if is_review_tool(tool_name) {
                     extra_meta_session_key.and_then(|key| {
-                        let key = key.strip_prefix(ONLY_META_KEY).unwrap_or(key);
-                        params
-                            .get("_meta")?
-                            .get(key)?
-                            .as_str()
-                            .filter(|v| !v.is_empty())
-                            .map(str::to_owned)
+                        let meta = params.get("_meta")?;
+                        let key = if let Some(key) = key.strip_prefix(REVIEW_META_KEY) {
+                            if meta.get("sessionId").is_some() || meta.get("session_id").is_some() {
+                                return None;
+                            }
+                            key
+                        } else {
+                            key.strip_prefix(ONLY_META_KEY).unwrap_or(key)
+                        };
+                        meta.get(key)?.as_str().filter(|v| !v.is_empty()).map(str::to_owned)
                     })
                 } else {
                     extract_meta_session(&params, extra_meta_session_key)
@@ -1279,6 +1287,34 @@ mod tests {
         )
         .unwrap();
         assert_eq!(seen, [None, None, None, None, Some("main".into())]);
+    }
+
+    #[test]
+    fn a_tool_use_id_is_only_caller_evidence_for_a_review() {
+        let (_, key) = review_meta_key("vendor/toolUseId");
+        let input = [
+            ("delegate", json!({"vendor/toolUseId":"one"})),
+            ("cancel_task", json!({"vendor/toolUseId":"two","sessionId":"other"})),
+            ("task_result", json!({"session_id":"owner"})),
+            ("review_targets", json!({"vendor/toolUseId":false})),
+            ("list_threads", json!({"vendor/toolUseId":"three"})),
+        ]
+        .into_iter()
+        .map(|(tool, meta)| {
+            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"_meta":meta}}).to_string() + "\n"
+        })
+        .collect::<String>();
+        let mut seen = Vec::new();
+        serve_stdio_with_tools(input.as_bytes(), Vec::new(), Some(&key), Vec::new, |_, _, meta| {
+            seen.push(meta.map(str::to_owned));
+            ToolCallOutcome {
+                ok: true,
+                text: String::new(),
+                image: None,
+            }
+        })
+        .unwrap();
+        assert_eq!(seen, [Some("one".into()), None, None, None, None]);
     }
 
     #[test]
