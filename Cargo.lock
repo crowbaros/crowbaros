@@ -1795,6 +1795,7 @@ dependencies = [
  "env_logger",
  "gpui-pre",
  "gpui-pre-platform",
+ "image",
  "log",
  "serde",
  "serde_json",

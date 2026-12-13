@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Appearance page: theme, wallpaper, Studio Mode, and reduced motion.
 
+mod catalog;
+
 use crate::Settings;
 use crate::pages::common::{tab_focus, toggled};
 use crate::pages::{FooterMode, SettingsPage};
@@ -35,6 +37,8 @@ pub(crate) struct AppearanceState {
     pub(crate) draft: Preferences,
     selection: AppearanceEdits,
     live_theme: theme::LiveTheme,
+    catalog: Vec<crowbar_theme::Theme>,
+    catalog_draft: Option<catalog::Draft>,
     pub(crate) previewing: bool,
     pub(crate) load_error: bool,
     pub(crate) error: Option<String>,
@@ -48,6 +52,7 @@ struct PendingSave {
     expected: AppearanceRevision,
     draft: Preferences,
     selection: AppearanceEdits,
+    catalog_draft: Option<catalog::Draft>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,8 +71,19 @@ struct SavedAppearance {
 
 impl PendingSave {
     fn run(self) -> Result<SavedAppearance, String> {
-        let saved = appearance::save_checked(&self.paths, &self.draft, &self.expected, self.selection, &NoAnimations)
-            .map_err(|e| e.to_string())?;
+        let saved = if let Some(choice) = self.catalog_draft {
+            let edit = appearance::CatalogEdit {
+                theme: &choice.theme,
+                background: choice.background.as_deref(),
+                digest: choice.digest,
+                studio: self.selection.studio.then_some(self.draft.studio),
+                reduced_motion: self.selection.reduced_motion.then_some(self.draft.reduced_motion),
+            };
+            appearance::save_catalog_checked(&self.paths, &self.expected, edit, &NoAnimations)
+        } else {
+            appearance::save_checked(&self.paths, &self.draft, &self.expected, self.selection, &NoAnimations)
+        }
+        .map_err(|e| e.to_string())?;
         Ok(SavedAppearance {
             live_theme: theme::LiveTheme::from_active(saved.active_theme, Some(&saved.revision)),
             revision: saved.revision,
@@ -91,6 +107,8 @@ impl AppearanceState {
             draft: live_theme.fallback.clone(),
             selection: AppearanceEdits::default(),
             live_theme,
+            catalog: Vec::new(),
+            catalog_draft: None,
             previewing: false,
             load_error: false,
             error: None,
@@ -107,6 +125,7 @@ impl AppearanceState {
         };
         let live_theme = theme::LiveTheme::from_active(active, revision.as_ref().ok());
         let mut state = Self::new(paths, live_theme, ReadState::Ready);
+        state.catalog = catalog::ordered(appearance::theme_catalog(&state.paths));
         match revision {
             Ok(revision) => state.adopt(revision),
             Err(error) => {
@@ -121,6 +140,7 @@ impl AppearanceState {
         self.draft = revision.preferences().clone();
         self.revision = Some(revision);
         self.external = None;
+        self.catalog_draft = None;
     }
 
     fn saved(&self) -> Option<&Preferences> {
@@ -148,6 +168,9 @@ impl AppearanceState {
     }
 
     fn theme_selected(&self, theme: Theme) -> bool {
+        if let Some(draft) = &self.catalog_draft {
+            return catalog::preset(&draft.theme) == Some(theme);
+        }
         if self.targets_theme() {
             self.draft.theme == theme
         } else {
@@ -156,6 +179,11 @@ impl AppearanceState {
     }
 
     pub(crate) fn active_palette(&self) -> Palette {
+        if let Some(draft) = &self.catalog_draft
+            && !self.displayed().studio
+        {
+            return Palette::from_theme(&draft.theme);
+        }
         self.live_theme
             .resolve(self.previewing.then_some(&self.displayed()), self.targets_theme())
     }
@@ -215,6 +243,10 @@ impl AppearanceState {
         if self.in_flight() {
             return false;
         }
+        if self.catalog_draft.take().is_some() {
+            self.selection.wallpaper = false;
+            self.draft.wallpaper = self.baseline().wallpaper;
+        }
         self.draft.theme = theme;
         self.selection.theme = !self.showing_builtin(theme)
             || self
@@ -229,6 +261,7 @@ impl AppearanceState {
         if self.in_flight() {
             return false;
         }
+        self.catalog_draft = None;
         self.draft.wallpaper = wallpaper;
         self.selection.wallpaper = true;
         self.mark_changed();
@@ -291,6 +324,7 @@ impl AppearanceState {
             expected,
             draft: self.draft.clone(),
             selection: self.selection,
+            catalog_draft: self.catalog_draft.clone(),
         })
     }
 
@@ -335,6 +369,7 @@ impl AppearanceState {
             self.draft = self.baseline().clone();
         }
         self.selection = AppearanceEdits::default();
+        self.catalog_draft = None;
         self.previewing = false;
         self.status = "Preview reset.".into();
         if !self.load_error {
@@ -400,6 +435,13 @@ impl AppearanceState {
                 return;
             }
         };
+        if latest.choice().revision() != 0
+            && self
+                .latest_revision()
+                .is_some_and(|seen| seen.choice().revision() > latest.choice().revision())
+        {
+            return;
+        }
         self.live_theme = theme::LiveTheme::from_active(active, Some(&latest));
         if self.load_error || (!keep_draft && self.revision.as_ref() != Some(&latest)) {
             self.error = None;
@@ -1527,6 +1569,105 @@ mod tests {
         assert_eq!(restored.background, active.background);
         assert!(!restored.studio);
         assert!(!state.draft.reduced_motion);
+    }
+
+    fn catalog_index(state: &AppearanceState, id: &str) -> usize {
+        state.catalog.iter().position(|entry| entry.id == id).unwrap()
+    }
+
+    #[test]
+    fn catalog_preview_save_and_reload_keep_the_second_background_under_neutral_colors() {
+        let fx = TempAppearance::new("catalog-second");
+        let harbor = crate::tree_tests::add_harbor(&fx.paths);
+        let store = fx.paths.theme_store();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        let index = catalog_index(&state, &harbor.id);
+        assert!(state.choose_design(index));
+        assert_eq!(state.active_palette(), Palette::from_theme(&harbor));
+        assert_eq!(state.selected_picture(), Some("harbor-east.png"));
+        assert!(state.choose_picture(1, None));
+        assert!(state.toggle_studio());
+        assert!(state.toggle_reduced_motion());
+        assert_eq!(state.selected_picture(), Some("harbor-west.png"));
+        assert_eq!(state.active_palette(), Palette::studio_neutral());
+        assert_eq!(state.chosen_design().unwrap().name, "Harbor");
+        assert_eq!(state.live_theme.name, "Nullkeel Dark");
+        assert!(!store.appearance_directory().exists());
+        assert!(state.undo());
+        assert_eq!(state.chosen_design().unwrap().id, "nullkeel-dark");
+        assert!(!store.appearance_directory().exists());
+        assert!(state.choose_design(index));
+        assert!(state.choose_picture(1, None));
+        assert!(state.toggle_studio());
+        assert!(state.toggle_reduced_motion());
+        save_and_reload(&mut state);
+        assert_eq!(state.live_theme.name, "Harbor");
+        assert_eq!(state.selected_picture(), Some("harbor-west.png"));
+        assert!(state.displayed().studio && !state.displayed().reduced_motion);
+        assert_eq!(store.appearance_history().unwrap().len(), 1);
+        let pixels = store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap();
+        assert!(state.toggle_studio());
+        assert_eq!(state.active_palette(), Palette::from_theme(&harbor));
+        save_and_reload(&mut state);
+        assert_eq!(
+            store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap(),
+            pixels
+        );
+        assert_eq!(state.selected_picture(), Some("harbor-west.png"));
+    }
+
+    #[test]
+    fn catalog_conflict_keeps_the_draft_and_undo_reveals_the_external_choice() {
+        let fx = TempAppearance::new("catalog-conflict");
+        let harbor = crate::tree_tests::add_harbor(&fx.paths);
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.choose_design(catalog_index(&state, &harbor.id)));
+        assert!(state.choose_picture(1, None));
+        appearance::apply_theme(&fx.paths, "nord", Some("quiet-signal.png")).unwrap();
+        let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+        state.apply_external_snapshot(Ok(revision.clone()), active);
+        let pending = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(pending.run()), SaveOutcome::Failed);
+        assert!(state.has_unsaved_edits() && state.previewing);
+        assert!(state.error.as_deref().unwrap().contains("theme"));
+        assert_eq!(state.chosen_design().unwrap().name, "Harbor");
+        assert_eq!(state.selected_picture(), Some("harbor-west.png"));
+        assert_eq!(state.live_theme.name, "Nord");
+        assert!(state.undo());
+        assert_eq!(state.chosen_design().unwrap().name, "Nord");
+        assert_eq!(state.selected_picture(), Some("quiet-signal.png"));
+        assert_eq!(appearance::load_for_edit(&fx.paths).unwrap().0, revision);
+    }
+
+    #[test]
+    fn catalog_art_failure_keeps_the_draft_for_a_retry_and_a_motion_save_keeps_external_art() {
+        let fx = TempAppearance::new("catalog-retry");
+        let harbor = crate::tree_tests::add_harbor(&fx.paths);
+        let mut state = AppearanceState::load(fx.paths.clone());
+        let store = fx.paths.theme_store();
+        assert!(state.choose_design(catalog_index(&state, &harbor.id)));
+        assert!(state.choose_picture(1, None));
+        let file = store.resolve_background_path(&harbor, Some("harbor-west.png")).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        let pending = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(pending.run()), SaveOutcome::Failed);
+        assert!(state.can_save());
+        assert_eq!(state.selected_picture(), Some("harbor-west.png"));
+        assert!(!store.appearance_directory().exists());
+        fs::write(file, bytes).unwrap();
+        save_and_reload(&mut state);
+        assert!(state.toggle_reduced_motion());
+        appearance::set_background(&fx.paths, "harbor-east.png").unwrap();
+        let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+        state.apply_external_snapshot(Ok(revision), active);
+        assert_eq!(state.selected_picture(), Some("harbor-east.png"));
+        let save = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(save.run()), SaveOutcome::Refresh);
+        reload(&mut state);
+        assert_eq!(state.live_theme.name, "Harbor");
+        assert_eq!(state.selected_picture(), Some("harbor-east.png"));
+        assert!(!state.displayed().reduced_motion);
     }
 
     fn reload(state: &mut AppearanceState) {

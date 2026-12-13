@@ -1,6 +1,26 @@
 // SPDX-License-Identifier: MIT
 //! Window-tree audit and tree-driven click tests for Studio Settings (#542).
 
+pub(crate) fn add_harbor(paths: &crowbar_actions::appearance::AppearancePaths) -> crowbar_theme::Theme {
+    let temp = tempfile::tempdir().unwrap();
+    let pictures = [("harbor-east.png", 75), ("harbor-west.png", 191)].map(|(name, red)| {
+        let path = temp.path().join(name);
+        image::RgbaImage::from_pixel(3, 2, image::Rgba([red, 90, 130, 255]))
+            .save(&path)
+            .unwrap();
+        path
+    });
+    paths
+        .theme_store()
+        .save_custom_theme(
+            "Harbor",
+            crowbar_theme::builtin::nord().colors,
+            crowbar_theme::Appearance::Dark,
+            &pictures,
+        )
+        .unwrap()
+}
+
 #[cfg(test)]
 mod tests {
     use std::fs;
