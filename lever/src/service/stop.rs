@@ -47,7 +47,6 @@ impl Service {
         requested_turn: Option<u64>,
         log: &mut Log,
     ) -> RequestOutcome {
-        self.cancel_reviews(Some(thread_id), requested_turn);
         let mut current = self.recorded().working_turn_number(thread_id);
         let mut unreadable = false;
         let known = self.recorded().known_children(thread_id, requested_turn);
@@ -55,7 +54,10 @@ impl Service {
             match self.recorded().meta(thread_id) {
                 Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
                 Ok(Some(meta)) => current = meta.latest_turn,
-                Err(err) if requested_turn.is_none() => return error_outcome(ErrorCode::StorageError, &err),
+                Err(err) if requested_turn.is_none() => {
+                    self.cancel_reviews(Some(thread_id), None);
+                    return error_outcome(ErrorCode::StorageError, &err);
+                }
                 Err(err) => {
                     store_failed(log, &err);
                     unreadable = true;
@@ -63,6 +65,8 @@ impl Service {
             }
         }
         let scoped = requested_turn.is_some() && requested_turn != current;
+        let returns_from = requested_turn.filter(|_| scoped);
+        self.cancel_reviews(Some(thread_id), returns_from);
         let mut broadcasts = if scoped {
             let mut events = self.withdraw_stopped_work(thread_id, requested_turn, false, log);
             events.extend(self.stop_turn(thread_id, requested_turn, false, log));
@@ -86,7 +90,7 @@ impl Service {
             PendingStop::Tasks {
                 thread: Some(thread_id.into()),
                 turn: requested_turn,
-                returns_from: requested_turn.filter(|_| scoped),
+                returns_from,
                 children,
             },
             log,

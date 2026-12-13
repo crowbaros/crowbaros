@@ -619,3 +619,50 @@ fn a_new_review_cannot_keep_a_wait_from_getting_its_turn() {
     assert_eq!(saved_returns(&db), 2);
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn stopping_the_current_turn_withdraws_an_earlier_assignment_still_checking_its_folder() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let first = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","text":"First","cwd":dir.0}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    let parent = first["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, parent, "main", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, parent, 1);
+    let second = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","thread":parent,"text":"Keep going"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(second["turn"], 2, "{second}");
+    let review = json!({"op":"review","thread":parent,"turn":1,"key":"early","instance":"fake","model":"example","effort":"high","brief":"Check this."});
+    let pending = svc.handle_request(2, true, false, &review, &mut log);
+    assert!(pending.reply.is_none(), "{:?}", pending.reply);
+    let stop = svc
+        .handle_request(1, true, false, &json!({"op":"stop","thread":parent,"turn":2}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(stop["reply"], "ok", "{stop}");
+    let replies = svc.take_peer_replies();
+    let reply = &replies
+        .iter()
+        .find(|r| r.peer_id == 2)
+        .expect("withdraw the pending assignment")
+        .message;
+    assert_eq!(reply["code"], "refused", "{reply}");
+    assert!(reply["message"].as_str().unwrap().contains("stopped"), "{reply}");
+    svc.shutdown(&mut log).unwrap();
+}
