@@ -16555,10 +16555,8 @@ fn attached_work_drops_its_queue_even_when_the_first_stop_write_fails() {
     }
 }
 
-#[test]
-fn attached_work_holds_a_wait_through_a_failed_write_and_restart() {
-    let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, first) = assigned_turn(&dir);
+fn attached_wait(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
+    let (mut svc, handle, mut log, db, first) = assigned_turn(dir);
     finish_turn(&mut svc, &handle, &mut log, &first, 1);
     assert_eq!(task_events(&mut svc, &mut log)[0]["state"], "done");
     let child = set_wait_between_turns(
@@ -16573,6 +16571,13 @@ fn attached_work_holds_a_wait_through_a_failed_write_and_restart() {
            VALUES ('other','group',1,'fake','example','/tmp','read-only','done',3,4,?1,1)",
         [&child],
     ).unwrap();
+    (svc, handle, log, db, child)
+}
+
+#[test]
+fn attached_work_holds_a_wait_through_a_failed_write_and_restart() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, _) = attached_wait(&dir);
     db.execute_batch(
         "CREATE TRIGGER refuse_wait BEFORE UPDATE OF held ON waits BEGIN SELECT RAISE(ABORT, 'full'); END;",
     )
@@ -16653,6 +16658,7 @@ fn attached_work_on_a_newer_turn_survives_a_stale_stop_while_its_record_is_unrea
     db.execute_batch("ALTER TABLE threads RENAME TO offline_threads")
         .unwrap();
     let stop = svc.handle_request(1, true, false, &json!({"op":"stop","thread":child,"turn":1}), &mut log);
+    assert_eq!(stop.reply.unwrap()["code"], "storage-error");
     assert!(stop.broadcasts.iter().all(|b| b.message["state"] != "dropped"));
     assert!(task_cancellations(&handle).is_empty());
     db.execute_batch("ALTER TABLE offline_threads RENAME TO threads")
@@ -16678,5 +16684,57 @@ fn attached_work_on_a_newer_turn_survives_a_stale_stop_while_its_record_is_unrea
             .any(|c| matches!(c, RecordedCall::SendPrompt { turn: 3, .. }))
     );
     assert_eq!(task_in_parent(&mut svc, &mut log), saved[0]);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn attached_work_on_the_requested_turn_stops_when_the_parent_record_is_unreadable() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+    handle.take_calls();
+    db.execute_batch("ALTER TABLE threads RENAME TO offline_threads")
+        .unwrap();
+    let stop = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"stop","thread":"parent","turn":1}),
+        &mut log,
+    );
+    assert_eq!(stop.reply.unwrap()["code"], "storage-error");
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    db.execute_batch("ALTER TABLE offline_threads RENAME TO threads")
+        .unwrap();
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert_eq!(task_events(&mut svc, &mut log)[0]["state"], "stopped");
+    assert!(
+        !db.query_row("SELECT waits_stopped FROM threads WHERE id='parent'", [], |r| r
+            .get::<_, bool>(0))
+            .unwrap()
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn attached_work_cannot_wake_after_a_crash_at_the_archive_commit() {
+    let dir = TempDir::new();
+    let (svc, _, mut log, db, child) = attached_wait(&dir);
+    svc.shutdown(&mut log).unwrap();
+    let path = dir.0.join("lever.db");
+    let store = Store::open(&path, unix_now()).unwrap();
+    store.archive_thread("parent", true).unwrap();
+    drop(store);
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    svc.on_wake(&mut log);
+    notify(&mut svc, &mut log, "Editor");
+    let effects = svc.on_wake(&mut log);
+    assert!(effects.broadcasts.iter().all(|b| b.message["origin"] != "wait"));
+    assert_eq!(handle.spawns(), 0);
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+    assert!(
+        db.query_row("SELECT waits_stopped FROM threads WHERE id=?1", [&child], |r| r
+            .get::<_, bool>(0))
+            .unwrap()
+    );
     svc.shutdown(&mut log).unwrap();
 }
