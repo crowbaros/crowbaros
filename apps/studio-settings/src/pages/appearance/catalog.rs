@@ -50,6 +50,31 @@ pub(super) fn origin(design: &Design) -> &'static str {
 }
 
 impl AppearanceState {
+    pub(crate) fn accept_preview(&mut self, invitation: &str) {
+        let Some(revision) = self.latest_revision() else { return };
+        let received = appearance::accept_trial(&self.paths, invitation, revision.choice().revision());
+        let draft = match received {
+            Ok(draft)
+                if self.catalog.contains(&draft.design) && draft.owner.info().keeps_photo == self.photo_lock() =>
+            {
+                draft
+            }
+            _ => {
+                self.error = Some("Could not open that preview. Choose the theme again.".into());
+                return;
+            }
+        };
+        let info = draft.owner.info();
+        let background = if info.keeps_photo {
+            None
+        } else {
+            info.background.clone()
+        };
+        self.stage_design(draft.design, background, draft.digest);
+        self.mark_changed();
+        self.trial = Some(draft.owner);
+    }
+
     pub(super) fn design_name(&self, design: &Design) -> String {
         if self
             .catalog

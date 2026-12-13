@@ -319,6 +319,7 @@ mod tests {
         .expect("seed saved appearance preferences");
         let backends = Backends {
             watch_settings: false,
+            trial_invitation: None,
             start_app: Arc::new(|_| panic!("unexpected app launch")),
             fulcrum: Arc::new(FakeFulcrumControl),
             settings_bridge: Arc::new(FakeSettingsBridge {
@@ -453,6 +454,79 @@ mod tests {
         assert_eq!(saved.revision(), initial.revision() + 1);
         assert!(saved.matches_theme(&harbor));
         assert_eq!(saved.identity(&store).selected_background(), Some("harbor-west.png"));
+    }
+
+    #[gpui::test]
+    fn customize_opens_the_reviewed_picture_as_a_draft_and_releases_the_preview_on_save_or_undo(
+        cx: &mut TestAppContext,
+    ) {
+        use crowbar_actions::appearance;
+        use std::io::{BufRead, BufReader, Read, Write};
+        use std::os::unix::net::UnixListener;
+        use std::time::Duration;
+
+        cx.update(crate::bind_settings_keys);
+        for finish in ["ctrl-z", "ctrl-s", "alt-r"] {
+            let dir = tempfile::tempdir().unwrap();
+            let (paths, mut backends) = fake_backends(&dir);
+            let harbor = super::add_harbor(&paths);
+            let picture = "harbor-west.png";
+            let digest = appearance::preview_background(&paths, &harbor, picture).unwrap().digest;
+            let design = appearance::catalog_fingerprint(&harbor).unwrap();
+            let store = paths.theme_store();
+            let baseline = store.display_appearance().unwrap();
+            let revision = baseline.revision();
+            let path = dir.path().join("launcher");
+            let listener = UnixListener::bind(&path).unwrap();
+            let paths = paths.with_launcher_socket(path);
+            backends.trial_invitation = Some("a".repeat(32));
+            let peer = std::thread::spawn(move || {
+                let (mut owner, _) = listener.accept().unwrap();
+                owner.set_read_timeout(Some(Duration::from_secs(20))).unwrap();
+                let mut line = String::new();
+                BufReader::new(&owner).read_line(&mut line).unwrap();
+                let request: serde_json::Value = serde_json::from_str(&line).unwrap();
+                assert_eq!(request["command"]["action"], "accept");
+                assert_eq!(request["command"]["base_revision"], revision);
+                writeln!(
+                    owner,
+                    "{}",
+                    serde_json::json!({
+                        "ok":true, "trial":{
+                            "trial_id":"b".repeat(32), "theme_id":"harbor", "background":picture,
+                            "sequence":5,"base_revision":revision,"keeps_photo":false,"expires_in_seconds":90
+                        }, "digest":digest,"design":design
+                    })
+                )
+                .unwrap();
+                assert_eq!(owner.read(&mut [0]).unwrap(), 0);
+            });
+            let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+            cx.simulate_resize(size(px(800.), px(640.)));
+            cx.run_until_parked();
+            focused_radio(cx, "Theme: Harbor");
+            let tree = assert_window_tree(cx);
+            assert!(tree.find(Role::Status, "Unsaved changes").is_some());
+            assert_eq!(
+                tree.find(Role::RadioButton, "Wallpaper: harbor-west.png")
+                    .unwrap()
+                    .toggled,
+                Some(Toggled::True)
+            );
+            assert_eq!(store.display_appearance().unwrap(), baseline);
+            assert!(!peer.is_finished());
+            keypress(cx, finish);
+            cx.run_until_parked();
+            peer.join().unwrap();
+            let saved = store.display_appearance().unwrap();
+            if finish == "ctrl-s" {
+                assert!(saved.matches_theme(&harbor));
+                assert_eq!(saved.background(), Some(picture));
+                assert_eq!(saved.revision(), revision + 1);
+            } else {
+                assert_eq!(saved, baseline);
+            }
+        }
     }
 
     #[gpui::test]
