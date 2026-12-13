@@ -23,6 +23,14 @@ fn is_plain_name(thread: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+fn review_cleanup_warning(previous: Option<&str>) -> String {
+    let message = "Lever could not remove the private review home. Its files may remain.";
+    match previous {
+        Some(warning) => format!("{warning} {message}"),
+        None => message.to_owned(),
+    }
+}
+
 impl Service {
     pub(super) fn handle_lifecycle(
         &mut self,
@@ -255,11 +263,9 @@ impl Service {
                 Event::Error,
                 &format!("could not remove the private review home for {thread}: {err}"),
             );
-            warning.or(Some(
-                "Lever could not remove the private review home. Its files may remain.",
-            ))
+            Some(review_cleanup_warning(warning))
         } else {
-            warning
+            warning.map(str::to_owned)
         };
         if let Some(att_dir) = self.recorded().attachments_dir(thread) {
             match std::fs::remove_dir_all(&att_dir) {
@@ -285,7 +291,7 @@ impl Service {
             thread_id: thread.into(),
             message: WireEvent::Deleted {
                 thread: thread.to_string(),
-                warning: warning.map(str::to_string),
+                warning: warning.clone(),
             }
             .into(),
         });
@@ -293,7 +299,7 @@ impl Service {
             reply: Some(
                 WireReply::Deleted {
                     thread: thread.to_string(),
-                    warning: warning.map(str::to_string),
+                    warning,
                 }
                 .into(),
             ),
@@ -560,7 +566,15 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    use super::is_plain_name;
+    use super::{is_plain_name, review_cleanup_warning};
+
+    #[test]
+    fn a_review_cleanup_failure_keeps_both_warnings() {
+        let original = "The harness has no Models.";
+        let combined = review_cleanup_warning(Some(original));
+        assert!(combined.starts_with(original));
+        assert!(combined.ends_with(&review_cleanup_warning(None)));
+    }
 
     #[test]
     fn only_a_plain_thread_id_names_a_directory() {

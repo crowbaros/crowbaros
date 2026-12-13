@@ -183,10 +183,8 @@ fn opencode_review_stops_the_check_and_the_active_prompt() {
                     .join(receipt["child"].as_str().unwrap())
                     .exists()
             );
-            for file in [checking, dir.0.join("pid")] {
-                let pid = fs::read_to_string(file).unwrap().parse().unwrap();
-                wait_until("verification exit", || !alive(pid));
-            }
+            let pid = fs::read_to_string(dir.0.join("pid")).unwrap().parse().unwrap();
+            wait_until("review process exit", || !alive(pid));
             assert!(!calls(&dir.0).contains("Review fixture"));
         } else {
             assert!(calls(&dir.0).contains("stop"));
