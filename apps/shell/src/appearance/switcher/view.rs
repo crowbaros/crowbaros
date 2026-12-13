@@ -375,6 +375,9 @@ impl ThemeSwitcher {
     }
 
     fn status(&self, cx: &App) -> String {
+        if let Some((_, warning)) = &self.warning {
+            return warning.clone();
+        }
         if let Some(message) = &self.message {
             return message.clone();
         }

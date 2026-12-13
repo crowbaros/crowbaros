@@ -26,6 +26,10 @@ struct Switcher {
 
 impl Switcher {
     fn open(pinned: bool, cx: &mut TestAppContext) -> Self {
+        Self::fixture(pinned, false, cx)
+    }
+
+    fn fixture(pinned: bool, warning: bool, cx: &mut TestAppContext) -> Self {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("switcher.sock");
         let service = UnixListener::bind(&path).unwrap();
@@ -49,6 +53,16 @@ impl Switcher {
         saved.revision = 4;
         let worker = std::thread::spawn(move || {
             let mut sequence = 0u64;
+            let mut revision = 3;
+            let report = appearance::AppReport {
+                revision: 4,
+                foot: if warning {
+                    appearance::AppStatus::WriteFailed
+                } else {
+                    appearance::AppStatus::Unchanged
+                },
+                ..Default::default()
+            };
             for stream in service.incoming() {
                 let mut stream = stream.unwrap();
                 stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
@@ -62,7 +76,7 @@ impl Switcher {
                 received.lock().unwrap().push(request.clone());
                 let command = &request["command"];
                 let reply = match request["op"].as_str().unwrap() {
-                    "browse_themes" => json!({"ok":true,"revision":3,"choices":choices}),
+                    "browse_themes" => json!({"ok":true,"revision":revision,"choices":choices}),
                     "theme_thumbnail" => json!({
                         "ok":true,"design":request["design"],"background":request["background"],
                         "width":1,"height":1,"rgba":"AQID/w==","digest":([17u8;32].to_vec())
@@ -70,7 +84,10 @@ impl Switcher {
                     "favorite_theme" => {
                         json!({"ok":true,"id":request["id"],"personal_theme":false,"favorite":request["favorite"]})
                     }
-                    "follow_theme_wallpaper" => json!({"ok":true,"theme_id":"nullkeel-dark","revision":4}),
+                    "follow_theme_wallpaper" => {
+                        revision = 4;
+                        json!({"ok":true,"theme_id":"nullkeel-dark","revision":revision,"notice":report.warning()})
+                    }
                     "theme_trial" if command["action"] == "browse" => {
                         sequence += 1;
                         connected.lock().unwrap().push(stream.try_clone().unwrap());
@@ -86,9 +103,10 @@ impl Switcher {
                             "keeps_photo":pinned,"expires_in_seconds":120})
                     }
                     "theme_trial" if command["action"] == "apply" => {
+                        revision = 4;
                         saved.theme_id = command["id"].as_str().unwrap().into();
                         saved.selected_background = command["background"].as_str().map(String::from);
-                        json!({"ok":true,"appearance":saved,"applications":appearance::AppReport { revision:4, ..Default::default() }})
+                        json!({"ok":true,"appearance":saved,"applications":report})
                     }
                     "launch" | "customize_theme" => json!({"ok":true}),
                     _ => json!({"ok":false,"error":"Unexpected operation"}),
@@ -165,6 +183,18 @@ impl Switcher {
                     false,
                     command["background"].as_str().map(String::from),
                 );
+            });
+            cx.refresh_windows();
+        });
+        self.window.run_until_parked();
+    }
+
+    fn published(&mut self, revision: u64) {
+        self.window.update(|_, cx| {
+            self.model.update(cx, |model, _| {
+                model.trial_sequence = None;
+                model.appearance_revision = revision;
+                model.wallpaper_info = None;
             });
             cx.refresh_windows();
         });
@@ -632,4 +662,145 @@ fn an_unapplied_copy_of_the_same_design_retires_the_saved_wallpaper_controls(cx:
     assert!(!report.controls.iter().any(|c| c.name.ends_with("· Saved")));
     ui.keys("escape");
     assert!(ui.trials().is_empty());
+}
+
+#[gpui::test]
+fn enter_on_the_resolved_wallpaper_keeps_the_displayed_theme_once(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.observe(1);
+    ui.keys("down enter");
+    let commands = ui.trials();
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0]["action"], "browse");
+    assert!(commands[0]["background"].is_null());
+    assert_eq!(commands[1]["action"], "apply");
+    assert_eq!(commands[1]["trial_id"], format!("{:032x}", 1));
+    assert_eq!(commands[1]["background"], nullkeel_light().backgrounds[0]);
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn an_unseen_receipt_cannot_leave_the_switcher_waiting_after_disconnect(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.owners.lock().unwrap().clear();
+    ui.window.executor().advance_clock(Duration::from_secs(11));
+    ui.window.run_until_parked();
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        assert!(view.read(cx).live.is_none());
+        assert_eq!(view.read(cx).browser.index(), Some(0));
+    });
+    ui.keys("right");
+    assert_eq!(ui.trials().len(), 2);
+    ui.observe(2);
+    ui.keys("enter");
+    assert_eq!(ui.trials()[2]["action"], "apply");
+}
+
+#[gpui::test]
+fn a_newer_preview_retires_a_receipt_that_was_never_displayed(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.observe(2);
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        assert!(view.read(cx).live.is_none());
+    });
+    ui.assert_disconnected();
+    assert_eq!(ui.trials().len(), 1);
+}
+
+#[gpui::test]
+fn keep_and_follow_preserve_the_app_warning_when_the_saved_revision_arrives(cx: &mut TestAppContext) {
+    use gpui::Role;
+    let warning = "Foot settings could not be written. Run crowbar appearance sync to retry.";
+    for pinned in [false, true] {
+        let mut ui = Switcher::fixture(pinned, true, cx);
+        if pinned {
+            ui.keys("down enter");
+            assert_eq!(ui.calls("follow_theme_wallpaper").len(), 1);
+        } else {
+            ui.keys("right");
+            ui.observe(1);
+            ui.keys("enter");
+            assert_eq!(ui.trials()[1]["action"], "apply");
+        }
+        assert!(
+            crowbar_ui::assert_window_tree(&mut ui.window)
+                .find(Role::Status, warning)
+                .is_some()
+        );
+        ui.published(4);
+        assert!(
+            crowbar_ui::assert_window_tree(&mut ui.window)
+                .find(Role::Status, warning)
+                .is_some()
+        );
+        ui.published(5);
+        assert!(
+            crowbar_ui::assert_window_tree(&mut ui.window)
+                .find(Role::Status, warning)
+                .is_none()
+        );
+        ui.keys("escape");
+    }
+}
+
+#[gpui::test]
+fn editing_matching_and_empty_search_results_keeps_the_caret_in_search(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("ctrl-f");
+    for (query, expected) in [("nord", "norx"), ("zzzz", "zzzx")] {
+        ui.keys("ctrl-a");
+        ui.window.simulate_input(query);
+        ui.keys("home right end left shift-right");
+        ui.window.simulate_input("x");
+        ui.window.run_until_parked();
+        ui.window.update(|w, cx| {
+            use gpui::Focusable;
+            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+            let state = view.read(cx);
+            assert!(state.input.focus_handle(cx).is_focused(w));
+            assert_eq!(state.browser.query, expected);
+        });
+        assert!(ui.trials().is_empty());
+    }
+}
+
+#[gpui::test]
+fn reverse_tab_reaches_search_after_the_create_theme_shortcut(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    let mut ui = Switcher::open(false, cx);
+    for _ in 0..24 {
+        ui.keys("shift-tab");
+        if ui.window.update(|w, cx| {
+            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+            view.read(cx).input.focus_handle(cx).is_focused(w)
+        }) {
+            assert!(ui.trials().is_empty());
+            return;
+        }
+    }
+    panic!("Reverse Tab did not reach search");
+}
+
+#[gpui::test]
+fn the_display_deadline_follows_the_current_request_and_stops_once_seen(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.window.executor().advance_clock(Duration::from_secs(8));
+    ui.keys("right");
+    ui.window.executor().advance_clock(Duration::from_secs(3));
+    ui.window.run_until_parked();
+    ui.observe(2);
+    ui.window.executor().advance_clock(Duration::from_secs(9));
+    ui.window.run_until_parked();
+    ui.keys("enter");
+    let requests = ui.trials();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2]["action"], "apply");
+    assert_eq!(requests[2]["trial_id"], format!("{:032x}", 2));
+    ui.assert_disconnected();
 }

@@ -19,7 +19,7 @@ use crate::{
     ui::layer,
 };
 use crowbar_actions::appearance::{ConnectedTrial, ThemePreviewArgs};
-use crowbar_protocol::launcher::{ThemeHint, TrialReview};
+use crowbar_protocol::launcher::{ThemeApplied, ThemeHint, TrialReview};
 use crowbar_ui::{FocusPool, TextInput, TextInputEvent};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use std::{sync::Arc, time::Duration};
@@ -52,7 +52,44 @@ struct Pending {
 struct Live {
     choice: Choice,
     owner: Arc<ConnectedTrial>,
-    seen: bool,
+    visibility: Visibility,
+}
+
+enum Visibility {
+    Waiting { _timeout: Task<()> },
+    Shown,
+    Ended,
+}
+
+impl Live {
+    fn matches(&self, choice: &Choice) -> bool {
+        self.choice == *choice
+            || self.choice.index == choice.index
+                && choice.background.is_some()
+                && choice.background == self.owner.info().background
+    }
+
+    fn waiting(choice: Choice, owner: ConnectedTrial, cx: &mut Context<ThemeSwitcher>) -> Self {
+        let sequence = owner.info().sequence;
+        let wait = Duration::from_secs(owner.info().expires_in_seconds.min(10));
+        let timeout = cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = view.update(cx, |this, cx| {
+                if let Some(live) = &mut this.live
+                    && live.owner.info().sequence == sequence
+                    && matches!(live.visibility, Visibility::Waiting { .. })
+                {
+                    live.visibility = Visibility::Ended;
+                    cx.notify();
+                }
+            });
+        });
+        Self {
+            choice,
+            owner: Arc::new(owner),
+            visibility: Visibility::Waiting { _timeout: timeout },
+        }
+    }
 }
 
 enum Operation {
@@ -64,13 +101,15 @@ enum Operation {
 }
 
 impl Operation {
-    fn execute(&self, client: &LauncherClient) -> anyhow::Result<Option<String>> {
+    fn execute(&self, client: &LauncherClient) -> anyhow::Result<Option<ThemeApplied>> {
         match self {
             Self::Favorite(hint, favorite) => client.favorite_theme(hint, *favorite)?,
-            Self::Follow { id, revision, picture } => return client.follow_theme_wallpaper(id, *revision, picture),
+            Self::Follow { id, revision, picture } => {
+                return client.follow_theme_wallpaper(id, *revision, picture).map(Some);
+            }
             Self::Customize(id) => client.customize(id.clone())?,
             Self::Create => client.launch_desktop_sync(THEME_STUDIO_DESKTOP)?,
-            Self::Keep(owner) => return client.keep_preview(owner),
+            Self::Keep(owner) => return client.keep_preview(owner).map(Some),
         }
         Ok(None)
     }
@@ -96,6 +135,8 @@ pub(crate) struct ThemeSwitcher {
     live: Option<Live>,
     loading: Option<Task<()>>,
     busy: bool,
+    initial_focus: bool,
+    warning: Option<(u64, String)>,
     message: Option<String>,
     _input_events: Subscription,
 }
@@ -185,19 +226,31 @@ impl ThemeSwitcher {
 
     fn sync(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
+        let displayed = self.displayed(cx).is_some();
         if !self.busy && self.browser.changed(model) {
             self.pending = None;
             self.live = None;
             self.browser = Browser::new(model, self.browser.wallpapers);
             self.pictures.clear(w);
             self.input.update(cx, TextInput::clear);
-            self.message = Some("The desktop changed. Review the current choice.".into());
+            if self
+                .warning
+                .as_ref()
+                .is_none_or(|(revision, _)| *revision != self.browser.revision)
+            {
+                self.warning = None;
+                self.message = Some("The desktop changed. Review the current choice.".into());
+            }
             self.load_guide(w, cx);
             self.focus_cursor(w, cx);
         } else if let Some(live) = &mut self.live {
-            if model.trial_sequence == Some(live.owner.info().sequence) {
-                live.seen = true;
-            } else if live.seen && self.pending.is_none() && !self.busy {
+            if displayed {
+                live.visibility = Visibility::Shown;
+            } else if self.pending.is_none()
+                && !self.busy
+                && (!matches!(live.visibility, Visibility::Waiting { .. })
+                    || model.trial_sequence.is_some_and(|seq| seq > live.owner.info().sequence))
+            {
                 self.live = None;
                 self.browser.reselect(None);
                 if !self.input.focus_handle(cx).is_focused(w) {
@@ -218,6 +271,7 @@ impl ThemeSwitcher {
             .as_ref()
             .is_none_or(|info| m.wallpaper.as_ref().is_some_and(|w| &w.info == info));
         (self.pending.is_none()
+            && !matches!(live.visibility, Visibility::Ended)
             && m.trial_sequence == Some(receipt.sequence)
             && m.appearance_revision == receipt.base_revision
             && catalog.active_in_catalog
@@ -239,7 +293,8 @@ impl ThemeSwitcher {
         }
         self.pending = None;
         self.message = None;
-        if self.live.as_ref().is_some_and(|live| live.choice == choice) {
+        self.warning = None;
+        if self.live.as_ref().is_some_and(|live| live.matches(&choice)) {
             return;
         }
         if self.browser.is_saved(&choice) && self.browser.active.is_some() {
@@ -278,12 +333,7 @@ impl ThemeSwitcher {
                 pending.connection.finish();
                 match result {
                     Ok(owner) => {
-                        let seen = this.model.read(cx).trial_sequence == Some(owner.info().sequence);
-                        this.live = Some(Live {
-                            choice: pending.choice,
-                            owner: Arc::new(owner),
-                            seen,
-                        });
+                        this.live = Some(Live::waiting(pending.choice, owner, cx));
                         this.message = None;
                     }
                     Err(_) => {
@@ -331,6 +381,7 @@ impl ThemeSwitcher {
             return;
         }
         self.busy = true;
+        self.warning = None;
         self.message = None;
         cx.notify();
         let client = self.model.read(cx).launcher_client.clone();
@@ -348,11 +399,18 @@ impl ThemeSwitcher {
                         this.browser.mark(&hint, favorite);
                         this.filter(this.browser.filter, w, cx);
                     }
-                    (_, Ok(Some(message))) => {
+                    (
+                        _,
+                        Ok(Some(ThemeApplied {
+                            revision,
+                            notice: Some(message),
+                            ..
+                        })),
+                    ) => {
                         this.live = None;
-                        this.message = Some(message);
+                        this.warning = Some((revision, message));
                     }
-                    (_, Ok(None)) => return this.close(w, cx),
+                    (_, Ok(_)) => return this.close(w, cx),
                 }
                 cx.notify();
             });
@@ -414,6 +472,8 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
                     live: None,
                     loading: None,
                     busy: false,
+                    initial_focus: true,
+                    warning: None,
                     message: None,
                     _input_events: subscription,
                 };

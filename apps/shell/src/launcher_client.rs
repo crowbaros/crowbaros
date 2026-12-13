@@ -350,16 +350,19 @@ impl LauncherClient {
         id: &str,
         appearance_revision: u64,
         wallpaper_revision: &str,
-    ) -> Result<Option<String>> {
-        self.theme_applied(
+    ) -> Result<ThemeApplied> {
+        let saved = self.theme_applied(
             &Request::FollowThemeWallpaper {
                 id: id.to_owned(),
                 appearance_revision,
                 wallpaper_revision: wallpaper_revision.to_owned(),
             },
             Some(id),
-        )
-        .map(|saved| saved.notice)
+        )?;
+        if saved.revision <= appearance_revision {
+            bail!("Unconfirmed wallpaper change");
+        }
+        Ok(saved)
     }
 
     #[cfg(test)]

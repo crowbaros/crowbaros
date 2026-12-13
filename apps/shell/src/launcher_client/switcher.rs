@@ -5,7 +5,8 @@ use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use crowbar_actions::appearance::{ConnectedTrial, FavoriteResult, ThemePreviewArgs};
 use crowbar_protocol::launcher::{
-    MAX_APPEARANCE_REPLY_BYTES, Request, STUDIO_SETTINGS_DESKTOP, ThemeGuide, ThemeHint, ThemePicture, TrialReview,
+    MAX_APPEARANCE_REPLY_BYTES, Request, STUDIO_SETTINGS_DESKTOP, ThemeApplied, ThemeGuide, ThemeHint, ThemePicture,
+    TrialReview,
 };
 use gpui::RenderImage;
 use std::{
@@ -137,7 +138,7 @@ impl LauncherClient {
         Ok(())
     }
 
-    pub(crate) fn keep_preview(&self, owner: &ConnectedTrial) -> Result<Option<String>> {
+    pub(crate) fn keep_preview(&self, owner: &ConnectedTrial) -> Result<ThemeApplied> {
         let kept = owner
             .apply_on(self.connect_switcher()?)
             .map_err(|error| anyhow::anyhow!(error.message))?;
@@ -145,7 +146,11 @@ impl LauncherClient {
             kept.appearance.revision > owner.info().base_revision,
             "Unconfirmed theme save"
         );
-        Ok(kept.applications.warning())
+        Ok(ThemeApplied {
+            revision: kept.appearance.revision,
+            theme_id: kept.appearance.theme_id,
+            notice: kept.applications.warning(),
+        })
     }
 
     pub(crate) fn customize(&self, trial_id: Option<String>) -> Result<()> {

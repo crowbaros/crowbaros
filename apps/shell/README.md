@@ -932,8 +932,10 @@ the focused window, with or without Shift.
 | Ctrl+E or **Customize** | Open Appearance with the current preview as a draft |
 | Escape or a click outside | Drop the preview and return to your work |
 
-The dashed outline marks keyboard focus. Tab moves it without trying a
-choice. A search with no matches leaves the current preview in place.
+The dashed outline marks keyboard focus. Tab and Shift+Tab move it without
+trying a choice. Immediately after opening, Shift+Tab goes to **Create
+theme…**. While typing, Left and Right edit the search. Press Down to
+return to the themes. An empty result keeps the current preview in place.
 **Create theme…** opens Theme Studio. For example, try **Ember**, then
 press Down and Right to browse its five studies. Studio Mode keeps the
 desktop neutral. **See theme defaults** shows the author's colors and
@@ -943,7 +945,10 @@ desktop.
 The shell, window frames and participating apps follow a
 [connected preview](../../base/launcher/README.md#desktop-previews).
 Terminals and GTK apps wait for a save and may need reopening. A lock,
-dismissal or expiry brings back the latest saved desktop. When the
+dismissal or expiry brings back the latest saved desktop. If a preview
+does not reach the desktop within ten seconds of the launcher reply,
+the switcher releases it so you can try again. A warning about an app
+that needs attention stays visible when the save arrives. When the
 saved design matches the catalog, choosing one of its wallpapers
 changes only the picture. A pinned picture stays visible across themes.
 **Follow theme wallpaper** checks the saved revision, design ID and

@@ -71,7 +71,7 @@ impl ThemeSwitcher {
     }
 
     fn select(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
-        if self.live.as_ref().is_some_and(|v| v.choice == choice)
+        if self.live.as_ref().is_some_and(|v| v.matches(&choice))
             || self.live.is_none()
                 && self.browser.is_saved(&choice)
                 && self
@@ -90,6 +90,7 @@ impl ThemeSwitcher {
         if self.busy {
             return;
         }
+        self.initial_focus = false;
         match control {
             Control::Theme(id) => {
                 self.browser.wallpapers = false;
@@ -173,6 +174,7 @@ impl ThemeSwitcher {
         if mods.platform || mods.alt || mods.function || self.input.read(cx).is_composing() {
             return;
         }
+        let initial = std::mem::take(&mut self.initial_focus);
         let input = self.input.focus_handle(cx);
         let typing = input.is_focused(w);
         if mods.control {
@@ -194,7 +196,8 @@ impl ThemeSwitcher {
                 "escape" => self.close(w, cx),
                 _ if self.busy => return,
                 "tab"
-                    if mods.shift
+                    if initial
+                        && mods.shift
                         && self
                             .cursor_control()
                             .and_then(|control| self.controls.get(&control))
@@ -209,6 +212,7 @@ impl ThemeSwitcher {
                     self.focus_cursor(w, cx);
                     cx.notify();
                 }
+                "left" | "right" | "home" | "end" if typing || mods.shift => return,
                 "left" => self.step(Step::Previous, w, cx),
                 "right" => self.step(Step::Next, w, cx),
                 "home" => self.step(Step::First, w, cx),
@@ -219,7 +223,7 @@ impl ThemeSwitcher {
                         self.select(choice, w, cx);
                     }
                 }
-                _ if !typing => {
+                _ if !typing && k.key != "space" => {
                     let Some(text) = k
                         .key_char
                         .as_deref()
