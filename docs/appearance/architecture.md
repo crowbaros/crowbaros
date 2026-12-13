@@ -286,7 +286,13 @@ revision. A later unrelated edit survives either decision. Restoring or
 undoing a theme or Studio Mode change updates the same managed files.
 `applications` reports the result for each app and `warnings` lists
 failures and restart needs. History stays local and includes no
-screenshots. Render thumbnails from fixtures.
+screenshots. [Studio Settings](../../apps/studio-settings/README.md#appearance-history)
+renders sample windows with the saved palette for the current and selected
+revisions. A worker checks both the original design and the saved picture.
+A missing catalog entry leaves the stored design available. A missing or
+damaged wallpaper blocks the restore. Pinning or removing an entry updates
+only the history reference. Removal skips the record in the recent chain
+and preserves the data needed to undo later changes.
 
 **Recovery.** Fulcrum handles a physical Super+Ctrl+Shift+R while
 unlocked and outside a live ask. It restores Fulcrum's own colors before
@@ -348,6 +354,7 @@ An explicit wallpaper selection also releases it. `appearance get`
 reports `wallpaper_pinned` independently of history pins.
 The `appearance sync` action retries app settings for the latest save.
 `appearance history` lists local changes and `appearance pin` retains one.
+`appearance remove` deletes a prior unpinned entry after review.
 `appearance restore` brings back a saved choice and `theme undo` reverses one edit.
 The saved appearance identifies the catalog entry, theme background,
 wallpaper origin and pixel revision even in Studio Mode. Each change
@@ -368,6 +375,7 @@ Update the command, generated catalog and readers together.
 | `wallpaper set`, `wallpaper next` | Named theme background or no arguments | Source, pin state and effective background |
 | `wallpaper pin`, `wallpaper follow` | Local image path or no arguments | Pinned picture or restored theme background |
 | `appearance history`, `appearance pin` | Older-page cursor or retained revision and optional removal | Local changes or the resulting pin state |
+| `appearance remove` | Unpinned prior revision and optional expected revision | Removed revision and unchanged desktop revision |
 | `theme undo`, `appearance restore` | Last change or retained entry and optional expected revision | Restored fields, conflicts, saved choice and any app updates |
 | `appearance reset` | Recovery request | Safe appearance and paused rules |
 | `theme create`, `theme edit`, `theme export` | Draft inputs, patch or destination | Draft ID, validation, excluded assets or package result |

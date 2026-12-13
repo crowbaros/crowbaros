@@ -258,6 +258,8 @@ A 59px theme card pairs a 40 × 36px schematic in the design's colors with its n
 
 Selection adds the focus-colored border and “Selected” text. Keyboard focus changes the border to dashed. Tab moves focus without changing the draft. The focused group scrolls into view above the footer. Choosing a card previews the design in Settings. Paging and filtering leave the selection alone. Studio Mode makes the schematics gray and replaces wallpaper images with a neutral canvas while keeping the underlying choices labeled.
 
+[Appearance history](apps/studio-settings/README.md#appearance-history) places the current and selected revisions side by side. Show a sample desktop in each palette with the theme, time, source and picture status. Keep personal windows and photos out of both samples. A dashed outline marks keyboard focus on the comparison. Confirm removal and restore in place, with Cancel beside the action.
+
 ### Setting rows and switches
 
 Each setting row combines a semibold setting name, supporting explanation, explicit On/Off text and a pill switch. The entire row is the interactive control, with 8px vertical and 12px horizontal padding and 20px gaps. Off uses line/text for track/thumb; On uses accent/on-accent. On moves the thumb to the end without authored interpolation. Studio Mode neutralizes the window immediately. Studio Mode does not calibrate a display.

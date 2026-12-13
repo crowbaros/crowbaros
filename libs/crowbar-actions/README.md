@@ -39,7 +39,8 @@ conventions:
        (`mutates: true`, `needs_root: false`) pin a local image across
        themes or return to the theme's own wallpaper.
      - [`appearance history`](#history-and-undo) (`mutates: false`, `needs_root: false`)
-     - `appearance pin`, `appearance restore` and `theme undo` (`mutates: true`, `needs_root: false`)
+     - `appearance pin`, `appearance remove`, `appearance restore` and
+       `theme undo` (`mutates: true`, `needs_root: false`)
      - [`theme validate`](#theme-validation) (`mutates: false`,
        `needs_root: false`) checks a local bundle offline.
    - App actions:
@@ -186,7 +187,7 @@ conventions:
    - When Lever turns an action into an MCP tool on its `crowbar` tool server,
      the tool name is `<thing>_<act>` with hyphens normalized to underscores
      (for example `appearance_get`, `appearance_set`, `appearance_sync`,
-     `appearance_history`, `appearance_pin`, `appearance_restore`,
+     `appearance_history`, `appearance_pin`, `appearance_remove`, `appearance_restore`,
      `theme_list`, `theme_apply`, `theme_undo`, `theme_validate`,
      `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
      `apps_list`, `apps_start`,
@@ -988,6 +989,16 @@ reported revision number. Removing that pin works even if the record
 is gone. Only the page containing that older pin fails. You can still
 undo or restore other changes by revision number.
 
+Use `crowbar appearance remove 28 --expected-revision 36` to permanently
+remove entry 28 while 36 is current. The action refuses a pinned entry
+or the current one. Its JSON reply gives `removed_revision` and the
+unchanged active `revision`. Later changes keep their own Undo data,
+including any pictures they still need. In
+[Studio Settings](../../apps/studio-settings/README.md#appearance-history),
+the same action follows Delete and confirmation. History comparisons
+use `history_scene` for saved colors and asset availability. Its result
+contains no image data or paths.
+
 Use `crowbar theme undo` for the last change or name a revision, as in
 `crowbar theme undo 34`. Suppose revision 34 changed the theme and Studio
 Mode. Revision 35 changed reduced motion and revision 36 changed Studio
@@ -1012,7 +1023,8 @@ To restore an entire retained appearance, use a command such as
 `crowbar appearance restore 28 --expected-revision 36` while 28 is
 retained and 36 is still current. Restore verifies the original pixels
 even if their catalog entry has gone away. Missing or damaged pixels
-prevent that restore.
+prevent that restore. For a built-in wallpaper, Restore and Undo check
+that the shell's installed image can be decoded before saving.
 
 Restore and Undo return the same saved choice as `appearance get` along
 with `source_revision`, `status`, `fields`, `conflicts` and `warnings`.
