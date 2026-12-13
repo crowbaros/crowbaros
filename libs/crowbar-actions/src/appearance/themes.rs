@@ -90,6 +90,11 @@ impl PreparedTheme {
                 "Active theme is missing."
             })
         })?;
+        if id.is_none() && !expected.choice().matches_theme(&theme) {
+            return Err(
+                ActionError::conflict("The active design changed. Choose a theme before cycling backgrounds.").into(),
+            );
+        }
         Self::prepare(&store, expected, active, theme, background, id.is_none())
     }
 
@@ -183,10 +188,6 @@ fn finish(
     if before.colors != active.colors {
         super::ghostty::reload(paths);
     }
-    files.map_err(|error| {
-        ActionError::io(format!(
-            "Theme applied, but application files could not be synced: {error}"
-        ))
-    })?;
+    files.map_err(AppearanceError::ApplicationSync)?;
     Ok(active)
 }

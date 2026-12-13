@@ -698,6 +698,8 @@ and neither is a named action:
   catalog, a built-in one or one of their own, with one of its backgrounds or,
   with none named, the one it already shows or its first.
 - `cycle_background(paths)` moves the active theme on to its next background.
+  If the visible catalog entry has a different origin, name, tone or palette,
+  the action reports a conflict and keeps the current picture.
 
 Base's launcher calls both functions for the shell's theme switcher.
 They preserve Studio Mode and reduced motion. A theme with a background

@@ -3,7 +3,10 @@
 
 use crate::sys::Account;
 use base64::Engine;
-use crowbar_actions::appearance::AppearancePaths;
+use crowbar_actions::{
+    ErrorKind,
+    appearance::{AppearanceError, AppearancePaths},
+};
 use crowbar_fs::{
     PERSON_CONFIG_DIR, ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow, person_config_dir,
 };
@@ -240,6 +243,24 @@ fn list_themes_in(store: &ThemeStore) -> Value {
     .to_value()
 }
 
+fn theme_error(error: AppearanceError) -> String {
+    match error {
+        AppearanceError::ApplicationSync(_) => {
+            "Theme applied, but some application settings could not be saved.".into()
+        }
+        AppearanceError::Failed(error)
+            if error.kind == ErrorKind::InvalidInput && !error.message.contains(['/', '\\']) =>
+        {
+            error.message
+        }
+        error => match error.kind() {
+            ErrorKind::Conflict => "The active design changed. Choose a theme and try again.".into(),
+            ErrorKind::CorruptState => "Cannot read the saved appearance revision.".into(),
+            _ => "Could not apply this theme or background.".into(),
+        },
+    }
+}
+
 /// Applies a theme the shell names, through the appearance
 /// actions' library. The shell's `id` must be a theme ID and its
 /// `background` a plain file name: either in another form is refused here,
@@ -249,12 +270,12 @@ pub(super) fn apply_theme(person: &Account, id: &str, background: Option<&str>) 
     if let Some(background) = background {
         crowbar_theme::validate_filename(background)?;
     }
-    crowbar_actions::appearance::apply_theme(&appearance_paths(person), id, background).map_err(|e| e.to_string())?;
+    crowbar_actions::appearance::apply_theme(&appearance_paths(person), id, background).map_err(theme_error)?;
     Ok(crate::done())
 }
 
 pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
-    crowbar_actions::appearance::cycle_background(&appearance_paths(person)).map_err(|e| e.to_string())?;
+    crowbar_actions::appearance::cycle_background(&appearance_paths(person)).map_err(theme_error)?;
     Ok(crate::done())
 }
 
@@ -767,6 +788,35 @@ mod tests {
                 assert_eq!(wallpaper::decode(&bytes.unwrap()).unwrap().1, color.repeat(12));
             }
             assert!(asked.folder().join("appearance.lock").is_file());
+        }
+    }
+
+    #[test]
+    fn shell_theme_errors_report_publication_without_revealing_private_paths() {
+        let images = TempDir::new().unwrap();
+        for file in ["foot/theme.ini", "gtk-4.0/colors.css"] {
+            let home = Home::new();
+            save_themes(&home, images.path());
+            let person = person(&home);
+            std::fs::create_dir_all(home.path().join(".config").join(file)).unwrap();
+            for (revision, name) in [(1, "first.png"), (2, "second.png")] {
+                let reply = if revision == 1 {
+                    apply_theme(&person, "fixture", None)
+                } else {
+                    cycle_background(&person)
+                };
+                let error = reply.unwrap_err();
+                assert!(error.contains("Theme applied"));
+                assert!(!error.contains('/') && !error.contains(file));
+                let saved = home.store().display_appearance().unwrap();
+                assert_eq!(saved.revision(), revision);
+                assert_eq!(saved.background(), Some(name));
+            }
+            std::fs::write(home.store().active_path(), b"broken").unwrap();
+            for result in [apply_theme(&person, "fixture", None), cycle_background(&person)] {
+                let error = result.unwrap_err();
+                assert!(!error.contains('/') && !error.contains("Theme applied"));
+            }
         }
     }
 

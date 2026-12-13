@@ -429,7 +429,8 @@ The catalog ID and background identify the selected design. The
 [wallpaper header](../libs/crowbar-theme/README.md) identifies the source
 of the displayed pixels. Viewer marks a personal picture and the catalog
 marks a bundled image. Catalog apply saves the bundled image's revision
-as the optional `background_revision` in the record. A bundled background is selected only while that revision matches the pixels.
+as the optional `background_revision` in the record. A bundled background
+is selected only while that revision matches the pixels.
 When there are no separate pixels, the launcher reports which background
 names in the active theme resolve to the shell's built-in artwork. A theme
 can use one of those names for a picture of its own.
@@ -1169,9 +1170,10 @@ the programs a crate starts is
 - **Runtime names.** A runtime path under `/run/crowbar` or an environment
   name that starts `CROWBAR_` is spelled in one crate.
 - **Settings files.** The test holds each file the person's settings are kept
-  in (`active.json`, `appearance.lock`, `input.json`, `power.json`, `drawer.json`, `lever.json`, `dock.json`,
-  `files.json`) to one crate that names it: any other crate that spells the
-  name outside tests, as a whole part of any path, fails the test.
+  in (`active.json`, `appearance.lock`, `input.json`, `power.json`, `drawer.json`,
+  `lever.json`, `dock.json`, `files.json`) to one crate that names it. Any
+  other crate that spells the name outside tests, as a whole part of any
+  path, fails the test.
 - **Folders.** The person's settings folder (`.config/crowbaros`, named by
   `crowbar-fs`), the system's themes folder and the shell's assets folder
   (named by `crowbar-theme`), and the shipped recipes' folder (named by

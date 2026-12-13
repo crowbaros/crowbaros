@@ -1465,6 +1465,46 @@ fn deleting_an_active_override_restores_the_installed_palette_and_pixels_togethe
 }
 
 #[test]
+fn cycling_never_selects_a_different_design_with_the_same_id() {
+    for (identical, studio) in [(false, false), (true, true)] {
+        let fx = Fixture::new("cycle-override");
+        let store = fx.paths.theme_store();
+        let mut personal = Theme::Dark.builtin();
+        if !identical {
+            personal.colors = crowbar_theme::builtin::nord().colors;
+        }
+        let folder = store.user_themes_dir().join(&personal.id);
+        fs::create_dir_all(folder.join("backgrounds")).unwrap();
+        for name in &personal.backgrounds {
+            fs::write(folder.join("backgrounds").join(name), ONE_BLUE_PIXEL_PNG).unwrap();
+        }
+        fs::write(folder.join("theme.json"), serde_json::to_vec(&personal).unwrap()).unwrap();
+        set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(Theme::Dark),
+                studio: Some(studio),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let check = || {
+            let before = revision(&fx);
+            let bytes = before.choice().wallpaper_bytes(&store).unwrap();
+            assert_eq!(cycle_background(&fx.paths).unwrap_err().kind(), ErrorKind::Conflict);
+            assert_eq!(revision(&fx), before);
+            assert_eq!(revision(&fx).choice().wallpaper_bytes(&store).unwrap(), bytes);
+        };
+        check();
+        apply_theme(&fx.paths, &personal.id, None).unwrap();
+        assert!(revision(&fx).choice().personal_theme());
+        cycle_background(&fx.paths).unwrap();
+        fs::remove_dir_all(folder).unwrap();
+        check();
+    }
+}
+
+#[test]
 fn deleting_a_shadowed_override_preserves_the_explicit_builtin_and_personal_pixels() {
     for (identical, studio) in [(false, false), (true, true)] {
         let fx = Fixture::new("shadowed-override");

@@ -123,6 +123,7 @@ pub enum AppearanceError {
         fields: Vec<AppearanceField>,
         latest: Box<AppearanceRevision>,
     },
+    ApplicationSync(String),
     Failed(ActionError),
 }
 
@@ -130,6 +131,7 @@ impl AppearanceError {
     pub fn kind(&self) -> ErrorKind {
         match self {
             Self::Conflict { .. } => ErrorKind::Conflict,
+            Self::ApplicationSync(_) => ErrorKind::IoError,
             Self::Failed(error) => error.kind,
         }
     }
@@ -150,6 +152,9 @@ impl fmt::Display for AppearanceError {
                     f,
                     "Another change affects {names}. Review the latest settings before saving."
                 )
+            }
+            Self::ApplicationSync(error) => {
+                write!(f, "Theme applied, but application files could not be synced: {error}")
             }
             Self::Failed(error) => error.fmt(f),
         }

@@ -65,6 +65,10 @@ Studio Mode off and reduced motion on. Once saved, the same reply gives
 the built-in preferences from the active revision. An unreadable revision
 causes the launcher to refuse the read.
 
+Applying a theme and cycling its backgrounds report a committed choice
+even if an app configuration write fails. The shell receives a short
+diagnostic without the person's file paths.
+
 The `themes` reply includes the active catalog ID and palette and omits
 background paths. Its optional `shipped_backgrounds`
 lists the active theme's background names that resolve to the artwork the
