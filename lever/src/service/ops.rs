@@ -16,14 +16,16 @@ use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::attachments::{self, PreparedDocument, PreparedImage};
 use crate::handoff;
 use crate::harness::REVIEW_ACCESS;
-use crate::harness::{HarnessConfig, ModelCatalog, ReviewSession, SessionHistory};
+use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory};
 use crate::log::Log;
-use crate::store::{HandoffKind, NewThread, ReviewReturn, ThreadMeta, ThreadRecord, WaitRecord};
+use crate::store::{
+    HandoffKind, NewThread, ReviewGroup, ReviewPlan, ReviewReturn, ThreadMeta, ThreadRecord, WaitRecord,
+};
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, DocumentAttachmentWire, ErrorCode, Event as WireEvent,
-    HarnessInstanceConfig, ImageAttachmentWire, QueuedState, Reply as WireReply, ReviewRequest, SendShare,
+    HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply, SendShare,
     SubagentState, TextName, TextSliceWire, ThreadSummary, TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
@@ -772,10 +774,12 @@ impl Service {
                         "Only the person can send a reviewer a message.",
                     );
                 }
-                match self.recorded().review_busy(parent, Some(thread)) {
-                    Ok(true) => return error_outcome(ErrorCode::Refused, "Another review is working for this parent."),
+                match self.recorded().review_count(parent, Some(thread)) {
+                    Ok(n) if n >= MAX_ACTIVE_REVIEWS => {
+                        return error_outcome(ErrorCode::Refused, "Three other reviews are working for this parent.");
+                    }
                     Err(err) => return error_outcome(ErrorCode::StorageError, &err),
-                    Ok(false) => {}
+                    Ok(_) => {}
                 }
                 if !request.images.is_empty()
                     || !request.documents.is_empty()
@@ -2067,7 +2071,7 @@ impl Service {
 
     pub(super) fn launch_review(
         &mut self,
-        request: &ReviewRequest,
+        request: &ReviewGroup,
         folders: &ReviewFolders,
         resolved: Option<&[bool]>,
         log: &mut Log,
@@ -2076,78 +2080,75 @@ impl Service {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };
-        let session = ReviewSession {
-            cwd: parent.cwd.clone(),
-            model: request.model.clone(),
-            effort: request.effort.clone(),
-        };
-        let name =
-            match self.check_review_choice(&request.thread, &parent, &request.instance, &session, folders, resolved) {
-                Ok(name) => name,
-                Err(outcome) => return outcome,
-            };
-        let child = format!("t-{}", sys::random_hex(6));
-        let mut message = match SendRequest::to_thread(&child, &request.brief) {
-            Ok(message) => message,
+        let plans = match self.plan_reviews(request, &parent, folders, resolved) {
+            Ok(plans) => plans,
             Err(outcome) => return outcome,
         };
-        message.model = Some(session.model.clone());
-        let started_at = unix_now();
+        let mut launches = Vec::new();
         let mode = REVIEW_ACCESS.id();
-        let thread = NewThread {
-            title: &format!("Review with {name}"),
-            cwd: &session.cwd,
-            harness_instance: Some(&request.instance),
-            harness_name: Some(&name),
-            mode: &mode,
-        };
-        let (receipt, event) = match self.record().begin_review(request, &child, thread, started_at) {
+        for (choice, plan) in request.assignments.iter().zip(&plans) {
+            let ReviewPlan::Launch { child, name } = plan else {
+                continue;
+            };
+            let mut message = match SendRequest::to_thread(child, &choice.brief) {
+                Ok(message) => message,
+                Err(outcome) => return outcome,
+            };
+            message.model = Some(choice.model.clone());
+            let target = SendTarget {
+                thread_id: child.clone(),
+                instance_id: choice.instance.clone(),
+                harness_name: name.clone(),
+                cwd: parent.cwd.clone(),
+                existing_session_id: None,
+                desired_model: Some(choice.model.clone()),
+                desired_effort: Some(choice.effort.clone()),
+                mode: mode.clone(),
+                new_thread: true,
+                mode_changed: false,
+                effort_changed: false,
+                needs_handoff: false,
+                handoff_kind: None,
+                handoff_from_harness: None,
+                move_commit: None,
+                pre_turn_broadcasts: Vec::new(),
+                woken: None,
+                model_gave_way: false,
+            };
+            launches.push((target, message));
+        }
+        let started_at = unix_now();
+        let (receipt, mut broadcasts) = match self.record().begin_review(request, &parent.cwd, &plans, started_at) {
             Ok(saved) => saved,
             Err(err) => return turn_write_failed(Vec::new(), &err, log),
         };
-        let target = SendTarget {
-            thread_id: child,
-            instance_id: request.instance.clone(),
-            harness_name: name,
-            cwd: session.cwd,
-            existing_session_id: None,
-            desired_model: Some(session.model),
-            desired_effort: Some(session.effort),
-            mode: mode.clone(),
-            new_thread: true,
-            mode_changed: false,
-            effort_changed: false,
-            needs_handoff: false,
-            handoff_kind: None,
-            handoff_from_harness: None,
-            move_commit: None,
-            pre_turn_broadcasts: vec![event],
-            woken: None,
-            model_gave_way: false,
-        };
-        let prepared = PreparedTurn {
-            origin: SendOrigin::Review,
-            request: &message,
-            target,
-            access: Some(mode),
-            attached: AttachedSharePayload::default(),
-            pre_resolved_cfg: None,
-            images: Vec::new(),
-            documents: Vec::new(),
-            started_at,
-        };
-        let recorded = RecordedTurn {
-            prepared,
-            files: TurnFiles {
+        for (target, message) in launches {
+            let prepared = PreparedTurn {
+                origin: SendOrigin::Review,
+                request: &message,
+                target,
+                access: Some(mode.clone()),
+                attached: AttachedSharePayload::default(),
+                pre_resolved_cfg: None,
                 images: Vec::new(),
                 documents: Vec::new(),
-            },
-            turn: 1,
-        };
-        let mut outcome = self.launch_recorded_turn(recorded, log);
-        outcome.reply = Some(WireReply::ReviewAccepted(receipt).into());
-        outcome.subscribe = None;
-        outcome
+                started_at,
+            };
+            let recorded = RecordedTurn {
+                prepared,
+                files: TurnFiles {
+                    images: Vec::new(),
+                    documents: Vec::new(),
+                },
+                turn: 1,
+            };
+            broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
+        }
+        RequestOutcome {
+            reply: Some(WireReply::ReviewAccepted(receipt).into()),
+            subscribe: None,
+            broadcasts,
+        }
     }
 
     fn launch_recorded_turn(&mut self, recorded: RecordedTurn<'_>, log: &mut Log) -> RequestOutcome {

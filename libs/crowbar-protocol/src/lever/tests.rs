@@ -1961,3 +1961,17 @@ fn old_thread_records_need_no_task_fields_and_task_events_share_the_turn_summary
     assert_eq!(turn.tasks, vec![task]);
     assert_eq!(serde_json::to_value(&turn.tasks[0]).unwrap(), summary);
 }
+
+#[test]
+fn a_review_receipt_preserves_the_single_task_shape_and_ordered_group_refusals() {
+    for value in [
+        json!({"reply":"review-accepted","thread":"parent","turn":1,"key":"first","group":"group","task":"a","child":"one"}),
+        json!({"reply":"review-accepted","thread":"parent","turn":1,"key":"second","group":"group","tasks":[
+            {"task":"a","refusal":"No such Model."},{"task":"b","child":"two"},{"task":"c"}
+        ]}),
+    ] {
+        let reply: Reply = serde_json::from_value(value.clone()).unwrap();
+        assert!(matches!(reply, Reply::ReviewAccepted(_)));
+        assert_eq!(serde_json::to_value(reply).unwrap(), value);
+    }
+}

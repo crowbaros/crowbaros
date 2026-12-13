@@ -112,8 +112,11 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   ```
 
   A direct request counts as asking under each delegation preference.
-  Harness and project limits still apply. One review can work at a time
-  for this parent. The parent can continue. The reviewer gets the brief
+  Harness and project limits still apply. The terminal gives one review
+  per command. Up to three reviewers can work for the parent at once.
+  The Agent can [give a group](../README.md#reviews-through-the-crowbar-bridge)
+  in one request and get one return with results in request order.
+  The parent can continue. The reviewer gets the brief
   in a fresh read-only session in the parent's folder, with no parent
   messages or desktop context. Only Codex supports the live checks.
   The parent folder must be a real path without symbolic links.

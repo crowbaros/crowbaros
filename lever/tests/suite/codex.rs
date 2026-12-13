@@ -1,3 +1,5 @@
+mod groups;
+
 use crate::common::{RunningLever, TempDir, handshake, my_uid, read_until, resume, text_of, turn_events, write_frame};
 use serde_json::{Value, json};
 use std::os::unix::net::UnixStream;
@@ -1084,7 +1086,11 @@ fn review_checks_the_limit_stop_and_project_again_when_the_session_is_ready() {
         crate::common::wait_until("checking the review", || dir.0.join("checking-review").exists());
         let mut peer = handshake(&lever.person);
         assert_eq!(call(&mut peer, request), receipt);
-        let other = call(&mut peer, review(&parent, "two", "Second review"));
+        for key in ["two", "three"] {
+            let other = call(&mut peer, review(&parent, key, "Withheld"));
+            assert_eq!(other["reply"], "review-accepted", "{other}");
+        }
+        let other = call(&mut peer, review(&parent, "four", "Fourth review"));
         assert_eq!(other["code"], "refused", "{other}");
         let nested = call(&mut peer, review(receipt["child"].as_str().unwrap(), "nested", "No"));
         assert_eq!(nested["code"], "refused", "{nested}");
@@ -1312,7 +1318,7 @@ fn review_checks_the_project_and_settings_before_steering_an_active_turn() {
 }
 
 #[test]
-fn review_followups_and_new_assignments_share_one_place_per_parent() {
+fn review_followups_and_new_assignments_share_three_places_per_parent() {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = review_parent(&dir.0);
     let mut watcher = handshake(&lever.person);
@@ -1323,6 +1329,10 @@ fn review_followups_and_new_assignments_share_one_place_per_parent() {
     let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"wait"}));
     assert_eq!(follow["reply"], "sent", "{follow}");
     read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "waiting");
+    for key in ["left", "right"] {
+        let receipt = call(&mut peer, review(&parent, key, "wait"));
+        assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    }
     let next = review(&parent, "second", "wait");
     let refused = call(&mut peer, next.clone());
     assert_eq!(refused["code"], "refused", "{refused}");
@@ -1464,14 +1474,14 @@ fn bridge_assignment(key: &str, brief: &str) -> Value {
     }]}})
 }
 
-fn send_calls(dir: &Path, peer: &mut UnixStream, thread: &str, calls: Value) -> u64 {
+pub(super) fn send_calls(dir: &Path, peer: &mut UnixStream, thread: &str, calls: Value) -> u64 {
     std::fs::write(dir.join("tool-calls"), calls.to_string()).unwrap();
     let sent = call(peer, json!({"op":"send","thread":thread,"text":"Use the review tools"}));
     assert_eq!(sent["reply"], "sent", "{sent}");
     sent["turn"].as_u64().unwrap()
 }
 
-fn tool_results(peer: &mut UnixStream, thread: &str, n: u64) -> Value {
+pub(super) fn tool_results(peer: &mut UnixStream, thread: &str, n: u64) -> Value {
     let events = turn_events(peer, thread, n);
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
     serde_json::from_str(&text_of(&events)).unwrap()

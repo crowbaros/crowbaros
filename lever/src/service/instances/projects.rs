@@ -1,7 +1,8 @@
 use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
-use crowbar_protocol::lever::{ErrorCode, ProjectDelegation, ReviewRequest};
+use crate::store::ReviewGroup;
+use crowbar_protocol::lever::{ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
@@ -17,7 +18,7 @@ pub(in super::super) struct ReviewFolders {
 pub(in super::super) enum ProjectCheck {
     Assign {
         caller: Option<Box<ReviewCaller>>,
-        request: Box<ReviewRequest>,
+        request: Box<ReviewGroup>,
         folders: ReviewFolders,
     },
     Steer {

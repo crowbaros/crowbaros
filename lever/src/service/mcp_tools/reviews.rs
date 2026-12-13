@@ -3,8 +3,8 @@ use super::super::turns::TurnDispatch;
 use super::super::wire::ReplyFrame;
 use super::{HarnessKey, McpCall, RequestOutcome, Service, error_outcome, mcp, mcp_result};
 use crate::log::Log;
-use crate::store::ReviewResult;
-use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewRequest, TaskChild};
+use crate::store::{ReviewGroup, ReviewResult};
+use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, TaskChild};
 use serde::Serialize;
 
 impl ReviewCaller {
@@ -64,16 +64,7 @@ struct Discovery {
 #[serde(deny_unknown_fields)]
 struct Submission {
     key: String,
-    assignments: [Assignment; 1],
-}
-
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Assignment {
-    instance: String,
-    model: String,
-    effort: String,
-    brief: String,
+    assignments: Vec<ReviewAssignment>,
 }
 
 #[derive(serde::Deserialize)]
@@ -84,7 +75,7 @@ struct Task {
 
 pub(super) enum ReviewTool {
     Targets(Option<String>),
-    Give(ReviewRequest),
+    Give(ReviewGroup),
     Result(ReviewResult),
     Stop(TaskChild),
 }
@@ -154,20 +145,16 @@ impl Service {
                 ReviewTool::Targets(instance)
             }
             mcp::TOOL_DELEGATE => {
-                let Submission {
-                    key,
-                    assignments: [assignment],
-                } = serde_json::from_value(args).map_err(|_| {
-                    bad_request("Give a key and one assignment with an instance, Model, effort and brief.")
+                let Submission { key, assignments } = serde_json::from_value(args).map_err(|_| {
+                    bad_request(
+                        "Give a key and one to three assignments, each with an instance, Model, effort and brief.",
+                    )
                 })?;
-                let request = ReviewRequest {
+                let request = ReviewGroup {
                     thread: thread.into(),
                     turn,
                     key,
-                    instance: assignment.instance,
-                    model: assignment.model,
-                    effort: assignment.effort,
-                    brief: assignment.brief,
+                    assignments,
                 };
                 super::super::decode::validate_review(&request)?;
                 self.admit_review(&request)?;

@@ -181,13 +181,16 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": TOOL_DELEGATE,
-            "description":"Give one independent read-only review in this thread’s folder. Include the revision and necessary context in the brief. Reuse the same key only for an identical retry in this turn. A receipt records acceptance. Finish your turn when ready. Lever returns the result automatically, so do not poll.",
+            "description":"Give one to three independent read-only reviews in this thread’s folder. Submit them together in the order you want the results. A group receipt lists tasks and refusals in that order. Include the revision and necessary context in the brief. Reuse the same key only for an identical retry in this turn. A receipt records acceptance. Finish your turn when ready. Lever returns the result automatically, so do not poll.",
             "inputSchema":{"type":"object","properties":{
                 "key":{"type":"string","minLength":1,"maxLength":128},
-                "assignments":{"type":"array","minItems":1,"maxItems":1,"items":{
-                    "type":"object","properties":{"instance":name,"model":name,"effort":name,"brief":name},
-                    "required":["instance","model","effort","brief"],"additionalProperties":false
-                }}
+                "assignments":{
+                    "type":"array","minItems":1,"maxItems":crowbar_protocol::lever::MAX_ACTIVE_REVIEWS,
+                    "items":{
+                        "type":"object","properties":{"instance":name,"model":name,"effort":name,"brief":name},
+                        "required":["instance","model","effort","brief"],"additionalProperties":false
+                    }
+                }
             },"required":["key","assignments"],"additionalProperties":false},
             "annotations":change
         }),

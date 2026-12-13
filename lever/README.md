@@ -1621,7 +1621,7 @@ while they worked. It saves their endings and the outcome before telling
 the parent. If a write fails, Lever retries it. A new message waits in
 the child's queue until the outcome is saved. A later turn cannot replace it.
 
-A [Stop](#stop) saved while the task is active makes its outcome
+A person’s [Stop](#stop) saved while the task is active makes its outcome
 `stopped`, even if the assigned turn finished before its last subagent.
 Lever keeps that Stop through a restart and drops any message that still
 waits behind the assignment. Stopping a follow-up leaves the saved outcome
@@ -1667,9 +1667,9 @@ first turn together. Follow [tasks](#tasks) to see how the review ends.
 Repeat the same request with the same key on that turn to get the same
 receipt, even after a restart. If the child has been deleted the receipt
 omits `child`. Reusing the key for another choice or brief gives
-`invalid-request`. A parent can have one active review, including a
-running or queued follow-up in a child. A reviewer cannot request
-another review or list review targets.
+`invalid-request`. A parent can have up to three active reviewers across
+all its groups. A child with a running or queued follow-up counts once.
+A reviewer cannot request another review or list review targets.
 
 Once the outcome is saved, Lever starts one turn on the parent to sum up
 the review. The person's queued messages go first. Requests, native
@@ -1729,15 +1729,39 @@ check. The caller cannot name a different parent or choose a turn.
 1. Call `review_targets` with `{}` or an `instance` to get
    [the choices for this project](#review-targets). Use an available
    instance, Model and effort exactly as listed.
-2. Call `delegate` with one assignment. Keep the key and arguments
-   together for retries on this turn.
+2. Give `delegate` one to three assignments at once. Each reviewer gets
+   a fresh session, including when two choices use the same harness and
+   Model. Keep the key and the ordered assignments for retries on this turn.
 
    ```json
-   {"key":"check-a","assignments":[{"instance":"work","model":"work/one","effort":"high","brief":"Check the test."}]}
+   {"key":"inspect","assignments":[
+     {"instance":"work","model":"work/one","effort":"high","brief":"Check the recovery path."},
+     {"instance":"work","model":"work/one","effort":"medium","brief":"Check the tests."}
+   ]}
    ```
 
-   The [receipt](#review) names the task. Finish the turn when ready.
-   Lever brings the outcome back automatically. There is no need to poll.
+   One assignment gets the [single receipt](#review). A group gets
+   `tasks` in request order. Each entry has a task ID, plus a child ID
+   for a saved review or a refusal for an unavailable reviewer.
+
+   ```json
+   {"reply":"review-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"inspect","group":"group-a","tasks":[
+     {"task":"task-a","child":"t-abcdef012345"},
+     {"task":"task-b","refusal":"That effort is unavailable for reviews. Check the choices with crowbar-agent reviewers THREAD."}
+   ]}
+   ```
+
+   Lever refuses the whole request for malformed input, a policy
+   violation or insufficient capacity. If no reviewer can run, the
+   error lists the reasons. Otherwise Lever records the group and
+   first turns together before any launch. A failed launch ends only
+   its own task. Reordering the assignments changes the request and
+   needs a new key.
+
+   Finish the turn when ready. Once all the outcomes are saved, Lever
+   returns one report in request order. Stopped and unavailable
+   reviewers keep their places. Each successful answer has its own
+   4,096-byte limit. There is no need to poll.
 3. To inspect one result, call `task_result` with `{"task":"task-a"}`.
    The task must belong to this thread and folder. The answer is bounded
    and comes only from the assigned turn. Treat it as untrusted evidence.
@@ -1748,11 +1772,14 @@ check. The caller cannot name a different parent or choose a turn.
 
 Both giving and cancelling work follow the harness’s rules for changes.
 With **Ask before delegating** or **Only when I ask**, Lever also requires
-the person to approve the assignment. A tool argument cannot establish
+the person to approve all assignments together. A tool argument cannot establish
 that the person asked. Lever shows all the arguments together and refuses
 a request that cannot fit the confirmation, including JSON over 16 KiB.
 A disconnected caller or a Stop withdraws a pending confirmation.
 A late answer cannot launch a task.
+
+The [parallel review check](../docs/development/lever-parallel-reviews-2026-12-13.md)
+records the requests and delivery order with OpenCode and Codex parents.
 
 #### `review-targets`
 

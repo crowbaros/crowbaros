@@ -1,56 +1,93 @@
-use super::{NewThread, ReviewResult, ReviewReturn, Store, TASK_COLUMNS, TurnOrigin, task_summary};
-use crate::harness::ReviewSession;
+use super::{
+    NewThread, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store, TASK_COLUMNS, TurnOrigin, task_summary,
+};
+use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::sys;
-use crowbar_protocol::lever::{ReviewReceipt, ReviewRequest, TaskSummary};
+use crowbar_protocol::lever::{MAX_ACTIVE_REVIEWS, ReviewMember, ReviewMembers, ReviewReceipt, TaskState, TaskSummary};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
+use std::collections::HashSet;
 
-fn request_hash(request: &ReviewRequest) -> String {
+fn request_hash(request: &ReviewGroup) -> String {
     let mut hash = Sha256::new();
-    for field in [&request.instance, &request.model, &request.effort, &request.brief] {
-        hash.update((field.len() as u64).to_le_bytes());
-        hash.update(field);
+    for choice in &request.assignments {
+        for field in [&choice.instance, &choice.model, &choice.effort, &choice.brief] {
+            hash.update((field.len() as u64).to_le_bytes());
+            hash.update(field);
+        }
     }
     format!("{:x}", hash.finalize())
 }
 
+fn receipt(request: &ReviewGroup, group: String, tasks: &[TaskSummary]) -> ReviewReceipt {
+    let mut members: Vec<_> = tasks
+        .iter()
+        .map(|task| ReviewMember {
+            task: task.id.clone(),
+            child: task.child.as_ref().map(|c| c.thread.clone()),
+            refusal: task.error.clone().filter(|_| task.state == TaskState::Refused),
+        })
+        .collect();
+    ReviewReceipt {
+        thread: request.thread.clone(),
+        turn: request.turn,
+        key: request.key.clone(),
+        group,
+        members: if members.len() == 1 {
+            ReviewMembers::One(members.remove(0))
+        } else {
+            ReviewMembers::Group { tasks: members }
+        },
+    }
+}
+
 impl Store {
-    pub(crate) fn prior_review(&self, request: &ReviewRequest) -> Result<Option<(ReviewReceipt, bool)>, String> {
+    fn group_tasks(&self, group: &str) -> Result<Vec<TaskSummary>, String> {
+        let failed = |e| format!("could not read the review tasks: {e}");
         self.conn
-            .query_row(
-                "SELECT g.id,t.id,t.child_thread,g.request_hash FROM task_groups g JOIN tasks t ON t.group_id=g.id
-             WHERE g.parent_thread=?1 AND g.parent_turn=?2 AND g.caller_key=?3 AND t.position=0",
-                params![request.thread, request.turn as i64, request.key],
-                |row| {
-                    Ok((
-                        ReviewReceipt {
-                            thread: request.thread.clone(),
-                            turn: request.turn,
-                            key: request.key.clone(),
-                            group: row.get(0)?,
-                            task: row.get(1)?,
-                            child: row.get(2)?,
-                        },
-                        row.get::<_, String>(3)? == request_hash(request),
-                    ))
-                },
-            )
-            .optional()
-            .map_err(|e| format!("could not read the review receipt: {e}"))
+            .prepare(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS} FROM task_groups g JOIN tasks t ON g.id=t.group_id
+            WHERE g.id=?1 ORDER BY t.position"
+            ))
+            .map_err(failed)?
+            .query_map([group], task_summary)
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
     }
 
-    pub(crate) fn review_busy(&self, thread: &str, except: Option<&str>) -> Result<bool, String> {
-        self.conn
+    pub(crate) fn prior_review(&self, request: &ReviewGroup) -> Result<Option<(ReviewReceipt, bool)>, String> {
+        let Some((group, hash)) = self
+            .conn
             .query_row(
-                "SELECT EXISTS (SELECT 1 FROM task_groups g JOIN tasks t ON t.group_id=g.id
-             WHERE g.parent_thread=?1 AND (?2 IS NULL OR t.child_thread IS NOT ?2)
-               AND (t.ended_at IS NULL
-                 OR EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.state='working')
-                 OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread AND q.state IN ('queued','steering','confirming'))))",
-                params![thread, except],
-                |row| row.get(0),
+                "SELECT id,request_hash FROM task_groups WHERE parent_thread=?1 AND parent_turn=?2 AND caller_key=?3",
+                params![request.thread, request.turn as i64, request.key],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
             )
-            .map_err(|e| format!("could not check the parent's tasks: {e}"))
+            .optional()
+            .map_err(|e| format!("could not read the review receipt: {e}"))?
+        else {
+            return Ok(None);
+        };
+        let tasks = self.group_tasks(&group)?;
+        Ok(Some((receipt(request, group, &tasks), hash == request_hash(request))))
+    }
+
+    pub(crate) fn active_reviews(&self, thread: &str) -> Result<HashSet<String>, String> {
+        let failed = |e| format!("could not check the parent's tasks: {e}");
+        self.conn
+            .prepare(
+                "SELECT t.child_thread FROM task_groups g JOIN tasks t ON t.group_id=g.id
+             WHERE g.parent_thread=?1 AND (t.ended_at IS NULL
+                 OR EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.state='working')
+                 OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread
+                     AND q.state IN ('queued','steering','confirming')))",
+            )
+            .map_err(failed)?
+            .query_map([thread], |r| r.get(0))
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
     }
 
     pub(crate) fn review_session(&self, thread: &str, instance: &str) -> Result<Option<ReviewSession>, String> {
@@ -83,35 +120,86 @@ impl Store {
 
     pub(crate) fn begin_review(
         &self,
-        request: &ReviewRequest,
-        child: &str,
-        thread: NewThread<'_>,
+        request: &ReviewGroup,
+        cwd: &str,
+        plans: &[ReviewPlan],
         now: i64,
-    ) -> Result<(String, TaskSummary), String> {
+    ) -> Result<(ReviewReceipt, Vec<TaskSummary>), String> {
         let group = format!("g-{}", sys::random_hex(12));
-        let task = format!("task-{}", sys::random_hex(12));
+        let count = plans.iter().filter(|p| matches!(p, ReviewPlan::Launch { .. })).count();
         self.all_or_none("record the review", || {
-            if self.review_busy(&request.thread, None)? || self.task_parent(&request.thread)?.is_some() {
-                return Err("This parent cannot take another review.".into());
+            if count == 0
+                || plans.len() != request.assignments.len()
+                || plans.len() > MAX_ACTIVE_REVIEWS
+                || self.active_reviews(&request.thread)?.len() + count > MAX_ACTIVE_REVIEWS
+                || self.task_parent(&request.thread)?.is_some()
+            {
+                return Err("This parent cannot take the requested reviews.".into());
             }
-            self.conn.execute(
-                "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+            self.conn
+                .execute(
+                    "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
                  SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6
                  FROM threads WHERE id=?2 AND archived=0",
-                params![group, request.thread, request.turn as i64, request.key, request_hash(request), now],
-            ).map_err(|e| format!("could not save the review group: {e}"))?;
-            self.create_thread(child, &thread, now)?;
-            self.set_thread_model(child, &request.model, now)?;
-            self.set_thread_effort(child, Some(&request.effort), now)?;
-            let turn = self.create_turn(child, &request.brief, None, None, now)?;
-            self.conn.execute(
-                "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,child_thread,child_turn)
-                 VALUES (?1,?2,0,?3,?4,?5,?6,?7,'working',?8,?9,?10)",
-                params![
-                    task, group, request.instance, request.model, request.effort, thread.cwd, thread.mode, now, child, turn as i64
-                ],
-            ).map_err(|e| format!("could not save the review task: {e}"))?;
-            self.task_for_child(child)?.ok_or_else(|| "The review has no child.".into())
+                    params![
+                        group,
+                        request.thread,
+                        request.turn as i64,
+                        request.key,
+                        request_hash(request),
+                        now
+                    ],
+                )
+                .map_err(|e| format!("could not save the review group: {e}"))?;
+            let mode = REVIEW_ACCESS.id();
+            for (index, (choice, plan)) in request.assignments.iter().zip(plans).enumerate() {
+                let id = format!("task-{}", sys::random_hex(12));
+                let (state, child, turn, ended, error) = match plan {
+                    ReviewPlan::Launch { child, name } => {
+                        let thread = NewThread {
+                            title: &format!("Review with {name}"),
+                            cwd,
+                            harness_instance: Some(&choice.instance),
+                            harness_name: Some(name),
+                            mode: &mode,
+                        };
+                        self.create_thread(child, &thread, now)?;
+                        self.set_thread_model(child, &choice.model, now)?;
+                        self.set_thread_effort(child, Some(&choice.effort), now)?;
+                        let turn = self.create_turn(child, &choice.brief, None, None, now)?;
+                        ("working", Some(child), Some(turn as i64), None, None)
+                    }
+                    ReviewPlan::Refused(reason) => ("refused", None, None, Some(now), Some(*reason)),
+                };
+                self.conn
+                    .execute(
+                        "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
+                                        child_thread,child_turn,ended_at,error)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                        params![
+                            id,
+                            group,
+                            index as i64,
+                            choice.instance,
+                            choice.model,
+                            choice.effort,
+                            cwd,
+                            mode,
+                            state,
+                            now,
+                            child,
+                            turn,
+                            ended,
+                            error
+                        ],
+                    )
+                    .map_err(|e| format!("could not save the review task: {e}"))?;
+            }
+            let tasks = self.group_tasks(&group)?;
+            if tasks.len() != plans.len() {
+                return Err("The review group is incomplete.".into());
+            }
+            Ok((receipt(request, group, &tasks), tasks))
         })
     }
 
@@ -169,7 +257,9 @@ impl Store {
                     text[..text.floor_char_boundary(LIMIT)].to_owned()
                 });
                 let mut task = task_summary(row)?;
-                task.error = None;
+                if task.state != TaskState::Refused {
+                    task.error = None;
+                }
                 Ok(ReviewResult {
                     task,
                     answer,

@@ -2,9 +2,37 @@
 
 use crowbar_protocol::lever::{
     ActState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, PendingMoveWire, QueuedState, RequestQuestion,
-    RequestState, ShareAudit, ShareRequestWire, SubagentState, TaskParent, TaskSummary, ThreadMoveWire, ThreadState,
-    TurnOrigin, TurnState,
+    RequestState, ReviewAssignment, ReviewRequest, ShareAudit, ShareRequestWire, SubagentState, TaskParent,
+    TaskSummary, ThreadMoveWire, ThreadState, TurnOrigin, TurnState,
 };
+
+pub(crate) struct ReviewGroup {
+    pub thread: String,
+    pub turn: u64,
+    pub key: String,
+    pub assignments: Vec<ReviewAssignment>,
+}
+
+impl From<ReviewRequest> for ReviewGroup {
+    fn from(request: ReviewRequest) -> Self {
+        Self {
+            thread: request.thread,
+            turn: request.turn,
+            key: request.key,
+            assignments: vec![ReviewAssignment {
+                instance: request.instance,
+                model: request.model,
+                effort: request.effort,
+                brief: request.brief,
+            }],
+        }
+    }
+}
+
+pub(crate) enum ReviewPlan {
+    Launch { child: String, name: String },
+    Refused(&'static str),
+}
 
 pub(crate) struct FinishedTask {
     pub assignment: (String, TaskSummary),

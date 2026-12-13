@@ -7,7 +7,7 @@ use crate::ended::Ended;
 use crate::render::{mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
     ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstancesSnapshot, NewThreadStart, Reply, ReviewRequest, ThreadState,
+    InstancesSnapshot, NewThreadStart, Reply, ReviewMembers, ReviewRequest, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::{Read, Result};
@@ -411,14 +411,18 @@ pub(crate) fn review(lever: &mut Connection, mut request: ReviewRequest) -> Resu
         refused(&reply);
         return Ok(Ended::Failed);
     };
+    let ReviewMembers::One(member) = receipt.members else {
+        eprintln!("Expected a receipt for one review.");
+        return Ok(Ended::Failed);
+    };
     println!(
         "{} · turn {} · {} · {}",
         plain(&receipt.thread),
         receipt.turn,
         plain(&receipt.group),
-        plain(&receipt.task)
+        plain(&member.task)
     );
-    match receipt.child {
+    match member.child {
         Some(child) => println!("Open the review with crowbar-agent --resume {}", plain(&child)),
         None => println!("The review thread has been deleted."),
     }

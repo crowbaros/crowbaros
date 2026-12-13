@@ -1,0 +1,301 @@
+use super::*;
+
+fn give(key: &str, briefs: &[&str]) -> Value {
+    let assignments: Vec<_> = briefs
+        .iter()
+        .map(|brief| bridge_assignment(key, brief)["arguments"]["assignments"][0].clone())
+        .collect();
+    json!({"name":"delegate","arguments":{"key":key,"assignments":assignments}})
+}
+
+fn group(peer: &mut UnixStream, path: &Path, parent: &str, briefs: &[&str]) -> (u64, Value) {
+    let n = send_calls(path, peer, parent, json!([give("inspect", briefs)]));
+    let result = tool_results(peer, parent, n);
+    let receipt = &result["replies"][0];
+    assert_eq!(
+        receipt["tasks"].as_array().map(Vec::len),
+        Some(briefs.len()),
+        "{receipt}"
+    );
+    (n, receipt.clone())
+}
+
+fn store(lever: &RunningLever) -> rusqlite::Connection {
+    rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap()
+}
+
+fn expect_delivery(db: &rusqlite::Connection, status: &str) {
+    let actual: String = db
+        .query_row("SELECT delivery FROM task_groups", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(actual, status);
+}
+
+fn report(peer: &mut UnixStream, parent: &str, n: u64) -> Vec<Value> {
+    let events = turn_events(peer, parent, n + 1);
+    assert_eq!(text_of(&events), "answered");
+    let message = events
+        .iter()
+        .find(|e| e["event"] == "message" && e["origin"] == "task-result")
+        .unwrap();
+    let prompt = message["text"].as_str().unwrap();
+    serde_json::from_str(prompt.lines().last().unwrap()).unwrap()
+}
+
+#[test]
+fn a_retry_returns_the_same_ids_and_reverse_completion_yields_one_ordered_report() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let first = give("inspect", &["part 1", "part 2", "part 3"]);
+    let other = give("inspect", &["part 3", "part 2", "part 1"]);
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([first, first, other]));
+    let result = tool_results(&mut peer, &parent, n);
+    let receipt = &result["replies"][0];
+    assert_eq!(receipt["turn"], n, "{result}");
+    assert_eq!(&result["replies"][1], receipt);
+    assert!(result["replies"][2]["error"].is_string());
+    let members = receipt["tasks"].as_array().unwrap();
+    assert_eq!(members.len(), 3);
+    let db = store(&lever);
+    crate::common::wait_until("three independent reviews", || {
+        (1..=3).all(|i| dir.0.join(format!("ready-{i}")).exists())
+    });
+    let last = call(&mut watcher, review(&parent, "overflow", "Not a fourth child"));
+    assert_eq!(last["code"], "refused", "{last}");
+    for i in (1..=3).rev() {
+        expect_delivery(&db, "collecting");
+        std::fs::write(dir.0.join(format!("release-{i}")), "").unwrap();
+        let member = &members[i - 1];
+        let outcome = review_ended(&mut watcher, member);
+        assert_eq!(outcome["position"], i - 1);
+        assert_eq!(outcome["group"], receipt["group"]);
+        assert_eq!(outcome["child"]["thread"], member["child"]);
+        assert_eq!(outcome["state"], "done");
+    }
+    let results = report(&mut peer, &parent, n);
+    assert_eq!(results.len(), 3);
+    for (i, r) in results.iter().enumerate() {
+        assert_eq!(r["answer"], format!("Finding {}", i + 1));
+        assert_eq!(r["id"], members[i]["task"]);
+    }
+    expect_delivery(&db, "delivered");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap().lines().count(),
+        3
+    );
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    let restarted = start(&dir.0);
+    let mut peer = handshake(&restarted.person);
+    let history = call(&mut peer, json!({"op":"tasks","thread":parent}));
+    assert_eq!(history["tasks"].as_array().unwrap().len(), 3);
+    for (i, task) in history["tasks"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(task["id"], members[i]["task"]);
+    }
+    let record = resume(&mut peer, &parent);
+    assert_eq!(record["turns"].as_array().unwrap().len() as u64, n + 1);
+}
+
+#[test]
+fn an_unavailable_member_and_a_failed_session_keep_the_independent_answer() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut request = give("partial", &["Private review", "Withheld", "restart the harness"]);
+    request["arguments"]["assignments"][1]["model"] = json!("unavailable");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([request, request]));
+    let result = tool_results(&mut peer, &parent, n);
+    let receipt = &result["replies"][0];
+    let tasks = &receipt["tasks"];
+    assert_eq!(tasks.as_array().map(Vec::len), Some(3), "{receipt}");
+    assert_eq!(&result["replies"][1], receipt);
+    assert!(tasks[1]["child"].is_null());
+    assert!(tasks[1]["refusal"].as_str().unwrap().contains("Model"));
+    assert!(!receipt.to_string().contains("Withheld"));
+    let results = report(&mut peer, &parent, n);
+    assert_eq!(results[0]["answer"], "Independent answer");
+    assert_eq!(results[1]["state"], "refused");
+    assert_eq!(results[1]["model"], "unavailable");
+    assert!(results[1]["answer"].is_null());
+    assert!(
+        matches!(results[2]["state"].as_str(), Some("failed" | "interrupted")),
+        "{results:?}"
+    );
+    assert!(results[2]["answer"].is_null());
+    assert!(
+        !std::fs::read_to_string(dir.0.join("reviews"))
+            .unwrap()
+            .contains("Withheld")
+    );
+    expect_delivery(&store(&lever), "delivered");
+}
+
+#[test]
+fn stopping_a_member_returns_its_outcome_and_stopping_the_parent_suppresses_the_group() {
+    for parent_stop in [false, true] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let (n, receipt) = group(&mut peer, &dir.0, &parent, &["wait", "Private review", "wait"]);
+        let db = store(&lever);
+        crate::common::wait_until("one answer with two outstanding reviews", || {
+            db.query_row("SELECT COUNT(*) FROM tasks WHERE state='done'", [], |r| {
+                r.get::<_, i64>(0)
+            })
+            .unwrap()
+                == 1
+                && std::fs::read_to_string(dir.0.join("reviews")).is_ok_and(|text| text.lines().count() == 3)
+        });
+        let tasks = &receipt["tasks"];
+        let mut other = handshake(&lever.person);
+        let one = call(&mut other, json!({"op":"stop","thread":tasks[0]["child"]}));
+        assert_eq!(one["reply"], "ok", "{one}");
+        assert_eq!(review_ended(&mut peer, &tasks[0])["state"], "stopped");
+        expect_delivery(&db, "collecting");
+        let thread = if parent_stop {
+            parent.as_str()
+        } else {
+            tasks[2]["child"].as_str().unwrap()
+        };
+        let last = call(&mut other, json!({"op":"stop","thread":thread}));
+        assert_eq!(last["reply"], "ok", "{last}");
+        assert_eq!(review_ended(&mut peer, &tasks[2])["state"], "stopped");
+        if parent_stop {
+            expect_delivery(&db, "suppressed");
+            let info = resume(&mut other, &parent);
+            assert_eq!(info["turns"].as_array().unwrap().len() as u64, n);
+        } else {
+            let results = report(&mut peer, &parent, n);
+            assert_eq!(results[0]["state"], "stopped");
+            assert_eq!(results[1]["answer"], "Independent answer");
+            assert_eq!(results[2]["state"], "stopped");
+            expect_delivery(&db, "delivered");
+        }
+    }
+}
+
+#[test]
+fn invalid_requests_capacity_and_partial_storage_failures_never_launch_part_of_a_group() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let db = store(&lever);
+    let mut missing = give("none", &["A", "B"]);
+    missing["arguments"]["assignments"][0]["instance"] = json!("unknown");
+    missing["arguments"]["assignments"][1]["effort"] = json!("unsupported");
+    let bad = give("invalid", &["", "Other brief"]);
+    let big = give("large", &["one", "two", "three", "four"]);
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([missing, bad, big, give("empty", &[])]),
+    );
+    let replies = tool_results(&mut peer, &parent, n);
+    for item in replies["replies"].as_array().unwrap() {
+        assert!(item["error"].is_string(), "{replies}");
+    }
+    let reasons = replies["replies"][0]["error"].as_str().unwrap();
+    assert!(reasons.contains("harness") && reasons.contains("effort"), "{reasons}");
+    let valid = give("inspect", &["One", "Two", "Three"]);
+    db.execute_batch(
+        "CREATE TRIGGER prevent_second BEFORE INSERT ON tasks WHEN NEW.position=1
+                     BEGIN SELECT raise(ABORT,'write failed'); END;",
+    )
+    .unwrap();
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([valid]));
+    let blocked = tool_results(&mut peer, &parent, n);
+    assert!(blocked["replies"][0]["error"].is_string(), "{blocked}");
+    db.execute_batch("DROP TRIGGER prevent_second").unwrap();
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM task_groups", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM threads", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert!(!dir.0.join("review-opened").exists());
+    let working = call(&mut peer, review(&parent, "working", "wait"));
+    assert_eq!(working["reply"], "review-accepted");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([valid]));
+    let full = tool_results(&mut peer, &parent, n);
+    assert!(full["replies"][0]["error"].is_string(), "{full}");
+    assert_eq!(
+        db.query_row("SELECT COUNT(*) FROM tasks", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    assert_eq!(call(&mut peer, json!({"op":"stop","thread":parent}))["reply"], "ok");
+}
+
+#[test]
+fn overlapping_retries_share_one_place_and_a_mixed_group_can_take_the_last_place() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut first = handshake(&lever.person);
+    let mut second = handshake(&lever.person);
+    let request = review(&parent, "same", "wait");
+    write_frame(&mut first, &request).unwrap();
+    write_frame(&mut second, &request).unwrap();
+    let accepted = read_until(&mut first, |v| v.get("reply").is_some());
+    assert_eq!(accepted["reply"], "review-accepted", "{accepted}");
+    assert_eq!(read_until(&mut second, |v| v.get("reply").is_some()), accepted);
+    assert_eq!(
+        call(&mut first, review(&parent, "another", "wait"))["reply"],
+        "review-accepted"
+    );
+
+    let mut mixed = give("last", &["Withheld", "wait"]);
+    mixed["arguments"]["assignments"][0]["model"] = json!("unavailable");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([mixed, mixed]));
+    let results = tool_results(&mut peer, &parent, n);
+    let receipt = &results["replies"][0];
+    assert_eq!(&results["replies"][1], receipt);
+    assert!(receipt["tasks"][0]["refusal"].is_string(), "{results}");
+    assert!(receipt["tasks"][1]["child"].is_string(), "{results}");
+    let tasks = call(&mut first, json!({"op":"tasks","thread":parent}));
+    let tasks = tasks["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 4);
+    assert_eq!(tasks.iter().filter(|task| task["state"] == "working").count(), 3);
+    assert_eq!(call(&mut first, review(&parent, "excess", "wait"))["code"], "refused");
+    assert_eq!(call(&mut first, json!({"op":"stop","thread":parent}))["reply"], "ok");
+}
+
+#[test]
+fn a_project_exclusion_rejects_the_whole_group_before_launch() {
+    let dir = TempDir::new();
+    let other = dir.0.join("other");
+    std::fs::create_dir(&other).unwrap();
+    std::fs::write(dir.0.join("full"), "").unwrap();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("other", "Other", &other)]);
+    let mut peer = handshake(&lever.person);
+    let (parent, n) = send(&mut peer, None, "Ready");
+    turn_events(&mut peer, &parent, n);
+    call(&mut peer, json!({"op":"instances"}));
+    for id in ["fixture", "other"] {
+        call(&mut peer, json!({"op":"models","instance":id,"cwd":"/tmp"}));
+    }
+    let rules = call(
+        &mut peer,
+        json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":"/tmp","allowed":["fixture"]}]}),
+    );
+    assert_eq!(rules["reply"], "ok", "{rules}");
+    let mut request = give("check", &["Allowed", "Withheld"]);
+    request["arguments"]["assignments"][1]["instance"] = json!("other");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([request]));
+    let refused = tool_results(&mut peer, &parent, n);
+    assert!(
+        refused["replies"][0]["error"].as_str().unwrap().contains("project"),
+        "{refused}"
+    );
+    assert_eq!(
+        store(&lever)
+            .query_row("SELECT COUNT(*) FROM task_groups", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        0
+    );
+    assert!(!dir.0.join("review-opened").exists());
+    assert!(!other.join("review-opened").exists());
+}

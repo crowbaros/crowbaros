@@ -14,12 +14,12 @@ use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::store::{
     ActPatch, CommitThreadMove, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate, QueuedRecord,
-    ReviewResult, ReviewReturn, SameSessionTarget, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadMeta,
-    ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
+    ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, SameSessionTarget, Store, SubagentActPatch, SubagentPatch,
+    SubagentRecord, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{
-    Event as WireEvent, NoteWire, QueuedState, RequestState, ReviewReceipt, ReviewRequest, SubagentState, TaskChild,
-    TaskHistory, TaskSummary, TurnOrigin, TurnState,
+    Event as WireEvent, NoteWire, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory,
+    TaskSummary, TurnOrigin, TurnState,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -354,16 +354,21 @@ impl<'a> Recorded<'a> {
         self.turns.has_live_session_work(parent) || self.journal.task_waits_for_writes(parent)
     }
 
-    pub(super) fn prior_review(&self, request: &ReviewRequest) -> Result<Option<(ReviewReceipt, bool)>, String> {
+    pub(super) fn prior_review(&self, request: &ReviewGroup) -> Result<Option<(ReviewReceipt, bool)>, String> {
         self.store.prior_review(request)
     }
 
-    pub(super) fn review_busy(&self, thread: &str, except: Option<&str>) -> Result<bool, String> {
-        Ok(self.store.review_busy(thread, except)?
-            || self
-                .known_children(thread, None)
-                .iter()
-                .any(|child| Some(child.as_str()) != except && self.turns.has_live_session_work(child)))
+    pub(super) fn review_count(&self, thread: &str, except: Option<&str>) -> Result<usize, String> {
+        let mut active = self.store.active_reviews(thread)?;
+        active.extend(
+            self.known_children(thread, None)
+                .into_iter()
+                .filter(|child| self.turns.has_live_session_work(child)),
+        );
+        if let Some(child) = except {
+            active.remove(child);
+        }
+        Ok(active.len())
     }
 
     pub(super) fn task_for_child(&self, thread: &str) -> Result<Option<(String, TaskSummary)>, String> {
@@ -519,23 +524,21 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn begin_review(
         &mut self,
-        request: &ReviewRequest,
-        child: &str,
-        thread: NewThread<'_>,
+        request: &ReviewGroup,
+        cwd: &str,
+        plans: &[ReviewPlan],
         now: i64,
-    ) -> Result<(ReviewReceipt, Broadcast), String> {
-        let assignment = self.store.begin_review(request, child, thread, now)?;
-        self.turns.remember_parent(child, Some(&assignment));
-        let (parent, task) = assignment;
-        let receipt = ReviewReceipt {
-            thread: parent.clone(),
-            turn: task.turn,
-            key: request.key.clone(),
-            group: task.group.clone(),
-            task: task.id.clone(),
-            child: Some(child.into()),
-        };
-        Ok((receipt, task_event(parent, task)))
+    ) -> Result<(ReviewReceipt, Vec<Broadcast>), String> {
+        let (receipt, tasks) = self.store.begin_review(request, cwd, plans, now)?;
+        let mut events = Vec::new();
+        for task in tasks {
+            let assignment = (request.thread.clone(), task);
+            if let Some(child) = &assignment.1.child {
+                self.turns.remember_parent(&child.thread, Some(&assignment));
+            }
+            events.push(task_event(assignment.0, assignment.1));
+        }
+        Ok((receipt, events))
     }
 
     pub(super) fn stop_new_waits(&mut self, thread: Option<&str>) -> Result<(), String> {

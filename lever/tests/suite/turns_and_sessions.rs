@@ -1261,6 +1261,22 @@ fn lever_speaks_every_message_documented_in_readme() {
     let receipt = ask_lever(&mut reviewer, request);
     assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
     record(receipt, &mut seen_replies, &mut seen_events);
+    let group_fixture = TempDir::new();
+    let (_groups, mut caller, parent_id) = crate::codex::review_parent(&group_fixture.0);
+    let mut group = blocks.iter().find(|b| b["assignments"].is_array()).unwrap().clone();
+    for assignment in group["assignments"].as_array_mut().unwrap() {
+        assignment["instance"] = json!("fixture");
+        assignment["model"] = json!("fixture");
+    }
+    let n = crate::codex::send_calls(
+        &group_fixture.0,
+        &mut caller,
+        &parent_id,
+        json!([{"name":"delegate","arguments":group}]),
+    );
+    let results = crate::codex::tool_results(&mut caller, &parent_id, n);
+    let group_receipt = &results["replies"][0];
+    assert_eq!(group_receipt["reply"], "review-accepted", "{results}");
     let seen_reply_names: BTreeSet<String> = seen_replies.keys().cloned().collect();
     let seen_event_names: BTreeSet<String> = seen_events.keys().cloned().collect();
     let _ = fulcrum_thread.join();
@@ -1269,7 +1285,21 @@ fn lever_speaks_every_message_documented_in_readme() {
 
     for block in &blocks {
         if let Some(name) = block.get("reply").and_then(Value::as_str) {
-            let actual = &seen_replies[name];
+            let actual = if name == "review-accepted" && block["tasks"].is_array() {
+                let members = group_receipt["tasks"].as_array().unwrap();
+                assert_eq!(members.len(), 2);
+                assert!(members[0]["child"].is_string());
+                assert_eq!(members[1]["refusal"], block["tasks"][1]["refusal"]);
+                for (member, example) in members.iter().zip(block["tasks"].as_array().unwrap()) {
+                    assert_eq!(
+                        member.as_object().unwrap().keys().collect::<BTreeSet<_>>(),
+                        example.as_object().unwrap().keys().collect::<BTreeSet<_>>()
+                    );
+                }
+                group_receipt
+            } else {
+                &seen_replies[name]
+            };
             let doc_keys: BTreeSet<&str> = block.as_object().unwrap().keys().map(String::as_str).collect();
             let actual_keys: BTreeSet<&str> = actual
                 .as_object()
