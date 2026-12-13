@@ -735,6 +735,7 @@ mod tests {
         };
         let update = theme_catalog::Update {
             saved: theme::Appearance {
+                trial_sequence: None,
                 revision: 1,
                 preferences: updated.clone(),
                 catalog: theme::ThemeCatalog {

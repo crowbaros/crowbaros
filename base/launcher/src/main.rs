@@ -227,6 +227,7 @@ fn dispatch(
             let _guard = WriteLocks::lock(&writes.theme);
             person_state::cycle_background(person)
         }
+        Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
         Request::WatchAppearance {} => Err("An appearance watch needs a connection".into()),
         Request::Appearance {} => Ok(Reply::Accepted(person_state::appearance(&person.dir, person.uid)?).to_value()),
         Request::WallpaperData { revision } => person_state::wallpaper_data(&person.dir, person.uid, &revision),
@@ -407,6 +408,9 @@ fn dispatch_person(
         }
         let parsed: PersonRequest = serde_json::from_value(raw).map_err(|e| e.to_string())?;
         match parsed {
+            PersonRequest::ThemeTrial { .. } | PersonRequest::WatchThemeTrial {} => {
+                Err("A theme trial needs a connection".into())
+            }
             PersonRequest::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
             PersonRequest::SaveDrawerPlace { fraction, popped } => {
                 let _guard = WriteLocks::lock(&writes.drawer_place);

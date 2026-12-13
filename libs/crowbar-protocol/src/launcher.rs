@@ -23,6 +23,9 @@
 //! presence on the wire carries meaning, its type keeps left out, null, and
 //! a value apart.
 
+mod trial;
+pub use trial::{TrialApplied, TrialCanceled, TrialCommand, TrialInfo, TrialLock, TrialPalette, TrialStatus};
+
 use crowbar_ipc::root_helper::PowerAct;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
@@ -183,6 +186,8 @@ fn deserialize_power_act<'de, D: Deserializer<'de>>(deserializer: D) -> Result<P
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    /// Try, keep or drop a selection owned by the shell.
+    ThemeTrial { command: TrialCommand },
     /// Use an installed theme. Replies with [`ThemeApplied`].
     ApplyTheme {
         /// The theme's ID.
@@ -341,6 +346,10 @@ pub enum Request {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PersonRequest {
+    /// Try, keep, inspect or cancel a desktop appearance.
+    ThemeTrial { command: TrialCommand },
+    /// Receive the current trial palette and its changes on this connection.
+    WatchThemeTrial {},
     /// Start the app of a desktop entry, as the person. Replies with
     /// [`Done`].
     Launch {
@@ -528,6 +537,9 @@ pub struct AppearanceChanged {
 pub struct AppearanceSnapshot<Preferences, Catalog, Info> {
     /// The saved revision, zero before the first save.
     pub revision: u64,
+    /// The temporary overlay on this revision. Its owner and trial ID stay private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_sequence: Option<u64>,
     #[serde(deserialize_with = "object")]
     pub preferences: Preferences,
     /// The installed [`Themes`] and the active palette.
@@ -933,7 +945,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 29;
+    const REQUEST_VARIANTS: usize = 30;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -965,6 +977,7 @@ mod tests {
             Request::SetWifiPower { .. } => 26,
             Request::SetBluetoothPower { .. } => 27,
             Request::Power { .. } => 28,
+            Request::ThemeTrial { .. } => 29,
             Request::OpenTerminal {} => 0,
         }
     }
@@ -974,6 +987,12 @@ mod tests {
 
     fn requests_and_their_lines() -> Vec<(Request, Value)> {
         vec![
+            (
+                Request::ThemeTrial {
+                    command: TrialCommand::Current {},
+                },
+                json!({"op":"theme_trial","command":{"action":"current"}}),
+            ),
             (
                 Request::ApplyTheme {
                     id: "dark".into(),
@@ -1119,6 +1138,13 @@ mod tests {
     fn person_requests_and_their_lines() -> Vec<(PersonRequest, Value)> {
         vec![
             (
+                PersonRequest::ThemeTrial {
+                    command: TrialCommand::Current {},
+                },
+                json!({"op":"theme_trial","command":{"action":"current"}}),
+            ),
+            (PersonRequest::WatchThemeTrial {}, json!({"op":"watch_theme_trial"})),
+            (
                 PersonRequest::Launch {
                     desktop: FOOT.into(),
                     args: Vec::new(),
@@ -1168,16 +1194,49 @@ mod tests {
     }
 
     #[test]
-    fn every_person_request_is_written_as_the_request_of_the_same_name() {
+    fn requests_shared_by_both_sockets_have_identical_lines() {
         for (request, line) in person_requests_and_their_lines() {
             assert_eq!(serde_json::to_value(&request).unwrap(), line, "{request:?}");
             assert_eq!(serde_json::from_value::<PersonRequest>(line.clone()).unwrap(), request);
             let of_the_same_name = match request {
+                PersonRequest::ThemeTrial { command } => Request::ThemeTrial { command },
+                PersonRequest::WatchThemeTrial {} => continue,
                 PersonRequest::Launch { desktop, args } => Request::Launch { desktop, args },
                 PersonRequest::SaveDrawerPlace { fraction, popped } => Request::SaveDrawerPlace { fraction, popped },
             };
             assert_eq!(serde_json::to_value(of_the_same_name).unwrap(), line);
         }
+    }
+
+    #[test]
+    fn desktop_trials_share_strict_commands_and_keep_lock_updates_on_the_shell_stream() {
+        let preview = json!({"op":"theme_trial","command":{"action":"preview","id":"nord","background":"sea.png","connected":true}});
+        let apply = json!({"op":"theme_trial","command":{"action":"apply","id":"nord","trial_id":REVISION}});
+        let cancel = json!({"op":"theme_trial","command":{"action":"cancel","trial_id":REVISION}});
+        let current = json!({"op":"theme_trial","command":{"action":"current"}});
+        for request in [preview.clone(), apply, cancel, current] {
+            let person = serde_json::from_value::<PersonRequest>(request.clone()).unwrap();
+            let shell = serde_json::from_value::<Request>(request.clone()).unwrap();
+            assert_eq!(serde_json::to_value(person).unwrap(), request);
+            assert_eq!(serde_json::to_value(shell).unwrap(), request);
+        }
+        for (field, value) in [
+            ("background", Value::Null),
+            ("owner", json!(0)),
+            ("locked", json!(false)),
+            ("priority", json!(1)),
+        ] {
+            let mut invalid = preview.clone();
+            invalid["command"][field] = value;
+            assert!(serde_json::from_value::<PersonRequest>(invalid.clone()).is_err());
+            assert!(serde_json::from_value::<Request>(invalid).is_err());
+        }
+        let watch = json!({"op":"watch_theme_trial"});
+        assert!(serde_json::from_value::<PersonRequest>(watch.clone()).is_ok());
+        assert!(serde_json::from_value::<Request>(watch).is_err());
+        let lock = json!({"locked":true});
+        assert!(serde_json::from_value::<PersonRequest>(lock.clone()).is_err());
+        assert!(serde_json::from_value::<Request>(lock).is_err());
     }
 
     #[test]
@@ -1324,12 +1383,15 @@ mod tests {
     }
 
     #[test]
-    fn the_persons_socket_reads_a_launch_and_a_drawer_place_to_save_and_nothing_else_the_shells_socket_reads() {
+    fn the_persons_socket_shares_only_launch_drawer_place_and_theme_trials_with_the_shell() {
         for (request, line) in requests_and_their_lines() {
             let read = serde_json::from_value::<PersonRequest>(line.clone());
             assert_eq!(
                 read.is_ok(),
-                matches!(request, Request::Launch { .. } | Request::SaveDrawerPlace { .. }),
+                matches!(
+                    request,
+                    Request::Launch { .. } | Request::SaveDrawerPlace { .. } | Request::ThemeTrial { .. }
+                ),
                 "{line}"
             );
         }
@@ -1642,6 +1704,7 @@ mod tests {
             ),
             (
                 accepted(AppearanceSnapshot {
+                    trial_sequence: None,
                     revision: 7,
                     preferences: json!({"theme":"dark"}),
                     catalog: Themes {
@@ -1824,6 +1887,7 @@ mod tests {
         assert!(read::<AppearanceChanged>(json!({"ok": true, "revision": 12})).is_err());
         for wallpaper in [None, Some(header())] {
             back(AppearanceSnapshot {
+                trial_sequence: Some(4),
                 revision: 2,
                 preferences: json!({"theme": "dark"}),
                 catalog: Themes {

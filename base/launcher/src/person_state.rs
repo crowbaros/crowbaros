@@ -289,6 +289,7 @@ fn appearance_in(store: &ThemeStore, uid: u32) -> Result<Snapshot, String> {
         .and_then(|theme| store.collection_family(theme, active.background.as_deref()?))
         .map(str::to_owned);
     let mut snapshot = AppearanceSnapshot {
+        trial_sequence: None,
         revision: saved.revision(),
         preferences: saved.preferences(),
         catalog: Themes {

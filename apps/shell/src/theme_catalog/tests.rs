@@ -63,6 +63,7 @@ impl Service {
 
 fn choice(revision: u64, theme: Theme) -> Appearance {
     Appearance {
+        trial_sequence: None,
         revision,
         preferences: Preferences {
             theme,
