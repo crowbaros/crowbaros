@@ -2,6 +2,7 @@
 
 use super::catalog::origin;
 use super::{AppearancePage, AppearanceState, Palette, Settings, Wallpaper, choice_hover, tab_focus, toggled};
+use crate::pages::common::{PageAction, page_action_button};
 use crowbar_ui::{TextInput, TextInputEvent};
 use gpui::{
     Context, Div, FocusHandle, Focusable, FontWeight, KeyDownEvent, ObjectFit, Role, Stateful, Window, div, img,
@@ -84,6 +85,10 @@ impl Strip {
         &self.choices[index - self.first]
     }
 
+    fn focused(&self, window: &Window) -> bool {
+        self.pager_focused(window) || self.choices.iter().any(|handle| handle.is_focused(window))
+    }
+
     fn pager_focused(&self, window: &Window) -> bool {
         self.previous.is_focused(window) || self.next.is_focused(window)
     }
@@ -107,6 +112,8 @@ impl Strip {
 
 pub(super) struct Gallery {
     search: gpui::Entity<TextInput>,
+    clear: FocusHandle,
+    last_focus: Option<FocusHandle>,
     _subscription: gpui::Subscription,
     themes: Strip,
     wallpapers: Strip,
@@ -141,6 +148,8 @@ impl Gallery {
         });
         Self {
             search,
+            clear: tab_focus(cx),
+            last_focus: None,
             _subscription: subscription,
             themes: Strip::new(Row::Theme, cx),
             wallpapers: Strip::new(Row::Wallpaper, cx),
@@ -234,8 +243,7 @@ impl AppearancePage {
         });
         if self.state.read == super::ReadState::Ready
             && self.state.results().is_empty()
-            && (gallery.themes.pager_focused(window)
-                || gallery.themes.choices.iter().any(|handle| handle.is_focused(window)))
+            && gallery.themes.focused(window)
         {
             window.focus(&gallery.search.focus_handle(cx), cx);
         }
@@ -246,10 +254,7 @@ impl AppearancePage {
             gallery.wallpapers.reset();
         }
         let count = Row::Wallpaper.count(&self.state);
-        if count == 0
-            && (gallery.wallpapers.pager_focused(window)
-                || gallery.wallpapers.choices.iter().any(|f| f.is_focused(window)))
-        {
+        if count == 0 && gallery.wallpapers.focused(window) {
             let selected = Row::Theme.selected(&self.state).unwrap_or(0);
             if self.state.results().is_empty() {
                 window.focus(&gallery.search.focus_handle(cx), cx);
@@ -261,6 +266,25 @@ impl AppearancePage {
         let first = gallery.wallpapers.first;
         self.pictures
             .prepare(&mut self.state, first..first + PICTURES, window, cx);
+        let focus = window.focused(cx);
+        if gallery.last_focus != focus {
+            gallery.last_focus = focus;
+            if !window.last_input_was_keyboard() {
+                return;
+            }
+            if self.inspector.focused(window) {
+                self.scroll.scroll_to_item(0);
+            } else if gallery.themes.focused(window)
+                || gallery.clear.is_focused(window)
+                || gallery.search.focus_handle(cx).is_focused(window)
+            {
+                self.scroll.scroll_to_item(1);
+            } else if gallery.wallpapers.focused(window) {
+                self.scroll.scroll_to_item(2);
+            } else if self.studio_handle.is_focused(window) || self.reduced_motion_handle.is_focused(window) {
+                self.scroll.scroll_to_item(3);
+            }
+        }
     }
 
     fn choose(&mut self, row: Row, index: usize, window: &mut Window, cx: &mut Context<Settings>) -> bool {
@@ -373,7 +397,29 @@ impl AppearancePage {
                     .child(row.label()),
             )
             .when(row == Row::Theme, |d| {
-                d.child(div().w(px(184.)).min_w_0().child(self.gallery.search.clone()))
+                d.child(div().w(px(176.)).min_w_0().child(self.gallery.search.clone()))
+                    .when(!self.gallery.search.read(cx).is_empty(), |d| {
+                        d.child(
+                            page_action_button(
+                                PageAction {
+                                    id: "clear-theme-search".into(),
+                                    focus: &self.gallery.clear,
+                                    label: "Clear search".into(),
+                                    p,
+                                    primary: false,
+                                    enabled: !self.state.in_flight(),
+                                },
+                                window,
+                                cx,
+                                |this, window, cx| {
+                                    this.pages.appearance.dismiss_search(window, cx);
+                                },
+                            )
+                            .h(px(28.))
+                            .px_2()
+                            .text_size(px(12.)),
+                        )
+                    })
             })
             .child(div().flex_1())
             .when(count > row.size(), |d| {
@@ -605,8 +651,8 @@ impl AppearancePage {
             .flex()
             .flex_col()
             .gap_3()
-            .child(self.inspector(p, window, cx))
-            .child(self.choices(Row::Theme, p, window, cx))
-            .child(self.choices(Row::Wallpaper, p, window, cx))
+            .child(self.inspector(p, window, cx).flex_shrink_0())
+            .child(self.choices(Row::Theme, p, window, cx).flex_shrink_0())
+            .child(self.choices(Row::Wallpaper, p, window, cx).flex_shrink_0())
     }
 }

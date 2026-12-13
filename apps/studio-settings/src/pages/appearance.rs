@@ -508,6 +508,7 @@ pub(crate) struct AppearancePage {
     gallery: gallery::Gallery,
     inspector: inspector::Inspector,
     pictures: pictures::Pictures,
+    pub(crate) scroll: gpui::ScrollHandle,
     studio_handle: FocusHandle,
     reduced_motion_handle: FocusHandle,
 }
@@ -540,6 +541,7 @@ impl AppearancePage {
             gallery: gallery::Gallery::new(window, cx),
             inspector: inspector::Inspector::new(start_app, cx),
             pictures: pictures::Pictures::default(),
+            scroll: gpui::ScrollHandle::new(),
             studio_handle: tab_focus(cx),
             reduced_motion_handle: tab_focus(cx),
         }
@@ -773,15 +775,12 @@ impl SettingsPage for AppearancePage {
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let displayed = self.state.displayed();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.gallery(p, window, cx))
+        self.gallery(p, window, cx)
             .child(
                 div()
                     .flex()
                     .flex_col()
+                    .flex_shrink_0()
                     .border_t_1()
                     .border_b_1()
                     .border_color(rgb(p.line))

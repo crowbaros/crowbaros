@@ -19,6 +19,12 @@ pub(super) struct Inspector {
 }
 
 impl Inspector {
+    pub(super) fn focused(&self, window: &Window) -> bool {
+        [&self.details, &self.reset, &self.studio]
+            .iter()
+            .any(|focus| focus.is_focused(window))
+    }
+
     pub(super) fn new(start_app: AppStarter, cx: &mut Context<Settings>) -> Self {
         Self {
             details: tab_focus(cx),
@@ -145,6 +151,9 @@ fn details(state: &AppearanceState, p: Palette) -> Div {
 impl AppearancePage {
     pub(crate) fn inspect(&mut self, cx: &mut Context<Settings>) {
         self.inspector.expanded = !self.inspector.expanded;
+        if self.inspector.expanded {
+            self.scroll.scroll_to_item(0);
+        }
         cx.notify();
     }
 

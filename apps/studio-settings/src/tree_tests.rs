@@ -702,6 +702,115 @@ mod tests {
     }
 
     #[gpui::test]
+    fn live_search_and_clear_keep_the_draft_through_close_confirmation(cx: &mut TestAppContext) {
+        use crowbar_actions::{appearance, watch::AppearanceWatcher};
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let saved = store.display_appearance().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _watch = AppearanceWatcher::spawn_with_catalog(paths.clone(), move |entry| tx.send(entry).is_ok()).unwrap();
+        cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths.clone(), backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        let observe = |cx: &mut VisualTestContext| {
+            let snapshot = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            cx.update(|_, cx| {
+                view.update(cx, |settings, cx| {
+                    settings
+                        .pages
+                        .appearance
+                        .observe(snapshot, appearance::theme_catalog(&paths));
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+        };
+        cx.simulate_keystrokes("right ctrl-f");
+        cx.simulate_input("harbor");
+        cx.run_until_parked();
+        let empty = "No themes match your search";
+        assert!(assert_window_tree(cx).find(Role::Status, empty).is_some());
+        let harbor = super::add_harbor(&paths);
+        observe(cx);
+        let results = assert_window_tree(cx);
+        assert!(results.find(Role::RadioButton, "Theme: Harbor").is_some());
+        assert!(results.find(Role::RadioButton, "Theme: Nullkeel Light").is_none());
+        store.delete_custom_theme(&harbor.id).unwrap();
+        observe(cx);
+        assert!(assert_window_tree(cx).find(Role::Status, empty).is_some());
+        click_control(cx, Role::Button, "Clear search");
+        focused_radio(cx, "Theme: Nullkeel Light");
+        cx.simulate_keystrokes("ctrl-q");
+        cx.run_until_parked();
+        let confirm = assert_window_tree(cx);
+        assert!(confirm.find(Role::Button, "Keep editing").is_some());
+        assert!(confirm.find(Role::Button, "Discard & close").is_some());
+        keypress(cx, "escape");
+        let kept = assert_window_tree(cx);
+        assert_eq!(
+            kept.find(Role::RadioButton, "Theme: Nullkeel Light").unwrap().toggled,
+            Some(Toggled::True)
+        );
+        assert!(kept.find(Role::Status, "Unsaved changes").is_some());
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_none());
+        assert_eq!(store.display_appearance().unwrap(), saved);
+    }
+
+    #[gpui::test]
+    fn navigation_keeps_wallpaper_focus_visible_below_the_expanded_inspector(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-i down");
+        cx.run_until_parked();
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let choice = report.controls.iter().find(|entry| entry.id == tree.focus).unwrap();
+        assert!(choice.name.starts_with("Wallpaper: "));
+        let bounds = choice.bounds.unwrap();
+        let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+        let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+        assert!(
+            bounds.y1 < save.y0 && bounds.y1 - bounds.y0 > 85. * scale,
+            "focus {bounds:?}, footer {save:?}"
+        );
+        cx.simulate_keystrokes("tab tab tab");
+        cx.run_until_parked();
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let studio = report.find(Role::Switch, "Studio Mode").unwrap();
+        assert_eq!(tree.focus, studio.id);
+        assert!(
+            studio
+                .bounds
+                .is_some_and(|rect| rect.y1 < save.y0 && rect.y1 - rect.y0 > 38. * scale)
+        );
+        assert!(
+            report
+                .find(Role::Switch, "Reduced motion preference")
+                .unwrap()
+                .bounds
+                .is_some()
+        );
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        let search = assert_window_tree(cx)
+            .find(Role::TextInput, "Search themes")
+            .unwrap()
+            .bounds
+            .unwrap();
+        assert!(search.y0 > 0. && search.y1 < save.y0);
+    }
+
+    #[gpui::test]
     fn keyboard_opens_the_whole_catalog_and_saves_a_personal_second_background(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);

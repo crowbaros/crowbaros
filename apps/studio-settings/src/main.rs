@@ -285,6 +285,13 @@ impl Render for Settings {
         let active_error = active.error();
         let status = active.footer_status();
         let content = active.render(p, window, cx);
+        let content = if self.page == PageId::Appearance {
+            content
+                .id("appearance-content")
+                .track_scroll(&self.pages.appearance.scroll)
+        } else {
+            div().id("settings-content").child(content)
+        };
 
         let mut nav = sidebar(SIDEBAR_WIDTH, p)
             .id("settings-sidebar")
@@ -465,15 +472,7 @@ impl Render for Settings {
                         .min_w(px(0.))
                         .flex()
                         .flex_col()
-                        .child(
-                            div()
-                                .id("settings-content")
-                                .flex_1()
-                                .min_h(px(0.))
-                                .overflow_y_scroll()
-                                .p_6()
-                                .child(content),
-                        )
+                        .child(content.flex_1().min_h(px(0.)).overflow_y_scroll().p_6())
                         .when_some(active_error, |d, error_msg| {
                             d.child(
                                 div()
