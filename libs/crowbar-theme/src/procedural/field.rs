@@ -1,0 +1,179 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Frame, random::Random};
+
+pub(super) struct Study<'a> {
+    frame: &'a Frame<'a>,
+    pub(super) rng: Random,
+}
+
+impl<'a> Study<'a> {
+    pub(super) fn new(frame: &'a Frame<'a>, seed: u32) -> Self {
+        Self {
+            frame,
+            rng: Random::new(seed),
+        }
+    }
+
+    pub(super) fn noise(&mut self, scale: usize, octaves: usize, falloff: f64, stretch: f64) -> Option<Field<'a>> {
+        let frame = self.frame;
+        let mut layers = Vec::with_capacity(octaves);
+        for i in 0..octaves {
+            let rows = scale << i;
+            let cols = ((rows as f64 * 16.0 / 9.0 / stretch).round_ties_even() as usize).max(2);
+            let mut grid = Vec::new();
+            grid.try_reserve_exact(rows * cols).ok()?;
+            for _ in 0..rows {
+                frame.check()?;
+                grid.extend((0..cols).map(|_| self.rng.normal()));
+            }
+            let x = Axis::new(frame, cols, frame.width, frame.full_width)?;
+            let y = Axis::new(frame, rows, frame.height, frame.full_height)?;
+            layers.push(Octave {
+                amplitude: falloff.powi(i as i32) as f32,
+                grid,
+                cols,
+                cache: vec![0.0; frame.width * y.taps],
+                indices: vec![usize::MAX; y.taps],
+                x,
+                y,
+            });
+        }
+        Some(Field {
+            frame,
+            layers,
+            line: vec![0.0; frame.width],
+        })
+    }
+
+    pub(super) fn profile(&mut self, scale: usize, octaves: usize, falloff: f64) -> Option<Vec<f32>> {
+        self.profile_at(scale, octaves, falloff, self.frame.width, self.frame.full_width)
+    }
+
+    pub(super) fn profile_at(
+        &mut self,
+        scale: usize,
+        octaves: usize,
+        falloff: f64,
+        width: usize,
+        extent: f32,
+    ) -> Option<Vec<f32>> {
+        let mut sum = vec![0.0; width];
+        let mut line = vec![0.0; width];
+        for i in 0..octaves {
+            self.frame.check()?;
+            let cols = scale << i;
+            let grid: Vec<_> = (0..cols).map(|_| self.rng.normal()).collect();
+            Axis::new(self.frame, cols, width, extent)?.sample(&grid, &mut line);
+            add(&mut sum, &line, falloff.powi(i as i32) as f32);
+        }
+        Some(sum)
+    }
+}
+
+pub(super) struct Field<'a> {
+    frame: &'a Frame<'a>,
+    layers: Vec<Octave>,
+    line: Vec<f32>,
+}
+
+impl Field<'_> {
+    pub(super) fn row(&mut self, row: usize) -> Option<&[f32]> {
+        self.line.fill(0.0);
+        for layer in &mut self.layers {
+            layer.accumulate(self.frame, row, &mut self.line)?;
+        }
+        Some(&self.line)
+    }
+}
+
+fn add(sum: &mut [f32], line: &[f32], amplitude: f32) {
+    for (s, &x) in sum.iter_mut().zip(line) {
+        *s += x * amplitude;
+    }
+}
+
+struct Octave {
+    amplitude: f32,
+    grid: Vec<f32>,
+    cols: usize,
+    x: Axis,
+    y: Axis,
+    cache: Vec<f32>,
+    indices: Vec<usize>,
+}
+
+impl Octave {
+    fn accumulate(&mut self, frame: &Frame<'_>, row: usize, sum: &mut [f32]) -> Option<()> {
+        let offset = self.y.taps * row;
+        let weights = &self.y.weights[offset..offset + self.y.taps];
+        for (i, &weight) in weights.iter().enumerate() {
+            let index = self.y.starts[row] + i;
+            let slot = index % self.y.taps;
+            let first = slot * sum.len();
+            let line = &mut self.cache[first..first + sum.len()];
+            if self.indices[slot] != index {
+                frame.check()?;
+                let start = index * self.cols;
+                self.x.sample(&self.grid[start..start + self.cols], line);
+                self.indices[slot] = index;
+            }
+            add(sum, line, self.amplitude * weight);
+        }
+        Some(())
+    }
+}
+
+struct Axis {
+    taps: usize,
+    starts: Vec<usize>,
+    weights: Vec<f32>,
+}
+
+impl Axis {
+    fn new(frame: &Frame<'_>, samples: usize, length: usize, extent: f32) -> Option<Self> {
+        let spacing = samples as f64 / f64::from(extent);
+        let footprint = spacing.max(1.0);
+        let taps = ((4.0 * footprint).ceil() as usize).min(samples);
+        let inset = (f64::from(extent) - length as f64) * 0.5;
+        let mut starts = Vec::with_capacity(length);
+        let mut weights = Vec::with_capacity(length * taps);
+        for i in 0..length {
+            if i % 1024 == 0 {
+                frame.check()?;
+            }
+            let center = (inset + i as f64 + 0.5) * spacing;
+            let start = ((center - 2.0 * footprint + 0.5) as usize).min(samples - taps);
+            starts.push(start);
+            let kernel = |n: usize| cubic((n as f64 + 0.5 - center) / footprint);
+            let total: f64 = (start..start + taps).map(kernel).sum();
+            weights.extend((start..start + taps).map(|n| (kernel(n) / total) as f32));
+        }
+        Some(Self { taps, starts, weights })
+    }
+
+    fn sample(&self, grid: &[f32], line: &mut [f32]) {
+        let points = line.iter_mut().zip(&self.starts);
+        if self.taps == 4 {
+            for ((value, &start), w) in points.zip(self.weights.as_chunks::<4>().0) {
+                let p = &grid[start..start + 4];
+                *value = p[0] * w[0] + p[1] * w[1] + p[2] * w[2] + p[3] * w[3];
+            }
+        } else {
+            for ((value, &start), w) in points.zip(self.weights.chunks_exact(self.taps)) {
+                *value = grid[start..start + self.taps].iter().zip(w).map(|(p, w)| p * w).sum();
+            }
+        }
+    }
+}
+
+fn cubic(x: f64) -> f64 {
+    let x = x.abs();
+    if x < 1.0 {
+        (1.5 * x - 2.5) * x * x + 1.0
+    } else if x < 2.0 {
+        ((-0.5 * x + 2.5) * x - 4.0) * x + 2.0
+    } else {
+        0.0
+    }
+}

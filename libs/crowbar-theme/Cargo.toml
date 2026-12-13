@@ -15,6 +15,7 @@ serde_json = { workspace = true }
 [features]
 test-support = []
 images = ["dep:image"]
+procedural = []
 validation = ["images", "dep:semver"]
 
 [dependencies.image]
