@@ -45,3 +45,20 @@ fn pressure_keeps_the_light_and_dark_folds_of_the_authored_center_band() {
         ],
     );
 }
+
+#[test]
+fn frostline_traces_ice_and_frost_over_beveled_slate_shelves() {
+    check_landmarks(
+        "frostline.webp",
+        2560,
+        16,
+        &[
+            (384, 720, [21, 37, 55]),
+            (1005, 720, [73, 215, 232]),
+            (1174, 720, [111, 219, 233]),
+            (1317, 720, [24, 38, 48]),
+            (1551, 720, [73, 215, 232]),
+            (1920, 720, [9, 28, 49]),
+        ],
+    );
+}

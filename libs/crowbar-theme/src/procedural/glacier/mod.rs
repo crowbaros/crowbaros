@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod frostline;
 mod pressure;
 
 use super::{
@@ -15,6 +16,7 @@ const HEIGHT: f32 = 1440.0;
 pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
         "pressure.webp" => Some(pressure::paint),
+        "frostline.webp" => Some(frostline::paint),
         _ => None,
     }
 }
@@ -50,4 +52,24 @@ fn glow(x: f32, y: f32, cx: f32, cy: f32, rx: f32, ry: f32) -> f32 {
 
 fn finish(color: Rgb, rng: &mut Random) -> [u8; 4] {
     (color + rgb(1, 1, 1) * (rng.normal() * 1.28)).pixel(0.0)
+}
+
+fn soften(frame: &Frame<'_>, pixels: &mut [[u8; 4]], radius: f32) -> Option<()> {
+    let mut mask = frame.plane(0)?;
+    for channel in 0..3 {
+        for (line, values) in pixels.chunks_exact(frame.width).zip(mask.chunks_exact_mut(frame.width)) {
+            frame.check()?;
+            for (pixel, value) in line.iter().zip(values) {
+                *value = pixel[channel];
+            }
+        }
+        super::bloom::bloom(frame, &mut mask, radius / HEIGHT)?;
+        for (line, values) in pixels.chunks_exact_mut(frame.width).zip(mask.chunks_exact(frame.width)) {
+            frame.check()?;
+            for (pixel, &value) in line.iter_mut().zip(values) {
+                pixel[channel] = value;
+            }
+        }
+    }
+    Some(())
 }
