@@ -144,6 +144,24 @@ fn main() -> std::process::ExitCode {
 mod tests {
     use super::app::{readable_pdf_text, rotated_pixels};
     use super::*;
+    #[gpui::test]
+    #[ignore = "peer for the saved appearance journey"]
+    fn appearance_journey_viewer(cx: &mut gpui::TestAppContext) {
+        use std::io::Write;
+        let (_, mut driver) = crowbar_theme::saved_appearance_fixtures::journey_account().unwrap();
+        cx.update(crowbar_ui::with_user_theme(bootstrap_component_app));
+        let (viewer, cx) = cx.add_window_view(|window, cx| Viewer::new(None, window, cx));
+        cx.run_until_parked();
+        let active = crowbar_ui::load_user_active_theme();
+        let palette = cx.update(|_, cx| viewer.read(cx).palette);
+        assert_eq!(palette, UiPalette::from_active(&active));
+        let report = serde_json::json!({
+            "theme_id": active.theme_id, "background": active.background,
+            "accent": crowbar_theme::hex(palette.accent), "canvas": crowbar_theme::hex(palette.canvas),
+        });
+        writeln!(driver, "{report}").unwrap();
+    }
+
     #[test]
     fn pdf_routing_uses_contents_when_the_name_has_no_pdf_suffix() {
         let dir = tempfile::tempdir().unwrap();

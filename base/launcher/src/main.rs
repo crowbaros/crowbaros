@@ -833,7 +833,7 @@ mod tests {
         }
     }
 
-    struct FakeRunner {
+    pub(super) struct FakeRunner {
         launched: Vec<RecordedCommand>,
         powered: Vec<PowerAct>,
         outputs_ran: Vec<RecordedCommand>,
@@ -842,7 +842,7 @@ mod tests {
     }
 
     impl FakeRunner {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             Self {
                 launched: Vec::new(),
                 powered: Vec::new(),

@@ -451,6 +451,112 @@ mod tests {
         assert_eq!(store.display_appearance().unwrap(), saved);
     }
 
+    fn save_harbor_and_switches(
+        paths: AppearancePaths,
+        cx: &mut TestAppContext,
+        mut saved: impl FnMut(u64),
+        switch: impl FnOnce(),
+    ) {
+        let dir = tempfile::tempdir().unwrap();
+        let (_, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let harbor = store.get_theme("harbor").unwrap();
+        assert!(store.saved_appearance().unwrap().is_none());
+        cx.update(crate::bind_settings_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end down right");
+        let held = store.lock_appearance().unwrap();
+        cx.simulate_keystrokes("ctrl-s");
+        drop(held);
+        let assert_retry = |cx: &mut VisualTestContext| {
+            cx.update(|_, cx| {
+                let page = &view.read(cx).pages.appearance;
+                assert!(page.dirty() && page.error().is_some());
+            });
+        };
+        assert_retry(cx);
+        focused_radio(cx, "Wallpaper: harbor-west.png");
+        assert!(store.saved_appearance().unwrap().is_none());
+        let mut picture = None;
+        for (revision, toggle, studio) in [
+            (1, None, false),
+            (2, Some("Reduced motion preference"), false),
+            (3, Some("Studio Mode"), true),
+            (4, Some("Studio Mode"), false),
+        ] {
+            if let Some(name) = toggle {
+                click_control(cx, Role::Switch, name);
+            }
+            cx.simulate_keystrokes("ctrl-s");
+            cx.update(|_, cx| assert!(view.read(cx).pages.appearance.error().is_none()));
+            let current = store.saved_appearance().unwrap().unwrap();
+            assert_eq!(current.revision(), revision);
+            assert!(current.matches_theme(&harbor));
+            assert_eq!(current.colors(), &harbor.colors);
+            assert_eq!(current.preferences().reduced_motion, revision == 1);
+            assert_eq!(current.preferences().studio, studio);
+            assert_eq!(current.identity(&store).selected_background(), Some("harbor-west.png"));
+            let info = current.wallpaper_info().unwrap();
+            assert_eq!(picture.get_or_insert_with(|| info.clone()), info);
+            let tree = assert_window_tree(cx);
+            for label in ["Theme: Harbor", "Wallpaper: harbor-west.png"] {
+                assert_eq!(
+                    tree.find(Role::RadioButton, label).unwrap().toggled,
+                    Some(Toggled::True)
+                );
+            }
+            saved(revision);
+        }
+        click_control(cx, Role::RadioButton, "Theme: Harbor");
+        cx.simulate_keystrokes("home right");
+        focused_radio(cx, "Theme: Nullkeel Light");
+        switch();
+        cx.simulate_keystrokes("ctrl-s");
+        assert_retry(cx);
+        focused_radio(cx, "Theme: Nullkeel Light");
+        let current = store.saved_appearance().unwrap().unwrap();
+        assert_eq!(current.theme_id(), "nord");
+        assert_eq!(current.revision(), 5);
+    }
+
+    #[gpui::test]
+    fn a_personal_second_picture_survives_a_motion_save_and_both_studio_toggles(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let paths = AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("themes"));
+        super::add_harbor(&paths);
+        save_harbor_and_switches(
+            paths.clone(),
+            cx,
+            |_| {},
+            || {
+                crowbar_actions::appearance::apply_theme(&paths, "nord", None).unwrap();
+            },
+        );
+    }
+
+    #[gpui::test]
+    #[ignore = "peer for the saved appearance journey"]
+    fn appearance_journey_settings(cx: &mut TestAppContext) {
+        use std::io::{Read, Write};
+        let (_, mut driver) = crowbar_theme::saved_appearance_fixtures::journey_account().unwrap();
+        let paths = AppearancePaths::for_user().unwrap();
+        let mut draft = driver.try_clone().unwrap();
+        save_harbor_and_switches(
+            paths,
+            cx,
+            |revision| {
+                writeln!(driver, "{revision}").unwrap();
+                driver.read_exact(&mut [0]).unwrap();
+            },
+            || {
+                writeln!(draft, "draft").unwrap();
+                draft.read_exact(&mut [0]).unwrap();
+            },
+        );
+    }
+
     #[gpui::test]
     fn browsing_more_themes_is_read_only_and_studio_mode_exposes_the_underlying_choice(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();

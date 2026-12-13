@@ -1,0 +1,294 @@
+# SPDX-License-Identifier: MIT
+
+import hashlib
+import json
+import os
+from contextlib import contextmanager
+from pathlib import Path
+import resource
+import signal
+import socket
+import struct
+import subprocess
+import tempfile
+import time
+import zlib
+
+
+ROOT = Path(__file__).resolve().parents[5]
+PEERS = {
+    "launcher": ("crowbar-launcher", "trials::connections"),
+    "shell": ("crowbaros-shell", "theme_catalog::tests"),
+    "settings": ("crowbaros-studio-settings", "tree_tests::tests"),
+    "viewer": ("crowbaros-viewer", "tests"),
+    "editor": ("crowbar-launcher", "trials::connections"),
+}
+
+
+def binaries():
+    result = {}
+    for command, packages in [
+        (["test", "--no-run"], sorted({name for name, _ in PEERS.values()})),
+        (["build"], ["crowbar-cli", "crowbaros-theme-studio"]),
+    ]:
+        args = ["cargo", *command, "--locked", "--all-features", "--bins", "--message-format=json-render-diagnostics"]
+        for package in packages:
+            args.extend(["-p", package])
+        for line in subprocess.check_output(args, cwd=ROOT).splitlines():
+            item = json.loads(line)
+            if item.get("executable") and item["target"]["kind"] == ["bin"]:
+                result[item["target"]["name"]] = item["executable"]
+    return result
+
+
+def picture(path, red, green, blue):
+    def chunk(kind, data):
+        return struct.pack(">I", len(data)) + kind + data + struct.pack(">I", zlib.crc32(kind + data))
+
+    header = struct.pack(">IIBBBBB", 3, 2, 8, 2, 0, 0, 0)
+    rows = (b"\0" + bytes([red, green, blue]) * 3) * 2
+    png = chunk(b"IHDR", header) + chunk(b"IDAT", zlib.compress(rows)) + chunk(b"IEND", b"")
+    path.write_bytes(b"\x89PNG\r\n\x1a\n" + png)
+    return hashlib.sha256(bytes([blue, green, red, 255]) * 6).hexdigest()
+
+
+def inventory(root):
+    def stamp(path):
+        info = path.stat()
+        digest = hashlib.sha256(path.read_bytes()).digest() if path.is_file() else None
+        return info.st_mode, info.st_mtime_ns, digest
+
+    return {p.relative_to(root): stamp(p) for p in root.rglob("*")}
+
+
+class Account:
+    def __init__(self, root, programs, listener):
+        self.root = root
+        self.programs = programs
+        self.listener = listener
+        self.home = root / "home"
+        self.config = self.home / ".config"
+        self.config.mkdir(parents=True)
+        self.env = {
+            "HOME": str(self.home),
+            "PATH": os.defpath,
+            "XDG_CONFIG_HOME": str(self.config),
+            "XDG_RUNTIME_DIR": str(root),
+            "DBUS_SESSION_BUS_ADDRESS": f"unix:path={root}/absent",
+            "CROWBAR_LAUNCH_SOCKET": str(root / "person"),
+        }
+        listener.bind(str(root / "driver"))
+        listener.settimeout(15)
+        listener.listen()
+
+    def run(self, program, *args, data=None, error=None):
+        env = self.env.copy()
+        if data is not None:
+            env["CROWBAR_THREAD_ID"] = "appearance-fixture"
+        result = subprocess.run(
+            [self.programs[program], *args], cwd=self.root, env=env, timeout=35,
+            capture_output=True, input=data, text=True,
+        )
+        if error:
+            assert result.returncode != 0 and json.loads(result.stderr)["error"]["kind"] == error
+        else:
+            assert result.returncode == 0, result.stderr
+        return result.stdout
+
+    def cli(self, *args):
+        return json.loads(self.run("crowbar", *args, "--json"))
+
+    @contextmanager
+    def peer(self, role):
+        program, module = PEERS[role]
+        name = f"{module}::appearance_journey_{role}"
+        args = [self.programs[program], "--ignored", "--exact", name, "--nocapture"]
+        with subprocess.Popen(args, cwd=self.root, env=self.env, stdout=subprocess.DEVNULL) as child:
+            try:
+                connection, _ = self.listener.accept()
+                with connection, connection.makefile("rwb", buffering=0) as stream:
+                    connection.settimeout(15 if role == "shell" else 35)
+                    yield stream
+                    if role in ("settings", "viewer"):
+                        assert child.wait(timeout=15) == 0
+                    else:
+                        assert child.poll() is None
+                        child.kill()
+                        assert child.wait(timeout=15) == -signal.SIGKILL
+            finally:
+                if child.poll() is None:
+                    child.kill()
+
+    @contextmanager
+    def desktop(self):
+        for name in ["shell", "person"]:
+            (self.root / name).unlink(missing_ok=True)
+        with self.peer("launcher") as launcher:
+            assert launcher.readline() == b"ready\n"
+            with self.peer("shell") as shell:
+                yield shell
+
+    def create_theme(self):
+        picture(self.root / "harbor-east.png", 21, 185, 107)
+        self.west = picture(self.root / "harbor-west.png", 191, 90, 130)
+        args = ["--extract", "harbor-east.png", "Harbor", "dark", "harbor-west.png"]
+        assert self.run("crowbaros-theme-studio", *args).strip() == "Saved harbor"
+        theme = self.config / "crowbaros/themes/harbor/theme.json"
+        self.colors = json.loads(theme.read_text())["colors"]
+        assert self.cli("appearance", "get")["revision"] == 0
+        print("Theme Studio saved Harbor with two pictures before the first appearance revision.")
+
+    def interrupt_first_save(self):
+        def limit_writer():
+            signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
+            resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+            resource.setrlimit(resource.RLIMIT_FSIZE, (128, 128))
+
+        writer = subprocess.run(
+            [self.programs["crowbar"], "theme", "apply", "harbor", "harbor-west.png", "--json"],
+            cwd=self.root, env=self.env, capture_output=True, timeout=15, preexec_fn=limit_writer,
+        )
+        assert writer.returncode == -signal.SIGXFSZ
+        folder = self.config / "crowbaros"
+        assert not (folder / "appearance").exists()
+        assert any(p.stat().st_size == 128 for p in folder.glob(".appearance-*/*"))
+        assert self.cli("appearance", "history")["entries"] == []
+        print("The first writer stopped inside its private staging directory. No history was published.")
+
+    def saved(self, shell, revision, theme, before=None):
+        desktop = json.loads(shell.readline())
+        if before is not None:
+            assert time.monotonic() < before, "Desktop restored too late to distinguish cancellation from expiry"
+        assert not desktop["trial"]
+        active = desktop["active"]
+        current = self.cli("appearance", "get")
+        assert "trial" not in current
+        assert current["revision"] == desktop["revision"] == revision
+        assert current["theme_id"] == active["theme_id"] == theme
+        assert current["reduced_motion"] == desktop["motion"] == (revision <= 1)
+        assert current["studio"] == active["studio"] == (revision == 3)
+        assert current["background"] == active["background"]
+        assert current["background_revision"] == active.get("background_revision")
+        assert not active["background_path"]
+        colors = active["colors"]
+        if theme == "harbor":
+            assert current["personal_theme"] and current["selected_background"] == "harbor-west.png"
+            assert current["wallpaper_revision"] == current["background_revision"]
+            assert desktop["pixels"] == self.west
+            assert (colors == self.colors) == (not current["studio"])
+        with self.peer("viewer") as viewer:
+            view = json.loads(viewer.readline())
+            assert view == {
+                "theme_id": theme, "background": current["background"],
+                "accent": colors["accent"], "canvas": colors["canvas"],
+            }
+        if revision:
+            foot = (self.config / "foot/theme.ini").read_text()
+            assert f"(theme: {theme})" in foot
+            assert f"background={colors['canvas'][1:]}" in foot
+            ghostty = (self.config / "crowbaros/ghostty.conf").read_text()
+            assert f"background = {colors['canvas']}" in ghostty
+        return current
+
+    def previews(self, shell, committed):
+        self.before_preview = inventory(self.home)
+        history = self.cli("appearance", "history")
+        for owner in ["command", "editor"]:
+            started = time.monotonic()
+            if owner == "command":
+                receipt = self.cli("theme", "preview", "nullkeel-light")
+                deadline = started + receipt["expires_in_seconds"] - 1
+                self.assert_preview(shell, committed, receipt)
+                canceled = self.cli("theme", "cancel", receipt["trial_id"])
+                assert canceled["revision"] == committed["revision"]
+                assert self.cli("appearance", "get") == committed
+            else:
+                with self.peer("editor") as editor:
+                    receipt = json.loads(editor.readline())
+                    deadline = started + receipt["expires_in_seconds"] - 1
+                    self.assert_preview(shell, committed, None)
+            assert self.saved(shell, 4, "harbor", before=deadline) == committed
+            assert self.cli("appearance", "history") == history
+            assert inventory(self.home) == self.before_preview
+        print("Cancel and editor SIGKILL restored Harbor before expiry without changing account files or history.")
+
+    def assert_preview(self, shell, committed, receipt):
+        preview = json.loads(shell.readline())
+        assert preview["trial"] and preview["active"]["theme_id"] == "nullkeel-light"
+        assert preview["revision"] == committed["revision"]
+        current = self.cli("appearance", "get")
+        if receipt is not None:
+            trial = current.pop("trial")
+            assert trial["trial_id"] == receipt["trial_id"]
+            assert trial["theme_id"] == receipt["theme_id"] == "nullkeel-light"
+            assert trial["base_revision"] == receipt["base_revision"] == committed["revision"]
+        assert current == committed
+        assert inventory(self.home) == self.before_preview
+
+    def agent_undo(self):
+        raw = self.run("crowbar", "describe")
+        assert len(raw.encode()) <= 256 * 1024
+        actions = {(a["thing"], a["act"]): a for a in json.loads(raw)["actions"]}
+
+        def invoke(key, arguments, mutates):
+            action = actions[key]
+            assert action["mutates"] == mutates and not action["needs_root"]
+            assert arguments.keys() <= action["input_schema"]["properties"].keys()
+            result = self.run("crowbar", *key, "--json", "--input", "-", data=json.dumps(arguments))
+            return json.loads(result)
+
+        current = invoke(("appearance", "get"), {}, False)
+        assert current["theme_id"] == "nord" and current["revision"] == 5
+        undo = invoke(("theme", "undo"), {"revision": 5, "expected_revision": 5}, True)
+        assert undo["status"] == "applied" and undo["theme_id"] == "harbor"
+        entries = self.cli("appearance", "history")["entries"]
+        assert [e["revision"] for e in entries] == [6, 5, 4, 3, 2, 1]
+        assert entries[0]["source"] == "undo" and entries[0]["from_agent"]
+        assert entries[1]["source"] == "theme" and not entries[1]["from_agent"]
+        assert entries[4]["fields"] == ["reduced-motion"]
+        assert "appearance-fixture" not in json.dumps(entries)
+
+    def exercise(self):
+        self.create_theme()
+        self.interrupt_first_save()
+        with self.desktop() as shell:
+            self.saved(shell, 0, "nullkeel-dark")
+            with self.peer("settings") as settings:
+                for revision in range(1, 5):
+                    assert int(settings.readline()) == revision
+                    current = self.saved(shell, revision, "harbor")
+                    settings.write(b"+")
+                print("Settings retried a blocked first save. Shell, frame commands, Viewer and terminal agreed through motion and Studio Mode.")
+                assert settings.readline() == b"draft\n"
+                self.previews(shell, current)
+                self.run("crowbar", "theme", "apply", "missing-design", "--json", error="invalid-input")
+                assert self.cli("appearance", "get") == current
+                assert self.cli("theme", "apply", "nord")["revision"] == 5
+                self.saved(shell, 5, "nord")
+                settings.write(b"+")
+            self.agent_undo()
+            restored = self.saved(shell, 6, "harbor")
+            assert restored == {**current, "revision": 6}
+            print("The stale Settings draft could not overwrite Nord. The discovered Agent actions queried and undid that switch.")
+        palette = self.config / "foot/theme.ini"
+        expected = palette.read_bytes()
+        palette.unlink()
+        with self.desktop() as shell:
+            assert self.saved(shell, 6, "harbor") == restored
+            assert palette.read_bytes() == expected
+        reset = self.cli("appearance", "reset")
+        assert reset["revision"] == 7 and reset["theme_id"] == "nullkeel-dark"
+        assert reset["automation_paused"] and not reset["reduced_motion"]
+        print("Restart restored the missing Foot palette. Offline recovery retained the motion preference.")
+
+
+def main():
+    if not __debug__:
+        raise SystemExit("Run without Python optimization so assertions are checked.")
+    programs = binaries()
+    with tempfile.TemporaryDirectory(prefix="appearance-") as folder, socket.socket(socket.AF_UNIX) as listener:
+        Account(Path(folder), programs, listener).exercise()
+
+
+if __name__ == "__main__":
+    main()

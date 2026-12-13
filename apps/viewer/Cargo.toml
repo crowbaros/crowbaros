@@ -23,6 +23,8 @@ crowbar-ui = { path = "../../libs/crowbar-ui", features = ["gpui-component"] }
 crowbar-theme = { path = "../../libs/crowbar-theme" }
 
 [dev-dependencies]
+crowbar-theme = { path = "../../libs/crowbar-theme", features = ["test-support"] }
+gpui = { workspace = true, features = ["test-support"] }
 rustix = { workspace = true, features = ["fs"] }
 
 [package.metadata.cargo-machete]
