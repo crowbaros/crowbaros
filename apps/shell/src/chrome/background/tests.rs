@@ -139,10 +139,14 @@ fn mixed_scales_keep_the_exact_mode_when_the_configured_viewport_rounds(cx: &mut
     window
         .update(cx, |background, window, _| {
             assert_eq!(
-                window.viewport_size().to_device_pixels(window.scale_factor()),
+                window.bounds().size.to_device_pixels(window.scale_factor()),
                 pixels(2561, 1440)
             );
             assert_eq!(background.physical_size, pixels(2560, 1440));
+            assert_eq!(
+                window.viewport_size().to_device_pixels(window.scale_factor()),
+                background.physical_size
+            );
         })
         .unwrap();
     cx.read(|cx| {
@@ -216,4 +220,162 @@ fn duplicate_and_invalid_outputs_never_get_extra_layers_or_disturb_the_lock(cx: 
     cx.simulate_display_geometry_change(second, bounds, None);
     assert_eq!(backgrounds(cx), initial);
     assert!(cx.read(|cx| cx.windows().contains(&lock)));
+}
+
+fn ember_events(file: &str, revision: &str) -> (crate::Event, crate::Event) {
+    use crate::{Event, theme::ThemeCatalog, wallpaper::CustomWallpaper};
+    use crowbar_protocol::launcher::OriginalArtwork;
+    use crowbar_theme::{
+        ActiveTheme,
+        wallpaper::{Info, Origin},
+    };
+    let mut active = ActiveTheme::fallback();
+    active.theme_id = "ember".into();
+    active.background = Some(file.into());
+    active.background_revision = Some(revision.into());
+    (
+        Event::Themes(ThemeCatalog {
+            active,
+            themes: Vec::new(),
+            shipped_backgrounds: Vec::new(),
+            original_family: Some("ember".into()),
+        }),
+        Event::Wallpaper(Some(CustomWallpaper {
+            info: Info {
+                revision: revision.into(),
+                width: 1,
+                height: 1,
+                origin: Origin::Bundled,
+            },
+            original: Some(OriginalArtwork {
+                family: "ember".into(),
+                theme_id: "ember".into(),
+                file: file.into(),
+            }),
+            rgba: vec![10, 15, 30, 255],
+        })),
+    )
+}
+
+#[gpui::test]
+fn the_wallpaper_layers_wait_for_matching_data_then_paint_once_per_native_size(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, handle_events, wallpaper::native::Native};
+    use gpui::AppContext;
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| m.native = Native::default());
+    let first = DisplayId::new(1);
+    let second = DisplayId::new(12);
+    let wide = pixels(112, 48);
+    let tall = pixels(45, 80);
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(64.), px(36.)));
+    cx.simulate_display_added(second, None);
+    cx.simulate_display_geometry_change(first, bounds, Some(wide));
+    cx.simulate_display_geometry_change(second, bounds, Some(tall));
+    cx.update(|cx| open_backgrounds(&model, cx));
+    let layers = backgrounds(cx);
+    for layer in layers.values() {
+        cx.simulate_window_resize((*layer).into(), bounds.size);
+    }
+    let (theme, picture) = ember_events("lava-glass.webp", &"a1".repeat(16));
+    cx.update(|cx| handle_events(&model, vec![picture], cx));
+    cx.run_until_parked();
+    let fallback = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
+    assert_eq!(fallback.size(0), pixels(1, 1));
+    assert!(model.read_with(cx, |m, _| m.native.image(wide).is_none()));
+    cx.update(|cx| handle_events(&model, vec![theme], cx));
+    assert!(model.read_with(cx, |m, _| m.native.image(wide).is_none()));
+    cx.run_until_parked();
+    let image = |cx: &TestAppContext, size| model.read_with(cx, |m, _| m.native.image(size));
+    let landscape = image(cx, wide).unwrap();
+    let portrait = image(cx, tall).unwrap();
+    for (display, expected) in [(first, &landscape), (second, &portrait)] {
+        cx.update_window(layers[&display].into(), |_, window, cx| {
+            window.refresh();
+            window.draw(cx).clear(cx);
+            assert!(window.has_image_atlas_entry(expected));
+        })
+        .unwrap();
+    }
+    cx.run_until_parked();
+    let wakes = cx.frame_wake_count(layers[&first].into());
+    cx.simulate_display_geometry_change(second, bounds, Some(wide));
+    cx.executor().advance_clock(Duration::from_secs(30));
+    cx.run_until_parked();
+    assert_eq!(cx.frame_wake_count(layers[&first].into()), wakes);
+    assert!(image(cx, tall).is_none());
+    assert!(std::sync::Arc::ptr_eq(&image(cx, wide).unwrap(), &landscape));
+    let mut preferences = model.read_with(cx, |m, _| m.preferences.clone());
+    preferences.studio = true;
+    cx.update(|cx| apply_appearance(&model, Some(preferences.clone()), cx));
+    assert!(image(cx, wide).is_none());
+    cx.update_window(layers[&first].into(), |_, window, _| {
+        assert!(!window.has_image_atlas_entry(&landscape));
+    })
+    .unwrap();
+    preferences.studio = false;
+    cx.update(|cx| apply_appearance(&model, Some(preferences), cx));
+    cx.run_until_parked();
+    assert!(image(cx, wide).is_some());
+    let (theme, picture) = ember_events("open-vein.webp", &"b2".repeat(16));
+    cx.update(|cx| handle_events(&model, vec![theme], cx));
+    cx.run_until_parked();
+    assert!(image(cx, wide).is_none());
+    cx.update(|cx| handle_events(&model, vec![picture], cx));
+    cx.simulate_display_removed(first);
+    cx.simulate_display_removed(second);
+    cx.run_until_parked();
+    assert!(image(cx, wide).is_none());
+    cx.simulate_display_added(second, None);
+    cx.simulate_display_geometry_change(second, bounds, Some(tall));
+    cx.run_until_parked();
+    assert_eq!(image(cx, tall).unwrap().size(0), tall);
+}
+
+#[gpui::test]
+fn a_same_id_override_cannot_resume_the_original_after_studio_mode(cx: &mut TestAppContext) {
+    use crate::{Event, handle_events, wallpaper::native::Native};
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| m.native = Native::default());
+    let screen = pixels(64, 36);
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(64.), px(36.)));
+    cx.simulate_display_geometry_change(DisplayId::new(1), bounds, Some(screen));
+    cx.update(|cx| open_backgrounds(&model, cx));
+    let (Event::Themes(mut catalog), picture) = ember_events("lava-glass.webp", &"a1".repeat(16)) else {
+        unreachable!()
+    };
+    cx.update(|cx| handle_events(&model, vec![Event::Themes(catalog.clone()), picture], cx));
+    cx.run_until_parked();
+    let has_frame = |cx: &TestAppContext| model.read_with(cx, |m, _| m.native.image(screen).is_some());
+    assert!(has_frame(cx));
+    catalog.original_family = None;
+    for studio in [true, false] {
+        catalog.active.studio = studio;
+        cx.update(|cx| handle_events(&model, vec![Event::Themes(catalog.clone())], cx));
+        cx.run_until_parked();
+        assert!(!has_frame(cx));
+    }
+    assert!(model.read_with(cx, |m, _| m.wallpaper.is_some()));
+}
+
+#[gpui::test]
+fn a_studio_theme_hides_the_fallback_before_preferences_arrive(cx: &mut TestAppContext) {
+    use crate::{Event, handle_events};
+    use gpui::AppContext;
+    let model = test_model(LauncherClient::default(), cx);
+    cx.update(|cx| open_backgrounds(&model, cx));
+    let layer = backgrounds(cx)[&DisplayId::new(1)];
+    cx.simulate_window_resize(layer.into(), size(px(64.), px(36.)));
+    let (Event::Themes(mut catalog), picture) = ember_events("open-vein.webp", &"a1".repeat(16)) else {
+        unreachable!()
+    };
+    catalog.active.studio = true;
+    cx.update(|cx| handle_events(&model, vec![Event::Themes(catalog), picture], cx));
+    cx.run_until_parked();
+    let fallback = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
+    cx.update_window(layer.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        assert!(!window.has_image_atlas_entry(&fallback));
+    })
+    .unwrap();
 }

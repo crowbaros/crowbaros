@@ -778,6 +778,47 @@ The [desktop acceptance record](../../docs/development/void-desktop-smoke-2026-1
 covers the desktop as it was on that date. Accessibility and input methods are
 not established yet.
 
+## Native wallpapers
+
+Choose an original in the theme switcher with Studio Mode off. The
+launcher supplies the ordinary bounded picture and, for a verified
+system original, its theme ID, family and filename. The shell waits for
+the same family, theme, filename and revision in the active selection. A
+[built-in painter](../../libs/crowbar-theme/README.md#procedural-wallpaper)
+then draws the centered crop at the display's physical dimensions.
+Personal pictures, local overrides, unmarked pixels and artwork with no
+painter keep their ordinary rendering. Studio Mode hides both frames.
+
+- The [worker](src/wallpaper/native.rs) runs one job at a time, including
+  cache I/O and conversion for GPUI. It keeps at most four distinct
+  targets and 256 MiB of native RGBA frames for the current artwork.
+  Equal sizes share one result. An extra display outside either budget
+  continues showing the fallback.
+- Each render allows up to 16,384 pixels per edge, 33,554,432 pixels in
+  total and a 384 MiB working budget including the result. A layer also
+  needs an exact backing size within the GPU texture limit. The display
+  surfaces, GPU textures and ordinary fallback are separate from the
+  worker's memory budget.
+- Changing the picture, entering Studio Mode or losing a target cancels
+  obsolete work. A late result cannot replace a newer selection. A failed
+  draw leaves the fallback in place without an idle retry loop. Only the
+  layers awaiting that size need a redraw when a frame arrives.
+
+The [cache](src/wallpaper/native/cache.rs) lives in the shell account's
+`$XDG_CACHE_HOME/crowbaros-shell/originals` or
+`$HOME/.cache/crowbaros-shell/originals`. Its four slots each hold up to
+128 MiB plus a 32-byte key and a 32-byte checksum. A writer uses at most
+one more slot's worth of temporary space and replaces the earliest
+written entry when full. The key covers the cache format,
+`crowbar_theme::procedural::RENDER_VERSION`, family, filename and both
+physical dimensions. Unreadable or corrupt entries are misses. A busy
+or unwritable cache still allows an uncached render.
+
+Run `cargo test --locked --all-features -p crowbaros-shell wallpaper`
+for the worker, cache and wallpaper transfers. The GPUI tests under
+`chrome::background::tests` exercise display changes, fractional rounding,
+Studio Mode, delayed updates, image eviction and idle frame requests.
+
 ## Licensing
 
 Native source is MIT. Manrope and IBM Plex Mono retain their OFL notices in

@@ -73,8 +73,18 @@ a regular file owned by the person with one link, and validates dimensions
 and the exact length before reading pixels. A wallpaper is at most 4096 pixels
 on either side and 4,194,304 pixels total. The shared format is in
 [`crowbar-theme`](../../libs/crowbar-theme/src/wallpaper.rs); the data response
-is base64 so the request protocol remains one JSON line. Neither the shell
-nor the launcher decodes an image file or accepts a caller-supplied path.
+is base64 so the request protocol remains one JSON line. Neither endpoint
+accepts a caller-supplied path for these requests.
+
+On a bundled data transfer, the launcher checks the active revision and
+the selected file in the installed original collection. Only a matching
+system picture is decoded for comparison with the normalized RGBA pixels.
+If dimensions and bytes agree, the optional `original` field names the
+theme, family and file. Missing or overridden originals still get the
+bounded picture. The shell can [draw that study locally](../../apps/shell/README.md#native-wallpapers)
+without a decoder or personal path. Header polling skips this comparison.
+The `themes` reply also reports `original_family` from the current catalog
+without decoding artwork. A same-ID override clears that field.
 
 `launcher_entries` gives the shell the person's launcher entries and the
 icons launcher entries name.

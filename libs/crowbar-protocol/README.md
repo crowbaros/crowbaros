@@ -53,7 +53,11 @@ links none of what is here (`xtask` checks it,
   `BrightnessReply`, `WifiReply`, and `BluetoothReply`. Each `Request` names
   the type of its reply. `Themes`, `WallpaperInfo`, and `WallpaperData` take
   the theme library's types as parameters, since this crate names no other
-  workspace crate but `crowbar-ipc`. Where the service passes a saved file's
+  workspace crate but `crowbar-ipc`. An optional `OriginalArtwork` in
+  `WallpaperData` names the theme ID, family and file of a verified system
+  picture. The optional `Themes.original_family` identifies its current
+  catalog source. Readers can ignore both and use the same bounded pixels.
+  Where the service passes a saved file's
   JSON through (`SavedPreferences`, `SavedDrawerPlace`, `SavedDockPins`), the
   reply holds it as a `serde_json::Value`. A reply type reads as leniently as
   the shell always has: a field the shell took as absent when it was missing

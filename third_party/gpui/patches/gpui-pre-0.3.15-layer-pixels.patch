@@ -1,0 +1,131 @@
+diff --git a/gpui/src/platform.rs b/gpui/src/platform.rs
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -1502,6 +1502,9 @@
+     #[cfg(all(target_os = "linux", feature = "wayland"))]
+     fn set_exclusive_edge(&self, _edge: layer_shell::Anchor) {}
+     fn set_input_region(&self, _region: Option<&[Bounds<Pixels>]>) {}
++    fn set_layer_pixel_size(&self, _size: Option<Size<DevicePixels>>) -> bool {
++        false
++    }
+     fn set_layer_mapped(&self, _mapped: bool) {}
+     fn is_layer_mapped(&self) -> bool {
+         true
+diff --git a/gpui/src/window.rs b/gpui/src/window.rs
+--- a/gpui/src/window.rs
++++ b/gpui/src/window.rs
+@@ -2900,6 +2900,14 @@
+         self.platform_window.set_layer_mapped(mapped);
+     }
+
++    /// Request an exact backing size for a decorative full-output layer.
++    /// Returns false when normal sizing applies. Call before drawing the layer.
++    pub fn set_layer_pixel_size(&mut self, size: Option<Size<DevicePixels>>) -> bool {
++        let exact = self.platform_window.set_layer_pixel_size(size);
++        self.viewport_size = self.platform_window.content_size();
++        exact
++    }
++
+     /// Whether a Wayland layer-shell window is currently mapped.
+     pub fn is_layer_mapped(&self) -> bool {
+         self.platform_window.is_layer_mapped()
+diff --git a/gpui/src/platform/test/window.rs b/gpui/src/platform/test/window.rs
+--- a/gpui/src/platform/test/window.rs
++++ b/gpui/src/platform/test/window.rs
+@@ -67,6 +67,7 @@
+     start_external_drag_result: bool,
+     a11y_callbacks: Option<crate::A11yCallbacks>,
+     last_a11y_tree_update: Option<accesskit::TreeUpdate>,
++    layer_pixels: Option<Size<DevicePixels>>,
+     layer_mapped: bool,
+ }
+
+@@ -152,6 +153,7 @@
+             start_external_drag_result: false,
+             a11y_callbacks: None,
+             last_a11y_tree_update: None,
++            layer_pixels: None,
+             layer_mapped: true,
+         })))
+     }
+@@ -452,7 +454,13 @@
+     }
+
+     fn content_size(&self) -> Size<Pixels> {
+-        self.bounds().size
++        let state = self.0.lock();
++        state.layer_pixels.map_or(state.bounds.size, |pixels| pixels.to_pixels(state.scale_factor))
++    }
++
++    fn set_layer_pixel_size(&self, size: Option<Size<DevicePixels>>) -> bool {
++        self.0.lock().layer_pixels = size;
++        size.is_some()
+     }
+
+     fn resize(&mut self, size: Size<Pixels>) {
+diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -118,6 +118,7 @@
+     /// Taken when the window is dropped. Its GPU objects use the Wayland connection, so they
+     /// mustn't outlive the window, which a display mode switch relies on.
+     renderer: Option<WgpuRenderer>,
++    layer_pixels: Option<Size<DevicePixels>>,
+     bounds: Bounds<Pixels>,
+     scale: f32,
+     input_handler: Option<PlatformInputHandler>,
+@@ -678,6 +679,7 @@
+             outputs: HashMap::default(),
+             display: None,
+             renderer: Some(renderer),
++            layer_pixels: None,
+             bounds: options.bounds,
+             scale: 1.0,
+             input_handler: None,
+@@ -1634,9 +1636,9 @@
+             if let Some(scale) = scale {
+                 state.scale = scale;
+             }
+-            let device_bounds = state.bounds.to_device_pixels(state.scale);
++            let pixels = state.layer_pixels.unwrap_or_else(|| state.bounds.size.to_device_pixels(state.scale));
+             if let Some(renderer) = &mut state.renderer {
+-                renderer.update_drawable_size(device_bounds.size);
++                renderer.update_drawable_size(pixels);
+             }
+             sync_a11y_window_bounds(&mut state);
+             (state.bounds.size, state.scale)
+@@ -1872,7 +1874,33 @@
+     }
+
+     fn content_size(&self) -> Size<Pixels> {
+-        self.borrow().bounds.size
++        let state = self.borrow();
++        state.layer_pixels.map_or(state.bounds.size, |pixels| pixels.to_pixels(state.scale))
++    }
++
++    fn set_layer_pixel_size(&self, size: Option<Size<DevicePixels>>) -> bool {
++        let mut state = self.borrow_mut();
++        if !matches!(state.surface_state, WaylandSurfaceState::LayerShell(_))
++            || state.viewport.is_none()
++            || state.globals.fractional_scale_manager.is_none()
++            || state.surface.version() < wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE
++        {
++            return false;
++        }
++        let state = &mut *state;
++        let Some(renderer) = &mut state.renderer else {
++            return false;
++        };
++        let limit = renderer.max_texture_size() as i32;
++        let size = size.filter(|s| {
++            (1..=limit).contains(&s.width.0) && (1..=limit).contains(&s.height.0)
++        });
++        if state.layer_pixels != size {
++            state.layer_pixels = size;
++            let pixels = size.unwrap_or_else(|| state.bounds.size.to_device_pixels(state.scale));
++            renderer.update_drawable_size(pixels);
++        }
++        size.is_some()
+     }
+
+     fn resize(&mut self, size: Size<Pixels>) {

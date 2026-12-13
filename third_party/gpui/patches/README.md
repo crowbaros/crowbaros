@@ -223,9 +223,26 @@ ones, exchange width and height. This keeps the exact extent even when
 `wl_output.scale` rounds up or a fractional scale rounds a layer's logical
 size. A change to the extent reaches `App::observe_displays` even if the
 logical bounds stay the same.
+The logical display bounds also follow the oriented width and height.
 
 GPUI's test windows honor `WindowOptions::display_id`. The
 [shell tests](../../../apps/shell/src/chrome/background/tests.rs) vary
 bounds and mode independently with
 `TestAppContext::simulate_display_geometry_change` and count requests to
 draw with `TestAppContext::frame_wake_count`.
+
+### layer-pixels
+
+`Window::set_layer_pixel_size` requests an exact backing size for a
+decorative layer covering one Wayland output. The shell sets it on
+wallpaper layers at creation and on mode changes. GPUI sizes the drawing
+surface in device pixels and derives its layout viewport from that size
+and the scale. The window bounds and Wayland viewport destination keep
+their configured logical dimensions, including at fractional scale.
+
+The request needs layer shell, viewporter, fractional scaling, a version
+6 or newer surface and a size within the GPU's texture limit. On older
+surfaces or without fractional scaling, GPUI can set an integer buffer
+scale that requires the dimensions to be multiples of that scale. Passing
+`None` restores normal sizing. A false result tells the shell to keep the
+ordinary picture. Other windows retain their default sizing.

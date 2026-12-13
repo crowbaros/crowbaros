@@ -161,6 +161,7 @@ pub(super) fn bar_theme_catalog(theme: Theme) -> anyhow::Result<crate::theme::Th
         .collect();
     Ok(crate::theme::ThemeCatalog {
         shipped_backgrounds,
+        original_family: None,
         active: crowbar_theme::ActiveTheme::from_theme(active, false, background),
         themes: crowbar_theme::builtin_themes(),
     })

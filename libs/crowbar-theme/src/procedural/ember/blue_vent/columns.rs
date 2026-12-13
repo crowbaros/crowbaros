@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Frame, Random, clamp, shape};
+use crate::procedural::field::filled;
 
 const CORNERS: [(i32, i32); 6] = [(0, -2), (1, -1), (1, 1), (0, 2), (-1, 1), (-1, -1)];
 
@@ -53,16 +54,18 @@ impl Columns {
     pub(super) fn new(frame: &Frame<'_>, rng: &mut Random) -> Option<Self> {
         let mut columns = Self {
             ids: frame.plane(0)?,
-            facets: vec![Facet::default()],
+            facets: filled(1, Facet::default())?,
             offsets: [0.012, 0.04, 0.087]
                 .map(|offset| ((offset * frame.full_height).round_ties_even() as usize, offset)),
         };
-        let mut jitter = Vec::with_capacity(100 * 100);
+        let mut jitter = Vec::new();
+        jitter.try_reserve_exact(100 * 100).ok()?;
         for _ in 0..100 {
             frame.check()?;
             jitter.extend((0..100).map(|_| (0.34 * rng.uniform() - 0.17, 0.34 * rng.uniform() - 0.17)));
         }
-        let mut grid = Vec::with_capacity(26 * 23);
+        let mut grid = Vec::new();
+        grid.try_reserve_exact(26 * 23).ok()?;
         for row in -15_i32..=10 {
             for col in -11..=11 {
                 let (i, j) = (2 * col + row.rem_euclid(2), 3 * row);
@@ -70,7 +73,7 @@ impl Columns {
                 grid.push((i, j, x, y));
             }
         }
-        grid.sort_by(|a, b| a.3.total_cmp(&b.3));
+        grid.sort_unstable_by(|a, b| a.3.total_cmp(&b.3).then(a.1.cmp(&b.1)).then(a.0.cmp(&b.0)));
         for (i, j, x, y) in grid {
             frame.check()?;
             let mut h = 0.064 * (9.0 * x + 5.0 * y).sin() + 0.065 * (9.0 * y - 5.0 * x).cos() + 0.058 * rng.normal64();
@@ -113,6 +116,7 @@ impl Columns {
             (col.round_ties_even() as i32, row.round_ties_even() as i32)
         });
         let id = u16::try_from(self.facets.len()).ok()?;
+        self.facets.try_reserve(1).ok()?;
         self.facets.push(face);
         shape::fill_convex(frame, &mut self.ids, &vertices, id)
     }

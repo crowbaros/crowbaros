@@ -27,16 +27,18 @@ env_logger = { workspace = true }
 log = { workspace = true }
 serde = { workspace = true }
 serde_json = { workspace = true }
-rustix = { workspace = true, features = ["event"] }
+sha2 = { workspace = true }
+rustix = { workspace = true, features = ["event", "fs", "process"] }
 async-channel = { workspace = true }
 base64 = { workspace = true }
-crowbar-theme = { path = "../../libs/crowbar-theme" }
+crowbar-theme = { path = "../../libs/crowbar-theme", features = ["procedural"] }
 crowbar-ui = { path = "../../libs/crowbar-ui" }
 image = { workspace = true, features = ["png", "jpeg", "webp", "gif"] }
 # Pure-Rust regex engine and grammars without themes (the drawer uses the desktop theme).
 syntect = { version = "=5.3.0", default-features = false, features = ["default-syntaxes", "parsing", "regex-fancy"] }
 
 [dev-dependencies]
+tempfile = { workspace = true }
 crowbar-theme = { path = "../../libs/crowbar-theme", features = ["test-support"] }
 gpui = { workspace = true, features = ["test-support"] }
 

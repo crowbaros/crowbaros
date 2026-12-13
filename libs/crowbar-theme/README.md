@@ -131,11 +131,14 @@ default and adds no dependencies. The [family lookup](src/procedural/mod.rs)
 lists the supported originals. Each family draws its five studies without
 reading an image, opening a file or running code from a theme.
 
-1. Establish that the selected pixels belong to the bundled artwork.
+1. The launcher calls `ThemeStore::original_family` with the `images`
+   feature to verify the selected revision and pixels against the installed
+   original. The [shell](../../apps/shell/README.md#native-wallpapers)
+   checks that the selection still matches before requesting a frame.
    `supports("ember", "open-vein.webp")` checks only whether the exact family
    ID and filename have a built-in painter. A personal image or another
-   package can have the same name. Use the family ID `ember` for both
-   Ember and Ember Daylight.
+   package can have the same name. Both variants share one family ID,
+   for example `ember` for Ember and Ember Daylight.
 2. Keep the installed WebP available for immediate display. On a worker,
    call `render(family, file, width, height, &cancelled)` with **physical**
    dimensions and a cheap `Fn() -> bool`. It returns opaque, row-major sRGB
@@ -150,6 +153,10 @@ Each edge must be in `1..=16_384` and the product at most 33,554,432
 pixels. The limits are `procedural::MAX_EDGE` and `procedural::MAX_PIXELS`.
 They admit 3840 × 2160, 5120 × 2880, 5120 × 1440 and 7680 × 4320.
 The limits on saved wallpaper and decoded personal images stay separate.
+
+Increment [`procedural::RENDER_VERSION`](src/procedural/mod.rs) when the
+pixels of any existing study change. The shell includes this version in
+its cache key. A new family gets distinct keys through its own ID.
 
 Budget **384 MiB per active render** at the maximum size, including up
 to 128 MiB of returned bytes. This allows ten bytes per visible pixel

@@ -487,6 +487,9 @@ pub struct Themes<Active, Theme> {
     /// Background names in the active theme that resolve to the shell's own artwork.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub shipped_backgrounds: Vec<String>,
+    /// The system collection family supplying the active background, if any.
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub original_family: Option<String>,
 }
 
 /// The reply to [`Request::Appearance`], [`Request::InputPreferences`], and
@@ -523,6 +526,14 @@ impl<Info> WallpaperInfo<Info> {
     }
 }
 
+/// A system collection picture verified against the transferred pixels.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OriginalArtwork {
+    pub family: String,
+    pub theme_id: String,
+    pub file: String,
+}
+
 /// The reply to [`Request::WallpaperData`].
 ///
 /// `Info` is the theme library's wallpaper header, as in [`WallpaperInfo`].
@@ -537,6 +548,8 @@ pub struct WallpaperData<Info> {
     /// reader finds none where the field is left out or is not a string.
     #[serde(default, deserialize_with = "lenient")]
     pub data: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none", deserialize_with = "lenient")]
+    pub original: Option<OriginalArtwork>,
 }
 
 impl<Info> WallpaperData<Info> {
@@ -545,6 +558,7 @@ impl<Info> WallpaperData<Info> {
         Self {
             wallpaper: Some(wallpaper),
             data: Some(data),
+            original: None,
         }
     }
 }
@@ -1599,6 +1613,7 @@ mod tests {
                     active: json!({"theme_id": "nord", "background_path": null}),
                     themes: vec![json!({"id": "nord"}), json!({"id": "fixture"})],
                     shipped_backgrounds: vec![],
+                    original_family: None,
                 }),
                 json!({
                     "ok": true,
@@ -1769,6 +1784,7 @@ mod tests {
             active: json!({"theme_id": "nord"}),
             themes: vec![json!({"id": "nord"})],
             shipped_backgrounds: vec!["signal-feather.png".into()],
+            original_family: Some("ember".into()),
         });
         back(SavedPreferences {
             preferences: Some(json!({"layout": "gb"})),
@@ -1777,6 +1793,14 @@ mod tests {
         back(WallpaperInfo::of(Some(header())));
         back(WallpaperInfo::<Header>::of(None));
         back(WallpaperData::of(header(), "Q0JXUA==".into()));
+        back(WallpaperData {
+            original: Some(OriginalArtwork {
+                family: "ember".into(),
+                theme_id: "ember-daylight".into(),
+                file: "ash-isle.webp".into(),
+            }),
+            ..WallpaperData::of(header(), "Q0JXUA==".into())
+        });
         back(SavedDrawerPlace {
             place: Some(json!({"fraction": 0.5, "popped": false})),
         });
@@ -1938,13 +1962,15 @@ mod tests {
             Ok(Reply::Accepted(WallpaperData {
                 wallpaper: None,
                 data: Some(String::new()),
+                original: None,
             }))
         );
         assert_eq!(
-            read::<WallpaperData<Header>>(json!({"ok": true, "wallpaper": 5, "data": 5})),
+            read::<WallpaperData<Header>>(json!({"ok": true, "wallpaper": 5, "data": 5, "original": {}})),
             Ok(Reply::Accepted(WallpaperData {
                 wallpaper: None,
                 data: None,
+                original: None,
             }))
         );
 

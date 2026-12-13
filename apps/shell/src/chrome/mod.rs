@@ -7,7 +7,7 @@ mod dock;
 
 #[cfg(test)]
 pub(crate) use background::background_asset;
-pub(crate) use background::open_backgrounds;
+pub(crate) use background::{open_backgrounds, sync_native};
 pub(crate) use bar::Bar;
 #[cfg(test)]
 pub(crate) use bar::{WorkspaceOccupancy, bar_workspaces, workspace_occupancy};
@@ -36,27 +36,36 @@ mod tests {
 
     #[test]
     fn background_asset_follows_wallpaper_and_studio_neutral_canvas() {
-        assert_eq!(background_asset(&Preferences::default()), Some("wallpaper.png"));
+        assert_eq!(background_asset(&Preferences::default(), None), Some("wallpaper.png"));
         assert_eq!(
-            background_asset(&Preferences {
-                wallpaper: Wallpaper::Nightwatch,
-                ..Default::default()
-            }),
+            background_asset(
+                &Preferences {
+                    wallpaper: Wallpaper::Nightwatch,
+                    ..Default::default()
+                },
+                None
+            ),
             Some("nightwatch.png")
         );
         assert_eq!(
-            background_asset(&Preferences {
-                wallpaper: Wallpaper::QuietSignal,
-                ..Default::default()
-            }),
+            background_asset(
+                &Preferences {
+                    wallpaper: Wallpaper::QuietSignal,
+                    ..Default::default()
+                },
+                None
+            ),
             Some("quiet-signal.png")
         );
         assert_eq!(
-            background_asset(&Preferences {
-                wallpaper: Wallpaper::QuietSignal,
-                studio: true,
-                ..Default::default()
-            }),
+            background_asset(
+                &Preferences {
+                    wallpaper: Wallpaper::QuietSignal,
+                    studio: true,
+                    ..Default::default()
+                },
+                None
+            ),
             None
         );
         assert!(asset("quiet-signal.png").is_file());

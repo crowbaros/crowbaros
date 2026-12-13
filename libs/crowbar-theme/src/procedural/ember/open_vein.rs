@@ -9,9 +9,12 @@ use super::{
 struct Plates(Vec<(f32, f32)>);
 
 impl Plates {
-    fn new(rng: &mut Random) -> Self {
+    fn new(rng: &mut Random) -> Option<Self> {
         let mut offset = || (0.04 + 0.92 * rng.uniform()) as f32;
-        Self((0..64 * 64).map(|_| (offset(), offset())).collect())
+        let mut plates = Vec::new();
+        plates.try_reserve_exact(64 * 64).ok()?;
+        plates.extend((0..64 * 64).map(|_| (offset(), offset())));
+        Some(Self(plates))
     }
 
     fn gap(&self, u: f32, v: f32) -> f32 {
@@ -79,9 +82,9 @@ fn crust(frame: &Frame<'_>, study: &mut Study<'_>) -> Option<Crust> {
     let mut folds = study.noise(26, 6, 0.68, 1.0)?;
     let mut grit = study.noise(135, 4, 0.72, 1.0)?;
     let mut bend = study.noise(8, 7, 0.58, 1.0)?;
-    let cracks = Plates::new(&mut study.rng);
+    let cracks = Plates::new(&mut study.rng)?;
     let mut lava = study.noise(17, 6, 0.57, 1.7)?;
-    let blocks = Plates::new(&mut study.rng);
+    let blocks = Plates::new(&mut study.rng)?;
     let mut flint = study.noise(53, 5, 0.69, 1.0)?;
     let mut heat_map = frame.plane(0)?;
     let mut fissure_map = frame.plane(0)?;
