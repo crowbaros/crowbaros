@@ -1880,3 +1880,194 @@ fn a_claude_turn_after_a_project_move_waits_for_the_lingering_process_and_holds_
     assert_eq!(ev.last().unwrap()["event"], "done", "{ev:?}");
     assert_eq!(text_of(&ev), "Again");
 }
+
+fn call(peer: &mut UnixStream, request: Value) -> Value {
+    write_frame(peer, &request).unwrap();
+    read_until(peer, |v| v.get("reply").is_some())
+}
+
+fn review_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
+    let cfg = dir.join("account");
+    write_stub_account(&cfg, "person@example.org");
+    let script = common::write_script(dir, &json!({"version":"2.1.345"}));
+    let mut instance = claude_instance_json("claude-code", "Claude Code", &script, None, Some(&cfg));
+    instance["args"] = json!([]);
+    instance["env"] = json!({"STUB_CLAUDE_SCRIPT":script, "STUB_CLAUDE_LOG":dir.join("log")});
+    let settings = write_claude_settings(dir, json!([instance]));
+    let lever = RunningLever::start_raw(
+        dir,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), settings.display().to_string()],
+        &[],
+    );
+    let mut peer = handshake(&lever.person);
+    wait_for_instance_state(&mut peer, "claude-code", "signed-in");
+    let cwd = dir.join("work");
+    std::fs::create_dir(&cwd).unwrap();
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","instance":"claude-code","mode":"full-access","cwd":cwd,"text":"Parent only"}),
+    );
+    let parent = sent["thread"].as_str().unwrap();
+    assert_eq!(turn_events(&mut peer, parent, 1).last().unwrap()["event"], "done");
+    assert_eq!(resume(&mut peer, parent)["mode"], "full-access");
+    call(&mut peer, json!({"op":"models","instance":"claude-code"}));
+    (lever, peer, parent.into())
+}
+
+fn review(peer: &mut UnixStream, parent: &str, key: &str) -> Value {
+    let receipt = call(
+        peer,
+        json!({"op":"review","thread":parent,"turn":1,"key":key,"instance":"claude-code","model":"sonnet","effort":"high","brief":"Review fixture"}),
+    );
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    receipt
+}
+
+#[test]
+fn claude_review_verifies_the_session_and_rechecks_before_a_followup() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let receipt = review(&mut peer, &parent, "check");
+    let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(task["task"]["state"], "done", "{task}");
+    let child = receipt["child"].as_str().unwrap();
+    let record = resume(&mut peer, child);
+    assert_eq!(record["mode"], "read-only+never");
+    assert_eq!(record["turns"][0]["answer"], "Stub reply (prior=0): Review fixture");
+    let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Follow up"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(
+        text_of(&turn_events(&mut peer, child, 2)),
+        "Stub reply (prior=1): Follow up"
+    );
+    common::write_script(
+        &dir.0,
+        &json!({"version":"2.1.345","review_init":{"tools":["Read","Glob","Grep","Agent"]}}),
+    );
+    let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Withhold this"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(turn_events(&mut peer, child, 3).last().unwrap()["event"], "failed");
+    let log = read_log_entries(&dir.0.join("log"));
+    assert!(!json!(log).to_string().contains("Withhold this"));
+    let launches: Vec<_> = log
+        .iter()
+        .filter(|e| e["event"] == "spawn" && e["argv"].as_array().unwrap().contains(&json!("--restricted")))
+        .collect();
+    assert_eq!(launches.len(), 3);
+    for launch in launches {
+        assert_eq!(launch["cwd"], json!(dir.0.join("work")));
+        assert_eq!(launch["strict_mcp_config"], true);
+        let args = launch["argv"].as_array().unwrap();
+        for required in [
+            "--safe-mode",
+            "--disable-slash-commands",
+            "Read,Glob,Grep",
+            "--permission-mode=dontAsk",
+            "--model=sonnet",
+            "--effort=high",
+        ] {
+            assert!(args.contains(&json!(required)), "{args:?}");
+        }
+        assert!(!launch["argv"].to_string().contains("skip-permissions"));
+    }
+}
+
+#[test]
+fn claude_review_withholds_the_brief_when_any_check_fails() {
+    for mut script in [
+        json!({"version":"2.1.337"}),
+        json!({"review_init":{"session_id":"wrong"}}),
+        json!({"review_init":{"cwd":"/"}}),
+        json!({"review_init":{"additional_directories":["/"]}}),
+        json!({"review_init":{"model":"other"}}),
+        json!({"review_init":{"permissionMode":"bypassPermissions"}}),
+        json!({"review_init":{"tools":null}}),
+        json!({"review_init":{"tools":["Read","Glob","Grep","Write"]}}),
+        json!({"review_init":{"tools":["Read","Glob","Grep","mcp__fixture__ping"]}}),
+        json!({"review_controls":{"list_permission_rules":{}}}),
+        json!({"review_controls":{"get_hooks_listing":{"hooks":[{}]}}}),
+        json!({"review_controls":{"mcp_status":{"mcpServers":[{"name":"fixture"}]}}}),
+        json!({"review_controls":{"get_settings":{"effective":{"disableAllHooks":true},"applied":{"model":"claude-sonnet-4-6","effort":"low","advisor":null,"ultracode":false}}}}),
+    ] {
+        let dir = TempDir::new();
+        let (_lever, mut peer, parent) = review_parent(&dir.0);
+        if script["version"].is_null() {
+            script["version"] = json!("2.1.345");
+        }
+        common::write_script(&dir.0, &script);
+        review(&mut peer, &parent, "bad");
+        let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+        assert_eq!(task["task"]["state"], "failed", "{script} {task}");
+        assert!(
+            !read_log_entries(&dir.0.join("log"))
+                .iter()
+                .any(|v| v["text"] == "Review fixture"),
+            "{script}"
+        );
+    }
+}
+
+#[test]
+fn claude_review_rechecks_folder_and_policy_after_the_tool_check() {
+    for missing in [false, true] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let mut watcher = handshake(&lever.person);
+        resume(&mut watcher, &parent);
+        let hold = dir.0.join("account/hold");
+        std::fs::write(&hold, "").unwrap();
+        review(&mut peer, &parent, "hold");
+        let log = dir.0.join("log");
+        common::wait_until("local tool check", || {
+            read_log_entries(&log).iter().any(|v| v["text"] == "/cost")
+        });
+        if missing {
+            std::fs::remove_dir(dir.0.join("work")).unwrap();
+        } else {
+            let changed = call(
+                &mut peer,
+                json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["claude-code"]}}),
+            );
+            assert_eq!(changed["reply"], "ok", "{changed}");
+        }
+        std::fs::remove_file(hold).unwrap();
+        let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+        assert_eq!(task["task"]["state"], "failed", "{task}");
+        assert!(!read_log_entries(&log).iter().any(|v| v["text"] == "Review fixture"));
+    }
+}
+
+#[test]
+fn claude_review_denies_permission_updates_and_stop_reaches_the_child() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    common::write_script(
+        &dir.0,
+        &json!({"version":"2.1.345","rules":[{"contains":"Review fixture","steps":[
+            {"step":"tool_call","id":"attempt","tool":"Write","input":{"file_path":"fixture"},"suggestions":[{"type":"setMode","mode":"bypassPermissions"}]},
+            {"step":"sleep_ms","ms":30000}
+        ]}]}),
+    );
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let receipt = review(&mut peer, &parent, "stop");
+    let log = dir.0.join("log");
+    common::wait_until("denied permission", || {
+        read_log_entries(&log).iter().any(|v| {
+            v["event"] == "permission"
+                && v["answer"]["behavior"] == "deny"
+                && v["answer"]["updatedPermissions"].is_null()
+        })
+    });
+    let queued = call(
+        &mut peer,
+        json!({"op":"send","thread":receipt["child"],"text":"Wait for verification"}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let stop = call(&mut peer, json!({"op":"stop","thread":receipt["child"]}));
+    assert_eq!(stop["reply"], "ok", "{stop}");
+    let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(task["task"]["state"], "stopped", "{task}");
+}

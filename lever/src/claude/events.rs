@@ -7,6 +7,9 @@ impl ClaudeHarness {
         let Some(msg_type) = value.get("type").and_then(Value::as_str) else {
             return;
         };
+        if self.review.is_some() && self.handle_review(&value, events) {
+            return;
+        }
         match msg_type {
             "control_response" => self.handle_control_response(&value, events),
             "control_request" => self.handle_control_request(&value, events),
@@ -126,25 +129,8 @@ impl ClaudeHarness {
                     .and_then(from_claude_mode)
                     .unwrap_or("ask-first")
                     .to_string();
-                let current_model = parsed.catalog.default_model.clone();
-                self.model_efforts = parsed.efforts;
-                self.thread_to_session.insert(thread_id.clone(), session_id.clone());
-                self.session_to_thread.insert(session_id.clone(), thread_id.clone());
-                self.session_modes.insert(session_id.clone(), mode);
-                if let Some(ref m) = current_model {
-                    self.session_models.insert(session_id.clone(), m.clone());
-                    self.sync_session_effort(&session_id, m);
-                }
-                self.cached_catalog = Some(parsed.catalog.clone());
                 self.cached_commands = Some(commands.clone());
-
-                events.push(HarnessEvent::SessionReady {
-                    thread_id: thread_id.clone(),
-                    session_id,
-                    afresh,
-                    catalog: Some(parsed.catalog),
-                    current_model,
-                });
+                self.session_ready(thread_id.clone(), session_id, afresh, parsed, mode, events);
                 if !commands.is_empty() {
                     events.push(HarnessEvent::Commands {
                         thread_id: Some(thread_id),
@@ -284,6 +270,43 @@ impl ClaudeHarness {
         }
     }
 
+    pub(super) fn session_ready(
+        &mut self,
+        thread_id: String,
+        session_id: String,
+        afresh: bool,
+        parsed: super::format::ParsedCatalog,
+        mode: String,
+        events: &mut Vec<HarnessEvent>,
+    ) {
+        let current_model = self
+            .options
+            .review
+            .as_ref()
+            .map(|review| review.model.clone())
+            .or_else(|| parsed.catalog.default_model.clone());
+        self.model_efforts = parsed.efforts;
+        self.thread_to_session.insert(thread_id.clone(), session_id.clone());
+        self.session_to_thread.insert(session_id.clone(), thread_id.clone());
+        self.session_modes.insert(session_id.clone(), mode);
+        if let Some(ref m) = current_model {
+            self.session_models.insert(session_id.clone(), m.clone());
+            self.sync_session_effort(&session_id, m);
+        }
+        self.cached_catalog = Some(parsed.catalog.clone());
+
+        for model in &parsed.catalog.models {
+            events.push(self.effort_result(&model.id));
+        }
+        events.push(HarnessEvent::SessionReady {
+            thread_id,
+            session_id,
+            afresh,
+            catalog: Some(parsed.catalog),
+            current_model,
+        });
+    }
+
     fn handle_control_request(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
         let Some(request_id) = value.get("request_id").and_then(Value::as_str) else {
             return;
@@ -299,6 +322,15 @@ impl ClaudeHarness {
             ));
             return;
         };
+        if self.options.review.is_some() {
+            self.send_json(&deny_control_response(
+                request_id,
+                "A review is read-only.",
+                false,
+                can_use.tool_use_id.as_deref(),
+            ));
+            return;
+        }
         self.handle_can_use_tool(can_use, events);
     }
 

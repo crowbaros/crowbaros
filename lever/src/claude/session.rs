@@ -32,62 +32,68 @@ impl ClaudeHarness {
 
         // Unsaved runs omit thread ID and start with probe-mode env.
         let unsaved = self.options.unsaved;
+        let review = self.options.review.as_ref();
+        if let Some(session) = review {
+            if afresh || session.cwd != spawn.cwd || !PathBuf::from(&spawn.cwd).is_absolute() {
+                return Err(HarnessSpawnError::Harness(
+                    "Claude Code needs the original review session and folder.".into(),
+                ));
+            }
+            if !self.config.args.is_empty() || !spawn.mcp_servers.is_empty() || self.options.mcp_server.is_some() {
+                return Err(HarnessSpawnError::Harness(
+                    "Use a Claude Code instance without extra arguments or tools for a review.".into(),
+                ));
+            }
+        }
         let (env_set, env_remove) = prepare_spawn_env(
             &self.config.env,
-            (!unsaved).then_some(spawn.thread_id.as_str()),
+            (!unsaved && review.is_none()).then_some(spawn.thread_id.as_str()),
             self.options.wayland_display.as_deref(),
-            unsaved,
+            unsaved || review.is_some(),
         );
         let cwd_path = PathBuf::from(&spawn.cwd);
-        let cwd_arg = cwd_path.is_dir().then_some(cwd_path.as_path());
-
-        let mcp_cfg = write_private_mcp_config(&spawn.mcp_servers)?;
-        let mut args = thread_args(&session_id, resume, mcp_cfg.path());
-        if unsaved {
-            args.extend(unsaved_args());
-        }
-        args.extend(self.config.args.iter().cloned());
-
-        let env = transport::SpawnEnv {
-            set: &env_set,
-            remove: &env_remove,
-        };
-        let transport = match ClaudeTransport::spawn(
-            &self.config.name,
-            &self.config.program,
-            &args,
-            env,
-            cwd_arg,
-            self.options.cgroup_dir.as_deref(),
-            Some(mcp_cfg),
-        ) {
-            Ok(t) => t,
-            Err(HarnessSpawnError::Cgroup(_)) => {
-                // Retry once without cgroup; Service records fallback PID via sync_fallback_pid.
-                let retry_cfg = write_private_mcp_config(&spawn.mcp_servers)?;
-                let mut retry_args = thread_args(&session_id, resume, retry_cfg.path());
+        let cwd_arg = (review.is_some() || cwd_path.is_dir()).then_some(cwd_path.as_path());
+        let launch = |cgroup| {
+            let mcp_cfg = write_private_mcp_config(&spawn.mcp_servers)?;
+            let mut args = thread_args(&session_id, resume, mcp_cfg.path());
+            if let Some(session) = review {
+                super::review::restrict(&mut args, session);
+            } else {
+                args.extend([
+                    "--allow-dangerously-skip-permissions".into(),
+                    "--permission-mode=default".into(),
+                ]);
                 if unsaved {
-                    retry_args.extend(unsaved_args());
+                    args.extend(unsaved_args());
                 }
-                retry_args.extend(self.config.args.iter().cloned());
-                ClaudeTransport::spawn(
-                    &self.config.name,
-                    &self.config.program,
-                    &retry_args,
-                    transport::SpawnEnv {
-                        set: &env_set,
-                        remove: &env_remove,
-                    },
-                    cwd_arg,
-                    None,
-                    Some(retry_cfg),
-                )?
+                args.extend(self.config.args.iter().cloned());
             }
-            Err(err) => return Err(err),
+            ClaudeTransport::spawn(
+                &self.config.name,
+                &self.config.program,
+                &args,
+                transport::SpawnEnv {
+                    set: &env_set,
+                    remove: &env_remove,
+                },
+                cwd_arg,
+                cgroup,
+                Some(mcp_cfg),
+            )
+        };
+        let transport = match launch(self.options.cgroup_dir.as_deref()) {
+            Err(HarnessSpawnError::Cgroup(_)) => launch(None)?,
+            result => result?,
         };
         self.in_cgroup = transport.is_in_cgroup();
         let mut transport = transport;
         let req_id = transport.next_request_id();
+        if let Some(session) = review {
+            transport.send_json(&super::protocol::review_initialize_request(&req_id));
+            self.review = Some(super::review::Review::new(session.clone(), session_id, req_id));
+            self.transport = Some(transport);
+            return Ok(());
+        }
         transport.send_json(&initialize_request(&req_id));
         self.pending_controls.insert(
             req_id,
@@ -103,7 +109,11 @@ impl ClaudeHarness {
     }
 
     pub(super) fn can_retry_missing_resume(&self) -> bool {
-        self.resuming_existing && !self.retried_fresh && !self.session_initialized && self.pending_session.is_some()
+        self.options.review.is_none()
+            && self.resuming_existing
+            && !self.retried_fresh
+            && !self.session_initialized
+            && self.pending_session.is_some()
     }
 
     pub(super) fn perform_missing_resume_retry(&mut self, events: &mut Vec<HarnessEvent>) -> bool {
@@ -155,6 +165,9 @@ impl ClaudeHarness {
         let Some(catalog) = self.cached_catalog.clone() else {
             return;
         };
+        for model in &catalog.models {
+            self.enqueue_probe_efforts_result(&model.id);
+        }
         self.pending_events.push_back(HarnessEvent::ModelsProbed {
             cwd: self.probe_cwd.clone(),
             result: Ok(catalog),
@@ -169,11 +182,15 @@ impl ClaudeHarness {
 
     pub(super) fn enqueue_probe_efforts_result(&mut self, model: &str) {
         self.probing_efforts.remove(model);
+        self.pending_events.push_back(self.effort_result(model));
+    }
+
+    pub(super) fn effort_result(&self, model: &str) -> HarnessEvent {
         let levels = self.model_efforts.get(model).cloned().unwrap_or_default();
-        self.pending_events.push_back(HarnessEvent::EffortsProbed {
+        HarnessEvent::EffortsProbed {
             model: model.to_string(),
             result: Ok(levels),
-        });
+        }
     }
 
     pub(super) fn known_ids(&self, thread_id: Option<&str>) -> Vec<&str> {

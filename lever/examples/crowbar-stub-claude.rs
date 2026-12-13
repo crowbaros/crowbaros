@@ -148,6 +148,10 @@ struct Script {
     #[serde(default)]
     version: Option<String>,
     #[serde(default)]
+    review_init: HashMap<String, Value>,
+    #[serde(default)]
+    review_controls: HashMap<String, Value>,
+    #[serde(default)]
     init_error: Option<String>,
     #[serde(default)]
     init_exit_after_error: bool,
@@ -966,6 +970,38 @@ fn is_unsaved_run(cli: &Cli) -> bool {
     cli.no_session_persistence && cli.session_id.is_some()
 }
 
+fn review_control(subtype: &str, cwd: &str) -> Value {
+    match subtype {
+        "list_permission_rules" => {
+            let rules: Vec<_> = [
+                "Agent",
+                "AskUserQuestion",
+                "Bash",
+                "PowerShell",
+                "Edit",
+                "Write",
+                "NotebookEdit",
+                "WebFetch",
+                "WebSearch",
+                "Skill",
+                "Workflow",
+                "ToolSearch",
+            ]
+            .iter()
+            .map(|tool| json!({"source":"toolsNarrowing","rule":tool,"behavior":"deny","editability":"readonly"}))
+            .collect();
+            json!({"state":{"originalCwd":cwd,"workspaceDirectories":[],"managedOnly":false,"rules":rules}})
+        }
+        "get_hooks_listing" => {
+            json!({"hooks":[],"policy":{"allDisabled":true},"safeMode":{"managedHooksStillApply":false}})
+        }
+        "mcp_status" => json!({"mcpServers":[]}),
+        _ => {
+            json!({"effective":{"disableAllHooks":true},"applied":{"model":"claude-sonnet-4-6","effort":"high","advisor":null,"ultracode":false}})
+        }
+    }
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().collect();
     let mut cli = parse_cli(&args);
@@ -1039,6 +1075,15 @@ fn main() -> ExitCode {
         Vec::new()
     };
 
+    let review = args.iter().any(|arg| arg == "--restricted");
+    let mut init = json!({
+        "type":"system","subtype":"init","session_id":session_id,"cwd":cwd,"original_cwd":cwd,
+        "additional_directories":[],"model":"claude-sonnet-4-6","permissionMode":cli.permission_mode,
+        "mcp_servers":[],"tools":["Glob","Grep","Read"],"plugins":[],"skills":[],"slash_commands":[]
+    });
+    for (key, value) in &script.review_init {
+        init[key] = value.clone();
+    }
     let init_model = script
         .models
         .first()
@@ -1133,7 +1178,9 @@ fn main() -> ExitCode {
                                 })
                                 .collect()
                         };
-                        let cmds_json: Vec<Value> = if guard.script.commands.is_empty() {
+                        let cmds_json: Vec<Value> = if review {
+                            Vec::new()
+                        } else if guard.script.commands.is_empty() {
                             vec![
                                 json!({ "name": "compact", "description": "Compact conversation", "argumentHint": "" }),
                                 json!({ "name": "cost", "description": "Show cost", "argumentHint": "" }),
@@ -1164,10 +1211,30 @@ fn main() -> ExitCode {
                                     "models": models_json,
                                     "commands": cmds_json,
                                     "current_permission_mode": guard.permission_mode,
+                                    "session_state":"idle",
                                 }
                             }
                         });
                         emit(&out, &resp);
+                    }
+                    "list_permission_rules" | "get_hooks_listing" | "mcp_status" | "get_settings" if review => {
+                        if subtype == "get_settings"
+                            && let Some(dir) = config_dir_path()
+                        {
+                            while dir.join("hold").exists() {
+                                thread::sleep(Duration::from_millis(10));
+                            }
+                        }
+                        let body = guard
+                            .script
+                            .review_controls
+                            .get(subtype)
+                            .cloned()
+                            .unwrap_or_else(|| review_control(subtype, &cwd));
+                        emit(
+                            &out,
+                            &json!({"type":"control_response","response":{"subtype":"success","request_id":req_id,"response":body}}),
+                        );
                     }
                     "set_permission_mode" => {
                         let mode = req.get("mode").and_then(Value::as_str).unwrap_or("default");
@@ -1334,6 +1401,9 @@ fn main() -> ExitCode {
                     let inner = resp.get("response").cloned().unwrap_or_else(|| json!({}));
                     let (lock, cv) = &*shared;
                     let mut guard = lock.lock().unwrap();
+                    if review {
+                        append_log(guard.log_path.as_deref(), &json!({"event":"permission","answer":inner}));
+                    }
                     guard.control_replies.insert(req_id.to_string(), inner);
                     cv.notify_all();
                 }
@@ -1343,6 +1413,17 @@ fn main() -> ExitCode {
                 let uuid = msg.get("uuid").and_then(Value::as_str).unwrap_or("").to_string();
                 let (lock, cv) = &*shared;
                 let mut guard = lock.lock().unwrap();
+                if review {
+                    append_log(guard.log_path.as_deref(), &json!({"event":"review","text":prompt}));
+                    emit(&out, &init);
+                    if prompt == "/cost" {
+                        emit(
+                            &out,
+                            &json!({"type":"result","subtype":"success","is_error":false,"session_id":session_id,"num_turns":0}),
+                        );
+                        continue;
+                    }
+                }
                 if guard.turn_running {
                     append_log(
                         guard.log_path.as_deref(),
@@ -1386,16 +1467,18 @@ fn main() -> ExitCode {
                 let out_w = Arc::clone(&out);
                 let req_id_w = Arc::clone(&next_req_id);
                 thread::spawn(move || {
-                    emit(
-                        &out_w,
-                        &json!({
-                            "type": "system",
-                            "subtype": "init",
-                            "session_id": sid_now,
-                            "model": model_now,
-                            "permissionMode": mode_now,
-                        }),
-                    );
+                    if !review {
+                        emit(
+                            &out_w,
+                            &json!({
+                                "type": "system",
+                                "subtype": "init",
+                                "session_id": sid_now,
+                                "model": model_now,
+                                "permissionMode": mode_now,
+                            }),
+                        );
+                    }
                     let ctx = StubCtx {
                         shared: &shared_w,
                         out: &out_w,

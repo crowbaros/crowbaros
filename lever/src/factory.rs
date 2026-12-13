@@ -72,6 +72,13 @@ pub(crate) fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
     registration(kind).spec
 }
 
+pub(crate) fn review_efforts(instance: &HarnessInstanceConfig, version: Option<&str>) -> &'static [&'static str] {
+    if instance.kind == HarnessKind::ClaudeCode && (!instance.args.is_empty() || !claude::supports_review(version)) {
+        return &[];
+    }
+    describe(instance.kind).review_efforts
+}
+
 /// Default configuration of the built-in OpenCode instance.
 pub fn builtin_opencode() -> HarnessInstanceConfig {
     opencode::builtin_instance()
@@ -166,6 +173,16 @@ mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn claude_review_targets_require_a_known_capable_version_and_no_extra_arguments() {
+        let mut instance = builtin_claude_code();
+        assert!(review_efforts(&instance, None).is_empty());
+        assert!(review_efforts(&instance, Some("2.1.337")).is_empty());
+        assert!(review_efforts(&instance, Some("2.1.345")).contains(&"high"));
+        instance.args.push("--tools=default".into());
+        assert!(review_efforts(&instance, Some("2.1.345")).is_empty());
+    }
 
     struct TestDir(PathBuf);
 

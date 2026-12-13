@@ -67,7 +67,7 @@ pub(crate) fn is_valid_uuid(s: &str) -> bool {
     true
 }
 
-fn control_request_line(request_id: &str, request: Value) -> Value {
+pub(super) fn control_request_line(request_id: &str, request: Value) -> Value {
     json!({
         "type": "control_request",
         "request_id": request_id,
@@ -83,6 +83,13 @@ pub(crate) fn initialize_request(request_id: &str) -> Value {
             "hooks": Value::Null,
             "forwardSubagentText": true,
         }),
+    )
+}
+
+pub(super) fn review_initialize_request(request_id: &str) -> Value {
+    control_request_line(
+        request_id,
+        json!({"subtype":"initialize","hooks":null,"title":"Review"}),
     )
 }
 

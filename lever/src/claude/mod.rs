@@ -5,6 +5,8 @@ mod events;
 pub(crate) mod format;
 pub(crate) mod probe;
 mod protocol;
+mod review;
+pub(crate) use review::supports_review;
 mod session;
 pub(crate) mod transport;
 
@@ -119,7 +121,7 @@ fn claude_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) ->
 /// Description of the Claude Code harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     identifies_review_caller: false,
-    review_efforts: &[],
+    review_efforts: &["low", "medium", "high", "xhigh", "max"],
     default_accent: HarnessKind::ClaudeCode.default_accent(),
     builtin_id: Some(BUILTIN_INSTANCE_ID),
     allow_builtin_suffix: false,
@@ -248,6 +250,7 @@ pub(crate) struct ClaudeHarness {
     pending_events: VecDeque<HarnessEvent>,
     pending_controls: HashMap<String, PendingControl>,
     pending_session: Option<PendingSessionSpawn>,
+    review: Option<review::Review>,
     resuming_existing: bool,
     retried_fresh: bool,
     session_initialized: bool,
@@ -340,6 +343,7 @@ impl ClaudeHarness {
             pending_events: VecDeque::new(),
             pending_controls: HashMap::new(),
             pending_session: None,
+            review: None,
             resuming_existing: false,
             retried_fresh: false,
             session_initialized: false,
@@ -719,7 +723,8 @@ impl Harness for ClaudeHarness {
     }
 
     fn can_steer(&self, session_id: &str) -> bool {
-        self.active_turn.is_some()
+        self.options.review.is_none()
+            && self.active_turn.is_some()
             && self.deferred_turn_finish.is_none()
             && !self.stop_requested
             && self.session_to_thread.contains_key(session_id)
