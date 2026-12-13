@@ -7,7 +7,7 @@ use crate::ended::Ended;
 use crate::render::{mode_name, refused};
 use crowbar_protocol::lever::{
     ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstancesSnapshot, NewThreadStart, Reply, ThreadState,
+    InstancesSnapshot, NewThreadStart, Reply, TaskState, ThreadState,
 };
 use std::collections::BTreeMap;
 use std::io::Result;
@@ -361,6 +361,66 @@ pub(crate) fn models(lever: &mut Connection, instance: Option<&str>) -> Result<E
         }
     }
     Ok(Ended::Done)
+}
+
+pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
+    let mut before = None;
+    loop {
+        let reply = lever.request(&ClientRequest::Tasks {
+            thread: thread.into(),
+            before,
+        })?;
+        let Reply::Tasks(page) = reply else {
+            refused(&reply);
+            return Ok(Ended::Failed);
+        };
+        if before.is_none() {
+            if let Some(parent) = page.parent {
+                println!(
+                    "{} from {} · turn {} · {}",
+                    plain(&parent.task),
+                    plain(&parent.thread),
+                    parent.turn,
+                    plain(&parent.group)
+                );
+            } else if page.tasks.is_empty() {
+                println!("No tasks for this thread.");
+            }
+        }
+        let mut group = None;
+        for task in &page.tasks {
+            if group != Some(&task.group) {
+                println!("{} · turn {}", plain(&task.group), task.turn);
+                group = Some(&task.group);
+            }
+            let target = match &task.effort {
+                Some(e) => format!("{} · {}", plain(&task.model), plain(e)),
+                None => plain(&task.model).to_string(),
+            };
+            let result = match &task.child {
+                Some(child) => format!(" · {} turn {}", plain(&child.thread), child.turn),
+                None if task.state == TaskState::Refused => String::new(),
+                None => " · child unavailable".into(),
+            };
+            println!(
+                "  {}  {} · {} · {}{result}",
+                plain(&task.id),
+                plain(&task.instance),
+                target,
+                plain(task.state.as_str())
+            );
+            if let Some(error) = &task.error {
+                println!("    {}", plain(error));
+            }
+        }
+        let Some(cursor) = page.before else {
+            return Ok(Ended::Done);
+        };
+        if cursor == 0 || before.is_some_and(|prev| cursor >= prev) {
+            return Err(std::io::Error::other("Lever repeated a task history page."));
+        }
+        before = Some(cursor);
+    }
 }
 
 pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&str>) -> Result<Ended> {

@@ -1669,7 +1669,7 @@ fn v13_migrates_to_v14_with_session_instance_handoff_kind_subagents_and_thread_m
         .conn
         .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, "14");
+    assert_eq!(version, schema::SCHEMA_VERSION.to_string());
 
     let active = store.thread_meta("t-active").unwrap().unwrap();
     assert_eq!(active.session_instance.as_deref(), Some("claude-code"));

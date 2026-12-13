@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 14;
+pub(super) const SCHEMA_VERSION: u32 = 15;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -360,11 +360,60 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
         )
         .map_err(|e| format!("could not backfill subagent harness_instance: {e}"))?;
     }
-    conn.execute(
-        "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
-        params![SCHEMA_VERSION.to_string()],
-    )
-    .map_err(|e| format!("could not record schema version: {e}"))?;
+    let migration = conn
+        .unchecked_transaction()
+        .map_err(|e| format!("could not start the task history upgrade: {e}"))?;
+    migration.execute_batch(
+        "CREATE TABLE IF NOT EXISTS task_groups (
+             seq INTEGER PRIMARY KEY AUTOINCREMENT,
+             id TEXT NOT NULL UNIQUE,
+             parent_thread TEXT NOT NULL,
+             parent_turn INTEGER NOT NULL,
+             caller_key TEXT NOT NULL,
+             request_hash TEXT NOT NULL,
+             delivery TEXT NOT NULL DEFAULT 'manual'
+                 CHECK (delivery IN ('manual','collecting','ready','held','suppressed','delivered')),
+             return_turn INTEGER,
+             created_at INTEGER NOT NULL,
+             FOREIGN KEY(parent_thread, parent_turn) REFERENCES turns(thread_id, turn_number) ON DELETE CASCADE,
+             FOREIGN KEY(parent_thread, return_turn) REFERENCES turns(thread_id, turn_number) ON DELETE CASCADE,
+             UNIQUE(parent_thread, parent_turn, caller_key),
+             UNIQUE(parent_thread, return_turn),
+             CHECK ((delivery = 'delivered') = (return_turn IS NOT NULL))
+         );
+         CREATE INDEX IF NOT EXISTS task_groups_history ON task_groups(parent_thread, seq);
+         CREATE TABLE IF NOT EXISTS tasks (
+             id TEXT PRIMARY KEY NOT NULL,
+             group_id TEXT NOT NULL REFERENCES task_groups(id) ON DELETE CASCADE,
+             position INTEGER NOT NULL CHECK (position BETWEEN 0 AND 2),
+             instance TEXT NOT NULL,
+             model TEXT NOT NULL,
+             effort TEXT,
+             cwd TEXT NOT NULL,
+             access TEXT NOT NULL,
+             state TEXT NOT NULL CHECK (state IN ('starting','working','done','failed','stopped','interrupted','refused')),
+             created_at INTEGER NOT NULL,
+             ended_at INTEGER,
+             error TEXT,
+             child_thread TEXT UNIQUE,
+             child_turn INTEGER,
+             FOREIGN KEY(child_thread, child_turn) REFERENCES turns(thread_id, turn_number) ON DELETE SET NULL,
+             UNIQUE(group_id, position),
+             CHECK ((child_thread IS NULL) = (child_turn IS NULL)),
+             CHECK (state <> 'refused' OR child_thread IS NULL),
+             CHECK ((state IN ('starting','working')) = (ended_at IS NULL))
+         );
+         CREATE INDEX IF NOT EXISTS active_tasks ON tasks(group_id) WHERE ended_at IS NULL;"
+    ).map_err(|e| format!("could not open task history: {e}"))?;
+    migration
+        .execute(
+            "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
+            params![SCHEMA_VERSION.to_string()],
+        )
+        .map_err(|e| format!("could not record schema version: {e}"))?;
+    migration
+        .commit()
+        .map_err(|e| format!("could not commit the schema upgrade: {e}"))?;
 
     // Recover stale working/waiting rows left behind by an abrupt exit.
     conn.execute(

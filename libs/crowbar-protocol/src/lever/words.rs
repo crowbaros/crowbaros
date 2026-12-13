@@ -244,3 +244,15 @@ impl From<&TurnState> for ThreadState {
         Self::from(state.as_str())
     }
 }
+
+wire_word! {
+    TaskState {
+        Starting => "starting",
+        Working => "working",
+        Done => "done",
+        Failed => "failed",
+        Stopped => "stopped",
+        Interrupted => "interrupted",
+        Refused => "refused",
+    }
+}

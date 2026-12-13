@@ -1562,6 +1562,30 @@ Reply:
 - `{"op":"set-last-pick","last_pick":{...}}` persists the person's last picked `{instance, model, effort}` in SQLite, replying `{"reply":"last-pick","last_pick":{...}}`.
 - `{"op":"set-title-model","titles":{"instance":"...","model":"..."}}` sets which harness instance and Model write a thread's title, in `lever.json`, replying `{"reply":"title-model","titles":{...}}` and broadcasting `instances`. A Model is named only with its instance, and `{}` goes back to the thread's own harness. Only the person socket takes it.
 
+#### `tasks`
+
+`crowbar-agent tasks THREAD` reads a thread's assignments. The person and
+surface sockets take the same request. An unknown thread gives `no-thread`.
+Reading tasks starts no work and subscribes to no events.
+
+```json
+{"op":"tasks","thread":"t-01a2b3c4d5e6"}
+```
+
+```json
+{"reply":"tasks","thread":"t-01a2b3c4d5e6","tasks":[{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","child":{"thread":"t-abcdef012345","turn":1},"started":1796450000,"ended":1796450010}]}
+```
+
+Each page holds up to 16 groups, newest group first. Pass the reply's
+`before` in the next request for older groups. The terminal follows the
+pages. Within a group, tasks appear in the order requested, starting at
+position zero. Each names the parent turn, requested harness instance,
+Model and optional effort. A refusal can have an `error` and no child.
+A deleted child leaves its task with no link. The brief and answer stay
+in the child's turn. Reading that thread's tasks gives the link back in
+`parent`, with the parent `thread`, `turn`, `group` and `task`. Ordinary
+threads have no `parent`. There is no command to give a task yet.
+
 #### `review-targets`
 
 Run `crowbar-agent reviewers THREAD [--harness ID]` to check a thread's
@@ -2693,7 +2717,8 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 
 - `lever.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
   plus `0600` sidecar `-wal`/`-shm` files): Lever's database holding `threads`
-  (each with its Model, effort, and mode), `turns`, `acts`, `requests`,
+  (each with its Model, effort, and mode), `turns`, `task_groups` and `tasks`
+  (linking parent and child turns), `acts`, `requests`,
   `notes` (with `raw_json` keeping the JSON of each update shown as a note),
   `subagents`, `subagent_messages`, and `subagent_acts`, the `waits` that
   outlast their turn (each with its hold, its next time, and when it last

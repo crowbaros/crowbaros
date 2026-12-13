@@ -17,6 +17,18 @@ const REVIEW_ACCESS: AccessMode = AccessMode {
 };
 
 impl Service {
+    pub(super) fn handle_tasks(&self, thread: &str, before: Option<u64>) -> RequestOutcome {
+        match self.recorded().task_history(thread, before) {
+            Ok(Some(history)) => RequestOutcome {
+                reply: Some(Reply::Tasks(history).into()),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            },
+            Ok(None) => error_outcome(ErrorCode::NoThread, "There is no such thread."),
+            Err(err) => error_outcome(ErrorCode::StorageError, &err),
+        }
+    }
+
     pub(super) fn handle_review_targets(&self, thread: &str, instance: Option<&str>) -> RequestOutcome {
         let parent = match self.recorded().meta(thread) {
             Ok(Some(parent)) => parent,

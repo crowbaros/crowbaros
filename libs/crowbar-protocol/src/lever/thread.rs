@@ -6,8 +6,52 @@ use super::serde_helpers::{
     default_act_title, default_idle, default_other, default_pending, default_request_waiting, default_subagent_done,
     default_subagent_title, default_turn_done, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
-use super::words::{ActState, QueuedState, RequestState, SubagentState, ThreadState, TurnOrigin, TurnState};
+use super::words::{ActState, QueuedState, RequestState, SubagentState, TaskState, ThreadState, TurnOrigin, TurnState};
 use serde::{Deserialize, Serialize};
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskParent {
+    pub thread: String,
+    pub turn: u64,
+    pub group: String,
+    pub task: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskChild {
+    pub thread: String,
+    pub turn: u64,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskSummary {
+    pub id: String,
+    pub group: String,
+    pub turn: u64,
+    pub position: u64,
+    pub state: TaskState,
+    pub instance: String,
+    pub model: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub effort: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child: Option<TaskChild>,
+    pub started: i64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ended: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TaskHistory {
+    pub thread: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<TaskParent>,
+    pub tasks: Vec<TaskSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<u64>,
+}
 
 /// One thread summary entry in a `list` reply or `threads` event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
