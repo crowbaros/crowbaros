@@ -70,21 +70,25 @@ impl SkillsSync {
         };
 
         let shared_dir = self.home_dir.join(".agents").join("skills");
+        let targets = self.harness_target_dirs(instances, &shared_dir);
+        let mut shared_skills = system_skills.clone();
+        shared_skills.retain(|name, _| {
+            !targets.iter().any(|dir| {
+                let entry = dir.join(name);
+                is_user_override(&self.system_skills_dir, &entry) && entry.join(SKILL_MANIFEST).is_file()
+            })
+        });
         sync_target_dir(
             &self.system_skills_dir,
-            &system_skills,
+            &shared_skills,
             &shared_dir,
             None,
             &mut warnings,
         );
 
-        let harness_skills: BTreeMap<String, PathBuf> = system_skills
-            .iter()
-            .filter(|(name, _)| !is_user_override(&self.system_skills_dir, &shared_dir.join(name)))
-            .map(|(k, v)| (k.clone(), v.clone()))
-            .collect();
-
-        for target_dir in self.harness_target_dirs(instances, &shared_dir) {
+        let mut harness_skills = system_skills;
+        harness_skills.retain(|name, _| !is_user_override(&self.system_skills_dir, &shared_dir.join(name)));
+        for target_dir in targets {
             sync_target_dir(
                 &self.system_skills_dir,
                 &harness_skills,
@@ -576,6 +580,49 @@ mod tests {
             !home.join("custom-acp").exists(),
             "generic ACP instances must not create a skills directory"
         );
+    }
+
+    #[test]
+    fn a_personal_council_in_codex_does_not_compete_with_a_shared_system_copy() {
+        let tmp = TempDir::new().unwrap();
+        let system = tmp.path().join("system");
+        let home = tmp.path().join("home");
+        let council = write_skill(&system, "council");
+        let guide = write_skill(&system, "crowbaros");
+        let sync = SkillsSync::new(system, home.clone(), home.join(".config"));
+        let mut codex = factory::builtin_codex();
+        codex.enabled = true;
+        let local = codex.codex_home(&home).join("skills/council");
+        let shared = home.join(".agents/skills/council");
+        let other = home.join(".config/opencode/skills/council");
+        let instances = [codex, factory::builtin_opencode()];
+        assert!(sync.sync(&instances).is_empty());
+        assert_eq!(fs::read_link(&shared).unwrap(), council);
+        assert_eq!(fs::read_link(&local).unwrap(), council);
+
+        fs::remove_file(&local).unwrap();
+        let personal = write_skill(tmp.path(), "council");
+        symlink(&personal, &local).unwrap();
+        for _ in 0..2 {
+            assert!(sync.sync(&instances).is_empty());
+            assert_eq!(fs::read_link(&local).unwrap(), personal);
+            assert!(fs::symlink_metadata(&shared).is_err());
+            assert_eq!(fs::read_link(&other).unwrap(), council);
+            assert_eq!(fs::read_link(home.join(".agents/skills/crowbaros")).unwrap(), guide);
+        }
+
+        fs::remove_file(&local).unwrap();
+        assert!(sync.sync(&instances).is_empty());
+        assert_eq!(fs::read_link(&shared).unwrap(), council);
+        assert_eq!(fs::read_link(&local).unwrap(), council);
+
+        fs::remove_file(&shared).unwrap();
+        symlink(&personal, &shared).unwrap();
+        assert!(sync.sync(&instances).is_empty());
+        assert_eq!(fs::read_link(&shared).unwrap(), personal);
+        for path in [local, other] {
+            assert!(fs::symlink_metadata(path).is_err());
+        }
     }
 
     #[test]
