@@ -73,12 +73,7 @@ impl AppearanceRevision {
             .iter()
             .copied()
             .filter(|field| match field {
-                AppearanceField::Theme => {
-                    self.theme_id() != current.theme_id()
-                        || self.choice.personal_theme() != current.choice.personal_theme()
-                        || self.choice.colors() != current.choice.colors()
-                        || self.preferences.theme != current.preferences.theme
-                }
+                AppearanceField::Theme => !self.choice.same_design(&current.choice),
                 AppearanceField::Wallpaper => {
                     self.choice.wallpaper_info() != current.choice.wallpaper_info()
                         || self.preferences.wallpaper != current.preferences.wallpaper

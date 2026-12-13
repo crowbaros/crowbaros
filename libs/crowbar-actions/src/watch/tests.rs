@@ -23,6 +23,27 @@ fn temp_paths(label: &str) -> (PathBuf, AppearancePaths) {
 }
 
 #[test]
+fn catalog_watcher_reports_personal_designs_without_an_appearance_save() {
+    let (root, paths) = temp_paths("catalog-only");
+    let store = paths.theme_store();
+    let (tx, rx) = std::sync::mpsc::channel();
+    let handle = AppearanceWatcher::spawn_with_catalog(paths, move |snapshot| tx.send(snapshot).is_ok()).unwrap();
+    store
+        .save_custom_theme(
+            "Harbor",
+            crowbar_theme::builtin::nord().colors,
+            crowbar_theme::Appearance::Dark,
+            &[],
+        )
+        .unwrap();
+    let snapshot = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(snapshot.revision.unwrap().choice().revision(), 0);
+    assert!(!store.appearance_directory().exists());
+    drop(handle);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn watcher_detects_first_save_and_subsequent_reduced_motion_only_change() {
     let (root, paths) = temp_paths("first-and-motion");
     let (handle, rx) = AppearanceWatcher::spawn(paths.clone()).unwrap();

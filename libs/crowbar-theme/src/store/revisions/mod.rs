@@ -209,6 +209,11 @@ impl SavedAppearance {
         self.design.personal_theme
     }
 
+    /// Compare the saved names, origins, tones and unmasked colors of two designs.
+    pub fn same_design(&self, other: &Self) -> bool {
+        self.design == other.design
+    }
+
     /// Match the recorded design before attaching catalog artwork, even under Studio Mode.
     pub fn matches_theme(&self, theme: &crate::Theme) -> bool {
         self.design.personal_theme != theme.builtin

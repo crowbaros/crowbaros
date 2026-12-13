@@ -551,6 +551,34 @@ fn revision(fx: &Fixture) -> AppearanceRevision {
 }
 
 #[test]
+fn a_checked_draft_detects_a_renamed_active_design_even_with_identical_colors() {
+    let fx = Fixture::new("renamed-design");
+    save_own_themes(&fx);
+    apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+    let base = revision(&fx);
+    let store = fx.paths.theme_store();
+    let mut theme = store.get_theme("fixture").unwrap();
+    theme.name = "Winter".into();
+    let file = store.user_themes_dir().join(&theme.id).join("theme.json");
+    fs::write(file, serde_json::to_vec(&theme).unwrap()).unwrap();
+    apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+    let current = revision(&fx);
+    let error = save_checked(
+        &fx.paths,
+        base.preferences(),
+        &base,
+        AppearanceEdits {
+            theme: true,
+            ..Default::default()
+        },
+        &NoAnimations,
+    )
+    .unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Conflict);
+    assert_eq!(revision(&fx), current);
+}
+
+#[test]
 fn named_actions_list_without_writing_and_apply_the_named_background_under_studio_mode() {
     let fx = Fixture::new("named");
     let run = |thing, act, args| run_json(thing, act, args, &fx.paths).unwrap().1;
