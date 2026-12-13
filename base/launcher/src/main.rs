@@ -2791,7 +2791,7 @@ mod tests {
         })
     }
 
-    fn accept_person_connections<R, F>(
+    pub(super) fn accept_person_connections<R, F>(
         server: Arc<PersonServer>,
         listener: UnixListener,
         count: usize,

@@ -315,3 +315,131 @@ fn competing_apply_requests_commit_a_single_history_record() {
     assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
     assert_eq!(d.snapshot()["revision"], 1);
 }
+
+impl Desktop {
+    fn endpoint(&self, requests: usize) -> (AppearancePaths, std::thread::JoinHandle<()>) {
+        let path = self.home.path().join("launcher");
+        let listener = std::os::unix::net::UnixListener::bind(&path).unwrap();
+        let worker = crate::tests::accept_person_connections(self.person.clone(), listener, requests, || SystemRunner);
+        (self.paths().with_launcher_socket(path), worker)
+    }
+}
+
+fn selection(file: Option<&str>) -> appearance::ThemePreviewArgs {
+    appearance::ThemePreviewArgs {
+        id: "harbor".into(),
+        background: file.map(str::to_owned),
+    }
+}
+
+fn keep(trial: &appearance::TrialInfo) -> appearance::ThemeApplyArgs {
+    appearance::ThemeApplyArgs {
+        id: trial.theme_id.clone(),
+        background: None,
+        trial_id: Some(trial.trial_id.clone()),
+    }
+}
+
+#[test]
+fn actions_share_a_live_preview_and_only_the_newest_receipt_can_be_kept() {
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let mut native = d.person(PersonRequest::WatchThemeTrial {});
+    assert!(next(&mut native)["active"].is_null());
+    let (paths, worker) = d.endpoint(9);
+    let held = appearance::connected_trial(&paths, &selection(Some("east.png"))).unwrap();
+    assert_eq!(next(&mut native)["active"]["background"], "east.png");
+    assert_eq!(
+        appearance::current_trial(&paths).unwrap().unwrap().trial_id,
+        held.info().trial_id
+    );
+    drop(held);
+    assert!(next(&mut native)["active"].is_null());
+    let first = appearance::preview_theme(&paths, &selection(Some("east.png"))).unwrap();
+    let last = appearance::preview_theme(&paths, &selection(Some("west.png"))).unwrap();
+    assert!(last.sequence > first.sequence);
+    assert_ne!(first.trial_id, last.trial_id);
+    assert!(appearance::apply_named_theme(&paths, &keep(&first)).is_err());
+    assert!(
+        appearance::cancel_trial(
+            &paths,
+            &appearance::ThemeCancelArgs {
+                trial_id: first.trial_id
+            }
+        )
+        .is_err()
+    );
+    let selected = d.snapshot();
+    assert_eq!(selected["active"]["background"], "west.png");
+    assert!(!d.home.store().appearance_directory().exists());
+    let applied = appearance::apply_named_theme(&paths, &keep(&last)).unwrap();
+    assert_eq!(applied.appearance.revision, 1);
+    assert_eq!(applied.applications.revision, 1);
+    assert_eq!(applied.appearance.selected_background.as_deref(), Some("west.png"));
+    assert_eq!(
+        applied.appearance.wallpaper_revision.as_deref(),
+        selected["wallpaper"]["revision"].as_str()
+    );
+    assert!(appearance::current_trial(&paths).unwrap().is_none());
+    assert!(appearance::apply_named_theme(&paths, &keep(&last)).is_err());
+    worker.join().unwrap();
+    assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
+}
+
+#[test]
+fn a_personal_photo_survives_preview_apply_and_an_explicit_wallpaper_can_be_canceled() {
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let (paths, worker) = d.endpoint(4);
+    let (start, _) = appearance::load_for_edit(&paths).unwrap();
+    appearance::set_personal_wallpaper(&paths, &start, 1, 1, &[77, 31, 8, 255]).unwrap();
+    let photo = d.snapshot()["wallpaper"].clone();
+    assert!(!photo.is_null());
+    let trial = appearance::preview_theme(&paths, &selection(None)).unwrap();
+    assert_eq!(trial.base_revision, 1);
+    assert!(trial.keeps_photo);
+    assert_eq!(d.snapshot()["wallpaper"], photo);
+    let applied = appearance::apply_named_theme(&paths, &keep(&trial)).unwrap();
+    assert_eq!(applied.appearance.revision, 2);
+    assert_eq!(applied.appearance.wallpaper_origin, appearance::WallpaperKind::Personal);
+    assert_eq!(d.snapshot()["wallpaper"], photo);
+    let before = d.home.store().appearance_history().unwrap();
+    let picture = appearance::preview_theme(&paths, &selection(Some("west.png"))).unwrap();
+    assert!(!picture.keeps_photo);
+    assert_ne!(d.snapshot()["wallpaper"], photo);
+    let canceled = appearance::cancel_trial(
+        &paths,
+        &appearance::ThemeCancelArgs {
+            trial_id: picture.trial_id,
+        },
+    )
+    .unwrap();
+    assert_eq!(canceled.revision, 2);
+    worker.join().unwrap();
+    assert_eq!(d.home.store().appearance_history().unwrap(), before);
+    assert_eq!(d.snapshot()["wallpaper"], photo);
+    assert_eq!(appearance::get(&paths).unwrap(), applied.appearance);
+}
+
+#[test]
+fn implicit_apply_keeps_the_preview_and_a_different_choice_resolves_fresh() {
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let (paths, worker) = d.endpoint(4);
+    let trial = appearance::preview_theme(&paths, &selection(Some("west.png"))).unwrap();
+    let shown = d.snapshot()["wallpaper"].clone();
+    let mut args = keep(&trial);
+    args.trial_id = None;
+    let applied = appearance::apply_named_theme(&paths, &args).unwrap();
+    assert_eq!(applied.appearance.selected_background.as_deref(), Some("west.png"));
+    assert_eq!(d.snapshot()["wallpaper"], shown);
+    appearance::preview_theme(&paths, &selection(Some("east.png"))).unwrap();
+    let other = d.snapshot()["wallpaper"].clone();
+    args.background = Some("west.png".into());
+    let replaced = appearance::apply_named_theme(&paths, &args).unwrap();
+    worker.join().unwrap();
+    assert_eq!(replaced.appearance.revision, 2);
+    assert_eq!(replaced.appearance.selected_background.as_deref(), Some("west.png"));
+    assert_ne!(d.snapshot()["wallpaper"], other);
+    assert!(d.snapshot()["trial_sequence"].is_null());
+}
