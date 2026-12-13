@@ -236,7 +236,11 @@ pub enum Request {
     /// Choose a named background only while this design is in use. Replies with [`ThemeApplied`].
     SetBackground { id: String, background: String },
     /// Release only the picture shown for the current design. Replies with [`ThemeApplied`].
-    FollowThemeWallpaper { id: String, wallpaper_revision: String },
+    FollowThemeWallpaper {
+        id: String,
+        appearance_revision: u64,
+        wallpaper_revision: String,
+    },
     /// Use the next background of the theme in use. Replies with [`ThemeApplied`].
     CycleBackground {},
     /// Restore the embedded appearance. A save returns [`ThemeApplied`], a failed write [`ResetRefusal`].
@@ -1068,9 +1072,10 @@ mod tests {
             (
                 Request::FollowThemeWallpaper {
                     id: "nord".into(),
+                    appearance_revision: 7,
                     wallpaper_revision: REVISION.into(),
                 },
-                json!({"op":"follow_theme_wallpaper","id":"nord","wallpaper_revision":REVISION}),
+                json!({"op":"follow_theme_wallpaper","id":"nord","appearance_revision":7,"wallpaper_revision":REVISION}),
             ),
             (Request::CycleBackground {}, json!({"op": "cycle_background"})),
             (Request::ResetAppearance {}, json!({"op": "reset_appearance"})),

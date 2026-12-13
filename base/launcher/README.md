@@ -151,8 +151,9 @@ desktop's wallpaper controls. A `set_background` request names the
 design and file. The action rechecks the current design before saving
 the picture. A stale button cannot replace a pinned photo. While pinned,
 `cycle_background` also refuses to replace it. `follow_theme_wallpaper`
-checks the current design ID and pinned pixel revision before restoring
-the theme's own background. Only `apply_theme` selects a different
+requires `id`, `appearance_revision` and `wallpaper_revision` from the
+displayed snapshot. A stale request fails even if two designs share an
+ID and carry the same pin. Only `apply_theme` selects a different
 catalog design.
 
 The optional `shipped_backgrounds`

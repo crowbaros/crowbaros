@@ -341,11 +341,17 @@ impl LauncherClient {
         .map(|saved| saved.notice)
     }
 
-    pub(crate) fn follow_theme_wallpaper(&self, id: &str, revision: &str) -> Result<Option<String>> {
+    pub(crate) fn follow_theme_wallpaper(
+        &self,
+        id: &str,
+        appearance_revision: u64,
+        wallpaper_revision: &str,
+    ) -> Result<Option<String>> {
         self.theme_applied(
             &Request::FollowThemeWallpaper {
                 id: id.to_owned(),
-                wallpaper_revision: revision.to_owned(),
+                appearance_revision,
+                wallpaper_revision: wallpaper_revision.to_owned(),
             },
             Some(id),
         )

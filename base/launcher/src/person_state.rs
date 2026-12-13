@@ -360,18 +360,24 @@ pub(super) fn set_background(person: &Account, id: &str, background: &str) -> Re
     ))
 }
 
-pub(super) fn follow_theme_wallpaper(person: &Account, id: &str, revision: &str) -> Result<Value, String> {
+pub(super) fn follow_theme_wallpaper(
+    person: &Account,
+    id: &str,
+    appearance_revision: u64,
+    wallpaper_revision: &str,
+) -> Result<Value, String> {
     crowbar_theme::validate_slug(id).map_err(|_| "Invalid theme ID.")?;
-    if !crowbar_theme::wallpaper::valid_revision(revision) {
+    if !crowbar_theme::wallpaper::valid_revision(wallpaper_revision) {
         return Err("Invalid wallpaper revision.".into());
     }
     let paths = appearance_paths(person);
     let (shown, _) = crowbar_actions::appearance::load_for_edit(&paths).map_err(|error| theme_error(error.into()))?;
-    if shown.theme_id() != id
+    if shown.choice().revision() != appearance_revision
+        || shown.theme_id() != id
         || shown
             .choice()
             .wallpaper_info()
-            .is_none_or(|info| info.revision != revision || !info.origin.pinned())
+            .is_none_or(|info| info.revision != wallpaper_revision || !info.origin.pinned())
     {
         return Err("The picture or theme changed. Check the current pin and try again.".into());
     }

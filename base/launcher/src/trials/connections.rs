@@ -542,6 +542,45 @@ fn recovery_refresh_reports_the_saved_revision_even_when_the_lock_state_is_uncha
 }
 
 #[test]
+fn a_stale_follow_cannot_release_a_pin_on_a_personal_copy_of_the_same_design() {
+    let d = Desktop::new();
+    let paths = d.paths();
+    let (base, _) = appearance::load_for_edit(&paths).unwrap();
+    appearance::set_personal_wallpaper(&paths, &base, 1, 1, &[13, 45, 67, 255]).unwrap();
+    let shown = d.snapshot();
+    let theme = crowbar_theme::builtin::nullkeel_dark();
+    let folder = d.home.store().user_themes_dir().join(&theme.id);
+    std::fs::create_dir_all(folder.join("backgrounds")).unwrap();
+    std::fs::copy(
+        d.home.path().join("east.png"),
+        folder.join("backgrounds/signal-feather.png"),
+    )
+    .unwrap();
+    std::fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+    let changed = appearance::apply_theme_result(&paths, &theme.id, None)
+        .unwrap()
+        .appearance;
+    assert!(changed.personal_theme && changed.wallpaper_pinned);
+    let fresh = d.snapshot();
+    assert_ne!(shown["revision"], fresh["revision"]);
+    assert_eq!(shown["active"]["theme_id"], fresh["active"]["theme_id"]);
+    assert_eq!(shown["wallpaper"], fresh["wallpaper"]);
+    let follow = |seen: &Value| {
+        next(&mut d.shell_line(serde_json::json!({
+            "op":"follow_theme_wallpaper",
+            "id":seen["active"]["theme_id"],
+            "appearance_revision":seen["revision"],
+            "wallpaper_revision":seen["wallpaper"]["revision"]
+        })))
+    };
+    assert_eq!(follow(&shown)["ok"], false);
+    assert_eq!(appearance::get(&paths).unwrap(), changed);
+    assert_eq!(follow(&fresh)["revision"], changed.revision + 1);
+    let saved = appearance::get(&paths).unwrap();
+    assert!(saved.personal_theme && !saved.wallpaper_pinned);
+}
+
+#[test]
 fn a_stale_switcher_cannot_replace_a_new_pin_or_release_another_picture() {
     let d = Desktop::new();
     let paths = d.paths();
@@ -550,9 +589,9 @@ fn a_stale_switcher_cannot_replace_a_new_pin_or_release_another_picture() {
             "op":"set_background","id":"harbor","background":name
         })))
     };
-    let follow = |id: &str, revision: &str| {
+    let follow = |id: &str, appearance_revision: u64, revision: &str| {
         next(&mut d.shell_line(serde_json::json!({
-            "op":"follow_theme_wallpaper","id":id,"wallpaper_revision":revision
+            "op":"follow_theme_wallpaper","id":id,"appearance_revision":appearance_revision,"wallpaper_revision":revision
         })))
     };
     let pin = |red| {
@@ -567,17 +606,20 @@ fn a_stale_switcher_cannot_replace_a_new_pin_or_release_another_picture() {
     assert_eq!(appearance::get(&paths).unwrap(), first);
     let second = pin(28);
     assert_eq!(
-        follow("harbor", first.wallpaper_revision.as_deref().unwrap())["ok"],
+        follow("harbor", second.revision, first.wallpaper_revision.as_deref().unwrap())["ok"],
         false
     );
     let shown = second.wallpaper_revision.as_deref().unwrap();
-    assert_eq!(follow("nord", shown)["ok"], false);
+    assert_eq!(follow("nord", second.revision, shown)["ok"], false);
     assert_eq!(appearance::get(&paths).unwrap(), second);
-    assert_eq!(follow("harbor", shown)["revision"], second.revision + 1);
+    assert_eq!(
+        follow("harbor", second.revision, shown)["revision"],
+        second.revision + 1
+    );
     let restored = appearance::get(&paths).unwrap();
     assert_eq!(restored.selected_background.as_deref(), Some("west.png"));
     assert!(!restored.wallpaper_pinned);
-    assert_eq!(follow("harbor", shown)["ok"], false);
+    assert_eq!(follow("harbor", second.revision, shown)["ok"], false);
     assert_eq!(appearance::get(&paths).unwrap(), restored);
     assert_eq!(choose("east.png")["revision"], restored.revision + 1);
 }

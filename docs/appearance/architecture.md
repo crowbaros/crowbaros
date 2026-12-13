@@ -46,8 +46,10 @@ When a design leaves the desktop, the record [remembers](../../libs/crowbar-them
 its background by filename and design digest. It holds the 128 most
 recent other designs independently of history retention. A returning
 design can use that file if it still lists it. Follow theme wallpaper
-checks the pinned picture and saved design before publication. A missing
-or damaged theme picture leaves the pin in place.
+checks the pinned picture and saved design before publication. A personal
+bundle must supply the picture it lists. A built-in wallpaper must
+decode from the same asset the shell draws. Missing or damaged artwork
+leaves the pin in place.
 
 ## Wallpaper on each display
 
@@ -286,7 +288,8 @@ offers its background controls only on a match. Choosing a picture
 rechecks the design without applying a theme, even if a personal copy
 appears between opening the switcher and choosing the picture. A pin
 replaces these controls with Follow theme wallpaper. That request names
-the active theme ID and displayed pixel revision. A newer pinned picture
+the saved appearance revision, active theme ID and displayed pixel
+revision. A newer picture or a different design with the same ID
 survives a stale request.
 
 When a reset fails, the launcher reports the saved revision it can

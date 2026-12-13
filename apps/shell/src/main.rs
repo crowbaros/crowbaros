@@ -373,7 +373,12 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
     let picture_changed = current.wallpaper.as_ref().map(|p| &p.info) != image.as_ref().map(|p| &p.info);
     let preferences_changed = current.preferences != saved.preferences;
     let catalog_changed = current.themes.as_ref() != Some(&saved.catalog);
-    if !preferences_changed && !catalog_changed && !picture_changed && current.wallpaper_info == saved.wallpaper {
+    if !preferences_changed
+        && !catalog_changed
+        && !picture_changed
+        && current.wallpaper_info == saved.wallpaper
+        && current.appearance_revision == saved.revision
+    {
         return false;
     }
     if preferences_changed || current.themes.is_none() {
@@ -389,6 +394,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
     model.update(cx, |m, cx| {
         m.preferences = saved.preferences;
         m.themes = Some(saved.catalog);
+        m.appearance_revision = saved.revision;
         m.wallpaper_info = saved.wallpaper;
         if picture_changed {
             log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });

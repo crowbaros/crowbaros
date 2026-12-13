@@ -14,8 +14,15 @@ use crate::{
 #[derive(Clone)]
 enum SwitcherAction {
     ApplyTheme(String),
-    SetBackground { id: String, background: String },
-    Follow { id: String, revision: String },
+    SetBackground {
+        id: String,
+        background: String,
+    },
+    Follow {
+        id: String,
+        appearance_revision: u64,
+        wallpaper_revision: String,
+    },
     CycleBackground,
     CreateTheme,
 }
@@ -44,8 +51,12 @@ impl SwitcherAction {
             SwitcherAction::SetBackground { id, background } => {
                 launcher.set_background(&id, &background).map_err(|e| e.to_string())
             }
-            SwitcherAction::Follow { id, revision } => launcher
-                .follow_theme_wallpaper(&id, &revision)
+            SwitcherAction::Follow {
+                id,
+                appearance_revision,
+                wallpaper_revision,
+            } => launcher
+                .follow_theme_wallpaper(&id, appearance_revision, &wallpaper_revision)
                 .map_err(|e| e.to_string()),
             SwitcherAction::CycleBackground => launcher.cycle_background().map_err(|e| e.to_string()),
             SwitcherAction::CreateTheme => launcher
@@ -162,9 +173,16 @@ impl Render for ThemeSwitcher {
             );
         if let Some(catalog) = catalog {
             let info = m.wallpaper_info.as_ref();
-            let pin = info
-                .filter(|picture| picture.origin.pinned())
-                .map(|picture| picture.revision.clone());
+            let appearance_revision = m.appearance_revision;
+            let pin = info.filter(|picture| picture.origin.pinned()).map(|picture| {
+                (
+                    picture.revision.clone(),
+                    crowbar_ui::wallpaper_label(Some(crowbar_theme::wallpaper::Status {
+                        revision: appearance_revision,
+                        origin: Some(picture.origin),
+                    })),
+                )
+            });
             let identity = m
                 .preferences
                 .identity(&catalog.active, info, &catalog.shipped_backgrounds);
@@ -212,9 +230,9 @@ impl Render for ThemeSwitcher {
                 );
             }
             panel = panel.child(list);
-            if let Some(revision) = pin {
+            if let Some((wallpaper_revision, source)) = pin {
                 panel = panel
-                    .child(div().text_color(rgb(p.muted)).child("Picture pinned across themes"))
+                    .child(div().text_color(rgb(p.muted)).child(source))
                     .child(self.button(
                         SwitcherButtonSpec {
                             id: "follow-theme-wallpaper".into(),
@@ -222,7 +240,8 @@ impl Render for ThemeSwitcher {
                             label: "Follow theme wallpaper".into(),
                             action: SwitcherAction::Follow {
                                 id: identity.theme_id,
-                                revision,
+                                appearance_revision,
+                                wallpaper_revision,
                             },
                             selected: false,
                         },
@@ -467,7 +486,7 @@ mod tests {
                 SwitcherControl::Follow,
                 cx
             ),
-            serde_json::json!({"op":"follow_theme_wallpaper","id":"nullkeel-dark","wallpaper_revision":"ab".repeat(16)})
+            serde_json::json!({"op":"follow_theme_wallpaper","id":"nullkeel-dark","appearance_revision":3,"wallpaper_revision":"ab".repeat(16)})
         );
     }
 

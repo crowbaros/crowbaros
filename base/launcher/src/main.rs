@@ -232,11 +232,15 @@ fn dispatch(
                 .trials
                 .shell_edit(|| person_state::set_background(person, &id, &background))
         }
-        Request::FollowThemeWallpaper { id, wallpaper_revision } => {
+        Request::FollowThemeWallpaper {
+            id,
+            appearance_revision,
+            wallpaper_revision,
+        } => {
             let _guard = WriteLocks::lock(&writes.theme);
-            writes
-                .trials
-                .shell_edit(|| person_state::follow_theme_wallpaper(person, &id, &wallpaper_revision))
+            writes.trials.shell_edit(|| {
+                person_state::follow_theme_wallpaper(person, &id, appearance_revision, &wallpaper_revision)
+            })
         }
         Request::CycleBackground {} => {
             let _guard = WriteLocks::lock(&writes.theme);
@@ -1470,7 +1474,7 @@ mod tests {
             json!({"op":"apply_theme","id":"nord"}),
             json!({"op":"cycle_background"}),
             json!({"op":"set_background","id":"nullkeel-dark","background":"nightwatch.png"}),
-            json!({"op":"follow_theme_wallpaper","id":"nord","wallpaper_revision":"ad".repeat(16)}),
+            json!({"op":"follow_theme_wallpaper","id":"nord","appearance_revision":3,"wallpaper_revision":"ad".repeat(16)}),
         ] {
             let line = format!("{request}\n");
             assert_eq!(ask(line.as_bytes(), SHELL_UID + 1, &person).0["ok"], false);
@@ -1482,9 +1486,11 @@ mod tests {
             json!({"op":"apply_theme","id":"nord","background":"../escape.png"}),
             json!({"op":"apply_theme","id":"nord","path":"/etc/shadow"}),
             json!({"op":"cycle_background","id":"nord"}),
-            json!({"op":"follow_theme_wallpaper","id":"nord","wallpaper_revision":"../escape"}),
-            json!({"op":"follow_theme_wallpaper","id":"../escape","wallpaper_revision":"fe".repeat(16)}),
-            json!({"op":"follow_theme_wallpaper","id":"nord","wallpaper_revision":"ad".repeat(16),"path":"other"}),
+            json!({"op":"follow_theme_wallpaper","id":"nord","wallpaper_revision":"ad".repeat(16)}),
+            json!({"op":"follow_theme_wallpaper","id":"nord","appearance_revision":"3","wallpaper_revision":"ad".repeat(16)}),
+            json!({"op":"follow_theme_wallpaper","id":"nord","appearance_revision":3,"wallpaper_revision":"../escape"}),
+            json!({"op":"follow_theme_wallpaper","id":"../escape","appearance_revision":3,"wallpaper_revision":"fe".repeat(16)}),
+            json!({"op":"follow_theme_wallpaper","id":"nord","appearance_revision":3,"wallpaper_revision":"ad".repeat(16),"path":"other"}),
             json!({"op":"set_background","id":"nullkeel-dark","background":"../escape.png"}),
             json!({"op":"set_background","id":"../escape","background":"nightwatch.png"}),
             json!({"op":"set_background","id":"nullkeel-dark","background":"nightwatch.png","path":"/etc/shadow"}),

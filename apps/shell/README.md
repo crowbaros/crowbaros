@@ -923,8 +923,8 @@ design. A personal copy of Dark stays available as a separate choice
 after recovery. A background button can change only the picture.
 With a personal or unverified picture pinned, **Follow theme wallpaper**
 takes the place of the background buttons. It returns to the theme's own
-picture. The launcher checks the displayed theme ID and picture revision
-before releasing the pin.
+picture. The launcher checks the saved appearance revision, theme ID
+and picture revision shown by the switcher before releasing the pin.
 
 Scroll to **Ember** for the dark palette and Open Vein, or **Ember
 Daylight** for Ash Isle. The choice takes effect without a separate Save.
