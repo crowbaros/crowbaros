@@ -447,6 +447,10 @@ impl AgentState {
             || self.subagent_working()
     }
 
+    pub(crate) fn elapsed_time_running(&self) -> bool {
+        self.working()
+    }
+
     /// Stop is offered while the thread works, or while a request of its
     /// waits: Stop withdraws it.
     pub(crate) fn can_stop(&self) -> bool {

@@ -7174,6 +7174,16 @@ fn task_rows_replay_once_on_their_own_turn_and_follow_the_record_on_reconnect() 
         .unwrap()
     };
 
+    state.apply(resume(json!([]), json!([])), true);
+    assert!(!state.elapsed_time_running());
+    state.apply(event("parent", &task("late", 5, 0, "working")), true);
+    assert!(!state.working());
+    assert!(state.elapsed_time_running());
+    state.apply(event("parent", &task("early", 3, 0, "working")), true);
+    assert_eq!(state.earlier_tasks().map(|t| t.turn).collect::<Vec<_>>(), [3, 5]);
+    state.apply(event("parent", &task("late", 5, 0, "done")), true);
+    state.apply(event("parent", &task("early", 3, 0, "done")), true);
+    assert!(!state.elapsed_time_running());
     let starting = task("check", 9, 1, "starting");
     let live = task("check", 9, 1, "working");
     let old = task("earlier", 1, 0, "working");
@@ -7202,6 +7212,7 @@ fn task_rows_replay_once_on_their_own_turn_and_follow_the_record_on_reconnect() 
     assert_eq!(state.turns()[0].subagents.len(), 1);
     assert!(state.apply(event("parent", &task("earlier", 1, 0, "stopped")), true));
     assert_eq!(state.earlier_tasks().count(), 0);
+    assert!(state.elapsed_time_running());
     let before = state.turns().to_vec();
     let AgentEvent::Resumed(record) = resume(json!([first, deleted]), json!([])) else {
         unreachable!()

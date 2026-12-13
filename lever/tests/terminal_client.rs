@@ -1009,7 +1009,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "{done:?}"
     );
     assert!(done.err.contains("[update] Cache warm"), "{done:?}");
-    assert_eq!(done.err.matches("[task] task-a").count(), 1, "{done:?}");
+    assert_eq!(done.err.matches("[task] turn 1 · task-a").count(), 1, "{done:?}");
     assert!(done.err.contains("done · child unavailable"), "{done:?}");
     assert!(!done.err.contains("gone"), "{done:?}");
 
