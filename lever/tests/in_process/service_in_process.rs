@@ -14371,6 +14371,111 @@ fn a_thread_on_the_person_socket_cannot_change_delegation() {
     assert_eq!(handle.spawns(), 0);
 }
 
+fn project_reply(svc: &mut Service, log: &mut Log, peer_id: u64) -> serde_json::Value {
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    loop {
+        if let Some(reply) = svc.on_wake(log).replies.into_iter().find(|r| r.peer_id == peer_id) {
+            assert!(reply.subscribe.is_none());
+            return reply.message;
+        }
+        assert!(std::time::Instant::now() < deadline, "missing project reply");
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn a_thread_cannot_change_project_delegation_by_removing_a_harness() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let rules = json!([{"folder":dir.0,"allowed":["fake"]}]);
+    let set = json!({"op":"set-project-delegation","expected":[],"projects":rules});
+    let saved = svc
+        .handle_request(1, true, false, &set, &mut log)
+        .reply
+        .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1));
+    assert_eq!(saved["reply"], "ok");
+    let sender = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: Some(1),
+    };
+    let remove = json!({"op":"remove-instance","id":"fake"});
+    let denied = svc.handle_request_from(2, true, false, Some(sender), &remove, &mut log);
+    assert_eq!(denied.reply.unwrap()["code"], "unauthorized");
+    assert!(denied.broadcasts.is_empty());
+    let current = svc
+        .handle_request(1, true, false, &json!({"op":"instances"}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(current["project_delegation"], rules);
+    assert_eq!(current["instances"][0]["id"], "fake");
+}
+
+#[test]
+fn project_delegation_checks_leave_the_loop_free_and_discard_stale_results() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let send = json!({"op":"send","cwd":dir.0,"text":"work","mode":"full-access"});
+    let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+    let thread = sent["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, thread, "work", "full-access");
+    let rules = json!([{"folder":dir.0,"allowed":["fake"]}]);
+    let set = json!({"op":"set-project-delegation","expected":[],"projects":rules});
+    let before = svc.wait_poll_fds().len();
+    let held = svc.handle_request(2, true, false, &set, &mut log);
+    assert!(held.reply.is_none() && held.broadcasts.is_empty());
+    assert_eq!(svc.wait_poll_fds().len(), before + 1);
+    let stop = json!({"op":"stop","thread":thread,"turn":sent["turn"]});
+    assert_eq!(
+        svc.handle_request(1, true, false, &stop, &mut log).reply.unwrap()["reply"],
+        "ok"
+    );
+    assert_eq!(project_reply(&mut svc, &mut log, 2)["reply"], "ok");
+    let query = json!({"op":"review-targets","thread":thread,"instance":"fake"});
+    let checking = svc.handle_request(3, false, false, &query, &mut log);
+    assert!(checking.reply.is_none() && checking.broadcasts.is_empty());
+    let restrict = json!({"op":"set-project-delegation","expected":rules,"projects":[{"folder":dir.0,"allowed":[]}]});
+    assert_eq!(
+        svc.handle_request(1, true, false, &restrict, &mut log).reply.unwrap()["reply"],
+        "ok"
+    );
+    let stale = project_reply(&mut svc, &mut log, 3);
+    assert_eq!(stale["targets"][0]["status"], "project-unavailable");
+    assert_eq!(stale["targets"][0]["models"], json!([]));
+    assert!(!stale.to_string().contains(dir.0.to_str().unwrap()));
+}
+
+#[test]
+fn project_delegation_does_not_save_disconnected_or_outdated_folder_checks() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let rules = json!([{"folder":dir.0,"allowed":[]}]);
+    let set = json!({"op":"set-project-delegation","expected":[],"projects":rules});
+    let before = svc.wait_poll_fds().len();
+    assert!(svc.handle_request(1, true, false, &set, &mut log).reply.is_none());
+    svc.on_peer_gone(1);
+    let deadline = std::time::Instant::now() + Duration::from_secs(3);
+    while svc.wait_poll_fds().len() > before {
+        let effects = svc.on_wake(&mut log);
+        assert!(effects.replies.is_empty() && effects.broadcasts.is_empty());
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    for peer in [2, 3] {
+        assert!(svc.handle_request(peer, true, false, &set, &mut log).reply.is_none());
+    }
+    let mut saved = 0;
+    let mut refused = 0;
+    while saved + refused < 2 {
+        for r in svc.on_wake(&mut log).replies {
+            saved += usize::from(r.message["reply"] == "ok");
+            refused += usize::from(r.message["code"] == "refused");
+        }
+        assert!(std::time::Instant::now() < deadline);
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!((saved, refused), (1, 1));
+}
+
 #[test]
 fn project_delegation_follows_the_parent_through_links_and_never_widens_access() {
     use serde_json::Value;
@@ -14383,7 +14488,11 @@ fn project_delegation_follows_the_parent_through_links_and_never_widens_access()
     std::fs::create_dir(&other).unwrap();
     std::os::unix::fs::symlink(&nested, &alias).unwrap();
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
-    let mut ask = |request| svc.handle_request(1, true, false, &request, &mut log).reply.unwrap();
+    let mut ask = |request| {
+        svc.handle_request(1, true, false, &request, &mut log)
+            .reply
+            .unwrap_or_else(|| project_reply(&mut svc, &mut log, 1))
+    };
     let sent = ask(json!({"op":"send","text":"work","cwd":alias,"mode":"full-access"}));
     let thread = sent["thread"].as_str().unwrap();
     let query = json!({"op":"review-targets","thread":thread,"instance":"fake","cwd":other});
@@ -14415,7 +14524,15 @@ fn project_delegation_follows_the_parent_through_links_and_never_widens_access()
         ask(json!({"op":"set-delegation","expected":disabled,"delegation":{}}))["reply"],
         "ok"
     );
+    let too_many: Vec<_> = (0..33)
+        .map(|i| json!({"folder":root.join(i.to_string()),"allowed":[]}))
+        .collect();
+    assert_eq!(
+        ask(set(&allow, &json!([{"folder":root.join("absent"),"allowed":[]}])))["code"],
+        "project-error"
+    );
     for bad in [
+        json!(too_many),
         json!([{"folder":"relative","allowed":[]}]),
         json!([{"folder":root.join("../work"),"allowed":[]}]),
         json!([{"folder":root,"allowed":[]},{"folder":root,"allowed":["fake"]}]),
@@ -14436,12 +14553,19 @@ fn project_delegation_follows_the_parent_through_links_and_never_widens_access()
     let by_link = json!([{"folder": alias,"allowed":[]}]);
     assert_eq!(ask(set(&allow, &by_link))["reply"], "ok");
     assert_eq!(status(ask(query.clone())), "project-restricted");
+    let outside = nested.join("outside");
+    std::os::unix::fs::symlink(&other, &outside).unwrap();
+    for cwd in [&nested, &outside] {
+        let parent = ask(json!({"op":"send","cwd":cwd,"text":"work","mode":"full-access"}));
+        let read = json!({"op":"review-targets","thread":parent["thread"],"instance":"fake"});
+        assert_eq!(status(ask(read)), "project-restricted");
+    }
     assert_eq!(ask(set(&by_link, &alone))["reply"], "ok");
     std::fs::remove_dir(other).unwrap();
     assert_eq!(status(ask(query.clone())), "project-unavailable");
     assert_eq!(ask(set(&alone, &empty))["reply"], "ok");
     assert_eq!(status(ask(query)), "catalog-unknown");
-    assert_eq!(handle.spawns(), 1);
+    assert_eq!(handle.spawns(), 3);
 }
 
 #[test]
