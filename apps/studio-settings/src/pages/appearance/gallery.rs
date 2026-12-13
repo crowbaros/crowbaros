@@ -237,6 +237,10 @@ impl AppearancePage {
     }
 
     pub(crate) fn prepare_gallery(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        if let Some(history) = &mut self.history {
+            history.prepare(&self.state, window, cx);
+            return;
+        }
         let palette = self.state.active_palette();
         let gallery = &mut self.gallery;
         gallery.search.update(cx, |input, _| {

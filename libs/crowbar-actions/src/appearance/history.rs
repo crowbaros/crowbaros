@@ -2,7 +2,7 @@
 
 use super::{AppReport, Appearance, AppearanceField, AppearancePaths, NoAnimations, revision, store};
 use crate::ActionError;
-use crowbar_theme::store::{AppearanceLock, HistoryEntry, HistoryPlan};
+use crowbar_theme::store::{AppearanceLock, HistoryEntry, HistoryPlan, shell_asset_path};
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -29,6 +29,12 @@ pub struct HistoryPage {
 #[serde(deny_unknown_fields)]
 pub struct AppearancePinArgs {
     pub revision: u64,
+    #[serde(
+        default,
+        deserialize_with = "crate::settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_revision: Option<u64>,
     #[serde(default)]
     pub remove: bool,
 }
@@ -41,7 +47,7 @@ pub struct PinResult {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AppearanceRestoreArgs {
+pub struct HistoryTargetArgs {
     pub revision: u64,
     #[serde(
         default,
@@ -49,6 +55,14 @@ pub struct AppearanceRestoreArgs {
         skip_serializing_if = "Option::is_none"
     )]
     pub expected_revision: Option<u64>,
+}
+
+pub type AppearanceRestoreArgs = HistoryTargetArgs;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovalResult {
+    pub removed_revision: u64,
+    pub revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -129,10 +143,47 @@ pub fn history(paths: &AppearancePaths, args: &AppearanceHistoryArgs) -> Result<
     Ok(HistoryPage { entries, next_before })
 }
 
+/// The colors for a sample desktop, with no window contents, photograph or path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryScene {
+    pub name: String,
+    pub colors: crowbar_theme::ThemeColors,
+    pub dark: bool,
+    pub in_catalog: bool,
+    pub picture_available: bool,
+}
+
+pub(super) fn builtin_available(asset: &std::path::Path) -> bool {
+    use crowbar_theme::images;
+    images::read(asset).is_ok_and(|bytes| images::validate(&bytes).is_ok())
+}
+
+/// Inspect the saved assets, even when the original design has left the catalog.
+pub fn history_scene(paths: &AppearancePaths, revision: u64) -> Result<HistoryScene, ActionError> {
+    valid_revision(revision)?;
+    let store = paths.theme_store();
+    let saved = store.history_choice(revision).map_err(error)?;
+    let active = saved.active(&store);
+    let picture_available = if saved.wallpaper_info().is_some() {
+        saved.wallpaper_bytes(&store).is_ok()
+    } else {
+        builtin_available(&shell_asset_path(saved.preferences().wallpaper.asset_name()))
+    };
+    Ok(HistoryScene {
+        name: active.theme_name,
+        colors: active.colors,
+        dark: active.studio || active.appearance.is_dark(),
+        in_catalog: store
+            .get_theme(saved.theme_id())
+            .is_some_and(|design| saved.matches_theme(&design)),
+        picture_available,
+    })
+}
+
 /// Retain a revision past the recent window or release an existing pin.
 pub fn pin(paths: &AppearancePaths, args: &AppearancePinArgs) -> Result<PinResult, ActionError> {
     valid_revision(args.revision)?;
-    let mut lock = revision::lock(paths)?;
+    let mut lock = writer(paths, args.expected_revision)?;
     lock.set_pinned(args.revision, !args.remove).map_err(error)?;
     Ok(PinResult {
         revision: args.revision,
@@ -152,6 +203,17 @@ fn writer(paths: &AppearancePaths, expected: Option<u64>) -> Result<AppearanceLo
         )));
     }
     Ok(lock)
+}
+
+/// Remove one unpinned prior choice while keeping the active desktop.
+pub fn remove_history(paths: &AppearancePaths, args: &HistoryTargetArgs) -> Result<RemovalResult, ActionError> {
+    valid_revision(args.revision)?;
+    let mut lock = writer(paths, args.expected_revision)?;
+    lock.remove_history(args.revision).map_err(error)?;
+    Ok(RemovalResult {
+        removed_revision: args.revision,
+        revision: lock.current().revision(),
+    })
 }
 
 /// Make a retained design, its wallpaper and preferences current again.
@@ -202,6 +264,14 @@ fn apply(
     } else if fields.is_empty() {
         HistoryStatus::Unchanged
     } else {
+        for wallpaper in plan.builtin_wallpapers(lock.current()) {
+            if !builtin_available(&shell_asset_path(wallpaper.asset_name())) {
+                return Err(ActionError::unavailable(format!(
+                    "{} is missing or damaged. Repair it before applying this change.",
+                    wallpaper.label()
+                )));
+            }
+        }
         store::with_motion(&NoAnimations, plan.reduced_motion(), || lock.apply_history(plan))?;
         HistoryStatus::Applied
     };

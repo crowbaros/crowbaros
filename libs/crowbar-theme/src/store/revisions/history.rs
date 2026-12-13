@@ -80,6 +80,13 @@ pub struct HistoryEntry {
     pub after: HistoryValues,
 }
 
+impl HistoryEntry {
+    /// Whether this entry stays in history without a pin at the reviewed revision.
+    pub fn retained_without_pin(&self, current: u64) -> bool {
+        (retention::oldest_recent(current)..=current).contains(&self.revision)
+    }
+}
+
 /// A proposed history change tied to its starting revision and retained record.
 #[derive(Debug)]
 pub struct HistoryPlan {
@@ -99,6 +106,15 @@ impl HistoryPlan {
 
     pub fn conflicts(&self) -> &[AppearanceField] {
         &self.conflicts
+    }
+
+    /// Installed pictures needed to apply a choice and, for a restore, undo it.
+    pub fn builtin_wallpapers(&self, current: &SavedAppearance) -> impl Iterator<Item = Wallpaper> {
+        let installed = |choice: &SavedAppearance| choice.artwork.picture.is_none().then_some(choice.artwork.wallpaper);
+        let next = installed(&self.next);
+        let undo =
+            installed(current).filter(|&wallpaper| self.source == ChangeSource::Restore && Some(wallpaper) != next);
+        next.into_iter().chain(undo)
     }
 
     pub fn reduced_motion(&self) -> bool {
@@ -230,33 +246,49 @@ impl ThemeStore {
             .map(|(entries, _)| entries)
     }
 
+    fn read_history<T>(&self, read: impl Fn(&std::path::Path, &Head) -> io::Result<T>) -> io::Result<Option<T>> {
+        let dir = self.appearance_directory();
+        for _ in 0..8 {
+            let Some((head, _)) = committed(&dir)? else {
+                return Ok(None);
+            };
+            match read(&dir, &head) {
+                Ok(result) => return Ok(Some(result)),
+                Err(error) if committed(&dir)?.is_some_and(|(latest, _)| latest == head) => return Err(error),
+                Err(_) => (),
+            }
+        }
+        Err(stale())
+    }
+
+    /// Read one retained choice for comparison, without opening its wallpaper.
+    pub fn history_choice(&self, revision: u64) -> io::Result<SavedAppearance> {
+        self.read_history(|dir, head| {
+            retention::retained(dir, head, revision..=revision)?
+                .pop()
+                .map(|(_, choice)| choice)
+                .ok_or_else(not_retained)
+        })?
+        .ok_or_else(not_retained)
+    }
+
     /// Read at most a page of local history and return the exclusive cursor for any older entries.
     pub fn appearance_history_page(
         &self,
         before: Option<u64>,
         limit: usize,
     ) -> io::Result<(Vec<HistoryEntry>, Option<u64>)> {
-        let dir = self.appearance_directory();
-        for _ in 0..8 {
-            let Some((head, _)) = committed(&dir)? else {
+        self.read_history(|dir, head| {
+            let Some((range, next_before)) = retention::page(head, before, limit) else {
                 return Ok((Vec::new(), None));
             };
-            let Some((range, next_before)) = retention::page(&head, before, limit) else {
-                return Ok((Vec::new(), None));
-            };
-            match retention::retained(&dir, &head, range) {
-                Ok(entries) => {
-                    let page = entries
-                        .into_iter()
-                        .map(|(_, saved)| saved.summary(head.pins.contains_key(&saved.revision)))
-                        .collect();
-                    return Ok((page, next_before));
-                }
-                Err(error) if committed(&dir)?.is_some_and(|(latest, _)| latest == head) => return Err(error),
-                Err(_) => (),
-            }
-        }
-        Err(stale())
+            let page = retention::retained(dir, head, range)?
+                .into_iter()
+                .map(|(_, saved)| saved.summary(head.pins.contains_key(&saved.revision)))
+                .collect();
+            Ok((page, next_before))
+        })
+        .map(Option::unwrap_or_default)
     }
 }
 
@@ -303,6 +335,33 @@ impl AppearanceLock {
         if !pinned {
             let _ = retention::prune(&dir, &updated);
         }
+        Ok(())
+    }
+
+    /// Remove an unpinned prior change without advancing the active revision.
+    pub fn remove_history(&mut self, revision: u64) -> io::Result<()> {
+        let head = self.history_head()?;
+        if revision == head.revision {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The current appearance must stay in history.",
+            ));
+        }
+        if head.pins.contains_key(&revision) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Unpin the appearance before removing it.",
+            ));
+        }
+        let (_, saved) = self.retained_change(&head, revision)?;
+        let mut updated = head.clone();
+        updated.removed.insert(revision, saved.previous);
+        if self.verify_current()?.as_ref() != Some(&head) {
+            return Err(stale());
+        }
+        let dir = self.store.appearance_directory();
+        updated.publish(&dir)?;
+        let _ = retention::prune(&dir, &updated);
         Ok(())
     }
 

@@ -2833,6 +2833,7 @@ fn local_history_pages_cover_pins_beyond_the_recent_window_without_repeating_ent
                 paths,
                 &AppearancePinArgs {
                     revision: index,
+                    expected_revision: Some(index),
                     remove: false,
                 },
             )
@@ -2857,6 +2858,7 @@ fn local_history_pages_cover_pins_beyond_the_recent_window_without_repeating_ent
         paths,
         &AppearancePinArgs {
             revision: 2,
+            expected_revision: None,
             remove: true,
         },
     )
@@ -2904,6 +2906,7 @@ fn history_subscribers_receive_restore_and_undo_once_and_skip_pins_and_overlap_r
         paths,
         &AppearancePinArgs {
             revision: 1,
+            expected_revision: None,
             remove: false,
         },
     )
@@ -3029,4 +3032,69 @@ fn recovery_restores_the_embedded_palette_and_retains_a_shadowing_design_and_its
     assert_eq!(safe.active_theme.colors, builtin.colors);
     assert_eq!(fs::read(folder.join("theme.json")).unwrap(), b"damaged");
     assert_eq!(store.appearance_history().unwrap().len(), 4);
+}
+
+#[test]
+fn history_scenes_use_retained_colors_without_returning_pixels_or_substituting_catalog_art() {
+    let fx = Fixture::new("history-scenes");
+    assert!(history_scene(&fx.paths, 1).is_err());
+    assert!(!fx.paths.config_dir().exists());
+    save_own_themes(&fx);
+    let store = fx.paths.theme_store();
+    apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+    let first = history_scene(&fx.paths, 1).unwrap();
+    assert_eq!(first.name, "Fixture");
+    assert_eq!(first.colors, crowbar_theme::builtin::nord().colors);
+    assert!(first.dark && first.in_catalog && first.picture_available);
+    reset(&fx.paths).unwrap();
+    fs::remove_dir_all(store.user_themes_dir().join("fixture")).unwrap();
+    let before = fs::read(store.active_path()).unwrap();
+    let missing_design = history_scene(&fx.paths, 1).unwrap();
+    assert!(!missing_design.in_catalog);
+    assert!(missing_design.picture_available);
+    assert_eq!(missing_design.colors, first.colors);
+    let picture = fs::read_dir(store.appearance_directory())
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .find(|path| path.extension().is_some_and(|ext| ext == "rgba"))
+        .unwrap();
+    fs::remove_file(picture).unwrap();
+    let HistoryScene {
+        name,
+        colors,
+        dark,
+        in_catalog,
+        picture_available,
+    } = history_scene(&fx.paths, 1).unwrap();
+    assert_eq!(name, first.name);
+    assert_eq!(colors, first.colors);
+    assert!(dark && !in_catalog && !picture_available);
+    assert!(
+        restore(
+            &fx.paths,
+            &AppearanceRestoreArgs {
+                revision: 1,
+                expected_revision: Some(2)
+            }
+        )
+        .is_err()
+    );
+    assert_eq!(fs::read(store.active_path()).unwrap(), before);
+    assert!(history_scene(&fx.paths, 2).unwrap().picture_available);
+}
+
+#[test]
+fn history_requires_a_readable_builtin_picture_before_publishing_a_restore() {
+    let fx = Fixture::new("history-builtin");
+    let path = fx.paths.config_dir().join("wallpaper.png");
+    assert!(!history::builtin_available(&path));
+    fs::create_dir_all(fx.paths.config_dir()).unwrap();
+    fs::write(&path, b"broken").unwrap();
+    assert!(!history::builtin_available(&path));
+    fs::copy(
+        crowbar_theme::store::shell_asset_path(Wallpaper::Nightwatch.asset_name()),
+        &path,
+    )
+    .unwrap();
+    assert!(history::builtin_available(&path));
 }

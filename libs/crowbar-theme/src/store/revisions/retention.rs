@@ -2,24 +2,47 @@
 
 use super::{Head, MAX_JSON_BYTES, SavedAppearance, files, valid_id, wallpaper};
 use rustix::fs::{AtFlags, unlinkat};
-use std::{collections::BTreeSet, fs, io, ops::RangeInclusive, path::Path};
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    ops::RangeInclusive,
+    path::Path,
+};
 
 const RETAINED: usize = 30;
 pub(super) const MAX_PINS: usize = 2048;
 
-fn oldest_recent(head: &Head) -> u64 {
-    head.revision.saturating_sub(RETAINED as u64) + 1
+pub(super) fn oldest_recent(revision: u64) -> u64 {
+    revision.saturating_sub(RETAINED as u64) + 1
+}
+
+pub(super) fn removals(previous: Option<&Head>, revision: u64) -> BTreeMap<u64, Option<String>> {
+    let mut removed = previous.map_or_default(|head| head.removed.clone());
+    removed.retain(|number, _| *number >= oldest_recent(revision));
+    removed
+}
+
+pub(super) fn valid_removals(head: &Head) -> bool {
+    head.removed.iter().all(|(&revision, previous)| {
+        (oldest_recent(head.revision)..head.revision).contains(&revision)
+            && !head.pins.contains_key(&revision)
+            && previous.is_some() == (revision > 1)
+            && previous.as_deref().is_none_or(valid_id)
+    })
 }
 
 pub(super) fn page(head: &Head, before: Option<u64>, limit: usize) -> Option<(RangeInclusive<u64>, Option<u64>)> {
     let upper = before.map_or(head.revision, |n| n.saturating_sub(1).min(head.revision));
-    let oldest = oldest_recent(head);
+    let oldest = oldest_recent(head.revision);
     let pins = head
         .pins
         .range(..=upper.min(oldest - 1))
         .rev()
         .map(|(&number, _)| number);
-    let mut numbers = (oldest..=upper).rev().chain(pins);
+    let mut numbers = (oldest..=upper)
+        .rev()
+        .filter(|n| !head.removed.contains_key(n))
+        .chain(pins);
     let lower = numbers.by_ref().take(limit).last()?;
     let next = numbers.next().map(|_| lower);
     Some((lower..=upper, next))
@@ -31,10 +54,15 @@ pub(super) fn retained(
     range: RangeInclusive<u64>,
 ) -> io::Result<Vec<(String, SavedAppearance)>> {
     let mut entries = Vec::new();
-    let oldest = oldest_recent(head);
+    let oldest = oldest_recent(head.revision);
     if *range.end() >= oldest && *range.start() <= head.revision {
         let mut record = head.record.clone();
         for revision in ((*range.start()).max(oldest)..=head.revision).rev() {
+            if let Some(previous) = head.removed.get(&revision) {
+                let Some(previous) = previous else { break };
+                record.clone_from(previous);
+                continue;
+            }
             if head.pins.get(&revision).is_some_and(|pin| pin != &record) {
                 return Err(files::invalid(
                     "The pinned appearance does not match the committed change.",

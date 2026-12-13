@@ -100,6 +100,47 @@ the shell's own artwork. Choosing the same theme again keeps the pending
 wallpaper. An error keeps the draft open. **Reload saved** discards the
 draft after a successful read.
 
+### Appearance history
+
+Choose **History** or press **Ctrl+H** on Appearance after saving or
+undoing your draft. The left card shows the current revision. The right
+card starts on the preceding one when available. Each shows local time,
+the theme, the source of the change, its pin and any Agent attribution.
+The sample desktops use saved colors. They never show your windows,
+documents or personal pictures.
+
+| Key | In history |
+| --- | --- |
+| Right / Down, Left / Up | Browse older or newer choices |
+| Home / End | First or last entry on this page |
+| Page Down / Page Up | Older or newer page |
+| P | Pin the selection or ask to unpin it |
+| Delete | Ask to remove a prior unpinned entry |
+| Enter on the comparison | Review a restore |
+| U | Review Undo when the latest change was a restore |
+| Escape | Cancel a question or return to Appearance |
+
+**Older** and **Newer** keep focus while you browse, even at the end of
+the list. Press Tab to move to another control.
+
+This account keeps a rolling history of 30 changes. A pin keeps an
+older entry until you unpin it. Removing an entry is permanent.
+For **Remove** or an **Unpin** that would remove the entry, focus starts
+on **Cancel**. Press Tab to review the destructive action, then Enter to
+confirm. Removal leaves the desktop alone. A later change can still use
+its own Undo data. A history pin and a wallpaper locked across themes are
+independent.
+
+If a design has left the gallery, you can restore its saved colors and
+artwork. **Picture unavailable** means the saved pixels or installed
+wallpaper need repair. Restore checks both pictures so that Undo can
+bring back the current one. Choose **Refresh** after repairing the file.
+Confirming **Restore** saves the choice as a new revision if it differs
+from the current one. **Undo restore** brings back the desktop you had
+before it. A newer save cancels a pending confirmation. The
+[history commands](../../libs/crowbar-actions/README.md#history-and-undo)
+work from a terminal too.
+
 ## Storage & Snapshots
 
 Open **Storage** to see mounted disks, free space, the Btrfs root and its
@@ -127,6 +168,7 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Input | Action |
 | --- | --- |
 | Tab / Shift+Tab | Move visible focus without choosing a card |
+| Ctrl+H | Open or close [Appearance history](#appearance-history) |
 | Ctrl+F | Search the theme gallery |
 | Ctrl+I | Show or hide the theme details |
 | Alt+R | Reset the selected theme within the draft |

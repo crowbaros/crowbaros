@@ -39,6 +39,8 @@ struct Head {
     revision: u64,
     record: String,
     pins: BTreeMap<u64, String>,
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    removed: BTreeMap<u64, Option<String>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -346,7 +348,7 @@ impl SavedAppearance {
         self.before.validate()
     }
 
-    fn stage(&self, dir: &Path, pins: BTreeMap<u64, String>) -> io::Result<Head> {
+    fn stage(&self, dir: &Path, previous: Option<&Head>) -> io::Result<Head> {
         self.validate()?;
         let bytes = serde_json::to_vec(self)?;
         let record = files::digest(&bytes);
@@ -355,7 +357,8 @@ impl SavedAppearance {
             schema_version: VERSION,
             revision: self.revision,
             record,
-            pins,
+            pins: previous.map_or_default(|head| head.pins.clone()),
+            removed: retention::removals(previous, self.revision),
         };
         if head.load(dir)? != *self {
             return Err(invalid("The staged appearance could not be verified."));
@@ -414,6 +417,7 @@ impl Head {
     fn load_choice(&self, dir: &Path) -> io::Result<SavedAppearance> {
         if self.schema_version != VERSION
             || self.pins.len() > retention::MAX_PINS
+            || !retention::valid_removals(self)
             || self
                 .pins
                 .iter()
@@ -495,7 +499,7 @@ fn install(
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(store.config_dir())?;
     let saved = prepare(staging.path())?;
-    saved.stage(staging.path(), BTreeMap::new())?.publish(staging.path())?;
+    saved.stage(staging.path(), None)?.publish(staging.path())?;
     if read(staging.path())?.as_ref() != Some(&saved) {
         return Err(invalid("The staged appearance could not be verified."));
     }
@@ -761,7 +765,7 @@ impl AppearanceLock {
         let dir = self.store.appearance_directory();
         self.current = if let Some(previous) = previous {
             let next = prepare(&dir)?;
-            let head = next.stage(&dir, previous.pins.clone())?;
+            let head = next.stage(&dir, Some(&previous))?;
             if self.verify_choice(load)?.as_ref() != Some(&previous) {
                 return Err(invalid("The appearance changed before it could be saved."));
             }

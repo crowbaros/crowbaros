@@ -94,7 +94,7 @@ pub(super) fn pin(id: ActionId) -> ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "Pin a saved appearance or remove its pin.".into(),
-        description: "Keep a revision beyond the last 30 changes without changing the desktop. Removing its pin can release an older revision and its unused pictures.".into(),
+        description: "Keep a revision beyond the last 30 changes without changing the desktop. Removing its pin can release an older revision and its unused pictures. Supply the current revision as expected_revision to reject a stale request.".into(),
         mutates: true,
         needs_root: false,
         input_schema: json!({
@@ -103,6 +103,7 @@ pub(super) fn pin(id: ActionId) -> ActionDescriptor {
             "required": ["revision"],
             "properties": {
                 "revision": revision(),
+                "expected_revision": revision(),
                 "remove": { "type": "boolean", "description": "Use true to unpin. Omit to pin." }
             }
         }),
@@ -131,6 +132,39 @@ fn outcome(statuses: &[&str]) -> Value {
     schema
 }
 
+fn target() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision"],
+        "properties": {
+            "revision": revision(),
+            "expected_revision": revision()
+        }
+    })
+}
+
+pub(super) fn remove(id: ActionId) -> ActionDescriptor {
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: "Remove a prior appearance from local history.".into(),
+        description: "Permanently remove one unpinned revision other than the current appearance. The desktop stays unchanged. A later change can still keep its own Undo data. Supply the current revision as expected_revision to reject a stale request.".into(),
+        mutates: true,
+        needs_root: false,
+        input_schema: target(),
+        output_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["removed_revision", "revision"],
+            "properties": {
+                "removed_revision": revision(),
+                "revision": revision()
+            }
+        }),
+    }
+}
+
 pub(super) fn restore(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {
         thing: id.thing().into(),
@@ -139,15 +173,7 @@ pub(super) fn restore(id: ActionId) -> ActionDescriptor {
         description: "Restore the complete saved theme, wallpaper, Studio Mode and reduced motion choices. If they already match, nothing changes. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
         mutates: true,
         needs_root: false,
-        input_schema: json!({
-            "type": "object",
-            "additionalProperties": false,
-            "required": ["revision"],
-            "properties": {
-                "revision": revision(),
-                "expected_revision": revision()
-            }
-        }),
+        input_schema: target(),
         output_schema: outcome(&["applied", "unchanged"]),
     }
 }

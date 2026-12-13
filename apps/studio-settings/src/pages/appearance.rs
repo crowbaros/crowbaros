@@ -4,6 +4,7 @@
 mod catalog;
 mod desktop;
 mod gallery;
+mod history;
 mod inspector;
 mod pictures;
 mod wallpaper;
@@ -543,6 +544,7 @@ impl AppearanceState {
 pub(crate) struct AppearancePage {
     pub(crate) state: AppearanceState,
     gallery: gallery::Gallery,
+    history: Option<history::Browser>,
     inspector: inspector::Inspector,
     pictures: pictures::Pictures,
     wallpaper: wallpaper::Controls,
@@ -577,6 +579,7 @@ impl AppearancePage {
         Self {
             state,
             gallery: gallery::Gallery::new(window, cx),
+            history: None,
             inspector: inspector::Inspector::new(start_app, cx),
             pictures: pictures::Pictures::default(),
             wallpaper: wallpaper::Controls::new(cx),
@@ -584,6 +587,77 @@ impl AppearancePage {
             studio_handle: tab_focus(cx),
             reduced_motion_handle: tab_focus(cx),
         }
+    }
+
+    pub(crate) fn browsing_history(&self) -> bool {
+        self.history.is_some()
+    }
+
+    pub(crate) fn toggle_history(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
+        if self.state.in_flight() {
+            return;
+        }
+        if self.history.is_some() {
+            self.history_command(history::Command::Back, window, cx);
+        } else if self.state.has_unsaved_edits() || self.state.trial.is_some() {
+            self.state.status = "Save or undo your draft before opening history.".into();
+            cx.notify();
+        } else {
+            self.scroll.scroll_to_item(0);
+            self.history = Some(history::Browser::open(self.state.paths.clone(), window, cx));
+        }
+    }
+
+    fn history_command(&mut self, command: history::Command, window: &mut Window, cx: &mut Context<Settings>) {
+        if self.state.in_flight() {
+            return;
+        }
+        let Some(history) = &mut self.history else { return };
+        self.scroll.scroll_to_item(0);
+        if matches!(command, history::Command::Back) {
+            self.history = None;
+            window.focus(self.inspector.history_handle(), cx);
+            cx.notify();
+        } else if let Some(request) = history.dispatch(command, self.state.paths.clone(), window, cx) {
+            self.write_history(request, cx);
+        }
+    }
+
+    fn write_history(&mut self, request: history::Reviewed, cx: &mut Context<Settings>) {
+        self.state.busy = true;
+        let paths = self.state.paths.clone();
+        let task = cx.background_executor().spawn(async move {
+            let result = request.run(&paths);
+            (result, AppearanceState::load(paths))
+        });
+        cx.spawn(async move |this, cx| {
+            let (result, loaded) = task.await;
+            let _ = this.update(cx, |this, cx| {
+                let page = &mut this.pages.appearance;
+                let newer = page.state.external.as_ref().is_some_and(|seen| {
+                    loaded
+                        .latest_revision()
+                        .is_some_and(|latest| seen.choice().revision() > latest.choice().revision())
+                });
+                if newer {
+                    page.state.busy = false;
+                    if let Some(current) = page.state.external.take() {
+                        page.state.adopt(current);
+                    }
+                } else {
+                    page.state = loaded;
+                }
+                page.gallery.reset();
+                page.pictures.invalidate();
+                let saved = result.is_ok().then_some(request);
+                page.state.status = result.unwrap_or_else(|error| error.message);
+                if let Some(history) = &mut page.history {
+                    history.finished(saved, page.state.paths.clone(), page.state.status.clone(), cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn change_picture(&mut self, follow: bool, window: &mut Window, cx: &mut Context<Settings>) {
@@ -639,11 +713,20 @@ impl AppearancePage {
         snapshot: crowbar_actions::watch::AppearanceSnapshot,
         catalog: Vec<crowbar_theme::Theme>,
     ) {
+        let revision = |state: &AppearanceState| state.latest_revision().map(|entry| entry.choice().revision());
+        let previous = revision(&self.state);
         self.state.catalog = catalog::ordered(catalog);
         self.state.results = None;
         self.pictures.invalidate();
         self.state
             .apply_external_snapshot(snapshot.revision, snapshot.active_theme);
+        if let Some(history) = &mut self.history {
+            let changed = self.state.load_error || revision(&self.state) != previous;
+            if changed {
+                self.state.status.clear();
+            }
+            history.observe(changed);
+        }
     }
 
     fn toggle_row(
@@ -720,11 +803,22 @@ impl AppearancePage {
 }
 
 impl SettingsPage for AppearancePage {
+    fn on_leave(&mut self, _cx: &mut Context<Settings>) {
+        self.history = None;
+    }
+
     fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        if let Some(history) = &self.history {
+            self.history_command(history.escape(), window, cx);
+            return true;
+        }
         self.dismiss_details(window, cx) || self.dismiss_search(window, cx)
     }
 
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
+        if let Some(history) = &mut self.history {
+            return !self.state.in_flight() && history.reload(self.state.paths.clone(), cx);
+        }
         let Some(paths) = self.state.begin_reload() else {
             return false;
         };
@@ -757,6 +851,9 @@ impl SettingsPage for AppearancePage {
     }
 
     fn save(&mut self, cx: &mut Context<Settings>) -> bool {
+        if self.browsing_history() {
+            return false;
+        }
         let Some(save) = self.state.begin_save() else {
             return false;
         };
@@ -797,7 +894,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn undo(&mut self, cx: &mut Context<Settings>) -> bool {
-        if self.state.undo() {
+        if !self.browsing_history() && self.state.undo() {
             self.inspector.clear_notice();
             log::info!("STUDIO event=undo");
             cx.notify();
@@ -808,7 +905,11 @@ impl SettingsPage for AppearancePage {
     }
 
     fn footer_mode(&self) -> FooterMode {
-        FooterMode::SaveUndo
+        if self.browsing_history() {
+            FooterMode::Refresh
+        } else {
+            FooterMode::SaveUndo
+        }
     }
 
     fn primary_label(&self) -> &'static str {
@@ -816,11 +917,11 @@ impl SettingsPage for AppearancePage {
     }
 
     fn can_primary(&self) -> bool {
-        self.state.can_save()
+        !self.browsing_history() && self.state.can_save()
     }
 
     fn can_refresh(&self) -> bool {
-        !self.state.in_flight()
+        !self.state.in_flight() && self.history.as_ref().is_none_or(history::Browser::can_refresh)
     }
 
     fn blocks_close(&self) -> bool {
@@ -832,10 +933,21 @@ impl SettingsPage for AppearancePage {
     }
 
     fn footer_status(&self) -> String {
-        self.state.footer_status()
+        if self.browsing_history() {
+            if self.state.busy {
+                "Saving…".into()
+            } else {
+                "← → Browse   P Pin   Del Remove   Enter Restore   U Undo   Esc Back".into()
+            }
+        } else {
+            self.state.footer_status()
+        }
     }
 
     fn error(&self) -> Option<String> {
+        if self.browsing_history() {
+            return None;
+        }
         self.state.error.clone()
     }
 
@@ -845,6 +957,9 @@ impl SettingsPage for AppearancePage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+        if let Some(history) = &self.history {
+            return history.render(self.state.busy, p, window, cx);
+        }
         let displayed = self.state.displayed();
         self.gallery(p, window, cx)
             .child(

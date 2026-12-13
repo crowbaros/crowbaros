@@ -11,7 +11,7 @@ use human::format_window_list;
 
 use crate::appearance::{
     self, AppearanceGetArgs, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceResetArgs,
-    AppearanceRestoreArgs, AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
+    AppearanceSetArgs, AppearanceSyncArgs, HistoryTargetArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
     ThemeListArgs, ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs,
     WallpaperSetArgs,
 };
@@ -132,6 +132,7 @@ pub fn run_json_streaming_in(
             | ActionId::AppearanceReset
             | ActionId::AppearanceHistory
             | ActionId::AppearancePin
+            | ActionId::AppearanceRemove
             | ActionId::AppearanceRestore
             | ActionId::ThemeUndo
     );
@@ -250,9 +251,16 @@ pub fn run_json_streaming_in(
             let result = appearance::pin(paths, &parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
+        ActionId::AppearanceRemove => {
+            let paths = appearance_paths()?;
+            let parsed: HistoryTargetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance remove: {e}")))?;
+            let result = appearance::remove_history(paths, &parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
         ActionId::AppearanceRestore => {
             let paths = appearance_paths()?;
-            let parsed: AppearanceRestoreArgs = serde_json::from_value(args)
+            let parsed: HistoryTargetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance restore: {e}")))?;
             let result = appearance::restore(paths, &parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?

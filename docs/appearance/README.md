@@ -57,10 +57,13 @@ picture across themes. **Follow theme wallpaper** (**Ctrl+Alt+W**)
 returns to that design's last background. The [wallpaper commands](../../libs/crowbar-actions/README.md#personal-pictures)
 work from a terminal too.
 
-Use [`crowbar appearance history`](../../libs/crowbar-actions/README.md#history-and-undo)
-to find a saved change. `crowbar theme undo` reverses the latest edit.
+Press **Ctrl+H** on Appearance to [compare two saved choices](../../apps/studio-settings/README.md#appearance-history)
+on sample desktops. Pin a choice, remove an old entry or restore a
+revision and undo the restore. You can also find a change with
+[`crowbar appearance history`](../../libs/crowbar-actions/README.md#history-and-undo).
+`crowbar theme undo` reverses the latest edit.
 Give it a revision number to undo an earlier edit and keep unrelated work.
-The last 30 choices and any pinned revisions stay on this account.
+History stays on this account. Pin a choice to keep it past the last 30 changes.
 
 To try a theme across the desktop, run [`crowbar theme preview nord`](../../libs/crowbar-actions/README.md#desktop-previews).
 The command prints how to keep or cancel that choice. The trial expires

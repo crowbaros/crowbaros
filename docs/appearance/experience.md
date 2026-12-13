@@ -152,6 +152,13 @@ thumbnails from sample scenes, never screenshots of the person's windows.
 Restore as a fresh change. Offer a comparison when a later edit overlaps
 an Agent change being undone. Show unavailable assets before substitution.
 
+In [Studio Settings](../../apps/studio-settings/README.md#appearance-history),
+**Ctrl+H** opens History. Browse beside the current choice with the
+arrows. **P** pins an entry or asks before releasing a pin. **Delete**
+asks before permanently removing a prior unpinned choice. **Enter**
+on the comparison offers to restore it. **Escape** cancels. **Undo
+restore** reverses the latest restore.
+
 If the desktop becomes unreadable, press **Super+Ctrl+Shift+R** while
 unlocked and outside a protected ask, or run
 [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop).

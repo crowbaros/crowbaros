@@ -1,0 +1,536 @@
+// SPDX-License-Identifier: MIT
+
+use super::{
+    add_harbor,
+    tests::{click_control, fake_backends, keypress},
+};
+use crate::{Settings, pages::Backends};
+use crowbar_actions::appearance::{self, AppearancePaths, ChangeSource};
+use crowbar_ui::{assert_window_tree, capture_window_tree};
+use gpui::{Role, TestAppContext, VisualTestContext, px, size};
+use std::fs;
+
+fn setup(root: &tempfile::TempDir) -> (AppearancePaths, Backends) {
+    let (paths, backends) = fake_backends(root);
+    add_harbor(&paths);
+    appearance::apply_theme(&paths, "harbor", Some("harbor-west.png")).unwrap();
+    appearance::reset(&paths).unwrap();
+    (paths, backends)
+}
+
+fn open(paths: AppearancePaths, backends: Backends, cx: &mut TestAppContext) -> &mut VisualTestContext {
+    cx.update(crate::bind_settings_keys);
+    let (_, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-h");
+    cx
+}
+
+fn status(cx: &mut VisualTestContext, text: &str) {
+    let report = assert_window_tree(cx);
+    assert!(
+        report.find(Role::Status, text).is_some(),
+        "Expected {text}: {:?}",
+        report.controls.iter().map(|c| &c.name).collect::<Vec<_>>()
+    );
+}
+
+fn notify(cx: &mut VisualTestContext, view: &gpui::Entity<Settings>, paths: &AppearancePaths) {
+    let (revision, active_theme) = appearance::load_for_edit(paths).unwrap();
+    let snapshot = crowbar_actions::watch::AppearanceSnapshot {
+        revision: Ok(revision),
+        preferences: appearance::load_preferences(paths),
+        appearance: appearance::get(paths),
+        active_theme,
+    };
+    cx.update(|_, cx| {
+        view.update(cx, |settings, cx| {
+            settings
+                .pages
+                .appearance
+                .observe(snapshot, appearance::theme_catalog(paths));
+            cx.notify();
+        });
+    });
+    cx.run_until_parked();
+}
+
+#[gpui::test]
+fn compare_cancel_restore_and_undo_use_only_reviewed_revisions(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let store = paths.theme_store();
+    let last = store.display_appearance().unwrap();
+    let previous = store.history_choice(2).unwrap();
+    let bytes = fs::read(store.active_path()).unwrap();
+    let cx = open(paths, backends, cx);
+    status(cx, "Current · 3 · Nullkeel Dark");
+    status(cx, "Selected · 2 · Harbor");
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Button, "Save changes").is_none());
+    assert!(report.find(Role::Button, "Restore").is_some());
+    assert!(
+        report
+            .controls
+            .iter()
+            .all(|item| !item.name.contains("Desktop preview:"))
+    );
+    keypress(cx, "enter");
+    status(cx, "Restore revision 2 as a new appearance?");
+    keypress(cx, "escape");
+    assert_eq!(fs::read(store.active_path()).unwrap(), bytes);
+    keypress(cx, "enter");
+    keypress(cx, "enter");
+    let restored = store.display_appearance().unwrap();
+    assert_eq!(restored.revision(), 4);
+    assert_eq!(restored.identity(&store), previous.identity(&store));
+    assert_eq!(
+        restored.wallpaper_bytes(&store).unwrap(),
+        previous.wallpaper_bytes(&store).unwrap()
+    );
+    status(cx, "Current · 4 · Harbor");
+    assert_eq!(store.appearance_history().unwrap()[0].source, ChangeSource::Restore);
+    keypress(cx, "u");
+    status(cx, "Undo the restore at revision 4?");
+    keypress(cx, "enter");
+    let undone = store.display_appearance().unwrap();
+    assert_eq!(undone.revision(), 5);
+    assert_eq!(undone.identity(&store), last.identity(&store));
+    assert_eq!(store.appearance_history().unwrap()[0].source, ChangeSource::Undo);
+    keypress(cx, "escape");
+    let tree = capture_window_tree(cx).unwrap();
+    assert_eq!(
+        tree.focus,
+        assert_window_tree(cx).find(Role::Button, "History").unwrap().id
+    );
+}
+
+#[gpui::test]
+fn keyboard_pins_survive_reopening_and_removal_respects_the_pin_and_the_head(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let store = paths.theme_store();
+    let last = store.display_appearance().unwrap();
+    let cx = open(paths, backends, cx);
+    keypress(cx, "right");
+    status(cx, "Selected · 1 · Nullkeel Dark");
+    keypress(cx, "left");
+    keypress(cx, "p");
+    assert!(store.appearance_history().unwrap()[1].pinned);
+    keypress(cx, "escape");
+    click_control(cx, Role::Button, "History");
+    let tree = assert_window_tree(cx);
+    assert!(tree.find(Role::Button, "Unpin").is_some());
+    assert!(tree.find(Role::Button, "Remove").unwrap().disabled);
+    keypress(cx, "delete");
+    keypress(cx, "p");
+    status(cx, "Unpin revision 2?");
+    keypress(cx, "enter");
+    assert!(!store.appearance_history().unwrap()[1].pinned);
+    keypress(cx, "delete");
+    status(cx, "Remove revision 2 from history?");
+    keypress(cx, "escape");
+    assert!(store.history_choice(2).is_ok());
+    keypress(cx, "delete");
+    assert_eq!(
+        capture_window_tree(cx).unwrap().focus,
+        assert_window_tree(cx).find(Role::Button, "Cancel").unwrap().id
+    );
+    keypress(cx, "enter");
+    assert!(store.history_choice(2).is_ok());
+    keypress(cx, "delete");
+    keypress(cx, "tab");
+    keypress(cx, "enter");
+    assert!(store.history_choice(2).is_err());
+    keypress(cx, "home");
+    status(cx, "Selected · 3 · Nullkeel Dark");
+    assert!(assert_window_tree(cx).find(Role::Button, "Remove").unwrap().disabled);
+    keypress(cx, "delete");
+    assert_eq!(store.appearance_history().unwrap().len(), 2);
+    assert_eq!(store.display_appearance().unwrap(), last);
+}
+
+#[gpui::test]
+fn missing_sources_are_named_and_missing_saved_pixels_block_restore(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let store = paths.theme_store();
+    fs::remove_dir_all(store.user_themes_dir().join("harbor")).unwrap();
+    let cx = open(paths, backends, cx);
+    status(cx, "Design unavailable · saved colors");
+    assert!(!assert_window_tree(cx).find(Role::Button, "Restore").unwrap().disabled);
+    let picture = fs::read_dir(store.appearance_directory())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "rgba"))
+        .unwrap();
+    fs::remove_file(picture).unwrap();
+    click_control(cx, Role::Button, "Refresh");
+    status(cx, "Picture unavailable");
+    assert!(assert_window_tree(cx).find(Role::Button, "Restore").unwrap().disabled);
+    keypress(cx, "enter");
+    keypress(cx, "enter");
+    assert_eq!(store.display_appearance().unwrap().revision(), 3);
+}
+
+#[gpui::test]
+fn history_never_discards_a_draft_or_restores_over_a_later_save(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let store = paths.theme_store();
+    let cx = open(paths.clone(), backends, cx);
+    keypress(cx, "escape");
+    keypress(cx, "ctrl-f");
+    keypress(cx, "escape");
+    keypress(cx, "right");
+    keypress(cx, "ctrl-h");
+    assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_some());
+    keypress(cx, "ctrl-z");
+    keypress(cx, "ctrl-h");
+    keypress(cx, "enter");
+    status(cx, "Restore revision 2 as a new appearance?");
+    appearance::apply_theme(&paths, "nullkeel-light", None).unwrap();
+    let active = store.display_appearance().unwrap();
+    keypress(cx, "enter");
+    assert_eq!(store.display_appearance().unwrap(), active);
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|c| c.name.contains("The appearance changed"))
+    );
+}
+
+#[gpui::test]
+fn older_pins_are_reachable_after_restart_and_unpin_warns_before_retention_ends(cx: &mut TestAppContext) {
+    use crowbar_theme::store::WallpaperEdit;
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let store = paths.theme_store();
+    {
+        let mut lock = store.lock_appearance().unwrap().with_agent_source(true);
+        lock.set_pinned(2, true).unwrap();
+        for _ in 0..31 {
+            let mut prefs = lock.current().preferences();
+            prefs.reduced_motion = !prefs.reduced_motion;
+            lock.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+        }
+    }
+    let head = store.display_appearance().unwrap();
+    let cx = open(paths, backends, cx);
+    let report = assert_window_tree(cx);
+    assert!(report.controls.iter().any(|c| c.name.contains("Agent · Appearance")));
+    status(cx, "Selected · 33 · Nullkeel Dark");
+    keypress(cx, "pagedown");
+    status(cx, "Selected · 2 · Harbor");
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .any(|c| c.name.contains("Pinned"))
+    );
+    keypress(cx, "pageup");
+    status(cx, "Selected · 5 · Nullkeel Dark");
+    keypress(cx, "right");
+    status(cx, "Selected · 2 · Harbor");
+    keypress(cx, "p");
+    status(cx, "Unpin revision 2 and permanently remove it from history?");
+    assert_eq!(
+        capture_window_tree(cx).unwrap().focus,
+        assert_window_tree(cx).find(Role::Button, "Cancel").unwrap().id
+    );
+    keypress(cx, "escape");
+    assert!(store.history_choice(2).is_ok());
+    keypress(cx, "p");
+    keypress(cx, "tab");
+    keypress(cx, "enter");
+    assert!(store.history_choice(2).is_err());
+    assert_eq!(store.appearance_history().unwrap().len(), 30);
+    assert_eq!(store.display_appearance().unwrap(), head);
+    status(cx, "Selected · 5 · Nullkeel Dark");
+}
+
+#[gpui::test]
+fn a_blank_history_is_read_only_and_escape_and_sidebar_leave_the_browser(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (_, backends) = fake_backends(&root);
+    let paths = AppearancePaths::in_dir(root.path().join("empty"), root.path().join("themes"));
+    let store = paths.theme_store();
+    let cx = open(paths, backends, cx);
+    status(cx, "No saved appearances yet");
+    cx.simulate_keystrokes("ctrl-s ctrl-z right p delete enter alt-r ctrl-f ctrl-i ctrl-shift-w");
+    cx.run_until_parked();
+    status(cx, "No saved appearances yet");
+    assert!(!store.active_path().exists());
+    keypress(cx, "escape");
+    click_control(cx, Role::Button, "History");
+    status(cx, "No saved appearances yet");
+    click_control(cx, Role::Tab, "About");
+    click_control(cx, Role::Tab, "Appearance");
+    assert!(assert_window_tree(cx).find(Role::Button, "History").is_some());
+    assert!(!store.active_path().exists());
+}
+
+#[gpui::test]
+fn a_personal_picture_stays_out_of_the_comparison_and_studio_uses_neutral_colors(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let original = root.path().join("private-source-file.png");
+    image::RgbaImage::from_pixel(4, 3, image::Rgba([22u8, 98, 170, 255]))
+        .save(&original)
+        .unwrap();
+    appearance::pin_wallpaper(&paths, &appearance::load_for_edit(&paths).unwrap().0, &original).unwrap();
+    appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            studio: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    fs::remove_file(original).unwrap();
+    let scene = appearance::history_scene(&paths, 3).unwrap();
+    assert!(scene.picture_available);
+    assert_eq!(scene.colors, crowbar_theme::ThemeColors::studio_neutral());
+    let store = paths.theme_store();
+    let cx = open(paths, backends, cx);
+    status(cx, "Personal picture · Locked");
+    status(cx, "Studio on · Reduced motion on");
+    status(cx, "Studio off · Reduced motion on");
+    let report = assert_window_tree(cx);
+    assert!(
+        report
+            .controls
+            .iter()
+            .all(|c| !c.name.contains("private-source-file") && !c.name.contains("Desktop preview:"))
+    );
+    assert!(report.find(Role::Button, "Restore").is_some());
+    let scale = f64::from(cx.update(|w, _| w.scale_factor()));
+    for text in ["Restore", "Newer", "Older", "Pin", "Remove", "Back to Appearance"] {
+        let bounds = report.find(Role::Button, text).unwrap().bounds.unwrap();
+        assert!(
+            bounds.x0 >= 176. * scale && bounds.x1 <= 800. * scale && bounds.y1 < 600. * scale,
+            "{text} {bounds:?}"
+        );
+    }
+    cx.simulate_keystrokes("right left right left");
+    cx.run_until_parked();
+    status(cx, "Selected · 2 · Nullkeel Dark");
+    keypress(cx, "escape");
+    assert_eq!(store.display_appearance().unwrap().revision(), 3);
+}
+
+#[gpui::test]
+fn a_restore_warning_survives_its_own_notification_and_a_later_change_cancels_confirmation(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let css = paths.xdg_config_dir().join("gtk-4.0/colors.css");
+    fs::remove_file(&css).unwrap();
+    fs::create_dir(&css).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-h");
+    keypress(cx, "enter");
+    keypress(cx, "enter");
+    status(cx, "Current · 4 · Harbor");
+    let report = assert_window_tree(cx);
+    let warning = &report
+        .controls
+        .iter()
+        .find(|c| c.name.contains("crowbar appearance sync"))
+        .unwrap()
+        .name;
+    assert!(warning.contains("GTK 4"));
+    notify(cx, &view, &paths);
+    status(cx, warning);
+    keypress(cx, "u");
+    status(cx, "Undo the restore at revision 4?");
+    fs::remove_dir(css).unwrap();
+    appearance::apply_theme(&paths, "nullkeel-light", None).unwrap();
+    notify(cx, &view, &paths);
+    status(cx, "Current · 5 · Nullkeel Light");
+    status(cx, "The appearance changed. Review the latest choices.");
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Button, "Undo restore").is_none());
+    assert!(report.find(Role::Status, warning).is_none());
+    assert_eq!(
+        capture_window_tree(cx).unwrap().focus,
+        report.find(Role::Group, "Compare appearances").unwrap().id
+    );
+    keypress(cx, "escape");
+    assert!(
+        assert_window_tree(cx)
+            .controls
+            .iter()
+            .all(|c| !c.name.contains("Saved revision 4"))
+    );
+}
+
+#[gpui::test]
+fn stale_removal_keeps_the_reviewed_entry_and_a_damaged_history_can_be_reloaded(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let store = paths.theme_store();
+    let cx = open(paths.clone(), backends, cx);
+    keypress(cx, "delete");
+    status(cx, "Remove revision 2 from history?");
+    appearance::apply_theme(&paths, "nullkeel-light", None).unwrap();
+    let bytes = fs::read(store.active_path()).unwrap();
+    keypress(cx, "tab");
+    keypress(cx, "enter");
+    assert_eq!(fs::read(store.active_path()).unwrap(), bytes);
+    assert!(store.history_choice(2).is_ok());
+    status(cx, "Current · 4 · Nullkeel Light");
+    status(cx, "The appearance changed. Review revision 4 before choosing again.");
+    fs::write(store.active_path(), b"{").unwrap();
+    click_control(cx, Role::Button, "Refresh");
+    status(cx, "History unavailable");
+    fs::write(store.active_path(), bytes).unwrap();
+    click_control(cx, Role::Button, "Refresh");
+    status(cx, "Current · 4 · Nullkeel Light");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "History unavailable")
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn unpin_requires_the_reviewed_head_when_a_save_pushes_the_entry_out_of_retention(cx: &mut TestAppContext) {
+    use crowbar_theme::store::WallpaperEdit;
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let store = paths.theme_store();
+    let advance = || {
+        let mut lock = store.lock_appearance().unwrap();
+        let mut prefs = lock.current().preferences();
+        prefs.reduced_motion = !prefs.reduced_motion;
+        lock.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    };
+    store.lock_appearance().unwrap().set_pinned(2, true).unwrap();
+    for _ in 0..28 {
+        advance();
+    }
+    let cx = open(paths, backends, cx);
+    keypress(cx, "end");
+    status(cx, "Selected · 2 · Harbor");
+    keypress(cx, "p");
+    advance();
+    let before = fs::read(store.active_path()).unwrap();
+    keypress(cx, "enter");
+    assert!(store.history_choice(2).is_ok());
+    assert_eq!(fs::read(store.active_path()).unwrap(), before);
+    status(cx, "The appearance changed. Review revision 32 before choosing again.");
+    keypress(cx, "pagedown");
+    status(cx, "Selected · 2 · Harbor");
+    assert!(assert_window_tree(cx).find(Role::Button, "Unpin").is_some());
+}
+
+#[gpui::test]
+fn repeated_navigation_never_turns_into_a_restore(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let store = paths.theme_store();
+    for _ in 0..3 {
+        let mut lock = store.lock_appearance().unwrap();
+        let mut prefs = lock.current().preferences();
+        prefs.studio = !prefs.studio;
+        lock.commit(&prefs, None, crowbar_theme::store::WallpaperEdit::Keep)
+            .unwrap();
+    }
+    let before = fs::read(store.active_path()).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-h");
+    for (tabs, label, destination) in [
+        ("tab tab", "Older", "Selected · 1 · Nullkeel Dark"),
+        ("shift-tab", "Newer", "Selected · 6 · Nullkeel Dark"),
+    ] {
+        cx.simulate_keystrokes(tabs);
+        cx.run_until_parked();
+        let button = assert_window_tree(cx).find(Role::Button, label).unwrap().id;
+        assert_eq!(capture_window_tree(cx).unwrap().focus, button);
+        for step in 0..7 {
+            if step == 2 {
+                notify(cx, &view, &paths);
+                assert_eq!(capture_window_tree(cx).unwrap().focus, button);
+            }
+            keypress(cx, "enter");
+            assert_eq!(capture_window_tree(cx).unwrap().focus, button);
+            assert_eq!(fs::read(store.active_path()).unwrap(), before);
+        }
+        status(cx, destination);
+        assert!(assert_window_tree(cx).find(Role::Button, label).unwrap().disabled);
+    }
+    keypress(cx, "escape");
+    assert!(assert_window_tree(cx).find(Role::Button, "History").is_some());
+}
+
+#[gpui::test]
+fn a_refresh_returns_focus_to_the_comparison_when_undo_disappears(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-h");
+    keypress(cx, "enter");
+    keypress(cx, "enter");
+    status(cx, "Current · 4 · Harbor");
+    cx.simulate_keystrokes("tab tab tab tab tab");
+    cx.run_until_parked();
+    assert_eq!(
+        capture_window_tree(cx).unwrap().focus,
+        assert_window_tree(cx).find(Role::Button, "Undo restore").unwrap().id
+    );
+    appearance::apply_theme(&paths, "nullkeel-light", None).unwrap();
+    notify(cx, &view, &paths);
+    status(cx, "Current · 5 · Nullkeel Light");
+    assert_eq!(
+        capture_window_tree(cx).unwrap().focus,
+        assert_window_tree(cx)
+            .find(Role::Group, "Compare appearances")
+            .unwrap()
+            .id
+    );
+    keypress(cx, "escape");
+    assert!(assert_window_tree(cx).find(Role::Button, "History").is_some());
+}
+
+#[gpui::test]
+fn a_failed_restore_keeps_the_selected_entry_for_repair(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let store = paths.theme_store();
+    appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            reduced_motion: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let cx = open(paths, backends, cx);
+    keypress(cx, "right");
+    status(cx, "Selected · 2 · Harbor");
+    keypress(cx, "enter");
+    status(cx, "Restore revision 2 as a new appearance?");
+    let picture = fs::read_dir(store.appearance_directory())
+        .unwrap()
+        .map(|e| e.unwrap().path())
+        .find(|p| p.extension().is_some_and(|ext| ext == "rgba"))
+        .unwrap();
+    fs::remove_file(picture).unwrap();
+    keypress(cx, "enter");
+    status(cx, "Current · 4 · Nullkeel Dark");
+    status(cx, "Selected · 2 · Harbor");
+    status(cx, "Picture unavailable");
+    assert!(assert_window_tree(cx).find(Role::Button, "Restore").unwrap().disabled);
+    assert_eq!(store.display_appearance().unwrap().revision(), 4);
+}

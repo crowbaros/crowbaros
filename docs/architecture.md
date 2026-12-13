@@ -431,8 +431,12 @@ An interrupted save leaves the last published choice in effect.
 [Local history](../libs/crowbar-theme/README.md#local-history) keeps the
 last 30 choices plus pins in that same store. Each record carries the
 previous values needed to reverse its edit, even after its predecessor
-expires. Pinning updates the active reference without changing the
-selection. Restore and selective Undo publish through the usual writer.
+expires. Pinning and removal update the active reference without changing
+the selection. A removed entry's link to its predecessor stays in the
+reference until the entry leaves the recent window. Settings draws the
+[comparison](../apps/studio-settings/README.md#appearance-history) from
+saved colors and sample windows. Restore and selective Undo publish
+through the usual writer.
 A decision about overlapping fields applies only to the revision reviewed.
 
 Clients subscribe before reading the initial choice. On the person's
