@@ -41,6 +41,10 @@ This note and the renderer stay outside the payload. The
 
 ## Reproduction
 
+The optional [native renderer](../../README.md#procedural-wallpaper)
+uses the same five seeds and draws the studies at the requested display
+size. The bundled WebPs remain the offline fallback.
+
 From the repository root, with the interpreter and packages cached, run
 the renderer offline to regenerate the WebPs in place.
 
