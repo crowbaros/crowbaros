@@ -2803,3 +2803,79 @@ fn task_recovery_keeps_saved_stops_without_changing_a_finished_sibling() {
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+fn parent_with_confirmed_access(store: &Store) -> u64 {
+    let turn = store
+        .begin_turn(
+            "parent",
+            Some(NewThread {
+                title: "Parent",
+                cwd: "/tmp",
+                harness_instance: Some("codex"),
+                harness_name: Some("Codex"),
+                mode: "read-only",
+            }),
+            "Check",
+            None,
+            None,
+            10,
+        )
+        .unwrap();
+    store
+        .set_effective_access("parent", Some(turn), "read-only", "workspace-write", "/tmp")
+        .unwrap();
+    turn
+}
+
+#[test]
+fn pending_move_cancellation_only_restores_the_original_access_confirmation() {
+    let store = store_in_temp("cancel-access");
+    let turn = parent_with_confirmed_access(&store);
+    store.set_harness_session_id("parent", "session").unwrap();
+    store.finish_turn("parent", turn, &TurnState::Done, None, 11).unwrap();
+    let target = PendingMoveUpdate {
+        target_instance: "opencode",
+        target_harness_name: "OpenCode",
+        target_model: None,
+        target_mode: "ask-first",
+        target_effort: None,
+        mode_tightened: true,
+        pre_move_harness_name: Some("Codex"),
+        pre_move_kind: Some(crowbar_protocol::lever::HarnessKind::Codex),
+        pre_move_accent: None,
+        pre_move_model: None,
+        pre_move_mode: Some("read-only"),
+        pre_move_effort: None,
+    };
+    for mode in [None, Some("unrestricted")] {
+        store.set_pending_move_target("parent", &target, 12).unwrap();
+        let restored = store
+            .cancel_pending_move("parent", "Codex", None, mode, None, 13)
+            .unwrap();
+        assert_eq!(restored, mode.unwrap_or("read-only"));
+        assert_eq!(store.access_config("parent").unwrap().is_some(), mode.is_none());
+    }
+}
+
+#[test]
+fn switching_instances_before_a_session_opens_drops_the_previous_access_confirmation() {
+    let store = store_in_temp("retarget-access");
+    let turn = parent_with_confirmed_access(&store);
+    store
+        .finish_turn("parent", turn, &TurnState::Failed, Some("No session"), 11)
+        .unwrap();
+    store
+        .set_thread_target_same_session(
+            "parent",
+            &SameSessionTarget {
+                harness_instance: Some("other"),
+                harness_name: Some("Other"),
+                model: None,
+                mode: Some("unrestricted"),
+                effort: None,
+            },
+            12,
+        )
+        .unwrap();
+    assert_eq!(store.access_config("parent").unwrap(), None);
+}
