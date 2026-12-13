@@ -69,3 +69,18 @@ fn lathe_turns_the_tool_marks_through_two_opposing_glints() {
         ],
     );
 }
+
+#[test]
+fn lightwell_keeps_the_piers_opening_and_stair_in_the_cast_shadow() {
+    check_study(
+        "lightwell.webp",
+        &[
+            (20, 67, [28, 31, 35]),
+            (113, 36, [91, 97, 101]),
+            (172, 64, [198, 198, 196]),
+            (217, 91, [216, 215, 211]),
+            (221, 102, [75, 81, 86]),
+            (227, 118, [20, 23, 27]),
+        ],
+    );
+}

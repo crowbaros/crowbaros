@@ -3,6 +3,7 @@
 mod fold;
 mod index;
 mod lathe;
+mod lightwell;
 
 use super::{
     Frame, Painter,
@@ -15,6 +16,7 @@ const HEIGHT: usize = 1800;
 
 pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
+        "lightwell.webp" => Some(lightwell::paint),
         "lathe.webp" => Some(lathe::paint),
         "fold.webp" => Some(fold::paint),
         "index.webp" => Some(index::paint),
