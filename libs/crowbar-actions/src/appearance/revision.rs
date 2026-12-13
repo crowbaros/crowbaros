@@ -96,6 +96,7 @@ pub struct AppearanceRevision {
     background: Option<String>,
     generation: u64,
     picture: Picture,
+    builtin_wallpaper: bool,
 }
 
 impl AppearanceRevision {
@@ -112,7 +113,7 @@ impl AppearanceRevision {
     }
 
     pub fn uses_builtin_wallpaper(&self) -> bool {
-        self.picture == Picture::BuiltIn
+        self.builtin_wallpaper
     }
 
     pub(crate) fn legacy_appearance(&self) -> super::Appearance {
@@ -194,14 +195,31 @@ impl std::error::Error for AppearanceError {}
 
 pub(super) fn read_locked(paths: &AppearancePaths) -> Result<(AppearanceRevision, ActiveTheme), ActionError> {
     let saved = load_preferences(paths)?;
-    let active = paths.theme_store().load_active();
+    let store = paths.theme_store();
+    let active = store.load_active();
+    let preferences = saved
+        .clone()
+        .unwrap_or_else(|| AppearancePreferences::beside(&active, None));
+    let picture = Picture::read(paths)?;
+    let builtin_wallpaper = match &picture {
+        Picture::BuiltIn => true,
+        Picture::Pixels(info) => {
+            let selected = preferences.wallpaper.background_filename();
+            preferences.identity(&active, Some(info), &[]).selected_background() == Some(selected)
+                && store
+                    .get_theme(&active.theme_id)
+                    .is_some_and(|theme| store.shipped_backgrounds(&theme).iter().any(|name| name == selected))
+        }
+        Picture::Unreadable { .. } => false,
+    };
     let revision = AppearanceRevision {
         saved: saved.is_some(),
-        preferences: saved.unwrap_or_else(|| AppearancePreferences::beside(&active, None)),
+        preferences,
         theme_id: active.theme_id.clone(),
         background: active.background.clone(),
         generation: active.generation,
-        picture: Picture::read(paths)?,
+        picture,
+        builtin_wallpaper,
     };
     Ok((revision, active))
 }

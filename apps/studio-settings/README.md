@@ -112,7 +112,10 @@ Unknown or malformed data is rejected. Save checks the draft against a
 [revision](../../libs/crowbar-actions/README.md#concurrent-edits) under
 the same lock as the catalog and Viewer. Independent changes merge. If
 another app changed a field in the draft, the message names that field
-and the draft stays open. Reload to pick up the saved choice.
+and the draft stays open. Theme and wallpaper choices count separately.
+Reload to pick up the saved choice. If a newer choice arrives while
+Settings is saving, Settings checks the saved values again and keeps
+any warning about the save visible.
 Fulcrum has no animations, so Save
 keeps the motion preference in the file and asks nothing of the compositor.
 `--print-settings` reads preferences headlessly.

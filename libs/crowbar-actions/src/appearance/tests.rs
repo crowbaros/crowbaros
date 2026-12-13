@@ -1,6 +1,5 @@
 // SPDX-License-Identifier: MIT
 
-use super::BuiltinSelection::Unchanged;
 use super::*;
 use crate::error::ErrorKind;
 use std::cell::Cell;
@@ -253,7 +252,7 @@ fn failed_motion_leaves_disk_unchanged_and_optimistic_conflict_is_reported() {
         &fx.paths,
         &AppearancePreferences::default(),
         &initial,
-        Unchanged,
+        BuiltinSelection::default(),
         &failing,
     )
     .unwrap_err();
@@ -268,14 +267,14 @@ fn failed_motion_leaves_disk_unchanged_and_optimistic_conflict_is_reported() {
         theme: Theme::WarmPaper,
         ..Default::default()
     };
-    save_checked(&fx.paths, &first, &initial, Unchanged, &ok_motion).unwrap();
+    save_checked(&fx.paths, &first, &initial, BuiltinSelection::default(), &ok_motion).unwrap();
     assert!(ok_motion.reduced.get());
 
     let second = AppearancePreferences {
         theme: Theme::Light,
         ..first.clone()
     };
-    let err = save_checked(&fx.paths, &second, &initial, Unchanged, &ok_motion).unwrap_err();
+    let err = save_checked(&fx.paths, &second, &initial, BuiltinSelection::default(), &ok_motion).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Conflict);
     assert_eq!(load_preferences(&fx.paths).unwrap(), Some(first));
 }
@@ -310,7 +309,7 @@ fn failed_rename_restores_previous_motion() {
         &fx.paths,
         &AppearancePreferences::default(),
         &revision(&fx),
-        Unchanged,
+        BuiltinSelection::default(),
         &motion,
     )
     .unwrap_err();
@@ -326,9 +325,15 @@ fn a_save_with_expected_preferences_waits_out_a_brief_hold_on_the_lock() {
         theme: Theme::Light,
         ..AppearancePreferences::default()
     };
-    let expected = save_checked(&fx.paths, &first, &revision(&fx), Unchanged, &NoAnimations)
-        .unwrap()
-        .revision;
+    let expected = save_checked(
+        &fx.paths,
+        &first,
+        &revision(&fx),
+        BuiltinSelection::default(),
+        &NoAnimations,
+    )
+    .unwrap()
+    .revision;
 
     let held = OpenOptions::new()
         .read(true)
@@ -345,7 +350,14 @@ fn a_save_with_expected_preferences_waits_out_a_brief_hold_on_the_lock() {
         theme: Theme::WarmPaper,
         ..first.clone()
     };
-    let saved = save_checked(&fx.paths, &second, &expected, Unchanged, &NoAnimations).unwrap();
+    let saved = save_checked(
+        &fx.paths,
+        &second,
+        &expected,
+        BuiltinSelection::default(),
+        &NoAnimations,
+    )
+    .unwrap();
     release.join().unwrap();
     assert_eq!(saved.appearance.theme, Theme::WarmPaper);
 }
@@ -360,7 +372,14 @@ fn theme_sync_failure_after_commit_returns_ok_with_warning_and_allows_subsequent
         theme: Theme::Light,
         ..AppearancePreferences::default()
     };
-    let saved = save_checked(&fx.paths, &first, &revision(&fx), Unchanged, &NoAnimations).unwrap();
+    let saved = save_checked(
+        &fx.paths,
+        &first,
+        &revision(&fx),
+        BuiltinSelection::default(),
+        &NoAnimations,
+    )
+    .unwrap();
     assert_eq!(saved.appearance.theme, Theme::Light);
     assert!(saved.theme_sync_warning.is_some());
     assert_eq!(load_preferences(&fx.paths).unwrap(), Some(first.clone()));
@@ -369,7 +388,14 @@ fn theme_sync_failure_after_commit_returns_ok_with_warning_and_allows_subsequent
         theme: Theme::WarmPaper,
         ..first.clone()
     };
-    let saved2 = save_checked(&fx.paths, &second, &saved.revision, Unchanged, &NoAnimations).unwrap();
+    let saved2 = save_checked(
+        &fx.paths,
+        &second,
+        &saved.revision,
+        BuiltinSelection::default(),
+        &NoAnimations,
+    )
+    .unwrap();
     assert_eq!(saved2.appearance.theme, Theme::WarmPaper);
     assert!(saved2.theme_sync_warning.is_some());
     assert_eq!(load_preferences(&fx.paths).unwrap(), Some(second));
@@ -503,7 +529,7 @@ fn reduced_motion_only_after_failed_theme_sync_does_not_resurrect_stale_theme() 
     assert_eq!(healed.active_theme.theme_id, "nullkeel-light");
 }
 
-const ONE_BLUE_PIXEL_PNG: [u8; 70] = [
+pub(super) const ONE_BLUE_PIXEL_PNG: [u8; 70] = [
     137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1, 8, 6, 0, 0, 0, 31, 21, 196,
     137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 224, 74, 57, 241, 31, 0, 3, 232, 2, 54, 156, 126, 74, 199, 0, 0, 0,
     0, 73, 69, 78, 68, 174, 66, 96, 130,
@@ -555,7 +581,7 @@ fn overlapping_edits_report_all_affected_fields_and_the_latest_revision() {
     };
     set(&fx.paths, &theirs).unwrap();
     let latest = revision(&fx);
-    let result = save_checked(&fx.paths, &mine, &start, Unchanged, &NoAnimations);
+    let result = save_checked(&fx.paths, &mine, &start, BuiltinSelection::default(), &NoAnimations);
     assert_eq!(
         result.unwrap_err(),
         AppearanceError::Conflict {
@@ -613,12 +639,29 @@ fn checked_theme_switch_keeps_pixels_until_the_wallpaper_changes() {
     apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
     let saved = revision(&fx);
     let mut draft = saved.preferences().clone();
-    let result = save_checked(&fx.paths, &draft, &saved, BuiltinSelection::Theme, &NoAnimations).unwrap();
+    let result = save_checked(
+        &fx.paths,
+        &draft,
+        &saved,
+        BuiltinSelection {
+            theme: true,
+            ..Default::default()
+        },
+        &NoAnimations,
+    )
+    .unwrap();
     assert_eq!(result.active_theme.theme_id, draft.theme.theme_id());
     assert_eq!(wallpaper_pixels(&fx), Some(vec![200, 100, 10, 255]));
 
     draft.wallpaper = Wallpaper::Nightwatch;
-    let result = save_checked(&fx.paths, &draft, &result.revision, Unchanged, &NoAnimations).unwrap();
+    let result = save_checked(
+        &fx.paths,
+        &draft,
+        &result.revision,
+        BuiltinSelection::default(),
+        &NoAnimations,
+    )
+    .unwrap();
     assert_eq!(result.active_theme.background.as_deref(), Some("nightwatch.png"));
     assert!(!fx.paths.custom_wallpaper_path().exists());
 }
@@ -631,7 +674,17 @@ fn checked_wallpaper_selection_replaces_catalog_pixels_even_for_the_same_saved_n
     assert!(wallpaper_pixels(&fx).is_some());
     let saved = revision(&fx);
     let draft = saved.preferences().clone();
-    let result = save_checked(&fx.paths, &draft, &saved, BuiltinSelection::Wallpaper, &NoAnimations).unwrap();
+    let result = save_checked(
+        &fx.paths,
+        &draft,
+        &saved,
+        BuiltinSelection {
+            wallpaper: true,
+            ..Default::default()
+        },
+        &NoAnimations,
+    )
+    .unwrap();
     assert!(result.custom_wallpaper_warning.is_none());
     assert_eq!(result.active_theme.theme_id, draft.theme.theme_id());
     assert_eq!(
@@ -650,7 +703,7 @@ fn checked_motion_save_keeps_the_installed_theme_and_its_second_background() {
     let mut draft = saved.preferences().clone();
     draft.reduced_motion = false;
 
-    let result = save_checked(&fx.paths, &draft, &saved, Unchanged, &NoAnimations).unwrap();
+    let result = save_checked(&fx.paths, &draft, &saved, BuiltinSelection::default(), &NoAnimations).unwrap();
 
     assert_eq!(result.active_theme.theme_id, "fixture");
     assert_eq!(load_active_theme(&fx.paths), active);
@@ -660,7 +713,7 @@ fn checked_motion_save_keeps_the_installed_theme_and_its_second_background() {
     for studio in [true, false] {
         let expected = revision(&fx);
         draft.studio = studio;
-        let result = save_checked(&fx.paths, &draft, &expected, Unchanged, &NoAnimations).unwrap();
+        let result = save_checked(&fx.paths, &draft, &expected, BuiltinSelection::default(), &NoAnimations).unwrap();
         assert!(result.theme_sync_warning.is_none());
         assert_eq!(result.active_theme.studio, studio);
         assert_eq!(result.active_theme.theme_id, active.theme_id);
@@ -901,6 +954,35 @@ fn unsuccessful_active_removal_restores_the_original_folder_and_selection() {
 }
 
 #[test]
+fn a_removal_reports_leftover_personal_files_after_the_new_choice_commits() {
+    use std::os::unix::fs::PermissionsExt;
+    let fx = Fixture::new("remove-leftovers");
+    save_own_themes(&fx);
+    let store = fx.paths.theme_store();
+    apply_theme(&fx.paths, "fixture", None).unwrap();
+    let locked = store.user_themes_dir().join("fixture/private");
+    fs::create_dir(&locked).unwrap();
+    fs::write(locked.join("photo.png"), ONE_BLUE_PIXEL_PNG).unwrap();
+    let dir = fs::File::open(&locked).unwrap();
+    dir.set_permissions(fs::Permissions::from_mode(0o500)).unwrap();
+    let can_remove = fs::write(locked.join("probe"), b"").is_ok();
+    let result = delete_custom_theme(&fx.paths, "fixture");
+    dir.set_permissions(fs::Permissions::from_mode(0o700)).unwrap();
+    if can_remove {
+        result.unwrap();
+    } else {
+        let error = result.unwrap_err();
+        assert!(error.to_string().contains("personal files"));
+    }
+    assert!(store.get_theme("fixture").is_none());
+    assert_eq!(store.load_active().theme_id, "nullkeel-dark");
+    assert_eq!(
+        load_identity(&fx.paths).unwrap().selected_background(),
+        Some("signal-feather.png")
+    );
+}
+
+#[test]
 fn removing_an_active_design_stays_committed_when_an_app_file_cannot_sync() {
     let fx = Fixture::new("remove-app-failure");
     save_own_themes(&fx);
@@ -1079,8 +1161,16 @@ fn the_same_held_lock_excludes_catalog_settings_and_personal_writes() {
         let theme = scope.spawn(move || staged.commit(paths).unwrap_err());
         let photo = scope.spawn(|| set_personal_wallpaper(paths, &expected, 1, 1, &[0; 4]).unwrap_err());
         let restore = scope.spawn(|| restore_wallpaper(paths, &expected).unwrap_err());
-        let settings = scope
-            .spawn(|| save_checked(paths, expected.preferences(), &expected, Unchanged, &NoAnimations).unwrap_err());
+        let settings = scope.spawn(|| {
+            save_checked(
+                paths,
+                expected.preferences(),
+                &expected,
+                BuiltinSelection::default(),
+                &NoAnimations,
+            )
+            .unwrap_err()
+        });
         for writer in [theme, photo, restore, settings] {
             assert_eq!(writer.join().unwrap().kind(), ErrorKind::Conflict);
         }

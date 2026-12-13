@@ -66,6 +66,33 @@ fn watcher_detects_first_save_and_subsequent_reduced_motion_only_change() {
 }
 
 #[test]
+fn a_watcher_that_started_during_a_long_save_recovers_without_another_file_change() {
+    let (root, paths) = temp_paths("startup-lock");
+    set(
+        &paths,
+        &AppearanceSetArgs {
+            theme: Some(Theme::Light),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let lock = fs::File::open(paths.config_dir().join("appearance.lock")).unwrap();
+    lock.lock().unwrap();
+    let (mut watcher, (handle, rx)) = std::thread::scope(|scope| {
+        let spawned = scope.spawn(|| AppearanceWatcher::spawn(paths.clone()).unwrap());
+        (AppearanceWatcher::new(paths.clone()).unwrap(), spawned.join().unwrap())
+    });
+    drop(lock);
+    let snapshot = watcher.wait_change(Duration::from_secs(2)).unwrap();
+    assert_eq!(snapshot.revision.unwrap().theme_id(), "nullkeel-light");
+    let snapshot = rx.recv_timeout(Duration::from_secs(2)).unwrap();
+    assert_eq!(snapshot.revision.unwrap().theme_id(), "nullkeel-light");
+    assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+    drop(handle);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
 fn replacing_an_existing_personal_photo_delivers_a_new_revision() {
     use crate::appearance::{load_for_edit, set_personal_wallpaper};
     let (root, paths) = temp_paths("changed-photo");

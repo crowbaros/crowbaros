@@ -101,9 +101,8 @@ pub fn save_checked(
     }
     let base = expected.preferences();
     let changes = AppearanceSetArgs {
-        theme: (base.theme != draft.theme || selection == BuiltinSelection::Theme).then_some(draft.theme),
-        wallpaper: (base.wallpaper != draft.wallpaper || selection == BuiltinSelection::Wallpaper)
-            .then_some(draft.wallpaper),
+        theme: (base.theme != draft.theme || selection.theme).then_some(draft.theme),
+        wallpaper: (base.wallpaper != draft.wallpaper || selection.wallpaper).then_some(draft.wallpaper),
         studio: (base.studio != draft.studio).then_some(draft.studio),
         reduced_motion: (base.reduced_motion != draft.reduced_motion).then_some(draft.reduced_motion),
     };

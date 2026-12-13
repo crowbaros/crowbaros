@@ -10,7 +10,7 @@ use rustix::pipe::PipeFlags;
 
 use super::inotify::DirFileWatcher;
 use crate::appearance::{self, Appearance, AppearancePaths, AppearancePreferences, AppearanceRevision};
-use crate::error::ActionError;
+use crate::error::{ActionError, ErrorKind};
 use crate::input::{self, INPUT_FILE_NAME, InputPaths, InputSettings};
 use crate::power::{self, POWER_FILE_NAME, PowerPaths, PowerSettings};
 
@@ -97,6 +97,9 @@ trait SnapshotWatcher: Send + 'static {
 
     fn watcher_mut(&mut self) -> &mut DirFileWatcher;
     fn capture_if_changed(&mut self) -> Option<Self::Snapshot>;
+    fn retry_pending(&self) -> bool {
+        false
+    }
 }
 
 fn wait_change_generic<W: SnapshotWatcher>(instance: &mut W, timeout: Duration) -> Option<W::Snapshot> {
@@ -106,11 +109,22 @@ fn wait_change_generic<W: SnapshotWatcher>(instance: &mut W, timeout: Duration) 
         if remaining.is_zero() {
             return None;
         }
-        let ts = timespec_from_duration(remaining);
+        let retry = instance.retry_pending();
+        let ts = timespec_from_duration(if retry {
+            remaining.min(COALESCE_WINDOW)
+        } else {
+            remaining
+        });
         let revents = {
             let mut fds = [PollFd::new(instance.watcher_mut(), PollFlags::IN)];
             match poll(&mut fds, Some(&ts)) {
                 Err(Errno::INTR) => continue,
+                Ok(0) if retry => {
+                    if let Some(next) = instance.capture_if_changed() {
+                        return Some(next);
+                    }
+                    continue;
+                }
                 Err(_) | Ok(0) => return None,
                 Ok(_) => fds[0].revents(),
             }
@@ -184,10 +198,17 @@ impl SnapshotWatcher for AppearanceWatcher {
         let next = AppearanceSnapshot::capture(&self.paths);
         if !next.matches_observed(&self.last) {
             self.last = next.clone();
-            Some(next)
+            (!self.retry_pending()).then_some(next)
         } else {
             None
         }
+    }
+
+    fn retry_pending(&self) -> bool {
+        self.last
+            .revision
+            .as_ref()
+            .is_err_and(|error| error.kind == ErrorKind::Conflict)
     }
 }
 
@@ -383,13 +404,24 @@ where
     F: FnMut(W::Snapshot) -> bool,
 {
     loop {
+        let retry = instance
+            .retry_pending()
+            .then(|| timespec_from_duration(COALESCE_WINDOW));
         let (stop_revents, watch_revents) = {
             let mut pfds = [
                 PollFd::new(&stop_read, PollFlags::IN),
                 PollFd::new(instance.watcher_mut(), PollFlags::IN),
             ];
-            match poll(&mut pfds, None) {
+            match poll(&mut pfds, retry.as_ref()) {
                 Err(Errno::INTR) => continue,
+                Ok(0) => {
+                    if let Some(next) = instance.capture_if_changed()
+                        && !on_change(next)
+                    {
+                        break;
+                    }
+                    continue;
+                }
                 Err(_) => break,
                 Ok(_) => (pfds[0].revents(), pfds[1].revents()),
             }

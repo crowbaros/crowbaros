@@ -709,9 +709,11 @@ Catalog changes, Studio Settings, Viewer and `appearance set` share
 up to one second for the lock. Image conversion happens outside the lock.
 The catalog checks the chosen theme, image location and SHA-256 of the
 source bytes again under the lock before publishing the prepared pixels.
-Theme Studio stages a new folder privately, validates every copied image
-and refuses a name already in use. Deleting an active personal override
-stages the installed design that it will reveal.
+Theme Studio stages a new folder privately and refuses a name already in
+use. It checks the manifest and every copied image again before moving
+the folder into the catalog. Deleting an active personal override stages
+the installed design that it will reveal. A cleanup failure after the
+switch reports that some personal files remain.
 
 `load_for_edit` returns the active theme and an `AppearanceRevision`.
 Keep that revision with the draft. It distinguishes catalog IDs within
@@ -723,6 +725,9 @@ Viewer calls `set_personal_wallpaper` or `restore_wallpaper` with the
 revision from before conversion. An overlapping edit returns
 `AppearanceError::Conflict` with the affected fields and latest revision.
 The caller keeps its draft for review.
+
+The appearance watcher retries a read that timed out waiting for a
+writer. It resumes waiting for file events after a successful read.
 
 The catalog stages the two legacy JSON files and any replacement pixels
 before installation. An ordinary installation error rolls back the files

@@ -6,6 +6,7 @@ use super::{
 use crate::ActionError;
 use crowbar_theme::{Appearance, Theme, ThemeColors, ThemeStore, images};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
+use sha2::{Digest, Sha256};
 use std::{
     fs,
     os::unix::fs::PermissionsExt,
@@ -31,7 +32,7 @@ fn move_folder<T>(
     from: &Path,
     to: &Path,
     publish: impl FnOnce() -> Result<T, AppearanceError>,
-) -> Result<T, AppearanceError> {
+) -> Result<(T, TempDir), AppearanceError> {
     let rename = |a: &Path, b: &Path| renameat_with(CWD, a, CWD, b, RenameFlags::NOREPLACE);
     rename(from, to).map_err(|e| ActionError::io(format!("Could not move the theme: {e}")))?;
     let result = publish();
@@ -41,7 +42,7 @@ fn move_folder<T>(
         let _ = staging.keep();
         return Err(ActionError::io(format!("{error} Could not restore the theme folder: {restore}")).into());
     }
-    result
+    result.map(|published| (published, staging))
 }
 
 /// Create a personal design without replacing another entry. When activating
@@ -54,43 +55,94 @@ pub fn save_custom_theme(
     sources: &[PathBuf],
     apply: bool,
 ) -> Result<Theme, AppearanceError> {
-    let store = paths.theme_store();
-    let start = apply.then(|| load_for_edit(paths)).transpose()?;
-    let staging = staging(&store)?;
-    let scratch = ThemeStore::new(staging.path().to_owned(), store.system_dir().to_owned());
-    let mut theme = scratch
-        .save_custom_theme(name, colors, mode, sources)
-        .map_err(ActionError::io)?;
-    let source = scratch.user_themes_dir().join(&theme.id);
-    let target = store.user_themes_dir().join(&theme.id);
-    let mut background = None;
-    for (index, image) in theme.backgrounds.iter().enumerate() {
-        if apply && index == 0 {
-            let mut first = Background::stage(&scratch, &theme, image.clone())?;
-            first.source = target.join("backgrounds").join(image);
-            background = Some(first);
-        } else {
-            images::load(&source.join("backgrounds").join(image)).map_err(ActionError::invalid_input)?;
+    PersonalDesign::prepare(paths, name, colors, mode, sources, apply)?.commit(paths)
+}
+
+struct PersonalDesign {
+    staging: TempDir,
+    theme: Theme,
+    other_images: Vec<(PathBuf, [u8; 32])>,
+    selection: Option<(super::AppearanceRevision, Option<Background>)>,
+}
+
+impl PersonalDesign {
+    fn prepare(
+        paths: &AppearancePaths,
+        name: &str,
+        colors: ThemeColors,
+        mode: Appearance,
+        sources: &[PathBuf],
+        apply: bool,
+    ) -> Result<Self, AppearanceError> {
+        let store = paths.theme_store();
+        let start = apply.then(|| load_for_edit(paths)).transpose()?.map(|pair| pair.0);
+        let staging = staging(&store)?;
+        let scratch = ThemeStore::new(staging.path().to_owned(), store.system_dir().to_owned());
+        let theme = scratch
+            .save_custom_theme(name, colors, mode, sources)
+            .map_err(ActionError::io)?;
+        let source = scratch.user_themes_dir().join(&theme.id);
+        let target = store.user_themes_dir().join(&theme.id);
+        let mut background = None;
+        let mut other_images = Vec::new();
+        for (index, image) in theme.backgrounds.iter().enumerate() {
+            if apply && index == 0 {
+                let mut first = Background::stage(&scratch, &theme, image.clone())?;
+                first.source = target.join("backgrounds").join(image);
+                background = Some(first);
+            } else {
+                let path = source.join("backgrounds").join(image);
+                let bytes = images::read(&path).map_err(ActionError::invalid_input)?;
+                other_images.push((path, Sha256::digest(&bytes).into()));
+                images::wallpaper_pixels(bytes).map_err(ActionError::invalid_input)?;
+            }
         }
+
+        Ok(Self {
+            staging,
+            theme,
+            other_images,
+            selection: start.map(|expected| (expected, background)),
+        })
     }
-    theme.root_dir = Some(target.clone());
-    let lock = revision::lock(paths)?;
-    if store.get_theme(&theme.id).is_some() || target.symlink_metadata().is_ok() {
-        return Err(ActionError::conflict("That theme name is already used. Choose another name.").into());
+
+    fn commit(self, paths: &AppearancePaths) -> Result<Theme, AppearanceError> {
+        let Self {
+            staging,
+            mut theme,
+            other_images,
+            selection,
+        } = self;
+        let store = paths.theme_store();
+        let scratch = ThemeStore::new(staging.path().to_owned(), store.system_dir().to_owned());
+        let source = scratch.user_themes_dir().join(&theme.id);
+        let target = store.user_themes_dir().join(&theme.id);
+        let lock = revision::lock(paths)?;
+        if store.get_theme(&theme.id).is_some() || target.symlink_metadata().is_ok() {
+            return Err(ActionError::conflict("That theme name is already used. Choose another name.").into());
+        }
+        if scratch.get_theme(&theme.id).as_ref() != Some(&theme)
+            || !other_images.iter().all(|(path, digest)| {
+                images::read(path).is_ok_and(|bytes| <[u8; 32]>::from(Sha256::digest(bytes)) == *digest)
+            })
+        {
+            return Err(ActionError::conflict("The design changed while saving. Review it and try again.").into());
+        }
+        theme.root_dir = Some(target.clone());
+        if let Some((expected, background)) = selection {
+            let (current, before) = revision::read_locked(paths)?;
+            let choice = PreparedTheme {
+                expected,
+                theme: theme.clone(),
+                background,
+            };
+            let (active, _) = move_folder(staging, &source, &target, || choice.commit_locked(paths, &current))?;
+            finish(paths, lock, &before, active)?;
+        } else {
+            move_folder(staging, &source, &target, || Ok(()))?;
+        }
+        Ok(theme)
     }
-    if let Some((expected, _)) = start {
-        let (current, before) = revision::read_locked(paths)?;
-        let choice = PreparedTheme {
-            expected,
-            theme: theme.clone(),
-            background,
-        };
-        let active = move_folder(staging, &source, &target, || choice.commit_locked(paths, &current))?;
-        finish(paths, lock, &before, active)?;
-    } else {
-        move_folder(staging, &source, &target, || Ok(()))?;
-    }
-    Ok(theme)
 }
 
 /// Remove a personal design. An active override gives way to the system
@@ -124,12 +176,52 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
         crowbar_fs::refuse_symlink_ancestors(&folder).map_err(|e| ActionError::io(e.to_string()))?;
         let staging = staging(&store)?;
         let pending = staging.path().join(id);
-        let active = move_folder(staging, &folder, &pending, || {
+        let (active, removed) = move_folder(staging, &folder, &pending, || {
             replacement.commit_locked(paths, &current)
         })?;
-        finish(paths, lock, &before, active)?;
+        let applied = finish(paths, lock, &before, active);
+        removed.close().map_err(|error| {
+            ActionError::io(format!(
+                "Theme removed, but some personal files could not be deleted: {error}"
+            ))
+        })?;
+        applied?;
     } else {
         store.delete_custom_theme(id).map_err(ActionError::io)?;
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn staged_edits_to_the_manifest_or_a_secondary_image_prevent_installation() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppearancePaths::in_dir(root.path().join("config"), root.path().join("system"));
+        let image = root.path().join("scene.png");
+        let png = crate::appearance::tests::ONE_BLUE_PIXEL_PNG;
+        fs::write(&image, png).unwrap();
+        for (apply, file) in [
+            (false, "theme.json"),
+            (false, "backgrounds/scene.png"),
+            (true, "backgrounds/scene-2.png"),
+        ] {
+            let design = PersonalDesign::prepare(
+                &paths,
+                "Study",
+                crowbar_theme::builtin::nord().colors,
+                Appearance::Dark,
+                &[image.clone(), image.clone()],
+                apply,
+            )
+            .unwrap();
+            fs::write(design.theme.root_dir.as_ref().unwrap().join(file), b"damaged").unwrap();
+            let error = design.commit(&paths).unwrap_err();
+            assert_eq!(error.kind(), crate::ErrorKind::Conflict, "{file}");
+            assert!(!paths.theme_store().user_themes_dir().join("study").exists());
+            assert!(!paths.appearance_path().exists());
+        }
+    }
 }

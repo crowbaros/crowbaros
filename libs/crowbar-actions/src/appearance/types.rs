@@ -158,11 +158,13 @@ impl From<&ThemeStore> for AppearancePaths {
 /// An explicit built-in choice can replace an installed theme even when
 /// the saved appearance category and wallpaper name stay the same.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub enum BuiltinSelection {
-    #[default]
-    Unchanged,
-    /// Choose a built-in theme and keep the wallpaper override.
-    Theme,
-    /// Choose a built-in wallpaper and clear the wallpaper override.
-    Wallpaper,
+pub struct BuiltinSelection {
+    pub theme: bool,
+    pub wallpaper: bool,
+}
+
+impl BuiltinSelection {
+    pub fn any(self) -> bool {
+        self.theme || self.wallpaper
+    }
 }
