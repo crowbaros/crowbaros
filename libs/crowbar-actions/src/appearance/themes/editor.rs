@@ -8,7 +8,7 @@ use crate::{
     ActionError,
     appearance::{Motion, store::with_motion},
 };
-use crowbar_theme::store::WallpaperEdit;
+use crowbar_theme::{preferences::Theme as Preset, store::WallpaperEdit};
 use sha2::{Digest, Sha256};
 
 /// All designs available to a local editor, including personal overrides.
@@ -24,6 +24,10 @@ pub struct BackgroundPreview {
     pub digest: [u8; 32],
 }
 
+fn explicit_preset(theme: &Theme) -> bool {
+    theme.builtin && theme.root_dir.is_none() && *theme == Preset::from(theme.appearance).builtin()
+}
+
 /// Decode a catalog thumbnail away from the UI thread.
 pub fn preview_background(
     paths: &AppearancePaths,
@@ -31,7 +35,9 @@ pub fn preview_background(
     name: &str,
 ) -> Result<BackgroundPreview, ActionError> {
     let store = paths.theme_store();
-    if !theme.backgrounds.iter().any(|entry| entry == name) || store.get_theme(&theme.id).as_ref() != Some(theme) {
+    if !theme.backgrounds.iter().any(|entry| entry == name)
+        || (!explicit_preset(theme) && store.get_theme(&theme.id).as_ref() != Some(theme))
+    {
         return Err(ActionError::conflict(
             "This theme changed. Review its backgrounds again.",
         ));
@@ -69,7 +75,8 @@ pub fn save_catalog_checked(
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, AppearanceError> {
     let store = paths.theme_store();
-    if store.get_theme(&edit.theme.id).as_ref() != Some(edit.theme) {
+    let preset = edit.background.is_some() && explicit_preset(edit.theme);
+    if !preset && store.get_theme(&edit.theme.id).as_ref() != Some(edit.theme) {
         return Err(ActionError::conflict("This theme changed. Review the catalog and choose it again.").into());
     }
     let keep_picture = edit.background.is_none()
@@ -109,7 +116,31 @@ pub fn save_catalog_checked(
         fields.push(AppearanceField::ReducedMotion);
     }
     expected.check(&current, &fields)?;
+    if let Some(bg) = &prepared.background
+        && preset
+    {
+        if !bg.matches(&store, edit.theme) {
+            return Err(ActionError::conflict("This wallpaper changed. Review it and choose it again.").into());
+        }
+        let mut saved = current.preferences().clone();
+        saved.theme = edit.theme.appearance.into();
+        saved.studio = edit.studio.unwrap_or(saved.studio);
+        saved.reduced_motion = edit.reduced_motion.unwrap_or(saved.reduced_motion);
+        with_motion(motion, saved.reduced_motion, || {
+            lock.commit_builtin_picture(&saved, &bg.name, &bg.pixels)
+        })?;
+        return Ok(finish(paths, lock, &before));
+    }
     prepared.verify(paths, &current)?;
+    if let Some(bg) = &prepared.background
+        && current.choice().matches_theme(edit.theme)
+        && edit.studio.is_none()
+        && edit.reduced_motion.is_none()
+    {
+        lock.commit_background(&bg.name, &bg.pixels)
+            .map_err(revision::store_error)?;
+        return Ok(finish(paths, lock, &before));
+    }
     let (active, mut saved) = prepared.selection_for(paths, edit.studio)?;
     if let Some(reduced) = edit.reduced_motion {
         saved.reduced_motion = reduced;

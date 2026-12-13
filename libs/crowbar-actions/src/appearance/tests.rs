@@ -579,6 +579,72 @@ fn a_checked_draft_detects_a_renamed_active_design_even_with_identical_colors() 
 }
 
 #[test]
+fn a_shadowed_builtin_keeps_its_own_thumbnails_and_selected_artwork() {
+    let fx = Fixture::new("builtin-images");
+    let store = fx.paths.theme_store();
+    let builtin = Theme::Light.builtin();
+    let mut copy = builtin.clone();
+    copy.colors = crowbar_theme::builtin::nord().colors;
+    let folder = store.user_themes_dir().join(&copy.id);
+    fs::create_dir_all(folder.join("backgrounds")).unwrap();
+    fs::write(folder.join("theme.json"), serde_json::to_vec(&copy).unwrap()).unwrap();
+    let name = "hoarfrost.png";
+    fs::write(folder.join("backgrounds").join(name), ONE_BLUE_PIXEL_PNG).unwrap();
+    let personal = store.get_theme(&copy.id).unwrap();
+    assert!(!personal.builtin);
+    let one = preview_background(&fx.paths, &personal, name).unwrap();
+    let two = preview_background(&fx.paths, &builtin, name).unwrap();
+    assert_ne!(one.digest, two.digest);
+    let mut draft = CatalogEdit {
+        theme: &builtin,
+        background: Some(name),
+        digest: Some(one.digest),
+        studio: Some(true),
+        reduced_motion: Some(false),
+    };
+    let base = revision(&fx);
+    assert_eq!(
+        save_catalog_checked(&fx.paths, &base, draft, &NoAnimations)
+            .unwrap_err()
+            .kind(),
+        ErrorKind::Conflict
+    );
+    assert_eq!(revision(&fx), base);
+    draft.digest = Some(two.digest);
+    let outcome = save_catalog_checked(&fx.paths, &base, draft, &NoAnimations).unwrap();
+    assert!(outcome.revision.choice().matches_theme(&builtin));
+    assert!(outcome.appearance.studio && !outcome.appearance.reduced_motion);
+    assert_eq!(outcome.appearance.selected_background.as_deref(), Some(name));
+    assert_eq!(store.appearance_history().unwrap().len(), 1);
+    assert_ne!(wallpaper_pixels(&fx).unwrap().len(), 4);
+    assert_eq!(revision(&fx), outcome.revision);
+    assert_eq!(store.get_theme(&copy.id).as_ref(), Some(&personal));
+    assert_eq!(cycle_background(&fx.paths).unwrap_err().kind(), ErrorKind::Conflict);
+}
+
+#[test]
+fn editing_only_the_current_designs_background_records_a_wallpaper_change() {
+    let fx = Fixture::new("catalog-picture");
+    save_own_themes(&fx);
+    apply_theme(&fx.paths, "fixture", Some("first.png")).unwrap();
+    let expected = revision(&fx);
+    let store = fx.paths.theme_store();
+    let theme = store.get_theme("fixture").unwrap();
+    let edit = CatalogEdit {
+        theme: &theme,
+        background: Some("second.png"),
+        digest: None,
+        studio: None,
+        reduced_motion: None,
+    };
+    let saved = save_catalog_checked(&fx.paths, &expected, edit, &NoAnimations).unwrap();
+    assert_eq!(saved.appearance.selected_background.as_deref(), Some("second.png"));
+    let history = store.appearance_history().unwrap();
+    assert_eq!(history[0].fields, [AppearanceField::Wallpaper]);
+    assert_eq!(history[0].source, ChangeSource::Wallpaper);
+}
+
+#[test]
 fn a_catalog_draft_commits_the_chosen_art_and_switches_as_one_change() {
     let fx = Fixture::new("catalog-draft");
     save_own_themes(&fx);

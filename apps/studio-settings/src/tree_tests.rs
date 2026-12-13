@@ -648,7 +648,7 @@ mod tests {
                     .appearance
                     .observe(snapshot, appearance::theme_catalog(&paths));
                 cx.notify();
-            })
+            });
         });
         cx.run_until_parked();
         assert_eq!(focused_name(cx), before);

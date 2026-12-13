@@ -508,20 +508,47 @@ impl AppearanceLock {
 
     /// Select a background from the saved design without replacing that design.
     pub fn commit_background(&mut self, name: &str, pixels: &[u8]) -> io::Result<()> {
+        let theme = self.current.selected_theme(&self.store);
+        self.publish_picture(self.current.clone(), theme.as_ref(), name, pixels)
+    }
+
+    /// Choose artwork from an explicit embedded preset even if a personal entry has the same ID.
+    pub fn commit_builtin_picture(
+        &mut self,
+        prefs: &AppearancePreferences,
+        name: &str,
+        pixels: &[u8],
+    ) -> io::Result<()> {
+        if prefs.schema_version != SCHEMA_VERSION {
+            return Err(invalid("Unsupported appearance selection version."));
+        }
+        let builtin = prefs.theme.builtin();
+        let active = ActiveTheme::from_theme(builtin.clone(), false, Some(name.to_owned()));
+        self.publish_picture(
+            SavedAppearance::from_active(active, prefs, false),
+            Some(&builtin),
+            name,
+            pixels,
+        )
+    }
+
+    fn publish_picture(
+        &mut self,
+        mut next: SavedAppearance,
+        theme: Option<&crate::Theme>,
+        name: &str,
+        pixels: &[u8],
+    ) -> io::Result<()> {
         let (info, _) = wallpaper::decode(pixels).map_err(invalid)?;
         if info.origin != wallpaper::Origin::Bundled
-            || !self
-                .current
-                .selected_theme(&self.store)
-                .is_some_and(|theme| theme.backgrounds.iter().any(|background| background == name))
+            || !theme.is_some_and(|design| design.backgrounds.iter().any(|background| background == name))
         {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,
                 "The selected background is no longer available.",
             ));
         }
-        let mut next = self.current.clone();
-        next.generation = next.generation.saturating_add(1);
+        next.generation = self.current.generation.saturating_add(1);
         next.background = CatalogBackground {
             filename: Some(name.to_owned()),
             revision: Some(info.revision),
@@ -529,7 +556,14 @@ impl AppearanceLock {
         if let Some(choice) = Wallpaper::of_background(name) {
             next.artwork.wallpaper = choice;
         }
-        self.save(next, ChangeSource::Wallpaper, Some(pixels))
+        let source = if !next.same_design(&self.current) {
+            ChangeSource::Theme
+        } else if next.studio != self.current.studio || next.reduced_motion != self.current.reduced_motion {
+            ChangeSource::Appearance
+        } else {
+            ChangeSource::Wallpaper
+        };
+        self.save(next, source, Some(pixels))
     }
 
     /// Publish a catalog selection. Passing no selection keeps the unmasked design.
