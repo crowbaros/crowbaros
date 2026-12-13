@@ -101,9 +101,8 @@ const UNSAFE_FILES: &[(&str, &str)] = &[
 /// string holds it as whole path segments: at the string's start or after a
 /// `/`, and at its end or before a `/`.
 const SETTINGS_FILE_OWNERS: &[(&str, &str)] = &[
-    ("appearance.json", "libs/crowbar-theme"),
-    ("current-theme.json", "libs/crowbar-theme"),
-    ("wallpaper.rgba", "libs/crowbar-theme"),
+    ("active.json", "libs/crowbar-theme"),
+    ("appearance.lock", "libs/crowbar-theme"),
     ("input.json", "libs/crowbar-actions"),
     ("power.json", "libs/crowbar-actions"),
     ("drawer.json", "libs/crowbar-protocol"),
@@ -1159,7 +1158,7 @@ mod tests {
     fn a_folder_with_one_owner_is_not_spelled_with_more_path_after_it() {
         let owners = [
             (".config/crowbaros", "libs/crowbar-fs"),
-            ("appearance.json", "libs/crowbar-theme"),
+            ("active.json", "libs/crowbar-theme"),
             ("/usr/share/crowbaros-shell", "libs/crowbar-theme"),
         ];
         let files = [
@@ -1171,7 +1170,7 @@ mod tests {
                 "libs/crowbar-theme/src/store.rs".to_owned(),
                 concat!(
                     "pub const SHELL_ASSETS_DIR: &str = \"/usr/share/crowbaros-shell\";\n",
-                    "const SAVED: &str = \".config/crowbaros/appearance.json\";\n",
+                    "const SAVED: &str = \".config/crowbaros/active.json\";\n",
                 )
                 .to_owned(),
             ),
@@ -1190,7 +1189,7 @@ mod tests {
         assert_eq!(
             settings_file_name_errors(&files, &owners),
             [
-                "libs/crowbar-theme/src/store.rs: `.config/crowbaros` is named by `libs/crowbar-fs`; take the name from there and do not spell it again: \".config/crowbaros/appearance.json\"",
+                "libs/crowbar-theme/src/store.rs: `.config/crowbaros` is named by `libs/crowbar-fs`; take the name from there and do not spell it again: \".config/crowbaros/active.json\"",
                 "libs/crowbar-vendor-apps/src/store.rs: `.config/crowbaros` is named by `libs/crowbar-fs`; take the name from there and do not spell it again: \".config/crowbaros/recipes\"",
                 "libs/crowbar-vendor-apps/src/store.rs: `/usr/share/crowbaros-shell` is named by `libs/crowbar-theme`; take the name from there and do not spell it again: \"/usr/share/crowbaros-shell/icons\"",
             ]
@@ -1737,19 +1736,19 @@ mod tests {
 
     #[test]
     fn a_settings_file_is_named_in_one_crate_and_nowhere_else() {
-        let owners = [("appearance.json", "libs/crowbar-theme")];
+        let owners = [("active.json", "libs/crowbar-theme")];
         let files = [
             (
                 "libs/crowbar-theme/src/store.rs".to_owned(),
-                "pub const APPEARANCE_FILE_NAME: &str = \"appearance.json\";\n".to_owned(),
+                "pub const ACTIVE_FILE_NAME: &str = \"active.json\";\n".to_owned(),
             ),
             (
                 "apps/shell/src/theme.rs".to_owned(),
                 concat!(
-                    "// reads appearance.json\n",
-                    "fn path() -> PathBuf { config(crowbar_theme::APPEARANCE_FILE_NAME) }\n",
-                    "const NOTE: &str = \"saved in appearance.json, beside the theme\";\n",
-                    "#[cfg(test)]\nmod tests { const FILE: &str = \"appearance.json\"; }\n",
+                    "// reads active.json\n",
+                    "fn path() -> PathBuf { config(crowbar_theme::store::ACTIVE_FILE_NAME) }\n",
+                    "const NOTE: &str = \"saved in active.json, beside the theme\";\n",
+                    "#[cfg(test)]\nmod tests { const FILE: &str = \"active.json\"; }\n",
                 )
                 .to_owned(),
             ),
@@ -1759,27 +1758,27 @@ mod tests {
             ),
             (
                 "apps/shell/src/tests.rs".to_owned(),
-                "const FILE: &str = \"appearance.json\";\n".to_owned(),
+                "const FILE: &str = \"active.json\";\n".to_owned(),
             ),
         ];
         assert_eq!(settings_file_name_errors(&files, &owners), Vec::<String>::new());
 
         let spelled_again = [(
             "base/portal/src/appearance.rs".to_owned(),
-            "fn path(dir: &Path) -> PathBuf { dir.join(\"appearance.json\") }\nconst RAW: &str = r#\"appearance.json\"#;\n"
+            "fn path(dir: &Path) -> PathBuf { dir.join(\"active.json\") }\nconst RAW: &str = r#\"active.json\"#;\n"
                 .to_owned(),
         )];
         let errors = settings_file_name_errors(&spelled_again, &owners);
         assert_eq!(errors.len(), 1, "{errors:?}");
 
         assert!(
-            errors[0].starts_with("base/portal/src/appearance.rs: `appearance.json` is named by `libs/crowbar-theme`"),
+            errors[0].starts_with("base/portal/src/appearance.rs: `active.json` is named by `libs/crowbar-theme`"),
             "{errors:?}"
         );
 
         let under_a_folder = [(
             "apps/files/src/state.rs".to_owned(),
-            "const SAVED: &str = \".config/crowbaros/appearance.json\";\nconst OTHER: &str = \"my-appearance.json\";\n"
+            "const SAVED: &str = \".config/crowbaros/active.json\";\nconst OTHER: &str = \"my-active.json\";\n"
                 .to_owned(),
         )];
         let errors = settings_file_name_errors(&under_a_folder, &owners);
@@ -2210,7 +2209,7 @@ mod tests {
 
     #[test]
     fn a_file_is_test_code_by_how_it_is_declared_and_not_by_its_name() {
-        let spelled = "const FILE: &str = \"appearance.json\";\nconst NO: &str = \"Refused at Fulcrum's ask\";\nfn t() { unsafe { libc::getuid() }; }\n";
+        let spelled = "const FILE: &str = \"active.json\";\nconst NO: &str = \"Refused at Fulcrum's ask\";\nfn t() { unsafe { libc::getuid() }; }\n";
         let files = |declaration: &str| {
             [
                 ("apps/shell/src/main.rs".to_owned(), declaration.to_owned()),
@@ -2218,7 +2217,7 @@ mod tests {
                 ("apps/shell/src/tests.rs".to_owned(), spelled.to_owned()),
             ]
         };
-        let names = [("appearance.json", "libs/crowbar-theme")];
+        let names = [("active.json", "libs/crowbar-theme")];
         let phrases = [("at Fulcrum's ask", "libs/crowbar-ipc")];
 
         let declared_for_tests = files("#[cfg(test)]\nmod tree_tests;\n#[cfg(test)]\nmod tests;\n");

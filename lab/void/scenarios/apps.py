@@ -8,7 +8,7 @@ import struct
 import time
 import zlib
 
-from desktop_session import encode_recording, like
+from desktop_session import APPEARANCE_CONFIG, encode_recording, like
 import guest
 from scenarios import shell as shell_scenarios
 
@@ -84,21 +84,23 @@ def theme_studio_check(session, appearance):
                    'warm-paper', 'catppuccin-mocha', 'tokyo-night', 'nord', 'gruvbox-dark'}
         session.check('Theme Studio discovers the built-in bundles and their backgrounds',
                       shipped <= {t['id'] for t in themes if len(t['backgrounds']) >= 2})
+        palettes = {entry['id']: entry['colors'] for entry in themes}
         for theme in ['nord', 'nullkeel-light', 'nullkeel-dark']:
             offset = len(session.shell_log())
             session.run(prefix + '--apply-theme ' + theme)
             session.wait('shell applies ' + theme, lambda: ('SHELL theme=' + theme) in session.shell_log()[offset:])
-            current = json.loads(session.run(f'cat {home}/.config/crowbaros/current-theme.json'))
-            session.check('applying ' + theme + ' updates saved active colors', current['theme_id'] == theme)
+            current = session.published_theme()
+            session.check('applying ' + theme + ' saves its ID and palette',
+                          current['theme_id'] == theme and current['colors'] == palettes[theme])
         session.run(f'chpst -u {person} env HOME={home} foot --check-config')
         session.check('generated foot configuration passes foot --check-config', True)
         first = '/usr/share/crowbaros-shell/wallpaper.png'
         second = '/usr/share/crowbaros-shell/nightwatch.png'
         session.run(prefix + f'--extract {first} "Lab Palette" {appearance} {second}')
         session.run(prefix + '--apply-theme lab-palette')
-        first_state = json.loads(session.run(f'cat {home}/.config/crowbaros/current-theme.json'))
+        first_state = session.published_theme()
         session.run(prefix + '--cycle-background')
-        next_state = json.loads(session.run(f'cat {home}/.config/crowbaros/current-theme.json'))
+        next_state = session.published_theme()
         session.check('an extracted two-background theme cycles and keeps its palette',
                       first_state['colors'] == next_state['colors']
                       and first_state['background'] != next_state['background'])
@@ -136,11 +138,7 @@ def theme_studio_check(session, appearance):
         session.click(975, 888)
         session.wait(
             'Theme Studio saves and applies a named palette',
-            lambda: session.python(
-                f'import json; from pathlib import Path; '
-                f'print(json.loads(Path({home!r}+"/.config/crowbaros/current-theme.json").read_text())["theme_id"])',
-                person,
-            ).strip() == 'native-palette',
+            lambda: session.published_theme()['theme_id'] == 'native-palette',
         )
         saved = json.loads(session.run(prefix + '--list-themes'))
         session.check('the native creation flow saves both backgrounds',
@@ -402,9 +400,8 @@ def _viewer_pan(session, theme):
 
 def viewer_check(session, theme):
     """Exercise Viewer for PNG and PDF MIME defaults, clipboard, wallpaper, and thumbnails."""
-    person, home = session.person()
-    with session.backup_config(('crowbaros/appearance.json', 'crowbaros/wallpaper.rgba'),
-                               prefix='viewer-check-') as directory:
+    person, _ = session.person()
+    with session.backup_config(APPEARANCE_CONFIG, prefix='viewer-check-') as directory:
         for name, contents in viewer_fixtures().items():
             path = directory + '/' + name
             encoded = base64.b64encode(contents).decode('ascii')
@@ -454,6 +451,8 @@ def viewer_check(session, theme):
                 session.key('ctrl', 'shift', 'w')
                 session.wait('Viewer saves the image as wallpaper',
                              lambda: 'VIEWER wallpaper=saved' in session.run('cat ' + logfile))
+                session.check(f'Viewer publishes the wallpaper override in {theme}',
+                              (session.preferences() or {}).get('custom_wallpaper') is True)
                 session.wait('the shell displays Viewer wallpaper',
                              lambda: 'SHELL wallpaper=custom' in session.shell_log())
                 _viewer_pan(session, theme)
@@ -544,11 +543,7 @@ def viewer_check(session, theme):
                 session.wait('the shell restores its built-in wallpaper',
                              lambda: session.shell_log().count('SHELL wallpaper=builtin') > builtin)
                 session.check(f'Viewer removes the wallpaper override in {theme}',
-                              session.python(
-                                  f'from pathlib import Path; '
-                                  f'print((Path({home!r}) / ".config/crowbaros/wallpaper.rgba").exists())',
-                                  person,
-                              ).strip() == 'False')
+                              (session.preferences() or {}).get('custom_wallpaper') is False)
                 session.key('ctrl', 'q')
                 session.wait('Viewer closes after restoring wallpaper',
                              lambda: not any(c['class'] == 'com.crowbaros.Viewer' for c in session.snapshot()['clients']))

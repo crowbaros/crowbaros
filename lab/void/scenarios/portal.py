@@ -9,6 +9,8 @@ import json
 import shlex
 import time
 
+from desktop_session import APPEARANCE_CONFIG
+
 SETTINGS_CLASS = 'com.crowbaros.StudioSettings'
 APP = '/usr/bin/adwaita-1-demo'
 PICKER_CLASS = 'com.crowbaros.Files'
@@ -48,8 +50,6 @@ while reply and not answered and time.monotonic() < end:
     if not gio.g_main_context_iteration(None, 0):
         time.sleep(0.05)
 '''
-# Studio Settings' saved appearance and what saving it generates.
-SAVED = ['crowbaros/appearance.json', 'crowbaros/current-theme.json', 'foot', 'gtk-3.0', 'gtk-4.0']
 WIDTH, HEIGHT = 1280, 960
 # Luminance thresholds between libadwaita's light (~0.9) and dark (~0.15) window backgrounds.
 LIGHT, DARK = 0.6, 0.35
@@ -206,17 +206,7 @@ def _close_app(session, cls):
 
 
 def _save_dark(session):
-    """Saves Dark the way Studio Settings writes its file, so the run starts
-    from a dark desktop whatever was saved before."""
-    person, home = session.person()
-    session.python(
-        'import json, os\n'
-        f'd = os.path.join({home!r}, ".config/crowbaros"); os.makedirs(d, exist_ok=True)\n'
-        'tmp = os.path.join(d, ".portal-scenario")\n'
-        'with open(tmp, "w") as f: json.dump({"schema_version": 1, "theme": "dark", '
-        '"wallpaper": "signal-feather", "studio": False, "reduced_motion": True}, f)\n'
-        'os.chmod(tmp, 0o600); os.replace(tmp, os.path.join(d, "appearance.json"))\n',
-        person)
+    session.save_appearance('dark', reduced_motion=True)
 
 
 def _open_settings(session):
@@ -330,6 +320,6 @@ def picker(session):
 
 
 def portal(session):
-    with session.backup_config(SAVED):
+    with session.backup_config(APPEARANCE_CONFIG):
         appearance(session)
         picker(session)

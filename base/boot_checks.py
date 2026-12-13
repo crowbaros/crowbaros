@@ -665,15 +665,31 @@ PORTAL = "--dest=org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop"
 PORTAL_BACKEND = "/usr/local/bin/crowbar-portal"
 DARK, LIGHT = "1", "2"
 # Strip the bus's appended ,guid=... from DBUS_SESSION_BUS_ADDRESS in proc(); D-Bus-activated services reparent to init.
+APPEARANCE_CONFIG = (
+    "crowbaros/ghostty.conf", "foot", "gtk-3.0", "gtk-4.0", "crowbaros/appearance.lock", "crowbaros/appearance",
+)
+PORTAL_APPEARANCE = (
+    'config=$HOME/.config; d=$config/crowbaros; '
+    f'paths="{" ".join(APPEARANCE_CONFIG)}"; '
+    'backup_appearance() { mkdir -p "$d" && backup=$(mktemp -d "$config/.portal.XXXXXX") || return 1; '
+    'mkdir -p "$backup/saved/crowbaros" "$backup/changed/crowbaros" || return 1; '
+    'had=0; if [ -e "$d/appearance/active.json" ]; then had=1; fi; '
+    'for rel in $paths; do if [ -e "$config/$rel" ] || [ -L "$config/$rel" ]; then '
+    'cp -a "$config/$rel" "$backup/saved/$rel" || return 1; fi; done; trap restore_appearance EXIT; }; '
+    'restore_appearance() { trap - EXIT; for rel in $paths; do '
+    'if [ -e "$config/$rel" ] || [ -L "$config/$rel" ]; then '
+    'mv "$config/$rel" "$backup/changed/$rel" || return 1; fi; '
+    'if [ -e "$backup/saved/$rel" ] || [ -L "$backup/saved/$rel" ]; then '
+    'mv "$backup/saved/$rel" "$config/$rel" || return 1; fi; done; rm -rf "$backup"; }; '
+    'save() { crowbar appearance set --theme "$1" --wallpaper signal-feather '
+    '--studio false --reduced-motion true >/dev/null; }; '
+)
 PORTAL_IN_GUEST = (
     "scheme() { dbus-send --session --print-reply=literal --reply-timeout=30000 "
     f"{PORTAL} org.freedesktop.portal.Settings.ReadOne "
     "string:org.freedesktop.appearance string:color-scheme 2>&1 | awk '{print $NF}'; }; "
-    "d=$HOME/.config/crowbaros; f=$d/appearance.json; "
-    "save() { mkdir -p \"$d\" && (umask 077; printf '{\"schema_version\":1,\"theme\":\"%s\",'"
-    "'\"wallpaper\":\"signal-feather\",\"studio\":false,\"reduced_motion\":true}' \"$1\" > \"$d/.portal-check\") "
-    "&& mv \"$d/.portal-check\" \"$f\"; }; "
-    "introspect() { dbus-send --session --print-reply=literal --reply-timeout=30000 --dest=\"$1\" "
+    + PORTAL_APPEARANCE
+    + "introspect() { dbus-send --session --print-reply=literal --reply-timeout=30000 --dest=\"$1\" "
     "/org/freedesktop/portal/desktop org.freedesktop.DBus.Introspectable.Introspect 2>&1 | "
     "grep -o 'interface name=\"[^\"]*\"' | cut -d'\"' -f2 | tr '\\n' ' '; }; "
     "proc() { p=$(pgrep -u \"$(id -u)\" -x -f \"$1\" | head -n 1); [ -n \"$p\" ] && "
@@ -2167,16 +2183,15 @@ CHECKS = [
      "echo \"portal $(introspect org.freedesktop.portal.Desktop)\"; "
      "echo \"gtk-process $(proc /usr/libexec/xdg-desktop-portal-gtk)\"",
      lambda out: portal_offers_a_file_chooser(out), "person"),
-    # Poll up to 10s because crowbar-portal polls appearance.json every 600 ms.
     ("the portal reports the saved appearance, dark or light, and tells apps when it changes",
      PORTAL_IN_GUEST
-     + "had=0; [ -e \"$f\" ] && had=1 && cp -p \"$f\" \"$d/.portal-saved\"; "
+     + "backup_appearance || exit 1; "
      + wait_in_guest("i=$(scheme); [ \"$i\" = 1 ] || [ \"$i\" = 2 ]")
      + "mkdir -p \"$d\"; dbus-monitor --session \"type='signal',interface='org.freedesktop.portal.Settings',member='SettingChanged'\" "
      "> \"$d/.portal-signals\" 2>&1 & m=$!; sleep 1; "
-     "save dark; " + wait_in_guest("[ \"$(scheme)\" = 1 ]", 10) + "k=$(scheme); "
-     "save light; " + wait_in_guest("[ \"$(scheme)\" = 2 ]", 10) + "l=$(scheme); "
-     "if [ \"$had\" = 1 ]; then mv \"$d/.portal-saved\" \"$f\"; else rm -f \"$f\"; fi; "
+     "save dark || exit 1; " + wait_in_guest("[ \"$(scheme)\" = 1 ]", 10) + "k=$(scheme); "
+     "save light || exit 1; " + wait_in_guest("[ \"$(scheme)\" = 2 ]", 10) + "l=$(scheme); "
+     "restore_appearance || exit 1; "
      + wait_in_guest("[ \"$(scheme)\" = \"$i\" ]", 10) + "r=$(scheme); sleep 1; kill \"$m\"; "
      "echo \"had $had\"; echo \"initial $i\"; echo \"dark $k\"; echo \"light $l\"; echo \"restored $r\"; "
      "echo \"signals $(grep -o 'variant *uint32 [0-9]*' \"$d/.portal-signals\" | awk '{print $NF}' | tr '\\n' ' ')\"; "

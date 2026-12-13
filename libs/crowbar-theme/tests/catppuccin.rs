@@ -166,8 +166,18 @@ fn saved_mocha_keeps_its_installed_id_palette_and_both_background_choices() {
             .encode(1, 1, [sequence; 16], &[32, 45, 76, 255])
             .unwrap();
         let revision = wallpaper::decode(&pixels).unwrap().0.revision;
-        let path = store.config_dir().join(wallpaper::FILE_NAME);
-        fs::write(&path, &pixels).unwrap();
+        let (active, prefs) = store
+            .prepare_selection(&id, Some(background), Some(false), Some(revision.clone()))
+            .unwrap();
+        store
+            .lock_appearance()
+            .unwrap()
+            .commit(
+                &prefs,
+                Some(active),
+                crowbar_theme::store::WallpaperEdit::Replace(&pixels),
+            )
+            .unwrap();
         store
             .apply_with_wallpaper(&id, Some(background), Some(false), Some(revision.clone()))
             .unwrap();
@@ -181,7 +191,15 @@ fn saved_mocha_keeps_its_installed_id_palette_and_both_background_choices() {
             assert_eq!(identity.theme_id, id);
             assert_eq!(identity.selected_background(), Some(background.as_str()));
             assert_eq!(identity.background_revision.as_ref(), Some(&revision));
-            assert_eq!(fs::read(&path).unwrap(), pixels);
+            assert_eq!(
+                store
+                    .display_appearance()
+                    .unwrap()
+                    .wallpaper_bytes(&store)
+                    .unwrap()
+                    .as_ref(),
+                Some(&pixels)
+            );
             assert_eq!(
                 active.colors,
                 if studio {

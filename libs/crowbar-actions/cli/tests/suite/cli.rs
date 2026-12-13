@@ -3,7 +3,9 @@
 
 mod theme;
 
-use crowbar_actions::{ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, ErrorKind};
+use crowbar_actions::{
+    ActionId, CatalogDescription, DESCRIPTION_SCHEMA_VERSION, ErrorKind, appearance::AppearancePaths,
+};
 use serde_json::Value;
 use std::fs;
 use std::io::Write;
@@ -58,12 +60,8 @@ impl TempHome {
         child.wait_with_output().expect("wait for crowbar binary")
     }
 
-    fn appearance_json(&self) -> PathBuf {
-        self.xdg_config.join("crowbaros/appearance.json")
-    }
-
-    fn current_theme_json(&self) -> PathBuf {
-        self.xdg_config.join("crowbaros/current-theme.json")
+    fn appearance_paths(&self) -> AppearancePaths {
+        AppearancePaths::in_dir(self.xdg_config.join("crowbaros"), self.root.join("system-themes"))
     }
 
     fn input_json(&self) -> PathBuf {
@@ -113,6 +111,7 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
     assert!(text.contains("wallpaper: signal-feather"), "{text}");
     assert!(text.contains("studio: false"), "{text}");
     assert!(text.contains("reduced-motion: true"), "{text}");
+    assert!(!home.xdg_config.exists());
 
     let set_out = home.run(
         &[
@@ -142,8 +141,11 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
     assert_eq!(val["reduced_motion"], false);
     assert_eq!(val["custom_wallpaper"], false);
 
-    assert!(home.appearance_json().is_file());
-    assert!(home.current_theme_json().is_file());
+    let store = home.appearance_paths().theme_store();
+    let saved = store.saved_appearance().unwrap().unwrap();
+    assert_eq!(saved.revision(), 1);
+    assert_eq!(saved.theme_id(), "nullkeel-light");
+    assert_eq!(saved.background(), Some("nightwatch.png"));
     assert!(home.xdg_config.join("foot/theme.ini").is_file());
     assert!(home.xdg_config.join("gtk-3.0/colors.css").is_file());
     assert!(home.xdg_config.join("gtk-4.0/colors.css").is_file());
@@ -162,6 +164,9 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
     assert_eq!(val2["wallpaper"], "nightwatch");
     assert_eq!(val2["studio"], true);
     assert_eq!(val2["reduced_motion"], false);
+    let saved = store.saved_appearance().unwrap().unwrap();
+    assert_eq!(saved.revision(), 2);
+    assert_eq!(saved.theme_id(), "warm-paper");
 
     let get_json = home.run(&["appearance", "get", "--json"], None);
     assert!(get_json.status.success());
@@ -170,12 +175,42 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
 }
 
 #[test]
+fn a_cli_motion_edit_preserves_the_catalog_choice_and_personal_picture() {
+    use crowbar_actions::appearance::{apply_theme, load_for_edit, load_identity, set_personal_wallpaper};
+    let home = TempHome::new("catalog-motion");
+    let paths = home.appearance_paths();
+    apply_theme(&paths, "nord", None).unwrap();
+    let (draft, _) = load_for_edit(&paths).unwrap();
+    set_personal_wallpaper(&paths, &draft, 1, 1, &[25, 50, 75, 255]).unwrap();
+    let store = paths.theme_store();
+    let identity = load_identity(&paths).unwrap();
+    let before = store.saved_appearance().unwrap().unwrap();
+    let pixels = before.wallpaper_bytes(&store).unwrap().unwrap();
+    let out = home.run(&["appearance", "set", "--reduced-motion", "false", "--json"], None);
+    assert!(out.status.success(), "{out:?}");
+    let answer: Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert_eq!(
+        answer,
+        serde_json::json!({
+            "theme": "dark", "wallpaper": "signal-feather", "studio": false,
+            "reduced_motion": false, "custom_wallpaper": true
+        })
+    );
+    let after = store.saved_appearance().unwrap().unwrap();
+    assert_eq!(after.revision(), before.revision() + 1);
+    assert_eq!(after.theme_id(), "nord");
+    assert_eq!(after.wallpaper_bytes(&store).unwrap(), Some(pixels));
+    assert_eq!(load_identity(&paths).unwrap(), identity);
+}
+
+#[test]
 fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing() {
     let home = TempHome::new("errors");
 
     let ok = home.run(&["appearance", "set", "--theme", "light", "--json"], None);
     assert!(ok.status.success());
-    let before = fs::read(home.appearance_json()).unwrap();
+    let head = home.appearance_paths().theme_store().active_path();
+    let before = fs::read(&head).unwrap();
 
     let bad_theme = home.run(&["appearance", "set", "--theme", "neon", "--json"], None);
     assert_eq!(
@@ -185,7 +220,7 @@ fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing
     assert!(bad_theme.stdout.is_empty());
     let err_json: Value = serde_json::from_slice(&bad_theme.stderr).unwrap();
     assert_eq!(err_json["error"]["kind"], "invalid-input");
-    assert_eq!(fs::read(home.appearance_json()).unwrap(), before);
+    assert_eq!(fs::read(&head).unwrap(), before);
 
     let misplaced = home.run(&["--theme", "light", "appearance", "set", "--json"], None);
     assert_eq!(
@@ -201,7 +236,7 @@ fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing
             .contains("Expected '<thing> <act>'"),
         "unexpected error: {err_json}"
     );
-    assert_eq!(fs::read(home.appearance_json()).unwrap(), before);
+    assert_eq!(fs::read(&head).unwrap(), before);
 
     let unknown = home.run(&["appearance", "explode", "--json"], None);
     assert_eq!(
@@ -216,9 +251,9 @@ fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing
         empty.status.code(),
         Some(i32::from(ErrorKind::InvalidInput.exit_code()))
     );
-    assert_eq!(fs::read(home.appearance_json()).unwrap(), before);
+    assert_eq!(fs::read(&head).unwrap(), before);
 
-    fs::write(home.appearance_json(), b"{broken").unwrap();
+    fs::write(&head, b"{broken").unwrap();
     let corrupt = home.run(&["appearance", "get", "--json"], None);
     assert_eq!(
         corrupt.status.code(),
@@ -226,7 +261,10 @@ fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing
     );
     let err_json: Value = serde_json::from_slice(&corrupt.stderr).unwrap();
     assert_eq!(err_json["error"]["kind"], "corrupt-state");
-    assert_eq!(fs::read(home.appearance_json()).unwrap(), b"{broken");
+    assert_eq!(fs::read(&head).unwrap(), b"{broken");
+    let refused = home.run(&["appearance", "set", "--theme", "dark", "--json"], None);
+    assert_eq!(refused.status.code(), corrupt.status.code());
+    assert_eq!(fs::read(&head).unwrap(), b"{broken");
 
     let human_err = home.run(&["appearance", "get"], None);
     assert_eq!(
@@ -235,7 +273,7 @@ fn bad_values_and_corrupt_state_report_error_kind_exit_status_and_change_nothing
     );
     let stderr_text = String::from_utf8(human_err.stderr).unwrap();
     assert!(stderr_text.contains("corrupt-state"), "{stderr_text}");
-    assert!(Path::new(&home.appearance_json()).is_file());
+    assert_eq!(fs::read(&head).unwrap(), b"{broken");
 }
 
 #[test]

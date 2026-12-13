@@ -1,11 +1,10 @@
 """Notifications: `notify-send` as the person, drawn by the shell
 as plain-text cards at the top right, in a theme; a click dismisses one,
 locking takes them down, and what comes while locked is dropped."""
-import json
 import shlex
 import time
 
-from desktop_session import encode_recording
+from desktop_session import APPEARANCE_CONFIG, encode_recording
 import guest
 
 void_base = guest.void_base
@@ -57,23 +56,19 @@ def wait_logged(session, name, text, before=0, timeout=20):
 def use_theme(session, theme):
     """Saves `theme` as the person's appearance and waits for the shell to
     follow it."""
-    person, home = session.person()
     label = theme.capitalize()
-    if (session.preferences() or {}).get('theme', 'dark') == theme:
+    prefs = session.preferences() or {}
+    if prefs.get('theme', 'dark') == theme and not prefs.get('studio'):
         return
     before = logged(session, f'SHELL appearance theme={label}')
-    prefs = json.dumps({'schema_version': 1, 'theme': theme, 'studio': False, 'reduced_motion': False})
-    session.python('import os; from pathlib import Path; '
-                   f'd = Path({home + "/.config/crowbaros"!r}); d.mkdir(parents=True, exist_ok=True); '
-                   f'p = d / "appearance.json.tmp"; p.write_text({prefs!r}); '
-                   'os.replace(p, d / "appearance.json")', person)
+    session.save_appearance(theme, reduced_motion=False)
     wait_logged(session, f'the shell follows the {label} appearance', f'SHELL appearance theme={label}', before)
 
 
 def notification_cards(session, theme):
     """Shows cards in `theme`, captures them, dismisses one with a click,
     records a short burst, and checks the lock drops and takes them down."""
-    with session.backup_config(('crowbaros/appearance.json',), prefix='notify-check-'):
+    with session.backup_config(APPEARANCE_CONFIG, prefix='notify-check-'):
         use_theme(session, theme)
         start = len(session.shell_log())
         time.sleep(1)

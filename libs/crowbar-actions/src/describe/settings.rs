@@ -31,7 +31,7 @@ fn appearance_output_schema() -> Value {
             "theme": {
                 "type": "string",
                 "enum": theme_slugs(),
-                "description": "Active CrowbarOS appearance theme."
+                "description": "Built-in family of the active theme."
             },
             "wallpaper": {
                 "type": "string",
@@ -48,7 +48,7 @@ fn appearance_output_schema() -> Value {
             },
             "custom_wallpaper": {
                 "type": "boolean",
-                "description": "Whether a custom wallpaper override file is currently active."
+                "description": "Whether the active revision has separate wallpaper pixels."
             }
         },
         "required": ["theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper"],
@@ -64,7 +64,7 @@ fn appearance_set_output_schema() -> Value {
             json!({
                 "type": "array",
                 "items": { "type": "string" },
-                "description": "Non-fatal post-commit warnings (present only if a follow-up step such as theme file sync or custom wallpaper removal failed after preferences were saved)."
+                "description": "Warnings if app theme files could not be updated after saving the revision."
             }),
         );
     }
@@ -146,7 +146,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Read the person's desktop appearance settings.".to_string(),
-            description: "Read the person's current desktop appearance: theme (dark, light, warm-paper), built-in wallpaper (signal-feather, nightwatch, quiet-signal), Studio Mode, reduced motion preference, and whether a custom wallpaper override is active.".to_string(),
+            description: "Read the saved theme family (dark, light, warm-paper), built-in wallpaper (signal-feather, nightwatch, quiet-signal), Studio Mode, reduced motion and whether separate wallpaper pixels are present.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({
@@ -160,7 +160,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Change the person's desktop appearance settings.".to_string(),
-            description: "Change one or more desktop appearance settings (theme, wallpaper, studio, reduced_motion). Unspecified fields keep their saved values. Explicitly setting wallpaper clears any custom wallpaper override. Saves atomically and updates the theme store (current-theme.json, foot, GTK) and appearance.json together.".to_string(),
+            description: "Change one or more desktop appearance settings (theme, wallpaper, studio, reduced_motion). Setting theme or wallpaper chooses a built-in design. Setting wallpaper clears the separate picture. Studio Mode and motion edits preserve the saved design. Saves one revision atomically, then updates app theme files as needed.".to_string(),
             mutates: true,
             needs_root: false,
             input_schema: json!({
@@ -174,7 +174,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                     "wallpaper": {
                         "type": "string",
                         "enum": wallpaper_slugs(),
-                        "description": "Built-in wallpaper: 'signal-feather', 'nightwatch', or 'quiet-signal'. Explicitly setting this clears any custom wallpaper override."
+                        "description": "Built-in wallpaper: 'signal-feather', 'nightwatch', or 'quiet-signal'. Explicitly setting this clears any separate picture."
                     },
                     "studio": {
                         "type": "boolean",

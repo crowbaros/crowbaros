@@ -122,19 +122,12 @@ pub fn run_json_streaming_in(
             let parsed: AppearanceSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance set: {e}")))?;
             let result = appearance::set_with_motion(paths, &parsed, &appearance::NoAnimations)?;
-            let mut warnings = Vec::new();
-            if let Some(warning) = result.custom_wallpaper_warning {
-                warnings.push(warning);
-            }
-            if let Some(warning) = result.theme_sync_warning {
-                warnings.push(warning);
-            }
             let mut value =
                 serde_json::to_value(result.appearance).map_err(|e| ActionError::internal(e.to_string()))?;
-            if !warnings.is_empty()
+            if let Some(warning) = result.theme_sync_warning
                 && let Some(map) = value.as_object_mut()
             {
-                map.insert("warnings".to_string(), serde_json::json!(warnings));
+                map.insert("warnings".to_string(), serde_json::json!([warning]));
             }
             value
         }

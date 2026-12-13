@@ -63,33 +63,34 @@ impl Watcher {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::{Path, PathBuf};
-    use std::time::Duration;
+    use crowbar_theme::{
+        preferences::{AppearancePreferences, Theme},
+        store::WallpaperEdit,
+    };
 
     struct TempDir(tempfile::TempDir);
 
     impl TempDir {
         fn new() -> Self {
-            let dir = tempfile::Builder::new().prefix("crowbar-portal-").tempdir().unwrap();
-            std::fs::create_dir_all(dir.path().join("crowbaros")).unwrap();
-            Self(dir)
+            Self(tempfile::Builder::new().prefix("crowbar-portal-").tempdir().unwrap())
         }
 
         fn store(&self) -> ThemeStore {
             ThemeStore::new(self.0.path().join("crowbaros"), self.0.path().join("system"))
         }
 
-        fn appearance(&self) -> PathBuf {
-            self.0.path().join("crowbaros/appearance.json")
+        fn save(&self, theme: Theme, studio: bool) {
+            let prefs = AppearancePreferences {
+                theme,
+                studio,
+                ..AppearancePreferences::default()
+            };
+            self.store()
+                .lock_appearance()
+                .unwrap()
+                .commit_builtin(&prefs, WallpaperEdit::Restore)
+                .unwrap();
         }
-    }
-
-    /// `appearance.json` as Studio Settings writes it.
-    fn studio_settings_saves(path: &Path, theme: &str, studio: bool) {
-        let text = format!(
-            r#"{{"schema_version":1,"theme":"{theme}","wallpaper":"signal-feather","studio":{studio},"reduced_motion":true}}"#
-        );
-        std::fs::write(path, text).unwrap();
     }
 
     fn scheme_of(dir: &TempDir) -> u32 {
@@ -99,27 +100,27 @@ mod tests {
     #[test]
     fn dark_is_dark_and_light_and_warm_paper_are_light() {
         for (theme, scheme) in [
-            ("dark", PREFER_DARK),
-            ("light", PREFER_LIGHT),
-            ("warm-paper", PREFER_LIGHT),
+            (Theme::Dark, PREFER_DARK),
+            (Theme::Light, PREFER_LIGHT),
+            (Theme::WarmPaper, PREFER_LIGHT),
         ] {
             let dir = TempDir::new();
-            studio_settings_saves(&dir.appearance(), theme, false);
+            dir.save(theme, false);
             assert_eq!(scheme_of(&dir), scheme, "{theme}");
         }
     }
 
     #[test]
     fn studio_mode_is_dark_whatever_the_theme_beneath_it() {
-        for theme in ["dark", "light", "warm-paper"] {
+        for theme in Theme::ALL {
             let dir = TempDir::new();
-            studio_settings_saves(&dir.appearance(), theme, true);
+            dir.save(theme, true);
             assert_eq!(scheme_of(&dir), PREFER_DARK, "{theme}");
         }
     }
 
     #[test]
-    fn the_theme_store_s_own_saved_theme_is_read_too() {
+    fn catalog_themes_and_studio_mode_follow_the_same_revision() {
         let dir = TempDir::new();
         dir.store().apply_theme("nullkeel-light", None, Some(false)).unwrap();
         assert_eq!(scheme_of(&dir), PREFER_LIGHT);
@@ -133,48 +134,42 @@ mod tests {
     fn nothing_saved_is_the_default_dark() {
         let dir = TempDir::new();
         assert_eq!(scheme_of(&dir), PREFER_DARK);
+        assert!(!dir.store().config_dir().exists());
     }
 
     #[test]
-    fn a_corrupt_or_unknown_file_is_the_default_dark() {
-        for text in [
-            "{not json",
-            "",
-            r#"{"schema_version":99,"theme":"light","studio":false,"reduced_motion":true}"#,
-        ] {
-            let dir = TempDir::new();
-            std::fs::write(dir.appearance(), text).unwrap();
+    fn a_corrupt_or_unsupported_reference_hides_the_previous_light_revision() {
+        let dir = TempDir::new();
+        dir.save(Theme::Light, false);
+        let active = dir.store().active_path();
+        let mut head: serde_json::Value = serde_json::from_slice(&std::fs::read(&active).unwrap()).unwrap();
+        head["schema_version"] = 99.into();
+        for text in ["{not json", "", &head.to_string()] {
+            std::fs::write(&active, text).unwrap();
             assert_eq!(scheme_of(&dir), PREFER_DARK, "{text:?}");
         }
-    }
-
-    /// Writes the file so its fingerprint differs from the last write's, on
-    /// a file system whose times are coarse.
-    fn save_later(path: &Path, theme: &str, studio: bool) {
-        std::thread::sleep(Duration::from_millis(20));
-        studio_settings_saves(path, theme, studio);
     }
 
     #[test]
     fn a_change_of_scheme_is_reported_once() {
         let dir = TempDir::new();
-        studio_settings_saves(&dir.appearance(), "dark", false);
+        dir.save(Theme::Dark, false);
         let mut watcher = Watcher::new(dir.store());
         assert_eq!(watcher.poll(), None);
-        save_later(&dir.appearance(), "light", false);
+        dir.save(Theme::Light, false);
         assert_eq!(watcher.poll(), Some(PREFER_LIGHT));
         assert_eq!(watcher.poll(), None);
         assert_eq!(watcher.scheme(), PREFER_LIGHT);
-        save_later(&dir.appearance(), "dark", false);
+        dir.save(Theme::Dark, false);
         assert_eq!(watcher.poll(), Some(PREFER_DARK));
     }
 
     #[test]
     fn a_changed_file_with_the_same_scheme_is_not_reported() {
         let dir = TempDir::new();
-        studio_settings_saves(&dir.appearance(), "light", false);
+        dir.save(Theme::Light, false);
         let mut watcher = Watcher::new(dir.store());
-        save_later(&dir.appearance(), "warm-paper", false);
+        dir.save(Theme::WarmPaper, false);
         assert_eq!(watcher.poll(), None);
         assert_eq!(watcher.scheme(), PREFER_LIGHT);
     }
@@ -184,9 +179,9 @@ mod tests {
         let dir = TempDir::new();
         let mut watcher = Watcher::new(dir.store());
         assert_eq!(watcher.scheme(), PREFER_DARK);
-        studio_settings_saves(&dir.appearance(), "light", false);
+        dir.save(Theme::Light, false);
         assert_eq!(watcher.poll(), Some(PREFER_LIGHT));
-        std::fs::remove_file(dir.appearance()).unwrap();
+        std::fs::remove_file(dir.store().active_path()).unwrap();
         assert_eq!(watcher.poll(), Some(PREFER_DARK));
     }
 }

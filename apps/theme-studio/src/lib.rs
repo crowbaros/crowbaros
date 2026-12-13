@@ -175,19 +175,18 @@ mod tests {
             fn walk(folder: &Path, home: &Home, files: &mut BTreeMap<String, Vec<u8>>) {
                 for entry in std::fs::read_dir(folder).unwrap() {
                     let path = entry.unwrap().path();
+                    if path == home.store.appearance_directory() {
+                        let choice = crowbar_theme::saved_appearance_fixtures::normalized_choice(&home.store).unwrap();
+                        files.insert("active revision".into(), choice);
+                        continue;
+                    }
                     if path.is_dir() {
                         walk(&path, home, files);
                         continue;
                     }
-                    let bytes = std::fs::read(&path).unwrap();
-                    let bytes = if path.file_name().unwrap() == crowbar_theme::wallpaper::FILE_NAME {
-                        let (info, pixels) = crowbar_theme::wallpaper::decode(&bytes).unwrap();
-                        [format!("{}x{} ", info.width, info.height).as_bytes(), pixels].concat()
-                    } else {
-                        match String::from_utf8(bytes) {
-                            Ok(text) => home.without_its_own_path(&text).into_bytes(),
-                            Err(binary) => binary.into_bytes(),
-                        }
+                    let bytes = match String::from_utf8(std::fs::read(&path).unwrap()) {
+                        Ok(text) => home.without_its_own_path(&text).into_bytes(),
+                        Err(binary) => binary.into_bytes(),
                     };
                     let name = path.strip_prefix(&home.root).unwrap().to_str().unwrap().to_owned();
                     files.insert(name, bytes);
@@ -210,10 +209,7 @@ mod tests {
         }
 
         fn publishes_a_wallpaper(&self) -> bool {
-            self.store
-                .config_dir()
-                .join(crowbar_theme::wallpaper::FILE_NAME)
-                .is_file()
+            self.store.wallpaper_info().unwrap().is_some()
         }
 
         fn told(&self, result: Result<ActiveTheme, String>) -> Result<String, String> {
@@ -221,25 +217,7 @@ mod tests {
         }
 
         fn holds(&self, id: &str, background: Option<&str>) -> ActiveTheme {
-            std::fs::write(self.store.config_dir().join("appearance.lock"), []).unwrap();
-            let active = self
-                .store
-                .apply_with_wallpaper(id, background, None, background.map(|_| "00".repeat(16)))
-                .unwrap();
-            let wallpaper = self.store.config_dir().join(crowbar_theme::wallpaper::FILE_NAME);
-            if let Some(path) = &active.background_path {
-                let pixels = images::load(path).unwrap();
-                let bytes = crowbar_theme::wallpaper::Origin::Bundled.encode(
-                    pixels.width(),
-                    pixels.height(),
-                    [0; 16],
-                    pixels.as_raw(),
-                );
-                std::fs::write(wallpaper, bytes.unwrap()).unwrap();
-            } else {
-                let _ = std::fs::remove_file(wallpaper);
-            }
-            active
+            crowbar_theme::saved_appearance_fixtures::expect_selection(&self.store, id, background).unwrap()
         }
     }
 

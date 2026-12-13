@@ -100,8 +100,10 @@ fn a_structural_error_names_the_field_and_never_changes_the_installed_theme() {
     let source = Path::new(EXAMPLES).join("valid/harbor/theme.json");
     let manifest = installed.join("theme.json");
     fs::copy(&source, &manifest).unwrap();
-    fs::write(home.appearance_json(), b"private preferences").unwrap();
-    fs::write(home.current_theme_json(), b"active theme").unwrap();
+    let saved = home.run(&["appearance", "set", "--theme", "light"], None);
+    assert!(saved.status.success());
+    let store = home.appearance_paths().theme_store();
+    let before = store.saved_appearance().unwrap().unwrap();
     let amber = format!("{EXAMPLES}/valid/harbor-amber");
     let bad = format!("{EXAMPLES}/invalid/duplicate-key.json");
     let parent = installed.to_str().unwrap();
@@ -127,7 +129,6 @@ fn a_structural_error_names_the_field_and_never_changes_the_installed_theme() {
         assert!(error["error"]["message"].as_str().unwrap().contains(reason), "{error}");
     }
     assert_eq!(fs::read(&manifest).unwrap(), fs::read(source).unwrap());
-    assert_eq!(fs::read(home.appearance_json()).unwrap(), b"private preferences");
-    assert_eq!(fs::read(home.current_theme_json()).unwrap(), b"active theme");
+    assert_eq!(store.saved_appearance().unwrap(), Some(before));
     assert!(!home.xdg_config.join("crowbaros/themes/harbor-amber").exists());
 }

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{MAX_JSON_BYTES, ThemeStore, atomic_write, backgrounds::copy_background_image, refuse_symlink_ancestors};
+use super::{
+    AppearanceLock, MAX_JSON_BYTES, ThemeStore, WallpaperEdit, atomic_write, backgrounds::copy_background_image,
+    refuse_symlink_ancestors,
+};
 use crate::{
     ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors,
     builtin::is_builtin_id,
@@ -17,8 +20,8 @@ use std::{
 impl ThemeStore {
     /// Activate `theme_id` with optional `background` filename and `studio` override.
     ///
-    /// Atomically updates `<config_dir>/current-theme.json`, syncs backwards-compatible
-    /// `<config_dir>/appearance.json`, and generates per-app theme files for Foot and GTK 3/4.
+    /// Commits the design and retains any existing pixels. Writes managed
+    /// application files after the revision is active.
     pub fn apply_theme(
         &self,
         theme_id: &str,
@@ -28,7 +31,7 @@ impl ThemeStore {
         self.apply_with_wallpaper(theme_id, background, studio, None)
     }
 
-    /// Activate a theme together with the revision of its staged background pixels.
+    /// Activate a theme with the revision of a saved bundled image.
     /// A Studio Mode edit can retain the existing revision for the same selection.
     pub fn apply_with_wallpaper(
         &self,
@@ -37,22 +40,12 @@ impl ThemeStore {
         studio: Option<bool>,
         revision: Option<String>,
     ) -> Result<ActiveTheme, String> {
-        let (active, saved) = self.prepare_selection(theme_id, background, studio, revision)?;
-        let mut saved_bytes =
-            serde_json::to_vec_pretty(&saved).map_err(|e| format!("Failed to serialize appearance.json: {e}"))?;
-        saved_bytes.push(b'\n');
-        atomic_write(&self.appearance_path(), &saved_bytes)?;
-
-        let mut active_bytes =
-            serde_json::to_vec_pretty(&active).map_err(|e| format!("Failed to serialize active theme: {e}"))?;
-        active_bytes.push(b'\n');
-        atomic_write(&self.current_theme_path(), &active_bytes)?;
-
-        self.write_app_files(&active)?;
-        Ok(active)
+        self.lock_appearance()
+            .map_err(|e| e.to_string())?
+            .apply_selection(theme_id, background, studio, revision)
     }
 
-    /// Build the matching legacy selections before publishing them with staged pixels.
+    /// Prepare a selection and its preferences for publication with staged pixels.
     pub fn prepare_selection(
         &self,
         theme_id: &str,
@@ -77,10 +70,8 @@ impl ThemeStore {
         if background.is_some_and(|bg| !theme.backgrounds.iter().any(|b| b == bg)) {
             return Err("Background does not belong to this theme.".into());
         }
-        let prev_current = self.read_current_theme();
-        let prev_saved = self.read_saved_appearance();
-        let prev_active = self.load_active();
-
+        let prior = self.display_appearance().map_err(|e| e.to_string())?;
+        let prev_active = prior.active(self);
         let studio_enabled = studio.unwrap_or(prev_active.studio);
 
         let selected_bg: Option<String> = match background {
@@ -107,15 +98,13 @@ impl ThemeStore {
             theme.colors.clone()
         };
 
-        let generation = prev_current
-            .as_ref()
-            .map_or(1, |p| p.generation.saturating_add(1))
-            .max(1);
-
+        let generation = prev_active.generation.saturating_add(1);
         let background_revision = revision.or_else(|| {
-            prev_current
-                .filter(|prior| prior.theme_id == theme.id && prior.background == selected_bg)
-                .and_then(|prior| prior.background_revision)
+            if prior.matches_theme(&theme) && prev_active.background == selected_bg {
+                prev_active.background_revision
+            } else {
+                None
+            }
         });
         let active = ActiveTheme {
             schema_version: SCHEMA_VERSION,
@@ -130,7 +119,7 @@ impl ThemeStore {
             generation,
         };
 
-        let saved = AppearancePreferences::beside(&active, prev_saved.as_ref());
+        let saved = AppearancePreferences::beside(&active, Some(&prior.preferences()));
         Ok((active, saved))
     }
 
@@ -229,27 +218,56 @@ impl ThemeStore {
 
     /// Delete a user-created custom theme. Refuses to delete built-in themes.
     pub fn delete_custom_theme(&self, theme_id: &str) -> Result<(), String> {
+        self.lock_appearance()
+            .map_err(|e| e.to_string())?
+            .delete_custom_theme(theme_id)
+    }
+}
+
+impl AppearanceLock {
+    fn apply_selection(
+        &mut self,
+        theme_id: &str,
+        background: Option<&str>,
+        studio: Option<bool>,
+        revision: Option<String>,
+    ) -> Result<ActiveTheme, String> {
+        if let Some(value) = &revision
+            && !self
+                .store
+                .get_theme(theme_id)
+                .is_some_and(|theme| self.current().matches_bundled(&theme, background, value))
+        {
+            return Err("The saved pixels do not match the requested bundled wallpaper revision.".into());
+        }
+        let (active, saved) = self.store.prepare_selection(theme_id, background, studio, revision)?;
+        self.commit(&saved, Some(active), WallpaperEdit::Keep)
+            .map_err(|e| e.to_string())?;
+        let active = self.current().active(&self.store);
+        self.store.write_app_files(&active)?;
+        Ok(active)
+    }
+
+    /// Remove a personal bundle under the appearance lock. Switch to the
+    /// default before removing an active personal design.
+    pub fn delete_custom_theme(&mut self, theme_id: &str) -> Result<(), String> {
         validate_slug(theme_id)?;
-        let theme_dir = self.user_themes_dir().join(theme_id);
+        let theme_dir = self.store.user_themes_dir().join(theme_id);
         if !self
+            .store
             .get_theme(theme_id)
             .is_some_and(|theme| !theme.builtin && theme.root_dir.as_ref() == Some(&theme_dir))
         {
             return Err(format!("Custom theme '{theme_id}' not found."));
         }
-
         refuse_symlink_ancestors(&theme_dir)?;
-        let active = self.load_active();
-        if active.theme_id == theme_id && is_builtin_id(theme_id) {
-            return Err("Switch away from the personal override before removing it.".into());
+        if self.current().personal_theme() && self.current().theme_id() == theme_id {
+            if is_builtin_id(theme_id) {
+                return Err("Switch away from the personal override before removing it.".into());
+            }
+            self.apply_selection("nullkeel-dark", None, None, None)?;
         }
-        fs::remove_dir_all(&theme_dir).map_err(|e| format!("Failed to delete theme '{theme_id}': {e}"))?;
-
-        if active.theme_id == theme_id {
-            let _ = self.apply_theme("nullkeel-dark", None, Some(active.studio));
-        }
-
-        Ok(())
+        fs::remove_dir_all(&theme_dir).map_err(|e| format!("Failed to delete theme '{theme_id}': {e}"))
     }
 }
 

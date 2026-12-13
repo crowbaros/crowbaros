@@ -34,7 +34,7 @@ pub use store::ThemeStore;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-/// Schema for the legacy theme store and saved appearance preferences.
+/// Schema for standalone theme manifests and the built-in preference view.
 pub const SCHEMA_VERSION: u32 = 1;
 
 const fn default_schema_version() -> u32 {
@@ -140,7 +140,7 @@ pub struct Theme {
     pub builtin: bool,
 }
 
-/// Live active theme state persisted in `<config_dir>/current-theme.json`.
+/// Live theme with Studio Mode applied.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ActiveTheme {
     #[serde(default = "default_schema_version")]

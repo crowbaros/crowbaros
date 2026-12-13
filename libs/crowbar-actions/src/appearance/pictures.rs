@@ -1,12 +1,10 @@
 // SPDX-License-Identifier: MIT
 
-use super::revision::{lock, read_locked};
+use super::revision::{lock, read_locked, store_error};
 use super::{AppearanceError, AppearanceField, AppearancePaths, AppearanceRevision, WallpaperOrigin};
 use crate::ActionError;
-use std::{
-    fs,
-    io::{self, Read},
-};
+use crowbar_theme::store::WallpaperEdit;
+use std::{fs, io::Read};
 
 pub(super) fn encode(origin: WallpaperOrigin, width: u32, height: u32, pixels: &[u8]) -> Result<Vec<u8>, ActionError> {
     let mut revision = [0; 16];
@@ -40,36 +38,10 @@ fn replace_checked(
     expected: &AppearanceRevision,
     bytes: Option<&[u8]>,
 ) -> Result<(), AppearanceError> {
-    let _lock = lock(paths)?;
-    let (current, _) = read_locked(paths)?;
+    let mut lock = lock(paths)?;
+    let (current, _) = read_locked(paths, &lock);
     expected.check(&current, &[AppearanceField::Wallpaper])?;
-    publish(paths, bytes)?;
+    let change = bytes.map_or(WallpaperEdit::Restore, WallpaperEdit::Replace);
+    lock.commit(current.preferences(), None, change).map_err(store_error)?;
     Ok(())
-}
-
-pub(super) fn publish(paths: &AppearancePaths, bytes: Option<&[u8]>) -> Result<(), ActionError> {
-    let path = paths.custom_wallpaper_path();
-    if let Some(bytes) = bytes {
-        crowbar_fs::write_atomic(
-            &path,
-            bytes,
-            crowbar_fs::WriteOptions::private().with_refuse_symlink_ancestors(true),
-        )
-        .map_err(|e| ActionError::io(format!("Could not save the wallpaper: {e}")))?;
-    } else {
-        match fs::remove_file(&path) {
-            Ok(()) => (),
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(()),
-            Err(e) => {
-                return Err(ActionError::io(format!(
-                    "Could not restore the built-in wallpaper: {e}"
-                )));
-            }
-        }
-    }
-    crowbar_fs::sync_parent_dir(&path).map_err(|e| {
-        ActionError::io(format!(
-            "The wallpaper changed, but saving the folder to disk failed: {e}"
-        ))
-    })
 }

@@ -64,16 +64,33 @@ mod tests {
     fn saves_rotation_and_changes_revision_on_replacement() {
         let tmp = tempfile::tempdir().unwrap();
         save_in(&paths(tmp.path()), &example(), 1).unwrap();
-        let first = fs::read(tmp.path().join(wallpaper::FILE_NAME)).unwrap();
+        let store = paths(tmp.path()).theme_store();
+        let initial = store.saved_appearance().unwrap().unwrap();
+        let first = initial.wallpaper_bytes(&store).unwrap().unwrap();
+        assert_eq!(initial.theme_id(), "nullkeel-dark");
+        assert_eq!(initial.revision(), 1);
         let (info, rgba) = wallpaper::decode(&first).unwrap();
         assert_eq!(info.origin, wallpaper::Origin::Personal);
         assert_eq!((info.width, info.height), (1, 2));
         assert_eq!(rgba, example().rgba);
         save_in(&paths(tmp.path()), &example(), 0).unwrap();
-        let second = fs::read(tmp.path().join(wallpaper::FILE_NAME)).unwrap();
-        assert_ne!(info.revision, wallpaper::decode(&second).unwrap().0.revision);
+        let updated = store.saved_appearance().unwrap().unwrap();
+        let second = updated.wallpaper_bytes(&store).unwrap().unwrap();
+        let (new_info, rgba) = wallpaper::decode(&second).unwrap();
+        assert_ne!(info.revision, new_info.revision);
+        assert_eq!((new_info.width, new_info.height), (2, 1));
+        assert_eq!(rgba, example().rgba);
+        assert_eq!(store.wallpaper_info().unwrap(), Some(new_info));
         assert!(tmp.path().join("appearance.lock").is_file());
-        assert_eq!(fs::read_dir(tmp.path()).unwrap().count(), 2);
+        assert_eq!(updated.revision(), initial.revision() + 1);
+        assert_eq!(initial.wallpaper_bytes(&store).unwrap(), Some(first));
+        for dir in [store.config_dir(), &store.appearance_directory()] {
+            assert!(
+                fs::read_dir(dir)
+                    .unwrap()
+                    .all(|e| !e.unwrap().file_name().as_encoded_bytes().starts_with(b"."))
+            );
+        }
     }
     #[test]
     fn wide_images_fit_the_transfer_budget() {
@@ -91,12 +108,15 @@ mod tests {
     fn failure_preserves_existing_wallpaper() {
         let tmp = tempfile::tempdir().unwrap();
         save_in(&paths(tmp.path()), &example(), 0).unwrap();
-        let path = tmp.path().join(wallpaper::FILE_NAME);
-        let before = fs::read(&path).unwrap();
+        let store = paths(tmp.path()).theme_store();
+        let before = store.saved_appearance().unwrap().unwrap();
+        let pixels = before.wallpaper_bytes(&store).unwrap().unwrap();
         let mut invalid = example();
         invalid.rgba.clear();
         assert!(save_in(&paths(tmp.path()), &invalid, 0).is_err());
-        assert_eq!(fs::read(&path).unwrap(), before);
+        let after = store.saved_appearance().unwrap().unwrap();
+        assert_eq!(after, before);
+        assert_eq!(after.wallpaper_bytes(&store).unwrap(), Some(pixels));
     }
     #[test]
     fn refuses_symlinked_configuration_directories() {
@@ -109,6 +129,6 @@ mod tests {
         assert_eq!(fs::read_dir(&real_dir).unwrap().count(), 0);
         let nested = linked_dir.join("appearance");
         assert!(save_in(&paths(&nested), &example(), 0).is_err());
-        assert!(!real_dir.join("appearance").join(wallpaper::FILE_NAME).exists());
+        assert_eq!(fs::read_dir(&real_dir).unwrap().count(), 0);
     }
 }

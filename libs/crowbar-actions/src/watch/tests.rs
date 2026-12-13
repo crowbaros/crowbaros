@@ -66,28 +66,53 @@ fn watcher_detects_first_save_and_subsequent_reduced_motion_only_change() {
 }
 
 #[test]
-fn a_watcher_that_started_during_a_long_save_recovers_without_another_file_change() {
-    let (root, paths) = temp_paths("startup-lock");
-    set(
-        &paths,
-        &AppearanceSetArgs {
-            theme: Some(Theme::Light),
-            ..Default::default()
-        },
-    )
-    .unwrap();
-    let lock = fs::File::open(paths.config_dir().join("appearance.lock")).unwrap();
-    lock.lock().unwrap();
-    let (mut watcher, (handle, rx)) = std::thread::scope(|scope| {
-        let spawned = scope.spawn(|| AppearanceWatcher::spawn(paths.clone()).unwrap());
-        (AppearanceWatcher::new(paths.clone()).unwrap(), spawned.join().unwrap())
-    });
-    drop(lock);
-    let snapshot = watcher.wait_change(Duration::from_secs(2)).unwrap();
-    assert_eq!(snapshot.revision.unwrap().theme_id(), "nullkeel-light");
-    let snapshot = rx.recv_timeout(Duration::from_secs(2)).unwrap();
-    assert_eq!(snapshot.revision.unwrap().theme_id(), "nullkeel-light");
-    assert!(rx.recv_timeout(Duration::from_millis(150)).is_err());
+fn both_watchers_observe_the_first_commit_while_the_writer_still_holds_the_lock() {
+    use crowbar_theme::store::WallpaperEdit;
+    let (root, paths) = temp_paths("first-commit");
+    let store = paths.theme_store();
+    let mut writer = store.lock_appearance().unwrap();
+    let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
+    let (handle, rx) = AppearanceWatcher::spawn(paths.clone()).unwrap();
+    assert!(!store.appearance_directory().exists());
+    let prefs = writer.current().preferences();
+    writer.commit_builtin(&prefs, WallpaperEdit::Restore).unwrap();
+    for snapshot in [
+        watcher.wait_change(Duration::from_secs(2)).unwrap(),
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+    ] {
+        assert_eq!(snapshot.preferences, Ok(Some(prefs.clone())));
+        assert_eq!(snapshot.revision.unwrap().choice(), writer.current());
+    }
+    drop(writer);
+    assert!(watcher.wait_change(Duration::from_millis(120)).is_none());
+    assert!(rx.try_recv().is_err());
+    drop(handle);
+    fs::remove_dir_all(root).unwrap();
+}
+
+#[test]
+fn watching_a_published_choice_skips_unlock_and_observes_the_next_revision() {
+    use crowbar_theme::store::WallpaperEdit;
+    let (root, paths) = temp_paths("published-during-startup");
+    let store = paths.theme_store();
+    store.apply_theme("nord", None, Some(false)).unwrap();
+    let mut writer = store.lock_appearance().unwrap();
+    let (handle, rx) = AppearanceWatcher::spawn(paths.clone()).unwrap();
+    let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
+    assert!(watcher.wait_change(Duration::from_millis(120)).is_none());
+    assert!(rx.try_recv().is_err());
+    let (active, prefs) = store.prepare_selection("tokyo-night", None, Some(false), None).unwrap();
+    writer.commit(&prefs, Some(active), WallpaperEdit::Restore).unwrap();
+    for snapshot in [
+        watcher.wait_change(Duration::from_secs(2)).unwrap(),
+        rx.recv_timeout(Duration::from_secs(2)).unwrap(),
+    ] {
+        assert_eq!(snapshot.revision.unwrap().choice(), writer.current());
+        assert_eq!(snapshot.active_theme.theme_id, "tokyo-night");
+    }
+    drop(writer);
+    assert!(watcher.wait_change(Duration::from_millis(120)).is_none());
+    assert!(rx.try_recv().is_err());
     drop(handle);
     fs::remove_dir_all(root).unwrap();
 }
@@ -99,8 +124,8 @@ fn replacing_an_existing_personal_photo_delivers_a_new_revision() {
     let (start, _) = load_for_edit(&paths).unwrap();
     set_personal_wallpaper(&paths, &start, 1, 1, &[1; 4]).unwrap();
     let (first, _) = load_for_edit(&paths).unwrap();
-    assert!(!start.legacy_appearance().custom_wallpaper);
-    assert!(first.legacy_appearance().custom_wallpaper);
+    assert!(start.choice().wallpaper_info().is_none());
+    assert!(first.choice().wallpaper_info().is_some());
     let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
     set_personal_wallpaper(&paths, &first, 1, 1, &[2; 4]).unwrap();
     let snapshot = watcher.wait_change(Duration::from_secs(2)).unwrap();
@@ -317,4 +342,34 @@ fn dir_file_watcher_reports_a_change_when_the_kernel_queue_overflows() {
     assert!(watcher.drain_changed(), "the watch is still in place after an overflow");
 
     let _ = fs::remove_dir_all(&root);
+}
+
+#[test]
+fn appearance_watcher_reports_a_damaged_reference_and_its_recovery() {
+    let (root, paths) = temp_paths("active-reference");
+    set(
+        &paths,
+        &AppearanceSetArgs {
+            theme: Some(Theme::Light),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
+    let store = paths.theme_store();
+    let reference = store.active_path();
+    let committed = fs::read(&reference).unwrap();
+    fs::write(&reference, b"partial").unwrap();
+    let damaged = watcher.wait_change(Duration::from_secs(2)).unwrap();
+    let error = damaged.revision.unwrap_err();
+    assert_eq!(error.kind, crate::ErrorKind::CorruptState);
+    assert_eq!(damaged.appearance.unwrap_err(), error);
+    assert_eq!(damaged.preferences.unwrap_err(), error);
+    assert_eq!(damaged.active_theme, crowbar_theme::ActiveTheme::fallback());
+    fs::write(&reference, committed).unwrap();
+    let restored = watcher.wait_change(Duration::from_secs(2)).unwrap();
+    assert_eq!(restored.appearance.unwrap().theme, Theme::Light);
+    assert_eq!(restored.active_theme.theme_id, "nullkeel-light");
+    assert_eq!(restored.revision.unwrap().choice().revision(), 1);
+    fs::remove_dir_all(root).unwrap();
 }

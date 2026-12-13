@@ -261,23 +261,19 @@ fn custom_theme_save_list_and_delete() {
 }
 
 #[test]
-fn apply_theme_writes_current_theme_strict_appearance_foot_and_gtk() {
+fn applying_a_design_keeps_motion_and_sets_the_active_palette_foot_and_gtk() {
     let fx = TestFixture::new("apply");
-
-    let initial_appearance = r#"{
-        "schema_version": 1,
-        "theme": "dark",
-        "wallpaper": "nightwatch",
-        "studio": false,
-        "reduced_motion": false
-    }"#;
-    fs::write(fx.store.appearance_path(), initial_appearance).unwrap();
-
-    let legacy_loaded = fx.store.load_active();
-    assert_eq!(legacy_loaded.theme_id, "nullkeel-dark");
-    assert_eq!(legacy_loaded.background.as_deref(), Some("nightwatch.png"));
-    assert!(fx.store.active_fingerprint().is_some());
-
+    let initial = preferences::AppearancePreferences {
+        reduced_motion: false,
+        ..Default::default()
+    };
+    assert_eq!(fx.store.active_fingerprint(), None);
+    fx.store
+        .lock_appearance()
+        .unwrap()
+        .commit(&initial, None, store::WallpaperEdit::Keep)
+        .unwrap();
+    let before = fx.store.active_fingerprint().unwrap();
     let active = fx
         .store
         .apply_theme("catppuccin-mocha", Some("nightwatch.png"), Some(false))
@@ -286,32 +282,19 @@ fn apply_theme_writes_current_theme_strict_appearance_foot_and_gtk() {
     assert_eq!(active.theme_id, "catppuccin-mocha");
     assert_eq!(active.generation, 1);
     assert_eq!(active.colors.canvas, 0x1e1e2e);
-    let cur_mtime = fs::metadata(fx.store.current_theme_path()).unwrap().modified().unwrap();
-    let app_mtime = fs::metadata(fx.store.appearance_path()).unwrap().modified().unwrap();
-    assert!(cur_mtime >= app_mtime);
+    assert_ne!(fx.store.active_fingerprint().unwrap(), before);
 
     let reloaded = fx.store.load_active();
     assert_eq!(reloaded.theme_id, "catppuccin-mocha");
     assert_eq!(reloaded.generation, 1);
     assert_eq!(reloaded.colors.accent, 0x89b4fa);
 
-    // studio-settings parses appearance.json with deny_unknown_fields.
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct StrictStudioPrefs {
-        schema_version: u32,
-        theme: Appearance,
-        wallpaper: String,
-        studio: bool,
-        reduced_motion: bool,
-    }
-    let appearance_raw = fs::read_to_string(fx.store.appearance_path()).unwrap();
-    let strict: StrictStudioPrefs = serde_json::from_str(&appearance_raw).unwrap();
-    assert_eq!(strict.schema_version, 1);
-    assert_eq!(strict.theme, Appearance::Dark);
-    assert_eq!(strict.wallpaper, "nightwatch");
-    assert!(!strict.studio);
-    assert!(!strict.reduced_motion);
+    let saved = fx.store.display_appearance().unwrap();
+    assert_eq!(saved.revision(), 2);
+    assert_eq!(saved.preferences().theme, preferences::Theme::Dark);
+    assert_eq!(saved.preferences().wallpaper, preferences::Wallpaper::Nightwatch);
+    assert!(!saved.preferences().studio);
+    assert!(!saved.preferences().reduced_motion);
 
     let foot_path = fx.store.xdg_config_dir().join("foot/theme.ini");
     let foot = fs::read_to_string(&foot_path).unwrap();
@@ -403,14 +386,11 @@ fn path_traversal_and_invalid_inputs_are_rejected() {
 }
 
 #[test]
-fn system_and_user_overrides_and_legacy_fallback_work() {
+fn system_and_user_overrides_keep_the_last_builtin_wallpaper_choice() {
     let fx = TestFixture::new("overrides");
-
-    fs::write(
-        fx.store.appearance_path(),
-        r#"{"schema_version":1,"theme":"warm-paper","wallpaper":"quiet-signal","studio":true,"reduced_motion":true}"#,
-    )
-    .unwrap();
+    fx.store
+        .apply_theme("warm-paper", Some("quiet-signal.png"), Some(true))
+        .unwrap();
     let active = fx.store.load_active();
     assert_eq!(active.theme_id, "warm-paper");
     assert_eq!(active.appearance, Appearance::WarmPaper);
@@ -457,11 +437,10 @@ fn system_and_user_overrides_and_legacy_fallback_work() {
         .unwrap();
     let applied = fx.store.apply_theme(&custom.id, None, Some(false)).unwrap();
     assert_eq!(applied.background.as_deref(), Some("custom-art.png"));
-    let appearance_val: serde_json::Value =
-        serde_json::from_str(&fs::read_to_string(fx.store.appearance_path()).unwrap()).unwrap();
-    let obj = appearance_val.as_object().unwrap();
-    assert_eq!(obj.len(), 5);
-    assert_eq!(obj["wallpaper"], "quiet-signal");
+    assert_eq!(
+        fx.store.display_appearance().unwrap().preferences().wallpaper,
+        preferences::Wallpaper::QuietSignal
+    );
 
     fx.store.delete_custom_theme(&custom.id).unwrap();
     assert_eq!(fx.store.load_active().theme_id, "nullkeel-dark");
@@ -505,11 +484,6 @@ fn all_builtin_themes_meet_wcag_readability_targets() {
     }
 }
 
-const SAVED_APPEARANCE_READERS: &str = include_str!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/tests/fixtures/saved-appearance/readers.json"
-));
-
 #[test]
 fn the_store_reads_the_catalog_id_and_wallpaper_origin_without_changing_the_pixels() {
     for case in saved_appearance_fixtures::cases() {
@@ -518,7 +492,12 @@ fn the_store_reads_the_catalog_id_and_wallpaper_origin_without_changing_the_pixe
         let identity = fx.store.load_identity().unwrap();
         assert_eq!(identity, case.expected, "{}", case.name);
         assert_eq!(identity.selected_background(), case.selected, "{}", case.name);
-        let after = fs::read(fx.store.config_dir().join(wallpaper::FILE_NAME)).ok();
+        let after = fx
+            .store
+            .display_appearance()
+            .unwrap()
+            .wallpaper_bytes(&fx.store)
+            .unwrap();
         assert_eq!(after, case.pixels, "{}", case.name);
     }
 }
@@ -545,148 +524,33 @@ fn the_installed_theme_copy_of_shell_art_counts_but_a_personal_override_does_not
 }
 
 #[test]
-fn a_path_cannot_stand_in_for_a_catalog_id_or_a_background_name() {
+fn invalid_design_ids_and_picture_bindings_leave_the_saved_revision_unchanged() {
     let fx = TestFixture::new("identity-path");
-    let mut active = ActiveTheme::from_theme(builtin::nord(), false, Some("private/photo.png".into()));
+    fx.store.apply_theme("nord", None, None).unwrap();
+    let mut lock = fx.store.lock_appearance().unwrap();
+    let previous = lock.current().clone();
+    let mut active = previous.active(&fx.store);
     active.background_path = Some(fx.root.join("private/photo.png"));
-    fs::write(fx.store.current_theme_path(), serde_json::to_vec(&active).unwrap()).unwrap();
-    let identity = fx.store.load_identity().unwrap();
-    assert_eq!(identity.theme_id, "nord");
-    assert_eq!(identity.background, None);
-    assert_eq!(fx.store.load_active().background_path, None);
-
-    active.theme_id = "../private".into();
-    fs::write(fx.store.current_theme_path(), serde_json::to_vec(&active).unwrap()).unwrap();
-    assert_eq!(fx.store.load_identity().unwrap().theme_id, "nullkeel-dark");
-}
-
-#[test]
-fn a_missing_background_or_malformed_revision_cannot_identify_pixels() {
-    let fx = TestFixture::new("unbound-revision");
-    let mut active = ActiveTheme::from_theme(builtin::nord(), false, None);
-    active.background = None;
-    active.background_path = Some(fx.root.join("private.png"));
-    active.background_revision = Some("ab".repeat(16));
-    fs::write(fx.store.current_theme_path(), serde_json::to_vec(&active).unwrap()).unwrap();
-    let saved = fx.store.load_active();
-    assert_eq!(saved.background_path, None);
-    assert_eq!(saved.background_revision, None);
-    active.background = Some("quiet-signal.png".into());
-    active.background_revision = Some("incorrect".into());
-    fs::write(fx.store.current_theme_path(), serde_json::to_vec(&active).unwrap()).unwrap();
-    assert_eq!(fx.store.load_active().background_revision, None);
-    assert!(
-        fx.store
-            .apply_with_wallpaper("nord", Some("quiet-signal.png"), None, active.background_revision)
+    for (id, file, revision) in [
+        ("../private", Some("quiet-signal.png"), None),
+        ("nord", Some("private/photo.png"), None),
+        ("nord", None, Some("ab".repeat(16))),
+        ("nord", Some("quiet-signal.png"), Some("incorrect".to_owned())),
+    ] {
+        active.theme_id = id.into();
+        active.background = file.map(str::to_owned);
+        active.background_revision = revision;
+        assert!(
+            lock.commit(
+                &previous.preferences(),
+                Some(active.clone()),
+                store::WallpaperEdit::Keep
+            )
             .is_err()
-    );
-}
-
-#[test]
-fn identity_reopens_wallpaper_replaced_between_open_and_metadata() {
-    let fx = TestFixture::new("wallpaper-replaced");
-    let path = fx.store.config_dir().join(wallpaper::FILE_NAME);
-    let next = fx.root.join("next");
-    fs::write(&path, b"old").unwrap();
-    let pixels = wallpaper::Origin::Personal
-        .encode(1, 1, [0xfe; 16], &[1, 2, 3, 255])
-        .unwrap();
-    fs::write(&next, pixels).unwrap();
-    let mut opens = 0;
-    let info = ThemeStore::wallpaper_info_with(|| {
-        let file = fs::File::open(&path).unwrap();
-        opens += 1;
-        if opens == 1 {
-            fs::rename(&next, &path).unwrap();
-        }
-        let meta = file.metadata().unwrap();
-        Ok((file, meta))
-    })
-    .unwrap()
-    .unwrap();
-    assert_eq!(opens, 2);
-    assert_eq!(info.revision, "fe".repeat(16));
-    assert_eq!(info.origin, wallpaper::Origin::Personal);
-}
-
-#[test]
-fn identity_reads_reject_damaged_or_linked_wallpapers_without_touching_them() {
-    let fx = TestFixture::new("wallpaper-links");
-    let file = fx.store.config_dir().join(wallpaper::FILE_NAME);
-    fs::write(&file, b"partial").unwrap();
-    assert!(fx.store.load_identity().is_err());
-    assert_eq!(fs::read(&file).unwrap(), b"partial");
-    fs::remove_file(&file).unwrap();
-
-    let original = fx.root.join("private");
-    let pixels = wallpaper::encode(1, 1, [0xab; 16], &[10, 100, 200, 255]).unwrap();
-    fs::write(&original, &pixels).unwrap();
-    std::os::unix::fs::symlink(&original, &file).unwrap();
-    assert!(fx.store.load_identity().is_err());
-    fs::remove_file(&file).unwrap();
-    fs::hard_link(&original, &file).unwrap();
-    assert!(fx.store.load_identity().is_err());
-    assert_eq!(fs::read(original).unwrap(), pixels);
-}
-
-#[test]
-fn the_theme_store_reads_a_saved_appearance_as_the_readers_table_says() {
-    let rows: Vec<serde_json::Value> = serde_json::from_str(SAVED_APPEARANCE_READERS).unwrap();
-    let mut differences = Vec::new();
-    for row in &rows {
-        let fx = TestFixture::new("saved-appearance-readers");
-        if let Some(text) = row["file"].as_str() {
-            let mut bytes = text.as_bytes().to_vec();
-            let padded_to = row["padded_to"].as_u64().unwrap_or(0) as usize;
-            bytes.resize(bytes.len().max(padded_to), b' ');
-            fs::write(fx.store.appearance_path(), bytes).unwrap();
-        }
-        let active = fx.store.load_active();
-        let plain = fx
-            .store
-            .save_custom_theme("Plain", builtin::nord().colors, Appearance::Dark, &[])
-            .unwrap();
-        fx.store.apply_theme(&plain.id, None, None).unwrap();
-        let kept: serde_json::Value = serde_json::from_slice(&fs::read(fx.store.appearance_path()).unwrap()).unwrap();
-        let read = format!(
-            "active: theme={} background={} studio={}; kept: wallpaper={} reduced_motion={}",
-            active.theme_id,
-            active.background.as_deref().unwrap_or("none"),
-            active.studio,
-            kept["wallpaper"].as_str().unwrap(),
-            kept["reduced_motion"],
         );
-        let table = row["theme_store"].as_str().unwrap();
-        if read != table {
-            differences.push(format!(
-                "{}\n    table:  {table}\n    reader: {read}",
-                row["input"].as_str().unwrap()
-            ));
-        }
+        assert_eq!(lock.current(), &previous);
+        assert_eq!(fx.store.display_appearance().unwrap(), previous);
     }
-    assert!(differences.is_empty(), "\n{}", differences.join("\n"));
-}
-
-#[test]
-fn applying_a_theme_writes_the_saved_appearance_byte_for_byte() {
-    let fx = TestFixture::new("saved-appearance-bytes");
-    fx.store
-        .apply_theme("nullkeel-light", Some("quiet-signal.png"), Some(true))
-        .unwrap();
-    assert_eq!(
-        fs::read_to_string(fx.store.appearance_path()).unwrap(),
-        "{\n  \"schema_version\": 1,\n  \"theme\": \"light\",\n  \"wallpaper\": \"quiet-signal\",\n  \"studio\": true,\n  \"reduced_motion\": true\n}\n"
-    );
-    fs::write(
-        fx.store.appearance_path(),
-        r#"{"schema_version":1,"theme":"light","wallpaper":"nightwatch","studio":true,"reduced_motion":false}"#,
-    )
-    .unwrap();
-    fx.store.apply_theme("warm-paper", None, Some(false)).unwrap();
-    assert_eq!(
-        fs::read_to_string(fx.store.appearance_path()).unwrap(),
-        "{\n  \"schema_version\": 1,\n  \"theme\": \"warm-paper\",\n  \"wallpaper\": \"signal-feather\",\n  \"studio\": false,\n  \"reduced_motion\": false\n}\n"
-    );
 }
 
 #[test]
@@ -883,4 +747,34 @@ fn ghostty_starts_with_nullkeel_and_only_its_palette_follows_theme_changes() {
         }
         assert_eq!(fs::read_to_string(&config).unwrap(), personal);
     }
+}
+
+#[test]
+fn changing_generated_files_cannot_replace_the_saved_design_or_pixels() {
+    let fx = TestFixture::new("authoritative");
+    let store = &fx.store;
+    let original = wallpaper::Origin::Personal
+        .encode(1, 1, [8; 16], &[1, 2, 3, 4])
+        .unwrap();
+    store
+        .lock_appearance()
+        .unwrap()
+        .commit(
+            &preferences::AppearancePreferences::default(),
+            None,
+            store::WallpaperEdit::Replace(&original),
+        )
+        .unwrap();
+    let active = store.apply_theme("nord", Some("quiet-signal.png"), Some(true)).unwrap();
+    let identity = store.load_identity().unwrap();
+    let fingerprint = store.active_fingerprint();
+    fs::write(store.xdg_config_dir().join("foot/theme.ini"), b"partial").unwrap();
+    fs::remove_file(store.config_dir().join("ghostty.conf")).unwrap();
+    assert_eq!(store.load_active(), active);
+    assert_eq!(store.load_identity().unwrap(), identity);
+    assert_eq!(store.active_fingerprint(), fingerprint);
+    assert_eq!(
+        store.display_appearance().unwrap().wallpaper_bytes(store).unwrap(),
+        Some(original)
+    );
 }

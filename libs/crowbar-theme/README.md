@@ -7,11 +7,11 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 - **Built-in palettes** (`src/builtin.rs`): [Nullkeel](../../docs/appearance/nullkeel.md) Dark, Light, Black, Paper and Mono, Warm Paper, neutral Studio Mode and community palettes.
 - **WCAG 2.1 contrast helpers** (`src/color.rs`): RGB/HSL conversion, hex formatting/parsing, `relative_luminance`, `contrast_ratio`, and hue-preserving `ensure_contrast`.
 - **[Review scenes](../../apps/theme-studio/README.md#review-scenes)** (`src/review/`): Synthetic app and shell content, palette measurements and static accessibility and effect fallbacks shared by Theme Studio and its automated checks.
-- **Theme store** (`src/store/`): Built-in, system (`/usr/share/crowbaros/themes`), and user (`$XDG_CONFIG_HOME/crowbaros/themes`) discovery; atomic activation (`current-theme.json` + schema-1 `appearance.json` compatibility); and fast `(mtime, size)` change fingerprinting.
+- **Theme store** ([`src/store/`](src/store/)) discovers embedded, system (`/usr/share/crowbaros/themes`) and personal (`$XDG_CONFIG_HOME/crowbaros/themes`) bundles. It publishes one [saved revision](#saved-revisions) and tracks changes to its active reference.
 - **Offline validation** ([`src/validation/`](src/validation/)): Check a local v1 or v2 theme, its palette and referenced files through [`crowbar theme validate`](../crowbar-actions/README.md#theme-validation).
-- **Saved appearance** (`src/preferences.rs`): The one definition of what `appearance.json` holds: the person's theme, wallpaper, Studio Mode, and reduced motion, with the built-in theme and background each choice stands for. A save decodes the file strictly. The programs that only show it read it leniently, and each names how its reading differs. [`tests/fixtures/saved-appearance/`](tests/fixtures/saved-appearance/README.md) records what every reader makes of a file.
+- **Built-in choices** ([`src/preferences.rs`](src/preferences.rs)) give Studio Settings and the command their theme, wallpaper, motion and Studio Mode values. The saved record also keeps the selected design and its unmasked palette.
 - **Appearance identity** (`ThemeStore::load_identity`) pairs the active catalog ID and theme background with the built-in wallpaper choice or the revision and origin of the displayed pixels. Studio Mode neutralizes colors and keeps the catalog selection. The [shared cases](tests/fixtures/saved-appearance/README.md) cover two dark IDs, personal and bundled images, a retained image from a different theme and unmarked pixels.
-- **Wallpaper** (`src/wallpaper.rs`) stores bounded RGBA pixels in `wallpaper.rgba`. The 32-byte header holds an eight-byte signature, two little-endian 32-bit dimensions and a fresh 16-byte revision. Catalog apply uses `CBWPBG02` and Viewer uses `CBWPPH02`. The reader accepts the original `CBWPRG01` as ambiguous. Removing the file restores the built-in selection.
+- **Wallpaper** ([`src/wallpaper.rs`](src/wallpaper.rs)) defines bounded RGBA files. The 32-byte header holds an eight-byte signature, two little-endian 32-bit dimensions and a fresh 16-byte revision. Catalog apply uses `CBWPBG02` and Viewer uses `CBWPPH02`. An unmarked `CBWPRG01` image has unknown origin. Viewer can restore the built-in selection through the appearance actions.
 - **[Procedural wallpaper](#procedural-wallpaper)** draws bundled artwork at the physical display size with the optional `procedural` feature.
 - **Per-app config renderers** (`src/generators.rs`): `render_ghostty` (`crowbaros/ghostty.conf`), `render_foot_ini` (`foot/theme.ini`), `render_gtk_css` (`gtk-3.0/colors.css`, `gtk-4.0/colors.css`), and `render_gtk_settings`, which sets GTK 3's dark preference, `gtk-application-prefer-dark-theme`, in `gtk-3.0/settings.ini` and keeps the person's other GTK settings.
 
@@ -51,6 +51,68 @@ unavailable. It does no decoding. The [catalog test](tests/installed.rs)
 compares every palette, order and picture with the offline resolver.
 The launcher checks and decodes a selected image before publication.
 Personal folders still use v1. This path does not install arbitrary v2 bundles.
+
+## Saved revisions
+
+A new account uses Nullkeel Dark and Signal Feather with reduced motion
+on and Studio Mode off. `ThemeStore::display_appearance` returns this
+choice as revision zero until the first save. `saved_appearance` returns
+`None` for an empty account. Neither call writes files or takes the
+writer lock.
+
+The [store](src/store/revisions/mod.rs) publishes choices in
+`$XDG_CONFIG_HOME/crowbaros/appearance/` (default
+`~/.config/crowbaros/appearance/`). It creates private directories with
+mode 0700 and files with mode 0600. Reads are bounded and require regular
+files owned by the person with a single link. Paths cannot traverse
+symbolic links.
+
+| File in `appearance/` | Purpose |
+| --- | --- |
+| `active.json` | Schema version, revision number and SHA-256 of the committed record |
+| `revision-<sha256>.json` | Immutable selection, previous record ID, theme ID, name, tone, personal or installed origin, unmasked palette, selected background, wallpaper choice and pixel metadata, Studio Mode and reduced motion |
+| `wallpaper-<sha256>.rgba` | Immutable header and pixels for a personal or bundled image |
+
+The [actions](../crowbar-actions/README.md#concurrent-edits) take
+`appearance.lock` beside the directory and check the draft against the
+current choice. The writer stages and verifies immutable objects. On
+the first save it renames the prepared directory into place without
+replacing any existing store. Later commits publish the new `active.json`
+with one atomic rename. A reader can finish reading the previous revision
+during a save. Polling checks the wallpaper header. Saving or transferring
+pixels also checks the full digest.
+
+Studio Mode shows neutral colors and hides the wallpaper. Turning it off
+reveals the saved palette and picture. A missing catalog entry leaves the
+saved ID, colors and pixels intact. The store matches the recorded design
+and its `personal_theme` flag before using an installed path. A personal
+copy can share an ID with an installed theme. Applying the built-in
+explicitly still selects its embedded palette.
+
+After publication the writer keeps the latest 30 revisions, including
+the active one, and all distinct pictures they reference. Each picture
+can hold up to 16 MiB of pixels. [Cleanup](src/store/revisions/retention.rs)
+skips unknown files, links and objects with a mismatched digest. If it
+cannot verify the retained chain, it leaves the files in place. A later
+save retries cleanup.
+
+## Recovery
+
+A missing reference in an existing store, an unsupported schema, a
+damaged record or a missing referenced picture blocks edits. A display
+that cannot read the active revision can fall back to embedded Nullkeel
+Dark. A strict query such as `crowbar appearance get` reports an error.
+A failed pixel digest check prevents transfer or replacement.
+
+For a damaged store, stop desktop clients and writers. Keep a private
+copy of the entire configuration directory. Restore a complete known-good
+`appearance/` directory with its referenced objects from a trusted backup
+as the person, then restart the session. Generated app files cannot
+repair an active revision. Open a future schema with a version that
+understands it.
+
+The [revision tests](tests/revisions.rs) cover fresh starts, restarts,
+interrupted saves, writer races, missing and damaged files and retention.
 
 ## Theme bundles
 

@@ -3,6 +3,7 @@
 use crate::{
     ActiveTheme, Theme, ThemeStore, builtin,
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper, WallpaperSource},
+    store::WallpaperEdit,
     wallpaper::{self, Info, Origin},
 };
 use std::{fs, io, path::Path};
@@ -82,16 +83,15 @@ impl Case {
             fs::write(folder.join("theme.json"), serde_json::to_vec(&theme)?)?;
             fs::write(folder.join("backgrounds/signal-feather.png"), b"other artwork")?;
         }
-        fs::write(store.appearance_path(), serde_json::to_vec(&self.preferences)?)?;
         let mut current = self.active.clone();
-        let private = store.config_dir().join("private.png");
-        fs::write(&private, b"private fixture")?;
-        current.background_path = Some(private);
-        fs::write(store.current_theme_path(), serde_json::to_vec(&current)?)?;
-        if let Some(bytes) = &self.pixels {
-            fs::write(store.config_dir().join(wallpaper::FILE_NAME), bytes)?;
-        }
-        Ok(())
+        current.background_path = Some(store.config_dir().join("private.png"));
+        let picture = self
+            .pixels
+            .as_deref()
+            .map_or(WallpaperEdit::Restore, WallpaperEdit::Replace);
+        store
+            .lock_appearance()?
+            .commit(&self.preferences, Some(current), picture)
     }
 }
 
@@ -176,9 +176,55 @@ pub fn normalize_revision(config: &Path, text: String) -> Result<String, String>
     if !text.contains("\"background_revision\"") {
         return Ok(text);
     }
-    let bytes = fs::read(config.join(wallpaper::FILE_NAME)).map_err(|e| e.to_string())?;
-    let (info, _) = wallpaper::decode(&bytes)?;
+    let store = ThemeStore::new(config.to_owned(), config.join("system"));
+    let info = store
+        .wallpaper_info()
+        .map_err(|e| e.to_string())?
+        .ok_or("Missing wallpaper")?;
     assert_eq!(info.origin, Origin::Bundled);
     assert!(text.contains(&info.revision));
     Ok(text.replace(&info.revision, &"00".repeat(16)))
+}
+
+pub fn normalized_choice(store: &ThemeStore) -> io::Result<Vec<u8>> {
+    let saved = store.display_appearance()?;
+    let mut active = saved.active(store);
+    active.background_path = None;
+    if active.background_revision.is_some() {
+        assert_eq!(
+            active.background_revision.as_deref(),
+            saved.wallpaper_info().map(|i| i.revision.as_str())
+        );
+        active.background_revision = Some("00".repeat(16));
+    }
+    let mut result = serde_json::to_vec(&(
+        saved.revision(),
+        saved.preferences(),
+        saved.personal_theme(),
+        saved.colors(),
+        active,
+    ))?;
+    if let Some(bytes) = saved.wallpaper_bytes(store)? {
+        let (info, pixels) = wallpaper::decode(&bytes).map_err(io::Error::other)?;
+        result.extend(serde_json::to_vec(&(info.origin, info.width, info.height))?);
+        result.extend_from_slice(pixels);
+    }
+    Ok(result)
+}
+
+#[cfg(feature = "images")]
+pub fn expect_selection(store: &ThemeStore, id: &str, background: Option<&str>) -> Result<ActiveTheme, String> {
+    let mut lock = store.lock_appearance().map_err(|e| e.to_string())?;
+    let (active, prefs) = store.prepare_selection(id, background, None, background.map(|_| "00".repeat(16)))?;
+    let bytes = if let Some(path) = &active.background_path {
+        let image = crate::images::load(path)?;
+        Some(Origin::Bundled.encode(image.width(), image.height(), [0; 16], image.as_raw())?)
+    } else {
+        None
+    };
+    let picture = bytes.as_deref().map_or(WallpaperEdit::Restore, WallpaperEdit::Replace);
+    lock.commit(&prefs, Some(active.clone()), picture)
+        .map_err(|e| e.to_string())?;
+    store.write_app_files(&active)?;
+    Ok(active)
 }
