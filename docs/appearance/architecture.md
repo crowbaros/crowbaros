@@ -289,10 +289,12 @@ failures and restart needs. History stays local and includes no
 screenshots. [Studio Settings](../../apps/studio-settings/README.md#appearance-history)
 renders sample windows with the saved palette for the current and selected
 revisions. A worker checks both the original design and the saved picture.
-A missing catalog entry leaves the stored design available. A missing or
-damaged wallpaper blocks the restore. Pinning or removing an entry updates
-only the history reference. Removal skips the record in the recent chain
-and preserves the data needed to undo later changes.
+A missing catalog entry leaves the stored design available. Restore
+requires a readable picture for both the destination and the desktop that
+Undo would bring back. Settings checks the reviewed revision under the
+writer lock before a pin, unpin, removal or restore. Pinning or removing
+an entry updates only the history reference. Removal skips the record in
+the recent chain and preserves the data needed to undo later changes.
 
 **Recovery.** Fulcrum handles a physical Super+Ctrl+Shift+R while
 unlocked and outside a live ask. It restores Fulcrum's own colors before
@@ -374,7 +376,8 @@ Update the command, generated catalog and readers together.
 | `theme apply`, `theme random` | ID and variant, trial ID, or favorites filter | Actual chosen ID, revision and integration results |
 | `wallpaper set`, `wallpaper next` | Named theme background or no arguments | Source, pin state and effective background |
 | `wallpaper pin`, `wallpaper follow` | Local image path or no arguments | Pinned picture or restored theme background |
-| `appearance history`, `appearance pin` | Older-page cursor or retained revision and optional removal | Local changes or the resulting pin state |
+| `appearance history` | Optional older-page cursor | Local changes and the next cursor |
+| `appearance pin` | Retained revision, optional removal and optional expected revision | Resulting pin state |
 | `appearance remove` | Unpinned prior revision and optional expected revision | Removed revision and unchanged desktop revision |
 | `theme undo`, `appearance restore` | Last change or retained entry and optional expected revision | Restored fields, conflicts, saved choice and any app updates |
 | `appearance reset` | Recovery request | Safe appearance and paused rules |

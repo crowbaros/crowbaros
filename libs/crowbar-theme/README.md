@@ -101,7 +101,7 @@ symbolic links.
 
 | File in `appearance/` | Purpose |
 | --- | --- |
-| `active.json` | Store schema version 2, revision number, SHA-256 of the committed record and a map of pinned revisions to their record digests |
+| `active.json` | Store schema version 2, revision number, SHA-256 of the committed record, pins and predecessor links for removed entries |
 | `revision-<sha256>.json` | Immutable selection, previous record ID, time, operation, prior values for changed fields, theme ID, name, tone, personal or installed origin, unmasked palette, selected background, wallpaper choice and pixel metadata, Studio Mode and reduced motion |
 | `wallpaper-<sha256>.rgba` | Immutable header and pixels for a personal or bundled image |
 
@@ -168,6 +168,8 @@ skip that entry and follow the link to the next retained change. The
 link expires as the window moves on. Publishing the reference comes
 before cleanup. `ThemeStore::history_choice` reads a retained choice by
 number for [comparison](../../apps/studio-settings/README.md#appearance-history).
+Both comparisons and page reads retry if the reference changes while a
+reader follows a link to a record that cleanup has removed.
 
 Each record keeps prior values for its changed fields so even the oldest
 entry can be undone. Pictures before and after the edit share the same

@@ -120,14 +120,21 @@ documents or personal pictures.
 | U | Review Undo when the latest change was a restore |
 | Escape | Cancel a question or return to Appearance |
 
+**Older** and **Newer** keep focus while you browse, even at the end of
+the list. Press Tab to move to another control.
+
 This account keeps a rolling history of 30 changes. A pin keeps an
 older entry until you unpin it. Removing an entry is permanent.
-It leaves the desktop alone. A later change can still use its own Undo
-data. A history pin and a wallpaper locked across themes are independent.
+For **Remove** or an **Unpin** that would remove the entry, focus starts
+on **Cancel**. Press Tab to review the destructive action, then Enter to
+confirm. Removal leaves the desktop alone. A later change can still use
+its own Undo data. A history pin and a wallpaper locked across themes are
+independent.
 
 If a design has left the gallery, you can restore its saved colors and
 artwork. **Picture unavailable** means the saved pixels or installed
-wallpaper need repair. Choose **Refresh** after repairing the file.
+wallpaper need repair. Restore checks both pictures so that Undo can
+bring back the current one. Choose **Refresh** after repairing the file.
 Confirming **Restore** saves the choice as a new revision if it differs
 from the current one. **Undo restore** brings back the desktop you had
 before it. A newer save cancels a pending confirmation. The

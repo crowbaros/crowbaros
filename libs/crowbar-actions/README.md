@@ -1026,7 +1026,8 @@ To restore an entire retained appearance, use a command such as
 retained and 36 is still current. Restore verifies the original pixels
 even if their catalog entry has gone away. Missing or damaged pixels
 prevent that restore. For a built-in wallpaper, Restore and Undo check
-that the shell's installed image can be decoded before saving.
+that the shell's installed image can be decoded before saving. Restore
+also checks the picture that Undo would bring back.
 
 Restore and Undo return the same saved choice as `appearance get` along
 with `source_revision`, `status`, `fields`, `conflicts` and `warnings`.
