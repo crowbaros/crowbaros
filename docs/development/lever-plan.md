@@ -29,7 +29,7 @@ child cannot replace that result. Related assignments form a task group.
 | Codex | Yes | Yes, with [verified limits](lever-codex-review-2026-12-13.md) |
 | OpenCode | Yes | Only [2.4.5 with verified free Models and read-only permissions](lever-opencode-review-2026-12-13.md). [Base bundles this version](../../base/config.json). |
 | Claude Code | Yes, with [proof of each main session call](lever-claude-caller-2026-12-13.md) | Yes, with [verified tools and settings](lever-claude-review-2026-12-13.md) |
-| Antigravity | No. [Worker calls remain unverified](lever-antigravity-caller-2026-12-13.md) | No. [The CLI leaves worker access unverified](lever-antigravity-review-2026-12-13.md) |
+| Antigravity | No. [Worker calls remain unverified](lever-antigravity-caller-2026-12-13.md) | No. Worker access remains unverified in [1.5.28](lever-antigravity-review-2026-12-13.md) and [1.5.30](lever-council-eligibility-2026-12-13.md) |
 | Generic ACP | Requires evidence for the particular server | Requires evidence for the particular server |
 
 The [caller check](../../lever/README.md#reviews-through-the-crowbar-bridge)
@@ -57,8 +57,9 @@ can pass one check without passing the other. The person can also
 
 1. Keep [Antigravity][L02] unavailable for reviews until the official
    CLI can verify the folder and effective restrictions for the session
-   and its workers before receiving any review text. Plan and
-   `--sandbox` leave those checks incomplete.
+   and its workers before receiving any review text. The
+   [1.5.30 ACP check](lever-council-eligibility-2026-12-13.md) left
+   both unverified even with saved permission rules.
 2. Once Antigravity qualifies, use a Codex or OpenCode parent for
    [the live council][L06]. Verify Claude Opus, Gemini Neon through the
    official Antigravity CLI and GPT 6.3 Astra through Codex. Other parent
