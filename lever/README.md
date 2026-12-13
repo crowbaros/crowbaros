@@ -1670,6 +1670,21 @@ omits `child`. Reusing the key for another choice or brief gives
 cannot give another review. These results stay in the record and never
 wake the parent.
 
+The parent can keep working. Its folder and access must still cover the
+review. Lever refuses a change of folder, harness or access while the
+review works. If the harness itself tightens access beyond what the review
+requires, Lever stops the affected work. Stop the parent to stop all
+attached work or stop the child alone.
+
+The child opens a fresh session in the parent's folder. Use the real
+folder path without symbolic links. Before sending the brief Lever checks
+the project limits and live session again. If the checks fail, the task
+shows the failure and the harness gets no brief. Open the child for the
+answer or to follow up with text. The same checks apply to the follow-up.
+The child keeps its folder, harness, Model, effort and access. It receives
+no Crowbar tools, parent messages, desktop context or shares. Lever gives
+it a title without a Model call and leaves the person's last pick alone.
+
 #### `review-targets`
 
 Run `crowbar-agent reviewers THREAD [--harness ID]` to check a thread's
@@ -1707,9 +1722,11 @@ The required access allows reads with no network and no requests for
 more access. The parent must cover that policy in this folder. Lever
 compares a saved access policy only in the folder it covers. For a
 harness with named modes alone, only Full access passes this comparison.
-The [harness checks](../docs/development/lever-review-harnesses-2026-12-12.md)
-leave every adapter unverified for independent reviews, even with a
-Full access parent. No assignment can start from this query.
+An `available` entry offers only Models and efforts the adapter can check
+for a review. The [Codex checks](../docs/development/lever-codex-review-2026-12-13.md)
+cover one such adapter. Other [harnesses](../docs/development/lever-review-harnesses-2026-12-12.md)
+remain `unverified` even with a Full access parent. A catalog entry alone
+cannot start a review. Lever verifies the session on each launch.
 
 #### `models`
 
