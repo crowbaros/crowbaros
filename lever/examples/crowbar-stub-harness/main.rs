@@ -61,7 +61,7 @@ use serde_json::{Value, json};
 use std::collections::HashMap;
 use std::fs::OpenOptions;
 use std::io::{self, BufRead, BufReader, Write};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
@@ -531,7 +531,9 @@ fn run(options: Options) -> Result<(), String> {
                 );
                 continue;
             }
-            if let Some(err) = &script.new_session_error {
+            if let Some(err) = &script.new_session_error
+                && !script.new_session_error_until.as_deref().is_some_and(Path::exists)
+            {
                 writer.send_error(id, AcpError::new(err.code, err.message.clone()));
                 continue;
             }

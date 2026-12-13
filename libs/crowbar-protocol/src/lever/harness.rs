@@ -396,6 +396,22 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
     expand_tilde_from(raw, std::env::var_os("HOME").as_deref())
 }
 
+const SIGN_IN_START: &str = "Authentication required. Sign in with `crowbar-agent login --harness ";
+const SIGN_IN_END: &str = "`, then try again.";
+
+/// The sign-in instruction for the instance that could not open a session.
+pub fn instance_sign_in_hint(id: &str) -> Option<String> {
+    is_valid_instance_id(id).then(|| format!("{SIGN_IN_START}{id}{SIGN_IN_END}"))
+}
+
+/// Whether the entire message is a sign-in instruction for one valid instance.
+pub fn is_instance_sign_in_hint(message: &str) -> bool {
+    message
+        .strip_prefix(SIGN_IN_START)
+        .and_then(|rest| rest.strip_suffix(SIGN_IN_END))
+        .is_some_and(is_valid_instance_id)
+}
+
 /// Setup guidance for the instance whose Model list is empty.
 pub fn model_setup_hint(target: Option<&HarnessInstanceConfig>) -> String {
     let Some(target) = target.filter(|i| i.enabled && is_valid_instance_id(&i.id)) else {

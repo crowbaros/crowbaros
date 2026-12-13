@@ -391,6 +391,8 @@ historical behavior evidence, not a current Fedora workflow.
   Model. On an enabled OpenCode instance, `/free-models` switches its free
   hosted Models on or off. When the active harness offers sign-in,
   `/sign-in` opens that instance's sign-in command in a terminal.
+  If Antigravity asks for sign-in, the failed turn keeps the command for
+  that instance, even after the thread moves to another harness.
   The list starts on the choice the thread is at. A command typed whole, as
   `/mode plan`, needs no list. What a list needs is asked of Lever when the
   list opens, with `models` and `efforts`, since that starts the harness.
