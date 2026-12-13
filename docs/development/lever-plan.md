@@ -57,8 +57,9 @@ can pass one check without passing the other. The person can also
 
 1. Keep [Antigravity][L02] unavailable for reviews until the official
    CLI can verify the folder and effective restrictions for the session
-   and its workers before receiving any review text. Plan and
-   `--sandbox` leave those checks incomplete.
+   and its workers before receiving any review text. The
+   [1.5.30 check](lever-council-eligibility-2026-12-13.md) left both
+   unverified even with saved permission rules.
 2. Once Antigravity qualifies, use a Codex or OpenCode parent for
    [the live council][L06]. Verify Claude Opus, Gemini Neon through the
    official Antigravity CLI and GPT 6.3 Astra through Codex. Other parent

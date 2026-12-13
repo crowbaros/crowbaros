@@ -130,6 +130,8 @@ name or local record cannot establish who issued a tool call.
 
 [#1053](https://github.com/crowbaros/crowbaros/issues/1053) · **Needs** [L01](#l01-qualify-claude-code-for-read-only-reviews), [L02](#l02-qualify-antigravity-for-read-only-reviews), [C6](lever-plan.md#the-first-council) · [Q42](lever-plan.md#q38-to-q44-progressive-disclosure), [Q65](lever-plan.md#q62-to-q65-how-to-deliver-the-work)
 
+[Council eligibility with Antigravity CLI 1.5.30](lever-council-eligibility-2026-12-13.md) · **Still open**
+
 Use an eligible Codex or OpenCode parent, an approved fixture and authorized
 accounts. Ask for Claude Opus, Gemini Neon through the official `agy` CLI and
 GPT 6.3 Astra. The council must use each requested instance, Model and
