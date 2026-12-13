@@ -4,6 +4,19 @@ use super::{Frame, HEIGHT, filled};
 use crate::procedural::{bloom::bloom, shape};
 use std::f64::consts::PI;
 
+pub(super) struct Coverage {
+    width: usize,
+    start: usize,
+    pixels: Vec<u8>,
+}
+
+impl Coverage {
+    pub(super) fn row(&self, row: usize) -> &[u8] {
+        let offset = (row.saturating_sub(self.start) * self.width).min(self.pixels.len() - self.width);
+        &self.pixels[offset..offset + self.width]
+    }
+}
+
 pub(super) struct Mask<'a> {
     frame: Frame<'a>,
     pixels: Vec<u8>,
@@ -28,6 +41,30 @@ impl<'a> Mask<'a> {
             top: f64::from(frame.full_height) - frame.height as f64,
             frame: double,
         })
+    }
+
+    pub(super) fn check(&self) -> Option<()> {
+        self.frame.check()
+    }
+
+    pub(super) fn ground(&mut self, heights: &[f32]) -> Option<()> {
+        let mut edge = filled(heights.len(), 0)?;
+        for (dst, &height) in edge.iter_mut().zip(heights) {
+            *dst = (f64::from(height) * self.scale - self.top) as usize;
+        }
+        let first = *edge.iter().min()?;
+        let last = *edge.iter().max()?;
+        for (row, line) in self.pixels.chunks_exact_mut(self.frame.width).enumerate().skip(first) {
+            self.frame.check()?;
+            if row >= last {
+                line.fill(255);
+            } else {
+                for (pair, &y) in line.as_chunks_mut::<2>().0.iter_mut().zip(&edge) {
+                    *pair = [if row >= y { 255 } else { 0 }; 2];
+                }
+            }
+        }
+        Some(())
     }
 
     fn point(&self, (x, y): (f64, f64)) -> (i32, i32) {
@@ -61,7 +98,7 @@ impl<'a> Mask<'a> {
         Some(result)
     }
 
-    pub(super) fn coverage(mut self, frame: &Frame<'_>) -> Option<Vec<u8>> {
+    pub(super) fn coverage(mut self, frame: &Frame<'_>) -> Option<Coverage> {
         let width = frame.width;
         let mut line = filled(width, 0)?;
         let mut weights = filled(width, Lanczos::default())?;
@@ -71,11 +108,22 @@ impl<'a> Mask<'a> {
             }
             *filter = Lanczos::new(col, self.frame.width);
         }
+        let top = *self.pixels.first()?;
+        let bottom = *self.pixels.last()?;
+        let mut first = self.frame.height;
+        let mut last = 0;
         for row in 0..self.frame.height {
             frame.check()?;
             let start = row * self.frame.width;
             let input = &self.pixels[start..start + self.frame.width];
-            if input.iter().all(|&v| v == input[0]) {
+            let uniform = input.iter().all(|&v| v == input[0]);
+            if !uniform || input[0] != top {
+                first = first.min(row);
+            }
+            if !uniform || input[0] != bottom {
+                last = row;
+            }
+            if uniform {
                 line.fill(input[0]);
             } else {
                 for (out, filter) in line.iter_mut().zip(&weights) {
@@ -90,8 +138,14 @@ impl<'a> Mask<'a> {
         }
 
         let mut sums = filled(width, 0_i32)?;
-        let mut result = frame.plane(0)?;
-        for (row, line) in result.chunks_exact_mut(width).enumerate() {
+        let start = (first / 2).saturating_sub(4);
+        let end = (last / 2 + 5).clamp(start + 1, frame.height);
+        let bounds = Frame {
+            height: end - start,
+            ..*frame
+        };
+        let mut result = bounds.plane(0)?;
+        for (row, line) in (start..end).zip(result.chunks_exact_mut(width)) {
             frame.check()?;
             sums.fill(0);
             for (i, w) in Lanczos::new(row, self.frame.height).taps() {
@@ -104,7 +158,11 @@ impl<'a> Mask<'a> {
                 *v = rounded(total);
             }
         }
-        Some(result)
+        Some(Coverage {
+            width,
+            start,
+            pixels: result,
+        })
     }
 }
 

@@ -34,6 +34,15 @@ fn the_center_of_each_study_keeps_its_authored_landmarks_and_repeats_its_grain()
                 (1289, 1380, [210, 219, 202]),
             ],
         ),
+        (
+            "cloudbreak.webp",
+            [
+                (1260, 200, [186, 187, 150]),
+                (1280, 400, [232, 225, 179]),
+                (1260, 939, [114, 134, 113]),
+                (1249, 1271, [7, 26, 24]),
+            ],
+        ),
     ] {
         assert!(supports("evergreen", file), "{file} is unavailable");
         let pixels = draw(file, 64, 1440);

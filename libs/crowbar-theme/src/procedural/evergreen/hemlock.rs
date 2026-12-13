@@ -1,6 +1,12 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Frame, Study, WIDTH, branches::Branches, clamp, field, glow, grain, ink, mask::Mask, x, y};
+use super::{
+    Frame, Study, WIDTH,
+    branches::Branches,
+    clamp, field, glow, grain, ink,
+    mask::{Coverage, Mask},
+    x, y,
+};
 use crate::procedural::color::unit;
 use std::{
     f64::consts::PI,
@@ -120,7 +126,7 @@ fn shadow(frame: &Frame<'_>, rand: &mut Branches) -> Option<Vec<u8>> {
     mask.shadow(frame)
 }
 
-fn bough(frame: &Frame<'_>, rand: &mut Branches) -> Option<Vec<u8>> {
+fn bough(frame: &Frame<'_>, rand: &mut Branches) -> Option<Coverage> {
     let mut mask = Mask::new(frame)?;
     let spine = [Point(-285.0, 280.0), Point(502.0, 983.0), Point(1342.0, 753.0)];
     stem(frame, &mut mask, rand, spine, 17.0, 246, 0.0)?;
@@ -167,6 +173,7 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
         frame.check()?;
         let y = y(frame, row);
         let veil = veil.row(row)?;
+        let bough = bough.row(row);
         let pigment = pigment.row(row)?;
         for col in 0..frame.width {
             let x = x(frame, col);
@@ -177,7 +184,7 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
                 .mix(ink(0x2f6957), f32::from(shadow[i]) / 740.0);
             let tone = 0.12 + 0.18 * pigment[col] + x / WIDTH * 0.45;
             let branch = ink(0x062721).mix(ink(0x839754), clamp(tone));
-            pixels.extend_from_slice(&grain(back.mix(branch, unit(bough[i])), &mut study.rng));
+            pixels.extend_from_slice(&grain(back.mix(branch, unit(bough[col])), &mut study.rng));
         }
     }
     Some(pixels)

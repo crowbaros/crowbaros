@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 mod branches;
+mod cloudbreak;
+mod forest;
 mod heartwood;
 mod hemlock;
 mod mask;
@@ -17,6 +19,7 @@ const HEIGHT: f32 = 1440.0;
 
 pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
+        "cloudbreak.webp" => Some(cloudbreak::paint),
         "heartwood.webp" => Some(heartwood::paint),
         "hemlock.webp" => Some(hemlock::paint),
         _ => None,
