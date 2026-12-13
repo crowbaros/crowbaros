@@ -897,3 +897,26 @@ fn the_display_deadline_accepts_a_matching_desktop_before_the_next_draw(cx: &mut
     assert_eq!(commands[1]["action"], "apply");
     ui.assert_disconnected();
 }
+
+#[gpui::test]
+fn an_empty_gallery_never_focuses_follow_or_strands_escape_with_a_pin(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    for pinned in [true, false] {
+        for move_to_filters in ["tab", "shift-tab"] {
+            let mut ui = Switcher::open(pinned, cx);
+            ui.keys("z z z");
+            ui.keys(move_to_filters);
+            ui.keys("down");
+            ui.window.update(|w, cx| {
+                let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+                let state = view.read(cx);
+                assert!(state.browser.results().is_empty());
+                assert!(state.input.focus_handle(cx).is_focused(w));
+            });
+            ui.keys("escape");
+            assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+            assert!(ui.trials().is_empty());
+            assert!(ui.calls("follow_theme_wallpaper").is_empty());
+        }
+    }
+}

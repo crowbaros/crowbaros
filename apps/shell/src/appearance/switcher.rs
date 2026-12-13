@@ -173,10 +173,10 @@ impl ThemeSwitcher {
     }
 
     fn cursor_control(&self) -> Option<SwitcherControl> {
+        let index = self.browser.index()?;
         if self.browser.wallpapers && self.browser.pin.is_some() && self.live.is_none() && self.pending.is_none() {
             return Some(SwitcherControl::Follow);
         }
-        let index = self.browser.index()?;
         if self.browser.wallpapers
             && !self.backgrounds().is_empty()
             && let Some(name) = self.browser.background(index)
