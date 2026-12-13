@@ -874,7 +874,8 @@ and Studio Mode take effect immediately. An outgoing picture with transparent
 pixels also switches immediately so the next picture cannot show through.
 A display only fades a picture it has drawn. If the next built-in picture
 is still loading, the shell shows it directly when ready.
-Changing the picture again ends the previous fade. Locking the desktop,
+A second rapid arrow press ends a fade even if the next picture has yet
+to arrive. Changing the picture again ends the previous fade. Locking the desktop,
 losing the compositor or enabling reduced motion releases the old frames
 and prevents another fade while that condition lasts. An output without
 an exact backing size shows the current picture directly. A new output

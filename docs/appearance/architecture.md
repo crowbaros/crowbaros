@@ -241,8 +241,11 @@ an exact backing size skip the fade. The shell checks opacity once per
 decoded wallpaper from the launcher. If any outgoing pixel is translucent
 or transparent, the shell switches directly to the new picture.
 
-While rapid key presses queue a new preview, both the live trial
-sequence and the queued choice skip motion on the same saved revision.
+A second rapid key press stops any fade in progress. On that saved
+revision the switcher skips motion for the queued choice and for updates
+through the latest trial sequence in the burst. A later trial from another
+app can fade normally.
+
 Each layer records the image it rendered. Only a matching image can fade out
 on that layer. Built-in pictures load through GPUI. A fade requires both
 images to be ready and holds the decoded outgoing image for its duration.

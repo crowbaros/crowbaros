@@ -48,6 +48,7 @@ enum SwitcherControl {
 
 struct Pending {
     choice: Choice,
+    rapid: bool,
     connection: PendingPreview,
     work: Option<Task<()>>,
 }
@@ -142,7 +143,7 @@ pub(crate) struct ThemeSwitcher {
     pictures: Pictures,
     pending: Option<Pending>,
     last_move: Option<Instant>,
-    rapid: bool,
+    rapid_through: u64,
     live: Option<Live>,
     loading: Option<Task<()>>,
     busy: bool,
@@ -169,13 +170,14 @@ impl ThemeSwitcher {
         let Some(sequence) = saved.trial_sequence else {
             return false;
         };
-        if !self.rapid || self.browser.revision != saved.revision {
+        if self.browser.revision != saved.revision {
             return false;
         }
-        self.live
-            .as_ref()
-            .is_some_and(|live| live.owner.info().sequence == sequence)
+        sequence <= self.rapid_through
             || self.pending.as_ref().is_some_and(|pending| {
+                if !pending.rapid {
+                    return false;
+                }
                 let choice = &pending.choice;
                 let active = &saved.catalog.active;
                 self.browser
@@ -281,6 +283,8 @@ impl ThemeSwitcher {
                     .is_some_and(|handle| handle.is_focused(w));
             self.pending = None;
             self.live = None;
+            self.last_move = None;
+            self.rapid_through = 0;
             self.browser = Browser::new(model, self.browser.wallpapers);
             if self.browser.pin.is_some() {
                 self.browser.wallpapers = false;
@@ -309,6 +313,7 @@ impl ThemeSwitcher {
             {
                 let focused = self.cursor_focused(w);
                 self.live = None;
+                self.rapid_through = 0;
                 self.browser.reselect(None);
                 if self.backgrounds().is_empty() {
                     self.browser.wallpapers = false;
@@ -358,16 +363,23 @@ impl ThemeSwitcher {
             return;
         }
         let now = cx.background_executor().now();
-        self.rapid = self
+        let rapid = self
             .last_move
             .replace(now)
             .is_some_and(|last| now.duration_since(last) < crate::model::motion::FADE);
+        if rapid {
+            if let Some(live) = &self.live {
+                self.rapid_through = live.owner.info().sequence;
+            }
+            crate::chrome::finish_transition(&self.model, cx);
+        }
         if self.browser.is_saved(&choice) && self.browser.active.is_some() {
             self.live = None;
             return;
         }
         self.pending = Some(Pending {
             choice,
+            rapid,
             connection: PendingPreview::default(),
             work: None,
         });
@@ -398,6 +410,7 @@ impl ThemeSwitcher {
                 pending.connection.finish();
                 match result {
                     Ok(owner) => {
+                        this.rapid_through = if pending.rapid { owner.info().sequence } else { 0 };
                         this.live = Some(Live::waiting(pending.choice, owner, cx));
                         this.message = None;
                     }
@@ -536,7 +549,7 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
                     pictures: Pictures::default(),
                     pending: None,
                     last_move: None,
-                    rapid: false,
+                    rapid_through: 0,
                     live: None,
                     loading: None,
                     busy: false,
