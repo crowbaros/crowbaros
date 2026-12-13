@@ -96,7 +96,8 @@ impl ClaudeHarness {
             return Ok(());
         }
         let mut request = initialize_request(&req_id);
-        if !unsaved && spawn.mcp_servers.iter().any(|s| s.name == mcp::MCP_SERVER_NAME) {
+        let requested_hooks = !unsaved && spawn.mcp_servers.iter().any(|s| s.name == mcp::MCP_SERVER_NAME);
+        if requested_hooks {
             request["request"]["hooks"] = super::caller::hooks();
         }
         transport.send_json(&request);
@@ -107,6 +108,7 @@ impl ClaudeHarness {
                 turn: spawn.turn,
                 session_id,
                 afresh,
+                requested_hooks,
             },
         );
         self.transport = Some(transport);

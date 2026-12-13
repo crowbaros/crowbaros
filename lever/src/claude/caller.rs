@@ -54,8 +54,11 @@ fn main_only(value: &Value) -> bool {
 }
 
 impl ParentCalls {
-    pub(super) fn open(&mut self, session: &str) {
-        self.session = Some(session.into());
+    pub(super) fn initialized(session: &str, requested_hooks: bool, version: Option<&str>) -> Self {
+        Self {
+            session: (requested_hooks && super::supports_review(version)).then(|| session.into()),
+            ..Self::default()
+        }
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -209,8 +212,7 @@ mod tests {
     use super::*;
 
     fn parent() -> ParentCalls {
-        let mut calls = ParentCalls::default();
-        calls.open("owner");
+        let mut calls = ParentCalls::initialized("owner", true, Some("2.1.345"));
         calls.begin("command");
         calls.started("command", Some("owner"), false);
         calls.callback(&json!({"callback_id":PROMPT,"input":{
@@ -235,6 +237,31 @@ mod tests {
 
     fn claim(calls: &mut ParentCalls) -> bool {
         calls.claim("one", "cancel_task", &json!({"task":"item"}))
+    }
+
+    #[test]
+    fn only_a_supported_cli_initialized_with_hooks_offers_review_tools() {
+        assert!(!ParentCalls::default().ready());
+        for (hooks, version, ready) in [
+            (true, None, false),
+            (true, Some("2.1.344"), false),
+            (false, Some("2.1.345"), false),
+            (true, Some("2.1.345"), true),
+        ] {
+            assert_eq!(ParentCalls::initialized("owner", hooks, version).ready(), ready);
+        }
+    }
+
+    #[test]
+    fn stop_retires_a_verified_call_before_its_result_arrives() {
+        let mut calls = parent();
+        calls.observe(&message(), &mut HashSet::new());
+        calls.callback(&hook());
+        let req = json!({"tool_use_id":"one","input":{"task":"item"}});
+        assert!(calls.permits(&req, "cancel_task"));
+        calls.end();
+        assert!(!calls.permits(&req, "cancel_task"));
+        assert!(!claim(&mut calls));
     }
 
     #[test]
@@ -302,8 +329,7 @@ mod tests {
     #[test]
     fn a_prompt_from_another_command_cannot_enable_delegation() {
         for (command, session) in [("other", Some("owner")), ("command", None), ("command", Some("other"))] {
-            let mut calls = ParentCalls::default();
-            calls.open("owner");
+            let mut calls = ParentCalls::initialized("owner", true, Some("2.1.345"));
             calls.begin("command");
             calls.started(command, session, false);
             calls.callback(&json!({"callback_id":PROMPT,"input":{

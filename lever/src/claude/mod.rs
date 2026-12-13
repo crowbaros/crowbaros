@@ -167,6 +167,7 @@ enum PendingControl {
         turn: u64,
         session_id: String,
         afresh: bool,
+        requested_hooks: bool,
     },
     SetModel {
         thread_id: String,
@@ -470,6 +471,7 @@ impl Harness for ClaudeHarness {
         }
         let retried_during_messages = !retried_before && self.retried_fresh;
         if eof && !retried_during_messages {
+            self.caller = caller::ParentCalls::default();
             for steer in std::mem::take(&mut self.pending_steers) {
                 events.push(HarnessEvent::SteerAnswered {
                     steer: steer.steer_id,
@@ -514,6 +516,7 @@ impl Harness for ClaudeHarness {
         if !exited {
             return false;
         }
+        self.caller = caller::ParentCalls::default();
         if !self.is_probe_slot && self.can_retry_missing_resume() {
             let mut events = Vec::new();
             // Drain final stdout lines before deciding whether to retry a missing resume.

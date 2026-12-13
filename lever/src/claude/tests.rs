@@ -500,6 +500,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
                     turn: 1,
                     session_id: new_uuid_v4(),
                     afresh: false,
+                    requested_hooks: false,
                 },
             );
         } else {

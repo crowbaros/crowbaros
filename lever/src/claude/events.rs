@@ -132,6 +132,7 @@ impl ClaudeHarness {
                 turn,
                 session_id,
                 afresh,
+                requested_hooks,
             } => {
                 if !ok {
                     if is_missing_session_text(err_msg) && self.perform_missing_resume_retry(events) {
@@ -168,9 +169,11 @@ impl ClaudeHarness {
                 self.pending_session = None;
                 self.resuming_existing = false;
                 self.session_initialized = true;
-                if !self.options.unsaved && supports_review(body["claude_code_version"].as_str()) {
-                    self.caller.open(&session_id);
-                }
+                self.caller = caller::ParentCalls::initialized(
+                    &session_id,
+                    requested_hooks,
+                    body["claude_code_version"].as_str(),
+                );
                 let (_, who) = body.get("account").map_or((false, None), parse_account_auth);
                 if who.is_some() {
                     self.signed_in_as = who;
