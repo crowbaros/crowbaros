@@ -55,3 +55,17 @@ fn index_sets_the_ice_inlay_into_the_dial() {
         ],
     );
 }
+
+#[test]
+fn lathe_turns_the_tool_marks_through_two_opposing_glints() {
+    check_study(
+        "lathe.webp",
+        &[
+            (23, 23, [20, 24, 28]),
+            (154, 103, [19, 22, 26]),
+            (179, 130, [84, 90, 94]),
+            (248, 97, [197, 197, 195]),
+            (125, 160, [202, 202, 199]),
+        ],
+    );
+}
