@@ -16481,46 +16481,67 @@ fn attached_work_can_be_stopped_when_the_parent_link_cannot_be_read() {
 
 #[test]
 fn attached_work_drops_its_queue_even_when_the_first_stop_write_fails() {
-    let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
-    let send = json!({"op":"send","thread":child,"text":"Follow up"});
-    let queued = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
-    assert_eq!(queued["reply"], "queued");
-    db.execute_batch(
-        "CREATE TRIGGER refuse_drop BEFORE UPDATE OF state ON queued WHEN NEW.state='dropped'
+    for op in ["stop", "archive"] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+        let send = json!({"op":"send","thread":child,"text":"Follow up"});
+        let queued = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        assert_eq!(queued["reply"], "queued");
+        db.execute_batch(
+            "CREATE TRIGGER refuse_drop BEFORE UPDATE OF state ON queued WHEN NEW.state='dropped'
          BEGIN SELECT RAISE(ABORT, 'full'); END;",
-    )
-    .unwrap();
-    handle.take_calls();
-    let stop = svc.handle_request(1, true, false, &json!({"op":"stop","thread":"parent"}), &mut log);
-    assert_eq!(task_cancellations(&handle), ["s-review"]);
-    assert_eq!(stop.reply.unwrap()["code"], "storage-error");
-    finish_turn(&mut svc, &handle, &mut log, &child, 1);
-    let _ = svc.on_wake(&mut log);
-    assert!((1..=250).contains(&svc.poll_timeout_ms()));
-    assert!(task_cancellations(&handle).is_empty());
-    let refused = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
-    assert_eq!(refused["code"], "storage-error");
-    db.execute_batch("DROP TRIGGER refuse_drop").unwrap();
-    let wake = svc.on_wake(&mut log);
-    assert!(
-        wake.broadcasts
-            .iter()
-            .any(|b| b.thread_id == child && b.message["event"] == "queued" && b.message["state"] == "dropped")
-    );
-    assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "stopped");
-    assert!(task_cancellations(&handle).is_empty());
-    let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
-    assert_eq!(sent["turn"], 2, "{sent}");
-    finish_turn(&mut svc, &handle, &mut log, &child, 2);
-    assert!(task_events(&mut svc, &mut log).is_empty());
-    assert_eq!(
-        db.query_row("SELECT count(*) FROM turns WHERE thread_id=?1", [&child], |r| r
-            .get::<_, i64>(0))
-            .unwrap(),
-        2
-    );
-    svc.shutdown(&mut log).unwrap();
+        )
+        .unwrap();
+        handle.take_calls();
+        let stop = svc.handle_request(1, true, false, &json!({"op":op,"thread":"parent"}), &mut log);
+        assert_eq!(task_cancellations(&handle), ["s-review"]);
+        let reply = stop.reply.unwrap();
+        assert_eq!(reply["code"], "storage-error", "{reply}");
+        if op == "archive" {
+            assert_eq!(reply["thread"], "parent");
+            assert!(
+                stop.broadcasts
+                    .iter()
+                    .any(|b| b.message["event"] == "archived" && b.message["archived"] == true)
+            );
+            db.execute_batch("ALTER TABLE tasks RENAME TO offline_tasks").unwrap();
+            let restored = svc.handle_request(
+                1,
+                true,
+                false,
+                &json!({"op":"archive","thread":"parent","archived":false}),
+                &mut log,
+            );
+            assert_eq!(restored.reply.unwrap()["archived"], false);
+            db.execute_batch("ALTER TABLE offline_tasks RENAME TO tasks").unwrap();
+        }
+        finish_turn(&mut svc, &handle, &mut log, &child, 1);
+        let _ = svc.on_wake(&mut log);
+        assert!((1..=250).contains(&svc.poll_timeout_ms()));
+        assert!(task_cancellations(&handle).is_empty());
+        let refused = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        assert_eq!(refused["code"], "storage-error");
+        db.execute_batch("DROP TRIGGER refuse_drop").unwrap();
+        let wake = svc.on_wake(&mut log);
+        assert!(
+            wake.broadcasts
+                .iter()
+                .any(|b| b.thread_id == child && b.message["event"] == "queued" && b.message["state"] == "dropped")
+        );
+        assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "stopped");
+        assert!(task_cancellations(&handle).is_empty());
+        let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+        assert_eq!(sent["turn"], 2, "{sent}");
+        finish_turn(&mut svc, &handle, &mut log, &child, 2);
+        assert!(task_events(&mut svc, &mut log).is_empty());
+        assert_eq!(
+            db.query_row("SELECT count(*) FROM turns WHERE thread_id=?1", [&child], |r| r
+                .get::<_, i64>(0))
+                .unwrap(),
+            2
+        );
+        svc.shutdown(&mut log).unwrap();
+    }
 }
 
 #[test]
