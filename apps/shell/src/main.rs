@@ -105,6 +105,9 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Osd { kind, percent, muted } => quick_settings::show_osd(model, kind, percent, muted, cx),
             Event::Quit => cx.quit(),
             Event::Snapshot(s) => {
+                if let Some(locks) = cx.try_global::<theme_catalog::LockReporter>() {
+                    locks.set(!s.connected || s.locked);
+                }
                 if drawer::reconcile_drawer_window(model, cx) {
                     refresh = true;
                 }
@@ -141,6 +144,9 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 }
             }
             Event::Lock(locked) => {
+                if let Some(locks) = cx.try_global::<theme_catalog::LockReporter>() {
+                    locks.set(locked);
+                }
                 if drawer::reconcile_drawer_window(model, cx) {
                     refresh = true;
                 }
@@ -331,6 +337,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
 }
 
 fn follow_appearance(model: Entity<Model>, appearance: theme_catalog::Watch, cx: &mut App) {
+    cx.set_global(appearance.locks.clone());
     if let Some(initial) = appearance.initial() {
         apply_appearance(&model, initial, cx);
     }
