@@ -1669,7 +1669,7 @@ fn v13_migrates_to_v14_with_session_instance_handoff_kind_subagents_and_thread_m
         .conn
         .query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, "14");
+    assert_eq!(version, schema::SCHEMA_VERSION.to_string());
 
     let active = store.thread_meta("t-active").unwrap().unwrap();
     assert_eq!(active.session_instance.as_deref(), Some("claude-code"));
@@ -2563,4 +2563,113 @@ fn a_database_whose_schema_version_cannot_be_read_is_not_opened() {
         .unwrap();
     assert_eq!(version, "fifteen");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_populated_v14_record_gains_task_history_and_reopens_twice() {
+    let dir = std::env::temp_dir().join(format!("crowbar-lever-tasks-{}", crate::sys::random_hex(8)));
+    std::fs::create_dir_all(&dir).unwrap();
+    let db = dir.join("lever.sqlite");
+    Connection::open(&db)
+        .unwrap()
+        .execute_batch(
+            "CREATE TABLE meta (key TEXT PRIMARY KEY,value TEXT NOT NULL);
+         INSERT INTO meta VALUES ('schema_version','14');
+         CREATE TABLE threads (
+             id TEXT PRIMARY KEY,title TEXT NOT NULL,cwd TEXT NOT NULL,
+             harness_instance TEXT,session_instance TEXT,harness_name TEXT,harness_session_id TEXT,
+             created_at INTEGER NOT NULL,updated_at INTEGER NOT NULL
+         );
+         CREATE TABLE turns (
+             id INTEGER PRIMARY KEY AUTOINCREMENT,
+             thread_id TEXT NOT NULL REFERENCES threads(id) ON DELETE CASCADE,
+             turn_number INTEGER NOT NULL,message TEXT NOT NULL,answer TEXT NOT NULL DEFAULT '',
+             state TEXT NOT NULL,error TEXT,created_at INTEGER NOT NULL,ended_at INTEGER,
+             UNIQUE(thread_id,turn_number)
+         );
+         INSERT INTO threads VALUES ('parent','Review','/tmp','first','first','First','session',10,14);
+         INSERT INTO turns VALUES (1,'parent',1,'Question','Original answer','done',NULL,10,14);",
+        )
+        .unwrap();
+    let store = Store::open(&db, 20).unwrap();
+    let version: String = store
+        .conn
+        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, "15");
+    assert_eq!(store.task_parent("parent").unwrap(), None);
+    assert!(store.task_history("parent", None).unwrap().tasks.is_empty());
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         VALUES ('group','parent',1,'key','hash',21);
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,error)
+         VALUES ('task','group',0,'second','two','/tmp','read-only+never','refused',21,22,'Unavailable');",
+        )
+        .unwrap();
+    store.close().unwrap();
+    for time in [30, 40] {
+        let store = Store::open(&db, time).unwrap();
+        assert_eq!(
+            store.get_thread("parent").unwrap().unwrap().turns[0].answer,
+            "Original answer"
+        );
+        assert_eq!(store.task_parent("parent").unwrap(), None);
+        let row: (String, String) = store.conn.query_row(
+            "SELECT g.delivery,t.state FROM task_groups g JOIN tasks t ON t.group_id=g.id WHERE g.parent_thread='parent'",
+            [], |r| Ok((r.get(0)?,r.get(1)?))
+        ).unwrap();
+        assert_eq!(row, ("manual".into(), "refused".into()));
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_refused_assignment_rolls_back_its_group_child_and_first_turn() {
+    let store = store_in_temp("assignment");
+    begin_thread(&store, "parent", "Review");
+    let result = store.all_or_none("give a task", || {
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+             VALUES ('group','parent',1,'key','hash',11);
+             INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('child','Check','/tmp',11,11);",
+            )
+            .unwrap();
+        store.create_turn("child", "Check", None, None, 11)?;
+        store.conn.execute_batch(
+            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
+             VALUES ('task','group',0,'second','two','/tmp','read-only+never','starting',11,'child',1);
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
+             VALUES ('other','group',0,'third','three','/tmp','read-only+never','refused',11,11);"
+        ).map_err(|e| e.to_string())
+    });
+    assert!(
+        result
+            .unwrap_err()
+            .contains("UNIQUE constraint failed: tasks.group_id, tasks.position")
+    );
+    assert!(store.thread_meta("child").unwrap().is_none());
+    for table in ["task_groups", "tasks"] {
+        assert_eq!(
+            store
+                .conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM turns", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let dir = store.path().parent().unwrap().to_owned();
+    store.close().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
 }

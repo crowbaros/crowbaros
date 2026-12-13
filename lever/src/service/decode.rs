@@ -142,6 +142,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Watch
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
+        | ClientRequest::Tasks { .. }
         | ClientRequest::ReadTurns { .. }
         | ClientRequest::ReadText { .. }
         | ClientRequest::Send { .. }
@@ -319,6 +320,16 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "resume" => ClientRequest::Resume { thread: thread(value)? },
+        "tasks" => ClientRequest::Tasks {
+            thread: thread(value)?,
+            before: match value.get("before") {
+                None | Some(Value::Null) => None,
+                Some(v) => match v.as_i64() {
+                    Some(n) if n > 0 => Some(n as u64),
+                    _ => return refused("Expected a positive task history cursor."),
+                },
+            },
+        },
         "read-turns" => {
             let thread = thread(value)?;
             let Some(before) = value.get("before").and_then(Value::as_u64) else {
@@ -892,6 +903,14 @@ mod tests {
                 archived: false,
             },
             ClientRequest::Resume { thread: thread() },
+            ClientRequest::Tasks {
+                thread: thread(),
+                before: None,
+            },
+            ClientRequest::Tasks {
+                thread: thread(),
+                before: Some(3),
+            },
             ClientRequest::ReadTurns {
                 thread: thread(),
                 before: 7,
@@ -1240,6 +1259,8 @@ mod tests {
             json!({"op":"read-text","thread":"t-1","turn":1,"text":"later-text"}),
             json!({"op":"read-text","thread":"t-1","text":"answer"}),
             json!({"op":"read-text","thread":"t-1","turn":1,"text":"answer","offset":-1}),
+            json!({"op":"tasks","thread":"t-1","before":0}),
+            json!({"op":"tasks","thread":"t-1","before":"3"}),
             json!({"op":"read-turns","thread":"t-1"}),
         ] {
             assert!(request(frame["op"].as_str().unwrap(), &frame).is_err(), "{frame}");

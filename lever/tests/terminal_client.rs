@@ -793,6 +793,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let ops_ref = sent_ops.clone();
     let reply_status = find_reply("status");
     let reply_models = find_reply("models");
+    let reply_tasks = find_reply("tasks");
     let reply_targets = find_reply("review-targets");
     let reply_free_models = find_reply("free-models");
     let reply_model_set = find_reply("model-set");
@@ -831,7 +832,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..29 {
+        for turn_case in 0..30 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -953,6 +954,10 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     write_framed(&mut stream, &reply_sent);
                     write_framed(&mut stream, &ev_text);
                     write_framed(&mut stream, &ev_closed);
+                }
+                (29, "tasks") => {
+                    assert_eq!(req, json!({"op":"tasks","thread":"t-01a2b3c4d5e6"}));
+                    write_framed(&mut stream, &reply_tasks);
                 }
                 (28, "review-targets") => {
                     assert_eq!(req, json!({"op":"review-targets","thread":"t-01a2b3c4d5e6"}));
@@ -1137,8 +1142,89 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         assert!(targets.out.contains(part), "{targets:?}");
     }
 
+    let tasks = lab.run(&["tasks", "t-01a2b3c4d5e6"], "");
+    assert_eq!(tasks.status, 0, "{tasks:?}");
+    for part in [
+        "group-a",
+        "turn 1",
+        "task-a",
+        "work/one",
+        "high",
+        "done",
+        "t-abcdef012345",
+    ] {
+        assert!(tasks.out.contains(part), "{tasks:?}");
+    }
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
+}
+
+#[test]
+fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
+    let lab = Lab::with_script(json!({"turns":[{"steps":[{"kind":"text","text":"ready"}]}]}));
+    assert_eq!(lab.run(&["hello"], "").status, 0);
+    let parent = only_thread(&lab);
+    let before = lab.rpc_messages();
+    let tasks = |thread: &str| lab.run(&["tasks", thread], "");
+    assert_eq!(tasks(&parent).out, "No tasks for this thread.\n");
+    assert_eq!(tasks("absent").status, 1);
+    let mut db = rusqlite::Connection::open(lab.state().join("lever.sqlite")).unwrap();
+    db.execute_batch("PRAGMA foreign_keys=ON;").unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute_batch(
+        "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('child','Check','/tmp',2,4);
+         INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
+         VALUES ('child',1,'Private brief','Private answer','done',2,3),
+                ('child',2,'Other question','Other answer','done',4,5);",
+    )
+    .unwrap();
+    for i in 1..=18 {
+        tx.execute(
+            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+             VALUES (?1,?2,1,?1,'hash',1)",
+            [&format!("group-{i:02}"), &parent],
+        )
+        .unwrap();
+        tx.execute(
+            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,error,created_at,ended_at)
+             VALUES (?1,?2,1,'second','two','/tmp','read-only+never','refused','Unavailable',2,2)",
+            [format!("task-{i:02}"), format!("group-{i:02}")],
+        )
+        .unwrap();
+    }
+    tx.execute_batch(
+        "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,ended_at,child_thread,child_turn)
+         VALUES ('first-task','group-03',0,'first','one','high','/tmp','read-only+never','done',2,3,'child',1);"
+    ).unwrap();
+    tx.execute(
+        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         VALUES ('empty',?1,1,'empty','hash',2)",
+        [&parent],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let result = tasks(&parent);
+    assert_eq!(result.status, 0, "{result:?}");
+    let groups: Vec<_> = result.out.lines().filter_map(|l| l.strip_prefix("group-")).collect();
+    assert_eq!(
+        groups,
+        (1..=18).rev().map(|i| format!("{i:02} · turn 1")).collect::<Vec<_>>()
+    );
+    let work = result.out.split("group-03").nth(1).unwrap();
+    assert!(work.find("first-task").unwrap() < work.find("task-03").unwrap());
+    assert!(work.contains("one · high · done · child turn 1"));
+    assert_eq!(result.out.matches("Unavailable").count(), 18);
+    assert!(!result.out.contains("Private"));
+    let origin = tasks("child");
+    assert_eq!(origin.out, format!("first-task from {parent} · turn 1 · group-03\n"));
+    db.execute("DELETE FROM threads WHERE id='child'", []).unwrap();
+    let removed = tasks(&parent);
+    assert!(
+        removed
+            .out
+            .contains("first-task  first · one · high · done · child unavailable")
+    );
+    assert_eq!(lab.rpc_messages(), before);
 }
 
 #[test]

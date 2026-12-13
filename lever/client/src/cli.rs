@@ -35,6 +35,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent harnesses reset ID       reset a built-in harness instance
        crowbar-agent modes [--harness ID]     list access choices for this folder
        crowbar-agent models [--harness ID]    list the Models a harness offers
+       crowbar-agent tasks THREAD             show delegated work for a thread
        crowbar-agent reviewers THREAD [--harness ID]
                                               check review choices for a thread
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
@@ -128,6 +129,9 @@ pub(crate) enum Command {
     },
     Models {
         instance: Option<String>,
+    },
+    Tasks {
+        thread: String,
     },
     Reviewers {
         thread: String,
@@ -378,6 +382,14 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
             } else {
                 Command::Models { instance }
             });
+        }
+        if first == "tasks" {
+            return match &args[1..] {
+                [thread] if !thread.trim().is_empty() && !thread.starts_with('-') => {
+                    Ok(Command::Tasks { thread: thread.clone() })
+                }
+                _ => Err("Use tasks THREAD.".into()),
+            };
         }
         if first == "reviewers" {
             let valid = |s: &str| !s.trim().is_empty() && !s.starts_with('-');
@@ -1269,6 +1281,9 @@ mod tests {
     fn a_command_line_that_asks_for_nothing_the_client_does_is_refused() {
         for line in [
             &["--resume"][..],
+            &["tasks"][..],
+            &["tasks", " "][..],
+            &["tasks", "thread", "other"][..],
             &["reviewers", "--harness"][..],
             &["reviewers", "thread", "--harness", " "][..],
             &["reviewers", "thread", "extra"][..],

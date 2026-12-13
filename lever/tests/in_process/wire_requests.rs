@@ -38,6 +38,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::Watch
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
+        | ClientRequest::Tasks { .. }
         | ClientRequest::ReadTurns { .. }
         | ClientRequest::ReadText { .. }
         | ClientRequest::Send { .. }
@@ -114,6 +115,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             archived: false,
         },
         ClientRequest::Resume { thread: thread() },
+        ClientRequest::Tasks {
+            thread: thread(),
+            before: None,
+        },
         ClientRequest::ReadTurns {
             thread: thread(),
             before: 2,

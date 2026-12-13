@@ -17,7 +17,9 @@ use crate::store::{
     SameSessionTarget, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadMeta, ThreadMoveRecord,
     ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
-use crowbar_protocol::lever::{Event as WireEvent, NoteWire, QueuedState, RequestState, SubagentState, TurnState};
+use crowbar_protocol::lever::{
+    Event as WireEvent, NoteWire, QueuedState, RequestState, SubagentState, TaskHistory, TurnState,
+};
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
@@ -303,6 +305,13 @@ impl<'a> Recorded<'a> {
     /// session it had before.
     pub(super) fn holds_old_session(&self, thread_id: &str) -> bool {
         self.turns.session_reset_pending(thread_id)
+    }
+
+    pub(super) fn task_history(&self, thread: &str, before: Option<u64>) -> Result<Option<TaskHistory>, String> {
+        if self.meta(thread)?.is_none() {
+            return Ok(None);
+        }
+        self.store.task_history(thread, before).map(Some)
     }
 
     /// What the store holds about a thread apart from its turns.

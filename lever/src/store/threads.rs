@@ -5,7 +5,10 @@ use super::records::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
 use crate::settings::OPENCODE_INSTANCE_ID;
 use crate::sys;
-use crowbar_protocol::lever::{ActState, HarnessKind, SubagentState, ThreadState, TurnOrigin, TurnState};
+use crowbar_protocol::lever::{
+    ActState, HarnessKind, SubagentState, TaskChild, TaskHistory, TaskParent, TaskState, TaskSummary, ThreadState,
+    TurnOrigin, TurnState,
+};
 use rusqlite::{OptionalExtension, params, params_from_iter, types::Value as SqlValue};
 use std::collections::{HashMap, HashSet};
 use std::fmt::Write as _;
@@ -92,7 +95,97 @@ fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
     place as u64
 }
 
+fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
+    let child = match r.get::<_, Option<String>>(9)? {
+        Some(thread) => Some(TaskChild {
+            thread,
+            turn: r.get::<_, i64>(10)? as u64,
+        }),
+        None => None,
+    };
+    Ok(TaskSummary {
+        group: r.get(1)?,
+        turn: r.get::<_, i64>(2)? as u64,
+        id: r.get(3)?,
+        position: r.get::<_, i64>(4)? as u64,
+        state: TaskState::from(r.get::<_, String>(5)?),
+        instance: r.get(6)?,
+        model: r.get(7)?,
+        effort: r.get(8)?,
+        child,
+        started: r.get(11)?,
+        ended: r.get(12)?,
+        error: r.get(13)?,
+    })
+}
+
 impl Store {
+    pub(crate) fn task_parent(&self, thread: &str) -> Result<Option<TaskParent>, String> {
+        self.conn
+            .query_row(
+                "SELECT g.parent_thread, g.parent_turn, g.id, t.id
+             FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE t.child_thread=?1",
+                [thread],
+                |r| {
+                    Ok(TaskParent {
+                        thread: r.get(0)?,
+                        turn: r.get::<_, i64>(1)? as u64,
+                        group: r.get(2)?,
+                        task: r.get(3)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("could not read the task's parent: {e}"))
+    }
+
+    pub(crate) fn task_history(&self, thread: &str, before: Option<u64>) -> Result<TaskHistory, String> {
+        const GROUPS: i64 = 16;
+        let parent = self.task_parent(thread)?;
+        let failed = |e| format!("could not read task history: {e}");
+        let mut stmt = self
+            .conn
+            .prepare(
+                "SELECT g.seq,g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
+                    t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512)
+             FROM (SELECT seq,id,parent_turn FROM task_groups
+                   WHERE parent_thread=?1 AND seq < ?2
+                     AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
+                   ORDER BY seq DESC LIMIT ?3) g
+             JOIN tasks t ON t.group_id=g.id
+             ORDER BY g.seq DESC,t.position",
+            )
+            .map_err(failed)?;
+        let mut rows = stmt
+            .query(params![
+                thread,
+                before.and_then(|n| i64::try_from(n).ok()).unwrap_or(i64::MAX),
+                GROUPS + 1
+            ])
+            .map_err(failed)?;
+        let mut page = TaskHistory {
+            thread: thread.into(),
+            parent,
+            tasks: vec![],
+            before: None,
+        };
+        let mut groups = 0;
+        let mut last = None;
+        while let Some(row) = rows.next().map_err(failed)? {
+            let seq = row.get::<_, i64>(0).map_err(failed)? as u64;
+            if last != Some(seq) {
+                if groups == GROUPS {
+                    page.before = last;
+                    break;
+                }
+                groups += 1;
+                last = Some(seq);
+            }
+            page.tasks.push(task_summary(row).map_err(failed)?);
+        }
+        Ok(page)
+    }
+
     pub fn thread_meta(&self, thread_id: &str) -> Result<Option<ThreadMeta>, String> {
         struct MetaRow {
             cwd: String,

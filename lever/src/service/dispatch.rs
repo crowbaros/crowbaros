@@ -278,6 +278,7 @@ impl Service {
             ClientRequest::EndWait { wait } => self.handle_end_wait(&wait, log),
             ClientRequest::Unqueue { thread, queued } => self.handle_unqueue(&thread, &queued, log),
             ClientRequest::Resume { thread } => self.handle_resume(peer_id, &thread, log),
+            ClientRequest::Tasks { thread, before } => self.handle_tasks(&thread, before),
             ClientRequest::ReadTurns { thread, before } => self.handle_read_turns(&thread, before),
             ClientRequest::ReadText {
                 thread,

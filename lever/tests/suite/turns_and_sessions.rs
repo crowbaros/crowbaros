@@ -712,6 +712,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "read-turns",
                 "resume",
                 "review-targets",
+                "tasks",
                 "send",
                 "set-default-mode",
                 "set-effort",
@@ -751,6 +752,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "queued",
                 "resumed",
                 "review-targets",
+                "tasks",
                 "sent",
                 "status",
                 "steered",
@@ -1102,6 +1104,10 @@ fn lever_speaks_every_message_documented_in_readme() {
     }
     write_frame(&mut peer, &json!({ "op": "resume", "thread": thread_id })).unwrap();
     while !seen_replies.contains_key("resumed") {
+        record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
+    }
+    write_frame(&mut peer, &json!({"op":"tasks","thread":thread_id})).unwrap();
+    while !seen_replies.contains_key("tasks") {
         record(read_frame(&mut peer).unwrap(), &mut seen_replies, &mut seen_events);
     }
     write_frame(&mut peer, &json!({"op":"review-targets","thread":thread_id})).unwrap();
