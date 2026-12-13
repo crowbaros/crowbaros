@@ -72,7 +72,7 @@ pub const fn studio_neutral_colors() -> ThemeColors {
         accent: 0xe5e5e5,
         on_accent: 0x111111,
         focus: 0xe5e5e5,
-        danger: 0xeb858d,
+        danger: 0xef9fa5,
         warning: 0xe5c07b,
         success: 0x98c379,
         ansi: [
@@ -99,7 +99,7 @@ pub fn nullkeel_dark() -> Theme {
             accent: 0x49d7e8,
             on_accent: 0x080d12,
             focus: 0x79eafa,
-            danger: 0xff8f94,
+            danger: 0xff9599,
             warning: 0xf2c97d,
             success: 0x7fd4a6,
             ansi: [
@@ -136,7 +136,7 @@ pub fn nullkeel_light() -> Theme {
             focus: 0x003c48,
             danger: 0xa42436,
             warning: 0x754600,
-            success: 0x176c45,
+            success: 0x166742,
             ansi: [
                 0x080d12, 0xa42436, 0x176c45, 0x754600, 0x1d5fa3, 0x7c3fa3, 0x086a78, 0x5a6e7c, 0x3e515d, 0xc23640,
                 0x1e7a52, 0x925e0b, 0x286eb3, 0x894ab1, 0x077686, 0x17212b,
@@ -203,7 +203,7 @@ pub fn nullkeel_paper() -> Theme {
             focus: 0x173b39,
             danger: 0x982f32,
             warning: 0x6c450a,
-            success: 0x376437,
+            success: 0x345f34,
             ansi: [
                 0x172322, 0x982f32, 0x376437, 0x6c450a, 0x264f78, 0x753c64, 0x14645f, 0x575e56, 0x465957, 0xb53539,
                 0x41734c, 0x916019, 0x356693, 0x914b7c, 0x14716d, 0x2f3832,
@@ -265,7 +265,7 @@ pub fn warm_paper() -> Theme {
             focus: 0x243934,
             danger: 0x9b2d29,
             warning: 0x724204,
-            success: 0x2f7048,
+            success: 0x285f3d,
             ansi: [
                 0x211f1c, 0x9b2d29, 0x2f7048, 0x724204, 0x2d5b85, 0x7c4678, 0x2b6e75, 0x6b6458, 0x585246, 0xb53932,
                 0x31784d, 0x905a11, 0x3d72a3, 0x965891, 0x31777d, 0x312d27,

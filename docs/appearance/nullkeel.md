@@ -51,6 +51,14 @@ grounds the black slots use readable grays. Foot and Ghostty use the line
 color for selection and adjust the selected ink to at least 4.5:1. This
 leaves normal text and the saved palette intact.
 
+Selected rows tint all three surfaces with the focus color. To keep
+status labels and strings readable there, Dark uses a lighter red and
+Light, Paper and Warm Paper use deeper greens. Studio Mode uses a pale
+red for errors and destructive actions. The [contrast test](../../libs/crowbar-theme/tests/collection.rs)
+checks text at 4.5:1 or better on each selection, on the focused Delete
+button and on hovered destructive menu items. The terminal slots keep
+their own inks.
+
 ## Offline assets and terms
 
 | PNG | Dimensions | Bytes | Source |
