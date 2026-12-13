@@ -70,15 +70,20 @@ links none of what is here (`xtask` checks it,
   catalog source. Readers can ignore both and use the same bounded pixels.
   A [desktop trial](../../base/launcher/README.md#desktop-previews)
   adds `trial_sequence` to the snapshot and supplies the displayed
-  design and picture. `TrialCommand` selects the preview, current, apply
-  or cancel operation. `ONE_SHOT_TRIAL` and `CONNECTED_TRIAL` bound the
+  design and picture. The shell's `browse_themes` and `theme_thumbnail`
+  return a bounded `ThemeGuide` and `ThemePicture`. `favorite_theme`
+  verifies the displayed design. `TrialCommand` supports preview, current,
+  apply and cancel. The shell's connected `browse` adds a `TrialReview`
+  to check the staged choice. `customize_theme` invites Studio Settings
+  to send `accept` on the person's socket and receive a `TrialDraft`.
+  `ONE_SHOT_TRIAL` and `CONNECTED_TRIAL` bound the
   lifetime. A native palette watch streams `Reply<TrialPalette<Active>>`
   lines up to 8 KiB with a sequence and a required nullable palette.
   The shell's `reset_appearance` request takes no arguments.
   `Themes.active_in_catalog` records whether the displayed design matches
-  its catalog entry. The switcher's `set_background` request supplies its
+  its catalog entry. The direct `set_background` request supplies its
   ID and a filename. To release a pin, `follow_theme_wallpaper` supplies
-  the displayed theme ID and `wallpaper_revision` from the picture header.
+  the displayed theme ID, `appearance_revision` and `wallpaper_revision`.
   After `reset_appearance`, `apply_theme`, `set_background`,
   `follow_theme_wallpaper` or `cycle_background`, `ThemeApplied` carries
   the committed ID and revision. Its optional `notice` names any app that needs

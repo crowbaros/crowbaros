@@ -80,6 +80,30 @@ trial. It uses the [appearance actions](../../libs/crowbar-actions/README.md#des
 and returns the saved revision and application report. The switcher's
 direct writes cannot silently replace another person's active trial.
 
+The shell asks [the catalog](src/person_state/browse.rs) for
+`browse_themes` and requests individual pictures with `theme_thumbnail`.
+The first reply lists up to 128 designs with their fingerprints,
+remembered backgrounds, favorites and recent ranks. A thumbnail reply
+carries at most 384 × 216 RGBA pixels in base64, the design fingerprint
+and a digest of the source bytes. Each reply fits in 512 KiB and omits
+paths. `favorite_theme` checks the fingerprint and changes the private
+list without publishing a desktop revision.
+
+Only the shell can issue the `browse` trial command. It names the reviewed
+design, base revision, optional picture digest and whether the change
+affects only the saved design's wallpaper. A disconnected request cannot
+reserve a new preview. The launcher checks the selection before showing
+it and again when applying it. Browsing preserves a pinned picture.
+
+For **Customize**, the shell sends `customize_theme` with its connected
+trial ID. The launcher opens the system Studio Settings desktop entry
+with a single-use `CROWBAR_THEME_INVITATION` in the launch environment.
+The [invitation](src/trials/handoff.rs) expires within eight seconds.
+A person’s editor sends `accept` with the invitation and saved revision
+on its own connection. The staged choice stays visible under a fresh
+ID and sequence. The original deadline still applies. An unclaimed
+invitation leaves the shell in control.
+
 The [session](src/trials/mod.rs) starts locked. The shell sends
 `{"locked":false}` on its open `watch_appearance` connection when
 Fulcrum reports an unlocked desktop. A lock or a lost shell connection
@@ -153,8 +177,8 @@ the picture. A stale button cannot replace a pinned photo. While pinned,
 `cycle_background` also refuses to replace it. `follow_theme_wallpaper`
 requires `id`, `appearance_revision` and `wallpaper_revision` from the
 displayed snapshot. A stale request fails even if two designs share an
-ID and carry the same pin. Only `apply_theme` selects a different
-catalog design.
+ID and carry the same pin. The direct `apply_theme` request and the
+trial's `apply` command can select another design.
 
 The optional `shipped_backgrounds`
 lists the active theme's background names that resolve to the artwork the

@@ -913,23 +913,48 @@ The adapted GPUI input example and our GPUI patches retain Apache-2.0 terms.
 Brand origins remain in [assets/README.md](assets/README.md). No source, font,
 license, asset, or Cargo lockfile was removed with the RPM recipe.
 
-The top-bar palette button opens the Quick Theme Switcher: installed themes
-with swatches, the active theme’s backgrounds, Next background, and Create
-theme… . Escape or a click outside dismisses it; Tab and Enter operate its
-controls. Theme metadata and bounded wallpaper pixels come from Base’s
-launcher as the person, without granting the shell access to their home.
-The active mark and background controls require a matching catalog
-design. A personal copy of Dark stays available as a separate choice
-after recovery. A background button can change only the picture.
-With a personal or unverified picture pinned, **Follow theme wallpaper**
-takes the place of the background buttons. It returns to the theme's own
-picture. The launcher checks the saved appearance revision, theme ID
-and picture revision shown by the switcher before releasing the pin.
+## Quick Theme Switcher
 
-Scroll to **Ember** for the dark palette and Open Vein, or **Ember
-Daylight** for Ash Isle. The choice takes effect without a separate Save.
-Choose **Next background** to cycle through all five studies. If Studio
-Mode is on, turn it off in Studio Settings to see the colors and picture.
+Open the palette button in the bar or press **Super+Shift+T**. Use
+**Super+Shift+B** to start on the wallpaper row and **Super+Shift+A** to
+open Appearance in Studio Settings. Fulcrum reserves Super+W for closing
+the focused window, with or without Shift.
+
+| In the switcher | What happens |
+| --- | --- |
+| Left or Right, Home or End | Try a choice in the current row |
+| Down or Up | Move between the theme and wallpaper rows |
+| Type or Ctrl+F | Search by name or catalog ID. Enter tries the result |
+| Ctrl+1, Ctrl+2, Ctrl+3 | Show all themes, favorites or recent choices |
+| Ctrl+D | Add or remove a favorite |
+| Ctrl+L | Clear the search and filters |
+| Enter on a displayed preview or **Keep** | Save that preview once |
+| Ctrl+E or **Customize** | Open Appearance with the current preview as a draft |
+| Escape or a click outside | Drop the preview and return to your work |
+
+The dashed outline marks keyboard focus. Tab moves it without trying a
+choice. A search with no matches leaves the current preview in place.
+**Create theme…** opens Theme Studio. For example, try **Ember**, then
+press Down and Right to browse its five studies. Studio Mode keeps the
+desktop neutral. **See theme defaults** shows the author's colors and
+first wallpaper in the cards without releasing a pin or changing the
+desktop.
+
+The shell, window frames and participating apps follow a
+[connected preview](../../base/launcher/README.md#desktop-previews).
+Terminals and GTK apps wait for a save and may need reopening. A lock,
+dismissal or expiry brings back the latest saved desktop. When the
+saved design matches the catalog, choosing one of its wallpapers
+changes only the picture. A pinned picture stays visible across themes.
+**Follow theme wallpaper** checks the saved revision, design ID and
+picture revision before releasing the pin.
+
+The launcher supplies catalog details and bounded pixels without giving
+the shell access to the person's home. The switcher requests one
+thumbnail at a time for up to three visible themes and three wallpapers.
+It can reuse the desktop's decoded picture. Old replies cannot replace
+a newer choice.
+
 See [the installed originals](../../libs/crowbar-theme/README.md#installed-originals)
 for the other families and their starting backgrounds.
 

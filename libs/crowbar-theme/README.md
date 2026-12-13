@@ -17,10 +17,18 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 
 ## Installed originals
 
-The shell's top-bar palette button opens the Quick Theme Switcher.
-Pick a name to apply its palette and first wallpaper together. Picking
-the active entry again keeps the current picture. Each entry offers five
-backgrounds. Studio Mode keeps the choice behind its neutral canvas.
+The shell's [Quick Theme Switcher](../../apps/shell/README.md#quick-theme-switcher)
+previews each design with its remembered wallpaper, initially the first
+of five. A pinned picture stays across designs. Enter saves the displayed
+choice. Studio Mode keeps the choice behind its neutral canvas.
+
+[Theme favorites](src/store/revisions/favorites.rs) live in the private
+`theme-favorites.json` file beside the appearance directory. The store
+keeps up to 128 unique pairs of catalog ID and personal or installed
+origin, newest first. It checks the catalog entry under the appearance
+lock and replaces the file atomically. A favorite creates no appearance
+revision or history entry. A personal copy and a built-in design with
+the same ID have independent stars.
 
 | Default entry | First wallpaper | Other entry | First wallpaper |
 | --- | --- | --- | --- |
