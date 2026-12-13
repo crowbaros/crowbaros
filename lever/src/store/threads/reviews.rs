@@ -10,10 +10,24 @@ use std::collections::HashSet;
 
 fn request_hash(request: &ReviewGroup) -> String {
     let mut hash = Sha256::new();
+    let named = request.purpose.is_some() || request.assignments.iter().any(|a| a.purpose.is_some());
+    if named {
+        hash.update(b"review purposes");
+    }
+    let mut field = |value: &str| {
+        hash.update((value.len() as u64).to_le_bytes());
+        hash.update(value);
+    };
     for choice in &request.assignments {
-        for field in [&choice.instance, &choice.model, &choice.effort, &choice.brief] {
-            hash.update((field.len() as u64).to_le_bytes());
-            hash.update(field);
+        field(&choice.instance);
+        field(&choice.model);
+        field(&choice.effort);
+        field(&choice.brief);
+    }
+    if named {
+        field(request.purpose.as_deref().unwrap_or_default());
+        for choice in &request.assignments {
+            field(choice.purpose.as_deref().unwrap_or_default());
         }
     }
     format!("{:x}", hash.finalize())
@@ -138,8 +152,9 @@ impl Store {
             }
             self.conn
                 .execute(
-                    "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
-                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6
+                    "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,
+                                           created_at,purpose)
+                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7
                  FROM threads WHERE id=?2 AND archived=0",
                     params![
                         group,
@@ -147,7 +162,8 @@ impl Store {
                         request.turn as i64,
                         request.key,
                         request_hash(request),
-                        now
+                        now,
+                        request.purpose
                     ],
                 )
                 .map_err(|e| format!("could not save the review group: {e}"))?;
@@ -156,8 +172,9 @@ impl Store {
                 let id = format!("task-{}", sys::random_hex(12));
                 let (state, child, turn, ended, error) = match plan {
                     ReviewPlan::Launch { child, name } => {
+                        let title = choice.purpose.clone().unwrap_or_else(|| format!("Review with {name}"));
                         let thread = NewThread {
-                            title: &format!("Review with {name}"),
+                            title: &title,
                             cwd,
                             harness_instance: Some(&choice.instance),
                             harness_name: Some(name),
@@ -174,8 +191,8 @@ impl Store {
                 self.conn
                     .execute(
                         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,
-                                        child_thread,child_turn,ended_at,error)
-                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14)",
+                                        child_thread,child_turn,ended_at,error,purpose)
+                     VALUES (?1,?2,?3,?4,?5,?6,?7,?8,?9,?10,?11,?12,?13,?14,?15)",
                         params![
                             id,
                             group,
@@ -190,7 +207,8 @@ impl Store {
                             child,
                             turn,
                             ended,
-                            error
+                            error,
+                            choice.purpose
                         ],
                     )
                     .map_err(|e| format!("could not save the review task: {e}"))?;
@@ -240,7 +258,7 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.parent_thread,{TASK_COLUMNS},
-                    CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?3) END
+                    CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?3) END AS excerpt
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
              LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
              WHERE g.parent_thread=?2 AND ((g.id=?1 AND g.delivery='ready')
@@ -250,7 +268,7 @@ impl Store {
             .map_err(failed)?;
         statement
             .query_map(params![group, parent, LIMIT as i64 + 1, task], |row| {
-                let bytes = row.get::<_, Option<Vec<u8>>>(14)?;
+                let bytes = row.get::<_, Option<Vec<u8>>>("excerpt")?;
                 let truncated = bytes.as_ref().is_some_and(|b| b.len() > LIMIT);
                 let answer = bytes.map(|bytes| {
                     let text = String::from_utf8_lossy(&bytes);

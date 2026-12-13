@@ -310,6 +310,23 @@ const INSTANCE_OR_NULL: &str = "Expected instance to be a non-empty string or nu
 
 pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), RequestOutcome> {
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
+    let max = crowbar_protocol::lever::MAX_REVIEW_PURPOSE_CHARS;
+    for purpose in review
+        .purpose
+        .iter()
+        .chain(review.assignments.iter().filter_map(|a| a.purpose.as_ref()))
+    {
+        if purpose.is_empty()
+            || purpose.chars().count() > max
+            || purpose.contains(['\u{2028}', '\u{2029}'])
+            || crowbar_protocol::notifications::clean_text(purpose, max, false) != *purpose
+        {
+            return Err(error_outcome(
+                ErrorCode::InvalidRequest,
+                &format!("Use a single line of up to {max} characters for the review purpose."),
+            ));
+        }
+    }
     if !(1..=i64::MAX as u64).contains(&review.turn)
         || !valid(&review.thread, 128)
         || !valid(&review.key, 128)

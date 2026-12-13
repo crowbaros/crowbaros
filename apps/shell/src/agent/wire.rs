@@ -194,6 +194,11 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             finished: false,
         }),
         WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(resumed))),
+        WireReply::Turns(page) => Some(AgentEvent::EarlierTurns {
+            thread: page.thread,
+            turns: page.turns.into_iter().map(turn_from_wire).collect(),
+            more: page.more,
+        }),
         WireReply::Sent { thread, turn } => Some(AgentEvent::Sent { thread, turn }),
         WireReply::Steered { thread, turn } => Some(AgentEvent::SteerTaken { thread, turn }),
         WireReply::Queued { thread, turn, .. } => Some(AgentEvent::QueueTaken { thread, turn }),
@@ -253,7 +258,6 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         | WireReply::InstanceRevision { .. }
         | WireReply::NewThread { .. }
         | WireReply::LastPick { .. }
-        | WireReply::Turns(_)
         | WireReply::Text(_)
         | WireReply::Unknown => None,
     }

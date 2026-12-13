@@ -27,6 +27,10 @@ pub struct TaskChild {
 pub struct TaskSummary {
     pub id: String,
     pub group: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group_purpose: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub purpose: Option<String>,
     pub turn: u64,
     pub position: u64,
     pub state: TaskState,

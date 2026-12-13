@@ -384,6 +384,9 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
         let mut group = None;
         for task in &page.tasks {
             if group != Some(&task.group) {
+                if let Some(purpose) = &task.group_purpose {
+                    print!("{} · ", plain(purpose));
+                }
                 println!("{} · turn {}", plain(&task.group), task.turn);
                 group = Some(&task.group);
             }

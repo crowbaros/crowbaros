@@ -167,6 +167,8 @@ pub(crate) fn is_review_tool(tool: &str) -> bool {
 
 pub(crate) fn review_tool_definitions() -> Vec<Value> {
     let name = json!({"type":"string","minLength":1});
+    let purpose = json!({"type":"string","minLength":1,"maxLength":crowbar_protocol::lever::MAX_REVIEW_PURPOSE_CHARS,
+        "description":"Short public label for the drawer. Name the work. Keep private context in the brief."});
     let task = json!({
         "type":"object", "properties":{"task":name}, "required":["task"], "additionalProperties":false
     });
@@ -184,10 +186,11 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
             "description":"Give one to three independent read-only reviews in this thread’s folder. Submit them together in the order you want the results. A group receipt lists tasks and refusals in that order. Include the revision and necessary context in the brief. Reuse the same key only for an identical retry in this turn. A receipt records acceptance. Finish your turn when ready. Lever returns the result automatically, so do not poll.",
             "inputSchema":{"type":"object","properties":{
                 "key":{"type":"string","minLength":1,"maxLength":128},
+                "purpose":purpose,
                 "assignments":{
                     "type":"array","minItems":1,"maxItems":crowbar_protocol::lever::MAX_ACTIVE_REVIEWS,
                     "items":{
-                        "type":"object","properties":{"instance":name,"model":name,"effort":name,"brief":name},
+                        "type":"object","properties":{"instance":name,"model":name,"effort":name,"brief":name,"purpose":purpose},
                         "required":["instance","model","effort","brief"],"additionalProperties":false
                     }
                 }

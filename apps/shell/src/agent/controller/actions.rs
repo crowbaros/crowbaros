@@ -15,6 +15,7 @@ impl AgentController {
                 | ThreadAction::Acts(_)
                 | ThreadAction::Subagent(_)
                 | ThreadAction::Subagents(_)
+                | ThreadAction::ReviewGroup { .. }
                 | ThreadAction::Waits
                 | ThreadAction::HeaderMenu
                 | ThreadAction::SignIn
@@ -378,6 +379,21 @@ impl AgentController {
             ThreadAction::Acts(turn) => self.unfolded.toggle_acts(turn),
             ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
             ThreadAction::Subagents(turn) => self.unfolded.toggle_subagent_group(turn),
+            ThreadAction::ReviewGroup { group, open } => {
+                self.unfolded.review_groups.insert(group, open);
+            }
+            ThreadAction::EarlierTurns => {
+                let (Some(thread), Some(before)) = (self.state.thread(), self.state.earlier_before()) else {
+                    return false;
+                };
+                if !self.state.connected() {
+                    return false;
+                }
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::EarlierTurns {
+                    thread: thread.to_owned(),
+                    before,
+                }));
+            }
             ThreadAction::Waits => self.unfolded.waits_folded = !self.unfolded.waits_folded,
             ThreadAction::HeaderMenu => self.unfolded.header_menu = !was_header_menu,
             ThreadAction::SignIn => {

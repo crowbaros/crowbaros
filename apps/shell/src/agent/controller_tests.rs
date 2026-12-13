@@ -8185,3 +8185,47 @@ fn stop_reaches_attached_work_without_making_an_idle_parent_busy() {
     ctrl.handle_event(list("parent", false, false));
     assert!(!ctrl.state().can_stop());
 }
+
+#[test]
+fn opening_an_earlier_review_page_and_toggling_a_group_leave_the_composer_alone() {
+    use super::wire::parse_agent_event;
+    use serde_json::json;
+    let mut ctrl = connected_controller();
+    let resumed = || {
+        parse_agent_event(&json!({
+            "reply":"resumed","thread":"parent","more":true,"turns":[{"turn":9,"message":"More"}]
+        }))
+        .unwrap()
+    };
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+    ctrl.handle_event(resumed());
+    ctrl.handle_intent(AgentIntent::DraftChanged("Check the tests too".into()));
+    assert_eq!(ctrl.draft_for("parent"), Some("Check the tests too"));
+    let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::EarlierTurns));
+    assert!(has_command(
+        &effects,
+        |cmd| matches!(cmd,AgentCommand::EarlierTurns{thread,before} if thread=="parent" && *before==9)
+    ));
+    let toggle = |open| {
+        AgentIntent::Action(ThreadAction::ReviewGroup {
+            group: "group".into(),
+            open,
+        })
+    };
+    ctrl.handle_intent(toggle(true));
+    let snapshot = ctrl.render_snapshot();
+    assert_eq!(snapshot.review_groups.get("group"), Some(&true));
+    assert_eq!(snapshot.draft, "Check the tests too");
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+    ctrl.handle_event(
+        parse_agent_event(&json!({"reply":"resumed","thread":"child","turns":[{"turn":1,"message":"Check"}]})).unwrap(),
+    );
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+    ctrl.handle_event(resumed());
+    let snapshot = ctrl.render_snapshot();
+    assert_eq!(snapshot.review_groups.get("group"), Some(&true));
+    assert_eq!(snapshot.draft, "Check the tests too");
+    ctrl.handle_intent(toggle(false));
+    assert_eq!(ctrl.render_snapshot().review_groups.get("group"), Some(&false));
+}

@@ -3081,7 +3081,7 @@ fn list_is_one_list_newest_first_and_hides_archived_work_without_losing_the_mark
         true,
     );
     assert_eq!(
-        s.listed().map(|t| t.thread.as_str()).collect::<Vec<_>>(),
+        s.listed(false).map(|t| t.thread.as_str()).collect::<Vec<_>>(),
         vec!["new", "middle", "old"]
     );
     assert_eq!(s.mark(), Mark::Working);
@@ -7183,7 +7183,7 @@ fn task_rows_replay_once_on_their_own_turn_and_follow_the_record_on_reconnect() 
     assert!(!state.working());
     assert!(state.elapsed_time_running());
     state.apply(event("parent", &task("early", 3, 0, "working")), true);
-    assert_eq!(state.earlier_tasks().map(|t| t.turn).collect::<Vec<_>>(), [3, 5]);
+    assert_eq!(state.earlier_tasks().iter().map(|t| t.turn).collect::<Vec<_>>(), [3, 5]);
     state.apply(event("parent", &task("late", 5, 0, "done")), true);
     state.apply(event("parent", &task("early", 3, 0, "done")), true);
     assert!(!state.elapsed_time_running());
@@ -7192,7 +7192,7 @@ fn task_rows_replay_once_on_their_own_turn_and_follow_the_record_on_reconnect() 
     let old = task("earlier", 1, 0, "working");
     let prior = task("sibling", 1, 1, "done");
     state.apply(resume(json!([starting]), json!([old, prior])), true);
-    assert_eq!(state.earlier_tasks().count(), 2);
+    assert_eq!(state.earlier_tasks().len(), 2);
     assert!(!state.apply(event("other", &live), true));
     assert!(state.apply(event("parent", &live), true));
     assert!(!state.apply(event("parent", &live), true));
@@ -7214,7 +7214,8 @@ fn task_rows_replay_once_on_their_own_turn_and_follow_the_record_on_reconnect() 
     assert_eq!(rows[1].child, None);
     assert_eq!(state.turns()[0].subagents.len(), 1);
     assert!(state.apply(event("parent", &task("earlier", 1, 0, "stopped")), true));
-    assert_eq!(state.earlier_tasks().count(), 0);
+    assert_eq!(state.earlier_tasks().len(), 2);
+    assert!(state.earlier_tasks().iter().all(|task| !task.state.is_active()));
     assert!(state.elapsed_time_running());
     let before = state.turns().to_vec();
     let AgentEvent::Resumed(record) = resume(json!([first, deleted]), json!([])) else {
@@ -7238,4 +7239,67 @@ fn task_rows_replay_once_on_their_own_turn_and_follow_the_record_on_reconnect() 
     );
     assert!(state.task_parent().is_none());
     assert!(state.turns()[0].tasks.is_empty());
+}
+
+#[test]
+fn opening_earlier_turns_places_an_older_review_once_and_ignores_late_pages() {
+    use serde_json::json;
+    let mut state = connected_state(true);
+    let task = json!({"id":"old","group":"check","turn":2,"position":0,"state":"working",
+        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}});
+    let parent = json!({"reply":"resumed","thread":"parent","more":true,"earlier_tasks":[task],
+        "turns":[{"turn":4,"message":"More"}]});
+    state.apply(parse_agent_event(&parent).unwrap(), true);
+    let page = |thread: &str| {
+        parse_agent_event(&json!({"reply":"turns","thread":thread,"more":true,
+        "turns":[{"turn":2,"message":"Review","tasks":[task]},{"turn":3,"message":"Next"}]}))
+        .unwrap()
+    };
+    assert!(!state.apply(page("other"), true));
+    assert!(state.apply(page("parent"), true));
+    assert!(!state.apply(page("parent"), true));
+    assert_eq!(state.turns().len(), 3);
+    assert_eq!(state.turns()[0].tasks[0].id, "old");
+    assert!(state.earlier_tasks().is_empty());
+    let done = parse_agent_event(&json!({"event":"task","thread":"parent","task":{
+        "id":"old","group":"check","turn":2,"position":0,"state":"done","started":1,"ended":7,
+        "instance":"work","model":"example","child":{"thread":"child","turn":1}}}))
+    .unwrap();
+    state.apply(done, true);
+    assert!(!state.elapsed_time_running());
+    let last =
+        parse_agent_event(&json!({"reply":"turns","thread":"parent","turns":[{"turn":1,"message":"First"}]})).unwrap();
+    assert!(state.apply(last, true));
+    assert_eq!(state.turns().len(), 4);
+    assert!(!state.apply(page("parent"), true));
+    assert_eq!(state.turns()[1].tasks[0].ended, Some(7));
+}
+
+#[test]
+fn review_children_stay_reachable_through_search_and_without_a_visible_parent() {
+    use serde_json::json;
+    let mut state = connected_state(true);
+    let list = |archived: bool| {
+        parse_agent_event(&json!({"event":"threads","threads":[
+        {"thread":"child","working":true,"waiting":true,"parent":{"thread":"parent","task":"review","turn":2,"group":"reviews"}},
+        {"thread":"parent","archived":archived},
+        {"thread":"other","parent":{"thread":"absent","task":"other-review","turn":3,"group":"old"}}
+    ]})).unwrap()
+    };
+    state.apply(list(false), true);
+    assert_eq!(
+        state.listed(false).map(|t| t.thread.as_str()).collect::<Vec<_>>(),
+        ["parent", "other"]
+    );
+    assert_eq!(
+        state.listed(true).map(|t| t.thread.as_str()).collect::<Vec<_>>(),
+        ["child", "parent", "other"]
+    );
+    assert_eq!(state.threads().len(), 3);
+    assert_eq!(state.mark(), Mark::Waiting);
+    state.apply(list(true), true);
+    assert_eq!(
+        state.listed(false).map(|t| t.thread.as_str()).collect::<Vec<_>>(),
+        ["child", "other"]
+    );
 }

@@ -555,7 +555,16 @@ fn stop_from_the_terminal_reaches_an_idle_parents_child() {
         [&child],
     )
     .unwrap();
+    tx.execute_batch(
+        "UPDATE task_groups SET purpose='Reviewing the change' WHERE id='group';
+         UPDATE tasks SET purpose='Checking recovery' WHERE id='check';",
+    )
+    .unwrap();
     tx.commit().unwrap();
+    let listed = lab.run(&["tasks", "parent"], "");
+    assert!(listed.out.contains("Reviewing the change"), "{listed:?}");
+    assert!(listed.out.contains("Checking recovery"), "{listed:?}");
+    assert!(!listed.out.contains("Private"));
     let stopped = lab.run(&["--stop", "parent"], "");
     assert_eq!(stopped.status, 0, "{stopped:?}");
     review.wait_for_err("Stopped.");

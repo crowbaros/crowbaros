@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use super::*;
 use crate::agent::types::ListSnapshot;
@@ -39,6 +39,7 @@ pub(crate) struct AgentRenderSnapshot {
     pub(crate) opened_turns: HashSet<u64>,
     pub(crate) expanded_subagents: HashSet<String>,
     pub(crate) folded_subagent_groups: HashSet<u64>,
+    pub(crate) review_groups: HashMap<String, bool>,
     pub(crate) waits_folded: bool,
     pub(crate) header_menu: bool,
     pub(crate) clipboard_share: ClipboardShareMode,
@@ -99,6 +100,7 @@ impl AgentController {
             opened_turns: self.unfolded.opened_turns.clone(),
             expanded_subagents: self.unfolded.expanded_subagents.clone(),
             folded_subagent_groups: self.unfolded.folded_subagent_groups.clone(),
+            review_groups: self.unfolded.review_groups.clone(),
             waits_folded: self.unfolded.waits_folded,
             header_menu: self.unfolded.header_menu,
             clipboard_share: self.current_clipboard_share(),
