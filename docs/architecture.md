@@ -705,8 +705,8 @@ the protocol code `fulcrum-codegen` writes from the XML in
 ### Delegation between threads
 
 Design for [threads working together](VISION.md#when-threads-work-together).
-The [delivery plan](development/lever-delegation.md) separates the proposed
-work from what [Lever supports today](../lever/README.md).
+The [Lever plan](development/lever-plan.md) separates the proposed work
+from what [Lever supports today](../lever/README.md#review).
 
 - **Lever owns the assignment.** A task connects a particular parent turn
   to work in an ordinary child thread. The child has its own record, harness
@@ -727,6 +727,12 @@ work from what [Lever supports today](../lever/README.md).
   changes. An automatic turn cannot choose access, lift a Stop, change the
   person's defaults or carry another thread's allowances. The
   [trust model](#what-is-not-separated) still applies.
+- **A handoff preserves the owner.** When a parent changes harness, keep
+  the task origins and the authority to stop attached work with the
+  thread. Verify the destination session, folder and access before
+  disclosing results. A failed move cannot transfer a confirmation.
+  A request relayed by another thread keeps its origin. The thread that
+  relays it cannot answer for the person.
 - **The record determines delivery.** Lever commits the task and child
   turn together before sending a prompt. It commits the claim on the
   results and the parent's return turn together. A return turn has its
@@ -738,6 +744,11 @@ work from what [Lever supports today](../lever/README.md).
   bounded task summaries keyed by task ID. Opening a child reads its
   thread. A client never has to infer relationships from tool text or
   subscribe to every child's output to know what needs attention.
+- **A copy preserves the person's choice.** Keep the starting state and
+  evidence of which changes belong to which work. Before integration or
+  undo, check that evidence against the current state. Preserve unrelated
+  edits and a recovery point. Stop for a decision when attribution is
+  uncertain. A filesystem restore cannot reverse an external effect.
 
 ## Patterns to follow
 

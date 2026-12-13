@@ -195,6 +195,11 @@ make it an independent thread. Stop on the parent reaches all the work
 still attached to it. Stopping one child leaves its siblings working.
 The person can see what needs them across all threads without opening each.
 
+The person can change the parent's harness or Model while the children
+work, where the new choice can keep the same limits. The parent picks up
+the assignments, progress, results and decisions still waiting. Changing
+who is doing the work never grants more access to a child.
+
 In Lever Settings the person decides which harnesses may take tasks and
 when the Agent may delegate. The default is whenever useful. They can
 require a question first or limit delegation to work they ask for. A child
@@ -204,10 +209,21 @@ stay with that thread.
 Reviewers can work independently. Threads working together can exchange
 messages and build on one another's results. The person can keep a team
 for another day, continue with a thread that knows the project, or ask
-for a fresh start. When they ask to try alternatives, each child can
-work in its own copy. The person can try each one before choosing.
-Undoing one thread's work keeps the work others did in between.
-Where Lever cannot tell the changes apart, it shows the conflict first.
+for a fresh start.
+
+Threads can share a folder for a review or work on separate parts of a
+project. When edits are likely to overlap or the person wants to try
+alternatives, each child starts with its own copy of the current work.
+The person can see and change that choice. They can try each version
+before choosing what to keep or combine.
+
+Before undoing a change, a turn, a task, a group or a thread, the person
+can see what will go, what will stay and what cannot be taken back.
+Undo keeps the work others did in between. Where Lever cannot tell the
+changes apart, it shows the conflict first.
+
+The [Lever plan](development/lever-plan.md) shows what works today and
+how to check the rest.
 
 ## What we build first
 

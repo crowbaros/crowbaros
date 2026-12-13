@@ -1,6 +1,11 @@
 # Delivering delegation in Lever
 
-**Delivery plan.** Start with one local assignment. Finish the first milestone
+**First milestone.** All 16 pieces below have merged. The
+[Lever plan](lever-plan.md#merged-work) links their issues and pull
+requests. See the [remaining deliveries](lever-issues.md) for the live
+council, graphical checks and work beyond the first milestone.
+
+Start with one local assignment. Finish the first milestone
 when a person can say “Run the council”, inspect three independent reviews
 and get one answer. Keep normal threads and harness subagents usable after
 every merge. No team setup is necessary.
@@ -38,11 +43,11 @@ limits on a live demonstration.
 
 ## First pieces
 
-Each row is a proposed pull request with its own proof. The numbers are
-local to this plan. Follow the prerequisites in the second column. Land a
-refactor through an existing caller. If splitting a change would leave an
-unused interface, keep its first caller with it. Do not expose a way to
-start a child before the person can find and stop it.
+Each row describes a delivery and its proof. The letters and numbers
+identify the same work in the Lever plan. Follow the prerequisites in
+the second column. Land a refactor through an existing caller. If a
+split would leave an unused interface, keep its first caller with it.
+Only expose a way to start a child once the person can find and stop it.
 
 ### A. Prepare the turn and check the harness
 
@@ -135,16 +140,18 @@ records and check how earlier clients handle new events before emitting them.
 
 ## After the first council
 
-These are independent lines of work once their prerequisites exist. They
-fit the [OS milestones](../VISION.md#what-we-build-first). The first council
+The [eight goals](lever-plan.md#eight-goals) span both the first council
+and the work below. The [acceptance checks](lever-issues.md) break these
+lines of work into issues and show where they fit the
+[OS milestones](../VISION.md#what-we-build-first). The first council
 uses local threads from milestone 4, existing desktop work from 6 and
 a process group per thread from 8. It does not require the fleet.
 
 | Capability | Builds on | First useful delivery, then the next pieces |
 | --- | --- | --- |
-| Reuse and promotion | B5, C1 | Give a new task to an idle child without replacing earlier results. Then detach a branch with its children, preserving provenance while removing the old parent's Stop authority. Keep project history separate and offer a fresh start. |
-| Coordination | C3, B5 | Name a group and stop it. Then support direct messages and a visible group discussion in collaborative work. Keep independent reviews separate. Add prerequisites for sequential work, reject cycles, hold failed dependents and bound automatic replies. Add nested delegation with configurable starting limits of three levels and eight active tasks per originating thread. |
-| Roles and teams | C2, Reuse and promotion, Agent's home | Keep reusable human-readable roles and teams in the Agent's home. Offer researcher, implementer, reviewer and tester examples. Keep runtime history local. Add natural language, skills, a unified file and team picker, removable targets and team management in the composer (`@` for targets and files, `$` for skills, `/team` for the team). |
+| Reuse, promotion and handoff | B5, B6, C1 | Give a new task to an idle child without replacing earlier results. Detach a branch with its children, keeping its origin and removing the old parent's Stop authority. Let a compatible parent change harness while children work. Keep project history separate and offer a fresh start. |
+| Coordination | C3, B5 | Name a group and stop it. Then support direct messages and a visible group discussion in collaborative work. Keep independent reviews separate. Add prerequisites for sequential work, reject cycles, hold failed dependents and bound automatic replies. Add nested delegation with configurable starting limits of three levels and eight active delegated threads per originating thread. |
+| Roles and teams | C2, Agent's home, reuse for persistent members | Keep reusable human-readable roles and teams in the Agent's home. Offer researcher, implementer, reviewer and tester examples. Keep runtime history local. Add natural language, skills, a unified file and team picker, removable targets and team management in the composer (`@` for targets and files, `$` for skills, `/team` for the team). |
 | Attention and resources | B5, C4 | Let the mark take the person to the waiting child. Add a machine-wide Activity view, process use, CPU and memory budgets per project. Queue excess work. Show reported cost separately from estimates. Pause admission first, then offer safe suspension where supported. |
 | Recovery and evidence | C1, C3 | Resume one interrupted assignment or a group deliberately. Retry bounded transient failures only when safe. Link findings to observed revisions, changes, tests and captures. Show stale results, conflicts and known irreversible consequences. Keep history subject to deletion and retention choices. |
 | Live workspaces | C5, OS milestone 6 | Visit a child's existing workspace from its row. Add visible-only previews and bring a window here. Preserve the person's priority over input and the compositor's share rules. Any new Fulcrum contract needs fixtures at both ends. |
