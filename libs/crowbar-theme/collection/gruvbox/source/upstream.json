@@ -1,0 +1,64 @@
+{
+  "tag": "v3.0.1-rc.0",
+  "file": "https://github.com/morhetz/gruvbox/blob/a7f043a00c3b4e667560ffa618568eb99e711bbf/colors/gruvbox.vim",
+  "sha256": "f5ed38664a281742164c11b8118a07847bb5395012ca7de198d909d89bf7d6de",
+  "swatches": {
+    "dark0_hard": ["#1d2021", 234],
+    "dark0": ["#282828", 235],
+    "dark0_soft": ["#32302f", 236],
+    "dark1": ["#3c3836", 237],
+    "dark2": ["#504945", 239],
+    "dark3": ["#665c54", 241],
+    "dark4": ["#7c6f64", 243],
+    "dark4_256": ["#7c6f64", 243],
+    "gray_245": ["#928374", 245],
+    "gray_244": ["#928374", 244],
+    "light0_hard": ["#f9f5d7", 230],
+    "light0": ["#fbf1c7", 229],
+    "light0_soft": ["#f2e5bc", 228],
+    "light1": ["#ebdbb2", 223],
+    "light2": ["#d5c4a1", 250],
+    "light3": ["#bdae93", 248],
+    "light4": ["#a89984", 246],
+    "light4_256": ["#a89984", 246],
+    "bright_red": ["#fb4934", 167],
+    "bright_green": ["#b8bb26", 142],
+    "bright_yellow": ["#fabd2f", 214],
+    "bright_blue": ["#83a598", 109],
+    "bright_purple": ["#d3869b", 175],
+    "bright_aqua": ["#8ec07c", 108],
+    "bright_orange": ["#fe8019", 208],
+    "neutral_red": ["#cc241d", 124],
+    "neutral_green": ["#98971a", 106],
+    "neutral_yellow": ["#d79921", 172],
+    "neutral_blue": ["#458588", 66],
+    "neutral_purple": ["#b16286", 132],
+    "neutral_aqua": ["#689d6a", 72],
+    "neutral_orange": ["#d65d0e", 166],
+    "faded_red": ["#9d0006", 88],
+    "faded_green": ["#79740e", 100],
+    "faded_yellow": ["#b57614", 136],
+    "faded_blue": ["#076678", 24],
+    "faded_purple": ["#8f3f71", 96],
+    "faded_aqua": ["#427b58", 66],
+    "faded_orange": ["#af3a03", 130]
+  },
+  "dark": {
+    "bg0": {"medium": "dark0", "soft": "dark0_soft", "hard": "dark0_hard"},
+    "ansi": [
+      "bg0", "neutral_red", "neutral_green", "neutral_yellow",
+      "neutral_blue", "neutral_purple", "neutral_aqua", "light4",
+      "gray_245", "bright_red", "bright_green", "bright_yellow",
+      "bright_blue", "bright_purple", "bright_aqua", "light1"
+    ]
+  },
+  "light": {
+    "bg0": {"medium": "light0", "soft": "light0_soft", "hard": "light0_hard"},
+    "ansi": [
+      "bg0", "neutral_red", "neutral_green", "neutral_yellow",
+      "neutral_blue", "neutral_purple", "neutral_aqua", "dark4",
+      "gray_244", "faded_red", "faded_green", "faded_yellow",
+      "faded_blue", "faded_purple", "faded_aqua", "dark1"
+    ]
+  }
+}
