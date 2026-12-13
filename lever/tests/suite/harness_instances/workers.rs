@@ -205,6 +205,10 @@ fn antigravity_stop_rejects_late_swarm_requests_and_keeps_the_worker_stopped() {
     steps.push(json!({"kind":"text","text":"Running."}));
     let mut setup = script(steps);
     setup["turns"][0]["stall"] = json!(true);
+    let mut during_stop = ask_worker();
+    during_stop["id"] = json!(format!("{OAK}:call_790"));
+    during_stop["request_without_call"] = json!(true);
+    setup["turns"][0]["ask_on_cancel"] = during_stop;
     setup["turns"][0]["after"] = json!([
         {"kind":"unknown","update":{"sessionUpdate":"tool_call_update","toolCallId":call,"kind":"execute","status":"failed"}},
         {"kind":"unknown","update":{
@@ -227,7 +231,9 @@ fn antigravity_stop_rejects_late_swarm_requests_and_keeps_the_worker_stopped() {
     assert_eq!(stop["reply"], "ok", "{stop}");
     assert_eq!(turn_events(&mut peer, &thread, 1).last().unwrap()["event"], "stopped");
     let log = dir.0.join("stub.log");
-    wait_until("late worker request cancelled", || stub_heard(&log) == ["cancelled"]);
+    wait_until("worker requests cancelled during and after Stop", || {
+        stub_heard(&log) == ["cancelled", "cancelled"]
+    });
     assert_coordinator_cancelled(&dir);
     let saved = resume(&mut peer, &thread);
     assert_eq!(saved["working"], false, "{saved}");

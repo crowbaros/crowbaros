@@ -74,10 +74,11 @@ impl AcpHarness {
             ..
         } = &mut pending
         {
-            let stopped = prompt_stop(&value) == Some(StopReason::Cancelled)
+            let stopped = worker_calls.stopping
+                || prompt_stop(&value) == Some(StopReason::Cancelled)
                 || AcpError::deserialize(&value["error"]).is_ok_and(|error| error.code == ErrorCode::RequestCancelled);
             if stopped {
-                self.stop_worker_calls(thread_id, worker_calls, workers.as_deref(), events);
+                self.stop_worker_calls(thread_id, &worker_calls.statuses, workers.as_deref(), events);
             }
             if let Some(workers) = workers {
                 for handle in workers.requests.drain(..) {

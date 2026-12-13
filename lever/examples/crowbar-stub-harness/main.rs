@@ -1284,6 +1284,9 @@ fn run(options: Options) -> Result<(), String> {
                 active_cancels.lock().unwrap().remove(&sid_key);
                 steers.lock().unwrap().remove(&sid_key);
 
+                if was_cancelled && let Some(step) = &turn_script.ask_on_cancel {
+                    let _ = ask(&writer, &session_id, &asking, None, step);
+                }
                 if was_cancelled && turn_script.cancel_with_error {
                     writer.send_error(id, AcpError::request_cancelled());
                 } else if was_cancelled && turn_script.error.is_none() {

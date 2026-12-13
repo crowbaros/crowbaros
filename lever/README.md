@@ -204,11 +204,11 @@ Harness instances are never passed on Lever's command line.
   Open the subagent in the thread to see the assignment, acts, requests
   and report. You can answer a worker's questions and see the exact
   command it wants to run. Stop applies to the whole turn, including
-  its workers. When the CLI confirms cancellation, Lever marks unfinished
-  worker acts as failed. Between prompts, Lever ignores worker tool events and
-  cancels worker permission requests. Lever accepts a worker tool update
-  only when the CLI has started that call or requested permission for it
-  during the current prompt.
+  its workers. From Stop until the next prompt, Lever rejects new worker
+  calls and permission requests. It accepts results for the current calls
+  until the prompt ends, then marks unfinished worker acts as failed.
+  A worker tool update needs a matching call or permission request
+  from the current prompt.
 
   A worker stays open until the parent prompt ends. Done means Lever
   found a report to the parent or a new post by that worker on the

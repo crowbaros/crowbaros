@@ -53,7 +53,7 @@ impl AcpHarness {
             .then(|| (id.to_owned(), self.child_titles.get(id).cloned()))
     }
 
-    fn worker_calls(&mut self, thread: &str) -> Option<&mut HashMap<String, ToolCallStatus>> {
+    pub(super) fn worker_calls(&mut self, thread: &str) -> Option<&mut super::WorkerCalls> {
         self.pending.values_mut().find_map(|rpc| match rpc {
             PendingRpc::Prompt {
                 thread_id,
@@ -71,15 +71,20 @@ impl AcpHarness {
         if self.thread_to_session.get(thread).is_none_or(|root| root != session) {
             return false;
         }
-        self.worker_calls(thread)
-            .is_some_and(|calls| !update || calls.contains_key(call))
+        self.worker_calls(thread).is_some_and(|calls| {
+            if update {
+                calls.statuses.contains_key(call)
+            } else {
+                !calls.stopping
+            }
+        })
     }
 
     fn note_worker_call(&mut self, thread: &str, call: &str, status: Option<ToolCallStatus>) {
         if self.dialect.worker_caller(call).is_some()
             && let Some(calls) = self.worker_calls(thread)
         {
-            let current = calls.entry(call.to_owned()).or_insert(ToolCallStatus::Pending);
+            let current = calls.statuses.entry(call.to_owned()).or_insert(ToolCallStatus::Pending);
             if let Some(status) = status {
                 *current = status;
             }
