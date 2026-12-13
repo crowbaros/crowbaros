@@ -1196,6 +1196,12 @@ fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
         "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,ended_at,child_thread,child_turn)
          VALUES ('first-task','group-03',0,'first','one','high','/tmp','read-only+never','done',2,3,'child',1);"
     ).unwrap();
+    tx.execute(
+        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         VALUES ('empty',?1,1,'empty','hash',2)",
+        [&parent],
+    )
+    .unwrap();
     tx.commit().unwrap();
     let result = tasks(&parent);
     assert_eq!(result.status, 0, "{result:?}");
