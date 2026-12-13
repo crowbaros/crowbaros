@@ -616,6 +616,14 @@ impl Harness for ClaudeHarness {
         self.session_efforts.get(session_id)
     }
 
+    fn opening_session(&self) -> bool {
+        self.review.is_some() && self.pending_session.is_some()
+    }
+
+    fn review_process_cwd(&self) -> Option<PathBuf> {
+        self.pid().map(|pid| PathBuf::from(format!("/proc/{pid}/cwd")))
+    }
+
     fn ensure_session(
         &mut self,
         thread_id: &str,

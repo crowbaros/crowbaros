@@ -2011,7 +2011,7 @@ fn claude_review_withholds_the_brief_when_any_check_fails() {
 
 #[test]
 fn claude_review_rechecks_folder_and_policy_after_the_tool_check() {
-    for missing in [false, true] {
+    for change in ["policy", "missing", "replaced"] {
         let dir = TempDir::new();
         let (lever, mut peer, parent) = review_parent(&dir.0);
         let mut watcher = handshake(&lever.person);
@@ -2023,8 +2023,12 @@ fn claude_review_rechecks_folder_and_policy_after_the_tool_check() {
         common::wait_until("local tool check", || {
             read_log_entries(&log).iter().any(|v| v["text"] == "/cost")
         });
-        if missing {
-            std::fs::remove_dir(dir.0.join("work")).unwrap();
+        let work = dir.0.join("work");
+        if change == "replaced" {
+            std::fs::rename(&work, dir.0.join("previous")).unwrap();
+            std::fs::create_dir(&work).unwrap();
+        } else if change == "missing" {
+            std::fs::remove_dir(work).unwrap();
         } else {
             let changed = call(
                 &mut peer,
@@ -2070,4 +2074,31 @@ fn claude_review_denies_permission_updates_and_stop_reaches_the_child() {
     assert_eq!(stop["reply"], "ok", "{stop}");
     let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "stopped", "{task}");
+}
+
+#[test]
+fn claude_review_stop_during_verification_ends_the_process_without_a_brief() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    std::fs::write(dir.0.join("account/hold"), "").unwrap();
+    let receipt = review(&mut peer, &parent, "opening");
+    let log = dir.0.join("log");
+    common::wait_until("local tool check", || {
+        read_log_entries(&log).iter().any(|v| v["text"] == "/cost")
+    });
+    let pid = stub_claude_children(lever.pid())
+        .into_iter()
+        .find(|pid| {
+            std::fs::read(format!("/proc/{pid}/cmdline"))
+                .is_ok_and(|raw| String::from_utf8_lossy(&raw).contains("--restricted"))
+        })
+        .unwrap();
+    let stop = call(&mut peer, json!({"op":"stop","thread":receipt["child"]}));
+    assert_eq!(stop["reply"], "ok", "{stop}");
+    let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(task["task"]["state"], "stopped", "{task}");
+    common::wait_until("stopped verification process", || !common::alive(pid));
+    assert!(!read_log_entries(&log).iter().any(|v| v["text"] == "Review fixture"));
 }

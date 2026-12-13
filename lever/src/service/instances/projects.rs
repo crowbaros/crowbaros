@@ -4,6 +4,7 @@ use super::super::{SendClient, Service};
 use crate::store::ReviewGroup;
 use crowbar_protocol::lever::{ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
+use std::os::unix::fs::MetadataExt;
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
@@ -102,7 +103,12 @@ fn follow(path: &Path, current: &mut PathBuf, links_left: &mut u8, visit: &mut i
     Some(())
 }
 
-fn resolve(cwd: Option<PathBuf>, folders: Vec<PathBuf>, require_real: bool) -> Option<Vec<bool>> {
+fn resolve(
+    cwd: Option<PathBuf>,
+    folders: Vec<PathBuf>,
+    require_real: bool,
+    process_cwd: Option<PathBuf>,
+) -> Option<Vec<bool>> {
     let targets = folders.iter().map(|path| directory(path)).collect::<Option<Vec<_>>>()?;
     let Some(cwd) = cwd else {
         return Some(Vec::new());
@@ -119,6 +125,13 @@ fn resolve(cwd: Option<PathBuf>, folders: Vec<PathBuf>, require_real: bool) -> O
             *applies |= path.starts_with(folder) || path.starts_with(target);
         }
     })?;
+    if let Some(process_cwd) = process_cwd {
+        let running = process_cwd.metadata().ok()?;
+        let project = cwd.symlink_metadata().ok()?;
+        if running.dev() != project.dev() || running.ino() != project.ino() {
+            return None;
+        }
+    }
     (current == real).then_some(matched)
 }
 
@@ -174,6 +187,12 @@ impl Service {
     }
 
     pub(in super::super) fn start_project_check(&mut self, peer: Option<u64>, check: ProjectCheck) -> RequestOutcome {
+        let process_cwd = match &check {
+            ProjectCheck::Prompt { child, .. } => self
+                .thread_harness(child)
+                .and_then(crate::harness::Harness::review_process_cwd),
+            _ => None,
+        };
         let pending = &mut self.instances.projects;
         if pending.len() >= 8
             || peer.is_some()
@@ -198,7 +217,7 @@ impl Service {
         );
         if std::thread::Builder::new()
             .spawn(move || {
-                let _ = tx.send(resolve(cwd, folders, require_real));
+                let _ = tx.send(resolve(cwd, folders, require_real, process_cwd));
                 drop(signal);
             })
             .is_err()

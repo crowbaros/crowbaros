@@ -1750,7 +1750,12 @@ answer or to follow up with text. Lever checks the live session and
 project limits before steering, too. A Claude Code reviewer queues
 follow-ups and repeats the checks on resume. It needs Claude Code 2.1.345
 or later with no extra instance arguments. Only Read, Glob and Grep are
-available. If Codex cannot verify the requested access or needs more
+available. Lever compares the working directory of the Claude Code
+process with the project folder before sending each message. If the
+folder was replaced or the comparison fails, Lever withholds the message.
+Stop during verification ends the process.
+
+If Codex cannot verify the requested access or needs more
 than one page to list its tool servers, Lever withholds the message.
 The child keeps its folder, harness, Model, effort
 and access even after a failed check. It receives

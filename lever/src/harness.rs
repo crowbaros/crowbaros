@@ -667,6 +667,10 @@ pub trait Harness {
         None
     }
 
+    fn review_process_cwd(&self) -> Option<PathBuf> {
+        None
+    }
+
     fn opening_session(&self) -> bool {
         false
     }
