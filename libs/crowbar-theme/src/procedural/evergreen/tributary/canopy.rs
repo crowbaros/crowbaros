@@ -65,12 +65,12 @@ impl Crown {
     }
 
     fn plant(&self, frame: &Frame<'_>, heights: &mut [f32], channels: &Channels<'_>, x: usize, y: usize) -> Option<()> {
-        let (cx, cy) = frame.project(
-            (x as f64 + 0.5) / f64::from(WIDTH),
-            (y as f64 + 0.5) / f64::from(HEIGHT),
-        );
-        let left = (cx - 0.5).round() as i32 - self.radius;
-        let top = (cy - 0.5).round() as i32 - self.radius;
+        let center = |position: usize, extent: f32, full: f32, visible: usize| {
+            let pixel = (position as f64 + 0.5) * f64::from(full) / f64::from(extent);
+            (pixel - (f64::from(full) - visible as f64) * 0.5).floor() as i32
+        };
+        let left = center(x, WIDTH, frame.full_width, frame.width) - self.radius;
+        let top = center(y, HEIGHT, frame.full_height, frame.height) - self.radius;
         let side = self.radius * 2 + 1;
         let x0 = left.max(0);
         let x1 = (left + side).min(frame.width as i32);

@@ -2,7 +2,45 @@
 
 #![cfg(feature = "procedural")]
 
-use crowbar_theme::procedural::{render, supports};
+use crowbar_theme::{
+    ThemeStore,
+    procedural::{MAX_EDGE, render, supports},
+};
+use std::{cell::Cell, path::Path};
+
+const FILES: [&str; 5] = [
+    "cloudbreak.webp",
+    "stillwater.webp",
+    "heartwood.webp",
+    "hemlock.webp",
+    "tributary.webp",
+];
+
+#[test]
+fn both_installed_variants_use_the_same_five_exact_family_and_file_pairs() {
+    let config = tempfile::tempdir().unwrap();
+    let system = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let store = ThemeStore::new(config.path().to_owned(), system.to_owned());
+    for id in ["evergreen", "evergreen-daylight"] {
+        let entry = store.get_theme(id).unwrap();
+        assert_eq!(entry.backgrounds.len(), FILES.len());
+        for file in FILES {
+            assert!(entry.backgrounds.iter().any(|f| f == file), "{id} is missing {file}");
+            assert!(supports("evergreen", file), "{file} is unavailable");
+        }
+    }
+    for (id, file) in [
+        ("Evergreen", "cloudbreak.webp"),
+        ("evergreen-daylight", "stillwater.webp"),
+        ("evergreen", "open-vein.webp"),
+        ("evergreen", "hemlock"),
+        ("evergreen", "Heartwood.webp"),
+        ("evergreen", "../tributary.webp"),
+    ] {
+        assert!(!supports(id, file));
+        assert!(render(id, file, 16, 9, &|| panic!("unknown painter ran")).is_none());
+    }
+}
 
 fn draw(file: &str, width: u32, height: u32) -> Vec<u8> {
     let Some(pixels) = render("evergreen", file, width, height, &|| false) else {
@@ -62,7 +100,6 @@ fn the_center_of_each_study_keeps_its_authored_landmarks_and_repeats_its_grain()
             ],
         ),
     ] {
-        assert!(supports("evergreen", file), "{file} is unavailable");
         let pixels = draw(file, 64, 1440);
         assert!(pixels == draw(file, 64, 1440), "{file} changed on a second draw");
         for (x, y, expected) in samples {
@@ -73,5 +110,72 @@ fn the_center_of_each_study_keeps_its_authored_landmarks_and_repeats_its_grain()
                 "{file} at ({x}, {y}) gave {actual:?}"
             );
         }
+    }
+}
+
+#[test]
+fn a_single_band_across_the_horizon_keeps_the_same_horizontal_landmarks() {
+    for (file, x, expected) in [
+        ("cloudbreak.webp", 566, [7, 29, 27]),
+        ("stillwater.webp", 1447, [26, 59, 51]),
+        ("heartwood.webp", 1490, [68, 117, 101]),
+        ("hemlock.webp", 410, [37, 67, 47]),
+        ("tributary.webp", 861, [83, 165, 168]),
+    ] {
+        let pixels = draw(file, 2560, 32);
+        let start = (16 * 2560 + x) * 4;
+        let actual = &pixels[start..start + 3];
+        assert!(
+            actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 6),
+            "{file} at ({x}, 720) gave {actual:?}"
+        );
+    }
+}
+
+#[test]
+fn the_smallest_frames_and_single_rows_and_columns_are_opaque() {
+    for file in FILES {
+        draw(file, 1, 1);
+    }
+    draw("cloudbreak.webp", MAX_EDGE, 1);
+    draw("stillwater.webp", 1, 2);
+    draw("heartwood.webp", 1, MAX_EDGE);
+    draw("hemlock.webp", 1, MAX_EDGE);
+    draw("tributary.webp", 1, 2048);
+}
+
+#[test]
+fn invalid_dimensions_do_no_work_and_cancelled_frames_return_no_pixels() {
+    for file in FILES {
+        for (w, h) in [
+            (0, 1),
+            (1, 0),
+            (MAX_EDGE + 1, 1),
+            (1, MAX_EDGE + 1),
+            (MAX_EDGE, 2049),
+            (2049, MAX_EDGE),
+            (u32::MAX, u32::MAX),
+        ] {
+            assert!(render("evergreen", file, w, h, &|| panic!("invalid dimensions ran")).is_none());
+        }
+        let calls = Cell::new(0);
+        let cancel = || {
+            calls.set(calls.get() + 1);
+            calls.get() == 100
+        };
+        assert!(render("evergreen", file, 7680, 4320, &cancel).is_none());
+        assert_eq!(calls.get(), 100);
+    }
+}
+
+#[test]
+fn cropping_a_double_scale_tributary_keeps_the_crowns_in_place_under_fresh_grain() {
+    let wide = draw("tributary.webp", 5120, 64);
+    let strip = draw("tributary.webp", 5120, 32);
+    let offset = 16 * 5120 * 4;
+    for (a, b) in strip.as_chunks::<4>().0.iter().zip(wide[offset..].as_chunks::<4>().0) {
+        let mut changes = [0, 1, 2].map(|i| i16::from(a[i]) - i16::from(b[i]));
+        changes.sort_unstable();
+        assert!(changes[2] - changes[0] <= 1, "color shifted from {a:?} to {b:?}");
     }
 }
