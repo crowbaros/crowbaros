@@ -68,26 +68,8 @@ fn sync_drawer_palette(model: &Entity<Model>, cx: &mut App) {
 /// snapshot that is the same as the last draws nothing.
 fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> bool {
     let mut refresh = false;
-    let mut sync_wallpaper = false;
     for e in incoming {
         match e {
-            Event::Themes(catalog) => {
-                log::info!("SHELL theme={}", catalog.active.theme_id);
-                model.update(cx, |m, _| m.themes = Some(catalog));
-                sync_wallpaper = true;
-                sync_drawer_palette(model, cx);
-                refresh = true;
-            }
-            Event::Wallpaper(wallpaper) => {
-                let image = wallpaper.and_then(wallpaper::CustomWallpaper::into_render_image);
-                log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });
-                let old = model.update(cx, |m, _| std::mem::replace(&mut m.wallpaper, image));
-                sync_wallpaper = true;
-                if let Some(old) = old {
-                    cx.drop_image(old.image, None);
-                }
-                refresh = true;
-            }
             Event::ClipboardChanged => {
                 if let Some(w) = model.read(cx).popover::<clipboard_picker::Picker>() {
                     let _ = w.update(cx, |view, w, cx| view.load(false, w, cx));
@@ -344,39 +326,63 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
         }
     }
-    if sync_wallpaper {
-        chrome::sync_native(model, cx);
-    }
     notification_cards::follow_agent(model, cx);
     refresh
 }
 
-/// Applies a saved appearance read from the launcher service. True if it
-/// changed what the shell shows.
-fn apply_appearance(model: &Entity<Model>, prefs: Option<theme::Preferences>, cx: &mut App) -> bool {
-    let Some(prefs) = prefs else {
-        return false;
-    };
-    let changed = model.update(cx, |m, _| {
-        if prefs == m.preferences {
-            return false;
-        }
-        log::info!(
-            "SHELL appearance theme={:?} wallpaper={:?}",
-            prefs.theme,
-            prefs.wallpaper
-        );
-        m.preferences = prefs;
-        true
-    });
-    if changed {
-        chrome::sync_native(model, cx);
-        sync_drawer_palette(model, cx);
+fn follow_appearance(model: Entity<Model>, appearance: theme_catalog::Watch, cx: &mut App) {
+    if let Some(initial) = appearance.initial() {
+        apply_appearance(&model, initial, cx);
     }
-    changed
+    cx.spawn(async move |cx| {
+        while let Some(update) = appearance.next().await {
+            cx.update(|cx| {
+                if apply_appearance(&model, update, cx) {
+                    cx.refresh_windows();
+                }
+            });
+        }
+    })
+    .detach();
 }
 
-/// Advances the clock, quick timer, dock state, and periodic background syncs.
+/// Applies a saved appearance read from the launcher service. True if it
+/// changed what the shell shows.
+fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &mut App) -> bool {
+    let theme_catalog::Update { saved, image } = update;
+    let current = model.read(cx);
+    let picture_changed = current.wallpaper.as_ref().map(|p| &p.info) != image.as_ref().map(|p| &p.info);
+    let preferences_changed = current.preferences != saved.preferences;
+    let catalog_changed = current.themes.as_ref() != Some(&saved.catalog);
+    if !preferences_changed && !catalog_changed && !picture_changed {
+        return false;
+    }
+    if preferences_changed || current.themes.is_none() {
+        log::info!(
+            "SHELL appearance theme={:?} wallpaper={:?}",
+            saved.preferences.theme,
+            saved.preferences.wallpaper
+        );
+    }
+    if catalog_changed {
+        log::info!("SHELL theme={}", saved.catalog.active.theme_id);
+    }
+    model.update(cx, |m, cx| {
+        m.preferences = saved.preferences;
+        m.themes = Some(saved.catalog);
+        if picture_changed {
+            log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });
+            if let Some(old) = std::mem::replace(&mut m.wallpaper, image) {
+                cx.drop_image(old.image, None);
+            }
+        }
+    });
+    chrome::sync_native(model, cx);
+    sync_drawer_palette(model, cx);
+    true
+}
+
+/// Advances the clock, quick timer and dock state.
 /// True if anything changed what the shell shows.
 fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
     let now = ClockDisplay::now();
@@ -401,19 +407,6 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
     drawer::spawn_sync_external_drawer_place(model, cx);
     notification_cards::follow_agent(model, cx);
     refresh
-}
-
-async fn poll_appearance_once(model: &Entity<Model>, cx: &mut AsyncApp) {
-    let launcher = cx.update(|cx| model.read(cx).launcher_client.clone());
-    let prefs = cx
-        .background_executor()
-        .spawn(async move { launcher.appearance() })
-        .await;
-    cx.update(|cx| {
-        if apply_appearance(model, prefs, cx) {
-            cx.refresh_windows();
-        }
-    });
 }
 
 fn main() -> std::process::ExitCode {
@@ -450,8 +443,12 @@ fn run() -> anyhow::Result<()> {
     let launcher_client = LauncherClient::from_env();
     let unlock_client = UnlockClient::from_env();
 
-    wallpaper::watch(tx.carrying(), launcher_client.clone());
-    theme_catalog::watch(tx.carrying(), compositor.clone(), launcher_client.clone());
+    let frames = compositor.clone();
+    let appearance = theme_catalog::watch(launcher_client.clone(), move |colors| frames.set_theme(colors))
+        .unwrap_or_else(|error| {
+            log::warn!("Starting the appearance watcher: {error}");
+            None
+        });
 
     let agent_tx = agent::start_from_env(tx.carrying());
     let agent_configured = agent_tx.is_some();
@@ -523,16 +520,9 @@ fn run() -> anyhow::Result<()> {
         composer::bind(cx);
         ui::bind_keys(cx);
 
-        let preferences = launcher_client.appearance().unwrap_or_else(theme::before_any_is_read);
-        log::info!(
-            "SHELL appearance theme={:?} wallpaper={:?}",
-            preferences.theme,
-            preferences.wallpaper
-        );
-
         let model = cx.new(|_| {
             Model::new(ModelInit {
-                preferences,
+                preferences: theme::before_any_is_read(),
                 agent: agent_controller,
                 agent_tx,
                 agent_view,
@@ -554,6 +544,9 @@ fn run() -> anyhow::Result<()> {
             model::reconcile_dock(m);
         });
 
+        if let Some(appearance) = appearance {
+            follow_appearance(model.clone(), appearance, cx);
+        }
         chrome::open_backgrounds(&model, cx);
 
         #[expect(
@@ -641,14 +634,6 @@ fn run() -> anyhow::Result<()> {
             }
         })
         .detach();
-
-        cx.spawn(async move |cx| {
-            loop {
-                cx.background_executor().timer(Duration::from_secs(1)).await;
-                poll_appearance_once(&model, cx).await;
-            }
-        })
-        .detach();
     });
 
     log::info!("SHELL exits: it quit, or has no layer left to draw");
@@ -659,17 +644,16 @@ fn run() -> anyhow::Result<()> {
 mod tests {
     use super::{
         AgentController, AgentViewSnapshot, CompositorClient, Entity, LauncherClient, Model, ModelInit, UnlockClient,
-        apply_appearance, events, poll_appearance_once, theme, tick,
+        apply_appearance, events, theme, theme_catalog, tick,
     };
     use gpui::AppContext;
-    use std::io::{BufRead, BufReader, ErrorKind, Write};
+    use std::io::ErrorKind;
     use std::os::unix::net::UnixListener;
     use std::path::PathBuf;
     use std::sync::{
         Arc, Mutex,
         atomic::{AtomicU32, Ordering},
     };
-    use std::time::{Duration, Instant};
 
     pub(super) struct TempSocketDir(PathBuf);
 
@@ -744,71 +728,28 @@ mod tests {
 
         let model = test_model(LauncherClient::with_socket(socket), cx);
 
-        assert!(!cx.update(|cx| apply_appearance(&model, None, cx)));
-        assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
-
         let updated = theme::Preferences {
             theme: theme::Theme::Light,
             wallpaper: theme::Wallpaper::Nightwatch,
             ..theme::before_any_is_read()
         };
-        assert!(cx.update(|cx| apply_appearance(&model, Some(updated.clone()), cx)));
-        assert_eq!(model.read_with(cx, |m, _| m.preferences.clone()), updated);
-        assert!(!cx.update(|cx| apply_appearance(&model, Some(updated), cx)));
-        assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
-    }
-
-    #[gpui::test]
-    fn poll_appearance_once_reads_appearance_from_launcher_and_updates_model(cx: &mut gpui::TestAppContext) {
-        let (_dir, socket) = TempSocketDir::new("poll-appearance");
-        let listener = UnixListener::bind(&socket).unwrap();
-        listener.set_nonblocking(true).unwrap();
-        let expected = theme::Preferences {
-            theme: theme::Theme::Light,
-            wallpaper: theme::Wallpaper::Nightwatch,
-            ..theme::before_any_is_read()
+        let update = theme_catalog::Update {
+            saved: theme::Appearance {
+                revision: 1,
+                preferences: updated.clone(),
+                catalog: theme::ThemeCatalog {
+                    active: crowbar_theme::ActiveTheme::from_theme(updated.theme.builtin(), false, None),
+                    themes: Vec::new(),
+                    shipped_backgrounds: Vec::new(),
+                    original_family: None,
+                },
+                wallpaper: None,
+            },
+            image: None,
         };
-        let reply_prefs = serde_json::to_value(&expected).unwrap();
-        let peer = std::thread::spawn(move || {
-            let deadline = Instant::now() + Duration::from_secs(2);
-            let stream = loop {
-                match listener.accept() {
-                    Ok((stream, _)) => break stream,
-                    Err(err) if err.kind() == ErrorKind::WouldBlock && Instant::now() < deadline => {
-                        std::thread::sleep(Duration::from_millis(5));
-                    }
-                    Err(err) => panic!("expected launcher appearance connection: {err}"),
-                }
-            };
-            stream.set_nonblocking(false).unwrap();
-            stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
-            stream.set_write_timeout(Some(Duration::from_secs(2))).unwrap();
-            let mut line = String::new();
-            BufReader::new(stream.try_clone().unwrap())
-                .read_line(&mut line)
-                .unwrap();
-            assert_eq!(
-                serde_json::from_str::<serde_json::Value>(&line).unwrap(),
-                serde_json::json!({"op": "appearance"})
-            );
-            let reply = serde_json::json!({
-                "ok": true,
-                "preferences": reply_prefs,
-            });
-            let mut out = serde_json::to_vec(&reply).unwrap();
-            out.push(b'\n');
-            (&stream).write_all(&out).unwrap();
-        });
-
-        let model = test_model(LauncherClient::with_socket(socket), cx);
-        let task_model = model.clone();
-        let task = cx.spawn(async move |mut cx| {
-            poll_appearance_once(&task_model, &mut cx).await;
-        });
-        cx.run_until_parked();
-        drop(task);
-        peer.join().unwrap();
-
-        assert_eq!(model.read_with(cx, |m, _| m.preferences.clone()), expected);
+        assert!(cx.update(|cx| apply_appearance(&model, update.clone(), cx)));
+        assert_eq!(model.read_with(cx, |m, _| m.preferences.clone()), updated);
+        assert!(!cx.update(|cx| apply_appearance(&model, update, cx)));
+        assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
     }
 }

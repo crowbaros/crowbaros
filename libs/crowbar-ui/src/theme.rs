@@ -2,11 +2,8 @@
 //! Live GPUI theme palette, filesystem change watcher backed by `crowbar-theme`,
 //! and optional `gpui-component` theme synchronization.
 
-use crowbar_theme::{ActiveTheme, Theme, ThemeColors, ThemeStore, contrast_ratio};
-use std::time::Duration;
-
-/// Default polling interval used by [`spawn_theme_watcher`].
-pub const DEFAULT_WATCH_INTERVAL: Duration = Duration::from_millis(600);
+pub use crowbar_theme::ThemeSubscription as ThemeWatcher;
+use crowbar_theme::{ActiveTheme, Theme, ThemeColors, ThemeStore, contrast_ratio, store::WatchHandle};
 
 /// Semantic color palette consumed by all CrowbarOS GPUI UI components.
 ///
@@ -105,85 +102,87 @@ pub fn load_user_active_theme() -> ActiveTheme {
     ThemeStore::for_user().map_or_else(|_| ActiveTheme::fallback(), |store| store.load_active())
 }
 
-/// Lightweight change detector around [`ThemeStore`] using [`ThemeStore::active_fingerprint`].
-#[derive(Clone, Debug)]
-pub struct ThemeWatcher {
-    store: ThemeStore,
-    last_fingerprint: Option<(u64, u64)>,
+struct UserTheme {
+    active: ActiveTheme,
+    _watch: Option<WatchHandle>,
 }
 
-impl ThemeWatcher {
-    /// Snapshot the active revision's fingerprint in an explicit [`ThemeStore`].
-    pub fn new(store: ThemeStore) -> Self {
-        let last_fingerprint = store.active_fingerprint();
-        Self {
-            store,
-            last_fingerprint,
+impl gpui::Global for UserTheme {}
+
+impl UserTheme {
+    fn prepare(watcher: Result<ThemeWatcher, String>) -> (Self, async_channel::Receiver<ActiveTheme>) {
+        let (tx, rx) = async_channel::bounded(1);
+        let (active, watch) = match watcher {
+            Ok(watcher) => {
+                let initial = watcher.current();
+                let watch = watcher.spawn_with(move |active| tx.force_send(active).is_ok());
+                (initial, watch.map_err(|error| error.to_string()))
+            }
+            Err(error) => (load_user_active_theme(), Err(error)),
+        };
+        if let Err(error) = &watch {
+            eprintln!("Could not watch the saved appearance: {error}");
         }
+        (
+            Self {
+                active,
+                _watch: watch.ok(),
+            },
+            rx,
+        )
     }
 
-    /// Construct a watcher for the current user's [`ThemeStore::for_user`].
-    pub fn for_user() -> Result<Self, String> {
-        ThemeStore::for_user().map(Self::new)
-    }
-
-    /// Access the underlying [`ThemeStore`].
-    pub fn store(&self) -> &ThemeStore {
-        &self.store
-    }
-
-    /// Load the currently active theme from disk (or built-in fallback).
-    pub fn current(&self) -> ActiveTheme {
-        self.store.load_active()
-    }
-
-    /// Return the last observed fingerprint from [`ThemeStore::active_fingerprint`].
-    pub fn last_fingerprint(&self) -> Option<(u64, u64)> {
-        self.last_fingerprint
-    }
-
-    /// Return the current [`ActiveTheme`] if the active revision changed since the last poll.
-    pub fn poll(&mut self) -> Option<ActiveTheme> {
-        let fingerprint = self.store.active_fingerprint();
-        if fingerprint != self.last_fingerprint {
-            self.last_fingerprint = fingerprint;
-            Some(self.store.load_active())
-        } else {
-            None
+    fn install(mut self, rx: async_channel::Receiver<ActiveTheme>, cx: &mut gpui::App) {
+        if let Ok(active) = rx.try_recv() {
+            self.active = active;
         }
+        cx.set_global(self);
+        cx.spawn(async move |cx| {
+            while let Ok(active) = rx.recv().await {
+                cx.update(|cx| {
+                    if cx.try_global::<Self>().is_some_and(|theme| theme.active != active) {
+                        cx.global_mut::<Self>().active = active;
+                    }
+                });
+            }
+        })
+        .detach();
     }
 }
 
-/// Spawn a background GPUI task that polls the user's active theme every 600ms and invokes
-/// `on_change` whenever the active theme changes on disk.
-///
-/// The watcher stops automatically when the owning GPUI entity is dropped.
+/// Prepare the initial theme before GPUI runs and share one subscription across the app's views.
+pub fn with_user_theme(start: impl FnOnce(&mut gpui::App) + 'static) -> impl FnOnce(&mut gpui::App) {
+    let (theme, changes) = UserTheme::prepare(ThemeWatcher::for_user());
+    move |cx| {
+        theme.install(changes, cx);
+        start(cx);
+    }
+}
+
+/// Subscribe an entity to the app's live appearance until it is released.
 pub fn spawn_theme_watcher<T, F>(cx: &mut gpui::Context<T>, on_change: F)
 where
     T: 'static,
     F: FnMut(&mut T, ActiveTheme, &mut gpui::Context<T>) + 'static,
 {
-    let Ok(watcher) = ThemeWatcher::for_user() else {
-        return;
-    };
-    spawn_theme_watcher_with(watcher, DEFAULT_WATCH_INTERVAL, cx, on_change);
+    watch_user_theme(cx, on_change);
 }
 
-/// Load the initial user [`ActiveTheme`], snapshot its fingerprint, and spawn a live watcher
-/// that delivers subsequent theme updates to `on_change`.
-pub fn watch_user_theme<T, F>(cx: &mut gpui::Context<T>, on_change: F) -> ActiveTheme
+/// Return the subscribed snapshot and deliver later changes to the entity.
+pub fn watch_user_theme<T, F>(cx: &mut gpui::Context<T>, mut on_change: F) -> ActiveTheme
 where
     T: 'static,
     F: FnMut(&mut T, ActiveTheme, &mut gpui::Context<T>) + 'static,
 {
-    match ThemeWatcher::for_user() {
-        Ok(watcher) => {
-            let initial = watcher.current();
-            spawn_theme_watcher_with(watcher, DEFAULT_WATCH_INTERVAL, cx, on_change);
-            initial
-        }
-        Err(_) => ActiveTheme::fallback(),
+    if !cx.has_global::<UserTheme>() {
+        let (theme, changes) = UserTheme::prepare(ThemeWatcher::for_user());
+        theme.install(changes, cx);
     }
+    let subscription = cx.observe_global::<UserTheme>(move |entity, cx| {
+        on_change(entity, cx.global::<UserTheme>().active.clone(), cx);
+    });
+    cx.on_release(move |_, _| drop(subscription)).detach();
+    cx.global::<UserTheme>().active.clone()
 }
 
 /// Load the initial user [`UiPalette`] and spawn a live watcher that delivers updated palettes.
@@ -246,37 +245,20 @@ where
     (active, palette)
 }
 
-/// Spawn a GPUI theme watcher task with a custom [`ThemeWatcher`] and poll interval.
-pub fn spawn_theme_watcher_with<T, F>(
-    mut watcher: ThemeWatcher,
-    interval: Duration,
-    cx: &mut gpui::Context<T>,
-    mut on_change: F,
-) where
+/// Subscribe one entity to an explicit theme store until the entity is released.
+pub fn spawn_theme_watcher_with<T, F>(watcher: ThemeWatcher, cx: &mut gpui::Context<T>, mut on_change: F)
+where
     T: 'static,
     F: FnMut(&mut T, ActiveTheme, &mut gpui::Context<T>) + 'static,
 {
+    let (tx, rx) = async_channel::bounded(1);
+    let Ok(watch) = watcher.spawn_with(move |active| tx.force_send(active).is_ok()) else {
+        return;
+    };
+    cx.on_release(move |_, _| drop(watch)).detach();
     cx.spawn(async move |this, cx| {
-        loop {
-            cx.background_executor().timer(interval).await;
-            if this.upgrade().is_none() {
-                break;
-            }
-            let (next_watcher, changed) = cx
-                .background_executor()
-                .spawn(async move {
-                    let changed = watcher.poll();
-                    (watcher, changed)
-                })
-                .await;
-            watcher = next_watcher;
-            if let Some(active) = changed
-                && this
-                    .update(cx, |entity, cx| {
-                        on_change(entity, active, cx);
-                    })
-                    .is_err()
-            {
+        while let Ok(active) = rx.recv().await {
+            if this.update(cx, |entity, cx| on_change(entity, active, cx)).is_err() {
                 break;
             }
         }
@@ -397,46 +379,112 @@ mod tests {
     #[test]
     fn theme_watcher_detects_creation_switch_and_studio_changes() {
         let fx = TempStore::new("watcher");
-        let mut watcher = ThemeWatcher::new(fx.store.clone());
+        let mut watcher = ThemeWatcher::new(fx.store.clone()).unwrap();
 
-        assert_eq!(watcher.last_fingerprint(), None);
-        assert!(watcher.poll().is_none());
+        assert_eq!(watcher.revision(), Some(0));
+        assert!(watcher.drain().unwrap().is_none());
         assert_eq!(watcher.current().theme_id, "nullkeel-dark");
         assert!(!fx.store.appearance_directory().exists());
 
         fx.store.apply_theme("tokyo-night", None, Some(false)).unwrap();
-        let changed = watcher.poll().expect("watcher must detect initial theme write");
+        let changed = watcher
+            .drain()
+            .unwrap()
+            .expect("watcher must detect initial theme write");
         assert_eq!(changed.theme_id, "tokyo-night");
         assert_eq!(changed.appearance, Appearance::Dark);
         assert!(!changed.studio);
-        assert!(watcher.last_fingerprint().is_some());
-        assert!(watcher.poll().is_none());
+        assert_eq!(watcher.revision(), Some(1));
+        assert!(watcher.drain().unwrap().is_none());
 
         fx.store.apply_theme("catppuccin-mocha", None, Some(false)).unwrap();
-        let next = watcher.poll().expect("watcher must detect theme switch");
+        let next = watcher.drain().unwrap().expect("watcher must detect theme switch");
         assert_eq!(next.theme_id, "catppuccin-mocha");
         assert_eq!(UiPalette::from_active(&next).canvas, 0x1e1e2e);
-        assert!(watcher.poll().is_none());
+        assert!(watcher.drain().unwrap().is_none());
 
         fx.store.apply_theme("catppuccin-mocha", None, Some(true)).unwrap();
-        let studio = watcher.poll().expect("watcher must detect studio toggle");
+        let studio = watcher.drain().unwrap().expect("watcher must detect studio toggle");
         assert!(studio.studio);
         assert_eq!(UiPalette::from_active(&studio), UiPalette::studio_neutral());
 
-        assert!(watcher.poll().is_none());
+        assert!(watcher.drain().unwrap().is_none());
         assert_eq!(watcher.current(), studio);
         fs::remove_dir_all(fx.store.appearance_directory()).unwrap();
         let fallback = watcher
-            .poll()
+            .drain()
+            .unwrap()
             .expect("watcher must detect removal of the active revision");
         assert_eq!(fallback.theme_id, "nullkeel-dark");
-        assert_eq!(watcher.last_fingerprint(), None);
-        assert!(watcher.poll().is_none());
+        assert_eq!(watcher.revision(), Some(0));
+        assert!(watcher.drain().unwrap().is_none());
 
         fx.store.apply_theme("nord", None, Some(false)).unwrap();
-        watcher.last_fingerprint = watcher.store.active_fingerprint();
-        assert!(watcher.poll().is_none());
+        assert_eq!(watcher.drain().unwrap().unwrap().theme_id, "nord");
+        assert!(watcher.drain().unwrap().is_none());
         assert_eq!(watcher.current().theme_id, "nord");
+    }
+
+    #[test]
+    fn duplicate_events_and_older_revisions_do_not_redraw_the_app() {
+        let fx = TempStore::new("duplicate");
+        fx.store.apply_theme("tokyo-night", None, None).unwrap();
+        let path = fx.store.active_path();
+        let stale = fs::read(&path).unwrap();
+        fx.store.apply_theme("warm-paper", None, None).unwrap();
+        let mut watcher = ThemeWatcher::new(fx.store.clone()).unwrap();
+        let current = fs::read(&path).unwrap();
+        fs::write(&path, &current).unwrap();
+        assert!(watcher.drain().unwrap().is_none(), "same revision was delivered twice");
+        fs::write(&path, stale).unwrap();
+        assert!(
+            watcher.drain().unwrap().is_none(),
+            "a stale revision replaced the current palette"
+        );
+        fs::write(&path, current).unwrap();
+        assert!(watcher.drain().unwrap().is_none());
+    }
+
+    #[gpui::test]
+    fn app_views_share_the_initial_snapshot_and_receive_only_the_latest_pending_palette(cx: &mut gpui::TestAppContext) {
+        use gpui::AppContext;
+
+        let light = make_active(builtin::nullkeel_light(), false);
+        let studio = make_active(builtin::warm_paper(), true);
+        let (tx, rx) = async_channel::bounded(1);
+        let initial = UserTheme {
+            active: ActiveTheme::fallback(),
+            _watch: None,
+        };
+        tx.force_send(light.clone()).unwrap();
+        cx.update(|cx| initial.install(rx, cx));
+        let view = |cx: &mut gpui::Context<Vec<UiPalette>>| {
+            let first = watch_user_palette(cx, |palettes, palette, _| palettes.push(palette));
+            vec![first]
+        };
+        let a = cx.new(view);
+        let b = cx.new(view);
+        cx.run_until_parked();
+        let first = UiPalette::from_active(&light);
+        cx.update(|cx| {
+            assert_eq!(a.read(cx), &[first]);
+            assert_eq!(b.read(cx), &[first]);
+        });
+        tx.force_send(make_active(builtin::warm_paper(), false)).unwrap();
+        tx.force_send(studio.clone()).unwrap();
+        cx.run_until_parked();
+        let expected = [first, UiPalette::studio_neutral()];
+        cx.update(|cx| {
+            assert_eq!(a.read(cx), &expected);
+            assert_eq!(b.read(cx), &expected);
+        });
+        drop(a);
+        tx.force_send(studio).unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(b.read(cx), &expected));
+        tx.force_send(light).unwrap();
+        cx.run_until_parked();
+        cx.update(|cx| assert_eq!(b.read(cx), &[first, UiPalette::studio_neutral(), first]));
     }
 
     #[test]
@@ -470,16 +518,17 @@ mod tests {
     fn theme_watcher_detects_a_new_revision_with_the_same_timestamp() {
         let fx = TempStore::new("appearance-watch");
         fx.store.apply_theme("nullkeel-light", None, Some(false)).unwrap();
-        let mut watcher = ThemeWatcher::new(fx.store.clone());
+        let mut watcher = ThemeWatcher::new(fx.store.clone()).unwrap();
         assert_eq!(UiPalette::from_active(&watcher.current()).canvas, 0xf4f7f9);
-        assert!(watcher.poll().is_none());
+        assert!(watcher.drain().unwrap().is_none());
 
         let head = fx.store.active_path();
         let mtime = head.metadata().unwrap().modified().unwrap();
         fx.store.apply_theme("warm-paper", None, Some(false)).unwrap();
         fs::File::open(head).unwrap().set_modified(mtime).unwrap();
         let paper = watcher
-            .poll()
+            .drain()
+            .unwrap()
             .expect("a new revision is visible even with the same timestamp");
         assert_eq!(paper.theme_id, "warm-paper");
         assert_eq!(UiPalette::from_active(&paper).canvas, 0xf7f2e8);

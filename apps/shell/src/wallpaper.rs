@@ -6,9 +6,7 @@ use anyhow::{Result, bail};
 use base64::{Engine, engine::general_purpose::STANDARD};
 use crowbar_protocol::launcher::OriginalArtwork;
 use crowbar_theme::wallpaper::{self, Info};
-use std::time::Duration;
 
-use crate::channel::Sender;
 use crate::launcher_client::LauncherClient;
 
 pub(crate) mod native;
@@ -20,6 +18,7 @@ pub(crate) struct CustomWallpaper {
     pub(crate) rgba: Vec<u8>,
 }
 
+#[derive(Clone)]
 pub(crate) struct RenderedWallpaper {
     pub(crate) info: Info,
     pub(crate) original: Option<OriginalArtwork>,
@@ -38,28 +37,12 @@ impl CustomWallpaper {
     }
 }
 
-enum Update {
-    Unchanged,
-    Changed(Option<CustomWallpaper>),
-}
-
 fn fetch(
-    current: Option<&str>,
-    mut get_info: impl FnMut() -> Result<Option<Info>>,
-    mut get_data: impl FnMut(&str) -> Result<(String, Option<OriginalArtwork>)>,
-) -> Result<Update> {
-    let Some(info) = get_info()? else {
-        return Ok(if current.is_none() {
-            Update::Unchanged
-        } else {
-            Update::Changed(None)
-        });
-    };
+    info: &Info,
+    get_data: impl FnOnce(&str) -> Result<(String, Option<OriginalArtwork>)>,
+) -> Result<CustomWallpaper> {
     if !wallpaper::valid_revision(&info.revision) {
         bail!("Invalid wallpaper revision");
-    }
-    if current == Some(info.revision.as_str()) {
-        return Ok(Update::Unchanged);
     }
     let (encoded, original) = get_data(&info.revision)?;
     if encoded.len() > wallpaper::MAX_BASE64_BYTES {
@@ -67,7 +50,7 @@ fn fetch(
     }
     let bytes = STANDARD.decode(encoded)?;
     let (actual, pixels) = wallpaper::decode(&bytes).map_err(anyhow::Error::msg)?;
-    if actual != info {
+    if &actual != info {
         bail!("Wallpaper changed during transfer");
     }
     let original = original.filter(|art| {
@@ -76,41 +59,28 @@ fn fetch(
             && crowbar_theme::validate_slug(&art.theme_id).is_ok()
             && crowbar_theme::procedural::supports(&art.family, &art.file)
     });
-    Ok(Update::Changed(Some(CustomWallpaper {
+    Ok(CustomWallpaper {
         info: actual,
         original,
         rgba: pixels.to_owned(),
-    })))
+    })
 }
 
-pub(crate) fn watch(sender: Sender<Option<CustomWallpaper>>, launcher: LauncherClient) {
-    std::thread::spawn(move || {
-        let mut revision = None;
-        let mut failed = false;
-        loop {
-            match fetch(
-                revision.as_deref(),
-                || launcher.wallpaper_info(),
-                |rev| launcher.wallpaper_data(rev),
-            ) {
-                Ok(Update::Changed(wallpaper)) => {
-                    revision = wallpaper.as_ref().map(|w| w.info.revision.clone());
-                    if sender.send(wallpaper).is_err() {
-                        break;
-                    }
-                    failed = false;
-                }
-                Ok(Update::Unchanged) => failed = false,
-                Err(error) => {
-                    if !failed {
-                        log::warn!("Wallpaper could not be loaded: {error}");
-                    }
-                    failed = true;
-                }
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-    });
+pub(crate) fn load(
+    launcher: &LauncherClient,
+    info: Option<&Info>,
+    current: Option<&RenderedWallpaper>,
+) -> Result<Option<RenderedWallpaper>> {
+    let Some(info) = info else {
+        return Ok(None);
+    };
+    if current.is_some_and(|picture| picture.info == *info) {
+        return Ok(current.cloned());
+    }
+    fetch(info, |revision| launcher.wallpaper_data(revision))?
+        .into_render_image()
+        .map(Some)
+        .ok_or_else(|| anyhow::anyhow!("Invalid wallpaper pixels"))
 }
 
 #[cfg(test)]
@@ -125,43 +95,13 @@ mod tests {
     #[test]
     fn only_fetches_pixels_when_revision_changes() {
         let (info, bytes) = fixture();
-        let mut info_calls = 0;
-        let mut data_calls = 0;
-        let loaded = fetch(
-            None,
-            || {
-                info_calls += 1;
-                Ok(Some(info.clone()))
-            },
-            |_| {
-                data_calls += 1;
-                Ok((STANDARD.encode(&bytes), None))
-            },
-        )
-        .unwrap();
-        assert_eq!((info_calls, data_calls), (1, 1));
-        let Update::Changed(Some(loaded)) = loaded else {
-            panic!("Expected pixels")
-        };
-        assert_eq!(loaded.rgba, [12, 34, 56, 255]);
-        let mut info_calls = 0;
-        let mut data_calls = 0;
-        assert!(matches!(
-            fetch(
-                Some(&info.revision),
-                || {
-                    info_calls += 1;
-                    Ok(Some(info.clone()))
-                },
-                |_| {
-                    data_calls += 1;
-                    Ok((String::new(), None))
-                },
-            )
-            .unwrap(),
-            Update::Unchanged
-        ));
-        assert_eq!((info_calls, data_calls), (1, 0));
+        let picture = fetch(&info, |_| Ok((STANDARD.encode(bytes), None))).unwrap();
+        assert_eq!(picture.rgba, [12, 34, 56, 255]);
+        let current = picture.into_render_image().unwrap();
+        let loaded = load(&LauncherClient::default(), Some(&info), Some(&current))
+            .unwrap()
+            .unwrap();
+        assert!(std::sync::Arc::ptr_eq(&current.image, &loaded.image));
     }
 
     #[test]
@@ -169,23 +109,15 @@ mod tests {
         for case in crowbar_theme::saved_appearance_fixtures::cases() {
             let Some(bytes) = case.pixels else { continue };
             let (info, _) = wallpaper::decode(&bytes).unwrap();
-            let load = |header: Info| {
-                fetch(
-                    None,
-                    || Ok(Some(header.clone())),
-                    |_| Ok((STANDARD.encode(&bytes), None)),
-                )
-            };
-            let Update::Changed(Some(loaded)) = load(info.clone()).unwrap() else {
-                panic!("Missing {}", case.name);
-            };
+            let load = |header: &Info| fetch(header, |_| Ok((STANDARD.encode(&bytes), None)));
+            let loaded = load(&info).unwrap();
             assert_eq!(loaded.into_render_image().unwrap().info, info);
             let mut mismatched = info;
             mismatched.origin = match mismatched.origin {
                 wallpaper::Origin::Bundled => wallpaper::Origin::Personal,
                 wallpaper::Origin::Personal | wallpaper::Origin::Ambiguous => wallpaper::Origin::Bundled,
             };
-            assert!(load(mismatched).is_err(), "{}", case.name);
+            assert!(load(&mismatched).is_err(), "{}", case.name);
         }
     }
 
@@ -219,14 +151,7 @@ mod tests {
         ] {
             let bytes = origin.encode(1, 1, [7; 16], &[12, 34, 56, 255]).unwrap();
             let (info, _) = wallpaper::decode(&bytes).unwrap();
-            let Update::Changed(Some(loaded)) = fetch(
-                None,
-                || Ok(Some(info.clone())),
-                |_| Ok((STANDARD.encode(&bytes), Some(hint.clone()))),
-            )
-            .unwrap() else {
-                panic!("Missing picture")
-            };
+            let loaded = fetch(&info, |_| Ok((STANDARD.encode(bytes), Some(hint)))).unwrap();
             assert_eq!(loaded.original, expected);
             assert_eq!(loaded.rgba, [12, 34, 56, 255]);
         }
@@ -237,28 +162,25 @@ mod tests {
         let (info, _) = fixture();
         let changed = wallpaper::encode(1, 1, [8; 16], &[0; 4]).unwrap();
         for encoded in [STANDARD.encode(changed), STANDARD.encode(b"not pixels")] {
-            assert!(fetch(None, || Ok(Some(info.clone())), |_| Ok((encoded.clone(), None)),).is_err());
+            assert!(fetch(&info, |_| Ok((encoded, None))).is_err());
         }
     }
 
     #[test]
     fn with_no_launcher_service_no_custom_wallpaper_is_read() {
         let launcher = LauncherClient::default();
-        let error = fetch(None, || launcher.wallpaper_info(), |_| unreachable!())
-            .err()
-            .map(|error| error.to_string());
+        let (info, _) = fixture();
+        let error = load(&launcher, Some(&info), None).err().map(|error| error.to_string());
         assert_eq!(error.as_deref(), Some("No launcher service"));
     }
 
     #[test]
-    fn deleting_override_restores_builtin_once() {
-        assert!(matches!(
-            fetch(Some("old"), || Ok(None), |_| unreachable!()).unwrap(),
-            Update::Changed(None)
-        ));
-        assert!(matches!(
-            fetch(None, || Ok(None), |_| unreachable!()).unwrap(),
-            Update::Unchanged
-        ));
+    fn deleting_override_restores_builtin_without_a_pixel_request() {
+        let (info, bytes) = fixture();
+        let picture = fetch(&info, |_| Ok((STANDARD.encode(bytes), None))).unwrap();
+        let current = picture.into_render_image().unwrap();
+        let launcher = LauncherClient::default();
+        assert!(load(&launcher, None, Some(&current)).unwrap().is_none());
+        assert!(load(&launcher, None, None).unwrap().is_none());
     }
 }

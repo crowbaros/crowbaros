@@ -288,7 +288,7 @@ fn main() -> std::process::ExitCode {
     }
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
-        .run(|cx| {
+        .run(crowbar_ui::with_user_theme(|cx| {
             bootstrap_component_app(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-l", Find, Some("Packages")),
@@ -311,6 +311,6 @@ fn main() -> std::process::ExitCode {
                 },
             )
             .expect("open Packages window");
-        });
+        }));
     std::process::ExitCode::SUCCESS
 }

@@ -53,10 +53,11 @@ both, [the layers](../../docs/architecture.md)).
 - **`line`**: Bounded newline-delimited JSON request/reply exchange over Unix
   stream sockets (`line_exchange_with_timeouts`, `line_exchange_stream`, `write_json_line`,
   `read_bounded_line`, `read_buffered_bounded_bytes`), with best-effort zeroing of serialized request buffers
-  before drop, and the one line of JSON in and one out on the unlock helper's
-  socket and the launcher's: the 4096-byte bound (`MAX_REQUEST`),
-  `read_request_line`, `read_buffered_request_line`, `parse_request_object`,
-  and the `refusal` reply.
+  before drop. The unlock helper and launcher take one JSON request of up
+  to 4096 bytes (`MAX_REQUEST`) through `read_request_line` or
+  `read_buffered_request_line`. The module supplies `parse_request_object`
+  and the `refusal` reply. The launcher's [appearance watch](../../base/launcher/README.md#what-it-serves-the-shell)
+  replies with a stream of lines. Other requests receive one line.
 - **`login`**: Whether a peer came from a login, a text console or SSH, by
   the kernel's login user ID (`peer_login_uid`, `login_uid_from`,
   `NO_LOGIN_UID`), which the root helper reads to tell an act off the desktop.

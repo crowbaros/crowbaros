@@ -27,11 +27,12 @@ which starts it when the portal first asks for it. It has one setting,
 | Studio mode, over any theme | 1, dark, as its neutral colours are dark and foot's theme takes it |
 | Nothing saved, or a file it cannot read | 1, dark, the default theme, Nullkeel Dark |
 
-The backend reads the [active revision](../../libs/crowbar-theme/README.md#saved-revisions)
-through `crowbar-theme`. Every 600 ms it checks
-`~/.config/crowbaros/appearance/active.json` for a new reference. It
-sends `SettingChanged` once per change of colour scheme, and the portal
-passes that on to apps. It stops when the session bus does.
+The backend subscribes to the [active revision](../../libs/crowbar-theme/README.md#saved-revisions)
+before reading the initial colour scheme. A worker waits for filesystem
+notifications, including the first save on an empty account. It sends
+`SettingChanged` only when the colour scheme changes. Switching between
+two light themes sends no signal. Losing the bus or the backend name
+stops the worker.
 
 ```sh
 cargo fmt --check

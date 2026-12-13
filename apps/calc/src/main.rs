@@ -549,7 +549,7 @@ fn main() {
     }
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
-        .run(|cx| {
+        .run(crowbar_ui::with_user_theme(|cx| {
             bootstrap_component_app(cx);
             cx.bind_keys([
                 KeyBinding::new("alt-1", Standard, Some("Calculator")),
@@ -578,5 +578,5 @@ fn main() {
                 },
             )
             .expect("open Calculator window");
-        });
+        }));
 }

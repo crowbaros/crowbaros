@@ -29,7 +29,7 @@ pub use color::{
     relative_luminance, rgb_components, rgb_to_hsl,
 };
 pub use generators::{render_foot_ini, render_gtk_css, render_gtk_settings};
-pub use store::ThemeStore;
+pub use store::{ThemeStore, ThemeSubscription, ThemeWatcher};
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;

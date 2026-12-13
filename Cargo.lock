@@ -1606,6 +1606,7 @@ version = "0.1.0"
 dependencies = [
  "crowbar-fs",
  "image",
+ "libc",
  "rustix",
  "semver",
  "serde",
@@ -1618,6 +1619,7 @@ dependencies = [
 name = "crowbar-ui"
 version = "0.1.0"
 dependencies = [
+ "async-channel",
  "crowbar-protocol",
  "crowbar-theme",
  "gpui-component",

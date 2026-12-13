@@ -35,7 +35,8 @@ links none of what is here (`xtask` checks it,
   the limits both ends hold to: the
   longest request each socket reads (`MAX_SHELL_REQUEST_BYTES`,
   `MAX_PERSON_REQUEST_BYTES`), the longest replies (`MAX_REPLY_BYTES`,
-  `MAX_THEMES_REPLY_BYTES`, `MAX_ENTRIES_REPLY_BYTES`), the icon square
+  `MAX_APPEARANCE_REPLY_BYTES`, `MAX_APPEARANCE_EVENT_BYTES`,
+  `MAX_ENTRIES_REPLY_BYTES`), the icon square
   (`ICON_EDGE`), a launch's arguments and time (`MAX_LAUNCH_ARGS`,
   `MAX_LAUNCH_ARG_BYTES`, `LAUNCH_TIMEOUT`), and the dock's pins
   (`MAX_DOCK_PINS`). `AGENT_SIGN_IN_DESKTOP` is Base's desktop entry for a
@@ -46,14 +47,20 @@ links none of what is here (`xtask` checks it,
   The service writes its replies from the types here and the shell reads
   them, as Lever Settings reads the `Done` of its save: `Reply<T>`, which is `"ok": true` with the fields of `T` beside it or
   `"ok": false` with an `error`, and one `T` for each kind of reply: `Done`,
-  `Themes`, `SavedPreferences`, `WallpaperInfo`, `WallpaperData`,
+  `AppearanceChanged`, `AppearanceSnapshot`, `SavedPreferences`, `WallpaperData`,
   `SavedDrawerPlace`, `SavedDockPins`, `LauncherEntries` with `PersonEntry`
   and `WireIcon`, `ScreenshotSaved`, `QuickStatus` with `AudioStatus`,
   `WifiStatus`, `BluetoothStatus`, and `BrightnessStatus`, and `AudioReply`,
   `BrightnessReply`, `WifiReply`, and `BluetoothReply`. Each `Request` names
-  the type of its reply. `Themes`, `WallpaperInfo`, and `WallpaperData` take
-  the theme library's types as parameters, since this crate names no other
-  workspace crate but `crowbar-ipc`. An optional `OriginalArtwork` in
+  the type of its reply.
+
+  On the shell's socket, `watch_appearance` returns a stream of
+  `Reply<AppearanceChanged>` lines, at most 128 bytes each. The first
+  confirms that the watch is armed. Each carries a connection sequence and
+  the saved revision. The shell reads `appearance` on a separate connection
+  to get an `AppearanceSnapshot` with preferences, the `Themes` catalog
+  and a picture header. These types and `WallpaperData` take the theme
+  library's types as parameters. An optional `OriginalArtwork` in
   `WallpaperData` names the theme ID, family and file of a verified system
   picture. The optional `Themes.original_family` identifies its current
   catalog source. Readers can ignore both and use the same bounded pixels.

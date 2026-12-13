@@ -160,14 +160,25 @@ them. Use [`crowbar-fs`](../../libs/crowbar-fs/README.md) for private,
 bounded reads and atomic writes. Never assume a series of file renames
 is a transaction.
 
-**Notify.** Publish a revision event after commit. Replace the
-[UI polling interval](../../libs/crowbar-ui/src/theme.rs) and
-[shell polling loop](../../apps/shell/src/theme_catalog.rs) with change
-notifications. Use the existing watcher pattern for committed state and
-launcher notifications for the shell. Subscribe before reading the initial
-snapshot. Coalesce duplicate events, discard older generations and reread
-after a gap, overflow or reconnect. A client starting mid-trial needs both
-the saved revision and the active trial. Keep a static desktop idle.
+**Notify.** The [store watcher](../../libs/crowbar-theme/src/store/watch.rs)
+subscribes before the first read. It follows the first save when the
+configuration directory is absent, rearms after a directory moves and
+requests a fresh snapshot after overflow. The [shared worker](../../libs/crowbar-fs/src/dir_watcher/snapshot.rs)
+waits without an idle timer and groups changes over 60 ms. The
+[native UI](../../libs/crowbar-ui/src/theme.rs) keeps the latest pending
+choice for the app's views. The portal announces a change only when
+the effective color scheme changes.
+
+The [shell](../../apps/shell/src/theme_catalog.rs) subscribes to
+`watch_appearance` on the existing launcher socket. Each notification
+fits in 128 bytes. The sequence advances on catalog edits even at the
+same appearance revision. On subscription, a change, a gap or reconnect,
+the shell asks for one path-free `appearance` snapshot within 512 KiB.
+A separate transfer carries the bounded pixels for the observed picture
+revision. Duplicate notices and older revisions cannot redraw a newer
+choice. The [launcher contract](../../base/launcher/README.md#what-it-serves-the-shell)
+describes the limits and the behavior on damage. A client starting
+during a future trial will need both the saved revision and the trial.
 
 **Preview.** The launcher service maintains a temporary desktop trial with
 an owner, base revision and increasing sequence. Share it with participating

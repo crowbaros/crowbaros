@@ -2,7 +2,7 @@ use std::io;
 use std::os::fd::{AsFd, BorrowedFd, RawFd};
 use std::path::PathBuf;
 
-use crowbar_fs::dir_watcher::{DirWatcher, Target, Unplaced};
+use crowbar_fs::dir_watcher::{ChangeSource, DirWatcher, Target, Unplaced};
 
 const TARGET_MASK: u32 = libc::IN_MODIFY
     | libc::IN_CLOSE_WRITE
@@ -31,12 +31,6 @@ impl DirFileWatcher {
         Ok(Self { watcher })
     }
 
-    pub(super) fn for_targets(targets: Vec<Target>) -> io::Result<Self> {
-        let (watcher, unplaced) = DirWatcher::replacing(targets, TARGET_MASK)?;
-        report(&unplaced);
-        Ok(Self { watcher })
-    }
-
     pub fn fd(&self) -> RawFd {
         self.watcher.raw_fd()
     }
@@ -47,6 +41,12 @@ impl DirFileWatcher {
         let drained = self.watcher.drain();
         report(&drained.unplaced);
         drained.changed
+    }
+}
+
+impl ChangeSource for DirFileWatcher {
+    fn drain_changed(&mut self) -> io::Result<bool> {
+        Ok(self.drain_changed())
     }
 }
 

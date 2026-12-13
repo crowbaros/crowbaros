@@ -7,18 +7,20 @@
 
 use anyhow::{Context, Result, bail};
 use crowbar_actions::power::PowerAct;
-use crowbar_ipc::line::{LineError, line_exchange_with_timeouts};
+use crowbar_ipc::line::{LineError, line_exchange_with_timeouts, read_buffered_bounded_bytes, write_json_line};
 pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
-    self as wire, AGENT_SIGN_IN_DESKTOP, AttachmentInspected, AudioReply, BluetoothReply, BrightnessReply, Done,
-    LauncherEntries, MAX_ATTACHMENT_INSPECT_REPLY_BYTES, MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES,
-    MAX_THEMES_REPLY_BYTES, OriginalArtwork, PickedFiles, Reply, Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace,
-    SavedPreferences, ScreenshotSaved, WallpaperData, WallpaperInfo, WifiReply,
+    self as wire, AGENT_SIGN_IN_DESKTOP, AppearanceChanged, AttachmentInspected, AudioReply, BluetoothReply,
+    BrightnessReply, Done, LauncherEntries, MAX_APPEARANCE_EVENT_BYTES, MAX_APPEARANCE_REPLY_BYTES,
+    MAX_ATTACHMENT_INSPECT_REPLY_BYTES, MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, OriginalArtwork, PickedFiles, Reply,
+    Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, WallpaperData, WifiReply,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
 use std::{
     collections::HashMap,
+    io::BufReader,
+    os::unix::net::UnixStream,
     path::{Path, PathBuf},
     sync::Arc,
     time::Duration,
@@ -30,7 +32,7 @@ use crate::quick_status::{
     AudioQuickState, BluetoothQuickState, BrightnessState, QuickStatus, WifiQuickState, clamp_brightness_percent,
     clamp_volume_percent, parse_audio, parse_bluetooth, parse_brightness, parse_quick_status, parse_wifi,
 };
-use crate::theme::{Preferences, ThemeCatalog};
+use crate::theme::Appearance;
 
 /// What became of a launch the shell asked for.
 #[derive(Clone, Debug)]
@@ -82,6 +84,37 @@ fn person_entries(reply: LauncherEntries) -> PersonEntries {
 #[derive(Clone, Debug, Default)]
 pub(crate) struct LauncherClient {
     socket: Option<PathBuf>,
+}
+
+pub(crate) struct AppearanceStream(BufReader<UnixStream>);
+
+impl AppearanceStream {
+    pub(crate) fn socket(&self) -> &UnixStream {
+        self.0.get_ref()
+    }
+
+    pub(crate) fn buffered(&self) -> bool {
+        !self.0.buffer().is_empty()
+    }
+
+    fn read(&mut self) -> Result<AppearanceChanged> {
+        let line = read_buffered_bounded_bytes(&mut self.0, MAX_APPEARANCE_EVENT_BYTES, false)?;
+        match serde_json::from_slice::<Reply<AppearanceChanged>>(&line)? {
+            Reply::Refused(error) => bail!("Launcher service: {error}"),
+            Reply::Accepted(event) => Ok(event),
+        }
+    }
+
+    pub(crate) fn next(&mut self) -> Result<AppearanceChanged> {
+        let mut latest = self.read()?;
+        while self.0.buffer().contains(&b'\n') {
+            let event = self.read()?;
+            if event.sequence > latest.sequence {
+                latest = event;
+            }
+        }
+        Ok(latest)
+    }
 }
 
 impl LauncherClient {
@@ -216,11 +249,23 @@ impl LauncherClient {
         )
     }
 
-    pub(crate) fn appearance(&self) -> Option<Preferences> {
-        let reply: SavedPreferences = self.request(&Request::Appearance {}).ok()?;
-        let value = reply.preferences.filter(Value::is_object)?;
-        let prefs: Preferences = serde_json::from_value(value).ok()?;
-        (prefs.schema_version == crowbar_theme::SCHEMA_VERSION).then_some(prefs)
+    pub(crate) fn watch_appearance(&self) -> Result<AppearanceStream> {
+        let path = self.socket.as_deref().context("No launcher service")?;
+        let mut socket = UnixStream::connect(path)?;
+        socket.set_read_timeout(Some(Duration::from_secs(2)))?;
+        socket.set_write_timeout(Some(Duration::from_secs(2)))?;
+        write_json_line(&mut socket, &Request::WatchAppearance {})?;
+        Ok(AppearanceStream(BufReader::new(socket)))
+    }
+
+    pub(crate) fn appearance(&self) -> Result<Appearance> {
+        let snapshot: Appearance = self.request_bounded(&Request::Appearance {}, MAX_APPEARANCE_REPLY_BYTES)?;
+        if snapshot.preferences.schema_version != crowbar_theme::SCHEMA_VERSION
+            || snapshot.catalog.active.schema_version != crowbar_theme::SCHEMA_VERSION
+        {
+            bail!("Unsupported appearance version");
+        }
+        Ok(snapshot)
     }
 
     /// The person's launcher entries and the icons launcher entries name,
@@ -228,17 +273,6 @@ impl LauncherClient {
     pub(crate) fn launcher_entries(&self) -> Result<PersonEntries> {
         self.request_bounded(&Request::LauncherEntries {}, MAX_ENTRIES_REPLY_BYTES)
             .map(person_entries)
-    }
-
-    /// Reads the installed theme catalog and active theme through the launcher.
-    pub(crate) fn themes(&self) -> Result<ThemeCatalog> {
-        self.request_bounded(&Request::Themes {}, MAX_THEMES_REPLY_BYTES)
-    }
-
-    /// Reads the person's custom wallpaper header metadata through the launcher.
-    pub(crate) fn wallpaper_info(&self) -> Result<Option<crowbar_theme::wallpaper::Info>> {
-        let reply: WallpaperInfo<crowbar_theme::wallpaper::Info> = self.request(&Request::WallpaperInfo {})?;
-        reply.wallpaper.context("Missing wallpaper preference")
     }
 
     /// Reads the person's base64-encoded custom wallpaper payload for `revision`.
@@ -439,6 +473,7 @@ impl LauncherClient {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::theme::{Preferences, ThemeCatalog};
     use serde_json::json;
     use std::io::{BufRead, BufReader, Write};
     use std::os::unix::net::UnixListener;
@@ -596,8 +631,15 @@ mod tests {
         peer.join().unwrap();
     }
 
+    fn snapshot(prefs: Value, wallpaper: Value) -> Value {
+        json!({
+            "ok": true, "revision": 4, "preferences": prefs,
+            "active": crowbar_theme::ActiveTheme::fallback(), "themes": [], "wallpaper": wallpaper
+        })
+    }
+
     #[test]
-    fn launcher_client_wallpaper_info_and_data_use_typed_wire_ops() {
+    fn launcher_client_reads_the_picture_header_before_requesting_its_pixels() {
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let base = std::env::temp_dir();
         let root = if base.as_os_str().len() > 48 {
@@ -639,7 +681,7 @@ mod tests {
                 let req: Value = serde_json::from_str(&line).unwrap();
                 let op = req["op"].as_str().unwrap().to_string();
                 let reply = match op.as_str() {
-                    "wallpaper_info" => json!({"ok": true, "wallpaper": info}),
+                    "appearance" => snapshot(json!(Preferences::default()), json!(info)),
                     "wallpaper_data" => {
                         assert_eq!(req["revision"], info.revision);
                         json!({"ok": true, "data": server_b64, "original": original})
@@ -656,11 +698,11 @@ mod tests {
         });
 
         let client = LauncherClient::with_socket(path);
-        let got_info = client.wallpaper_info().unwrap().unwrap();
+        let got_info = client.appearance().unwrap().wallpaper.unwrap();
         assert_eq!(got_info, expected_info);
         let got_data = client.wallpaper_data(&got_info.revision).unwrap();
         assert_eq!(got_data, (expected_b64, Some(expected_original)));
-        assert_eq!(peer.join().unwrap(), ["wallpaper_info", "wallpaper_data"]);
+        assert_eq!(peer.join().unwrap(), ["appearance", "wallpaper_data"]);
     }
 
     #[test]
@@ -1062,17 +1104,17 @@ mod tests {
             line(json!({"ok": true, "pins": null})),
             line(json!({"ok": true})),
             line(json!({"ok": true, "pins": "foot.desktop"})),
-            line(json!({
-                "ok": true,
-                "preferences": {"schema_version": 1, "theme": "light", "wallpaper": "nightwatch", "studio": true, "reduced_motion": false},
-            })),
-            line(json!({
-                "ok": true,
-                "preferences": {"schema_version": 2, "theme": "light", "wallpaper": "nightwatch", "studio": true, "reduced_motion": false},
-            })),
-            line(json!({"ok": true, "preferences": null})),
+            line(snapshot(
+                json!({"schema_version": 1, "theme": "light", "wallpaper": "nightwatch", "studio": true, "reduced_motion": false}),
+                Value::Null,
+            )),
+            line(snapshot(
+                json!({"schema_version": 2, "theme": "light", "wallpaper": "nightwatch", "studio": true, "reduced_motion": false}),
+                Value::Null,
+            )),
+            line(snapshot(Value::Null, Value::Null)),
             line(json!({"ok": true})),
-            line(json!({"ok": true, "preferences": {"theme": "light"}})),
+            line(snapshot(json!({"theme": "light"}), Value::Null)),
             line(json!({"ok": false, "error": "no"})),
         ];
         let (client, asked) = answering(replies);
@@ -1099,17 +1141,17 @@ mod tests {
         assert_eq!(told(client.dock_pins()), Ok(None));
         assert_eq!(told(client.dock_pins()), Ok(Some(json!("foot.desktop"))));
         assert_eq!(
-            client.appearance(),
-            Some(Preferences {
+            client.appearance().unwrap().preferences,
+            Preferences {
                 theme: crate::theme::Theme::Light,
                 wallpaper: crate::theme::Wallpaper::Nightwatch,
                 studio: true,
                 reduced_motion: false,
                 ..Preferences::default()
-            })
+            }
         );
         for _ in 0..5 {
-            assert_eq!(client.appearance(), None);
+            assert!(client.appearance().is_err());
         }
         let asked: Vec<Value> = asked.join().unwrap().into_iter().map(|(request, _)| request).collect();
         assert_eq!(asked[0], json!({"op": "input_preferences"}));
@@ -1125,6 +1167,15 @@ mod tests {
         let active = crowbar_theme::ActiveTheme::from_theme(nord.clone(), false, None);
         let icon = json!({"width": 48, "height": 48, "rgba": ""});
         let info = json!({"revision": "ab".repeat(16), "width": 2, "height": 1});
+        let appearance = |fields: Value| {
+            let mut reply = json!({"ok": true, "revision": 1, "preferences": Preferences::default()});
+            reply
+                .as_object_mut()
+                .unwrap()
+                .extend(fields.as_object().unwrap().clone());
+            line(reply)
+        };
+        let header = |info| line(snapshot(json!(Preferences::default()), info));
         let replies = vec![
             line(json!({"ok": true, "entries": [], "icons": {}})),
             line(json!({"ok": true, "entries": [], "icons": {}, "omitted": "none", "deferred": null, "more": 1})),
@@ -1141,16 +1192,16 @@ mod tests {
                 json!({"ok": true, "entries": [], "icons": {"a": icon, "b": {"width": 1_099_511_627_776_u64, "height": 48, "rgba": ""}}}),
             ),
             line(json!({"ok": false, "error": "The person's launcher entries cannot be read"})),
-            line(json!({"ok": true, "active": active, "themes": [nord], "extra": 1})),
-            line(json!({"ok": true, "themes": [nord]})),
-            line(json!({"ok": true, "active": active})),
-            line(json!({"ok": true, "active": active, "themes": [{"id": "x"}]})),
-            line(json!({"ok": true, "wallpaper": info})),
-            line(json!({"ok": true, "wallpaper": null})),
-            line(json!({"ok": true})),
-            line(json!({"ok": true, "wallpaper": {"revision": "ab", "width": 2}})),
-            line(json!({"ok": true, "wallpaper": 5})),
-            line(json!({"ok": true, "wallpaper": {"revision": "ab", "width": 2, "height": 1, "depth": 8}})),
+            appearance(json!({"active": active, "themes": [nord], "wallpaper": null, "extra": 1})),
+            appearance(json!({"themes": [nord], "wallpaper": null})),
+            appearance(json!({"active": active, "wallpaper": null})),
+            appearance(json!({"active": active, "themes": [{"id": "x"}], "wallpaper": null})),
+            header(info.clone()),
+            header(Value::Null),
+            appearance(json!({"active": active, "themes": []})),
+            header(json!({"revision": "ab", "width": 2})),
+            header(json!(5)),
+            header(json!({"revision": "ab", "width": 2, "height": 1, "depth": 8})),
             line(json!({"ok": true, "wallpaper": info, "data": "AAAA"})),
             line(json!({"ok": true, "data": ""})),
             line(json!({"ok": true, "wallpaper": 5, "data": "AAAA"})),
@@ -1202,7 +1253,7 @@ mod tests {
         );
 
         assert_eq!(
-            told(client.themes()),
+            told(client.appearance().map(|s| s.catalog)),
             Ok(ThemeCatalog {
                 active,
                 themes: vec![crowbar_theme::Theme { builtin: false, ..nord }],
@@ -1210,9 +1261,18 @@ mod tests {
                 original_family: None,
             })
         );
-        assert_eq!(told(client.themes()), Err("missing field `active`".to_string()));
-        assert_eq!(told(client.themes()), Err("missing field `themes`".to_string()));
-        assert_eq!(told(client.themes()), Err("missing field `name`".to_string()));
+        assert_eq!(
+            told(client.appearance().map(|s| s.catalog)),
+            Err("missing field `active`".to_string())
+        );
+        assert_eq!(
+            told(client.appearance().map(|s| s.catalog)),
+            Err("missing field `themes`".to_string())
+        );
+        assert_eq!(
+            told(client.appearance().map(|s| s.catalog)),
+            Err("missing field `name`".to_string())
+        );
 
         let whole = crowbar_theme::wallpaper::Info {
             revision: "ab".repeat(16),
@@ -1220,19 +1280,22 @@ mod tests {
             height: 1,
             origin: crowbar_theme::wallpaper::Origin::Ambiguous,
         };
-        assert_eq!(told(client.wallpaper_info()), Ok(Some(whole)));
-        assert_eq!(told(client.wallpaper_info()), Ok(None));
+        assert_eq!(told(client.appearance().map(|s| s.wallpaper)), Ok(Some(whole)));
+        assert_eq!(told(client.appearance().map(|s| s.wallpaper)), Ok(None));
         assert_eq!(
-            told(client.wallpaper_info()),
-            Err("Missing wallpaper preference".to_string())
+            told(client.appearance().map(|s| s.wallpaper)),
+            Err("missing field `wallpaper`".to_string())
         );
-        assert_eq!(told(client.wallpaper_info()), Err("missing field `height`".to_string()));
         assert_eq!(
-            told(client.wallpaper_info()),
+            told(client.appearance().map(|s| s.wallpaper)),
+            Err("missing field `height`".to_string())
+        );
+        assert_eq!(
+            told(client.appearance().map(|s| s.wallpaper)),
             Err("invalid type: integer `5`, expected struct Info".to_string())
         );
         assert_eq!(
-            told(client.wallpaper_info()),
+            told(client.appearance().map(|s| s.wallpaper)),
             Ok(Some(crowbar_theme::wallpaper::Info {
                 revision: "ab".into(),
                 width: 2,
@@ -1355,22 +1418,27 @@ mod tests {
         let store = crowbar_theme::ThemeStore::new(system.join("empty-account"), system);
         let mut active = store.load_active();
         active.background_path = None;
-        let listing = Reply::Accepted(ThemeCatalog {
-            active,
-            themes: store.list_themes(),
-            shipped_backgrounds: Vec::new(),
-            original_family: None,
+        let listing = Reply::Accepted(Appearance {
+            revision: 0,
+            preferences: Preferences::default(),
+            catalog: ThemeCatalog {
+                active,
+                themes: store.list_themes(),
+                shipped_backgrounds: Vec::new(),
+                original_family: None,
+            },
+            wallpaper: None,
         })
         .to_value();
         let (client, asked) = answering(vec![line(listing), line(json!({"ok": true}))]);
-        let catalog = client.themes().unwrap();
+        let catalog = client.appearance().unwrap().catalog;
         let ember = catalog.themes.iter().find(|theme| theme.name == "Ember").unwrap();
         assert_eq!(ember.backgrounds.first().unwrap(), "open-vein.webp");
         assert_eq!(ember.colors.accent, 0xff632b);
         assert!(catalog.themes.iter().all(|theme| theme.root_dir.is_none()));
         client.apply_theme(&ember.id, None).unwrap();
         let requests = asked.join().unwrap();
-        assert_eq!(requests[0].0, json!({"op":"themes"}));
+        assert_eq!(requests[0].0, json!({"op":"appearance"}));
         assert_eq!(requests[1].0, json!({"op":"apply_theme","id":"ember"}));
     }
 
@@ -1383,23 +1451,20 @@ mod tests {
                 .pixels
                 .as_ref()
                 .map(|bytes| wallpaper::read_header(&bytes[..wallpaper::HEADER_LEN], bytes.len() as u64).unwrap());
-            let (client, asked) = answering(vec![
-                line(json!({"ok": true, "preferences": case.preferences})),
-                line(
-                    json!({"ok": true, "active": case.active, "themes": [], "shipped_backgrounds": case.shipped_backgrounds}),
-                ),
-                line(json!({"ok": true, "wallpaper": header})),
-            ]);
+            let (client, asked) = answering(vec![line(json!({
+                "ok": true, "revision": 4, "preferences": case.preferences,
+                "active": case.active, "themes": [], "shipped_backgrounds": case.shipped_backgrounds, "wallpaper": header
+            }))]);
             let saved = client.appearance().unwrap();
-            let catalog = client.themes().unwrap();
-            let info = client.wallpaper_info().unwrap();
-            let identity = saved.identity(&catalog.active, info.as_ref(), &catalog.shipped_backgrounds);
+            let catalog = saved.catalog;
+            let identity =
+                saved
+                    .preferences
+                    .identity(&catalog.active, saved.wallpaper.as_ref(), &catalog.shipped_backgrounds);
             assert_eq!(identity, case.expected, "{}", case.name);
             assert_eq!(identity.selected_background(), case.selected, "{}", case.name);
             let requests = asked.join().unwrap();
             assert_eq!(requests[0].0, json!({"op": "appearance"}));
-            assert_eq!(requests[1].0, json!({"op": "themes"}));
-            assert_eq!(requests[2].0, json!({"op": "wallpaper_info"}));
         }
     }
 
@@ -1414,11 +1479,11 @@ mod tests {
         ];
         let replies = invalid
             .iter()
-            .map(|value| line(json!({"ok": true, "preferences": value})))
+            .map(|value| line(snapshot(value.clone(), Value::Null)))
             .collect();
         let (client, asked) = answering(replies);
         for value in invalid {
-            let prefs = client.appearance();
+            let prefs = client.appearance().ok().map(|s| s.preferences);
             assert!(prefs.is_none(), "{value}");
             assert_eq!(
                 prefs.unwrap_or_else(crate::theme::before_any_is_read),
@@ -1449,7 +1514,10 @@ mod tests {
 
     #[test]
     fn with_no_launcher_service_no_saved_appearance_is_read() {
-        assert_eq!(LauncherClient::default().appearance(), None);
+        assert_eq!(
+            told(LauncherClient::default().appearance()),
+            Err("No launcher service".into())
+        );
     }
 
     #[test]

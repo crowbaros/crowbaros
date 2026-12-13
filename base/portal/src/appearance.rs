@@ -1,6 +1,6 @@
 //! The person's saved appearance, as the portal's colour scheme.
 
-use crowbar_theme::{ActiveTheme, ThemeStore};
+use crowbar_theme::{ActiveTheme, ThemeStore, ThemeSubscription, store::WatchHandle};
 
 /// The portal's `color-scheme` values, from the Settings interface.
 const PREFER_DARK: u32 = 1;
@@ -16,53 +16,55 @@ fn color_scheme(active: &ActiveTheme) -> u32 {
     }
 }
 
-/// Follows the saved appearance: reads it once, and then again only when its
-/// file has changed. With no saved appearance, or one that cannot be read,
-/// the store gives CrowbarOS's default, Nullkeel Dark, as the shell and the
-/// apps draw then.
 pub(crate) struct Watcher {
-    store: ThemeStore,
-    fingerprint: Option<(u64, u64)>,
+    changes: ThemeSubscription,
     scheme: u32,
 }
 
 impl Watcher {
-    pub(crate) fn new(store: ThemeStore) -> Self {
-        let fingerprint = store.active_fingerprint();
-        let scheme = color_scheme(&store.load_active());
-        Self {
-            store,
-            fingerprint,
-            scheme,
-        }
+    pub(crate) fn new(store: ThemeStore) -> Result<Self, String> {
+        let changes = ThemeSubscription::new(store)
+            .map_err(|error| format!("The backend could not watch the saved appearance: {error}"))?;
+        let scheme = color_scheme(&changes.current());
+        Ok(Self { changes, scheme })
     }
 
-    /// The colour scheme as last read.
     pub(crate) fn scheme(&self) -> u32 {
         self.scheme
     }
 
-    /// Looks at the saved appearance again, and gives the new colour scheme
-    /// when it differs from the last one. A file that changed while its
-    /// scheme did not, as with a new background, gives nothing.
-    pub(crate) fn poll(&mut self) -> Option<u32> {
-        let fingerprint = self.store.active_fingerprint();
-        if fingerprint == self.fingerprint {
-            return None;
-        }
-        self.fingerprint = fingerprint;
-        let scheme = color_scheme(&self.store.load_active());
-        if scheme == self.scheme {
-            return None;
-        }
-        self.scheme = scheme;
-        Some(scheme)
+    pub(crate) fn follow(self, mut announce: impl FnMut(u32) + Send + 'static) -> Result<WatchHandle, String> {
+        let mut scheme = self.scheme;
+        self.changes
+            .spawn_with(move |active| {
+                let next = color_scheme(&active);
+                if next != scheme {
+                    scheme = next;
+                    announce(scheme);
+                }
+                true
+            })
+            .map_err(|error| format!("The backend could not start the appearance watcher: {error}"))
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::mpsc::{self, Receiver};
+    use std::time::Duration;
+
+    const DEADLINE: Duration = Duration::from_secs(3);
+
+    fn follow(dir: &TempDir) -> (WatchHandle, Receiver<u32>) {
+        let (tx, rx) = mpsc::channel();
+        let handle = Watcher::new(dir.store())
+            .unwrap()
+            .follow(move |scheme| tx.send(scheme).unwrap())
+            .unwrap();
+        (handle, rx)
+    }
+
     use crowbar_theme::{
         preferences::{AppearancePreferences, Theme},
         store::WallpaperEdit,
@@ -94,7 +96,7 @@ mod tests {
     }
 
     fn scheme_of(dir: &TempDir) -> u32 {
-        Watcher::new(dir.store()).scheme()
+        Watcher::new(dir.store()).unwrap().scheme()
     }
 
     #[test]
@@ -154,34 +156,70 @@ mod tests {
     fn a_change_of_scheme_is_reported_once() {
         let dir = TempDir::new();
         dir.save(Theme::Dark, false);
-        let mut watcher = Watcher::new(dir.store());
-        assert_eq!(watcher.poll(), None);
+        let (_watch, changes) = follow(&dir);
+        assert_eq!(
+            changes.recv_timeout(Duration::from_millis(160)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
         dir.save(Theme::Light, false);
-        assert_eq!(watcher.poll(), Some(PREFER_LIGHT));
-        assert_eq!(watcher.poll(), None);
-        assert_eq!(watcher.scheme(), PREFER_LIGHT);
+        assert_eq!(changes.recv_timeout(DEADLINE).unwrap(), PREFER_LIGHT);
+        assert_eq!(
+            changes.recv_timeout(Duration::from_millis(160)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
         dir.save(Theme::Dark, false);
-        assert_eq!(watcher.poll(), Some(PREFER_DARK));
+        assert_eq!(changes.recv_timeout(DEADLINE).unwrap(), PREFER_DARK);
+    }
+
+    #[test]
+    fn replaying_an_old_revision_cannot_change_the_announced_scheme() {
+        let dir = TempDir::new();
+        dir.save(Theme::Dark, false);
+        let path = dir.store().active_path();
+        let stale = std::fs::read(&path).unwrap();
+        dir.save(Theme::Light, false);
+        let (_watch, changes) = follow(&dir);
+        std::fs::write(&path, stale).unwrap();
+        assert_eq!(
+            changes.recv_timeout(Duration::from_millis(160)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
     }
 
     #[test]
     fn a_changed_file_with_the_same_scheme_is_not_reported() {
         let dir = TempDir::new();
         dir.save(Theme::Light, false);
-        let mut watcher = Watcher::new(dir.store());
+        let (_watch, changes) = follow(&dir);
         dir.save(Theme::WarmPaper, false);
-        assert_eq!(watcher.poll(), None);
-        assert_eq!(watcher.scheme(), PREFER_LIGHT);
+        assert_eq!(
+            changes.recv_timeout(Duration::from_millis(160)),
+            Err(mpsc::RecvTimeoutError::Timeout)
+        );
+    }
+
+    #[test]
+    fn a_save_during_startup_is_delivered_when_the_service_starts_listening() {
+        let dir = TempDir::new();
+        let watcher = Watcher::new(dir.store()).unwrap();
+        assert_eq!(watcher.scheme(), PREFER_DARK);
+        dir.save(Theme::Light, false);
+        let (tx, rx) = mpsc::channel();
+        let _watch = watcher.follow(move |scheme| tx.send(scheme).unwrap()).unwrap();
+        assert_eq!(rx.recv_timeout(DEADLINE).unwrap(), PREFER_LIGHT);
+        dir.save(Theme::Light, true);
+        assert_eq!(rx.recv_timeout(DEADLINE).unwrap(), PREFER_DARK);
+        dir.save(Theme::Light, false);
+        assert_eq!(rx.recv_timeout(DEADLINE).unwrap(), PREFER_LIGHT);
     }
 
     #[test]
     fn a_first_save_and_a_removed_file_are_followed() {
         let dir = TempDir::new();
-        let mut watcher = Watcher::new(dir.store());
-        assert_eq!(watcher.scheme(), PREFER_DARK);
+        let (_watch, changes) = follow(&dir);
         dir.save(Theme::Light, false);
-        assert_eq!(watcher.poll(), Some(PREFER_LIGHT));
+        assert_eq!(changes.recv_timeout(DEADLINE).unwrap(), PREFER_LIGHT);
         std::fs::remove_file(dir.store().active_path()).unwrap();
-        assert_eq!(watcher.poll(), Some(PREFER_DARK));
+        assert_eq!(changes.recv_timeout(DEADLINE).unwrap(), PREFER_DARK);
     }
 }

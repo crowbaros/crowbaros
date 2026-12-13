@@ -228,8 +228,9 @@ the version stated first. On Lever's sockets alone, a message longer than
 message. `crowbar_ipc::frames` holds the framing for the root
 workspace, and Fulcrum holds its own in
 [`compositor/src/frames.rs`](../compositor/src/frames.rs). The launcher's
-sockets and the unlock helper's take one line of JSON and answer with one
-(`crowbar_ipc::line`).
+sockets and the unlock helper's take one line of JSON
+(`crowbar_ipc::line`). The shell's [appearance subscription](../base/launcher/README.md#what-it-serves-the-shell)
+receives a stream of bounded JSON lines. Every other request gets one reply.
 
 ## The trust model
 
@@ -424,6 +425,19 @@ pixels and a record with a link to its predecessor. On first save it
 publishes the complete private directory with one rename. Each later
 save atomically replaces `appearance/active.json`. Reads take no lock.
 An interrupted save leaves the last published choice in effect.
+
+Clients subscribe before reading the initial choice. On the person's
+account the [theme watcher](../libs/crowbar-theme/src/store/watch.rs)
+uses directory notifications to follow the first publication and later
+replacements. A worker takes one fresh snapshot after a burst or a queue
+overflow. The portal announces changes of light or dark preference. Views
+in a native app share a subscription.
+
+The shell opens one [launcher subscription](../base/launcher/README.md#what-it-serves-the-shell)
+for appearance and catalog changes. It fetches preferences, active colors,
+catalog and wallpaper header together on a separate request. The launcher
+reserves a separate slot for the subscription. A sequence gap or reconnect
+prompts a new snapshot. Idle clients do no timed checks of the saved theme.
 
 The catalog ID and background identify the selected design. The
 [wallpaper header](../libs/crowbar-theme/README.md) identifies the source

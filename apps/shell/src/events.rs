@@ -3,8 +3,6 @@
 
 #[derive(Clone, Debug)]
 pub(crate) enum Event {
-    Wallpaper(Option<crate::wallpaper::CustomWallpaper>),
-    Themes(crate::theme::ThemeCatalog),
     Toggle,
     /// The person pressed Super+Enter for their default terminal.
     Terminal,
@@ -152,18 +150,6 @@ impl From<crate::unlock::Answer> for Event {
 impl From<crate::catalog::Catalog> for Event {
     fn from(catalog: crate::catalog::Catalog) -> Self {
         Event::Apps(catalog)
-    }
-}
-
-impl From<Option<crate::wallpaper::CustomWallpaper>> for Event {
-    fn from(wallpaper: Option<crate::wallpaper::CustomWallpaper>) -> Self {
-        Event::Wallpaper(wallpaper)
-    }
-}
-
-impl From<crate::theme::ThemeCatalog> for Event {
-    fn from(catalog: crate::theme::ThemeCatalog) -> Self {
-        Event::Themes(catalog)
     }
 }
 

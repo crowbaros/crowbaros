@@ -6,6 +6,9 @@ mod backgrounds;
 mod collection;
 mod crud;
 mod revisions;
+mod watch;
+
+pub use watch::{ThemeSubscription, ThemeWatcher, WatchHandle};
 
 pub use applications::{AppFiles, FileStatus};
 pub use revisions::{

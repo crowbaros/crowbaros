@@ -13,6 +13,19 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 - **Harness marks** (`src/harness_marks.rs`, `assets/harness-marks/`): each harness's mark and the colour it is drawn in, `for_kind` for the kinds Lever runs, and `HarnessMarkAssets` to serve them. The shell and Lever Settings draw a harness as its mark from here.
 - **Window tree audit** (`src/tree_check/`, #542): `audit_tree` (always available) and, under `test-support`, `capture_window_tree`, `check_window_tree`, and `assert_window_tree` fail any app window that emits no tree, emits no controls, or leaves a control unnamed, and return each control's role, name, state, value, and logical center for tree-driven click tests. Because GPUI only emits AccessKit nodes for elements with `.role(...)`, custom interactive elements must declare a role and app tests should assert their expected controls in the returned `TreeReport`.
 
+## Following Appearance
+
+Pass `crowbar_ui::with_user_theme` the app's launch callback before handing
+it to GPUI's `run`. This subscribes before loading the palette for the first
+frame. Every view uses the same subscription through `watch_user_theme`,
+`watch_user_palette` or `watch_component_theme`. A view that opens later
+starts from the current snapshot.
+
+The [store watcher](../crowbar-theme/src/store/watch.rs) waits on filesystem
+notifications and reads changes on a worker. A busy app keeps only the
+newest pending theme. GPUI updates the views that are still open, including
+the shared component colours, when that theme reaches its event loop.
+
 ## Test
 
 ```sh

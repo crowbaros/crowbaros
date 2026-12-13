@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: MIT
-use crowbar_protocol::launcher::Themes;
+use crowbar_protocol::launcher::{AppearanceSnapshot, Themes};
 pub(crate) use crowbar_theme::preferences::{AppearancePreferences as Preferences, Theme, Wallpaper};
 
 /// The themes installed and the one in use, as the launcher service reads them.
 pub(crate) type ThemeCatalog = Themes<crowbar_theme::ActiveTheme, crowbar_theme::Theme>;
+pub(crate) type Appearance = AppearanceSnapshot<Preferences, ThemeCatalog, crowbar_theme::wallpaper::Info>;
 
 pub(crate) fn before_any_is_read() -> Preferences {
     Preferences::default()

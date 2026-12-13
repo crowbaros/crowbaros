@@ -7,10 +7,11 @@ helpers are in [`../helpers/`](../helpers/README.md).
 
 It runs as root, then as the person. It binds the shell's launcher socket (`/run/crowbar-launch/socket`), becomes the person's account with its groups, starts the person's session bus at `/run/user/1003/bus` and starts it again whenever it exits or stops answering, keeps the person's accessibility bus running beside it (AT-SPI's `at-spi-bus-launcher --launch-immediately`, which runs a bus at `/run/user/1003/at-spi/bus`, started again whenever it ends, and left alone while one that D-Bus activation started answers, setting `org.a11y.Status.IsEnabled` to true on the session bus so AccessKit apps wake without setting `ScreenReaderEnabled`), binds the person's private launch socket at `/run/user/1003/crowbar-launcher/socket`, and starts desktop entries with `gio launch` (with optional file or link arguments). On the shell's socket, it takes requests from the shell's user ID alone: launching apps, reading the person's saved appearance and their Input and Power preferences with size and ownership checks, reading and saving where the person left the Agent's surface (`drawer.json`: the drawer's width as a part of its display's, and whether the surface is a window, the only two values a request may say; the launcher is the one writer of that file, always as `{"fraction":…,"popped":…}` with `"fraction":null` for the width the drawer starts with), quick controls (the power words `suspend`, `reboot`, and `poweroff` become `power sleep`, `power restart`, and `power off`, which it asks the root helper for as the person, on a thread of its own, so the shell stays off the root helper's socket), and the person's launcher entries with the icons launcher entries name, drawn into bounded pixels. On the person's socket (`0700` directory, `0600` socket), it takes two requests from the person's user ID alone and refuses every other: `launch`, so `crowbar apps start` starts an app as the person's app outside any Lever thread's control group (the person's own start, or a thread's with `for: "person"`; a thread's own app starts on its own socket instead), and `save_drawer_place`, the same request as the shell's with the same checks and the same writer, so Lever Settings saves where the Agent's surface shows without writing the file itself. That socket offers no read of the place. `crowbar-launcher as-app PROGRAM [ARGS]` runs a program as the launcher starts an app, with the same environment and in the person's home; it changes no account, and only the person's may run it. `crowbar-launcher pick-files BUS-ADDRESS single|multiple` asks the file chooser portal on that bus and prints the chosen paths as a JSON array. The launcher runs it for the shell's `pick_files`: the launcher dropped from root without starting a new program, so the kernel keeps its `/proc` entries root's, and the portal, which identifies a caller by them, refuses it. Every app, and the bus itself, gets the bus's address, and what tells Qt and Chromium to offer the tree of their controls (`QT_LINUX_ACCESSIBILITY_ALWAYS_ON=1`, `ACCESSIBILITY_ENABLED=1`; GTK 4 needs nothing). On a machine with no NVIDIA display device, it also gets what keeps NVIDIA's Vulkan and EGL drivers out of it (`VK_LOADER_DRIVERS_DISABLE`, `__EGL_VENDOR_LIBRARY_FILENAMES`; [`../person/`](../person/README.md)), read again at each start.
 
-It checks its peers with `SO_PEERCRED`. On its sockets it takes one line of
-JSON and answers with one (`crowbar_ipc::line`). Each listener answers
-connections concurrently, each on a thread of its own, bounded to 16
-connections in flight per socket (refusing connections past that limit).
+It checks its peers with `SO_PEERCRED`. Each connection takes one line of
+JSON (`crowbar_ipc::line`). The shell's [appearance watch](#what-it-serves-the-shell)
+returns a stream of notifications. Other requests receive one reply.
+Each listener handles up to 16 concurrent requests on separate threads.
+The shell's watch has one additional slot after the request is decoded.
 Requests that write the person's state or controls serialize per resource while
 reads run lock-free. The environment it gives
 an app is `crowbar_person::app_environment`
@@ -66,26 +67,36 @@ account. Failure in one app leaves the desktop usable. The person can run
 
 ## What it serves the shell
 
-The launcher reads the person's [saved appearance](../../libs/crowbar-theme/README.md#saved-revisions)
-when the shell asks. Starting a session writes no appearance files. Before
-the first save, `appearance` reports Nullkeel Dark with Signal Feather,
-Studio Mode off and reduced motion on. Once saved, the same reply gives
-the built-in preferences from the active revision. An unreadable revision
-causes the launcher to refuse the read.
+The shell opens one `watch_appearance` connection. The launcher arms a
+[watch](../../libs/crowbar-theme/src/store/watch.rs) on the published
+revision and both theme catalogs before sending its first line. It sends
+another after a burst of changes or a watch overflow. Each line fits in
+128 bytes and gives the connection's sequence number and the committed
+revision. A catalog edit can advance the sequence alone. An unreadable
+revision is reported as null. The watch has its own slot, sleeps while
+the desktop is still and ends when the shell disconnects.
+
+The shell reads `appearance` on a separate connection. The launcher takes
+preferences, palette and picture header from one [saved revision](../../libs/crowbar-theme/README.md#saved-revisions).
+The reply includes up to 128 installed themes within a 512 KiB limit.
+Before the first save, revision zero gives Nullkeel Dark with Signal
+Feather, Studio Mode off and reduced motion on. Starting a session writes
+no appearance files. The launcher refuses a damaged revision.
 
 Applying a theme and cycling its backgrounds report a committed choice
 even if an app configuration write fails. The shell receives a short
 diagnostic without the person's file paths.
 
-The `themes` reply includes the active catalog ID and palette and omits
+The `appearance` reply includes the active catalog ID and palette and omits
 background paths. Its optional `shipped_backgrounds`
 lists the active theme's background names that resolve to the artwork the
 shell ships. If this list is absent the switcher leaves built-in wallpaper
 choices unmarked.
 
-The launcher serves the committed wallpaper through `wallpaper_info` (revision,
-dimensions and origin when recorded) and `wallpaper_data` (pixels for that
-revision). Viewer marks personal pictures and catalog apply marks bundled
+The `wallpaper` field gives the picture revision, dimensions and origin
+when recorded. It is null for built-in artwork. The shell uses
+`wallpaper_data` to fetch pixels for that revision.
+Viewer marks personal pictures and catalog apply marks bundled
 backgrounds. An unmarked image has no `origin` in either reply.
 These requests retain the shell-only peer check. The launcher
 opens the fixed configuration directory without following symlinks, requires
@@ -102,8 +113,8 @@ system picture is decoded for comparison with the normalized RGBA pixels.
 If dimensions and bytes agree, the optional `original` field names the
 theme, family and file. Missing or overridden originals still get the
 bounded picture. The shell can [draw that study locally](../../apps/shell/README.md#native-wallpapers)
-without a decoder or personal path. Header polling skips this comparison.
-The `themes` reply also reports `original_family` from the current catalog
+without a decoder or personal path.
+The `appearance` reply also reports `original_family` from the current catalog
 without decoding artwork. A same-ID override clears that field.
 
 

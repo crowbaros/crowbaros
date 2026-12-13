@@ -223,10 +223,10 @@ historical behavior evidence, not a current Fedora workflow.
   pixels, while Fulcrum configures its logical size. A disconnected display
   leaves no layer behind.
 - Viewer can save a custom wallpaper in the person's appearance directory.
-  The shell polls its revision through the launcher and fetches bounded,
-  already-decoded pixels only when it changes. Studio Mode keeps its neutral
+  The shell fetches bounded, already-decoded pixels through the launcher
+  when the picture header changes. Studio Mode keeps its neutral
   background. Choosing and saving a built-in wallpaper in Studio Settings
-  restores that wallpaper; changing only the theme preserves the custom image.
+  restores that wallpaper. Changing only the theme preserves the custom image.
 - The theme switcher marks bundled artwork when the displayed pixels match
   the revision saved for that background. For a built-in wallpaper it checks
   which entries the launcher identified as the shell's own artwork. Personal
@@ -720,9 +720,8 @@ historical behavior evidence, not a current Fedora workflow.
   Without a helper, as in the nested experiment, its Unlock button or Enter
   asks the compositor to unlock.
 - The shell asks Base's launcher service to start an app, and the launcher
-  starts it as the person's account. The shell reads the person's saved
-  appearance through a read-only request to the launcher, and follows the
-  theme they saved; it does not theme other apps.
+  starts it as the person's account. The shell follows the person's
+  [saved appearance](#following-the-saved-appearance) through that service.
 - The shell lends Studio Settings display, Input, and Power settings through a bounded socket
   of its own (`CROWBAR_DISPLAY_SOCKET`), which takes only the person's and
   the shell's user IDs and passes on only `outputs`, `configure_output`,
@@ -787,6 +786,27 @@ from before Void are archived and are not installed.
 The [desktop acceptance record](../../docs/development/void-desktop-smoke-2026-11-15.md)
 covers the desktop as it was on that date. Accessibility and input methods are
 not established yet.
+
+## Following the saved appearance
+
+The [appearance worker](src/theme_catalog.rs) opens `watch_appearance`
+before it asks the [launcher](../../base/launcher/README.md) for the
+first snapshot. Each notice identifies a saved revision and a sequence
+within that connection. The worker skips duplicates and older revisions.
+For a gap, an overflow or a catalog edit it reads the latest preferences,
+palette, theme list and picture header together. After a disconnect it
+subscribes again and reads a fresh snapshot. The built-in appearance
+remains available while the launcher starts.
+
+The worker converts changed pictures off the interface thread. If a
+picture fails, the palette still reaches the shell and Fulcrum. The
+worker retries that picture once. It retries a refused frame update
+without rereading the launcher or redrawing shell surfaces. Only the
+latest complete update waits for GPUI. A still desktop makes no
+appearance requests and schedules no redraw to check for changes.
+
+Run `cargo test --locked --all-features -p crowbaros-shell theme_catalog`
+for startup, idle behavior, reconnection and missed updates.
 
 ## Native wallpapers
 

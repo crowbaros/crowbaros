@@ -3,7 +3,8 @@
 //! its two sockets are, the request each one reads, the reply it writes to
 //! each, and the limits both ends hold to.
 //!
-//! A client writes one request as a line of JSON and reads one line back
+//! A client writes one request as a line of JSON. [`Request::WatchAppearance`]
+//! returns a stream of lines. Other requests return one line
 //! ([`crowbar_ipc::line`]). The shell's socket reads a
 //! [`Request`] from the shell's user ID alone. The person's socket reads a
 //! [`PersonRequest`] from the person's user ID alone. The launcher service
@@ -74,8 +75,11 @@ pub const MAX_PERSON_REQUEST_BYTES: usize = crowbar_ipc::line::MAX_LAUNCH_REQUES
 /// reply has no bound of its own.
 pub const MAX_REPLY_BYTES: usize = 65_537;
 
-/// The longest reply to [`Request::Themes`] the shell reads, newline included.
-pub const MAX_THEMES_REPLY_BYTES: usize = 512 * 1024;
+/// The longest reply to [`Request::Appearance`], newline included.
+pub const MAX_APPEARANCE_REPLY_BYTES: usize = 512 * 1024;
+
+/// The longest line of [`Request::WatchAppearance`], newline included.
+pub const MAX_APPEARANCE_EVENT_BYTES: usize = 128;
 
 /// The longest reply to [`Request::LauncherEntries`], newline included. The
 /// launcher service writes no more and the shell reads no more.
@@ -179,8 +183,6 @@ fn deserialize_power_act<'de, D: Deserializer<'de>>(deserializer: D) -> Result<P
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    /// The installed themes and the one in use. Replies with [`Themes`].
-    Themes {},
     /// Use an installed theme. Replies with [`Done`].
     ApplyTheme {
         /// The theme's ID.
@@ -196,16 +198,15 @@ pub enum Request {
     },
     /// Use the next background of the theme in use. Replies with [`Done`].
     CycleBackground {},
-    /// The person's saved appearance preferences. Replies with
-    /// [`SavedPreferences`].
+    /// Follow the committed revision and catalog on this connection. Replies with
+    /// [`AppearanceChanged`] when armed, then after each burst of changes.
+    WatchAppearance {},
+    /// The committed appearance and catalog. Replies with [`AppearanceSnapshot`].
     Appearance {},
-    /// The size and revision of the person's own wallpaper, or null. Replies
-    /// with [`WallpaperInfo`].
-    WallpaperInfo {},
     /// The pixels of the person's own wallpaper, if it is still at this
     /// revision. Replies with [`WallpaperData`].
     WallpaperData {
-        /// The revision [`Request::WallpaperInfo`] gave.
+        /// The revision [`Request::Appearance`] gave for the picture.
         revision: String,
     },
     /// The person's saved Input preferences. Replies with
@@ -452,12 +453,12 @@ where
     })
 }
 
-fn present<'de, D, T>(deserializer: D) -> Result<Option<T>, D::Error>
-where
-    D: Deserializer<'de>,
-    T: Deserialize<'de>,
-{
-    T::deserialize(deserializer).map(Some)
+fn object<'de, D: Deserializer<'de>, T: DeserializeOwned>(deserializer: D) -> Result<T, D::Error> {
+    let value = Value::deserialize(deserializer)?;
+    if !value.is_object() {
+        return Err(serde::de::Error::custom("Expected a preferences object"));
+    }
+    T::deserialize(value).map_err(serde::de::Error::custom)
 }
 
 fn is_false(flag: &bool) -> bool {
@@ -473,7 +474,7 @@ fn is_no_path(path: &Path) -> bool {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Done {}
 
-/// The reply to [`Request::Themes`].
+/// The catalog in an [`AppearanceSnapshot`].
 ///
 /// `Active` and `Theme` are the theme library's active theme and theme,
 /// which this crate does not name: the launcher service writes them and the
@@ -492,8 +493,7 @@ pub struct Themes<Active, Theme> {
     pub original_family: Option<String>,
 }
 
-/// The reply to [`Request::Appearance`], [`Request::InputPreferences`], and
-/// [`Request::PowerPreferences`].
+/// The reply to [`Request::InputPreferences`] and [`Request::PowerPreferences`].
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct SavedPreferences {
     /// The saved file's JSON as it is, which the settings that own the file
@@ -503,27 +503,30 @@ pub struct SavedPreferences {
     pub preferences: Option<Value>,
 }
 
-/// The reply to [`Request::WallpaperInfo`].
-///
-/// `Info` is the theme library's wallpaper header, which this crate does
-/// not name. It carries a revision, dimensions and the origin when recorded.
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(bound(deserialize = "Info: Deserialize<'de>"))]
-pub struct WallpaperInfo<Info> {
-    /// The person's own wallpaper, or none when they have none. Always
-    /// written, as null for none: `Some(None)`. A reader finds `None` where
-    /// a reply left the field out, which the shell refuses.
-    #[serde(default, deserialize_with = "present")]
-    pub wallpaper: Option<Option<Info>>,
+/// An invitation to reread [`Request::Appearance`]. A catalog edit can leave the revision unchanged.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppearanceChanged {
+    /// Starts at one on each connection and advances on catalog edits too.
+    pub sequence: u64,
+    /// Zero for a fresh account, null if the saved reference cannot be read.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub revision: Option<u64>,
 }
 
-impl<Info> WallpaperInfo<Info> {
-    /// The reply for the person's own wallpaper, or for none.
-    pub fn of(wallpaper: Option<Info>) -> Self {
-        Self {
-            wallpaper: Some(wallpaper),
-        }
-    }
+/// One committed choice and its catalog, without personal paths or pixels.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(bound(deserialize = "Preferences: DeserializeOwned, Catalog: Deserialize<'de>, Info: Deserialize<'de>"))]
+pub struct AppearanceSnapshot<Preferences, Catalog, Info> {
+    /// The saved revision, zero before the first save.
+    pub revision: u64,
+    #[serde(deserialize_with = "object")]
+    pub preferences: Preferences,
+    /// The installed [`Themes`] and the active palette.
+    #[serde(flatten)]
+    pub catalog: Catalog,
+    /// A picture header or an explicit null for built-in artwork.
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub wallpaper: Option<Info>,
 }
 
 /// A system collection picture verified against the transferred pixels.
@@ -536,7 +539,7 @@ pub struct OriginalArtwork {
 
 /// The reply to [`Request::WallpaperData`].
 ///
-/// `Info` is the theme library's wallpaper header, as in [`WallpaperInfo`].
+/// `Info` is the theme library's wallpaper header, as in [`AppearanceSnapshot`].
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(bound(deserialize = "Info: DeserializeOwned"))]
 pub struct WallpaperData<Info> {
@@ -921,15 +924,14 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 30;
+    const REQUEST_VARIANTS: usize = 29;
 
     fn variant(request: &Request) -> usize {
         match request {
-            Request::Themes {} => 0,
             Request::ApplyTheme { .. } => 1,
             Request::CycleBackground {} => 2,
             Request::Appearance {} => 3,
-            Request::WallpaperInfo {} => 4,
+            Request::WatchAppearance {} => 4,
             Request::WallpaperData { .. } => 5,
             Request::InputPreferences {} => 6,
             Request::PowerPreferences {} => 7,
@@ -954,7 +956,7 @@ mod tests {
             Request::SetWifiPower { .. } => 26,
             Request::SetBluetoothPower { .. } => 27,
             Request::Power { .. } => 28,
-            Request::OpenTerminal {} => 29,
+            Request::OpenTerminal {} => 0,
         }
     }
 
@@ -963,7 +965,6 @@ mod tests {
 
     fn requests_and_their_lines() -> Vec<(Request, Value)> {
         vec![
-            (Request::Themes {}, json!({"op": "themes"})),
             (
                 Request::ApplyTheme {
                     id: "dark".into(),
@@ -980,7 +981,7 @@ mod tests {
             ),
             (Request::CycleBackground {}, json!({"op": "cycle_background"})),
             (Request::Appearance {}, json!({"op": "appearance"})),
-            (Request::WallpaperInfo {}, json!({"op": "wallpaper_info"})),
+            (Request::WatchAppearance {}, json!({"op": "watch_appearance"})),
             (
                 Request::WallpaperData {
                     revision: REVISION.into(),
@@ -1420,7 +1421,8 @@ mod tests {
         assert_eq!(MAX_SHELL_REQUEST_BYTES, 4096);
         assert_eq!(MAX_PERSON_REQUEST_BYTES, 64 * 1024);
         assert_eq!(MAX_REPLY_BYTES, 65_537);
-        assert_eq!(MAX_THEMES_REPLY_BYTES, 524_288);
+        assert_eq!(MAX_APPEARANCE_REPLY_BYTES, 524_288);
+        assert_eq!(MAX_APPEARANCE_EVENT_BYTES, 128);
         assert_eq!(MAX_ENTRIES_REPLY_BYTES, 4_194_304);
         assert_eq!(ICON_EDGE, 48);
         assert_eq!(MAX_LAUNCH_ARGS, 64);
@@ -1440,10 +1442,9 @@ mod tests {
     #[test]
     fn zero_arg_requests_use_struct_variants_and_reject_extra_fields() {
         for op in [
-            "themes",
             "cycle_background",
             "appearance",
-            "wallpaper_info",
+            "watch_appearance",
             "input_preferences",
             "power_preferences",
             "drawer_place",
@@ -1605,18 +1606,40 @@ mod tests {
         for (written, line) in [
             (accepted(Done {}), json!({"ok": true})),
             (
+                accepted(AppearanceChanged {
+                    sequence: 5,
+                    revision: Some(42),
+                }),
+                json!({"ok": true, "sequence": 5, "revision": 42}),
+            ),
+            (
+                accepted(AppearanceChanged {
+                    sequence: 6,
+                    revision: None,
+                }),
+                json!({"ok": true, "sequence": 6, "revision": null}),
+            ),
+            (
                 Reply::<Done>::refused("Theme not found.").to_value(),
                 json!({"ok": false, "error": "Theme not found."}),
             ),
             (
-                accepted(Themes {
-                    active: json!({"theme_id": "nord", "background_path": null}),
-                    themes: vec![json!({"id": "nord"}), json!({"id": "fixture"})],
-                    shipped_backgrounds: vec![],
-                    original_family: None,
+                accepted(AppearanceSnapshot {
+                    revision: 7,
+                    preferences: json!({"theme":"dark"}),
+                    catalog: Themes {
+                        active: json!({"theme_id": "nord", "background_path": null}),
+                        themes: vec![json!({"id": "nord"}), json!({"id": "fixture"})],
+                        shipped_backgrounds: vec![],
+                        original_family: None,
+                    },
+                    wallpaper: Some(header()),
                 }),
                 json!({
                     "ok": true,
+                    "revision": 7,
+                    "preferences": {"theme":"dark"},
+                    "wallpaper": {"revision": REVISION, "width": 2, "height": 1},
                     "active": {"theme_id": "nord", "background_path": null},
                     "themes": [{"id": "nord"}, {"id": "fixture"}],
                 }),
@@ -1630,14 +1653,6 @@ mod tests {
             (
                 accepted(SavedPreferences { preferences: None }),
                 json!({"ok": true, "preferences": null}),
-            ),
-            (
-                accepted(WallpaperInfo::of(Some(header()))),
-                json!({"ok": true, "wallpaper": {"revision": REVISION, "width": 2, "height": 1}}),
-            ),
-            (
-                accepted(WallpaperInfo::<Header>::of(None)),
-                json!({"ok": true, "wallpaper": null}),
             ),
             (
                 accepted(WallpaperData::of(header(), "Q0JXUA==".into())),
@@ -1780,18 +1795,33 @@ mod tests {
             assert_eq!(serde_json::from_str::<Reply<T>>(&line).unwrap(), Reply::Accepted(body));
         }
         back(Done {});
-        back(Themes {
-            active: json!({"theme_id": "nord"}),
-            themes: vec![json!({"id": "nord"})],
-            shipped_backgrounds: vec!["signal-feather.png".into()],
-            original_family: Some("ember".into()),
-        });
+        for revision in [None, Some(0), Some(u64::MAX)] {
+            let event = AppearanceChanged {
+                sequence: u64::MAX,
+                revision,
+            };
+            assert!(accepted(event).to_string().len() < MAX_APPEARANCE_EVENT_BYTES);
+            back(event);
+        }
+        assert!(read::<AppearanceChanged>(json!({"ok": true, "sequence": 2})).is_err());
+        assert!(read::<AppearanceChanged>(json!({"ok": true, "revision": 12})).is_err());
+        for wallpaper in [None, Some(header())] {
+            back(AppearanceSnapshot {
+                revision: 2,
+                preferences: json!({"theme": "dark"}),
+                catalog: Themes {
+                    active: json!({"theme_id": "nord"}),
+                    themes: vec![json!({"id": "nord"})],
+                    shipped_backgrounds: vec!["signal-feather.png".into()],
+                    original_family: Some("ember".into()),
+                },
+                wallpaper,
+            });
+        }
         back(SavedPreferences {
             preferences: Some(json!({"layout": "gb"})),
         });
         back(SavedPreferences { preferences: None });
-        back(WallpaperInfo::of(Some(header())));
-        back(WallpaperInfo::<Header>::of(None));
         back(WallpaperData::of(header(), "Q0JXUA==".into()));
         back(WallpaperData {
             original: Some(OriginalArtwork {
@@ -1940,20 +1970,25 @@ mod tests {
         let no_adapter = serde_json::to_value(WifiStatus::unavailable()).unwrap();
         assert_eq!(no_adapter, json!({"available": false}));
 
+        type Snapshot = AppearanceSnapshot<Value, Themes<Value, Value>, Header>;
+        let mut reply = json!({"ok":true, "revision":2, "preferences":{}, "active":{}, "themes":[]});
         assert_eq!(
-            read::<WallpaperInfo<Header>>(json!({"ok": true})),
-            Ok(Reply::Accepted(WallpaperInfo { wallpaper: None }))
+            read::<Snapshot>(reply.clone()),
+            Err("missing field `wallpaper`".to_string())
         );
+        reply["wallpaper"] = Value::Null;
+        assert!(matches!(
+            read::<Snapshot>(reply.clone()),
+            Ok(Reply::Accepted(AppearanceSnapshot { wallpaper: None, .. }))
+        ));
+        reply["wallpaper"] = json!({"revision": REVISION, "width": 2});
         assert_eq!(
-            read::<WallpaperInfo<Header>>(json!({"ok": true, "wallpaper": null})),
-            Ok(Reply::Accepted(WallpaperInfo::of(None)))
-        );
-        assert_eq!(
-            read::<WallpaperInfo<Header>>(json!({"ok": true, "wallpaper": {"revision": REVISION, "width": 2}})),
+            read::<Snapshot>(reply.clone()),
             Err("missing field `height`".to_string())
         );
+        reply["wallpaper"] = json!(5);
         assert_eq!(
-            read::<WallpaperInfo<Header>>(json!({"ok": true, "wallpaper": 5})),
+            read::<Snapshot>(reply),
             Err("invalid type: integer `5`, expected struct Header".to_string())
         );
 

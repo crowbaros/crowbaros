@@ -94,8 +94,8 @@ current choice. The writer stages and verifies immutable objects. On
 the first save it renames the prepared directory into place without
 replacing any existing store. Later commits publish the new `active.json`
 with one atomic rename. A reader can finish reading the previous revision
-during a save. Polling checks the wallpaper header. Saving or transferring
-pixels also checks the full digest.
+during a save. Reading a revision checks the wallpaper header. Saving or
+transferring pixels also checks the full digest.
 
 Studio Mode shows neutral colors and hides the wallpaper. Turning it off
 reveals the saved palette and picture. A missing catalog entry leaves the
@@ -110,6 +110,27 @@ can hold up to 16 MiB of pixels. [Cleanup](src/store/revisions/retention.rs)
 skips unknown files, links and objects with a mismatched digest. If it
 cannot verify the retained chain, it leaves the files in place. A later
 save retries cleanup.
+
+## Change notifications
+
+[`ThemeSubscription`](src/store/watch.rs) watches the first publication
+and the active reference before reading the initial choice. A worker waits
+on `inotify` while idle. After a burst of changes or a queue overflow it
+rereads the published choice. It skips duplicates and older revisions.
+The final placement of both required watches determines whether the
+subscription is usable. A worker that loses a watch reconnects with
+increasing delays up to two seconds, then reads the latest choice.
+A healthy subscription has no retry timer.
+A missing store returns to revision zero. A damaged reference gives the
+display its fallback until a readable revision returns.
+
+The launcher uses `ThemeWatcher::with_catalog` to include installed and
+personal themes. It watches the catalog roots before listing their
+entries. In each root it follows up to 128 bundle directories, including
+their manifests and artwork folders. In a larger root it gives priority
+to the first 128 choices in the sorted catalog. A personal override can
+refresh the shell's catalog even when the saved revision stays
+the same.
 
 ## Recovery
 

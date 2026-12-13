@@ -41,6 +41,8 @@ can name only Dark, Light and Warm Paper. Studio Settings keeps other
 installed themes through reduced motion edits and Studio Mode. A new
 account starts with Nullkeel Dark and Signal Feather. From the first
 save, every reader uses the [same published revision](architecture.md#storage-and-first-save).
+The shell, native apps, Settings and portal [subscribe to changes](architecture.md#apply-preview-and-recovery).
+They wait for an event while the desktop is still.
 
 The next steps are to make all callers agree on the theme's identity,
 allow a temporary preview and prove that Undo survives a restart.

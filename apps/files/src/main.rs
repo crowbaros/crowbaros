@@ -211,11 +211,10 @@ fn main() -> std::process::ExitCode {
         }
     };
 
-    let active_theme = crowbar_ui::load_user_active_theme();
     let saved = SavedState::load();
 
-    let app = gpui_platform::application();
-    app.with_assets(Assets).run(move |cx: &mut App| {
+    let app = gpui_platform::application().with_assets(Assets);
+    app.run(crowbar_ui::with_user_theme(move |cx: &mut App| {
         bootstrap_app(cx);
 
         bind_text_input_keys(cx);
@@ -235,7 +234,7 @@ fn main() -> std::process::ExitCode {
                 ..Default::default()
             },
             |w, cx| {
-                let entity = cx.new(|cx| FilesApp::new(initial_dir, open_archive, picker, active_theme, saved, w, cx));
+                let entity = cx.new(|cx| FilesApp::new(initial_dir, open_archive, picker, saved, w, cx));
                 let weak = entity.downgrade();
                 w.on_window_should_close(cx, move |_window, cx| {
                     weak.update(cx, FilesApp::request_window_close).unwrap_or(true)
@@ -244,7 +243,7 @@ fn main() -> std::process::ExitCode {
             },
         )
         .expect("open Files window");
-    });
+    }));
     std::process::ExitCode::SUCCESS
 }
 
