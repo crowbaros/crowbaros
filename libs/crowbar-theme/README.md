@@ -108,7 +108,10 @@ explicitly still selects its embedded palette.
 
 [`ThemeStore::appearance_history`](src/store/revisions/history.rs) follows
 the active record back through the latest 30 committed appearances and
-includes older pins, newest first. It reports the revision, time in Unix
+includes older pins, newest first. For a single page, `appearance_history_page`
+selects the revision numbers before reading their records. Recent entries
+follow the digest chain from the active record. Older pins use the digests
+in the verified reference. Each entry reports the revision, time in Unix
 seconds, operation, pin state, affected fields and choices before and after.
 The operation identifies an appearance edit, theme selection, wallpaper
 edit, restore or Undo. The `from_agent` flag records whether the action
@@ -170,11 +173,13 @@ A failed pixel digest check prevents transfer or replacement. A missing
 or damaged historical picture blocks restoring that picture. The person
 can still list changes, remove a pin and make unrelated edits.
 
-If an older pinned record itself is missing or damaged, history reports
-its revision and stops. Restore the record from a trusted backup to keep
-it. To release that pin, use `crowbar appearance pin REV --remove`.
-This checks the active reference and removes only the named pin. The
-recent 30 changes still need their records even after unpinning.
+If an older pinned record is missing or damaged, the page containing it
+reports its revision and stops. Other pages, Undo and Restore of healthy
+changes remain available. Restore the record from a trusted backup to
+keep it. To release it, use `crowbar appearance pin REV --remove`. This
+checks the active reference and removes only the named pin. Cleanup waits
+until all retained records are readable. A recent record remains part of
+the chain even after unpinning.
 
 For a damaged store, stop desktop clients and writers. Keep a private
 copy of the entire configuration directory. Restore a complete known-good

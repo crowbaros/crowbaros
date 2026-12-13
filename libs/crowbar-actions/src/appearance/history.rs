@@ -122,12 +122,10 @@ pub fn history(paths: &AppearancePaths, args: &AppearanceHistoryArgs) -> Result<
     if let Some(before) = args.before {
         valid_revision(before)?;
     }
-    let mut entries = paths.theme_store().appearance_history().map_err(error)?;
-    if let Some(before) = args.before {
-        entries.retain(|entry| entry.revision < before);
-    }
-    let next_before = (entries.len() > HISTORY_PAGE_SIZE).then(|| entries[HISTORY_PAGE_SIZE - 1].revision);
-    entries.truncate(HISTORY_PAGE_SIZE);
+    let (entries, next_before) = paths
+        .theme_store()
+        .appearance_history_page(args.before, HISTORY_PAGE_SIZE)
+        .map_err(error)?;
     Ok(HistoryPage { entries, next_before })
 }
 

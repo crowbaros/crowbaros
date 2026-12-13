@@ -2,31 +2,56 @@
 
 use super::{Head, MAX_JSON_BYTES, SavedAppearance, files, valid_id, wallpaper};
 use rustix::fs::{AtFlags, unlinkat};
-use std::{collections::BTreeSet, fs, io, path::Path};
+use std::{collections::BTreeSet, fs, io, ops::RangeInclusive, path::Path};
 
 const RETAINED: usize = 30;
 pub(super) const MAX_PINS: usize = 2048;
 
-pub(super) fn retained(dir: &Path, head: &Head) -> io::Result<Vec<(String, SavedAppearance)>> {
+fn oldest_recent(head: &Head) -> u64 {
+    head.revision.saturating_sub(RETAINED as u64) + 1
+}
+
+pub(super) fn page(head: &Head, before: Option<u64>, limit: usize) -> Option<(RangeInclusive<u64>, Option<u64>)> {
+    let upper = before.map_or(head.revision, |n| n.saturating_sub(1).min(head.revision));
+    let oldest = oldest_recent(head);
+    let pins = head
+        .pins
+        .range(..=upper.min(oldest - 1))
+        .rev()
+        .map(|(&number, _)| number);
+    let mut numbers = (oldest..=upper).rev().chain(pins);
+    let lower = numbers.by_ref().take(limit).last()?;
+    let next = numbers.next().map(|_| lower);
+    Some((lower..=upper, next))
+}
+
+pub(super) fn retained(
+    dir: &Path,
+    head: &Head,
+    range: RangeInclusive<u64>,
+) -> io::Result<Vec<(String, SavedAppearance)>> {
     let mut entries = Vec::new();
-    let mut record = head.record.clone();
-    let mut revision = head.revision;
-    for _ in 0..RETAINED {
-        if head.pins.get(&revision).is_some_and(|pin| pin != &record) {
-            return Err(files::invalid(
-                "The pinned appearance does not match the committed change.",
-            ));
+    let oldest = oldest_recent(head);
+    if *range.end() >= oldest && *range.start() <= head.revision {
+        let mut record = head.record.clone();
+        for revision in ((*range.start()).max(oldest)..=head.revision).rev() {
+            if head.pins.get(&revision).is_some_and(|pin| pin != &record) {
+                return Err(files::invalid(
+                    "The pinned appearance does not match the committed change.",
+                ));
+            }
+            let saved = Head::load_record(dir, revision, &record)?;
+            let previous = saved.previous.clone();
+            if range.contains(&revision) {
+                entries.push((record, saved));
+            }
+            let Some(previous) = previous else {
+                break;
+            };
+            record = previous;
         }
-        let saved = Head::load_record(dir, revision, &record)?;
-        let previous = saved.previous.clone();
-        entries.push((record, saved));
-        let Some(previous) = previous else {
-            break;
-        };
-        revision -= 1;
-        record = previous;
     }
-    for (&number, id) in head.pins.range(..=head.revision.saturating_sub(RETAINED as u64)).rev() {
+    for (&number, id) in head.pins.range(range).rev().filter(|&(&number, _)| number < oldest) {
         let saved = Head::load_record(dir, number, id).map_err(|_| {
             files::invalid(format!(
                 "Cannot verify pinned revision {number}. Restore its record from a backup or remove the pin."
@@ -39,7 +64,7 @@ pub(super) fn retained(dir: &Path, head: &Head) -> io::Result<Vec<(String, Saved
 
 fn reachable(dir: &Path, head: &Head) -> io::Result<BTreeSet<String>> {
     let mut keep = BTreeSet::new();
-    for (record, saved) in retained(dir, head)? {
+    for (record, saved) in retained(dir, head, 1..=head.revision)? {
         keep.insert(format!("revision-{record}.json"));
         if let Some(image) = saved.artwork.picture {
             keep.insert(format!("wallpaper-{}.rgba", image.id));

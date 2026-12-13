@@ -845,7 +845,8 @@ older pin can release the choice and its images immediately. Neither
 operation changes the active revision. If history reports an unreadable
 older pin, restore its record from a backup or remove the pin by the
 reported revision number. Removing that pin works even if the record
-is gone.
+is gone. Only the page containing that older pin fails. You can still
+undo or restore other changes by revision number.
 
 Use `crowbar theme undo` for the last change or name a revision, as in
 `crowbar theme undo 34`. Suppose revision 34 changed the theme and Studio

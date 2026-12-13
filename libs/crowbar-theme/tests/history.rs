@@ -74,6 +74,33 @@ fn local_history_shows_only_published_choices_with_their_actual_changes() {
 }
 
 #[test]
+fn history_pages_cross_gaps_between_recent_changes_and_older_pins() {
+    let root = tempfile::tempdir().unwrap();
+    let first = store(&root);
+    let page = |before, limit| {
+        let (entries, next) = first.appearance_history_page(before, limit).unwrap();
+        (entries.into_iter().map(|e| e.revision).collect::<Vec<_>>(), next)
+    };
+    assert_eq!(page(None, 3), (vec![], None));
+    let mut writer = first.lock_appearance().unwrap();
+    for revision in 1..=37 {
+        let mut prefs = writer.current().preferences();
+        prefs.studio = !prefs.studio;
+        writer.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+        if [1, 4, 8, 9].contains(&revision) {
+            writer.set_pinned(revision, true).unwrap();
+        }
+    }
+    assert_eq!(page(Some(u64::MAX), 2), (vec![37, 36], Some(36)));
+    assert_eq!(page(None, 0), (vec![], None));
+    assert_eq!(page(Some(10), 3), (vec![9, 8, 4], Some(4)));
+    assert_eq!(page(Some(8), 1), (vec![4], Some(4)));
+    assert_eq!(page(Some(7), 2), (vec![4, 1], None));
+    assert_eq!(page(Some(4), 3), (vec![1], None));
+    assert_eq!(page(Some(1), 2), (vec![], None));
+}
+
+#[test]
 fn pins_survive_restart_without_using_recent_slots_and_unpinning_releases_only_unused_pixels() {
     let root = tempfile::tempdir().unwrap();
     let first = store(&root);

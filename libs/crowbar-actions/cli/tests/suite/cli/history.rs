@@ -63,13 +63,13 @@ fn a_broken_old_pin_can_be_released_without_reading_the_damaged_record() {
         }
         let active = result(&home, &["appearance", "get"]);
         for request in [
-            &["appearance", "history"][..],
+            &["appearance", "history", "--before", "4"][..],
             &["appearance", "restore", "1"],
             &["theme", "undo", "1"],
         ] {
             refused(&home, request, ErrorKind::CorruptState);
         }
-        let failed = home.run(&["appearance", "history", "--json"], None);
+        let failed = home.run(&["appearance", "history", "--before", "4", "--json"], None);
         let report: Value = serde_json::from_slice(&failed.stderr).unwrap();
         assert!(
             report["error"]["message"]
@@ -79,9 +79,22 @@ fn a_broken_old_pin_can_be_released_without_reading_the_damaged_record() {
         );
         assert!(!report.to_string().contains(home.root.to_str().unwrap()));
         assert_eq!(fs::read(&head).unwrap(), bytes);
+        let undo = result(&home, &["theme", "undo", "33"]);
+        assert_eq!(undo["status"], "applied");
+        let restore = result(&home, &["appearance", "restore", "33"]);
+        assert_eq!(restore["status"], "applied");
+        assert_eq!(result(&home, &["appearance", "restore", "2"])["status"], "applied");
+        assert_eq!(result(&home, &["theme", "undo"])["status"], "applied");
+        let healthy = result(&home, &["appearance", "get"]);
+        assert_eq!(healthy["theme_id"], active["theme_id"]);
+        assert_eq!(healthy["studio"], active["studio"]);
+        assert_eq!(healthy["revision"], 37);
+        let recent = result(&home, &["appearance", "history"]);
+        assert_eq!(recent["entries"].as_array().unwrap().len(), 30);
+        assert_eq!(recent["next_before"], 8);
         let unpinned = result(&home, &["appearance", "pin", "1", "--remove"]);
         assert_eq!(unpinned, json!({"revision": 1, "pinned": false}));
-        assert_eq!(result(&home, &["appearance", "get"]), active);
+        assert_eq!(result(&home, &["appearance", "get"]), healthy);
         let entries = result(&home, &["appearance", "history"]);
         assert_eq!(entries["entries"].as_array().unwrap().len(), 30);
         let old = result(&home, &["appearance", "history", "--before", "4"]);
@@ -94,7 +107,7 @@ fn a_broken_old_pin_can_be_released_without_reading_the_damaged_record() {
         refused(&home, &["appearance", "pin", "1", "--remove"], ErrorKind::InvalidInput);
         assert_eq!(result(&home, &["appearance", "restore", "2"])["status"], "applied");
         assert_eq!(result(&home, &["theme", "undo"])["status"], "applied");
-        assert_eq!(result(&home, &["appearance", "get"])["revision"], 35);
+        assert_eq!(result(&home, &["appearance", "get"])["revision"], 39);
     }
 }
 

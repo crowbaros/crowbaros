@@ -225,17 +225,31 @@ impl SavedAppearance {
 impl ThemeStore {
     /// List committed changes from newest to oldest without taking the writer lock.
     pub fn appearance_history(&self) -> io::Result<Vec<HistoryEntry>> {
+        self.appearance_history_page(None, usize::MAX)
+            .map(|(entries, _)| entries)
+    }
+
+    /// Read at most a page of local history and return the exclusive cursor for any older entries.
+    pub fn appearance_history_page(
+        &self,
+        before: Option<u64>,
+        limit: usize,
+    ) -> io::Result<(Vec<HistoryEntry>, Option<u64>)> {
         let dir = self.appearance_directory();
         for _ in 0..8 {
             let Some((head, _)) = committed(&dir)? else {
-                return Ok(Vec::new());
+                return Ok((Vec::new(), None));
             };
-            match retention::retained(&dir, &head) {
+            let Some((range, next_before)) = retention::page(&head, before, limit) else {
+                return Ok((Vec::new(), None));
+            };
+            match retention::retained(&dir, &head, range) {
                 Ok(entries) => {
-                    return Ok(entries
+                    let page = entries
                         .into_iter()
                         .map(|(_, saved)| saved.summary(head.pins.contains_key(&saved.revision)))
-                        .collect());
+                        .collect();
+                    return Ok((page, next_before));
                 }
                 Err(error) if committed(&dir)?.is_some_and(|(latest, _)| latest == head) => return Err(error),
                 Err(_) => (),
@@ -255,9 +269,8 @@ impl AppearanceLock {
     }
 
     fn retained_change(&self, head: &Head, revision: u64) -> io::Result<(String, SavedAppearance)> {
-        retention::retained(&self.store.appearance_directory(), head)?
-            .into_iter()
-            .find(|(_, saved)| saved.revision == revision)
+        retention::retained(&self.store.appearance_directory(), head, revision..=revision)?
+            .pop()
             .ok_or_else(not_retained)
     }
 
