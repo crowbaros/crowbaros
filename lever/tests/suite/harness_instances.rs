@@ -1293,6 +1293,85 @@ fn removing_instance_unblocks_pending_models_and_bad_settings_blocks_writes() {
 }
 
 #[test]
+fn project_delegation_is_private_and_a_recreated_harness_needs_permission_again() {
+    let dir = TempDir::new();
+    let folder = dir.0.join("private-project");
+    std::fs::create_dir(&folder).unwrap();
+    let script = write_script(
+        &dir.0,
+        &json!({"models":[{"id":"one","name":"One"}],"turns":[{"steps":[{"kind":"text","text":"ok"}]}]}),
+    );
+    let alpha = json!({"id":"alpha","kind":"acp","name":"Alpha","program":stub_bin(),"args":["--script",script]});
+    let path = dir.0.join("lever.json");
+    write_atomic(
+        &path,
+        &serde_json::to_vec(&json!({"version":1,"instances":[alpha]})).unwrap(),
+    );
+    let extra = vec!["--settings".into(), path.to_str().unwrap().into()];
+    let start = || RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut lever = start();
+    let mut person = handshake(&lever.person);
+    let mut surface = handshake(&lever.surface);
+    let sent = ask_lever(
+        &mut person,
+        json!({"op":"send","cwd":folder,"instance":"alpha","text":"work"}),
+    );
+    let thread = sent["thread"].as_str().unwrap();
+    turn_events(&mut person, thread, sent["turn"].as_u64().unwrap());
+    assert_eq!(ask_lever(&mut surface, json!({"op":"watch"}))["reply"], "activity");
+    let rules = json!([{"folder":folder,"allowed":["alpha"]}]);
+    let set = json!({"op":"set-project-delegation","expected":[],"projects":rules});
+    assert_eq!(ask_lever(&mut surface, set.clone())["code"], "unsupported");
+    assert_eq!(ask_lever(&mut person, set.clone())["reply"], "ok");
+    let updated = read_until(&mut surface, |frame| frame["event"] == "instances");
+    assert!(updated.get("project_delegation").is_none());
+    assert!(!updated.to_string().contains("private-project"));
+    let read = || serde_json::from_slice::<Value>(&std::fs::read(&path).unwrap()).unwrap();
+    assert_eq!(read()["version"], 2);
+    assert_eq!(read()["project_delegation"], rules);
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    let mut lever = start();
+    let mut person = handshake(&lever.person);
+    let mut surface = handshake(&lever.surface);
+    let query = json!({"op":"review-targets","thread":thread,"instance":"alpha"});
+    assert_eq!(
+        ask_lever(&mut person, json!({"op":"instances"}))["project_delegation"],
+        rules
+    );
+    assert_eq!(ask_lever(&mut person, set)["code"], "refused");
+    assert_eq!(
+        ask_lever(&mut person, json!({"op":"remove-instance","id":"alpha"}))["reply"],
+        "ok"
+    );
+    let empty = json!([{"folder":folder,"allowed":[]}]);
+    assert_eq!(read()["project_delegation"], empty);
+    assert_eq!(
+        ask_lever(&mut person, json!({"op":"add-instance","instance":alpha}))["reply"],
+        "instance"
+    );
+    let snapshot = ask_lever(&mut surface, json!({"op":"instances"}));
+    assert!(snapshot.get("project_delegation").is_none());
+    let restricted = ask_lever(&mut surface, query.clone());
+    assert_eq!(restricted["targets"][0]["status"], "project-restricted");
+    assert!(!restricted.to_string().contains("private-project"));
+    let mut updated = read();
+    updated["project_delegation"] = rules.clone();
+    write_atomic(&path, &serde_json::to_vec(&updated).unwrap());
+    wait_for_instances(&mut person, |r| r["project_delegation"] == rules);
+    assert_ne!(
+        ask_lever(&mut surface, query)["targets"][0]["status"],
+        "project-restricted"
+    );
+    let remove = json!({"op":"set-project-delegation","expected":rules,"projects":[]});
+    assert_eq!(ask_lever(&mut person, remove)["reply"], "ok");
+    assert_eq!(read()["version"], 1);
+    assert!(read().get("project_delegation").is_none());
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
 fn malformed_delegation_details_stay_off_the_surface_socket() {
     let dir = TempDir::new();
     let path = dir.0.join("lever.json");

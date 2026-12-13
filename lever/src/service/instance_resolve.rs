@@ -10,7 +10,7 @@ use crate::settings;
 use crate::store::{PendingMoveSnapshot, PendingMoveTarget, ThreadMeta};
 use crowbar_protocol::lever::{
     DelegationSettings, ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, InstanceState,
-    InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, PendingMoveWire,
+    InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, PendingMoveWire, ProjectDelegation,
 };
 
 impl Service {
@@ -121,6 +121,7 @@ impl Service {
             last_pick: self.instances.last_pick().clone(),
             titles: settings.titles.clone(),
             delegation: settings.delegation.clone(),
+            project_delegation: settings.project_delegation.clone(),
             settings_path: self.instances.settings_path(),
             settings_error: self.instances.settings_error().map(str::to_string),
         }
@@ -142,6 +143,10 @@ impl Service {
                 }
             })
             .collect()
+    }
+
+    pub(super) fn project_delegation(&self) -> &[ProjectDelegation] {
+        &self.instances.settings().project_delegation
     }
 
     pub(super) fn delegation_settings(&self) -> Option<&DelegationSettings> {

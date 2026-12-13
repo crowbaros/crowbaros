@@ -63,6 +63,8 @@ pub(crate) struct LeverSettingsView {
     pub(crate) new_env_val_input: Entity<TextInput>,
     pub(crate) new_env_secret_input: Entity<TextInput>,
     pub(crate) edit_secret_input: Entity<TextInput>,
+    pub(crate) project_folder_input: Entity<TextInput>,
+    pub(crate) project_limits_open: bool,
     pub(crate) new_model_id_input: Entity<TextInput>,
     pub(crate) new_model_name_input: Entity<TextInput>,
     pub(crate) wiz_name_input: Entity<TextInput>,
@@ -108,6 +110,7 @@ impl LeverSettingsView {
         let new_env_val_input = make_input("Value", 512, true, palette, cx);
         let new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);
         let edit_secret_input = make_masked_input("New secret value", 512, palette, cx);
+        let project_folder_input = make_input("Absolute project folder", 4096, true, palette, cx);
         let new_model_id_input = make_input("provider/model-id", 160, true, palette, cx);
         let new_model_name_input = make_input("Display name", 120, false, palette, cx);
 
@@ -294,6 +297,8 @@ impl LeverSettingsView {
             new_env_val_input,
             new_env_secret_input,
             edit_secret_input,
+            project_limits_open: false,
+            project_folder_input,
             new_model_id_input,
             new_model_name_input,
             wiz_name_input,
@@ -527,6 +532,15 @@ impl LeverSettingsView {
             let is_install = matches!(confirm, PendingConfirm::Install { .. });
             let is_local_discard = is_unsaved_close || is_unsaved_switch || is_unsaved_add;
             let (message, cancel_label, action_label, danger) = match confirm {
+                PendingConfirm::RemoveProjectLimit(project) => (
+                    format!(
+                        "Remove the delegation limit on {}? Other limits still apply.",
+                        project.folder
+                    ),
+                    "Cancel",
+                    "Remove limit",
+                    true,
+                ),
                 PendingConfirm::RemoveInstance { name, .. } => (
                     format!("Remove harness '{name}'? Existing threads stay readable."),
                     "Cancel",

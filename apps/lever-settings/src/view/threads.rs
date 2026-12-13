@@ -3,10 +3,10 @@
 //! menus. New threads: harness, Model, effort, and starting mode. Titles: the
 //! harness and Model that write a thread's title.
 
-use crate::state::{LeverSettingsState, STARTING_MODES};
+use crate::state::{LeverSettingsState, PendingConfirm, STARTING_MODES};
 use crate::view::widgets::{
-    WidgetCtx, disconnected_notice, dropdown_box, dropdown_wrap, hairline, select_option, select_trigger,
-    settings_group, settings_row,
+    WidgetCtx, disconnected_notice, dropdown_box, dropdown_wrap, ghost_action, ghost_icon_action, hairline,
+    select_option, select_trigger, settings_group, settings_row, subtle_button, switch,
 };
 use crate::view::{Dropdown, LeverSettingsView};
 use crowbar_protocol::lever::{DelegationWhen, InstanceState};
@@ -16,6 +16,147 @@ use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 const TITLES_OWN_HARNESS: &str = "The thread's own harness";
 const TITLES_SUPPORTING: &str = "The harness and Model that write a thread's title: a new thread's first title where \
                                  its harness writes none, and any thread's when you pick Regenerate title.";
+
+fn project_limits(
+    view: &LeverSettingsView,
+    state: &LeverSettingsState,
+    palette: UiPalette,
+    window: &Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> gpui::Div {
+    let snapshot = state.snapshot();
+    let rules = &snapshot.project_delegation;
+    let enabled = state.connected && snapshot.settings_error.is_none() && state.confirm.is_none();
+    let focus = view.focus_for("project-limits", cx);
+    let summary = match rules.len() {
+        0 => "Choose which harnesses may take tasks in a project.".into(),
+        1 => "One folder has a limit. It also applies to subfolders.".into(),
+        n => format!("{n} folders have limits. All matching limits apply."),
+    };
+    let mut rows = div().flex().flex_col().child(settings_row(
+        "Project limits",
+        Some(&summary),
+        ghost_action(
+            "project-limits",
+            if view.project_limits_open { "Done" } else { "Manage" },
+            false,
+            true,
+            WidgetCtx::new(&focus, focus.is_focused(window), palette),
+            view.action_cb(cx, |this, _, cx| {
+                this.project_limits_open = !this.project_limits_open;
+                this.open_dropdown = None;
+                cx.notify();
+            }),
+        ),
+        palette,
+    ));
+    if !view.project_limits_open {
+        return rows;
+    }
+    let add = view.focus_for("limit-folder", cx);
+    rows = rows.child(
+        div()
+            .px(px(16.0))
+            .pb(px(12.0))
+            .flex()
+            .flex_col()
+            .gap(px(6.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .child(div().flex_1().min_w_0().child(view.project_folder_input.clone()))
+                    .child(subtle_button(
+                        "limit-folder",
+                        "Limit folder",
+                        false,
+                        false,
+                        enabled,
+                        WidgetCtx::new(&add, add.is_focused(window), palette),
+                        view.action_cb(cx, |this, _, cx| {
+                            let folder = this.project_folder_input.read(cx).text().to_string();
+                            if this.state.add_project_limit(&folder, this.backend.as_ref()) {
+                                this.project_folder_input
+                                    .update(cx, |i, cx| i.set_text(String::new(), cx));
+                            }
+                            cx.notify();
+                        }),
+                    )),
+            )
+            .child(
+                div()
+                    .text_size(px(TEXT_SUPPORTING))
+                    .text_color(rgb(palette.muted))
+                    .child("Enter a full folder path. No harness can take tasks there until you choose one."),
+            ),
+    );
+    for (i, project) in rules.iter().enumerate() {
+        let remove_id = format!("remove-limit-{i}");
+        let remove = view.focus_for(&remove_id, cx);
+        let expected = project.clone();
+        let hint = if project.allowed.is_empty() {
+            "No delegation in this folder or its subfolders."
+        } else {
+            "Harness settings and limits on parent folders still apply."
+        };
+        rows = rows.child(hairline(palette)).child(settings_row(
+            project.folder.clone(),
+            Some(hint),
+            ghost_icon_action(
+                remove_id,
+                "Remove",
+                format!("Remove delegation limit on {}", project.folder),
+                true,
+                enabled,
+                WidgetCtx::new(&remove, remove.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.state.confirm = Some(PendingConfirm::RemoveProjectLimit(expected.clone()));
+                    cx.notify();
+                }),
+            ),
+            palette,
+        ));
+        for instance in &snapshot.instances {
+            let id = instance.config.id.clone();
+            let folder = project.folder.clone();
+            let allowed = project.allowed.contains(&id);
+            let blocked = snapshot.delegation.disabled.contains(&id);
+            let label = &instance.config.name;
+            let key = format!("project-{i}-harness-{id}");
+            let focus = view.focus_for(&key, cx);
+            let detail = if blocked {
+                "Delegation is off for this harness."
+            } else if !instance.config.enabled {
+                "Harness switched off."
+            } else {
+                &instance.config.id
+            };
+            rows = rows.child(
+                settings_row(
+                    label.clone(),
+                    Some(detail),
+                    switch(
+                        key,
+                        format!("Allow {label} ({id}) in {folder}"),
+                        allowed,
+                        enabled && (allowed || !blocked),
+                        WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                        view.action_cb(cx, move |this, _, cx| {
+                            this.state
+                                .allow_in_project(&folder, &id, !allowed, this.backend.as_ref());
+                            cx.notify();
+                        }),
+                    ),
+                    palette,
+                )
+                .pl(px(32.0))
+                .py(px(6.0)),
+            );
+        }
+    }
+    rows
+}
 
 fn delegation_group(
     view: &LeverSettingsView,
@@ -88,7 +229,11 @@ fn delegation_group(
                 .text_color(rgb(palette.text))
                 .child("Delegation"),
         )
-        .child(group)
+        .child(
+            group
+                .child(hairline(palette))
+                .child(project_limits(view, state, palette, window, cx)),
+        )
 }
 
 pub(crate) fn render_threads(

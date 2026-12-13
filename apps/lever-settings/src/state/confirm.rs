@@ -7,6 +7,7 @@ impl LeverSettingsState {
             return false;
         };
         match confirm {
+            PendingConfirm::RemoveProjectLimit(project) => self.remove_project_limit(&project, backend),
             PendingConfirm::DiscardUnsavedClose => {
                 self.discard_draft();
                 true

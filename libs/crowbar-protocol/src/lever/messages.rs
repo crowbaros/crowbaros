@@ -3,7 +3,8 @@
 use super::desktop::{DesktopContext, McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::harness::{
     CommandInfo, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
-    InstancesSnapshot, LastPick, NewThreadStart, Offer, ReviewTarget, SecretValue, StatusInfo, TitleModel,
+    InstancesSnapshot, LastPick, NewThreadStart, Offer, ProjectDelegation, ReviewTarget, SecretValue, StatusInfo,
+    TitleModel,
 };
 use super::serde_helpers::{
     default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
@@ -236,6 +237,10 @@ pub enum ClientRequest {
     },
     SetLastPick {
         last_pick: LastPick,
+    },
+    SetProjectDelegation {
+        expected: Vec<ProjectDelegation>,
+        projects: Vec<ProjectDelegation>,
     },
     SetDelegation {
         expected: DelegationSettings,

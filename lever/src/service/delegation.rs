@@ -3,9 +3,33 @@ use super::wire::{RequestOutcome, error_outcome};
 use crate::factory;
 use crate::store::ThreadMeta;
 use crowbar_protocol::lever::{
-    AccessMode, ErrorCode, HarnessInstanceConfig, InstanceState, Reply, Review, ReviewModel, ReviewStatus,
-    ReviewTarget, WriteScope,
+    AccessMode, ErrorCode, HarnessInstanceConfig, InstanceState, ProjectDelegation, Reply, Review, ReviewModel,
+    ReviewStatus, ReviewTarget, WriteScope,
 };
+use std::path::Path;
+
+fn project_limits<'a>(rules: &'a [ProjectDelegation], cwd: &str) -> Option<Vec<&'a ProjectDelegation>> {
+    if rules.is_empty() {
+        return Some(Vec::new());
+    }
+    let path = Path::new(cwd);
+    if !path.is_absolute() || !path.is_dir() {
+        return None;
+    }
+    let real = path.canonicalize().ok()?;
+    let mut limits = Vec::new();
+    for rule in rules {
+        let folder = Path::new(&rule.folder);
+        if !folder.is_dir() {
+            return None;
+        }
+        let target = folder.canonicalize().ok()?;
+        if path.starts_with(folder) || real.starts_with(folder) || real.starts_with(target) {
+            limits.push(rule);
+        }
+    }
+    Some(limits)
+}
 
 const REVIEW_ACCESS: AccessMode = AccessMode {
     writes: WriteScope::ReadOnly,
@@ -43,9 +67,10 @@ impl Service {
             Ok(instances) => instances,
             Err(outcome) => return outcome,
         };
+        let limits = project_limits(self.project_delegation(), &parent.cwd);
         let targets = instances
             .iter()
-            .map(|inst| self.review_target(inst, &parent.cwd, compatible))
+            .map(|inst| self.review_target(inst, &parent.cwd, compatible, limits.as_deref()))
             .collect();
         let reply = Reply::ReviewTargets {
             thread: thread.into(),
@@ -83,8 +108,14 @@ impl Service {
         )
     }
 
-    fn review_target(&self, inst: &HarnessInstanceConfig, cwd: &str, compatible: bool) -> ReviewTarget {
-        let (status, models) = match self.review_models(inst, cwd) {
+    fn review_target(
+        &self,
+        inst: &HarnessInstanceConfig,
+        cwd: &str,
+        compatible: bool,
+        limits: Option<&[&ProjectDelegation]>,
+    ) -> ReviewTarget {
+        let (status, models) = match self.review_models(inst, cwd, limits) {
             Err(status) => (status, Vec::new()),
             Ok(models) if !compatible => (ReviewStatus::IncompatibleAccess, models),
             Ok(models) => (ReviewStatus::Unverified, models),
@@ -97,13 +128,22 @@ impl Service {
         }
     }
 
-    fn review_models(&self, inst: &HarnessInstanceConfig, cwd: &str) -> Result<Vec<ReviewModel>, ReviewStatus> {
+    fn review_models(
+        &self,
+        inst: &HarnessInstanceConfig,
+        cwd: &str,
+        limits: Option<&[&ProjectDelegation]>,
+    ) -> Result<Vec<ReviewModel>, ReviewStatus> {
         if !inst.enabled {
             return Err(ReviewStatus::Off);
         }
         let delegation = self.delegation_settings().ok_or(ReviewStatus::SettingsError)?;
         if delegation.disabled.contains(&inst.id) {
             return Err(ReviewStatus::DelegationOff);
+        }
+        let limits = limits.ok_or(ReviewStatus::ProjectUnavailable)?;
+        if limits.iter().any(|p| !p.allowed.contains(&inst.id)) {
+            return Err(ReviewStatus::ProjectRestricted);
         }
         let instance = &inst.id;
         let dir = self.models_dir(instance, Some(cwd));

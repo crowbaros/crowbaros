@@ -9,7 +9,7 @@ use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_protocol::lever::{
     AddedModel, DEFAULT_OPENCODE_PROGRAM, DelegationSettings, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
     HarnessKind, InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer,
-    SecretValue, StatusInfo, TitleModel,
+    ProjectDelegation, SecretValue, StatusInfo, TitleModel,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -162,6 +162,14 @@ impl LeverBackend for GalleryBackend {
         Ok(())
     }
 
+    fn set_project_delegation(
+        &self,
+        _expected: Vec<ProjectDelegation>,
+        _projects: Vec<ProjectDelegation>,
+    ) -> Result<(), BackendError> {
+        Ok(())
+    }
+
     fn set_title_model(&self, titles: TitleModel) -> Result<TitleModel, BackendError> {
         Ok(titles)
     }
@@ -228,6 +236,7 @@ fn sample_snapshot() -> InstancesSnapshot {
     let mut work_env = BTreeMap::new();
     work_env.insert("OPENAI_BASE_URL".into(), "https://models.example.org/v1".into());
     InstancesSnapshot {
+        project_delegation: vec![],
         instances: vec![
             HarnessInstanceStatus {
                 config: HarnessInstanceConfig {

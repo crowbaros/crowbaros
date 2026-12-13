@@ -19,8 +19,8 @@ use crate::drawer_place::DrawerPlace;
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_protocol::lever::{
     AddedModel, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
-    HarnessKind, InstanceModelsConfig, InstanceState, InstancesSnapshot, NewThreadStart, Offer, SecretValue,
-    StatusInfo, TitleModel, is_valid_instance_id,
+    HarnessKind, InstanceModelsConfig, InstanceState, InstancesSnapshot, NewThreadStart, Offer, ProjectDelegation,
+    SecretValue, StatusInfo, TitleModel, is_valid_instance_id,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -111,6 +111,7 @@ pub(crate) fn sensitive_var_state(inst: &HarnessInstanceStatus, key: &str) -> Se
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum PendingConfirm {
+    RemoveProjectLimit(ProjectDelegation),
     RemoveInstance {
         id: String,
         name: String,
@@ -305,6 +306,9 @@ impl LeverSettingsState {
     fn forget_instance(&mut self, id: &str) {
         let snapshot = &mut self.instances;
         snapshot.instances.retain(|i| i.config.id != id);
+        for rule in &mut snapshot.project_delegation {
+            rule.allowed.remove(id);
+        }
         self.offers.remove(id);
         if snapshot.new_thread.instance.as_deref() == Some(id) {
             snapshot.new_thread.instance = None;
@@ -555,6 +559,64 @@ impl LeverSettingsState {
                 self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
                 self.instances.new_thread = saved;
                 self.notice = Some("Saved new-thread defaults.".into());
+                true
+            }
+            Err(err) => {
+                self.handle_backend_error(err);
+                false
+            }
+        }
+    }
+
+    pub(crate) fn add_project_limit(&mut self, folder: &str, backend: &dyn LeverBackend) -> bool {
+        let mut projects = self.instances.project_delegation.clone();
+        if projects.iter().any(|p| p.folder == folder) {
+            self.refusal_error = Some("This folder already has a delegation limit.".into());
+            return false;
+        }
+        projects.push(ProjectDelegation {
+            folder: folder.into(),
+            allowed: Default::default(),
+        });
+        self.save_project_limits(projects, backend)
+    }
+
+    pub(crate) fn allow_in_project(&mut self, folder: &str, id: &str, allow: bool, backend: &dyn LeverBackend) -> bool {
+        if self.instance(id).is_none() || (allow && self.instances.delegation.disabled.contains(id)) {
+            return false;
+        }
+        let mut projects = self.instances.project_delegation.clone();
+        let Some(project) = projects.iter_mut().find(|p| p.folder == folder) else {
+            return false;
+        };
+        if allow {
+            project.allowed.insert(id.into());
+        } else {
+            project.allowed.remove(id);
+        }
+        self.save_project_limits(projects, backend)
+    }
+
+    fn remove_project_limit(&mut self, expected: &ProjectDelegation, backend: &dyn LeverBackend) -> bool {
+        let mut projects = self.instances.project_delegation.clone();
+        let Some(index) = projects.iter().position(|p| p == expected) else {
+            self.refusal_error = Some("The project limit changed. Check it before removing it.".into());
+            return false;
+        };
+        projects.remove(index);
+        self.save_project_limits(projects, backend)
+    }
+
+    fn save_project_limits(&mut self, projects: Vec<ProjectDelegation>, backend: &dyn LeverBackend) -> bool {
+        if !self.require_connected() || self.instances.settings_error.is_some() {
+            return false;
+        }
+        self.refusal_error = None;
+        match backend.set_project_delegation(self.instances.project_delegation.clone(), projects.clone()) {
+            Ok(()) => {
+                self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
+                self.instances.project_delegation = projects;
+                self.notice = Some("Saved project delegation limits.".into());
                 true
             }
             Err(err) => {

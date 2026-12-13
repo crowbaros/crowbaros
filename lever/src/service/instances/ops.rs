@@ -9,8 +9,8 @@ use crate::log::{Event, Log};
 use crate::probe::ProbeRunner;
 use crate::settings;
 use crowbar_protocol::lever::{
-    DelegationSettings, ErrorCode, HarnessInstanceConfig, InstanceState, LastPick, NewThreadStart, Reply as WireReply,
-    SecretValue,
+    DelegationSettings, ErrorCode, HarnessInstanceConfig, InstanceState, LastPick, NewThreadStart, ProjectDelegation,
+    Reply as WireReply, SecretValue,
 };
 use std::collections::BTreeMap;
 
@@ -278,6 +278,9 @@ impl Service {
         }
         let mut next = prev.clone();
         next.instances.remove(pos);
+        for project in &mut next.project_delegation {
+            project.allowed.remove(id);
+        }
         if next.new_thread.instance.as_deref() == Some(id) {
             if next.new_thread.access_for(id).is_some() {
                 next.new_thread.mode = None;
@@ -462,6 +465,41 @@ impl Service {
         let status = self.instance_status(cfg);
         RequestOutcome {
             reply: Some(WireReply::Instance { instance: status }.into()),
+            subscribe: None,
+            broadcasts: vec![self.instances_broadcast()],
+        }
+    }
+
+    pub(in super::super) fn handle_set_project_delegation(
+        &mut self,
+        expected: Vec<ProjectDelegation>,
+        projects: Vec<ProjectDelegation>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let settings = &mut self.instances.settings;
+        let current = settings.settings();
+        if current.project_delegation != expected || !settings.backing_file_unchanged() {
+            return settings_changed();
+        }
+        if let Err(err) = settings::validate_projects(&projects) {
+            return error_outcome(ErrorCode::InvalidRequest, &err);
+        }
+        for rule in &projects {
+            if rule.allowed.iter().any(|id| current.instance(id).is_none()) {
+                return error_outcome(ErrorCode::NoInstance, "Choose a configured harness instance.");
+            }
+            if !expected.iter().any(|old| old.folder == rule.folder) && !std::path::Path::new(&rule.folder).is_dir() {
+                return error_outcome(ErrorCode::ProjectError, "Choose an existing project folder.");
+            }
+        }
+        let mut next = current.clone();
+        next.project_delegation = projects;
+        if let Err(err) = settings.save(next) {
+            return error_outcome(ErrorCode::StorageError, &err);
+        }
+        let _ = log.write(Event::Harness, "updated project delegation settings");
+        RequestOutcome {
+            reply: Some(ok_reply()),
             subscribe: None,
             broadcasts: vec![self.instances_broadcast()],
         }

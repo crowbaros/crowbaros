@@ -14357,9 +14357,14 @@ fn a_thread_on_the_person_socket_cannot_change_delegation() {
         start_time: Some(1),
     };
     let request = json!({"op":"set-delegation","expected":{},"delegation":{"when":"only-when-i-ask"}});
-    let denied = svc.handle_request_from(1, true, false, Some(sender), &request, &mut log);
-    assert_eq!(denied.reply.unwrap()["code"], "unauthorized");
-    assert!(denied.broadcasts.is_empty());
+    for proposed in [
+        request.clone(),
+        json!({"op":"set-project-delegation","expected":[],"projects":[]}),
+    ] {
+        let denied = svc.handle_request_from(1, true, false, Some(sender), &proposed, &mut log);
+        assert_eq!(denied.reply.unwrap()["code"], "unauthorized");
+        assert!(denied.broadcasts.is_empty());
+    }
     let saved = svc.handle_request(2, true, false, &request, &mut log);
     assert_eq!(saved.reply.unwrap()["reply"], "ok");
     assert_eq!(saved.broadcasts.len(), 1);
@@ -14427,7 +14432,14 @@ fn project_delegation_follows_the_parent_through_links_and_never_widens_access()
     assert_eq!(ask(json!({"op":"instances"}))["project_delegation"], allow);
     std::fs::remove_file(&alias).unwrap();
     assert_eq!(status(ask(query.clone())), "project-unavailable");
-    assert_eq!(ask(set(&allow, &empty))["reply"], "ok");
+    std::os::unix::fs::symlink(&nested, &alias).unwrap();
+    let by_link = json!([{"folder": alias,"allowed":[]}]);
+    assert_eq!(ask(set(&allow, &by_link))["reply"], "ok");
+    assert_eq!(status(ask(query.clone())), "project-restricted");
+    assert_eq!(ask(set(&by_link, &alone))["reply"], "ok");
+    std::fs::remove_dir(other).unwrap();
+    assert_eq!(status(ask(query.clone())), "project-unavailable");
+    assert_eq!(ask(set(&alone, &empty))["reply"], "ok");
     assert_eq!(status(ask(query)), "catalog-unknown");
     assert_eq!(handle.spawns(), 1);
 }

@@ -130,6 +130,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         ClientRequest::SetFreeModels { .. }
         | ClientRequest::SetDefaultMode { .. }
         | ClientRequest::SetTitleModel { .. }
+        | ClientRequest::SetProjectDelegation { .. }
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::AddInstance { .. }
         | ClientRequest::UpdateInstance { .. }
@@ -191,6 +192,7 @@ pub(super) fn unread_frame_writes_settings(op: &str) -> bool {
         "set-free-models"
             | "set-default-mode"
             | "set-title-model"
+            | "set-project-delegation"
             | "set-delegation"
             | "add-instance"
             | "update-instance"
@@ -611,8 +613,8 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 Err(e) => return refused(&format!("Invalid last_pick: {e}")),
             }
         }
-        "set-delegation" => match serde_json::from_value::<ClientRequest>(value.clone()) {
-            Ok(request @ ClientRequest::SetDelegation { .. }) => request,
+        "set-delegation" | "set-project-delegation" => match serde_json::from_value::<ClientRequest>(value.clone()) {
+            Ok(request @ (ClientRequest::SetDelegation { .. } | ClientRequest::SetProjectDelegation { .. })) => request,
             _ => return refused("Expected current and proposed delegation settings."),
         },
         "set-title-model" => {
@@ -1182,6 +1184,10 @@ mod tests {
                     model: some("a/model"),
                 },
             },
+            ClientRequest::SetProjectDelegation {
+                expected: vec![],
+                projects: vec![],
+            },
             ClientRequest::SetDelegation {
                 expected: Default::default(),
                 delegation: Default::default(),
@@ -1307,6 +1313,7 @@ mod tests {
                 "set-free-models",
                 "set-instance-secret",
                 "set-new-thread",
+                "set-project-delegation",
                 "set-title-model",
                 "update-instance",
                 "update-instance-if-unchanged",
