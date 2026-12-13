@@ -153,6 +153,7 @@ impl Popover for ThemeSwitcher {
         self.loading = None;
         self.live = None;
         self.pictures.clear(w);
+        self.model.update(cx, |m, _| m.motion.end_browse());
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         w.remove_window();
         cx.refresh_windows();

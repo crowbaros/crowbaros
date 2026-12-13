@@ -65,6 +65,16 @@ fn sync_backgrounds(model: &Entity<Model>, cx: &mut App) {
     sync_native(model, cx);
 }
 
+fn exact_layers(cx: &App) -> Vec<(AnyWindowHandle, Size<DevicePixels>)> {
+    cx.windows()
+        .into_iter()
+        .filter_map(|handle| {
+            let layer = handle.downcast::<Background>()?.read(cx).ok()?;
+            layer.exact.then_some((handle, layer.physical_size))
+        })
+        .collect()
+}
+
 pub(crate) fn transition(
     m: &mut Model,
     saved: &theme::Appearance,
@@ -101,14 +111,7 @@ pub(crate) fn transition(
     {
         return;
     }
-    let layers: Vec<_> = cx
-        .windows()
-        .into_iter()
-        .filter_map(|handle| {
-            let layer = handle.downcast::<Background>()?.read(cx).ok()?;
-            layer.exact.then_some((handle, layer.physical_size))
-        })
-        .collect();
+    let layers = exact_layers(cx);
     if layers.is_empty() {
         return;
     }
@@ -147,15 +150,15 @@ pub(crate) fn finish_transition(model: &Entity<Model>, cx: &mut App) {
 
 pub(crate) fn sync_native(model: &Entity<Model>, cx: &mut App) {
     let evicted = model.update(cx, |m, cx| {
+        let layers = exact_layers(cx);
+        if let Some(fade) = &mut m.motion.fading {
+            fade.layers.retain(|layer| layers.contains(layer));
+            if fade.layers.is_empty() {
+                m.motion.finish(cx);
+            }
+        }
         let art = native::selected(m.wallpaper.as_ref(), m.themes.as_ref(), m.preferences.studio);
-        let sizes = cx
-            .windows()
-            .into_iter()
-            .filter_map(|w| w.downcast::<Background>())
-            .filter_map(|handle| handle.read(cx).ok())
-            .filter(|layer| layer.exact)
-            .map(|layer| layer.physical_size);
-        m.native.sync(art, sizes)
+        m.native.sync(art, layers.into_iter().map(|(_, size)| size))
     });
     for image in evicted {
         let size = image.size(0);
@@ -280,9 +283,13 @@ impl Render for Background {
             .overflow_hidden()
             .bg(rgb(ground))
             .child(current);
+        if cx.reduce_motion() && m.motion.fading.is_some() {
+            let model = self.model.clone();
+            cx.defer(move |cx| finish_transition(&model, cx));
+            return desktop;
+        }
         let now = cx.background_executor().now();
         if self.exact
-            && !cx.reduce_motion()
             && m.lock.is_none()
             && !m.snapshot.locked
             && let Some(previous) = &m.motion.fading

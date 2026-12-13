@@ -531,3 +531,49 @@ fn locking_releases_the_outgoing_picture_even_if_unlocked_immediately(cx: &mut T
     assert_eq!(draw(layer, cx), 0);
     assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
 }
+
+#[gpui::test]
+fn the_platform_motion_switch_ends_an_in_progress_fade_permanently(cx: &mut TestAppContext) {
+    let (model, layer) = moving_desktop(cx);
+    let old = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
+    cx.update(|cx| crate::apply_appearance(&model, picture(2, crate::theme::Theme::Light), cx));
+    assert_eq!(draw(layer, cx), 1);
+    cx.update(|cx| cx.set_reduce_motion(true));
+    draw(layer, cx);
+    cx.run_until_parked();
+    assert!(!displayed(layer, &old, cx));
+    cx.update(|cx| cx.set_reduce_motion(false));
+    assert_eq!(draw(layer, cx), 0);
+    assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
+}
+
+#[gpui::test]
+fn unsupported_layers_never_join_or_restart_an_existing_fade(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, theme::Theme};
+    let (model, first) = moving_desktop(cx);
+    let second_id = DisplayId::new(84);
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(80.), px(60.)));
+    let unavailable = pixels(100_000, 60);
+    let normal = first.read_with(cx, |bg, _| bg.physical_size).unwrap();
+    cx.simulate_display_added(second_id, None);
+    cx.simulate_display_geometry_change(second_id, bounds, Some(unavailable));
+    let second = backgrounds(cx)[&second_id];
+    cx.simulate_window_resize(second.into(), bounds.size);
+    let next = picture(2, Theme::Light);
+    let visible = next.image.as_ref().unwrap().image.clone();
+    cx.update(|cx| apply_appearance(&model, next, cx));
+    assert_eq!(draw(first, cx), 1);
+    assert_eq!(draw(second, cx), 0);
+    assert!(displayed(second, &visible, cx));
+    cx.simulate_display_geometry_change(DisplayId::new(1), bounds, Some(unavailable));
+    assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
+    assert!(draw(first, cx) <= 1);
+    cx.simulate_display_geometry_change(DisplayId::new(1), bounds, Some(normal));
+    assert_eq!(draw(first, cx), 0);
+    assert!(displayed(first, &visible, cx));
+    cx.simulate_display_removed(DisplayId::new(1));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.update(|cx| apply_appearance(&model, picture(3, Theme::Dark), cx));
+    assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
+    assert_eq!(draw(second, cx), 0);
+}

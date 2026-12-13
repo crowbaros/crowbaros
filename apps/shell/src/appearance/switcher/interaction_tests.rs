@@ -1075,3 +1075,41 @@ fn an_external_pin_cannot_replace_wallpaper_focus_with_follow(cx: &mut TestAppCo
         assert!(ui.trials().is_empty());
     }
 }
+
+#[gpui::test]
+fn a_cancelled_arrow_burst_cannot_suppress_a_later_preview_elsewhere(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    cx.update(|cx| crate::chrome::open_backgrounds(&ui.model, cx));
+    ui.keys("right right escape");
+    assert!(ui.trials().is_empty());
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+    cx.executor().advance_clock(Duration::from_secs(2));
+    let mut studio = theme_catalog::fallback(false, None);
+    studio.saved.revision = 3;
+    studio.saved.trial_sequence = Some(4);
+    studio.saved.preferences.wallpaper = crate::theme::Wallpaper::QuietSignal;
+    cx.update(|cx| crate::apply_appearance(&ui.model, studio, cx));
+    assert!(ui.model.read_with(cx, |m, _| m.motion.fading.is_some()));
+}
+
+#[gpui::test]
+fn coalesced_arrows_skip_motion_even_when_the_last_picture_takes_time(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    cx.update(|cx| crate::chrome::open_backgrounds(&ui.model, cx));
+    ui.keys("right right");
+    assert_eq!(ui.trials().len(), 1);
+    assert_eq!(ui.trials()[0]["id"], "nord");
+    cx.executor().advance_clock(Duration::from_secs(1));
+    let mut last = theme_catalog::fallback(false, None);
+    last.saved.revision = 3;
+    last.saved.trial_sequence = Some(1);
+    last.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
+    last.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
+    cx.update(|cx| crate::apply_appearance(&ui.model, last, cx));
+    ui.model.read_with(cx, |m, _| {
+        assert!(m.motion.fading.is_none());
+        assert_eq!(m.trial_sequence, Some(1));
+        assert_eq!(m.preferences.wallpaper, crate::theme::Wallpaper::Nightwatch);
+        assert_eq!(m.themes.as_ref().unwrap().active.theme_id, "nord");
+    });
+}

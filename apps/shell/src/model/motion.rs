@@ -41,6 +41,11 @@ impl Motion {
             .is_some_and(|last| now.duration_since(last) < FADE);
     }
 
+    pub(crate) fn end_browse(&mut self) {
+        self.last_key = None;
+        self.rapid = false;
+    }
+
     pub(crate) fn settled(&mut self, now: Instant, preview: bool) -> bool {
         let rapid = std::mem::take(&mut self.rapid);
         let last = self.last_choice.replace(now);
