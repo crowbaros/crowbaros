@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 
+mod ink;
 mod inlay;
 mod slip;
+mod steep;
 
 use super::{
     Frame, Painter,
@@ -15,6 +17,7 @@ const HEIGHT: f32 = 1440.0;
 pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
         "slip.webp" => Some(slip::paint),
+        "steep.webp" => Some(steep::paint),
         "inlay.webp" => Some(inlay::paint),
         _ => None,
     }

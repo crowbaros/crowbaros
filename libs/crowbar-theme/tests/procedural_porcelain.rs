@@ -54,3 +54,18 @@ fn slip_carries_the_gold_edge_between_ivory_and_blue_folds() {
         ],
     );
 }
+
+#[test]
+fn steep_keeps_the_cobalt_saucer_and_window_reflected_in_the_tea() {
+    check_study(
+        "steep.webp",
+        &[
+            (26, 37, [239, 230, 210]),
+            (166, 54, [86, 110, 135]),
+            (159, 78, [133, 100, 78]),
+            (176, 90, [188, 113, 35]),
+            (188, 88, [232, 228, 219]),
+            (197, 106, [165, 151, 136]),
+        ],
+    );
+}
