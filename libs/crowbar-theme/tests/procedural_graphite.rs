@@ -1,0 +1,44 @@
+// SPDX-License-Identifier: MIT
+
+#![cfg(feature = "procedural")]
+
+use crowbar_theme::procedural::{render, supports};
+
+fn draw(file: &str, width: u32, height: u32) -> Vec<u8> {
+    assert!(supports("graphite", file));
+    let Some(pixels) = render("graphite", file, width, height, &|| false) else {
+        panic!("could not draw {file} at {width} × {height}");
+    };
+    assert_eq!(pixels.len(), (width * height * 4) as usize);
+    assert!(pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "{file} opacity");
+    pixels
+}
+
+fn check_study(file: &str, samples: &[(usize, usize, [u8; 3])]) {
+    let pixels = draw(file, 320, 180);
+    assert!(pixels == draw(file, 320, 180), "{file} lost its grain on a second draw");
+    for &(x, y, expected) in samples {
+        let start = (y * 320 + x) * 4;
+        let actual = &pixels[start..start + 3];
+        assert!(
+            actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
+            "{file} at ({x}, {y}) gave {actual:?}, expected {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn graphite_fold_keeps_the_bright_crease_and_brushed_metal() {
+    check_study(
+        "fold.webp",
+        &[
+            (65, 57, [145, 149, 152]),
+            (171, 101, [238, 237, 231]),
+            (179, 92, [143, 147, 150]),
+            (206, 100, [197, 198, 195]),
+        ],
+    );
+    if let Some(other) = render("afterglow", "fold.webp", 320, 180, &|| false) {
+        assert!(other != draw("fold.webp", 320, 180));
+    }
+}
