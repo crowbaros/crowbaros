@@ -124,6 +124,12 @@ impl Service {
                 ProjectCheck::Assign { request, folders } => {
                     self.launch_review(&request, &folders, resolved.as_deref(), log)
                 }
+                ProjectCheck::Steer {
+                    client,
+                    turn,
+                    request,
+                    folders,
+                } => self.checked_review_steer(client, turn, &request, &folders, resolved.as_deref(), log),
                 ProjectCheck::Prompt { child, turn, folders } => {
                     effects.broadcasts.extend(self.checked_review_prompt(
                         &child,

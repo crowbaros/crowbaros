@@ -218,6 +218,10 @@ impl Codex {
                 if let Some(review) = &self.protocol.review {
                     review.verify(&result)?;
                     let sid = required(&result["thread"], "id")?;
+                    if self.protocol.loading.as_deref().is_some_and(|old| old != sid) {
+                        return Err("Codex resumed a different review session.".into());
+                    }
+                    self.protocol.loading = Some(sid.into());
                     self.call(
                         "mcpServerStatus/list",
                         json!({"threadId":sid}),
@@ -285,26 +289,34 @@ impl Codex {
             p.withdraw(Some(&params["requestId"]));
             return;
         }
+        let checking_review = p.review.is_some() && matches!(p.work, Some(Work::Open { .. }));
         if method == "thread/started" {
             let t = &params["thread"];
             let spawn = &t["source"]["subAgent"]["thread_spawn"];
             let parent = t["parentThreadId"]
                 .as_str()
                 .or_else(|| spawn["parent_thread_id"].as_str());
+            if p.review.is_some() && (parent.is_some() || !t["source"]["subAgent"].is_null()) {
+                self.stop_for_access("Codex started a helper during a review.");
+                return;
+            }
             if let (Some(parent), Some(id)) = (parent, t["id"].as_str())
                 && (p.session.as_deref() == Some(parent) || p.children.contains_key(parent))
             {
-                if p.review.is_some() {
-                    self.stop_for_access("Codex started a helper during a review.");
-                    return;
-                }
                 p.child(id, parent, t["agentNickname"].as_str(), Some("working"));
             }
             return;
         }
+        if checking_review
+            && method == "thread/settings/updated"
+            && (p.loading.is_none() || p.loading.as_deref() != params["threadId"].as_str())
+        {
+            self.stop_for_access("Codex changed settings before identifying the review session.");
+            return;
+        }
         let Some(sid) = params["threadId"].as_str() else { return };
         let child = p.children.contains_key(sid);
-        if !child && p.session.as_deref() != Some(sid) {
+        if !child && p.session.as_deref() != Some(sid) && !(checking_review && method == "thread/settings/updated") {
             return;
         }
         if method == "thread/settings/updated" {

@@ -39,12 +39,15 @@ impl Store {
             .map_err(|e| format!("could not read the review receipt: {e}"))
     }
 
-    pub(crate) fn active_tasks(&self, thread: &str) -> Result<bool, String> {
+    pub(crate) fn review_busy(&self, thread: &str, except: Option<&str>) -> Result<bool, String> {
         self.conn
             .query_row(
                 "SELECT EXISTS (SELECT 1 FROM task_groups g JOIN tasks t ON t.group_id=g.id
-             WHERE g.parent_thread=?1 AND t.ended_at IS NULL)",
-                [thread],
+             WHERE g.parent_thread=?1 AND (?2 IS NULL OR t.child_thread IS NOT ?2)
+               AND (t.ended_at IS NULL
+                 OR EXISTS (SELECT 1 FROM turns c WHERE c.thread_id=t.child_thread AND c.state='working')
+                 OR EXISTS (SELECT 1 FROM queued q WHERE q.thread_id=t.child_thread AND q.state IN ('queued','steering','confirming'))))",
+                params![thread, except],
                 |row| row.get(0),
             )
             .map_err(|e| format!("could not check the parent's tasks: {e}"))
@@ -88,7 +91,7 @@ impl Store {
         let group = format!("g-{}", sys::random_hex(12));
         let task = format!("task-{}", sys::random_hex(12));
         self.all_or_none("record the review", || {
-            if self.active_tasks(&request.thread)? || self.task_parent(&request.thread)?.is_some() {
+            if self.review_busy(&request.thread, None)? || self.task_parent(&request.thread)?.is_some() {
                 return Err("This parent cannot take another review.".into());
             }
             self.conn.execute(

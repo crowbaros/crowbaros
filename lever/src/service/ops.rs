@@ -702,11 +702,22 @@ impl Service {
     ) -> RequestOutcome {
         let mut client = client;
         if let Some(thread) = request.thread.as_deref() {
-            let child = match self.recorded().task_for_child(thread) {
-                Ok(assignment) => assignment.is_some(),
+            let assignment = match self.recorded().task_for_child(thread) {
+                Ok(assignment) => assignment,
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
-            if child {
+            if let Some((parent, _)) = &assignment {
+                if client.caller == SendCaller::Thread {
+                    return error_outcome(
+                        ErrorCode::Unauthorized,
+                        "Only the person can send a reviewer a message.",
+                    );
+                }
+                match self.recorded().review_busy(parent, Some(thread)) {
+                    Ok(true) => return error_outcome(ErrorCode::Refused, "Another review is working for this parent."),
+                    Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+                    Ok(false) => {}
+                }
                 if !request.images.is_empty()
                     || !request.documents.is_empty()
                     || !request.shares.is_empty()
@@ -719,12 +730,39 @@ impl Service {
             if (request.instance.is_some()
                 || request.mode.is_some()
                 || request.cwd.is_some()
-                || child && (request.model.is_some() || request.effort.is_some()))
+                || assignment.is_some() && (request.model.is_some() || request.effort.is_some()))
                 && let Err((code, message)) = super::delegation::check_review_change(self.recorded(), thread, true)
             {
                 return error_outcome(code, &message);
             }
+            if assignment.is_some()
+                && let Some((turn, _)) = self.steerable_turn(thread)
+            {
+                let Some((_, session, false)) = self.review_slot(thread) else {
+                    return error_outcome(ErrorCode::Refused, "The review harness changed.");
+                };
+                return self.check_project_folders(
+                    client.peer_id,
+                    ProjectCheck::Steer {
+                        client,
+                        turn,
+                        request: Box::new(request.clone()),
+                        folders: self.review_folders(session.cwd.clone()),
+                    },
+                );
+            }
         }
+        self.send_client_message(client, request, attached, pre_thread_id, log)
+    }
+
+    fn send_client_message(
+        &mut self,
+        client: SendClient,
+        request: &SendRequest,
+        attached: Option<AttachedSharePayload>,
+        pre_thread_id: Option<String>,
+        log: &mut Log,
+    ) -> RequestOutcome {
         let mut outcome = self.send_message(SendOrigin::Client(client), request, attached, pre_thread_id, log);
         if let Some(WireReply::Sent { thread, .. } | WireReply::Queued { thread, .. }) =
             outcome.reply.as_ref().and_then(ReplyFrame::as_reply)
@@ -1846,6 +1884,69 @@ impl Service {
         events
     }
 
+    pub(super) fn checked_review_steer(
+        &mut self,
+        client: SendClient,
+        turn: u64,
+        request: &SendRequest,
+        folders: &ReviewFolders,
+        resolved: Option<&[bool]>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let changed = || error_outcome(ErrorCode::Refused, "This review turn has ended or is stopping.");
+        let Some(child) = request.thread.as_deref() else {
+            return changed();
+        };
+        let Some(active) = self
+            .turns
+            .working_turn(child)
+            .filter(|active| active.turn == turn && active.stop_asked.is_none())
+        else {
+            return changed();
+        };
+        let TurnDispatch::PromptInFlight { session_id } = &active.dispatch else {
+            return changed();
+        };
+        match self.verified_review_session(child, active, folders, resolved) {
+            Ok(id) if id == *session_id => self.send_client_message(client, request, None, None, log),
+            Ok(_) => changed(),
+            Err(outcome) => outcome,
+        }
+    }
+
+    fn verified_review_session(
+        &self,
+        child: &str,
+        active: &WorkingTurn,
+        folders: &ReviewFolders,
+        resolved: Option<&[bool]>,
+    ) -> Result<String, RequestOutcome> {
+        let refused = |message| error_outcome(ErrorCode::Refused, message);
+        let Some((instance, session, false)) = self.review_slot(child) else {
+            return Err(refused("The review harness changed before the message was sent."));
+        };
+        let Some((harness, sid)) = self
+            .thread_harness(child)
+            .and_then(|h| h.session_for_thread(child).map(|id| (h, id)))
+        else {
+            return Err(refused("The review session ended before the message was sent."));
+        };
+        if active.cwd != session.cwd
+            || active.mode != REVIEW_ACCESS.id()
+            || active.desired_model.as_ref() != Some(&session.model)
+            || active.desired_effort.as_ref() != Some(&session.effort)
+            || harness.session_current_mode(sid) != Some(&active.mode)
+            || harness.session_current_model(sid) != Some(&session.model)
+            || !harness
+                .session_effort(sid)
+                .is_some_and(|e| e.current == session.effort && e.offers(&session.effort))
+        {
+            return Err(refused("The live session does not match the requested review."));
+        }
+        self.review_prompt_allowed(child, instance, session, folders, resolved)?;
+        Ok(sid.to_owned())
+    }
+
     pub(super) fn checked_review_prompt(
         &mut self,
         child: &str,
@@ -1861,51 +1962,17 @@ impl Service {
         }) else {
             return Vec::new();
         };
-        let Some((instance, session, false)) = self.review_slot(child) else {
-            return self.fail_turn(
-                child,
-                turn,
-                "The review harness changed before the message was sent.",
-                log,
-            );
+        let session_id = match self.verified_review_session(child, active, folders, resolved) {
+            Ok(sid) => sid,
+            Err(outcome) => {
+                let why = outcome
+                    .reply
+                    .as_ref()
+                    .and_then(|r| r.refusal_message())
+                    .unwrap_or("The review is unavailable.");
+                return self.fail_turn(child, turn, why, log);
+            }
         };
-        let Some((harness, sid)) = self
-            .thread_harness(child)
-            .and_then(|h| h.session_for_thread(child).map(|id| (h, id)))
-        else {
-            return self.fail_turn(
-                child,
-                turn,
-                "The review session ended before the message was sent.",
-                log,
-            );
-        };
-        if active.cwd != session.cwd
-            || active.mode != REVIEW_ACCESS.id()
-            || active.desired_model.as_ref() != Some(&session.model)
-            || active.desired_effort.as_ref() != Some(&session.effort)
-            || harness.session_current_mode(sid) != Some(&active.mode)
-            || harness.session_current_model(sid) != Some(&session.model)
-            || !harness
-                .session_effort(sid)
-                .is_some_and(|e| e.current == session.effort && e.offers(&session.effort))
-        {
-            return self.fail_turn(
-                child,
-                turn,
-                "The live session does not match the requested review.",
-                log,
-            );
-        }
-        if let Err(outcome) = self.review_prompt_allowed(child, instance, session, folders, resolved) {
-            let why = outcome
-                .reply
-                .as_ref()
-                .and_then(|r| r.refusal_message())
-                .unwrap_or("The review is unavailable.");
-            return self.fail_turn(child, turn, why, log);
-        }
-        let session_id = sid.to_owned();
         let message = active.message.clone();
         if let Some(harness) = self.thread_harness_mut(child) {
             harness.send_prompt(

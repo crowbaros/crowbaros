@@ -44,7 +44,12 @@ impl Service {
             return None;
         }
         match &active.dispatch {
-            TurnDispatch::PromptInFlight { session_id } => Some((active.turn, session_id.clone())),
+            TurnDispatch::PromptInFlight { session_id }
+                if self.thread_harness(thread_id).is_some_and(|h| h.can_steer(session_id))
+                    && !self.turns.has_waiting_subagent_request(thread_id) =>
+            {
+                Some((active.turn, session_id.clone()))
+            }
             _ => None,
         }
     }
@@ -60,14 +65,6 @@ impl Service {
         input: PendingTurnInput<'_>,
         log: &mut Log,
     ) -> RequestOutcome {
-        // Queue if the harness cannot steer or a subagent request is waiting (all harnesses).
-        if !self
-            .thread_harness(input.thread_id)
-            .is_some_and(|h| h.can_steer(session_id))
-            || self.turns.has_waiting_subagent_request(input.thread_id)
-        {
-            return self.queue_message(client, input, log);
-        }
         let PendingTurnInput {
             request,
             thread_id,

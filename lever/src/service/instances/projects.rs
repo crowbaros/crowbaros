@@ -1,5 +1,6 @@
-use super::super::Service;
+use super::super::decode::SendRequest;
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
+use super::super::{SendClient, Service};
 use crowbar_protocol::lever::{ErrorCode, ProjectDelegation, ReviewRequest};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
@@ -16,6 +17,12 @@ pub(in super::super) struct ReviewFolders {
 pub(in super::super) enum ProjectCheck {
     Assign {
         request: Box<ReviewRequest>,
+        folders: ReviewFolders,
+    },
+    Steer {
+        client: SendClient,
+        turn: u64,
+        request: Box<SendRequest>,
         folders: ReviewFolders,
     },
     Prompt {
@@ -39,7 +46,7 @@ pub(in super::super) enum ProjectCheck {
 impl ProjectCheck {
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
-            Self::Assign { folders, .. } | Self::Prompt { folders, .. } => (
+            Self::Assign { folders, .. } | Self::Prompt { folders, .. } | Self::Steer { folders, .. } => (
                 Some(PathBuf::from(&folders.cwd)),
                 folders.rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
             ),
@@ -182,7 +189,10 @@ impl Service {
         };
         let (tx, result) = mpsc::channel();
         let (cwd, folders) = check.folders();
-        let require_real = matches!(check, ProjectCheck::Assign { .. } | ProjectCheck::Prompt { .. });
+        let require_real = matches!(
+            check,
+            ProjectCheck::Assign { .. } | ProjectCheck::Prompt { .. } | ProjectCheck::Steer { .. }
+        );
         if std::thread::Builder::new()
             .spawn(move || {
                 let _ = tx.send(resolve(cwd, folders, require_real));

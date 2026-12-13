@@ -33,13 +33,7 @@ pub(super) fn check_review_change(
             "A review keeps its original folder, harness, Model, effort and read-only access.".into(),
         ));
     }
-    if changes_scope
-        && (record.active_tasks(thread).map_err(storage)?
-            || record
-                .known_children(thread, None)
-                .iter()
-                .any(|child| record.working_turn_number(child).is_some()))
-    {
+    if changes_scope && record.review_busy(thread, None).map_err(storage)? {
         return Err((
             ErrorCode::Refused,
             "Finish the active review before changing this thread’s folder or access.".into(),
@@ -87,10 +81,7 @@ impl Service {
                 "Choose an existing parent turn.",
             ));
         }
-        if record.task_for_child(&request.thread).map_err(storage)?.is_some() {
-            return Err(refused("A reviewer cannot delegate another review."));
-        }
-        if record.active_tasks(&request.thread).map_err(storage)? {
+        if record.review_busy(&request.thread, None).map_err(storage)? {
             return Err(refused("This thread already has a review in progress."));
         }
         Ok(parent)
@@ -109,8 +100,10 @@ impl Service {
         if record.being_deleted(thread) || record.stop_pending(Some(thread)) {
             return Err(refused("The parent is being deleted or stopped."));
         }
+        if parent.cwd != session.cwd {
+            return Err(refused("The parent is no longer in the review’s folder."));
+        }
         if !self.review_settings_current(folders.revision)
-            || parent.cwd != folders.cwd
             || session.cwd != folders.cwd
             || self.project_delegation() != folders.rules
         {
@@ -221,6 +214,9 @@ impl Service {
     }
 
     fn review_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
+        if self.recorded().task_for_child(thread).map_err(storage)?.is_some() {
+            return Err(refused("A reviewer cannot delegate another review."));
+        }
         match self.recorded().meta(thread) {
             Ok(Some(parent)) => Ok(parent),
             Ok(None) => Err(error_outcome(ErrorCode::NoThread, "There is no such parent thread.")),

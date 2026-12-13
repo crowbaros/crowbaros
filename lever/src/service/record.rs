@@ -346,8 +346,12 @@ impl<'a> Recorded<'a> {
         self.store.prior_review(request)
     }
 
-    pub(super) fn active_tasks(&self, thread: &str) -> Result<bool, String> {
-        self.store.active_tasks(thread)
+    pub(super) fn review_busy(&self, thread: &str, except: Option<&str>) -> Result<bool, String> {
+        Ok(self.store.review_busy(thread, except)?
+            || self
+                .known_children(thread, None)
+                .iter()
+                .any(|child| Some(child.as_str()) != except && self.turns.has_live_session_work(child)))
     }
 
     pub(super) fn task_for_child(&self, thread: &str) -> Result<Option<(String, TaskSummary)>, String> {
