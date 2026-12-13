@@ -72,6 +72,10 @@ pub(crate) fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
     registration(kind).spec
 }
 
+pub(crate) fn private_review_store(kind: HarnessKind) -> bool {
+    kind == HarnessKind::OpenCode
+}
+
 pub(crate) fn review_model(kind: HarnessKind, model: &str) -> bool {
     kind != HarnessKind::OpenCode || opencode::review::free_model(model)
 }

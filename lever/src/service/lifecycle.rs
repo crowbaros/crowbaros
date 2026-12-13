@@ -443,11 +443,20 @@ impl Service {
             }
             let thread_key = HarnessKey::Thread(thread.to_string());
             self.kill_departures_of(&thread_key, log);
-            let harness_key = if self.harnesses.instance_of(&thread_key) == Some(dispatch_instance.as_str()) {
-                thread_key
-            } else {
-                HarnessKey::Probe(dispatch_instance.clone())
-            };
+            let private_review = !target.retired
+                && self
+                    .instance_config(&dispatch_instance)
+                    .is_some_and(|inst| crate::factory::private_review_store(inst.kind))
+                && self
+                    .recorded()
+                    .review_session(thread, &dispatch_instance)
+                    .is_ok_and(|review| review.is_some());
+            let harness_key =
+                if private_review || self.harnesses.instance_of(&thread_key) == Some(dispatch_instance.as_str()) {
+                    thread_key
+                } else {
+                    HarnessKey::Probe(dispatch_instance.clone())
+                };
             if let Err(err) = self.ensure_harness(harness_key.clone(), &dispatch_instance, log) {
                 if target.retired {
                     let _ = log.write(Event::Error, "could not start harness to delete a retired session");

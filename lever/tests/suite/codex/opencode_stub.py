@@ -107,7 +107,12 @@ for line in sys.stdin:
         version = "2.4.6" if review and case == "version" else "2.4.5"
         result = {"protocolVersion": 1, "_meta": {"steering": {"supported": True}},
                   "agentInfo": {"name": "OpenCode", "version": version},
-                  "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}
+                  "agentCapabilities": {"sessionCapabilities": {"resume": {}, "delete": {}}}}
+    elif method == "session/delete":
+        assert review and params["sessionId"] == sid
+        (home / "saved").unlink()
+        note("deleted " + sid)
+        result = {}
     elif method == "session/new":
         assert not review
         result = {"sessionId": "probe", "configOptions": options(False)}

@@ -197,3 +197,24 @@ fn opencode_review_ends_on_a_helper_or_edit() {
         wait_until("review exit", || !alive(pid));
     }
 }
+
+#[test]
+fn opencode_review_deletes_the_private_session_after_restart() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = setup(&dir.0);
+    let receipt = launch(&mut peer, &parent, "delete");
+    assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
+    lever.kill_and_wait();
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), dir.0.join("settings.json").display().to_string()],
+        &[],
+    );
+    let mut peer = handshake(&lever.person);
+    let child = receipt["child"].as_str().unwrap();
+    let reply = call(&mut peer, json!({"op":"delete","thread":child}));
+    assert_eq!(reply["reply"], "deleted", "{reply}");
+    assert!(calls(&dir.0).contains(&format!("deleted ses_{child}")), "{reply}");
+}
