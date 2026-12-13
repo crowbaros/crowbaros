@@ -2390,6 +2390,15 @@ fn claude_parent_cannot_use_an_ordinary_permission_to_authorize_a_review() {
 
 #[test]
 fn claude_parent_rejects_the_stopped_prompt_after_a_forced_restart() {
+    check_stopped_prompt(None);
+}
+
+#[test]
+fn claude_parent_rejects_a_prompt_reported_between_stop_and_forced_restart() {
+    check_stopped_prompt(Some(2));
+}
+
+fn check_stopped_prompt(hold_submit_on_turn: Option<u64>) {
     let dir = TempDir::new();
     let targets =
         |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"review_targets","arguments":{}});
@@ -2397,7 +2406,8 @@ fn claude_parent_rejects_the_stopped_prompt_after_a_forced_restart() {
         &dir.0,
         json!({
             "version":"2.1.345","ignore_interrupt":true,
-            "prompt_ids":["first","retired","retired","fresh"],
+            "prompt_ids":["setup","stopped","stopped","fresh"],
+            "hold_submit_on_turn":hold_submit_on_turn,
             "rules":[
                 {"contains":"Hold open","steps":[{"step":"text","text":"Waiting"},{"step":"sleep_ms","ms":30000}]},
                 {"contains":"Replay","steps":[targets("replay")]},
@@ -2407,7 +2417,16 @@ fn claude_parent_rejects_the_stopped_prompt_after_a_forced_restart() {
     );
     let send = |stream: &mut UnixStream, text: &str| send_to(stream, Some(&parent), None, text, &dir.0.join("work")).1;
     let turn = send(&mut peer, "Hold open");
-    read_until(&mut peer, |v| v["event"] == "text");
+    assert_eq!(turn, 2);
+    if hold_submit_on_turn.is_some() {
+        common::wait_until("command started before its prompt callback", || {
+            read_log_entries(&dir.0.join("log"))
+                .iter()
+                .any(|v| v["event"] == "holding_submit")
+        });
+    } else {
+        read_until(&mut peer, |v| v["event"] == "text");
+    }
     let mut person = handshake(&lever.person);
     assert_eq!(call(&mut person, json!({"op":"stop","thread":parent}))["reply"], "ok");
     assert_eq!(

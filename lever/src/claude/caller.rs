@@ -23,10 +23,7 @@ enum Prompt {
     Idle,
     Sent(String),
     Started,
-    Active {
-        id: String,
-        reference: String,
-    },
+    Active(String),
 }
 
 enum Call {
@@ -41,6 +38,7 @@ pub(super) struct ParentCalls {
     session: Option<String>,
     prompt: Prompt,
     seen_prompts: Option<HashSet<String>>,
+    turn_digests: Vec<String>,
     calls: HashMap<String, Call>,
 }
 
@@ -61,17 +59,13 @@ fn main_only(value: &Value) -> bool {
 impl ParentCalls {
     pub(super) fn restore(&mut self, references: Option<Vec<String>>) {
         if let Some(references) = references {
-            self.seen_prompts.get_or_insert_default().extend(references);
+            let seen = self.seen_prompts.get_or_insert_default();
+            for reference in references {
+                seen.extend(reference.split_ascii_whitespace().map(str::to_owned));
+            }
         } else {
             self.close();
             self.seen_prompts = None;
-        }
-    }
-
-    pub(super) fn reference(&self) -> Option<&str> {
-        match &self.prompt {
-            Prompt::Active { reference, .. } => Some(reference),
-            _ => None,
         }
     }
 
@@ -92,6 +86,7 @@ impl ParentCalls {
 
     pub(super) fn begin(&mut self, uuid: &str) {
         self.end();
+        self.turn_digests.clear();
         self.prompt = Prompt::Sent(uuid.into());
     }
 
@@ -124,7 +119,7 @@ impl ParentCalls {
                 continue;
             };
             if fresh
-                && matches!(self.prompt, Prompt::Active { .. })
+                && matches!(self.prompt, Prompt::Active(_))
                 && self.session.as_deref() == value["session_id"].as_str()
                 && value.get("parent_tool_use_id") == Some(&Value::Null)
                 && main_only(value)
@@ -137,25 +132,25 @@ impl ParentCalls {
         }
     }
 
-    fn submit_prompt(&mut self, id: &str) {
+    fn submit_prompt(&mut self, id: &str) -> Option<String> {
         let reference = format!("{:x}", Sha256::digest(id.as_bytes()));
         let fresh = self
             .seen_prompts
             .as_mut()
             .is_some_and(|seen| seen.insert(reference.clone()));
         match &self.prompt {
-            Prompt::Started if fresh => {
-                self.prompt = Prompt::Active {
-                    id: id.into(),
-                    reference,
-                }
-            }
-            Prompt::Active { id: current, .. } if current == id => {}
+            Prompt::Started if fresh => self.prompt = Prompt::Active(id.into()),
+            Prompt::Active(current) if current == id => {}
             _ => self.end(),
         }
+        if !fresh {
+            return None;
+        }
+        self.turn_digests.push(reference);
+        Some(self.turn_digests.join(" "))
     }
 
-    pub(super) fn callback(&mut self, req: &Value) -> Value {
+    pub(super) fn callback(&mut self, req: &Value) -> (Value, Option<String>) {
         let input = &req["input"];
         let main = self.ready()
             && main_only(req)
@@ -168,11 +163,10 @@ impl ParentCalls {
                 && input["hook_event_name"] == "UserPromptSubmit"
                 && let Some(id) = input["prompt_id"].as_str().filter(|s| !s.trim().is_empty())
             {
-                self.submit_prompt(id);
-            } else {
-                self.end();
+                return (json!({}), self.submit_prompt(id));
             }
-            return json!({});
+            self.end();
+            return (json!({}), None);
         }
 
         let id = req["tool_use_id"].as_str().unwrap_or_default();
@@ -185,7 +179,7 @@ impl ParentCalls {
             && main
             && req["callback_id"] == CALL
             && input["hook_event_name"] == "PreToolUse"
-            && matches!(&self.prompt, Prompt::Active {id: prompt, ..} if input["prompt_id"] == *prompt)
+            && matches!(&self.prompt, Prompt::Active(prompt) if input["prompt_id"] == *prompt)
             && input["mcp_server"]["name"] == mcp::MCP_SERVER_NAME
             && input["mcp_server"]["source"] == "dynamic"
             && input["tool_use_id"] == id
@@ -193,10 +187,13 @@ impl ParentCalls {
             && input["tool_input"] == arguments
         {
             self.calls.insert(id.into(), Call::Verified(tool, arguments));
-            return json!({});
+            return (json!({}), None);
         }
-        json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
-            "permissionDecisionReason":DENIED}})
+        (
+            json!({"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny",
+            "permissionDecisionReason":DENIED}}),
+            None,
+        )
     }
 
     pub(super) fn permits(&mut self, req: &Value) -> bool {
@@ -353,6 +350,24 @@ mod tests {
     }
 
     #[test]
+    fn a_late_prompt_cannot_replace_an_earlier_prompt_in_the_turn_record() {
+        let mut calls = parent();
+        calls.end();
+        let reference = calls.submit_prompt("late").unwrap();
+        assert!(matches!(calls.prompt, Prompt::Idle));
+        assert!(calls.submit_prompt("late").is_none());
+        for replay in ["prompt", "late"] {
+            let mut resumed = ParentCalls::default();
+            resumed.restore(Some(vec![reference.clone()]));
+            resumed.initialize("owner", true, Some("2.1.345"));
+            resumed.begin("next");
+            resumed.started("next", Some("owner"), false);
+            assert!(resumed.submit_prompt(replay).is_none());
+            assert!(matches!(resumed.prompt, Prompt::Idle));
+        }
+    }
+
+    #[test]
     fn conflicting_permissions_retire_the_call_even_if_they_are_malformed() {
         for req in [
             json!({"tool_use_id":"one"}),
@@ -406,7 +421,7 @@ mod tests {
             calls.observe(&message(), &mut HashSet::new());
             let mut req = hook();
             req["input"][key] = value;
-            let response = calls.callback(&req);
+            let (response, _) = calls.callback(&req);
             assert_eq!(response["hookSpecificOutput"]["permissionDecision"], "deny");
             assert!(!claim(&mut calls), "{key}");
         }
@@ -449,7 +464,7 @@ mod tests {
         calls.callback(&hook());
         let mut conflict = hook();
         conflict["tool_use_id"] = json!("two");
-        let response = calls.callback(&conflict);
+        let (response, _) = calls.callback(&conflict);
         assert_eq!(response["hookSpecificOutput"]["permissionDecision"], "deny");
         assert!(!claim(&mut calls));
         conflict["input"]["tool_use_id"] = json!("two");
@@ -532,7 +547,7 @@ mod tests {
         let verified = || {
             let mut calls = parent();
             calls.observe(&message(), &mut HashSet::new());
-            assert_eq!(calls.callback(&hook()), json!({}));
+            assert_eq!(calls.callback(&hook()), (json!({}), None));
             calls
         };
         assert!(!verified().claim("one", "task_result", &json!({"task":"item"})));

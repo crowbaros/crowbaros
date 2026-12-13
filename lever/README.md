@@ -1811,12 +1811,12 @@ a list request can arrive earlier. The bridge waits for initialization
 while Lever continues to answer the person.
 
 An accepted steer keeps the same prompt ID. A later turn needs a fresh
-one. Lever saves a digest of the prompt ID as the turn reference. After
-a forced Stop, the replacement process can resume the session without
-accepting a prompt from an earlier turn. If the recorded references or
-call IDs cannot be read, review tools stay unavailable. Lever retires
-calls on conflicting evidence, withdrawal or refusal. Ordinary tools
-and native tasks keep working.
+one. Lever stores a digest of each prompt ID with the turn, including
+one reported while Stop is in progress. After a forced Stop, the
+replacement process can resume the session without accepting an earlier
+prompt. If the recorded references or call IDs cannot be read, review
+tools stay unavailable. Lever retires calls on conflicting evidence,
+withdrawal or refusal. Ordinary tools and native tasks keep working.
 
 1. Call `review_targets` with `{}` or an `instance` to get
    [the choices for this project](#review-targets). Use an available

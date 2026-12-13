@@ -1573,12 +1573,16 @@ impl Store {
     }
 
     pub(crate) fn bind_turn_reference(&self, thread_id: &str, turn: u64, reference: &str) -> Result<(), String> {
-        self.conn
+        let changed = self
+            .conn
             .execute(
                 "UPDATE turns SET continuation_ref=?3 WHERE thread_id=?1 AND turn_number=?2",
                 params![thread_id, turn as i64, reference],
             )
             .map_err(|e| format!("Could not save the turn reference: {e}"))?;
+        if changed != 1 {
+            return Err("Could not save a reference for a missing turn.".into());
+        }
         Ok(())
     }
 

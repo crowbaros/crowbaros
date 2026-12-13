@@ -376,16 +376,17 @@ impl ClaudeHarness {
             return;
         };
         if req["subtype"] == "hook_callback" && self.options.review.is_none() {
-            let had_prompt = self.caller.reference().is_some();
-            let response = self.caller.callback(req);
-            if !had_prompt
-                && let Some(reference) = self.caller.reference()
+            if self.active_turn.is_none() || self.stop_requested {
+                self.caller.end();
+            }
+            let (response, reference) = self.caller.callback(req);
+            if let Some(reference) = reference
                 && let Some((turn, thread_id)) = &self.active_turn
             {
                 events.push(HarnessEvent::TurnBound {
                     thread_id: thread_id.clone(),
                     turn: *turn,
-                    reference: reference.into(),
+                    reference,
                 });
             }
             self.send_json(&json!({"type":"control_response","response":{
@@ -1139,7 +1140,7 @@ impl ClaudeHarness {
     }
 
     fn handle_result_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
-        if value["origin"]["kind"] == "task-notification" {
+        if self.active_turn.is_some() && value["origin"]["kind"] == "task-notification" {
             return;
         }
         let errors: Vec<String> = value

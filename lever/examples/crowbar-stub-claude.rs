@@ -156,6 +156,8 @@ struct Script {
     #[serde(default)]
     ignore_interrupt: bool,
     #[serde(default)]
+    hold_submit_on_turn: Option<usize>,
+    #[serde(default)]
     prompt_ids: Vec<String>,
     #[serde(default)]
     review_init: HashMap<String, Value>,
@@ -1378,7 +1380,11 @@ fn main() -> ExitCode {
                             }),
                         );
                     }
-                    "interrupt" if guard.script.ignore_interrupt => continue,
+                    "interrupt" if guard.script.ignore_interrupt => {
+                        guard.script.hold_submit_on_turn = None;
+                        cv.notify_all();
+                        continue;
+                    }
                     "interrupt" => {
                         guard.interrupted = true;
                         let cancel_queued = req.get("cancel_queued").and_then(Value::as_bool).unwrap_or(false);
@@ -1587,6 +1593,15 @@ fn main() -> ExitCode {
                             &out_w,
                             &json!({"type":"command_lifecycle","session_id":sid_now,"command_uuid":uuid,"state":"started"}),
                         );
+                        let (lock, cv) = &*shared_w;
+                        let mut guard = lock.lock().unwrap();
+                        if guard.script.hold_submit_on_turn == Some(prior_count + 1) {
+                            append_log(guard.log_path.as_deref(), &json!({"event":"holding_submit"}));
+                            while guard.script.hold_submit_on_turn.is_some() {
+                                guard = cv.wait(guard).unwrap();
+                            }
+                        }
+                        drop(guard);
                         callback(&ctx, "UserPromptSubmit", json!({}));
                     }
                     execute_steps(&ctx, &steps, None, None);

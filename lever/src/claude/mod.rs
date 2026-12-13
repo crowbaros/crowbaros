@@ -595,15 +595,17 @@ impl Harness for ClaudeHarness {
     }
 
     fn review_calls_ready(&self) -> std::task::Poll<bool> {
-        if self.pending_controls.values().any(|control| {
-            matches!(
-                control,
-                PendingControl::InitializeThread {
-                    requested_hooks: true,
-                    ..
-                }
-            )
-        }) {
+        if self.pending_session.is_some()
+            && self.pending_controls.values().any(|control| {
+                matches!(
+                    control,
+                    PendingControl::InitializeThread {
+                        requested_hooks: true,
+                        ..
+                    }
+                )
+            })
+        {
             std::task::Poll::Pending
         } else {
             std::task::Poll::Ready(self.caller.ready())
