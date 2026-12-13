@@ -8126,3 +8126,53 @@ fn a_removed_quote_is_no_longer_offered_back_once_another_thread_has_been_in_fro
     assert!(ctrl.handle_intent(AgentIntent::RestoreQuotes).is_empty());
     assert!(ctrl.render_snapshot().staged_quotes.is_empty());
 }
+
+#[test]
+fn stop_reaches_attached_work_without_making_an_idle_parent_busy() {
+    use super::wire::parse_agent_event;
+    use serde_json::json;
+    let mut ctrl = connected_controller();
+    let resumed = |working: bool, tasks| {
+        parse_agent_event(&json!({
+            "reply":"resumed","thread":"parent","working":working,"earlier_tasks":tasks,
+            "turns":[{"turn":9,"message":"Review","state":if working {"working"} else {"done"}}]
+        }))
+        .unwrap()
+    };
+    let earlier = json!([{
+        "id":"review","group":"group","position":0,"turn":2,"instance":"work","model":"example",
+        "state":"working","started":1,"child":{"thread":"child","turn":1}
+    }]);
+    let list = |owner: &str, working: bool, waiting: bool| {
+        parse_agent_event(&json!({
+            "event":"threads","threads":[{"thread":"child","working":working,"waiting":waiting,
+            "parent":{"thread":owner,"turn":2,"task":"review","group":"group"}}]
+        }))
+        .unwrap()
+    };
+    let stop = |ctrl: &mut AgentController, expected: Option<u64>| {
+        assert!(ctrl.state().can_stop());
+        let effects = ctrl.handle_intent(AgentIntent::StopTurn);
+        assert!(has_command(
+            &effects,
+            |cmd| matches!(cmd,AgentCommand::Stop{thread,turn} if thread=="parent" && *turn==expected)
+        ));
+    };
+    ctrl.handle_event(resumed(false, earlier.clone()));
+    assert!(!ctrl.state().working());
+    stop(&mut ctrl, None);
+    ctrl.handle_event(resumed(true, earlier));
+    stop(&mut ctrl, None);
+    ctrl.handle_event(resumed(true, json!([])));
+    stop(&mut ctrl, Some(9));
+    ctrl.handle_event(resumed(false, json!([])));
+    ctrl.handle_event(list("other", true, false));
+    assert!(!ctrl.state().can_stop());
+    for (working, waiting) in [(true, false), (false, true)] {
+        ctrl.handle_event(list("parent", working, waiting));
+        assert!(!ctrl.state().working());
+        stop(&mut ctrl, None);
+    }
+    ctrl.handle_event(list("parent", false, false));
+    assert!(!ctrl.state().can_stop());
+}
