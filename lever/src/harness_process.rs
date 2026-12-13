@@ -33,7 +33,7 @@ fn keep_said(said: &Arc<Mutex<Said>>, bytes: &[u8]) {
 
 const STDERR_POLL_MS: libc::c_int = 100;
 
-fn read_stderr(mut stderr: impl AsRawFd + Read, said: &Arc<Mutex<Said>>) {
+fn read_stderr(mut stderr: impl AsRawFd + Read, said: &Mutex<Said>) {
     let mut buf = [0u8; 4096];
     loop {
         if said.lock().unwrap_or_else(PoisonError::into_inner).stop {
@@ -46,9 +46,13 @@ fn read_stderr(mut stderr: impl AsRawFd + Read, said: &Arc<Mutex<Said>>) {
         }];
         let _ = sys::poll(&mut pfd, STDERR_POLL_MS);
         loop {
+            let mut tail = said.lock().unwrap_or_else(PoisonError::into_inner);
+            if tail.stop {
+                return;
+            }
             match stderr.read(&mut buf) {
                 Ok(0) => return,
-                Ok(n) => keep_said(said, &buf[..n]),
+                Ok(n) => tail.push(&buf[..n]),
                 Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
                 Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
                 Err(_) => return,
