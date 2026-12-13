@@ -752,6 +752,58 @@ from what [Lever supports today](../lever/README.md#review).
   edits and a recovery point. Stop for a decision when attribution is
   uncertain. A filesystem restore cannot reverse an external effect.
 
+## Hone
+
+[Hone](development/hone-plan.md) starts on the developer's side of the
+boundary. Its planned home is `hone/`, with a separately locked Python
+environment. Base installs none of it. The desktop, Lever and the
+[Void lab](../lab/void/README.md) need none of its dependencies.
+
+### Who runs and who judges
+
+A coordinator can run a declared experiment with no Model directing it.
+Hone owns the definitions, input identities, budgets, evidence and decision
+rules. An adapter translates them for a replaceable evaluation engine.
+[H0](development/hone-h0.md) tests Inspect AI for that job. The coordinator
+prepares a fresh environment, runs the chosen executor and records the
+result. An evaluator can work from retained artifacts where the case
+permits. Analysis and reporting can run again without invoking the Agent.
+These are responsibilities within a program. Split them when a second
+implementation needs the boundary.
+
+Use [the terminal client](../lever/client/README.md) first, then Lever's
+documented channels if needed. Lever owns its database, its harnesses and
+the checks on who may do what. Do not add a privileged research path.
+A direct harness trial runs separately and records which conditions differ.
+Base owns guest images. Reuse the Void lab's guest drivers, serialize
+shared builds and respect its rules for what counts as evidence.
+
+A thread, a worktree and a separate directory each leave resources of the
+person's account reachable. See [what is not separated](#what-is-not-separated).
+Isolate the whole executing process tree from the developer's home, other
+trials, the coordinator's records and protected evaluation material.
+Give it only the case inputs and explicitly authorized access. A verifier
+that runs candidate code needs isolation too. Keep the rules, answers and
+final verdict beyond that code's reach. An Agent may propose an experiment
+or a change. It cannot grant access, raise a limit, alter the independent
+check or promote its own result. Stop reaches all attached work.
+
+### Who keeps the evidence
+
+Choose the [research domain](development/hone-plan.md#whose-work) before
+preparing inputs. Keep private runs under `.lab/hone/` with access limited
+to the researcher. Apply the domain's restrictions to native logs, indexes,
+exports and derived work. Keep credentials out of all records. Never mount
+the run directory in the executing environment. Enable external services
+only for an authorized purpose and destination.
+
+A completed record stays as written for as long as it is retained.
+Corrections, rescoring and reproductions get linked records of their own.
+A domain's deletion rules apply to copies and derivatives too. Only
+reviewed, sanitized definitions and evidence belong in the public project.
+Any installed capability needs its own design for access, storage and
+removal before it ships.
+
 ## Patterns to follow
 
 Each pattern is the rule, an example in the code, and the check that holds

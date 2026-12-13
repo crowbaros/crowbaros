@@ -41,7 +41,7 @@ sides hold.
   write it as a conventional commit that states the outcome in plain language:
   `fix(base): a build that stopped partway no longer leaves a root the next build trusts`.
   The scope is the area: `base`, `compositor`, `shell`, `agent`, `lever`, `apps`,
-  `studio`, `lab`, `design`, `vision`, `ci`.
+  `studio`, `lab`, `hone`, `design`, `vision`, `ci`.
 - Fill in the [pull request template](.github/pull_request_template.md). Under
   Verification, say what you ran and what you saw, and name what you could not
   run. End with the model and harness that did the work.
@@ -112,6 +112,21 @@ sides hold.
   own tests (`cargo test` in its directory, or the `test_*.py` beside a
   script), and a lab check with `--no-build` when only the check itself
   changed ([the lab guide](lab/void/README.md)).
+
+## Hone research
+
+- Follow the [plan](docs/development/hone-plan.md), [delivery checks](docs/development/hone-issues.md)
+  and [architecture](docs/architecture.md#hone). Use the `hone` scope for
+  the facility. A change to another component keeps that component's scope.
+- Keep deterministic checks in CI. A research question does not authorize
+  live inference, spending, sharing data or running a guest. Respect existing
+  lab rules and the research domain's limits.
+- Keep raw runs, protected answers and personal settings out of Git and CI
+  output. Review a research claim against its baseline, uncertainty and
+  scope. Distinguish scripted, replayed and live work. Preserve negative
+  results and link any correction to the original record.
+- Use research to resolve consequential uncertainty. A Hone run is never
+  a general requirement for a pull request.
 
 ## Comments
 

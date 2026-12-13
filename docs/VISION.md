@@ -179,6 +179,26 @@ Nothing else is installed.
 10. **Room to try.** A thread can make a copy of its project, or of the
     whole system, and work there. In a copy of the system it acts as root
     with no ask, and one ask brings what it did to the real system.
+11. **Better at its work.** The Agent learns from work the person lets it
+    study. It tests what helps, keeps the evidence and revisits its choices
+    when the Model, the work or the person's needs change. Sometimes the
+    best improvement is to retire advice the Agent no longer needs. The
+    person decides what the Agent may learn, remember, change and share.
+    They can see what it used, correct it and have it forget.
+
+## Hone
+
+[Hone](development/hone-plan.md) is how we plan to find out what makes
+the Agent better at its work. We start with a development facility and
+one question. How should the Agent review a change to CrowbarOS?
+
+Research for CrowbarOS can run on public examples without anyone's
+private experience. A person's work stays separate, as does the work of
+each group they belong to. Sharing a discovery is a deliberate act.
+
+Hone's research runs alongside the [OS milestones](#what-we-build-first).
+It adds no requirement to install or use CrowbarOS. Personal learning is
+a goal. What we can offer a person depends on what the experiments show.
 
 ## When threads work together
 
