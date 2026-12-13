@@ -73,11 +73,11 @@ assignments are CrowbarOS choices.
 
 | File | Purpose | Bytes |
 | --- | --- | ---: |
-| [theme.json](theme.json) | Two palettes, image choices and credits | 2,303 |
+| [theme.json](theme.json) | Two palettes, image choices and credits | 2,240 |
 | [LICENSES.txt](LICENSES.txt) | Both MIT notices | 2,241 |
 | [nightside.webp](wallpapers/nightside.webp) | One Dark · seed 91801 | 127,278 |
 | [dayside.webp](wallpapers/dayside.webp) | One Light · seed 91802 | 110,456 |
-| **Total** | | **242,278** |
+| **Total** | | **242,215** |
 
 The two Atom packages have identical MIT notices, reproduced verbatim once.
 CrowbarOS contributors license the adaptation, [renderer](source/one_dark.py)

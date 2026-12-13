@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "simurai and Atom contributors",
   "license": "MIT",
-  "credits": "One Dark Syntax and One Light Syntax v1.8.4 © 2016 GitHub Inc. · CrowbarOS adaptation · Include both notices in LICENSES.txt",
+  "credits": "v1.8.4 © GitHub Inc. · CrowbarOS roles · Include LICENSES.txt",
   "default_variant": "dark",
   "variants": {
     "dark": {
