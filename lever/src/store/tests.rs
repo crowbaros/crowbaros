@@ -2564,3 +2564,98 @@ fn a_database_whose_schema_version_cannot_be_read_is_not_opened() {
     assert_eq!(version, "fifteen");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_populated_v14_record_gains_task_history_and_reopens_twice() {
+    let store = store_in_temp("tasks");
+    let db = store.path().to_owned();
+    begin_thread(&store, "parent", "Review");
+    store
+        .conn
+        .execute_batch(
+            "DROP TABLE IF EXISTS tasks;
+         DROP TABLE IF EXISTS task_groups;
+         UPDATE meta SET value='14' WHERE key='schema_version';
+         UPDATE turns SET state='done',answer='Original answer',ended_at=14;",
+        )
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&db, 20).unwrap();
+    let version: String = store
+        .conn
+        .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, "15");
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+         VALUES ('group','parent',1,'key','hash',21);
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,error)
+         VALUES ('task','group',0,'second','two','/tmp','read-only+never','refused',21,22,'Unavailable');",
+        )
+        .unwrap();
+    store.close().unwrap();
+    for time in [30, 40] {
+        let store = Store::open(&db, time).unwrap();
+        assert_eq!(
+            store.get_thread("parent").unwrap().unwrap().turns[0].answer,
+            "Original answer"
+        );
+        let row: (String,String) = store.conn.query_row(
+            "SELECT g.delivery,t.state FROM task_groups g JOIN tasks t ON t.group_id=g.id WHERE g.parent_thread='parent'",
+            [], |r| Ok((r.get(0)?,r.get(1)?))
+        ).unwrap();
+        assert_eq!(row, ("manual".into(), "refused".into()));
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(db.parent().unwrap()).unwrap();
+}
+
+#[test]
+fn a_refused_assignment_rolls_back_its_group_child_and_first_turn() {
+    let store = store_in_temp("assignment");
+    begin_thread(&store, "parent", "Review");
+    let result = store.all_or_none("give a task", || {
+        store
+            .conn
+            .execute_batch(
+                "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+             VALUES ('group','parent',1,'key','hash',11);
+             INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('child','Check','/tmp',11,11);",
+            )
+            .unwrap();
+        store.create_turn("child", "Check", None, None, 11)?;
+        store.conn.execute_batch(
+            "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
+             VALUES ('task','group',0,'second','two','/tmp','read-only+never','starting',11,'child',1);
+             INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at)
+             VALUES ('other','group',0,'third','three','/tmp','read-only+never','refused',11,11);"
+        ).map_err(|e| e.to_string())
+    });
+    assert!(
+        result
+            .unwrap_err()
+            .contains("UNIQUE constraint failed: tasks.group_id, tasks.position")
+    );
+    assert!(store.thread_meta("child").unwrap().is_none());
+    for table in ["task_groups", "tasks"] {
+        assert_eq!(
+            store
+                .conn
+                .query_row(&format!("SELECT count(*) FROM {table}"), [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            0
+        );
+    }
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT count(*) FROM turns", [], |r| r.get::<_, i64>(0))
+            .unwrap(),
+        1
+    );
+    let dir = store.path().parent().unwrap().to_owned();
+    store.close().unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
