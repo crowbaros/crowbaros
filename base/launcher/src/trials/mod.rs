@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod handoff;
 mod service;
 pub(crate) use service::{Trials, Wake};
 
@@ -61,6 +62,7 @@ impl Ticket {
 struct Visible {
     ticket: Ticket,
     choice: Arc<ThemeTrial>,
+    invitation: Option<handoff::Invitation>,
 }
 
 impl Visible {
@@ -171,6 +173,7 @@ impl Session {
         let shown = Visible {
             ticket: ticket.clone(),
             choice: Arc::new(choice),
+            invitation: None,
         };
         let info = shown.info(now);
         self.visible = Some(shown);

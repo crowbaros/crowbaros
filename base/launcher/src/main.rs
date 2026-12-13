@@ -267,6 +267,12 @@ fn dispatch(
                 }
             }
         }
+        Request::CustomizeTheme { trial_id } => {
+            writes.trials.customize(&trial_id, |invitation| {
+                runner.launch(&mut app::customize_command(person, invitation))
+            })?;
+            Ok(done())
+        }
         Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
         Request::WatchAppearance {} => Err("An appearance watch needs a connection".into()),
         Request::Appearance {} => Ok(Reply::Accepted(person_state::appearance(

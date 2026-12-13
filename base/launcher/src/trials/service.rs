@@ -122,7 +122,7 @@ fn disconnected(stream: &UnixStream) -> bool {
 }
 
 impl Trials {
-    fn with<R>(&self, f: impl FnOnce(&mut Session, Instant) -> R) -> R {
+    pub(super) fn with<R>(&self, f: impl FnOnce(&mut Session, Instant) -> R) -> R {
         let mut state = WriteLocks::lock(&self.state);
         let now = Instant::now();
         let before = state.session.visible().map(|v| v.ticket.sequence);
@@ -314,6 +314,30 @@ impl Trials {
                 background,
                 connected,
             } => return self.stage(stream, paths, client, &id, background.as_deref(), connected),
+            TrialCommand::Accept {
+                invitation,
+                base_revision,
+            } => {
+                let id = super::trial_id()?;
+                if disconnected(stream) {
+                    return Err(stale());
+                }
+                let (shown, trial) = self.with(|s, now| {
+                    let current = s.visible().ok_or_else(stale)?;
+                    if current.choice.base_revision() != base_revision {
+                        return Err(stale());
+                    }
+                    let taken = s.accept(client, &invitation, now, id)?;
+                    let info = taken.info(now);
+                    Ok((taken, info))
+                })?;
+                let draft = crowbar_protocol::launcher::TrialDraft {
+                    trial,
+                    design: appearance::catalog_fingerprint(shown.choice.design())?,
+                    digest: shown.choice.background_digest(),
+                };
+                return Ok((Reply::Accepted(draft).to_value(), Some(shown.ticket)));
+            }
             TrialCommand::Apply {
                 id,
                 background,

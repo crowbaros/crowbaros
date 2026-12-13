@@ -25,7 +25,13 @@
 //! a value apart.
 
 mod trial;
-pub use trial::{TrialApplied, TrialCanceled, TrialCommand, TrialInfo, TrialLock, TrialPalette, TrialStatus};
+pub use trial::{
+    TrialApplied, TrialCanceled, TrialCommand, TrialDraft, TrialInfo, TrialLock, TrialPalette, TrialStatus,
+};
+
+/// Single-use invitation sent only to the editor started by Customize.
+pub const TRIAL_INVITATION_ENV: &str = "CROWBAR_THEME_INVITATION";
+pub const STUDIO_SETTINGS_DESKTOP: &str = "/usr/share/applications/com.crowbaros.StudioSettings.desktop";
 
 use crowbar_ipc::root_helper::PowerAct;
 use serde::de::DeserializeOwned;
@@ -220,6 +226,8 @@ fn deserialize_power_act<'de, D: Deserializer<'de>>(deserializer: D) -> Result<P
 pub enum Request {
     /// Try, keep or drop a selection owned by the shell.
     ThemeTrial { command: TrialCommand },
+    /// Open Studio Settings with this connected shell preview. Replies with [`Done`].
+    CustomizeTheme { trial_id: String },
     /// Use an installed theme. Replies with [`ThemeApplied`].
     ApplyTheme {
         /// The theme's ID.
@@ -997,7 +1005,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 33;
+    const REQUEST_VARIANTS: usize = 34;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1033,6 +1041,7 @@ mod tests {
             Request::ResetAppearance {} => 30,
             Request::SetBackground { .. } => 31,
             Request::FollowThemeWallpaper { .. } => 32,
+            Request::CustomizeTheme { .. } => 33,
             Request::OpenTerminal {} => 0,
         }
     }
@@ -1076,6 +1085,12 @@ mod tests {
                     wallpaper_revision: REVISION.into(),
                 },
                 json!({"op":"follow_theme_wallpaper","id":"nord","appearance_revision":7,"wallpaper_revision":REVISION}),
+            ),
+            (
+                Request::CustomizeTheme {
+                    trial_id: REVISION.into(),
+                },
+                json!({"op":"customize_theme","trial_id":REVISION}),
             ),
             (Request::CycleBackground {}, json!({"op": "cycle_background"})),
             (Request::ResetAppearance {}, json!({"op": "reset_appearance"})),
@@ -1285,7 +1300,11 @@ mod tests {
         let apply = json!({"op":"theme_trial","command":{"action":"apply","id":"nord","trial_id":REVISION}});
         let cancel = json!({"op":"theme_trial","command":{"action":"cancel","trial_id":REVISION}});
         let current = json!({"op":"theme_trial","command":{"action":"current"}});
-        for request in [preview.clone(), apply, cancel, current] {
+        let accept = json!({"op":"theme_trial","command":{"action":"accept","invitation":REVISION,"base_revision":7}});
+        let customize = json!({"op":"customize_theme","trial_id":REVISION});
+        assert!(serde_json::from_value::<PersonRequest>(customize.clone()).is_err());
+        assert!(serde_json::from_value::<Request>(customize).is_ok());
+        for request in [preview.clone(), apply, cancel, current, accept] {
             let person = serde_json::from_value::<PersonRequest>(request.clone()).unwrap();
             let shell = serde_json::from_value::<Request>(request.clone()).unwrap();
             assert_eq!(serde_json::to_value(person).unwrap(), request);

@@ -16,7 +16,7 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub use crowbar_protocol::launcher::{TrialCanceled, TrialInfo};
+pub use crowbar_protocol::launcher::{TRIAL_INVITATION_ENV, TrialCanceled, TrialInfo};
 pub use crowbar_theme::preferences::{AppearanceIdentity, WallpaperSource};
 pub use crowbar_theme::store::{ChangeSource, HistoryEntry, HistoryValues};
 pub use crowbar_theme::wallpaper::Origin as WallpaperOrigin;
@@ -41,7 +41,8 @@ pub use themes::{
     theme_catalog,
 };
 pub use trials::{
-    ConnectedTrial, ThemeApplied, apply_named_theme, cancel_trial, connected_trial, current_trial, preview_theme,
+    ConnectedTrial, EditorTrial, ThemeApplied, accept_trial, apply_named_theme, cancel_trial, catalog_fingerprint,
+    connected_trial, current_trial, preview_theme,
 };
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths, AppearancePreferences,

@@ -35,6 +35,11 @@ impl ThemeTrial {
         &self.prepared.theme
     }
 
+    /// Fingerprint of the file used to produce the staged picture.
+    pub fn background_digest(&self) -> Option<[u8; 32]> {
+        self.prepared.background.as_ref().map(|picture| picture.digest)
+    }
+
     pub fn keeps_photo(&self) -> bool {
         self.prepared.selection == Selection::KeepPhoto
     }

@@ -344,6 +344,65 @@ fn switcher_arrows_replace_a_connected_preview_and_only_enter_can_commit_it_once
 }
 
 #[test]
+fn customize_hands_the_exact_picture_to_settings_without_publishing_or_flashing_the_saved_theme() {
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let original = appearance::ConnectedTrial::start_on(d.shell_socket(), &selection(Some("west.png"))).unwrap();
+    let shown = d.snapshot();
+    let id = &original.info().trial_id;
+    let launch = &d.shell.writes.trials;
+    assert!(launch.customize(id, |_| Err("Cannot launch.".into())).is_err());
+    assert_eq!(d.snapshot(), shown);
+    let (paths, worker) = d.endpoint(3);
+    let mut editor = None;
+    launch
+        .customize(id, |invitation| {
+            let command = crate::app::customize_command(&d.shell.person, invitation);
+            assert_eq!(command.get_program(), "/usr/bin/gio");
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                ["launch", crowbar_protocol::launcher::STUDIO_SETTINGS_DESKTOP]
+            );
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == crowbar_protocol::launcher::TRIAL_INVITATION_ENV
+                        && value == Some(invitation.as_ref()))
+            );
+            assert!(appearance::accept_trial(&paths, invitation, 1).is_err());
+            let accepted = appearance::accept_trial(&paths, invitation, 0).unwrap();
+            assert!(appearance::accept_trial(&paths, invitation, 0).is_err());
+            editor = Some(accepted);
+            Ok(())
+        })
+        .unwrap();
+    drop(original);
+    let accepted = editor.unwrap();
+    assert_eq!(accepted.design.id, "harbor");
+    assert_eq!(accepted.owner.info().background.as_deref(), Some("west.png"));
+    assert_eq!(
+        accepted.digest,
+        Some(
+            appearance::preview_background(&paths, &accepted.design, "west.png")
+                .unwrap()
+                .digest
+        )
+    );
+    let transferred = d.snapshot();
+    assert_eq!(transferred["wallpaper"], shown["wallpaper"]);
+    assert_eq!(transferred["active"], shown["active"]);
+    assert_eq!(transferred["revision"], 0);
+    assert_eq!(transferred["trial_sequence"], accepted.owner.info().sequence);
+    assert!(!d.home.store().appearance_directory().exists());
+    let mut native = d.person(PersonRequest::WatchThemeTrial {});
+    assert_eq!(next(&mut native)["active"]["background"], "west.png");
+    drop(accepted);
+    assert!(next(&mut native)["active"].is_null());
+    assert!(!d.home.store().appearance_directory().exists());
+    worker.join().unwrap();
+}
+
+#[test]
 fn the_switcher_cannot_preview_a_replacement_for_a_pinned_picture() {
     let d = Desktop::new();
     let _watch = d.watch();

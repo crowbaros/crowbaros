@@ -198,3 +198,74 @@ fn recovery_discards_both_the_visible_picture_and_a_slow_replacement() {
     assert!(s.preparing(&fresh));
     assert!(s.publish(&fresh, preview("Old"), now).is_err());
 }
+
+#[test]
+fn customize_transfers_only_the_connected_shell_preview_to_one_editor() {
+    let mut session = unlocked();
+    let now = Instant::now();
+    let ticket = session.reserve(&Client::Shell, true, now, trial_id().unwrap()).unwrap();
+    session.publish(&ticket, preview("Harbor"), now).unwrap();
+    let choice = session.visible().unwrap().choice.clone();
+    let key = trial_id().unwrap();
+    let accepted = session.invite(&ticket.id, key.clone(), now).unwrap();
+    assert!(session.invite(&ticket.id, trial_id().unwrap(), now).is_err());
+    for other in [Client::Shell, Client::Agent("other".into())] {
+        assert!(session.accept(&other, &key, now, trial_id().unwrap()).is_err());
+    }
+    let editor = terminal(26);
+    assert!(session.accept(&editor, "wrong", now, trial_id().unwrap()).is_err());
+    assert!(accepted.try_recv().is_err());
+    let received = session.accept(&editor, &key, now, trial_id().unwrap()).unwrap();
+    assert!(Arc::ptr_eq(&received.choice, &choice));
+    assert_eq!(accepted.try_recv(), Ok(()));
+    assert!(received.ticket.sequence > ticket.sequence);
+    assert_ne!(received.ticket.id, ticket.id);
+    assert_eq!(received.ticket.until, ticket.until);
+    session.disconnect(&ticket);
+    assert!(session.status(&Client::Shell, now).is_none());
+    assert!(session.status(&editor, now).is_some());
+    assert!(session.accept(&editor, &key, now, trial_id().unwrap()).is_err());
+    session.disconnect(&received.ticket);
+    assert!(session.visible().is_none());
+}
+
+#[test]
+fn a_stale_or_abandoned_invitation_cannot_displace_the_current_owner() {
+    let now = Instant::now();
+    for change in [
+        "lock",
+        "withdraw",
+        "reset",
+        "expiry",
+        "replacement",
+        "disconnect",
+        "abandon",
+    ] {
+        let mut s = unlocked();
+        let shell = s.reserve(&Client::Shell, true, now, trial_id().unwrap()).unwrap();
+        s.publish(&shell, preview("Harbor"), now).unwrap();
+        let key = trial_id().unwrap();
+        assert!(s.invite("wrong", key.clone(), now).is_err());
+        let mut receiver = Some(s.invite(&shell.id, key.clone(), now).unwrap());
+        let mut at = now;
+        match change {
+            "lock" => s.set_locked(true),
+            "withdraw" => s.withdraw(&key),
+            "reset" => s.observe_reset(1),
+            "expiry" => at += crowbar_protocol::launcher::LAUNCH_TIMEOUT,
+            "replacement" => {
+                let ticket = s.reserve(&Client::Shell, true, now, trial_id().unwrap()).unwrap();
+                s.publish(&ticket, preview("Dusk"), now).unwrap();
+            }
+            "disconnect" => s.disconnect(&shell),
+            _ => receiver = None,
+        }
+        let before = s.status(&Client::Shell, at);
+        assert!(
+            s.accept(&terminal(10), &key, at, trial_id().unwrap()).is_err(),
+            "{change}"
+        );
+        assert_eq!(s.status(&Client::Shell, at), before);
+        assert!(receiver.is_none_or(|rx| rx.try_recv().is_err()));
+    }
+}

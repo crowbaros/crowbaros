@@ -45,6 +45,11 @@ pub enum TrialCommand {
     Cancel {
         trial_id: String,
     },
+    /// Connect the editor to the shell's draft before its invitation expires.
+    Accept {
+        invitation: String,
+        base_revision: u64,
+    },
     /// Read this caller's current trial.
     Current {},
 }
@@ -66,6 +71,15 @@ pub struct TrialInfo {
 pub struct TrialStatus {
     #[serde(deserialize_with = "Option::deserialize")]
     pub trial: Option<TrialInfo>,
+}
+
+/// A preview received by the editor, bound to the design and reviewed image.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TrialDraft {
+    pub trial: TrialInfo,
+    pub design: [u8; 32],
+    #[serde(deserialize_with = "Option::deserialize")]
+    pub digest: Option<[u8; 32]>,
 }
 
 /// The revision visible after a canceled trial, including any intervening saves.
