@@ -164,21 +164,29 @@ fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
 }
 
 impl Service {
+    pub(super) fn offers_review_tools(&self, thread: &str) -> bool {
+        self.review_parent_slot(thread)
+            .and_then(|instance| self.instance_config(instance))
+            .is_some_and(|config| config.enabled && crate::factory::describe(config.kind).identifies_review_caller)
+            && matches!(self.recorded().task_for_child(thread), Ok(None))
+    }
+
     /// Handles `op: "mcp-list-tools"` from `crowbar-lever mcp-bridge` over
     /// Lever's private tool Unix socket, returning all dynamic OS action tools
     /// discovered from `crowbar describe`.
     pub(super) fn handle_mcp_list_tools(&mut self, auth: &str) -> RequestOutcome {
-        if self.mcp.authenticate(auth).is_none() {
+        let Some(owner) = self.mcp.authenticate(auth) else {
             return error_outcome(ErrorCode::Unauthorized, "MCP bridge authentication failed.");
-        }
+        };
         self.refresh_actions();
+        let mut tools = self.actions.mcp_tool_definitions();
+        if let HarnessKey::Thread(thread) = owner
+            && self.offers_review_tools(&thread)
+        {
+            tools.extend(mcp::review_tool_definitions());
+        }
         RequestOutcome {
-            reply: Some(
-                WireReply::McpTools {
-                    tools: self.actions.mcp_tool_definitions(),
-                }
-                .into(),
-            ),
+            reply: Some(WireReply::McpTools { tools }.into()),
             subscribe: None,
             broadcasts: Vec::new(),
         }
