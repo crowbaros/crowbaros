@@ -178,7 +178,7 @@ impl AppearanceState {
             || self
                 .revision
                 .as_ref()
-                .is_some_and(|base| base.theme_id() != theme.theme_id());
+                .is_some_and(|base| base.theme_id() != theme.theme_id() || base.preferences().theme != theme);
         self.mark_changed();
         true
     }
@@ -246,10 +246,10 @@ impl AppearanceState {
             Ok(saved) => {
                 let refresh = self.external.as_ref().is_some_and(|rev| rev != &saved.revision);
                 self.live_theme = saved.live_theme;
-                self.previewing = false;
                 self.adopt(saved.revision);
                 self.selection.theme = false;
                 self.selection.wallpaper = saved.custom_wallpaper_warning.is_some();
+                self.previewing = self.has_unsaved_edits();
                 if let Some(ref warning) = saved.theme_sync_warning {
                     log::warn!("STUDIO event=theme-sync-failed {warning}");
                 }
@@ -325,6 +325,10 @@ impl AppearanceState {
             };
             self.load_error = true;
             self.status.clear();
+        } else if warning.is_some() && self.selection.wallpaper {
+            self.live_theme = loaded.live_theme;
+            self.external = loaded.revision.filter(|rev| Some(rev) != self.revision.as_ref());
+            self.load_error = false;
         } else {
             *self = loaded;
             if let Some((error, status)) = warning {
@@ -1093,6 +1097,37 @@ mod tests {
         assert_eq!(state.finish_save(pending.run()), SaveOutcome::Refresh);
         reload(&mut state);
         assert_eq!(state.draft.wallpaper, Wallpaper::Nightwatch);
+    }
+
+    #[test]
+    fn a_wallpaper_retry_survives_automatic_refresh_and_protects_a_later_catalog_choice() {
+        let fx = TempAppearance::new("wallpaper-retry-refresh");
+        fs::create_dir(fx.paths.custom_wallpaper_path()).unwrap();
+        let store = fx.paths.theme_store();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.select_wallpaper(Wallpaper::Nightwatch));
+        store
+            .apply_theme("nullkeel-light", Some("signal-feather.png"), None)
+            .unwrap();
+        let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+        state.apply_external_snapshot(Ok(revision), theme::LiveTheme::from_active(&fx.paths, active));
+        let save = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(save.run()), SaveOutcome::Refresh);
+        reload(&mut state);
+        assert!(state.error.is_some());
+        assert!(state.can_save());
+        assert!(state.selection.wallpaper && !state.selection.theme);
+        assert!(state.theme_selected(Theme::Light));
+        assert!(state.wallpaper_selected(Wallpaper::Nightwatch));
+        store.apply_theme("nord", None, None).unwrap();
+        let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+        state.apply_external_snapshot(Ok(revision), theme::LiveTheme::from_active(&fx.paths, active));
+        assert!(!state.active_palette().is_dark);
+        let retry = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(retry.run()), SaveOutcome::Failed);
+        assert_eq!(store.load_active().theme_id, "nord");
+        assert!(state.undo());
+        assert!(!state.can_save());
     }
 
     #[test]
