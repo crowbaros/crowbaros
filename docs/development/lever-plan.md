@@ -29,7 +29,7 @@ child cannot replace that result. Related assignments form a task group.
 | Codex | Yes | Yes, with [verified limits](lever-codex-review-2026-12-13.md) |
 | OpenCode | Yes | Only [2.4.5 with verified free Models and read-only permissions](lever-opencode-review-2026-12-13.md). [Base bundles this version](../../base/config.json). |
 | Claude Code | Yes, with [proof of each main session call](lever-claude-caller-2026-12-13.md) | Yes, with [verified tools and settings](lever-claude-review-2026-12-13.md) |
-| Antigravity | Pending [L05] | No. [The CLI leaves worker access unverified](lever-antigravity-review-2026-12-13.md) |
+| Antigravity | No. [Worker calls remain unverified](lever-antigravity-caller-2026-12-13.md) | No. [The CLI leaves worker access unverified](lever-antigravity-review-2026-12-13.md) |
 | Generic ACP | Requires evidence for the particular server | Requires evidence for the particular server |
 
 The [caller check](../../lever/README.md#reviews-through-the-crowbar-bridge)

@@ -654,3 +654,125 @@ fn antigravity_keeps_a_report_written_between_launch_and_lookup() {
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }
+
+fn check_swarm_bridge(dir: &TempDir) {
+    let frames = rpc_sent(&dir.0.join("stub.log"));
+    let server = frames
+        .iter()
+        .filter_map(|f| f["params"]["mcpServers"].as_array())
+        .flatten()
+        .find(|server| server["name"] == "crowbar")
+        .unwrap();
+    let env = server["env"].as_array().unwrap();
+    let field = |name: &str| {
+        env.iter().find(|v| v["name"] == name).unwrap()["value"]
+            .as_str()
+            .unwrap()
+    };
+    let mut bridge = handshake(Path::new(field("CROWBAR_MCP_SOCKET")));
+    let auth = field("CROWBAR_MCP_AUTH");
+    let token = field("CROWBAR_MCP_SESSION");
+    assert!(!token.is_empty());
+    assert!(!env.iter().any(|v| v["name"] == "CROWBAR_MCP_META_SESSION_KEY"));
+    let list = ask_lever(&mut bridge, json!({"op":"mcp-list-tools","auth":auth}));
+    let tools = list["tools"].as_array().unwrap();
+    for (tool, args) in [
+        ("review_targets", json!({})),
+        (
+            "delegate",
+            json!({"key":"one","assignments":[{
+                "instance":"work","model":"gemini-4-neon","effort":"high","brief":"Check the fixture"
+            }]}),
+        ),
+        ("task_result", json!({"task":"one"})),
+        ("cancel_task", json!({"task":"one"})),
+    ] {
+        assert!(!tools.iter().any(|t| t["name"] == tool), "{tool}");
+        for evidence in [None, Some(ROOT), Some(OAK), Some("oak")] {
+            let reply = ask_lever(
+                &mut bridge,
+                json!({
+                    "op":"mcp-call", "auth":auth, "session":token, "meta_session":evidence, "tool":tool, "arguments":args
+                }),
+            );
+            assert_eq!(reply["ok"], false, "{tool}");
+            assert!(reply["text"].as_str().unwrap().contains("live main session"), "{tool}");
+        }
+    }
+}
+
+#[test]
+fn antigravity_keeps_delegation_closed_for_the_coordinator_and_new_and_returning_workers() {
+    let dir = TempDir::new();
+    let args = json!({"action":"add","name":"oak","tasks":["Check."]});
+    worker(&dir, OAK, "Swarm Worker (oak)", "swarm", &args);
+    record(
+        &dir,
+        ROOT,
+        "swarm/members.json",
+        &json!({"members":{
+            "coordinator":{"conversation_id":ROOT},"oak":{"conversation_id":OAK}
+        }}),
+    );
+    let board = generated(&dir, ROOT).join("swarm/board.jsonl");
+    write_atomic(&board, b"");
+    let mut steps = launch("swarm", &args);
+    let mut call = question_call();
+    let mut form = question_form();
+    call["update"]["toolCallId"] = json!(format!("{OAK}:call_341"));
+    form["params"]["toolCallId"] = call["update"]["toolCallId"].clone();
+    steps.extend([call, form]);
+    let mut setup = script(steps);
+    setup["agent_info"]["version"] = json!("1.5.30");
+    setup["turns"][1]["steps"] = json!([ask_worker()]);
+    setup["turns"][1]["stall"] = json!(true);
+    let (mut lever, mut peer, thread) = start(&dir, &setup);
+    let question = read_until(&mut peer, |v| v["event"] == "request");
+    assert!(question["subagent"].is_string());
+    check_swarm_bridge(&dir);
+    let report = json!({"agent":"oak","seq":1,"text":"Oak checked."});
+    write_atomic(&board, format!("{report}\n").as_bytes());
+    let answered = ask_lever(
+        &mut peer,
+        json!({
+            "op":"answer","thread":thread,"request":question["request"],"answer":"reply","responses":{"q1":"Pear","q2":"Green"}
+        }),
+    );
+    assert_eq!(answered["reply"], "ok");
+    assert_eq!(turn_events(&mut peer, &thread, 1).last().unwrap()["event"], "done");
+    let first = resume(&mut peer, &thread)["turns"][0].clone();
+    assert_eq!(first["requests"].as_array().unwrap().len(), 1);
+    let row = &first["subagents"][0];
+    assert_eq!(row["subagent"], question["subagent"]);
+    assert_eq!(row["messages"][1], json!({"role":"answer","text":"Oak checked."}));
+    let (_, turn) = send(&mut peer, Some(&thread), "again");
+    let request = read_until(&mut peer, |v| v["event"] == "request");
+    assert_eq!(request["turn"], turn);
+    assert_eq!(request["title"], "Worker from an earlier turn · Print a word");
+    check_swarm_bridge(&dir);
+    assert_eq!(
+        ask_lever(&mut peer, json!({"op":"stop","thread":thread}))["reply"],
+        "ok"
+    );
+    assert_eq!(
+        turn_events(&mut peer, &thread, turn).last().unwrap()["event"],
+        "stopped"
+    );
+    let late = ask_lever(
+        &mut peer,
+        json!({"op":"answer","thread":thread,"request":request["request"],"answer":"once"}),
+    );
+    assert_eq!(late["code"], "no-request");
+    check_swarm_bridge(&dir);
+    let saved = resume(&mut peer, &thread);
+    assert_eq!(saved["turns"][0], first);
+    let requests = saved["turns"][1]["requests"].as_array().unwrap();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0]["state"], "withdrawn");
+    assert_eq!(
+        ask_lever(&mut peer, json!({"op":"tasks","thread":thread}))["tasks"],
+        json!([])
+    );
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
