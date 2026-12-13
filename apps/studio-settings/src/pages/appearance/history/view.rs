@@ -70,7 +70,6 @@ fn card(card: &Card, current: bool, p: Palette) -> Div {
     let entry = &card.entry;
     let name = format!("{side} · {} · {}", entry.revision, card.scene.name);
     let desktop = Palette::from_colors(&card.scene.colors, card.scene.dark);
-    let line = |text: String| div().text_size(px(12.)).text_color(rgb(p.muted)).truncate().child(text);
     let switches = format!(
         "Studio {} · Reduced motion {}",
         if entry.after.studio { "on" } else { "off" },
@@ -80,6 +79,11 @@ fn card(card: &Card, current: bool, p: Palette) -> Div {
     let picture_id = if current { "current-picture" } else { "selected-picture" };
     let asset_id = if current { "current-design" } else { "selected-design" };
     let meta_id = if current { "current-source" } else { "selected-source" };
+    let switch_id = if current {
+        "current-switches"
+    } else {
+        "selected-switches"
+    };
     div()
         .flex()
         .flex_col()
@@ -118,7 +122,7 @@ fn card(card: &Card, current: bool, p: Palette) -> Div {
             )
             .truncate(),
         )
-        .child(line(switches))
+        .child(status(switch_id, switches, p.muted).truncate())
         .when(!card.scene.in_catalog, |d| {
             d.child(status(asset_id, "Design unavailable · saved colors", p.focus))
         })
@@ -183,7 +187,10 @@ impl Browser {
             .track_focus(&controls.compare)
             .role(Role::Group)
             .aria_label("Compare appearances")
-            .aria_description("Left or Right to browse. Enter to restore. P to pin. Delete to remove.")
+            .aria_description(
+                "Arrow keys browse. Home and End jump within a page. Page Up and Page Down change pages. \
+                Enter reviews a restore. P pins or unpins. Delete removes an entry. U reviews Undo restore.",
+            )
             .flex()
             .gap_2()
             .flex_shrink_0()

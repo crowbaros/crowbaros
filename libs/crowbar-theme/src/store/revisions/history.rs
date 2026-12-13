@@ -80,6 +80,13 @@ pub struct HistoryEntry {
     pub after: HistoryValues,
 }
 
+impl HistoryEntry {
+    /// Whether this entry stays in history without a pin at the reviewed revision.
+    pub fn retained_without_pin(&self, current: u64) -> bool {
+        (retention::oldest_recent(current)..=current).contains(&self.revision)
+    }
+}
+
 /// A proposed history change tied to its starting revision and retained record.
 #[derive(Debug)]
 pub struct HistoryPlan {

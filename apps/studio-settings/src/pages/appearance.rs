@@ -649,9 +649,10 @@ impl AppearancePage {
                 }
                 page.gallery.reset();
                 page.pictures.invalidate();
+                let saved = result.is_ok().then_some(request);
                 page.state.status = result.unwrap_or_else(|error| error.message);
                 if let Some(history) = &mut page.history {
-                    history.saved(request, page.state.paths.clone(), page.state.status.clone(), cx);
+                    history.finished(saved, page.state.paths.clone(), page.state.status.clone(), cx);
                 }
                 cx.notify();
             });
@@ -936,7 +937,7 @@ impl SettingsPage for AppearancePage {
             if self.state.busy {
                 "Saving…".into()
             } else {
-                "← → Browse   P Pin   Del Remove   Enter Restore   Esc Back".into()
+                "← → Browse   P Pin   Del Remove   Enter Restore   U Undo   Esc Back".into()
             }
         } else {
             self.state.footer_status()

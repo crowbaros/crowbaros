@@ -133,6 +133,8 @@ impl Comparison {
             change,
             revision: entry.revision,
             current: head.revision,
+            permanent: change == Change::Remove
+                || change == Change::Unpin && !entry.retained_without_pin(head.revision),
         })
     }
 }
@@ -149,6 +151,7 @@ pub(in crate::pages::appearance) enum Change {
 #[derive(Clone, Copy)]
 pub(in crate::pages::appearance) struct Reviewed {
     pub change: Change,
+    pub(super) permanent: bool,
     revision: u64,
     current: u64,
 }
@@ -158,7 +161,8 @@ impl Reviewed {
         let n = self.revision;
         match self.change {
             Change::Pin => format!("Pin revision {n}?"),
-            Change::Unpin => format!("Unpin revision {n}? Entries outside the last 30 will disappear."),
+            Change::Unpin if self.permanent => format!("Unpin revision {n} and permanently remove it from history?"),
+            Change::Unpin => format!("Unpin revision {n}?"),
             Change::Remove => format!("Remove revision {n} from history?"),
             Change::Restore => format!("Restore revision {n} as a new appearance?"),
             Change::Undo => format!("Undo the restore at revision {}?", self.current),

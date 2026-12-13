@@ -12,7 +12,7 @@ use std::{
 const RETAINED: usize = 30;
 pub(super) const MAX_PINS: usize = 2048;
 
-fn oldest_recent(revision: u64) -> u64 {
+pub(super) fn oldest_recent(revision: u64) -> u64 {
     revision.saturating_sub(RETAINED as u64) + 1
 }
 

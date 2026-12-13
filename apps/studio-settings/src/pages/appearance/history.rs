@@ -7,7 +7,7 @@ use super::{AppearanceState, Settings, tab_focus};
 use crowbar_actions::appearance::AppearancePaths;
 use gpui::{Context, FocusHandle, KeyDownEvent, Task, Window};
 pub(super) use records::Reviewed;
-use records::{Change, Comparison, Position, Step};
+use records::{Card, Change, Comparison, Position, Step};
 
 #[derive(Clone, Copy)]
 pub(super) enum Command {
@@ -64,16 +64,15 @@ impl Browser {
             invalidated: false,
         };
         window.focus(&history.controls.compare, cx);
-        history.load(paths, cx);
+        history.load(paths, None, cx);
         history
     }
 
-    fn load(&mut self, paths: AppearancePaths, cx: &mut Context<Settings>) {
+    fn load(&mut self, paths: AppearancePaths, current: Option<Card>, cx: &mut Context<Settings>) {
         if self.loading.is_some() {
             return;
         }
         let wanted = self.wanted.clone();
-        let current = self.comparison.as_ref().map(|page| page.current.clone());
         self.loading = Some(cx.spawn(async move |this, cx| {
             let location = wanted.clone();
             let result = cx
@@ -85,7 +84,8 @@ impl Browser {
                 let Some(history) = &mut page.history else { return };
                 history.loading = None;
                 if history.wanted != wanted {
-                    history.load(page.state.paths.clone(), cx);
+                    let current = result.ok().flatten().map(|comparison| comparison.current);
+                    history.load(page.state.paths.clone(), current, cx);
                     return;
                 }
                 match result {
@@ -105,11 +105,10 @@ impl Browser {
     }
 
     fn refresh(&mut self, paths: AppearancePaths, cx: &mut Context<Settings>) {
-        self.comparison = None;
         self.loading = None;
         self.prompt = None;
         self.invalidated = false;
-        self.load(paths, cx);
+        self.load(paths, None, cx);
     }
 
     pub(super) fn observe(&mut self, changed: bool) {
@@ -121,10 +120,29 @@ impl Browser {
 
     pub(super) fn prepare(&mut self, state: &AppearanceState, window: &mut Window, cx: &mut Context<Settings>) {
         if self.invalidated && !state.busy {
-            if self.prompt.is_some() {
-                window.focus(&self.controls.compare, cx);
-            }
             self.refresh(state.paths.clone(), cx);
+        }
+        let controls = &self.controls;
+        let lost_prompt =
+            self.prompt.is_none() && (controls.confirm.is_focused(window) || controls.cancel.is_focused(window));
+        let lost_undo = controls.undo.is_focused(window)
+            && self
+                .comparison
+                .as_ref()
+                .and_then(|page| page.action(Change::Undo))
+                .is_none();
+        let lost_page = self.comparison.is_none()
+            && [
+                &controls.older,
+                &controls.newer,
+                &controls.pin,
+                &controls.remove,
+                &controls.restore,
+            ]
+            .into_iter()
+            .any(|handle| handle.is_focused(window));
+        if lost_prompt || lost_undo || lost_page {
+            window.focus(&controls.compare, cx);
         }
     }
 
@@ -141,15 +159,15 @@ impl Browser {
         true
     }
 
-    pub(super) fn saved(
+    pub(super) fn finished(
         &mut self,
-        request: Reviewed,
+        saved: Option<Reviewed>,
         paths: AppearancePaths,
         message: String,
         cx: &mut Context<Settings>,
     ) {
         self.note = Some(message);
-        if matches!(request.change, Change::Restore | Change::Undo) {
+        if saved.is_some_and(|request| matches!(request.change, Change::Restore | Change::Undo)) {
             self.wanted = Position::default();
         }
         self.refresh(paths, cx);
@@ -211,7 +229,7 @@ impl Browser {
                 let next = page.step(&self.wanted, step)?;
                 self.wanted = next;
                 self.note = None;
-                self.load(paths, cx);
+                self.load(paths, Some(page.current.clone()), cx);
                 if self.controls.older.is_focused(window) || self.controls.newer.is_focused(window) {
                     return None;
                 }
@@ -223,7 +241,12 @@ impl Browser {
                     Some(request)
                 } else {
                     self.prompt = Some(request);
-                    window.focus(&self.controls.confirm, cx);
+                    let focus = if request.permanent {
+                        &self.controls.cancel
+                    } else {
+                        &self.controls.confirm
+                    };
+                    window.focus(focus, cx);
                     cx.notify();
                     return None;
                 }
