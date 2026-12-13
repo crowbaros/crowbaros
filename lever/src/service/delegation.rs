@@ -146,7 +146,7 @@ impl Service {
             .is_some_and(|efforts| efforts.contains(&session.effort))
         {
             return Err(refused(
-                "Check the requested effort with crowbar-agent efforts for this Model.",
+                "That effort is unavailable for reviews. Check the choices with crowbar-agent reviewers THREAD.",
             ));
         }
         Ok(target.name)
