@@ -239,14 +239,30 @@ impl ThemeStore {
             .map(|(entries, _)| entries)
     }
 
+    fn read_history<T>(&self, read: impl Fn(&std::path::Path, &Head) -> io::Result<T>) -> io::Result<Option<T>> {
+        let dir = self.appearance_directory();
+        for _ in 0..8 {
+            let Some((head, _)) = committed(&dir)? else {
+                return Ok(None);
+            };
+            match read(&dir, &head) {
+                Ok(result) => return Ok(Some(result)),
+                Err(error) if committed(&dir)?.is_some_and(|(latest, _)| latest == head) => return Err(error),
+                Err(_) => (),
+            }
+        }
+        Err(stale())
+    }
+
     /// Read one retained choice for comparison, without opening its wallpaper.
     pub fn history_choice(&self, revision: u64) -> io::Result<SavedAppearance> {
-        let dir = self.appearance_directory();
-        let (head, _) = committed(&dir)?.ok_or_else(not_retained)?;
-        retention::retained(&dir, &head, revision..=revision)?
-            .pop()
-            .map(|(_, choice)| choice)
-            .ok_or_else(not_retained)
+        self.read_history(|dir, head| {
+            retention::retained(dir, head, revision..=revision)?
+                .pop()
+                .map(|(_, choice)| choice)
+                .ok_or_else(not_retained)
+        })?
+        .ok_or_else(not_retained)
     }
 
     /// Read at most a page of local history and return the exclusive cursor for any older entries.
@@ -255,27 +271,17 @@ impl ThemeStore {
         before: Option<u64>,
         limit: usize,
     ) -> io::Result<(Vec<HistoryEntry>, Option<u64>)> {
-        let dir = self.appearance_directory();
-        for _ in 0..8 {
-            let Some((head, _)) = committed(&dir)? else {
+        self.read_history(|dir, head| {
+            let Some((range, next_before)) = retention::page(head, before, limit) else {
                 return Ok((Vec::new(), None));
             };
-            let Some((range, next_before)) = retention::page(&head, before, limit) else {
-                return Ok((Vec::new(), None));
-            };
-            match retention::retained(&dir, &head, range) {
-                Ok(entries) => {
-                    let page = entries
-                        .into_iter()
-                        .map(|(_, saved)| saved.summary(head.pins.contains_key(&saved.revision)))
-                        .collect();
-                    return Ok((page, next_before));
-                }
-                Err(error) if committed(&dir)?.is_some_and(|(latest, _)| latest == head) => return Err(error),
-                Err(_) => (),
-            }
-        }
-        Err(stale())
+            let page = retention::retained(dir, head, range)?
+                .into_iter()
+                .map(|(_, saved)| saved.summary(head.pins.contains_key(&saved.revision)))
+                .collect();
+            Ok((page, next_before))
+        })
+        .map(Option::unwrap_or_default)
     }
 }
 

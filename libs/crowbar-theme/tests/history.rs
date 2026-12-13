@@ -695,3 +695,35 @@ fn restoring_a_photo_requires_the_outgoing_builtin_for_undo() {
         [Wallpaper::Nightwatch]
     );
 }
+
+#[test]
+fn a_comparison_can_read_a_retained_choice_while_neighbors_are_removed() {
+    let root = tempfile::tempdir().unwrap();
+    let first = store(&root);
+    let mut writer = first.lock_appearance().unwrap();
+    for _ in 0..30 {
+        let mut prefs = writer.current().preferences();
+        prefs.studio = !prefs.studio;
+        writer.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    }
+    let original = first.history_choice(1).unwrap();
+    let start = std::sync::Barrier::new(2);
+    std::thread::scope(|scope| {
+        let removals = scope.spawn(|| {
+            start.wait();
+            for revision in 2..30 {
+                writer.remove_history(revision).unwrap();
+            }
+        });
+        start.wait();
+        loop {
+            assert_eq!(first.history_choice(1).unwrap(), original);
+            if removals.is_finished() {
+                break;
+            }
+        }
+        removals.join().unwrap();
+    });
+    assert_eq!(first.history_choice(1).unwrap(), original);
+    assert_eq!(first.appearance_history().unwrap().len(), 2);
+}
