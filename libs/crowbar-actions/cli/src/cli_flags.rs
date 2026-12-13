@@ -72,7 +72,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         ActionId::ThemeValidate => parse_theme_validate_flags(flags),
         ActionId::ThemeFavorite => match flags {
             [id] if !id.starts_with('-') => Ok(json!({"id": id})),
-            [id, remove] if remove == "--remove" => Ok(json!({"id": id, "remove": true})),
+            [id, remove] if !id.starts_with('-') && remove == "--remove" => Ok(json!({"id": id, "remove": true})),
             _ => Err(ActionError::invalid_input(
                 "Usage: crowbar theme favorite <id> [--remove]",
             )),

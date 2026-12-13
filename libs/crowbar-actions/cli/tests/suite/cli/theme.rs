@@ -47,6 +47,9 @@ fn favorites_and_recent_themes_survive_restart_without_changing_the_active_appea
     assert_eq!(off["favorite"], false);
     assert_eq!(entry("nord")["favorite"], false);
     assert_eq!(run(&["appearance", "get", "--json"], None), saved);
+    let invalid = home.run(&["theme", "favorite", "--other", "--remove"], None);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("Usage: crowbar theme favorite"));
     for args in [
         vec!["theme", "favorite", "unknown"],
         vec!["theme", "favorite", "../nord"],
