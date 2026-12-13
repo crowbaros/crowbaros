@@ -147,7 +147,7 @@ impl std::ops::DerefMut for InstanceCatalog {
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct ThreadInstanceState {
     #[serde(skip_serializing_if = "Option::is_none")]
-    parent: Option<TaskParent>,
+    parent: Option<Box<TaskParent>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     earlier_tasks: Vec<TaskSummary>,
     #[serde(default, rename = "thread_instance", skip_serializing_if = "Option::is_none")]
@@ -1038,7 +1038,7 @@ impl AgentState {
     }
 
     pub(crate) fn task_parent(&self) -> Option<&TaskParent> {
-        self.thread_instance.parent.as_ref()
+        self.thread_instance.parent.as_deref()
     }
 
     pub(crate) fn earlier_tasks(&self) -> impl Iterator<Item = &TaskSummary> {

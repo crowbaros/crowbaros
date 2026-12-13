@@ -377,7 +377,7 @@ pub(super) fn commands_wire(commands: &[HarnessCommand]) -> Vec<CommandInfo> {
 
 pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String>) -> wire::ThreadSummary {
     wire::ThreadSummary {
-        parent: t.parent.clone(),
+        parent: t.parent.clone().map(Box::new),
         archived: t.archived,
         thread: t.id.clone(),
         title: t.title.clone(),
@@ -414,7 +414,7 @@ pub(super) fn resumed_reply(
         .cloned()
         .collect();
     wire::Reply::Resumed(ResumedWire {
-        parent: r.parent.clone(),
+        parent: r.parent.clone().map(Box::new),
         earlier_tasks,
         thread: r.id.clone(),
         title: r.title.clone(),

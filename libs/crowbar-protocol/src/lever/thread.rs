@@ -80,7 +80,7 @@ pub struct TaskHistory {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadSummary {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<TaskParent>,
+    pub parent: Option<Box<TaskParent>>,
     #[serde(default)]
     pub archived: bool,
     pub thread: String,
@@ -712,7 +712,7 @@ pub struct PendingMoveWire {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumedWire {
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub parent: Option<TaskParent>,
+    pub parent: Option<Box<TaskParent>>,
     #[serde(
         default,
         skip_serializing_if = "Vec::is_empty",

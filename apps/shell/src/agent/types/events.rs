@@ -34,7 +34,7 @@ pub(crate) struct StatusInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResumedThread {
-    pub(crate) parent: Option<TaskParent>,
+    pub(crate) parent: Option<Box<TaskParent>>,
     pub(crate) earlier_tasks: Vec<TaskSummary>,
     pub(crate) thread: String,
     pub(crate) title: String,
