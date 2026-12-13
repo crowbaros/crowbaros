@@ -77,7 +77,9 @@ links none of what is here (`xtask` checks it,
   The shell's `reset_appearance` request takes no arguments. After
   `reset_appearance`, `apply_theme` or `cycle_background`, `ThemeApplied` carries the
   committed ID and revision. Its optional `notice` names any app that needs
-  attention without disclosing a personal path.
+  attention without disclosing a personal path. A failed recovery write
+  returns `ok: false` with a `ResetRefusal` in `error`. It carries a message
+  and the saved revision at refusal, or null for an unreadable revision.
   Where the service passes a saved file's
   JSON through (`SavedPreferences`, `SavedDrawerPlace`, `SavedDockPins`), the
   reply holds it as a `serde_json::Value`. A reply type reads as leniently as

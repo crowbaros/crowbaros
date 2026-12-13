@@ -39,8 +39,8 @@ use crowbar_ipc::line;
 use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
     BrightnessReply, Done, MAX_LAUNCH_ARG_BYTES, MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES, PersonRequest,
-    PickedFiles, Reply, Request, SHELL_SOCKET, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved,
-    person_socket,
+    PickedFiles, Reply, Request, ResetRefusal, SHELL_SOCKET, SavedDockPins, SavedDrawerPlace, SavedPreferences,
+    ScreenshotSaved, person_socket,
 };
 use serde_json::Value;
 use std::io::{self, Read, Write};
@@ -233,10 +233,23 @@ fn dispatch(
         Request::ResetAppearance {} => {
             let _guard = WriteLocks::lock(&writes.theme);
             writes.trials.discard();
-            let saved = crowbar_actions::appearance::reset(&person_state::appearance_paths(person))
-                .map_err(|error| person_state::theme_error(error.into()))?;
-            writes.trials.observe_reset(saved.appearance.revision);
-            person_state::theme_applied(Ok(saved))
+            let paths = person_state::appearance_paths(person);
+            match crowbar_actions::appearance::reset(&paths) {
+                Ok(saved) => {
+                    writes.trials.observe_reset(saved.appearance.revision);
+                    person_state::theme_applied(Ok(saved))
+                }
+                Err(error) => {
+                    let revision = person_state::read_appearance(&paths.theme_store(), person.uid)
+                        .ok()
+                        .map(|saved| saved.revision());
+                    let refusal = ResetRefusal {
+                        message: person_state::theme_error(error.into()),
+                        revision,
+                    };
+                    Ok(Reply::<Done>::Refused(serde_json::json!(refusal)).to_value())
+                }
+            }
         }
         Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
         Request::WatchAppearance {} => Err("An appearance watch needs a connection".into()),

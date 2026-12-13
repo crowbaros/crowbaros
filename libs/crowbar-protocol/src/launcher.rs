@@ -235,7 +235,7 @@ pub enum Request {
     },
     /// Use the next background of the theme in use. Replies with [`ThemeApplied`].
     CycleBackground {},
-    /// Restore the embedded appearance after the recovery gesture. Replies with [`ThemeApplied`].
+    /// Restore the embedded appearance. A save returns [`ThemeApplied`], a failed write [`ResetRefusal`].
     ResetAppearance {},
     /// Follow commits, catalog edits and trials. Send [`TrialLock`] on the same
     /// connection. Receive [`AppearanceChanged`] when armed and after changes.
@@ -416,7 +416,7 @@ pub enum Reply<T> {
     /// The request was carried out, and this is what it asked for.
     Accepted(T),
     /// The request was refused or failed. The launcher service writes its
-    /// reason as a string. A client keeps whatever `error` held, and null
+    /// reason as a string or structured error. A client keeps whatever `error` held, and null
     /// when the reply named none.
     Refused(Value),
 }
@@ -524,6 +524,13 @@ pub struct ThemeApplied {
     pub revision: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub notice: Option<String>,
+}
+
+/// A reset that could not publish. A known revision bounds the shell's local fallback.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetRefusal {
+    pub message: String,
+    pub revision: Option<u64>,
 }
 
 /// The catalog in an [`AppearanceSnapshot`].

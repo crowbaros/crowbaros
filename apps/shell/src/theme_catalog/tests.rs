@@ -551,6 +551,10 @@ fn a_stale_reference_during_a_wallpaper_transfer_also_discards_the_pending_trial
 }
 
 fn refuse_reset(service: &Service, watcher: &Watch, stream: &UnixStream) {
+    refuse_reset_with(service, watcher, stream, json!("Could not save"));
+}
+
+fn refuse_reset_with(service: &Service, watcher: &Watch, stream: &UnixStream, error: serde_json::Value) {
     let mut reports = std::io::BufReader::new(stream.try_clone().unwrap());
     reports.get_ref().set_read_timeout(Some(TIMEOUT)).unwrap();
     let mut report = || crowbar_ipc::line::read_buffered_request_line(&mut reports, 128).unwrap();
@@ -560,7 +564,7 @@ fn refuse_reset(service: &Service, watcher: &Watch, stream: &UnixStream) {
         .recovery
         .request(service.client.clone(), Some(watcher.locks.clone()));
     let mut reset = service.request(Request::ResetAppearance {});
-    write_json_line(&mut reset, &json!({"ok":false, "error":"Could not save"})).unwrap();
+    write_json_line(&mut reset, &json!({"ok":false, "error":error})).unwrap();
     assert_eq!(report(), initial);
 }
 
@@ -668,6 +672,34 @@ fn failed_recovery_discards_the_newer_picture_already_in_flight() {
 }
 
 #[test]
+fn failed_recovery_allows_a_subsequent_save_read_by_a_pre_gesture_request() {
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    event(&mut stream, 1, 5);
+    service.reply(&choice(5, Theme::Light));
+    frames.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(take(&watcher).saved.revision, 5);
+    event(&mut stream, 2, 5);
+    let mut slow = service.request(Request::Appearance {});
+    event(&mut stream, 3, 6);
+    refuse_reset(&service, &watcher, &stream);
+    assert_eq!(
+        frames.recv_timeout(TIMEOUT).unwrap(),
+        crowbar_theme::ActiveTheme::fallback().colors
+    );
+    let saved = choice(7, Theme::WarmPaper);
+    write_json_line(&mut slow, &Reply::Accepted(&saved)).unwrap();
+    event(&mut stream, 4, 6);
+    service.reply(&choice(6, Theme::Light));
+    assert!(frames.recv_timeout(Duration::from_millis(150)).is_err());
+    assert!(watcher.initial().is_none());
+    event(&mut stream, 5, 7);
+    service.reply(&saved);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, saved);
+}
+
+#[test]
 fn failed_recovery_discards_a_snapshot_requested_before_the_gesture() {
     let service = Service::new();
     let (watcher, mut stream, frames) = service.start();
@@ -677,7 +709,12 @@ fn failed_recovery_discards_a_snapshot_requested_before_the_gesture() {
     assert_eq!(take(&watcher).saved.revision, 5);
     event(&mut stream, 2, 5);
     let mut slow = service.request(Request::Appearance {});
-    refuse_reset(&service, &watcher, &stream);
+    refuse_reset_with(
+        &service,
+        &watcher,
+        &stream,
+        json!({"revision": 6, "message": "Cannot save"}),
+    );
     let older = choice(6, Theme::WarmPaper);
     write_json_line(&mut slow, &Reply::Accepted(&older)).unwrap();
     event(&mut stream, 3, 6);

@@ -159,6 +159,13 @@ impl LauncherClient {
     }
 
     fn request_bounded<T: DeserializeOwned>(&self, request: &Request, max_bytes: usize) -> Result<T> {
+        match self.exchange(request, max_bytes)? {
+            Reply::Accepted(body) => Ok(body),
+            Reply::Refused(error) => bail!("Launcher service: {error}"),
+        }
+    }
+
+    fn exchange<T: DeserializeOwned>(&self, request: &Request, max_bytes: usize) -> Result<Reply<T>> {
         let path = self.socket.as_deref().context("No launcher service")?;
         let reply: Value = line_exchange_with_timeouts(
             path,
@@ -173,10 +180,7 @@ impl LauncherClient {
             }
             other => other.into(),
         })?;
-        match serde_json::from_value(reply)? {
-            Reply::Accepted(body) => Ok(body),
-            Reply::Refused(error) => bail!("Launcher service: {error}"),
-        }
+        Ok(serde_json::from_value(reply)?)
     }
 
     fn done(&self, request: &Request) -> Result<()> {
@@ -332,8 +336,19 @@ impl LauncherClient {
             .map(|saved| saved.notice)
     }
 
-    pub(crate) fn reset_appearance(&self) -> Result<ThemeApplied> {
-        self.theme_applied(&Request::ResetAppearance {}, Some("nullkeel-dark"))
+    pub(crate) fn reset_appearance(&self) -> Result<ThemeApplied, wire::ResetRefusal> {
+        let unknown = |message| wire::ResetRefusal {
+            message,
+            revision: None,
+        };
+        match self.exchange::<ThemeApplied>(&Request::ResetAppearance {}, MAX_REPLY_BYTES) {
+            Ok(Reply::Accepted(saved)) if saved.revision > 0 && saved.theme_id == "nullkeel-dark" => Ok(saved),
+            Ok(Reply::Accepted(_)) => Err(unknown("Invalid recovery receipt.".into())),
+            Ok(Reply::Refused(error)) => {
+                Err(serde_json::from_value(error).unwrap_or_else(|_| unknown("The launcher refused recovery.".into())))
+            }
+            Err(error) => Err(unknown(error.to_string())),
+        }
     }
 
     fn theme_applied(&self, request: &Request, expected: Option<&str>) -> Result<ThemeApplied> {
@@ -1475,15 +1490,20 @@ mod tests {
             line(json!({"ok":true, "theme_id":"nullkeel-dark", "revision":0})),
             line(json!({"ok":true, "theme_id":"nord", "revision":4})),
             line(json!({"ok":false, "error":"cannot save"})),
+            line(json!({"ok":false, "error":{"revision":"4","message":"unverified"}})),
+            line(json!({"ok":false, "error":{"revision":4,"message":"Locked."}})),
             line(json!({"ok":true, "theme_id":"nullkeel-dark", "revision":5, "notice":"Check Foot."})),
         ]);
-        for _ in 0..3 {
-            assert!(client.reset_appearance().is_err());
+        for _ in 0..4 {
+            assert_eq!(client.reset_appearance().unwrap_err().revision, None);
         }
+        let refusal = client.reset_appearance().unwrap_err();
+        assert_eq!(refusal.message, "Locked.");
+        assert_eq!(refusal.revision, Some(4));
         let saved = client.reset_appearance().unwrap();
         assert_eq!(saved.revision, 5);
         assert_eq!(saved.notice.as_deref(), Some("Check Foot."));
-        assert_eq!(asked.join().unwrap().len(), 4);
+        assert_eq!(asked.join().unwrap().len(), 6);
     }
 
     #[test]

@@ -242,22 +242,29 @@ failures and restart needs. History stays local and includes no
 screenshots. Render thumbnails from fixtures.
 
 **Recovery.** Fulcrum handles a physical Super+Ctrl+Shift+R while
-unlocked and outside a live ask. It restores its default colors before
+unlocked and outside a live ask. It restores Fulcrum's own colors before
 sending the shell [`reset_appearance`](../../compositor/tests/fixtures/shell-control/reset_appearance.event.json).
 The shell switches to the embedded appearance immediately, then asks the
 launcher to reset the account. A reset retires outstanding snapshot
 requests and pictures. The shell records each revision before loading
-its artwork and tracks notifications while a reset is pending. It sends
-the default colors after any outstanding frame command, before waiting
-for the launcher. If the compositor refuses them, the shell retries once.
+its artwork and tracks notifications while a reset is pending. After any
+outstanding frame command, the shell sends Nullkeel Dark's frame and
+canvas colors before waiting for the launcher. If Fulcrum refuses them,
+the shell retries once.
 
-If the launcher cannot confirm a reset, the recovery worker counts the
-bytes waiting in the watch socket and its reader. It reads those notices
-under the same lock as the appearance worker. Neither worker holds that
-lock during snapshot or picture transfers. The embedded appearance stays
-until a save newer than all the observed revisions arrives. After either
-outcome the shell reports the current lock state again. Each report
-prompts a fresh notice, including when a save raced the reset reply.
+When a reset fails, the launcher reports the saved revision it can
+verify at refusal. The shell keeps the embedded appearance through that
+revision. If the launcher is unreachable or cannot verify the record,
+the shell uses the latest revision it has observed when recovery ends.
+The worker includes notices waiting in the watch socket and its reader,
+taking the same lock as the appearance worker. Neither worker holds that
+lock during snapshot or picture transfers.
+
+An old snapshot request can read a subsequent save. Discard that reply
+without extending the range of rejected revisions. After recovery the
+shell reports the current lock state again. Each report prompts a fresh
+notice, so the shell can pick up a newer save or a reset whose notice
+arrived before the reply.
 
 [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 calls the action directly and works without a GUI. A reset saves a fresh

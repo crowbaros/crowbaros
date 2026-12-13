@@ -445,6 +445,39 @@ fn implicit_apply_keeps_the_preview_and_a_different_choice_resolves_fresh() {
 }
 
 #[test]
+fn recovery_refusal_names_the_revision_visible_before_a_later_save() {
+    let d = Desktop::new();
+    let paths = d.paths();
+    appearance::reset(&paths).unwrap();
+    let store = d.home.store();
+    let lock = store.lock_appearance().unwrap();
+    let refusal = next(&mut d.shell(Request::ResetAppearance {}));
+    assert_eq!(refusal["ok"], false);
+    assert_eq!(refusal["error"]["revision"], 1);
+    assert!(
+        refusal["error"]["message"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+    assert!(!refusal.to_string().contains(d.home.path().to_str().unwrap()));
+    drop(lock);
+    assert_eq!(appearance::reset(&paths).unwrap().appearance.revision, 2);
+}
+
+#[test]
+fn recovery_refusal_omits_a_boundary_it_cannot_verify() {
+    let d = Desktop::new();
+    appearance::reset(&d.paths()).unwrap();
+    let active = d.home.store().active_path();
+    std::fs::write(&active, b"invalid").unwrap();
+    let refusal = next(&mut d.shell(Request::ResetAppearance {}));
+    assert_eq!(refusal["ok"], false);
+    assert!(refusal["error"]["message"].is_string());
+    assert!(refusal["error"]["revision"].is_null());
+    assert_eq!(std::fs::read(active).unwrap(), b"invalid");
+}
+
+#[test]
 fn recovery_refresh_reports_the_saved_revision_even_when_the_lock_state_is_unchanged() {
     let d = Desktop::new();
     assert_eq!(next(&mut d.shell(Request::ResetAppearance {}))["revision"], 1);

@@ -129,6 +129,10 @@ no appearance files. The launcher refuses a damaged revision.
 Only the shell socket accepts `reset_appearance`, with no arguments.
 The launcher drops pending and displayed previews, then calls the
 [recovery action](../../libs/crowbar-actions/README.md#recover-a-readable-desktop).
+If publication fails, the error carries a message and the saved
+revision the launcher can still verify. A damaged record leaves the
+revision unknown. The shell can keep the local fallback through the
+reported revision while allowing the next save to take effect.
 The appearance watch and trial commands check the most recent reset
 number. An immediate status query or cancellation after a terminal
 reset cannot reuse an old preview while notification is pending.

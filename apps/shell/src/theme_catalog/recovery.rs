@@ -5,11 +5,9 @@ use crate::theme::{Appearance, Preferences, ThemeCatalog};
 use crowbar_theme::ThemeColors;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
 
-#[derive(Default, PartialEq, Eq)]
-enum Phase {
-    #[default]
-    Following,
-    Pending,
+enum Outcome {
+    Saved(u64),
+    Refused(u64),
     Unconfirmed,
 }
 
@@ -19,12 +17,12 @@ struct State {
     latest: u64,
     retired_through: Option<u64>,
     generation: u64,
-    phase: Phase,
+    pending: bool,
 }
 
 impl State {
     fn accepts(&self, revision: u64) -> bool {
-        self.phase != Phase::Pending && self.retired_through.is_none_or(|cutoff| revision > cutoff)
+        !self.pending && self.retired_through.is_none_or(|cutoff| revision > cutoff)
     }
 }
 
@@ -57,18 +55,15 @@ impl Recovery {
     pub(super) fn start_read(&self, revision: u64) -> Option<u64> {
         let mut state = self.state();
         state.latest = state.latest.max(revision);
-        (state.phase != Phase::Pending).then_some(state.generation)
+        (!state.pending).then_some(state.generation)
     }
 
     pub(super) fn start_transfer(&self, generation: u64, revision: u64) -> bool {
         let mut state = self.state();
-        state.latest = state.latest.max(revision);
-        if state.generation != generation {
-            if state.phase == Phase::Unconfirmed {
-                state.retired_through = state.retired_through.max(Some(revision));
-            }
+        if state.generation != generation && !state.pending {
             return false;
         }
+        state.latest = state.latest.max(revision);
         state.accepts(revision)
     }
 
@@ -93,35 +88,43 @@ impl Recovery {
 
     fn begin(&self) -> bool {
         let mut state = self.state();
-        if state.phase == Phase::Pending {
+        if state.pending {
             return false;
         }
         state.retired_through = Some(state.latest);
         state.generation = state.generation.wrapping_add(1);
-        state.phase = Phase::Pending;
+        state.pending = true;
         true
     }
 
-    fn finish(&self, revision: Option<u64>) {
-        let watch = if revision.is_none() {
-            self.state().watch.upgrade()
-        } else {
-            None
+    fn finish(&self, outcome: Outcome) {
+        let mut state = self.state();
+        let cutoff = match outcome {
+            Outcome::Saved(revision) => {
+                state.latest = state.latest.max(revision);
+                revision.checked_sub(1)
+            }
+            Outcome::Refused(revision) => {
+                state.latest = state.latest.max(revision);
+                Some(revision)
+            }
+            Outcome::Unconfirmed => Some(state.latest),
         };
+        state.retired_through = state.retired_through.max(cutoff);
+        state.pending = false;
+    }
+
+    fn unconfirmed(&self) {
+        let watch = self.state().watch.upgrade();
         let mut inbox = watch
             .as_ref()
             .map(|watch| watch.reader.lock().unwrap_or_else(PoisonError::into_inner));
-        let through = inbox.as_mut().map_or(0, |reader| reader.retire_pending());
-        let mut state = self.state();
-        state.latest = state.latest.max(through);
-        if let Some(confirmed) = revision {
-            state.latest = state.latest.max(confirmed);
-            state.retired_through = state.retired_through.max(confirmed.checked_sub(1));
-            state.phase = Phase::Following;
-        } else {
-            state.retired_through = Some(state.latest);
-            state.phase = Phase::Unconfirmed;
+        if let Some(reader) = &mut inbox {
+            let through = reader.retire_pending();
+            let mut state = self.state();
+            state.latest = state.latest.max(through);
         }
+        self.finish(Outcome::Unconfirmed);
     }
 
     pub(crate) fn request(&self, launcher: LauncherClient, locks: Option<LockReporter>) {
@@ -134,28 +137,31 @@ impl Recovery {
             .spawn(move || {
                 let defaults = crowbar_theme::ActiveTheme::fallback().colors;
                 let retry = recovery.frame(None, &defaults).is_err();
-                let revision = match launcher.reset_appearance() {
+                let outcome = match launcher.reset_appearance() {
                     Ok(saved) => {
                         if let Some(notice) = saved.notice {
                             log::warn!("Appearance recovery: {notice}");
                         }
-                        Some(saved.revision)
+                        Outcome::Saved(saved.revision)
                     }
                     Err(error) => {
-                        log::warn!("Could not confirm appearance recovery: {error}");
-                        None
+                        log::warn!("Could not confirm appearance recovery: {}", error.message);
+                        error.revision.map_or(Outcome::Unconfirmed, Outcome::Refused)
                     }
                 };
                 if retry && let Err(error) = recovery.frame(None, &defaults) {
                     log::warn!("Restoring compositor colors: {error}");
                 }
-                recovery.finish(revision);
+                match outcome {
+                    Outcome::Unconfirmed => recovery.unconfirmed(),
+                    known => recovery.finish(known),
+                }
                 if let Some(locks) = locks {
                     locks.refresh();
                 }
             });
         if let Err(error) = worker {
-            self.finish(None);
+            self.finish(Outcome::Unconfirmed);
             log::warn!("Could not start appearance recovery: {error}");
         }
     }
@@ -196,7 +202,7 @@ mod tests {
             assert!(gate.begin());
             assert!(gate.start_read(6).is_none());
             assert!(gate.start_read(5).is_none());
-            gate.finish(confirmation);
+            gate.finish(confirmation.map_or(Outcome::Unconfirmed, Outcome::Saved));
             let generation = gate.start_read(6).unwrap();
             assert_eq!(gate.start_transfer(generation, 6), confirmation.is_some());
             assert_eq!(gate.accepts(6), confirmation.is_some());
@@ -207,11 +213,31 @@ mod tests {
     }
 
     #[test]
+    fn recovery_refusal_keeps_the_reported_boundary_when_a_later_save_races_the_reply() {
+        for during_reset in [true, false] {
+            let gate = Recovery::default();
+            assert!(gate.accepts(5));
+            let old = gate.start_read(5).unwrap();
+            assert!(gate.begin());
+            if during_reset {
+                assert!(!gate.start_transfer(old, 7));
+                assert_eq!(gate.start_read(7), None);
+            }
+            gate.finish(Outcome::Refused(6));
+            assert!(!gate.start_transfer(old, 7));
+            assert!(!gate.accepts(6));
+            let current = gate.start_read(7).unwrap();
+            assert!(gate.start_transfer(current, 7));
+            assert!(gate.accepts(7));
+        }
+    }
+
+    #[test]
     fn recovery_at_exhaustion_keeps_the_local_fallback() {
         let gate = Recovery::default();
         assert!(gate.accepts(u64::MAX));
         assert!(gate.begin());
-        gate.finish(None);
+        gate.finish(Outcome::Unconfirmed);
         assert!(!gate.accepts(u64::MAX));
     }
 
@@ -220,10 +246,10 @@ mod tests {
         let gate = Recovery::default();
         assert!(gate.accepts(7));
         assert!(gate.begin());
-        gate.finish(Some(10));
+        gate.finish(Outcome::Saved(10));
         assert!(!gate.accepts(9));
         assert!(gate.begin());
-        gate.finish(None);
+        gate.finish(Outcome::Unconfirmed);
         assert!(!gate.accepts(9));
         assert!(!gate.accepts(10));
         assert!(gate.accepts(11));
@@ -236,11 +262,11 @@ mod tests {
         assert!(gate.begin());
         assert!(!gate.begin());
         assert!(!gate.accepts(8));
-        gate.finish(None);
+        gate.finish(Outcome::Unconfirmed);
         assert!(!gate.accepts(7));
         assert!(gate.accepts(8));
         assert!(gate.begin());
-        gate.finish(Some(10));
+        gate.finish(Outcome::Saved(10));
         assert!(!gate.accepts(9));
         assert!(gate.accepts(10));
         assert!(gate.accepts(11));
