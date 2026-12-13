@@ -14,8 +14,8 @@ use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::store::{
     ActPatch, CommitThreadMove, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate, QueuedRecord,
-    SameSessionTarget, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadMeta, ThreadMoveRecord,
-    ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
+    ReviewResult, ReviewReturn, SameSessionTarget, Store, SubagentActPatch, SubagentPatch, SubagentRecord, ThreadMeta,
+    ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, QueuedState, RequestState, ReviewReceipt, ReviewRequest, SubagentState, TaskHistory,
@@ -342,6 +342,14 @@ impl<'a> Recorded<'a> {
         self.turns.session_reset_pending(thread_id)
     }
 
+    pub(super) fn review_results(&self, target: &ReviewReturn) -> Result<Vec<ReviewResult>, String> {
+        self.store.review_results(target)
+    }
+
+    pub(super) fn return_waits_for_work(&self, parent: &str) -> bool {
+        self.turns.has_live_session_work(parent) || self.journal.task_waits_for_writes(parent)
+    }
+
     pub(super) fn prior_review(&self, request: &ReviewRequest) -> Result<Option<(ReviewReceipt, bool)>, String> {
         self.store.prior_review(request)
     }
@@ -533,7 +541,25 @@ impl<'a> Recorder<'a> {
     }
 
     pub(super) fn stop_tasks(&mut self, thread: Option<&str>, turn: Option<u64>) -> Result<(), String> {
-        self.store.stop_tasks(thread, turn)
+        self.store.stop_tasks(thread, turn)?;
+        self.journal.forget_returns(thread, turn);
+        Ok(())
+    }
+
+    pub(super) fn take_returns(&mut self) -> Vec<ReviewReturn> {
+        self.journal.take_returns()
+    }
+
+    pub(super) fn keep_return(&mut self, target: ReviewReturn, retry: bool) {
+        self.journal.keep_return(target, retry);
+    }
+
+    pub(super) fn hold_review(&mut self, target: &ReviewReturn) -> Result<(), String> {
+        self.store.hold_review(target)
+    }
+
+    pub(super) fn result_turn_begun(&mut self, target: &ReviewReturn, message: &str, now: i64) -> Result<u64, String> {
+        self.store.begin_result_turn(target, message, now)
     }
 
     pub(super) fn finish_tasks(&mut self, buffered: impl Fn(&str) -> bool, log: &mut Log) -> Vec<Broadcast> {
@@ -547,7 +573,11 @@ impl<'a> Recorder<'a> {
                 continue;
             }
             match self.store.finish_task(&thread, turn, unix_now()) {
-                Ok(Some(assignment)) => {
+                Ok(Some(finished)) => {
+                    if let Some(ready) = finished.ready {
+                        self.journal.keep_return(ready, false);
+                    }
+                    let assignment = finished.assignment;
                     self.turns.remember_parent(&thread, Some(&assignment));
                     events.push(task_event(assignment.0, assignment.1));
                 }
@@ -749,7 +779,11 @@ impl<'a> Recorder<'a> {
 
     /// Archives a thread, or brings it back.
     pub(super) fn archive(&mut self, thread_id: &str, archived: bool) -> Result<(), String> {
-        self.store.archive_thread(thread_id, archived)
+        self.store.archive_thread(thread_id, archived)?;
+        if archived {
+            self.journal.forget_returns(Some(thread_id), None);
+        }
+        Ok(())
     }
 
     /// Notes that a harness deleted one of a thread's sessions on `instance_id`.
@@ -769,6 +803,7 @@ impl<'a> Recorder<'a> {
     pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Option<Broadcast>, String> {
         let assignment = self.store.task_for_child(thread_id)?;
         self.store.delete_thread(thread_id, unix_now())?;
+        self.journal.forget_returns(Some(thread_id), None);
         self.turns.remember_parent(thread_id, None);
         self.turns.forget_subagent_thread(thread_id);
         self.turns.lift_held_stop(thread_id);

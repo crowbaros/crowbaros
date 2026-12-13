@@ -6,6 +6,27 @@ use crowbar_protocol::lever::{
     TurnOrigin, TurnState,
 };
 
+pub(crate) struct FinishedTask {
+    pub assignment: (String, TaskSummary),
+    pub ready: Option<ReviewReturn>,
+}
+
+pub(crate) struct ReviewReturn {
+    pub parent: String,
+    pub turn: u64,
+    pub group: String,
+    pub cwd: String,
+    pub instance: Option<String>,
+}
+
+#[derive(serde::Serialize)]
+pub(crate) struct ReviewResult {
+    #[serde(flatten)]
+    pub task: TaskSummary,
+    pub answer: Option<String>,
+    pub truncated: bool,
+}
+
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
     pub parent: Option<TaskParent>,

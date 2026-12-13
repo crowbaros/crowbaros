@@ -197,12 +197,7 @@ impl Store {
             .map_err(|e| format!("could not check the turn's task: {e}"))
     }
 
-    pub(crate) fn finish_task(
-        &self,
-        thread: &str,
-        turn: u64,
-        now: i64,
-    ) -> Result<Option<(String, TaskSummary)>, String> {
+    pub(crate) fn finish_task(&self, thread: &str, turn: u64, now: i64) -> Result<Option<FinishedTask>, String> {
         self.all_or_none("save the task outcome", || {
             let count = self
                 .conn
@@ -221,7 +216,9 @@ impl Store {
                 }
                 return Ok(None);
             }
-            self.task_for_child(thread)
+            let assignment = self.task_for_child(thread)?.ok_or("The finished task has no parent.")?;
+            let ready = self.finish_review_group(&assignment.0, &assignment.1)?;
+            Ok(Some(FinishedTask { assignment, ready }))
         })
     }
 

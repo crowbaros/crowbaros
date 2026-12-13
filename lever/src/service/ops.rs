@@ -18,7 +18,7 @@ use crate::handoff;
 use crate::harness::REVIEW_ACCESS;
 use crate::harness::{HarnessConfig, ModelCatalog, ReviewSession, SessionHistory};
 use crate::log::Log;
-use crate::store::{HandoffKind, NewThread, ThreadMeta, ThreadRecord, WaitRecord};
+use crate::store::{HandoffKind, NewThread, ReviewReturn, ThreadMeta, ThreadRecord, WaitRecord};
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
@@ -33,6 +33,7 @@ enum SendOrigin<'a> {
     Client(SendClient),
     Queued { from_surface: bool },
     Wait(&'a WaitRecord),
+    TaskResult(&'a ReviewReturn),
     Review,
 }
 
@@ -41,7 +42,7 @@ impl SendOrigin<'_> {
         match self {
             Self::Client(client) => client.from_surface,
             Self::Queued { from_surface } => from_surface,
-            Self::Wait(_) | Self::Review => false,
+            Self::Wait(_) | Self::TaskResult(_) | Self::Review => false,
         }
     }
 
@@ -489,6 +490,46 @@ impl Service {
                 thread_id: thread_id.clone(),
                 message: queued_event(&thread_id, behind, &sent),
             });
+            broadcasts.extend(outcome.broadcasts);
+        }
+        broadcasts
+    }
+
+    pub(super) fn return_reviews(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        for target in self.record().take_returns() {
+            let parent = &target.parent;
+            if self.recorded().return_waits_for_work(parent)
+                || self.thread_harness(parent).is_some_and(|h| h.has_pending_events())
+                || !self.ready_for_machine_turn(parent)
+            {
+                self.record().keep_return(target, false);
+                continue;
+            }
+            let text = match self.review_return_text(&target) {
+                Ok(Some(text)) => text,
+                Ok(None) => {
+                    if let Err(err) = self.record().hold_review(&target) {
+                        store_failed(log, &err);
+                        self.record().keep_return(target, true);
+                    }
+                    continue;
+                }
+                Err(err) => {
+                    store_failed(log, &err);
+                    self.record().keep_return(target, true);
+                    continue;
+                }
+            };
+            let outcome = match SendRequest::to_thread(parent, &text) {
+                Ok(request) => self.send_message(SendOrigin::TaskResult(&target), &request, None, None, log),
+                Err(outcome) => outcome,
+            };
+            let reply = outcome.reply.as_ref();
+            if reply.and_then(ReplyFrame::sent_turn).is_none() {
+                let retry = matches!(reply.and_then(ReplyFrame::refusal_code), Some(ErrorCode::StorageError));
+                self.record().keep_return(target, retry);
+            }
             broadcasts.extend(outcome.broadcasts);
         }
         broadcasts
@@ -1835,6 +1876,9 @@ impl Service {
             .flatten();
         let written = match prepared.origin {
             SendOrigin::Wait(wait) => self.record().wait_turn_begun(wait, &request.text, prepared.started_at),
+            SendOrigin::TaskResult(group) => self
+                .record()
+                .result_turn_begun(group, &request.text, prepared.started_at),
             _ => self.record().turn_begun(
                 &target.thread_id,
                 thread,
@@ -2115,7 +2159,7 @@ impl Service {
                 turn,
                 text: request.text.clone(),
                 context: None,
-                origin: None,
+                origin: matches!(origin, SendOrigin::TaskResult(_)).then_some(TurnOrigin::TaskResult),
                 images: files.images.clone(),
                 documents: files.documents.clone(),
             }
@@ -2134,7 +2178,7 @@ impl Service {
         if target.effort_changed {
             broadcasts.extend(self.save_effort(&target.thread_id, target.desired_effort.as_deref(), log));
         }
-        if !matches!(origin, SendOrigin::Review) {
+        if !matches!(origin, SendOrigin::Review | SendOrigin::TaskResult(_)) {
             self.remember_send_pick(&target, request, log);
         }
         broadcasts.push(Broadcast {
