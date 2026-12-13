@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod fold;
+mod index;
 
 use super::{
     Frame, Painter,
@@ -14,6 +15,7 @@ const HEIGHT: usize = 1800;
 pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
         "fold.webp" => Some(fold::paint),
+        "index.webp" => Some(index::paint),
         _ => None,
     }
 }

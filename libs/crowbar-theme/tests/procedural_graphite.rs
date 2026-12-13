@@ -42,3 +42,16 @@ fn graphite_fold_keeps_the_bright_crease_and_brushed_metal() {
         assert!(other != draw("fold.webp", 320, 180));
     }
 }
+
+#[test]
+fn index_sets_the_ice_inlay_into_the_dial() {
+    check_study(
+        "index.webp",
+        &[
+            (56, 28, [30, 34, 39]),
+            (160, 87, [36, 41, 45]),
+            (169, 70, [72, 214, 231]),
+            (160, 116, [74, 80, 85]),
+        ],
+    );
+}
