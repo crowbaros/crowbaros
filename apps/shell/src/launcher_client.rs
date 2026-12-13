@@ -341,6 +341,17 @@ impl LauncherClient {
         .map(|saved| saved.notice)
     }
 
+    pub(crate) fn follow_theme_wallpaper(&self, id: &str, revision: &str) -> Result<Option<String>> {
+        self.theme_applied(
+            &Request::FollowThemeWallpaper {
+                id: id.to_owned(),
+                wallpaper_revision: revision.to_owned(),
+            },
+            Some(id),
+        )
+        .map(|saved| saved.notice)
+    }
+
     /// Cycles to the next background of the active theme.
     pub(crate) fn cycle_background(&self) -> Result<Option<String>> {
         self.theme_applied(&Request::CycleBackground {}, None)

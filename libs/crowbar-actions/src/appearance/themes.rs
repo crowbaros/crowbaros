@@ -61,8 +61,7 @@ pub fn load_identity(paths: &AppearancePaths) -> Result<AppearanceIdentity, Acti
     paths.theme_store().load_identity().map_err(revision::store_error)
 }
 
-/// Apply a catalog entry with its chosen background, retaining the current
-/// choice for the same theme when possible and otherwise taking its first.
+/// Apply a catalog design. Without an explicit background, keep a pin or recall this design's own picture.
 pub fn apply_theme(
     paths: &AppearancePaths,
     id: &str,
@@ -92,11 +91,16 @@ pub fn set_background(paths: &AppearancePaths, background: &str) -> Result<SaveR
 
 /// Change only the picture, provided the switcher still shows the current design.
 pub fn set_background_for(paths: &AppearancePaths, id: &str, background: &str) -> Result<SaveResult, AppearanceError> {
-    let choice = PreparedTheme::stage(paths, None, Some(background))?;
-    if choice.theme.id != id {
-        return Err(ActionError::conflict("The active design changed. Choose its wallpaper again.").into());
+    let (expected, _) = load_for_edit(paths)?;
+    if expected.choice().wallpaper_pinned() {
+        return Err(ActionError::conflict("Choose Follow theme wallpaper before replacing the pinned picture.").into());
     }
-    choice.commit(paths)
+    let store = paths.theme_store();
+    let theme = store
+        .get_theme(id)
+        .filter(|design| expected.choice().matches_theme(design))
+        .ok_or_else(|| ActionError::conflict("The active design changed. Choose its wallpaper again."))?;
+    PreparedTheme::prepare(&store, expected, theme, Some(background), Selection::Wallpaper)?.commit(paths)
 }
 
 /// Release a personal picture and restore the saved design's own background.

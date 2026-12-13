@@ -32,7 +32,7 @@ The [theme library](../../libs/crowbar-theme/README.md) and
 [shipped catalog](../../base/desktop/themes/) include the full [Nullkeel family](nullkeel.md) and Warm Paper.
 The top-bar palette button offers [44 choices in 16 families](collection.md#offline-installation)
 without a network, including seven other originals and eight community families.
-Choose **Ember** to apply its dark palette and Open Vein together.
+On a new account, choose **Ember** for its dark palette and Open Vein.
 [Theme Studio](../../apps/theme-studio/README.md) extracts colors from
 an image and saves a theme. The [shell](../../apps/shell/README.md) and
 [appearance actions](../../libs/crowbar-actions/README.md#themes-and-backgrounds)
@@ -50,6 +50,12 @@ Nullkeel Dark and Signal Feather. From the first save, every reader uses the
 [same published revision](architecture.md#storage-and-first-save).
 The shell, native apps, Settings and portal [subscribe to changes](architecture.md#apply-preview-and-recovery).
 They wait for an event while the desktop is still.
+
+Use **Ctrl+Shift+W** in [Viewer](../../apps/viewer/README.md),
+[Files](../../apps/files/README.md) or Studio Settings to pin a personal
+picture across themes. **Follow theme wallpaper** (**Ctrl+Alt+W**)
+returns to that design's last background. The [wallpaper commands](../../libs/crowbar-actions/README.md#personal-pictures)
+work from a terminal too.
 
 Use [`crowbar appearance history`](../../libs/crowbar-actions/README.md#history-and-undo)
 to find a saved change. `crowbar theme undo` reverses the latest edit.

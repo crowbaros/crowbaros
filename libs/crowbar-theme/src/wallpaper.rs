@@ -38,11 +38,15 @@ pub struct Status {
 
 impl Status {
     pub fn pinned(self) -> bool {
-        matches!(self.origin, Some(Origin::Personal | Origin::Ambiguous))
+        self.origin.is_some_and(Origin::pinned)
     }
 }
 
 impl Origin {
+    pub fn pinned(self) -> bool {
+        matches!(self, Self::Personal | Self::Ambiguous)
+    }
+
     fn is_ambiguous(&self) -> bool {
         *self == Self::Ambiguous
     }

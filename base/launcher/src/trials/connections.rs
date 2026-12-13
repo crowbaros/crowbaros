@@ -542,6 +542,47 @@ fn recovery_refresh_reports_the_saved_revision_even_when_the_lock_state_is_uncha
 }
 
 #[test]
+fn a_stale_switcher_cannot_replace_a_new_pin_or_release_another_picture() {
+    let d = Desktop::new();
+    let paths = d.paths();
+    let choose = |name: &str| {
+        next(&mut d.shell_line(serde_json::json!({
+            "op":"set_background","id":"harbor","background":name
+        })))
+    };
+    let follow = |id: &str, revision: &str| {
+        next(&mut d.shell_line(serde_json::json!({
+            "op":"follow_theme_wallpaper","id":id,"wallpaper_revision":revision
+        })))
+    };
+    let pin = |red| {
+        let (expected, _) = appearance::load_for_edit(&paths).unwrap();
+        appearance::set_personal_wallpaper(&paths, &expected, 1, 1, &[red, 21, 73, 255]).unwrap();
+        appearance::get(&paths).unwrap()
+    };
+    appearance::apply_theme_result(&paths, "harbor", Some("west.png")).unwrap();
+    let first = pin(23);
+    assert_eq!(choose("east.png")["ok"], false);
+    assert_eq!(next(&mut d.shell(Request::CycleBackground {}))["ok"], false);
+    assert_eq!(appearance::get(&paths).unwrap(), first);
+    let second = pin(28);
+    assert_eq!(
+        follow("harbor", first.wallpaper_revision.as_deref().unwrap())["ok"],
+        false
+    );
+    let shown = second.wallpaper_revision.as_deref().unwrap();
+    assert_eq!(follow("nord", shown)["ok"], false);
+    assert_eq!(appearance::get(&paths).unwrap(), second);
+    assert_eq!(follow("harbor", shown)["revision"], second.revision + 1);
+    let restored = appearance::get(&paths).unwrap();
+    assert_eq!(restored.selected_background.as_deref(), Some("west.png"));
+    assert!(!restored.wallpaper_pinned);
+    assert_eq!(follow("harbor", shown)["ok"], false);
+    assert_eq!(appearance::get(&paths).unwrap(), restored);
+    assert_eq!(choose("east.png")["revision"], restored.revision + 1);
+}
+
+#[test]
 fn recovery_rechecks_the_design_before_a_named_shell_background_edit() {
     let d = Desktop::new();
     let store = d.home.store();

@@ -20,7 +20,8 @@ changed together. A single save checks the previewed image digest when
 available and publishes the selection in one revision. An explicit preset
 can keep separate pixels. Choosing a wallpaper replaces those pixels.
 [Catalog apply](../../libs/crowbar-actions/src/appearance/themes.rs) and
-[Viewer](../../apps/viewer/src/wallpaper.rs) use the same lock as Settings.
+[Viewer](../../apps/viewer/src/wallpaper.rs) use the same lock as Settings
+and [Files](../../apps/files/src/controller/wallpaper.rs).
 An [edit revision](../../libs/crowbar-actions/src/appearance/revision.rs)
 includes the catalog ID, origin, name, tone and palette of the selected design,
 the selected background and the displayed picture. A change between two
@@ -32,6 +33,21 @@ cover disjoint edits, overlapping fields and damaged artwork. The
 [revision tests](../../libs/crowbar-theme/tests/revisions.rs) exercise
 the first save, interruptions, concurrent readers and writers, restarts,
 damaged revisions and retention.
+
+## Pinned pictures
+
+A [personal picture](../../libs/crowbar-actions/src/appearance/pictures.rs)
+saves normalized pixels without a source path. Unverified pixels have
+the same protection. The selected theme background stays underneath
+the pin. A theme change or a preview without an explicit background
+keeps those pixels. An automatic cycle cannot release the pin.
+
+When a design leaves the desktop, the record [remembers](../../libs/crowbar-theme/src/store/revisions/remembered.rs)
+its background by filename and design digest. It holds the 128 most
+recent other designs independently of history retention. A returning
+design can use that file if it still lists it. Follow theme wallpaper
+checks the pinned picture and saved design before publication. A missing
+or damaged theme picture leaves the pin in place.
 
 ## Wallpaper on each display
 
@@ -171,7 +187,9 @@ configuration directory is absent, rearms after a directory moves and
 requests a fresh snapshot after overflow. The [shared worker](../../libs/crowbar-fs/src/dir_watcher/snapshot.rs)
 waits without an idle timer and groups changes over 60 ms. The
 [native UI](../../libs/crowbar-ui/src/theme.rs) keeps the latest pending
-choice for the app's views. The portal announces a change only when
+choice for the app's views. A separate channel on the same subscription
+reports saved picture changes even while a preview supplies the colors.
+The portal announces a change only when
 the effective color scheme changes.
 
 Studio Settings subscribes to the saved choice and catalog before loading
@@ -266,7 +284,10 @@ The launcher checks the saved design against the catalog, including
 its origin and unmasked palette. The switcher marks a design and
 offers its background controls only on a match. Choosing a picture
 rechecks the design without applying a theme, even if a personal copy
-appears between opening the switcher and choosing the picture.
+appears between opening the switcher and choosing the picture. A pin
+replaces these controls with Follow theme wallpaper. That request names
+the active theme ID and displayed pixel revision. A newer pinned picture
+survives a stale request.
 
 When a reset fails, the launcher reports the saved revision it can
 verify at refusal. The shell keeps the embedded appearance through that
@@ -300,6 +321,9 @@ bundle and `theme apply ID [BACKGROUND]` chooses a catalog design.
 drops it and `theme apply ID --trial TRIAL_ID` keeps that exact selection.
 `appearance get` includes the caller's trial when one is active.
 `wallpaper set BACKGROUND` and `wallpaper next` use the active design.
+`wallpaper pin PATH` pins a local picture. `wallpaper follow` releases it.
+An explicit wallpaper selection also releases it. `appearance get`
+reports `wallpaper_pinned` independently of history pins.
 The `appearance sync` action retries app settings for the latest save.
 `appearance history` lists local changes and `appearance pin` retains one.
 `appearance restore` brings back a saved choice and `theme undo` reverses one edit.
@@ -319,7 +343,8 @@ Update the command, generated catalog and readers together.
 | `theme list`, `theme validate` | Catalog filters or local bundle | IDs, variants, favorites and coverage, or validation findings |
 | `theme preview`, `theme cancel` | Selection or trial ID | Trial ID, sequence and base revision, or restored current revision |
 | `theme apply`, `theme random` | ID and variant, trial ID, or favorites filter | Actual chosen ID, revision and integration results |
-| `wallpaper set`, `wallpaper next` | Local image or theme background, optional display | Source, pin state and effective background |
+| `wallpaper set`, `wallpaper next` | Named theme background or no arguments | Source, pin state and effective background |
+| `wallpaper pin`, `wallpaper follow` | Local image path or no arguments | Pinned picture or restored theme background |
 | `appearance history`, `appearance pin` | Older-page cursor or retained revision and optional removal | Local changes or the resulting pin state |
 | `theme undo`, `appearance restore` | Last change or retained entry and optional expected revision | Restored fields, conflicts, saved choice and any app updates |
 | `appearance reset` | Recovery request | Safe appearance and paused rules |

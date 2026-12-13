@@ -222,11 +222,11 @@ historical behavior evidence, not a current Fedora workflow.
   a display keeps its layer. A mode change updates the layer's size in device
   pixels, while Fulcrum configures its logical size. A disconnected display
   leaves no layer behind.
-- Viewer can save a custom wallpaper in the person's appearance directory.
-  The shell fetches bounded, already-decoded pixels through the launcher
-  when the picture header changes. Studio Mode keeps its neutral
-  background. Choosing and saving a built-in wallpaper in Studio Settings
-  restores that wallpaper. Changing only the theme preserves the custom image.
+- A personal picture pinned from Viewer, Files, Studio Settings or the
+  terminal stays across themes. The shell fetches bounded, already-decoded
+  pixels through the launcher when the picture header changes. Studio Mode
+  keeps its neutral background. The shell keeps the pin visible even if
+  the pixels fail to arrive.
 - The theme switcher marks bundled artwork when the displayed pixels match
   the revision saved for that background. For a built-in wallpaper it checks
   which entries the launcher identified as the shell's own artwork. Personal
@@ -921,6 +921,10 @@ launcher as the person, without granting the shell access to their home.
 The active mark and background controls require a matching catalog
 design. A personal copy of Dark stays available as a separate choice
 after recovery. A background button can change only the picture.
+With a personal or unverified picture pinned, **Follow theme wallpaper**
+takes the place of the background buttons. It returns to the theme's own
+picture. The launcher checks the displayed theme ID and picture revision
+before releasing the pin.
 
 Scroll to **Ember** for the dark palette and Open Vein, or **Ember
 Daylight** for Ash Isle. The choice takes effect without a separate Save.

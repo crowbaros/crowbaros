@@ -113,6 +113,21 @@ and its `personal_theme` flag before using an installed path. A personal
 copy can share an ID with an installed theme. Applying the built-in
 explicitly still selects its embedded palette.
 
+### Pictures across themes
+
+A personal picture or an image with an unverified origin stays pinned
+over the theme's own background. The active record keeps its selected
+filename alongside the pinned pixels. [Follow theme wallpaper](../crowbar-actions/README.md#personal-pictures)
+uses that name to restore the theme's picture. Saving a pin requires
+no reference to the original photo's path.
+
+The [remembered backgrounds](src/store/revisions/remembered.rs) in each
+record hold up to 128 other designs, most recently used first. Each
+entry pairs a digest of the design's ID, origin, name, tone and palette
+with a filename. A returning design must still list that name. This
+list survives the local history limit. A remembered filename keeps
+no extra pixels and grants no access to the original image.
+
 ### Local history
 
 [`ThemeStore::appearance_history`](src/store/revisions/history.rs) follows

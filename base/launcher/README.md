@@ -137,9 +137,9 @@ The appearance watch and trial commands check the most recent reset
 number. An immediate status query or cancellation after a terminal
 reset cannot reuse an old preview while notification is pending.
 
-Successful `apply_theme`, `set_background`, `cycle_background` and
-`reset_appearance` replies include the `theme_id` and `revision` that
-request committed. If writing app
+Successful `apply_theme`, `set_background`, `cycle_background`,
+`follow_theme_wallpaper` and `reset_appearance` replies include the
+`theme_id` and `revision` that request committed. If writing app
 configuration fails after the choice commits, the successful reply
 includes a short `notice` naming the app to check. Replies omit the person's file paths.
 
@@ -149,7 +149,11 @@ matches the active design, including its origin and colors under Studio
 Mode. A personal copy with the same ID cannot supply the recovered
 desktop's wallpaper controls. A `set_background` request names the
 design and file. The action rechecks the current design before saving
-the picture. Only `apply_theme` selects a different catalog design.
+the picture. A stale button cannot replace a pinned photo. While pinned,
+`cycle_background` also refuses to replace it. `follow_theme_wallpaper`
+checks the current design ID and pinned pixel revision before restoring
+the theme's own background. Only `apply_theme` selects a different
+catalog design.
 
 The optional `shipped_backgrounds`
 lists the active theme's background names that resolve to the artwork the
@@ -159,8 +163,9 @@ choices unmarked.
 The `wallpaper` field gives the picture revision, dimensions and origin
 when recorded. It is null for built-in artwork. The shell uses
 `wallpaper_data` to fetch pixels for that revision.
-Viewer marks personal pictures and catalog apply marks bundled
-backgrounds. An unmarked image has no `origin` in either reply.
+Viewer, Files, Settings and the command mark personal pictures. Catalog
+artwork is marked as bundled. An unmarked picture has no `origin` in
+either reply and stays pinned until released.
 These requests retain the shell-only peer check. The launcher
 opens the fixed configuration directory without following symlinks, requires
 a regular file owned by the person with one link, and validates dimensions

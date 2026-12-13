@@ -21,6 +21,13 @@ frame. Every view uses the same subscription through `watch_user_theme`,
 `watch_user_palette` or `watch_component_theme`. A view that opens later
 starts from the current snapshot.
 
+`watch_user_wallpaper` uses the same store subscription. It reports the
+saved revision and picture origin independently of palette changes,
+including while another theme is on trial. `wallpaper_label` gives
+Viewer, Files and Settings the same description of a pin. A picture
+with no verified origin stays pinned. If the record cannot be read,
+the source is unavailable.
+
 The [store watcher](../crowbar-theme/src/store/watch.rs) waits on filesystem
 notifications and reads changes on a worker. A busy app keeps only the
 newest pending theme. GPUI updates the views that are still open, including
