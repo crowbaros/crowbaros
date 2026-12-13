@@ -224,6 +224,8 @@ const COVERED_SURFACES: &[ParityRule] = &[
                     "ThemeStore::appearance_directory",
                     "lock_appearance(",
                     "ThemeStore::lock_appearance",
+                    "stage_personalization(",
+                    "AppearanceLock::stage_personalization",
                     "ACTIVE_FILE_NAME",
                     "APPEARANCE_DIRECTORY",
                     "APPEARANCE_LOCK",
@@ -2376,6 +2378,10 @@ pub fn real_code(given: &str) -> &str {
             (
                 "pub fn rogue(store: &ThemeStore) { let _ = store.lock_appearance(); }\n",
                 "lock_appearance(",
+            ),
+            (
+                "pub fn rogue(writer: &mut AppearanceLock) { let _ = writer.stage_personalization(base, draft); }\n",
+                "stage_personalization(",
             ),
             (
                 "pub fn rogue(store: &ThemeStore) { let _ = std::fs::remove_dir_all(store.appearance_directory()); }\n",
