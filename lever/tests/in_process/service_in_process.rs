@@ -15870,7 +15870,7 @@ fn task_outcomes_reach_the_parent_once_without_the_childs_text() {
         assert_eq!(saved["state"], state, "{saved}");
         assert_eq!(saved["child"], json!({"thread":thread,"turn":1}));
         assert!(saved["ended"].is_number());
-        assert_eq!(events, [saved.clone()]);
+        assert_eq!(events, std::slice::from_ref(&saved));
         assert!(task_events(&mut svc, &mut log).is_empty());
         if state == "failed" {
             let sent = svc
