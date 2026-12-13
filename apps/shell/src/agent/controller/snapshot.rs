@@ -10,6 +10,7 @@ use crate::agent::types::ListSnapshot;
 #[derive(Clone, Debug)]
 pub(crate) struct AgentRenderSnapshot {
     pub(crate) state: AgentState,
+    pub(crate) review_parent: Option<std::sync::Arc<AgentState>>,
     pub(crate) draft: String,
     pub(crate) staged_quotes: Vec<StagedQuote>,
     /// How many staged quotes the person just removed and can put back.
@@ -77,6 +78,7 @@ impl AgentController {
         let pending_ask = self.asks.pending_ask_snapshot(&self.state, pending_question.as_ref());
         AgentRenderSnapshot {
             state: self.state.clone(),
+            review_parent: self.in_hand.review.parent(&self.state),
             draft: self.composer.current_draft.clone(),
             staged_quotes: self.composer.current_quotes(&self.state),
             removed_quotes: self.composer.removed_quotes(&self.state),

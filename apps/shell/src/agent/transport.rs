@@ -154,6 +154,7 @@ pub(super) fn start_with_stream_clone(
             let op = match &cmd {
                 AgentCommand::Select { .. } => "resume",
                 AgentCommand::EarlierTurns { .. } => "read-turns",
+                AgentCommand::ReviewParent { .. } => "review-parent",
                 AgentCommand::Lifecycle { .. } => "lifecycle",
                 AgentCommand::Rename { .. } => "rename",
                 AgentCommand::RegenerateTitle { .. } => "regenerate-title",
@@ -184,6 +185,7 @@ pub(super) fn start_with_stream_clone(
             };
             let request = match cmd {
                 AgentCommand::EarlierTurns { thread, before } => ClientRequest::ReadTurns { thread, before },
+                AgentCommand::ReviewParent { thread } => ClientRequest::ReviewParent { thread },
                 AgentCommand::Select { thread: None } => continue,
                 AgentCommand::Select { thread: Some(thread) } => ClientRequest::Resume { thread },
                 AgentCommand::Lifecycle { thread, delete } => {
@@ -459,11 +461,13 @@ pub(super) fn start_with_stream_clone(
                                         skipped_resume = None;
                                     }
                                     AgentEvent::Resumed(r) => {
-                                        skipped_resume = None;
-                                        if let Ok(mut guard) = active_thread.lock() {
-                                            *guard = Some(r.thread.clone());
+                                        if active_thread
+                                            .lock()
+                                            .is_ok_and(|active| active.as_deref() != Some(&r.thread))
+                                        {
+                                            continue;
                                         }
-                                        save_active_thread(state_path.as_deref(), Some(r.thread.as_str()));
+                                        skipped_resume = None;
                                     }
                                     AgentEvent::Error {
                                         code: ErrorCode::Working,

@@ -7,6 +7,7 @@ use crate::agent::types::{AgentCommand, AgentEvent, ThreadSummary};
 
 #[derive(Debug)]
 pub(super) struct ThreadsInHand {
+    pub(super) review: super::review::Review,
     confirm_delete: bool,
     /// The thread the delete question is about, when it was asked from a
     /// row of the list and not of the thread in front.
@@ -28,6 +29,7 @@ pub(super) struct ThreadsInHand {
 impl ThreadsInHand {
     pub(super) fn new() -> Self {
         Self {
+            review: Default::default(),
             confirm_delete: false,
             delete_target: None,
             copying: HashSet::new(),
@@ -121,6 +123,7 @@ impl ThreadsInHand {
     }
 
     pub(super) fn leave_thread(&mut self) {
+        self.review.clear();
         self.kept_unread = None;
         self.confirm_delete = false;
         self.delete_target = None;

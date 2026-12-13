@@ -44,13 +44,16 @@ impl AgentController {
         let is_lifecycle = matches!(event, AgentEvent::Lifecycle { .. });
         let is_project_made = matches!(event, AgentEvent::ProjectMade { .. });
         let is_error = matches!(event, AgentEvent::Error { .. });
+        let review_changed = self.in_hand.review.update(&self.state, &event, &mut effects);
         self.in_hand.on_event(&event, &mut effects);
         let (error_code, error_request) = match &event {
             AgentEvent::Error { code, request, .. } => (Some(code.clone()), request.clone()),
             _ => (None, None),
         };
         let resolved_share_request = match &event {
-            AgentEvent::ShareRequest { request, .. } if request.state != RequestState::Waiting => {
+            AgentEvent::ShareRequest { thread, request, .. }
+                if self.state.thread() == Some(thread) && request.state != RequestState::Waiting =>
+            {
                 Some((request.id.clone(), request.state == RequestState::Withdrawn))
             }
             _ => None,
@@ -123,7 +126,7 @@ impl AgentController {
             effects.push(AgentEffect::NotifyMarkOverlay);
         }
 
-        let mut notify_drawer = false;
+        let mut notify_drawer = review_changed;
         if self.drawer_up {
             if (self.state.list_view() || self.state.thread().is_none()) && self.project.close() {
                 notify_drawer = true;

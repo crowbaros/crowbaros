@@ -8265,3 +8265,75 @@ fn review_questions_with_the_same_id_keep_their_own_answers_and_drafts() {
     open(&mut ctrl, "second");
     assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Second answer");
 }
+
+fn review_parent_reply(child: &str, parent: &str) -> AgentEvent {
+    super::wire::parse_agent_event(&serde_json::json!({
+        "reply":"review-parent","thread":child,"parent":{"thread":parent,"working":true,"title":"Parent",
+        "turns":[{"turn":1,"state":"working","message":"Parent question","answer":"Here",
+        "tasks":[{"id":child,"group":"check","turn":1,"state":"working","instance":"work","model":"example",
+        "position":0,"started":1,"child":{"thread":child,"turn":1}}]}]}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn only_the_open_reviews_parent_is_shown_and_the_live_records_stay_separate() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("first".into())));
+    let effects = ctrl.handle_event(waiting_review("first"));
+    assert!(
+        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::ReviewParent {
+            thread: "first".into()
+        }))
+    );
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("second".into())));
+    ctrl.handle_event(waiting_review("second"));
+    ctrl.handle_intent(AgentIntent::DraftChanged("For the second".into()));
+    ctrl.handle_event(review_parent_reply("first", "parent"));
+    ctrl.handle_event(review_parent_reply("second", "elsewhere"));
+    assert!(ctrl.render_snapshot().review_parent.is_none());
+    ctrl.handle_event(review_parent_reply("second", "parent"));
+    let update = |thread: &str, text: &str| AgentEvent::Text {
+        thread: thread.into(),
+        turn: 1,
+        text: text.into(),
+    };
+    let effects = ctrl.handle_event(update("parent", " and there"));
+    assert!(effects.contains(&AgentEffect::NotifyDrawer));
+    assert!(!effects.contains(&AgentEffect::ScrollToBottomIfNearBottom));
+    ctrl.handle_event(update("second", "My answer"));
+    ctrl.handle_event(update("first", "Other child"));
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.state.thread(), Some("second"));
+    assert_eq!(snap.state.turns()[0].answer, "My answer");
+    assert_eq!(snap.review_parent.unwrap().turns()[0].answer, "Here and there");
+    assert_eq!(snap.pending_question.unwrap().custom_answer, "For the second");
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert!(ctrl.render_snapshot().review_parent.is_none());
+    let AgentEvent::Resumed(record) = waiting_review("second") else {
+        unreachable!()
+    };
+    let effects = ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: Some(Box::new(record)),
+        preserved_thread: None,
+        resume_error: None,
+    });
+    assert!(
+        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::ReviewParent {
+            thread: "second".into()
+        }))
+    );
+    ctrl.handle_event(review_parent_reply("second", "parent"));
+    assert!(ctrl.render_snapshot().review_parent.is_some());
+    ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: "parent".into(),
+        deleted: true,
+        warning: None,
+        announced: true,
+    });
+    ctrl.handle_event(review_parent_reply("second", "parent"));
+    assert!(ctrl.render_snapshot().review_parent.is_none());
+    assert_eq!(ctrl.state().thread(), Some("second"));
+}
