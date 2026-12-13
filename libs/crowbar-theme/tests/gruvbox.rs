@@ -132,28 +132,6 @@ fn saved_gruvbox_dark_keeps_its_palette_and_both_background_choices() {
 }
 
 #[test]
-fn destructive_actions_stay_readable_on_focus_hover_and_selected_rows() {
-    for (id, variant) in &GRUVBOX.as_ref().unwrap().variants {
-        let c = &variant.colors;
-        let hover = if variant.appearance.is_dark() {
-            0.10_f32
-        } else {
-            0.07_f32
-        };
-        for ground in [
-            mix(c.canvas, c.danger, f64::from(0.14_f32)),
-            mix(c.surface_elevated, c.text, f64::from(hover)),
-            review::selection(c, c.canvas),
-            review::selection(c, c.surface),
-            review::selection(c, c.surface_elevated),
-        ] {
-            let ratio = contrast_ratio(c.danger, ground);
-            assert!(ratio >= 4.5, "{id} · danger on #{ground:06x} · {ratio}");
-        }
-    }
-}
-
-#[test]
 fn six_palettes_pass_the_review_scenes_and_selected_syntax() {
     for (id, variant) in &GRUVBOX.as_ref().unwrap().variants {
         let c = &variant.colors;

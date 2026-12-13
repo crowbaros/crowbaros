@@ -2,7 +2,7 @@
   "schema_version": 2,
   "id": "afterglow",
   "name": "Afterglow",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "CrowbarOS contributors",
   "license": "MIT",
   "credits": "Original Afterglow palettes for CrowbarOS",
@@ -46,7 +46,7 @@
         "on_accent": "#fffcf5",
         "focus": "#003950",
         "danger": "#ad153e",
-        "warning": "#7a5900",
+        "warning": "#745500",
         "success": "#216644",
         "ansi": [
           "#24191b", "#96233b", "#225d3c", "#715000",

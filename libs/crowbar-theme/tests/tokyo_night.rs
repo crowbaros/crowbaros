@@ -141,28 +141,6 @@ fn the_three_authored_variants_resolve_offline_and_only_low_contrast_ansi_slots_
 }
 
 #[test]
-fn destructive_actions_stay_readable_on_focus_hover_and_selected_rows() {
-    for (id, variant) in &TOKYO.as_ref().unwrap().variants {
-        let c = &variant.colors;
-        let hover = if variant.appearance.is_dark() {
-            0.10_f32
-        } else {
-            0.07_f32
-        };
-        for ground in [
-            mix(c.canvas, c.danger, f64::from(0.14_f32)),
-            mix(c.surface_elevated, c.text, f64::from(hover)),
-            review::selection(c, c.canvas),
-            review::selection(c, c.surface),
-            review::selection(c, c.surface_elevated),
-        ] {
-            let ratio = contrast_ratio(c.danger, ground);
-            assert!(ratio >= 4.5, "{id} · danger on #{ground:06x} · {ratio}");
-        }
-    }
-}
-
-#[test]
 fn syntax_focus_and_terminal_text_pass_the_shared_review_in_each_tone() {
     let family = TOKYO.as_ref().unwrap();
     assert!(family.report.warnings.is_empty(), "{:?}", family.report.warnings);

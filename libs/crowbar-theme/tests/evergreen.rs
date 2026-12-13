@@ -26,7 +26,7 @@ fn evergreen_resolves_and_exports_offline_with_reviewed_colors_and_original_art(
     let report = &family.report;
     assert_eq!(report.schema_version, 2);
     assert_eq!(report.id, "evergreen");
-    assert_eq!(report.version.as_deref(), Some("1.0.0"));
+    assert_eq!(report.version.as_deref(), Some("1.0.1"));
     assert_eq!(report.default_variant, "dark");
     assert_eq!(report.variants, ["dark", "daylight"]);
     assert!(report.extends.is_none());

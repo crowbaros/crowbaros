@@ -21,7 +21,7 @@ fn porcelain_resolves_offline_with_daylight_first_and_a_distinct_dark_default() 
     assert_eq!(report.schema_version, 2);
     assert_eq!(report.id, "porcelain");
     assert_eq!(PORCELAIN.name, "Porcelain");
-    assert_eq!(report.version.as_deref(), Some("1.0.0"));
+    assert_eq!(report.version.as_deref(), Some("1.0.1"));
     assert!(report.extends.is_none());
     assert_eq!(report.default_variant, "daylight");
     assert_eq!(report.variants, ["dark", "daylight"]);

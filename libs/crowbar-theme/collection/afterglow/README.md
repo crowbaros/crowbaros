@@ -1,11 +1,14 @@
 # Afterglow
 
-Afterglow is a standalone v2 study for [the original collection](../../../../docs/appearance/design.md#the-collection).
+Afterglow 1.0.1 is a standalone v2 study for [the original collection](../../../../docs/appearance/design.md#the-collection).
 Dark opens on Last Light, with an apricot action against warm charcoal.
 Daylight opens on Salt. Its sand canvas steps up to ivory and then near-white,
 with darker copper controls. Blue focus and selection keep the rose danger
 and gold warning cues separate. The terminal uses a lighter black in Dark
 and a darker white in Daylight so all 16 inks can serve as text.
+
+Daylight uses warning `#745500`
+for legible [selected rows and controls](../../../../docs/appearance/collection.md#readability).
 
 ## Source and terms
 

@@ -2,10 +2,10 @@
   "schema_version": 2,
   "id": "graphite",
   "name": "Graphite",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "CrowbarOS contributors",
   "license": "MIT",
-  "credits": "Original Graphite palettes and procedural studies. See individual artwork terms.",
+  "credits": "Original Graphite palettes and artwork",
   "default_variant": "dark",
   "defaults": {
     "wallpapers": ["lightwell", "quarry", "lathe", "fold", "index"]
@@ -48,9 +48,9 @@
         "accent": "#333537",
         "on_accent": "#fdfdfb",
         "focus": "#19354b",
-        "danger": "#913c36",
-        "warning": "#795414",
-        "success": "#326247",
+        "danger": "#8d3a34",
+        "warning": "#714e13",
+        "success": "#305d43",
         "ansi": [
           "#131518", "#832e2b", "#24553a", "#6c490d",
           "#294d73", "#67406e", "#205557", "#46484b",

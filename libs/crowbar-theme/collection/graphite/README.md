@@ -1,6 +1,6 @@
 # Graphite
 
-Graphite is a standalone [v2 family](theme.json). Dark opens on the stairs
+Graphite 1.0.1 is a standalone [v2 family](theme.json). Dark opens on the stairs
 in Lightwell. Daylight opens on the pale sky over Quarry. Both variants
 offer all five studies and supply a solid canvas color.
 
@@ -13,6 +13,9 @@ most of the hue. Even ANSI black in Dark and bright white in Daylight
 serve as readable inks. The shared editor uses focus for keywords, success
 for strings and warning for numbers.
 
+Daylight uses warning `#714e13`, success `#305d43` and danger `#8d3a34`
+for legible [selected rows and controls](../../../../docs/appearance/collection.md#readability).
+
 ## Files and terms
 
 CrowbarOS contributors authored the palettes, the [renderer](source/graphite.py)
@@ -22,7 +25,7 @@ All five images are static 3200 × 1800 sRGB WebP files. All five images are dra
 
 | File | Study | Seed | Bytes | Terms |
 | --- | --- | ---: | ---: | --- |
-| [theme.json](theme.json) | Family, palettes and credits | | 2,733 | MIT |
+| [theme.json](theme.json) | Family, palettes and credits | | 2,691 | MIT |
 | [lightwell.webp](wallpapers/lightwell.webp) | Signature · formwork seams, round opening and stair | 90500 | 421,638 | MIT |
 | [quarry.webp](wallpapers/quarry.webp) | Landscape · six ridges in mist and rippled reflections | 90501 | 191,492 | MIT |
 | [lathe.webp](wallpapers/lathe.webp) | Abstract · concentric tool marks and grazing reflections | 90502 | 340,652 | MIT |
@@ -30,7 +33,7 @@ All five images are static 3200 × 1800 sRGB WebP files. All five images are dra
 | [index.webp](wallpapers/index.webp) | Branded · Ice inlay on a machined dial | 90504 | 65,518 | MIT |
 
 The five images total **1,193,774 bytes**. The complete local bundle is
-**1,196,507 bytes** counting the manifest and referenced files. The README
+**1,196,465 bytes** counting the manifest and referenced files. The README
 and renderer stay outside the installable payload. The
 [installed entries](../../README.md#installed-originals) share the art.
 

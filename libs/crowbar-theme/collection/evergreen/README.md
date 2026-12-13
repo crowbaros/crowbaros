@@ -1,6 +1,6 @@
 # Evergreen
 
-Evergreen 1.0.0 is a standalone [v2 family](theme.json) for the offline
+Evergreen 1.0.1 is a standalone [v2 family](theme.json) for the offline
 collection. Dark opens on Cloudbreak, looking down a wooded valley into
 mist. Daylight opens on Stillwater, with an island reflected in a lake.
 Both variants offer all five wallpapers. The family has no parent or
@@ -12,6 +12,9 @@ mist-green canvas and raises panels toward warm white. Green marks actions,
 teal marks success and blue marks keyboard focus. The [review
 scenes](../../src/review/) pair status colors with words and distinguish
 dashed focus from a tinted, outlined selection.
+
+Daylight uses warning `#7f4d07` and danger `#9e302c`
+for legible [selected rows and controls](../../../../docs/appearance/collection.md#readability).
 
 | Variant | Accent | Success | Focus | Default wallpaper |
 | --- | --- | --- | --- | --- |
@@ -34,13 +37,13 @@ or brand artwork.
 
 | File | Design | Seed | Bytes |
 | --- | --- | ---: | ---: |
-| [theme.json](theme.json) | Both palettes, order and credits | — | 2,939 |
+| [theme.json](theme.json) | Both palettes, order and credits | — | 2,899 |
 | [cloudbreak.webp](wallpapers/cloudbreak.webp) | Signature · fir silhouettes in layers of fog | 1703 | 346,052 |
 | [stillwater.webp](wallpapers/stillwater.webp) | Landscape · mountain, island and ripples | 3719 | 386,060 |
 | [heartwood.webp](wallpapers/heartwood.webp) | Abstract · growth rings in relief | 9127 | 275,160 |
 | [hemlock.webp](wallpapers/hemlock.webp) | Minimal · a single bough in diffuse light | 8021 | 249,268 |
 | [tributary.webp](wallpapers/tributary.webp) | Branded · an Ice and Frost current under mist | 2401 | 676,888 |
-| **Offline payload** | **Manifest and five encoded files** | | **1,936,367** |
+| **Offline payload** | **Manifest and five encoded files** | | **1,936,327** |
 
 The images account for 1,933,428 bytes. The inventory counts each file once
 and excludes this document, the authoring source and filesystem overhead.
