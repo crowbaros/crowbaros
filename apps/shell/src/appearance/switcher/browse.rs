@@ -3,7 +3,11 @@
 use crate::{launcher_client::switcher::PictureKey, model::Model};
 use crowbar_actions::appearance::catalog_fingerprint;
 use crowbar_protocol::launcher::{ThemeGuide, ThemeHint};
-use crowbar_theme::{Theme, wallpaper::Info};
+use crowbar_theme::{
+    Theme,
+    personalization::{Accent, Accents},
+    wallpaper::Info,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub(super) enum Filter {
@@ -128,6 +132,19 @@ impl Browser {
 
     pub(super) fn hint(&self, index: usize) -> Option<&ThemeHint> {
         self.hints.get(index)?.as_ref()
+    }
+
+    pub(super) fn accents(&self, index: usize) -> Option<Accents> {
+        if self.defaults {
+            return None;
+        }
+        let hint = self.hint(index)?.accent?;
+        let [r, g, b] = hint.rgb;
+        let color = Accent::from_rgb(r, g, b);
+        Some(Accents {
+            locked: hint.locked.then_some(color),
+            adjustment: (!hint.locked).then_some(color),
+        })
     }
 
     pub(super) fn mark(&mut self, hint: &ThemeHint, favorite: bool) {
