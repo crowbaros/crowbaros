@@ -1,3 +1,4 @@
+mod antigravity;
 mod groups;
 
 use crate::common::{RunningLever, TempDir, handshake, my_uid, read_until, resume, text_of, turn_events, write_frame};
@@ -877,9 +878,13 @@ fn a_new_terminal_turn_refreshes_the_readable_record_without_a_second_session() 
 }
 
 pub(super) fn review_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
+    review_parent_with_instances(dir, Vec::new())
+}
+
+fn review_parent_with_instances(dir: &Path, instances: Vec<Value>) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("full"), "").unwrap();
     std::fs::write(dir.join("workspace"), "example").unwrap();
-    let lever = start(dir);
+    let lever = start_with_instances(dir, instances);
     let mut peer = handshake(&lever.person);
     let (tid, turn) = send(&mut peer, None, "Private parent question");
     assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "answered");
