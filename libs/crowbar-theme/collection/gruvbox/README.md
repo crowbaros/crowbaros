@@ -97,13 +97,13 @@ files are included.
 
 | Required file | Contents | Bytes |
 | --- | --- | ---: |
-| [theme.json](theme.json) | Family, palettes, credits and defaults | 5,389 |
+| [theme.json](theme.json) | Family, palettes, credits and defaults | 5,328 |
 | [NOTICES.txt](NOTICES.txt) | Attribution and MIT terms | 2,123 |
 | [hearth.webp](wallpapers/hearth.webp) | Hearth · seed 91501 | 174,482 |
 | [bracken.webp](wallpapers/bracken.webp) | Bracken · seed 91502 | 154,888 |
 
 The two static 2560 × 1440 WebPs total **329,370 bytes**. The complete
-offline payload is **336,882 bytes**. Source and this guide stay outside
+offline payload is **336,821 bytes**. Source and this guide stay outside
 that payload. The effect on a built Base image remains unmeasured.
 
 Keep the credits and include `NOTICES.txt` with every distribution,

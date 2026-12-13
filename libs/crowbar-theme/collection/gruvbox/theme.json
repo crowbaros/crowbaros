@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "Pavel Pertsev (morhetz) and CrowbarOS contributors",
   "license": "MIT",
-  "credits": "morhetz/gruvbox v3.0.1-rc.0 · CrowbarOS desktop mapping · Include NOTICES.txt with any redistribution",
+  "credits": "morhetz/gruvbox v3.0.1-rc.0 · NOTICES.txt",
   "default_variant": "dark",
   "variants": {
     "dark": {
