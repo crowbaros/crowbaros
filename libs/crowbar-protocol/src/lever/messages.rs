@@ -38,9 +38,35 @@ pub struct ReviewReceipt {
     pub turn: u64,
     pub key: String,
     pub group: String,
+    #[serde(flatten)]
+    pub members: ReviewMembers,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum ReviewMembers {
+    One(ReviewMember),
+    Group { tasks: Vec<ReviewMember> },
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewMember {
     pub task: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub child: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub refusal: Option<String>,
+}
+
+pub const MAX_ACTIVE_REVIEWS: usize = 3;
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewAssignment {
+    pub instance: String,
+    pub model: String,
+    pub effort: String,
+    pub brief: String,
 }
 
 /// Every client-to-Lever request frame.
