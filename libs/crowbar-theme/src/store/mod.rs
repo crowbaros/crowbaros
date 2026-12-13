@@ -180,6 +180,26 @@ impl ThemeStore {
         self.list_themes().into_iter().find(|t| t.id == theme_id)
     }
 
+    /// Match a bundled wallpaper to its installed original, including the published pixel revision.
+    #[cfg(feature = "images")]
+    pub fn original_family(&self, active: &ActiveTheme, info: &wallpaper::Info, rgba: &[u8]) -> Option<String> {
+        if info.origin != wallpaper::Origin::Bundled || active.background_revision.as_ref() != Some(&info.revision) {
+            return None;
+        }
+        let file = active.background.as_deref()?;
+        let theme = self.get_theme(&active.theme_id)?;
+        let root = theme.root_dir.as_ref()?;
+        if !theme.builtin || root.parent()? != self.system_dir.join(collection::DIRECTORY) {
+            return None;
+        }
+        let path = self.resolve_background_path(&theme, Some(file))?;
+        let image = crate::images::load(&path).ok()?;
+        if image.dimensions() != (info.width, info.height) || image.as_raw() != rgba {
+            return None;
+        }
+        Some(root.file_name()?.to_str()?.to_owned())
+    }
+
     /// Read the active catalog identity and the wallpaper header without loading pixels.
     pub fn load_identity(&self) -> io::Result<AppearanceIdentity> {
         self.identity_for(&self.read_saved_appearance().unwrap_or_default())
