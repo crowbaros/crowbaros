@@ -711,6 +711,43 @@ fn a_pinned_picture_restores_the_previous_preset_background_after_a_palette_chan
 }
 
 #[test]
+fn a_preset_remembers_art_outside_the_three_wallpapers_through_pin_and_follow() {
+    let fx = Fixture::new("preset-hoarfrost");
+    let pictures = fx.paths.theme_store().system_dir().join("nullkeel-light/backgrounds");
+    fs::create_dir_all(&pictures).unwrap();
+    fs::write(pictures.join("hoarfrost.png"), ONE_ORANGE_PIXEL_PNG).unwrap();
+    let choose = |theme| {
+        set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(theme),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    apply_theme_result(&fx.paths, "nullkeel-light", Some("hoarfrost.png")).unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[15; 4]).unwrap();
+    choose(Theme::Dark);
+    let back = choose(Theme::Light);
+    assert_eq!(back.background.as_deref(), Some("hoarfrost.png"));
+    assert!(back.wallpaper_pinned);
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [15; 4]);
+    let released = follow_theme_wallpaper(&fx.paths, &revision(&fx)).unwrap();
+    assert_eq!(
+        released.appearance.selected_background.as_deref(),
+        Some("hoarfrost.png")
+    );
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [200, 100, 10, 255]);
+    choose(Theme::Dark);
+    assert_eq!(
+        choose(Theme::Light).selected_background.as_deref(),
+        Some("hoarfrost.png")
+    );
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [200, 100, 10, 255]);
+}
+
+#[test]
 fn a_pinned_picture_keeps_other_design_choices_when_history_restores_an_older_save() {
     let fx = Fixture::new("pinned-restore");
     save_own_themes(&fx);

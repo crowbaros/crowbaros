@@ -62,6 +62,11 @@ pub fn set_with_motion(
             "Provide at least one setting to change: theme, wallpaper, studio, or reduced_motion.",
         ));
     }
+    if args.theme.is_some() && args.wallpaper.is_none() {
+        let (expected, _) = super::load_for_edit(paths)?;
+        return save_changes(paths, &expected, args.clone(), motion)
+            .map_err(|error| ActionError::new(error.kind(), error.to_string()));
+    }
     commit_preferences(paths, lock(paths)?, args, motion)
 }
 
@@ -98,10 +103,42 @@ pub fn save_checked(
         studio: selected.studio.then_some(draft.studio),
         reduced_motion: selected.reduced_motion.then_some(draft.reduced_motion),
     };
+    save_changes(paths, expected, changes, motion)
+}
+
+fn save_changes(
+    paths: &AppearancePaths,
+    expected: &AppearanceRevision,
+    mut changes: AppearanceSetArgs,
+    motion: &(impl Motion + ?Sized),
+) -> Result<SaveResult, AppearanceError> {
+    if let Some(preset) = changes.theme
+        && changes.wallpaper.is_none()
+        && !expected.choice().wallpaper_pinned()
+        && !expected.choice().matches_theme(&preset.builtin())
+        && let Some(name) = expected.choice().background_for(&preset.builtin())
+    {
+        let Some(wallpaper) = expected.choice().preset_wallpaper(preset) else {
+            let edit = super::CatalogEdit {
+                theme: &preset.builtin(),
+                background: Some(name),
+                digest: None,
+                studio: changes.studio,
+                reduced_motion: changes.reduced_motion,
+            };
+            return super::save_catalog_checked(paths, expected, edit, motion);
+        };
+        changes.wallpaper = Some(wallpaper);
+    }
     let lock = lock(paths)?;
     let (current, _) = read_locked(paths, &lock);
+    let selection = AppearanceEdits {
+        theme: changes.theme.is_some(),
+        wallpaper: changes.wallpaper.is_some(),
+        ..Default::default()
+    };
     let mut fields = Vec::new();
-    if selected.targets_theme(expected, &current) {
+    if selection.targets_theme(expected, &current) {
         fields.push(AppearanceField::Theme);
     }
     if changes.wallpaper.is_some() {

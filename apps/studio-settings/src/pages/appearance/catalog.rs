@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceState, Theme, Wallpaper};
+use super::{AppearanceState, Theme, Wallpaper, appearance};
 use crowbar_theme::Theme as Design;
 
 #[derive(Clone)]
@@ -151,14 +151,21 @@ impl AppearanceState {
         let Some(theme) = self.catalog.get(index).cloned() else {
             return false;
         };
-        if self.in_flight() || self.catalog_draft.as_ref().is_some_and(|draft| draft.theme == theme) {
+        if self.in_flight() || self.chosen_design() == Some(&theme) {
             return false;
         }
         if let Some(preset) = preset(&theme) {
-            return self.select_theme(preset);
-        }
-        if self.chosen_design() == Some(&theme) {
-            return false;
+            let remembered = self
+                .latest_revision()
+                .map(appearance::AppearanceRevision::choice)
+                .filter(|saved| !saved.wallpaper_pinned() && !saved.matches_theme(&theme))
+                .and_then(|saved| saved.background_for(&theme))
+                .and_then(|name| theme.backgrounds.iter().position(|entry| entry == name));
+            let changed = self.select_theme(preset);
+            if let Some(index) = remembered {
+                self.choose_picture(index, None);
+            }
+            return changed;
         }
         let background = if self.photo_lock() {
             None

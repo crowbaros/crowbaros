@@ -63,7 +63,9 @@ impl SavedAppearance {
         }
         let selected = self.design.key()?;
         self.remembered.retain(|item| item.design != selected);
-        if let Some(filename) = previous.background() {
+        if previous.revision() != 0
+            && let Some(filename) = previous.background()
+        {
             self.remembered.insert(
                 0,
                 Background {

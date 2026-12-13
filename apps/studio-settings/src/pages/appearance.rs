@@ -969,6 +969,33 @@ mod tests {
     }
 
     #[test]
+    fn a_preset_remembers_its_own_picture_in_the_preview_and_after_save() {
+        let fx = TempAppearance::new("return-to-presets");
+        let store = fx.paths.theme_store();
+        let dir = store.system_dir().join("nullkeel-light/backgrounds");
+        fs::create_dir_all(&dir).unwrap();
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([5u8, 32, 160, 255]))
+            .save(dir.join("hoarfrost.png"))
+            .unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.choose_picture(1, None));
+        save_and_reload(&mut state);
+        assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        assert!(state.choose_picture(0, None));
+        save_and_reload(&mut state);
+        assert_eq!(state.selected_picture(), Some("hoarfrost.png"));
+        for (id, name) in [("nullkeel-dark", "nightwatch.png"), ("nullkeel-light", "hoarfrost.png")] {
+            assert!(state.choose_design(catalog_index(&state, id)));
+            assert_eq!(state.selected_picture(), Some(name));
+            save_and_reload(&mut state);
+            assert_eq!(state.selected_picture(), Some(name));
+            let saved = store.display_appearance().unwrap();
+            assert_eq!(saved.identity(&store).selected_background(), Some(name));
+        }
+    }
+
+    #[test]
     fn the_explicit_builtin_wallpaper_stays_selected_after_saving_beside_an_override() {
         let fx = TempAppearance::new("override-wallpaper");
         let store = fx.paths.theme_store();

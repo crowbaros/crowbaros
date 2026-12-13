@@ -566,10 +566,20 @@ impl AppearanceLock {
     /// Select the embedded palette even if a catalog entry shares its ID.
     pub fn commit_builtin(&mut self, prefs: &AppearancePreferences, wallpaper: WallpaperEdit<'_>) -> io::Result<()> {
         let builtin = prefs.theme.builtin();
-        let keep = matches!(wallpaper, WallpaperEdit::Keep) && self.current.matches_theme(&builtin);
-        let mut active = ActiveTheme::from_theme(builtin, false, Some(prefs.wallpaper.background_filename().into()));
+        let keep = matches!(wallpaper, WallpaperEdit::Keep);
+        let same = self.current.matches_theme(&builtin);
+        let name = if keep && (same || self.current.wallpaper_pinned()) {
+            self.current.background_for(&builtin)
+        } else {
+            None
+        };
+        let mut active = ActiveTheme::from_theme(
+            builtin,
+            false,
+            Some(name.unwrap_or(prefs.wallpaper.background_filename()).to_owned()),
+        );
         active.generation = self.current.generation.saturating_add(1);
-        if keep && self.current.background.filename == active.background {
+        if keep && same && self.current.background.filename == active.background {
             active.background_revision.clone_from(&self.current.background.revision);
         }
         self.publish(
