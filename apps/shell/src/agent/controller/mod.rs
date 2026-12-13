@@ -19,6 +19,7 @@ mod handle;
 mod project;
 mod questions;
 mod reconcile;
+mod review;
 mod send;
 mod shares;
 mod slash_menu;
@@ -95,6 +96,15 @@ impl AgentController {
             was_choosing,
             told_titles: std::collections::HashMap::new(),
         }
+    }
+
+    pub(crate) fn elapsed_time_running(&self) -> bool {
+        self.state.elapsed_time_running()
+            || self
+                .in_hand
+                .review
+                .parent(&self.state)
+                .is_some_and(|p| p.elapsed_time_running())
     }
 
     pub(crate) fn state(&self) -> &AgentState {

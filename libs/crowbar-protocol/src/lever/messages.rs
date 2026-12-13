@@ -87,6 +87,9 @@ pub enum ClientRequest {
     Resume {
         thread: String,
     },
+    ReviewParent {
+        thread: String,
+    },
     Tasks {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -374,6 +377,11 @@ pub enum Reply {
         threads: Vec<ThreadSummary>,
     },
     Resumed(ResumedWire),
+    ReviewParent {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        parent: Option<Box<ResumedWire>>,
+    },
     Turns(TurnsWire),
     Tasks(TaskHistory),
     ReviewAccepted(ReviewReceipt),

@@ -873,6 +873,7 @@ fn send_again_is_hidden_while_structured_question_is_pending() {
     assert!(can_offer_send_again(true, &snap));
 
     snap.pending_question = Some(PendingQuestionSnapshot {
+        thread: "thread".into(),
         request_id: "req-q".into(),
         question_index: 0,
         question_count: 1,
@@ -2098,4 +2099,386 @@ fn review_group_pages_keep_an_older_childs_follow_up_question_reachable(cx: &mut
         tree.nodes.iter().any(|(_, node)| node.role() == gpui::Role::Button
             && node.label().is_some_and(|v| v.contains("Waiting for you")))
     );
+}
+
+fn open_review(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        let ctrl = &mut m.agent;
+        ctrl.handle_intent(AgentIntent::DraftChanged("Note in the parent".into()));
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+        ctrl.handle_event(parse_agent_event(&json!({
+            "reply":"resumed","thread":"child","title":"Check the tests",
+            "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            "turns":[{"turn":1,"message":"Review brief","state":"done","answer":"Checked the tests."}]
+        })).unwrap());
+        ctrl.handle_event(parse_agent_event(&json!({
+            "reply":"review-parent","thread":"child","parent":{"thread":"parent","title":"Review the work",
+            "turns":[{"turn":1,"message":"Review the work","answer":"Looking at the change","state":"done",
+                "tasks":[{"id":"test","group":"check","turn":1,"position":0,"state":"done","purpose":"Check the tests",
+                    "instance":"work","model":"example","started":1,"ended":5,"child":{"thread":"child","turn":1}},
+                    {"id":"other","group":"check","turn":1,"position":1,"state":"working","purpose":"Check access",
+                    "instance":"work","model":"example","started":2,"child":{"thread":"other","turn":1}}]},
+                {"turn":2,"origin":"task-result","message":"Review results for turn 1.\nPrivate return data","state":"done","answer":"One finding"}]}
+        })).unwrap());
+        ctrl.handle_intent(AgentIntent::DraftChanged("Note in this review".into()));
+    });
+    model
+}
+
+#[gpui::test]
+fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_and_list(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{px, size};
+    let model = open_review(cx);
+    let surface_model = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 1600., false, cx));
+    let control = |win: &mut gpui::VisualTestContext, id: &str| {
+        view.read_with(win, |view, _| {
+            view.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(name, _, _)| name == id)
+                .map(|(_, bounds, _)| *bounds)
+        })
+    };
+    for (width, beside, list) in [
+        (440., false, false),
+        (940., true, false),
+        (1400., true, true),
+        (440., false, false),
+    ] {
+        win.simulate_resize(size(px(width), px(900.)));
+        win.run_until_parked();
+        assert!(control(win, "review-back").is_some());
+        assert_eq!(control(win, "task:other").is_some(), beside);
+        assert_eq!(control(win, "thread:parent").is_some(), list);
+        if beside {
+            let sibling = control(win, "task:other").unwrap();
+            assert!(sibling.right() <= control(win, "review-back").unwrap().left());
+        }
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().thread(), Some("child"));
+            assert_eq!(m.agent.current_draft(), "Note in this review");
+        });
+    }
+    let back = control(win, "review-back").unwrap();
+    win.simulate_click(back.center(), Default::default());
+    win.run_until_parked();
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().thread(), Some("parent"));
+        assert_eq!(m.agent.draft_for("child"), Some("Note in this review"));
+        assert_eq!(m.agent.current_draft(), "Note in the parent");
+    });
+}
+
+#[gpui::test]
+fn leaving_a_review_with_a_slash_command_keeps_its_place(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, ThreadAction};
+    use gpui::Focusable;
+    for command in ["/new", "/threads"] {
+        let model = open_review(cx);
+        let surface = model.clone();
+        let (view, win) =
+            cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1280., true, cx));
+        win.run_until_parked();
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                w.focus(&v.input.focus_handle(cx), cx);
+                let before = v.scroll.active.position(true).unwrap().1;
+                v.dispatch_intent(AgentIntent::DraftChanged(command.into()), w, cx);
+                v.dispatch_intent(AgentIntent::Enter, w, cx);
+                let state = model.read(cx).agent.state();
+                assert!(state.list_view() || state.thread().is_none());
+                v.action(ThreadAction::Open("child".into()), w, cx);
+                assert_eq!(model.read(cx).agent.render_snapshot().place, Some(before));
+            });
+        });
+    }
+}
+
+#[gpui::test]
+fn closing_a_review_externally_remembers_which_part_had_focus(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, VisualContext};
+    for composer in [false, true] {
+        let model = open_review(cx);
+        let surface = model.clone();
+        let (view, win) =
+            cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1280., true, cx));
+        let window = win.window_handle();
+        model.update(win, |m, _| m.agent_window = Some(window));
+        win.update(|w, cx| {
+            let focus = if composer {
+                view.read(cx).input.focus_handle(cx)
+            } else {
+                view.read(cx).focus.clone()
+            };
+            w.focus(&focus, cx);
+            w.refresh();
+        });
+        win.run_until_parked();
+        drop(view);
+        win.update(|w, _| w.remove_window());
+        cx.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(m.agent_window.is_none());
+            assert_eq!(m.agent.render_snapshot().place.unwrap().composer, composer);
+        });
+    }
+}
+
+#[gpui::test]
+fn cancelling_a_sidebar_deletion_restores_the_open_reviews_position_and_focus(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{ThreadAction, wire::parse_agent_event};
+    use gpui::{point, px, size};
+    use serde_json::json;
+    let model = open_review(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(parse_agent_event(&json!({
+            "reply":"resumed","thread":"child","parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            "turns":[{"turn":1,"message":"Review brief","state":"done","answer":"The answer wraps over many lines. ".repeat(300)}]
+        })).unwrap());
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1600., true, cx));
+    win.simulate_resize(size(px(1200.), px(700.)));
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!(v.scroll.active.handle.max_offset().y > px(500.));
+        v.scroll.active.handle.set_offset(point(px(0.), px(-415.)));
+        w.focus(&v.focus.clone(), cx);
+        w.refresh();
+    });
+    win.run_until_parked();
+    for action in [
+        ThreadAction::AskDeleteThread("parent".into()),
+        ThreadAction::CancelDelete,
+    ] {
+        win.update(|w, cx| view.update(cx, |v, cx| v.action(action, w, cx)));
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+    }
+    win.update(|w, cx| {
+        let v = view.read(cx);
+        assert!((v.scroll.active.handle.offset().y + px(415.)).abs() <= px(1.));
+        assert!(v.focus.is_focused(w));
+    });
+}
+
+#[gpui::test]
+fn going_back_from_a_review_restores_the_parent_and_keeps_the_child_place_separate(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{ThreadAction, wire::parse_agent_event};
+    use gpui::{Focusable, point, px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    let surface_model = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 1600., false, cx));
+    win.simulate_resize(size(px(440.), px(700.)));
+    let open = |win: &mut gpui::VisualTestContext, thread: &str| {
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| v.action(ThreadAction::Open(thread.into()), w, cx));
+        });
+        win.run_until_parked();
+        let turns = (1..=12)
+            .map(|turn| {
+                json!({"turn":turn,"message":format!("Question {turn}"),
+            "state":"done","answer":"A paragraph of text that wraps across several lines. ".repeat(6)})
+            })
+            .collect::<Vec<_>>();
+        let mut record = json!({"reply":"resumed","thread":thread,"turns":turns});
+        if thread == "child" {
+            record["parent"] = json!({"thread":"parent","turn":2,"group":"check","task":"test"});
+        }
+        model.update(win, |m, _| {
+            m.agent.handle_event(parse_agent_event(&record).unwrap());
+            if thread == "child" {
+                m.agent.handle_event(
+                    parse_agent_event(&json!({"reply":"review-parent","thread":"child",
+                    "parent":{"thread":"parent","turns":turns}}))
+                    .unwrap(),
+                );
+            }
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+    };
+    let read = |win: &mut gpui::VisualTestContext, at: f32| {
+        view.read_with(win, |v, _| {
+            assert!(v.scroll.active.handle.max_offset().y > px(at + 100.));
+            v.scroll.active.handle.set_offset(point(px(0.), px(-at)));
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+    };
+    let offset = |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.handle.offset().y);
+    open(win, "parent");
+    read(win, 431.);
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    open(win, "child");
+    read(win, 773.);
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    open(win, "parent");
+    assert!((offset(win) + px(431.)).abs() <= px(0.5));
+    win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w)));
+    open(win, "child");
+    assert!((offset(win) + px(773.)).abs() <= px(0.5));
+    let anchor =
+        |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+    for position in [773., 870.] {
+        read(win, position);
+        let child_place = anchor(win);
+        for width in [1100., 440.] {
+            win.simulate_resize(size(px(width), px(798.)));
+            win.run_until_parked();
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            let after = anchor(win);
+            assert_eq!(after.turn, child_place.turn);
+            let fraction = |p: agent::ReadingPlace| p.distance as f32 / p.height as f32;
+            if child_place.distance > 0 {
+                assert_eq!(after.distance, child_place.distance);
+            } else {
+                assert!(
+                    (fraction(after) - fraction(child_place)).abs() < 0.01,
+                    "{width} {after:?} {child_place:?}"
+                );
+            }
+            if width > 760. {
+                view.read_with(win, |v, _| {
+                    let (thread, parent) = v.scroll.beside.position(false).unwrap();
+                    assert_eq!(thread, "parent");
+                    assert_eq!(parent.turn, 2);
+                    assert!(!parent.at_bottom);
+                });
+            }
+            win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        }
+    }
+    let saved = anchor(win);
+    win.update(|w, cx| view.update(cx, |v, cx| v.put_away(w, cx)));
+    let surface_model = model.clone();
+    let (popped, popup) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 1600., true, cx));
+    popup.update(|w, cx| popped.update(cx, |v, cx| v.dispatch_intent(agent::AgentIntent::DrawerOpened, w, cx)));
+    popup.run_until_parked();
+    popup.update(gpui::Window::simulate_next_frame);
+    popup.run_until_parked();
+    popped.read_with(popup, |v, _| {
+        let (thread, place) = v.scroll.active.position(true).unwrap();
+        assert_eq!(thread, "child");
+        assert_eq!(place.turn, saved.turn);
+        assert!(!place.at_bottom);
+    });
+    popup.update(|w, cx| assert!(popped.read(cx).input.focus_handle(cx).is_focused(w)));
+}
+
+#[gpui::test]
+fn a_waiting_review_can_be_opened_above_the_conversation_without_scrolling_back(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+    let model = earlier_review_drawer(cx);
+    let turns = (5..=24)
+        .map(|turn| json!({"turn":turn,"message":"More work","answer":"Ready","state":"done"}))
+        .collect::<Vec<_>>();
+    model.update(cx, |m, _| {
+        m.agent
+            .handle_event(parse_agent_event(&json!({"reply":"resumed","thread":"parent","turns":turns})).unwrap());
+    });
+    let surface = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(440.), px(700.)));
+    win.run_until_parked();
+    win.update(gpui::Window::simulate_next_frame);
+    win.run_until_parked();
+    for waiting in [false, true] {
+        model.update(win, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"event":"threads","threads":[
+                    {"thread":"parent","title":"Review the work"},
+                    {"thread":"child","title":"Check the tests","working":true,"waiting":waiting,
+                     "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}
+                ]}))
+                .unwrap(),
+            );
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        view.read_with(win, |v, _| {
+            assert_eq!(
+                v.frame
+                    .borrow()
+                    .controls
+                    .iter()
+                    .any(|(id, _, _)| id == "review-waiting:test"),
+                waiting
+            );
+        });
+    }
+    let link = view.read_with(win, |v, _| {
+        let frame = v.frame.borrow();
+        let visible = super::controls_on_display(&frame, 0.);
+        assert!(!visible.iter().any(|c| c.id == "task:test"));
+        assert!(visible.iter().any(|c| c.id == "review-waiting:test"));
+        let (_, bounds, _) = frame
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == "review-waiting:test")
+            .unwrap();
+        assert!(bounds.bottom() <= frame.thread_area.unwrap().top());
+        *bounds
+    });
+    win.simulate_click(link.center(), Default::default());
+    win.run_until_parked();
+    model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("child")));
+}
+
+#[gpui::test]
+fn a_delayed_choice_cannot_answer_another_review_with_the_same_question(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    let select = |m: &mut crate::model::Model, thread: &str| {
+        m.agent
+            .handle_intent(AgentIntent::Action(ThreadAction::Open(thread.into())));
+        m.agent.handle_event(parse_agent_event(&json!({
+            "reply":"resumed","thread":thread,"working":true,
+            "parent":{"thread":"parent","turn":1,"group":"check","task":thread},
+            "turns":[{"turn":1,"state":"working","message":"Inspect",
+                "requests":[{"request":"question","kind":"question","state":"waiting","title":"Scope",
+                    "questions":[{"id":"which","prompt":"Which files?", "options":[{"id":"first","label":"Tests"}]}]}]}]
+        })).unwrap());
+        m.agent.handle_intent(AgentIntent::QuestionToggleOption {
+            request: "question".into(),
+            question_id: "which".into(),
+            option_label: "Tests".into(),
+        });
+        assert!(m.agent.pending_question().unwrap().is_complete);
+    };
+    model.update(cx, |m, _| select(m, "first"));
+    let surface = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 440., false, cx));
+    view.update(win, |v, cx| {
+        v.schedule_question_auto_advance("question".into(), "which".into(), cx);
+    });
+    win.run_until_parked();
+    model.update(win, |m, _| select(m, "second"));
+    win.executor().advance_clock(std::time::Duration::from_millis(220));
+    win.run_until_parked();
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().thread(), Some("second"));
+        assert!(!m.agent.pending_question().unwrap().sending);
+    });
 }

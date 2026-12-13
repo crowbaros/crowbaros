@@ -76,6 +76,10 @@ pub(crate) enum AgentEvent {
     Status(StatusInfo),
     Resumed(ResumedThread),
     Recovered(ResumedThread),
+    ReviewParent {
+        thread: String,
+        parent: Option<Box<ResumedThread>>,
+    },
     EarlierTurns {
         thread: String,
         turns: Vec<Turn>,
@@ -294,6 +298,9 @@ pub(crate) const DISCONNECTED: &str = "disconnected";
 /// Commands sent from the shell's UI/controller to the surface-socket adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentCommand {
+    ReviewParent {
+        thread: String,
+    },
     EarlierTurns {
         thread: String,
         before: u64,
@@ -444,4 +451,33 @@ pub(crate) struct ListSnapshot {
     pub(crate) provider: Option<String>,
     /// What the list says in place of rows.
     pub(crate) note: Option<String>,
+}
+
+impl AgentEvent {
+    pub(crate) fn record_thread(&self) -> Option<&str> {
+        match self {
+            Self::EarlierTurns { thread, .. }
+            | Self::Steered { thread, .. }
+            | Self::Queued { thread, .. }
+            | Self::Message { thread, .. }
+            | Self::TurnContext { thread, .. }
+            | Self::TurnShares { thread, .. }
+            | Self::Text { thread, .. }
+            | Self::Act { thread, .. }
+            | Self::Note { thread, .. }
+            | Self::Request { thread, .. }
+            | Self::ShareRequest { thread, .. }
+            | Self::Task { thread, .. }
+            | Self::Subagent { thread, .. }
+            | Self::SubagentText { thread, .. }
+            | Self::SubagentAct { thread, .. }
+            | Self::ThreadUpdated { thread, .. }
+            | Self::ThreadMoved { thread, .. }
+            | Self::Done { thread, .. }
+            | Self::Stopped { thread, .. }
+            | Self::Failed { thread, .. }
+            | Self::Interrupted { thread, .. } => Some(thread),
+            _ => None,
+        }
+    }
 }

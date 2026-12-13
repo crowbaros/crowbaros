@@ -7303,3 +7303,75 @@ fn review_children_stay_reachable_through_search_and_without_a_visible_parent() 
         ["child", "other"]
     );
 }
+
+#[test]
+fn the_surface_remembers_the_selected_review_after_a_late_resume_and_a_parent_reply() {
+    use serde_json::json;
+    let dir = short_temp_dir("cs-review");
+    let sock = dir.join("surface");
+    let state_path = dir.join("active-thread");
+    let listener = UnixListener::bind(&sock).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut peer, _) = listener.accept().unwrap();
+        peer.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        for (op, reply) in [
+            (None, json!({"version":1})),
+            (
+                Some("status"),
+                json!({"reply":"status","version":"test","harness_started":true,"harnesses":[],"free_hosted_models":false}),
+            ),
+            (Some("list"), json!({"reply":"list","threads":[]})),
+            (Some("watch"), json!({"reply":"activity","working":[],"waiting":[]})),
+            (Some("list"), json!({"reply":"list","threads":[]})),
+        ] {
+            let request = read_frame(&mut peer).unwrap();
+            assert_eq!(request["op"].as_str(), op);
+            peer.write_all(&encode_frame(&reply)).unwrap();
+        }
+        answer_waits(&mut peer);
+        for child in ["first", "second"] {
+            assert_eq!(read_frame(&mut peer).unwrap(), json!({"op":"resume","thread":child}));
+        }
+        for child in ["second", "first"] {
+            peer.write_all(&encode_frame(&json!({"reply":"resumed","thread":child,"turns":[],
+                "parent":{"thread":"parent","turn":1,"group":"group","task":child}})))
+                .unwrap();
+        }
+        assert_eq!(
+            read_frame(&mut peer).unwrap(),
+            json!({"op":"review-parent","thread":"second"})
+        );
+        peer.write_all(&encode_frame(&json!({"reply":"review-parent","thread":"second",
+            "parent":{"thread":"parent","turns":[]}})))
+            .unwrap();
+    });
+    let (tx, mut rx) = events::channel();
+    let sender = start_with_options(sock, tx.carrying(), INIT_DEADLINE, Some(state_path.clone()));
+    let mut opened = Vec::new();
+    run_with_deadline(&mut rx, &tx, Duration::from_secs(5), |event| {
+        match event {
+            AgentEvent::Connected { .. } => {
+                sender.select(Some("first".into()));
+                sender.select(Some("second".into()));
+            }
+            AgentEvent::Resumed(record) => {
+                opened.push(record.thread.clone());
+                sender.dispatch(AgentCommand::ReviewParent { thread: record.thread });
+            }
+            AgentEvent::ReviewParent {
+                thread,
+                parent: Some(parent),
+            } => {
+                assert_eq!(thread, "second");
+                assert_eq!(parent.thread, "parent");
+                return true;
+            }
+            _ => {}
+        }
+        false
+    });
+    server.join().unwrap();
+    assert_eq!(opened, ["second"]);
+    assert_eq!(load_saved_thread(Some(&state_path)).as_deref(), Some("second"));
+    std::fs::remove_dir_all(dir).unwrap();
+}

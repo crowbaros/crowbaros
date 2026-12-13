@@ -87,7 +87,10 @@ for line in sys.stdin:
             assert response == {"decision":"accept"}
             emit("turn/completed",threadId="worker",turn={"id":"work","status":"completed"})
             continue
-        if "answers" in response:
+        if frame["id"] == "pick-part":
+            assert response == {"answers": {"part": {"answers": ["Recovery"]}}}
+            done("Checked recovery")
+        elif "answers" in response:
             done("private" if not response["answers"] else "answered")
         else:
             done(response["decision"])
@@ -321,6 +324,10 @@ for line in sys.stdin:
             send(id="command", method="item/commandExecution/requestApproval",
                  params={"command": "pwd", "cwd": "/tmp", "threadId": sid, "turnId": str(turn),
                          "itemId": "act", "availableDecisions": ["accept", "decline"]})
+        elif text == "Which change?":
+            send(id="pick-part", method="item/tool/requestUserInput", params={
+                "threadId": sid, "turnId": str(turn), "itemId": "ask",
+                "questions": [{"id": "part", "question": "Which change should I check?"}]})
         elif text == "private":
             send(id="private", method="item/tool/requestUserInput", params={
                 "threadId": sid, "turnId": str(turn), "itemId": "ask",

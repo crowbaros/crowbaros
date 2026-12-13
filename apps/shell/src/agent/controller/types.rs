@@ -544,6 +544,7 @@ pub(crate) struct PendingQuestionDraft {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PendingQuestionSnapshot {
+    pub(crate) thread: String,
     pub(crate) request_id: String,
     pub(crate) question_index: usize,
     pub(crate) question_count: usize,
@@ -589,11 +590,25 @@ pub(crate) enum FocusTarget {
     ProjectFolder,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ReadingPlace {
+    pub(crate) offset: i32,
+    pub(crate) turn: u64,
+    pub(crate) distance: i32,
+    pub(crate) height: i32,
+    pub(crate) at_bottom: bool,
+    pub(crate) composer: bool,
+}
+
 /// All intents from the person or shell handled by [`AgentController`].
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentIntent {
     DrawerOpened,
     DrawerClosed,
+    RememberPlace {
+        thread: String,
+        place: ReadingPlace,
+    },
     TakeKeyboard,
     DraftChanged(String),
     ProjectNameChanged(String),

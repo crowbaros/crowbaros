@@ -194,6 +194,10 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
             finished: false,
         }),
         WireReply::Resumed(resumed) => Some(AgentEvent::Resumed(resumed_from_wire(resumed))),
+        WireReply::ReviewParent { thread, parent } => Some(AgentEvent::ReviewParent {
+            thread,
+            parent: parent.map(|p| Box::new(resumed_from_wire(*p))),
+        }),
         WireReply::Turns(page) => Some(AgentEvent::EarlierTurns {
             thread: page.thread,
             turns: page.turns.into_iter().map(turn_from_wire).collect(),

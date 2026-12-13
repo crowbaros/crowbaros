@@ -147,17 +147,63 @@ pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'
     }
 }
 
+pub(super) enum ReviewLink<'a> {
+    Parent(&'a str),
+    Task(&'a str),
+    Waiting(&'a str),
+}
+
 impl AgentSurface {
+    pub(super) fn waiting_reviews(
+        &self,
+        state: &agent::AgentState,
+        parent: Option<&str>,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let mut links = Vec::new();
+        if !state.connected() {
+            return links;
+        }
+        for child in state.threads().iter().filter(|c| c.waiting && !c.archived) {
+            let Some(link) = &child.parent else { continue };
+            if Some(link.thread.as_str()) != parent || Some(child.thread.as_str()) == state.thread() {
+                continue;
+            }
+            let title = rows::row_title_or_untitled(&child.title);
+            let label = format!("Waiting for you · {title}");
+            let text = div()
+                .pl(px(style::GUTTER))
+                .py(px(6.))
+                .text_size(px(style::SMALL))
+                .text_color(rgb(p.warning()))
+                .text_ellipsis()
+                .child(label.clone());
+            links.push(
+                self.task_link(ReviewLink::Waiting(&link.task), &child.thread, state, text, p, cx)
+                    .flex_none()
+                    .aria_label(label),
+            );
+        }
+        links
+    }
+
     pub(super) fn task_link(
         &self,
-        id: String,
+        link: ReviewLink<'_>,
         thread: &str,
         state: &agent::AgentState,
         body: Div,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let enabled = state.connected() && !state.is_busy();
+        let (id, scrolls) = match link {
+            ReviewLink::Parent(task) => (format!("parent:{task}"), true),
+            ReviewLink::Task(task) => (format!("task:{task}"), true),
+            ReviewLink::Waiting(task) => (format!("review-waiting:{task}"), false),
+        };
+        let selected = state.thread() == Some(thread);
+        let enabled = state.connected() && !state.is_busy() && !selected;
         let target = ThreadAction::Open(thread.to_owned());
         let click = target.clone();
         div()
@@ -173,12 +219,15 @@ impl AgentSurface {
             .items_center()
             .gap(px(8.))
             .pr(px(12.))
+            .when(selected, |row| {
+                row.bg(rgb(style::hover_fill(p))).border_color(rgb(p.focus))
+            })
             .when(enabled, |row| {
                 row.cursor_pointer().hover(move |s| s.bg(rgb(style::hover_fill(p))))
             })
             .child(body.flex_1().min_w_0())
             .when(enabled, |row| row.child(icon("chevron-right", p.muted, 14.)))
-            .child(self.thread_control(id))
+            .child(self.control(id, scrolls))
             .on_click(cx.listener(move |this, _, w, cx| {
                 if enabled {
                     this.action(click.clone(), w, cx);
@@ -234,7 +283,7 @@ impl AgentSurface {
                 .child(div().text_size(px(style::UI)).text_ellipsis().child(title))
                 .child(div().text_size(px(style::SMALL)).text_color(rgb(colour)).child(note));
             links.push(
-                self.task_link(format!("task:{}", parent.task), &child.thread, state, body, p, cx)
+                self.task_link(ReviewLink::Task(&parent.task), &child.thread, state, body, p, cx)
                     .rounded(px(style::RADIUS_M))
                     .aria_label(label),
             );
@@ -246,14 +295,22 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         tasks: &[TaskSummary],
-        view: &TurnView<'_>,
+        p: Palette,
+        now: i64,
         cx: &mut Context<Self>,
     ) -> Div {
-        let p = view.palette;
         let state = &controller.state;
         let id = &tasks[0].group;
-        let choice = controller.review_groups.get(id).copied();
-        let summary = ReviewGroup::new(tasks, state.threads(), state.connected(), choice, view.now);
+        let choice = controller.review_groups.get(id).copied().or_else(|| {
+            (state.task_parent().is_some_and(|link| link.group == *id)
+                || tasks.iter().any(|task| {
+                    task.child
+                        .as_ref()
+                        .is_some_and(|link| controller.draft_threads.contains(&link.thread))
+                }))
+            .then_some(true)
+        });
+        let summary = ReviewGroup::new(tasks, state.threads(), state.connected(), choice, now);
         let tone = summary.tone.colour(p);
         let colour = if summary.tone == Activity::Waiting {
             p.warning()
@@ -347,7 +404,7 @@ impl AgentSurface {
         };
         if summary.open {
             for task in tasks {
-                group = group.child(self.task_row(controller, task, view, cx));
+                group = group.child(self.task_row(controller, task, p, now, cx));
             }
         }
         group
@@ -357,10 +414,10 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         task: &TaskSummary,
-        view: &TurnView<'_>,
+        p: Palette,
+        now: i64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = view.palette;
         let state = &controller.state;
         let mark = state
             .instances()
@@ -388,7 +445,7 @@ impl AgentSurface {
         let status = task_status(task, child.is_some_and(|c| c.waiting), state.connected());
         let mut info = vec![
             status.to_owned(),
-            agent::format_elapsed(task.ended.unwrap_or(view.now).saturating_sub(task.started)),
+            agent::format_elapsed(task.ended.unwrap_or(now).saturating_sub(task.started)),
         ];
         if let Some(link) = &task.child {
             info.push(format!("Turn {}", link.turn));
@@ -462,7 +519,7 @@ impl AgentSurface {
                     }),
             );
         if let Some(link) = &task.child {
-            self.task_link(format!("task:{}", task.id), &link.thread, state, body, p, cx)
+            self.task_link(ReviewLink::Task(&task.id), &link.thread, state, body, p, cx)
                 .aria_label(label)
                 .into_any_element()
         } else {

@@ -10,7 +10,7 @@ use super::turns::{PendingMoveCommit, TurnDispatch, Wanted, WorkingTurn};
 use super::wire::{
     ACTIVITY, Broadcast, Effects, EventFrame, PeerReply, RecordPart, ReplyFrame, RequestOutcome,
     THREAD_LIST_SUBSCRIPTION, ThreadChange, default_cwd, error_outcome, error_reply, initial_title, queued_event,
-    resumed_reply, store_failed, thread_summary_wire, thread_updated, turn_wire, unix_now,
+    resumed_thread, store_failed, thread_summary_wire, thread_updated, turn_wire, unix_now,
 };
 use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::attachments::{self, PreparedDocument, PreparedImage};
@@ -25,8 +25,8 @@ use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, DocumentAttachmentWire, ErrorCode, Event as WireEvent,
-    HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply, SendShare,
-    SubagentState, TextName, TextSliceWire, ThreadSummary, TurnOrigin, TurnState, TurnsWire, WaitMessage,
+    HarnessInstanceConfig, ImageAttachmentWire, MAX_ACTIVE_REVIEWS, QueuedState, Reply as WireReply, ResumedWire,
+    SendShare, SubagentState, TextName, TextSliceWire, ThreadSummary, TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
 
@@ -945,42 +945,74 @@ impl Service {
     }
 
     pub(super) fn resume_from_store(&self, thread_id: &str) -> RequestOutcome {
-        match self.thread_as_it_stands(thread_id, 0, u64::MAX) {
-            Ok(Some(record)) => {
-                let name = self
-                    .resolve_thread_harness_name(record.harness_instance.as_deref(), record.harness_name.as_deref());
-                let pending_move = record.pending_move.as_ref().and_then(|snap| {
-                    let target_inst = record.harness_instance.as_deref()?;
-                    Some(self.pending_move_wire(
-                        snap,
-                        target_inst,
-                        record.harness_name.as_deref(),
-                        record.model.as_deref(),
-                        &record.mode,
-                    ))
-                });
-                let newest = record.turns.last().map(|turn| turn.turn);
-                let keep_from = record
-                    .turns
-                    .iter()
-                    .find(|turn| can_change(turn, Some(turn.turn) == newest))
-                    .map(|turn| turn.turn);
-                let mut part = Part::new(PART_BYTES, keep_from, newest);
-                let more = !record.turns.iter().rev().all(|turn| part.take(turn));
-                let part = RecordPart {
-                    turns: part.into_turns(),
-                    seq: self.event_seq(),
-                    more,
-                };
-                RequestOutcome {
-                    reply: Some(resumed_reply(&record, name, pending_move, part)),
-                    subscribe: Some(thread_id.to_string()),
-                    broadcasts: Vec::new(),
-                }
-            }
+        match self.resume_snapshot(thread_id) {
+            Ok(Some(record)) => RequestOutcome {
+                reply: Some(WireReply::Resumed(record).into()),
+                subscribe: Some(thread_id.to_string()),
+                broadcasts: Vec::new(),
+            },
             Ok(None) => error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
             Err(err) => error_outcome(ErrorCode::StorageError, &err),
         }
+    }
+
+    pub(super) fn handle_review_parent(&self, thread: String, log: &mut Log) -> RequestOutcome {
+        let parent = self.review_parent_snapshot(&thread).unwrap_or_else(|err| {
+            store_failed(log, &err);
+            None
+        });
+        RequestOutcome {
+            subscribe: parent.as_ref().map(|p| p.thread.clone()),
+            reply: Some(
+                WireReply::ReviewParent {
+                    thread,
+                    parent: parent.map(Box::new),
+                }
+                .into(),
+            ),
+            broadcasts: Vec::new(),
+        }
+    }
+
+    fn review_parent_snapshot(&self, child: &str) -> Result<Option<ResumedWire>, String> {
+        let Some((parent, _)) = self.recorded().task_for_child(child)? else {
+            return Ok(None);
+        };
+        if self.recorded().archived(child)? || self.recorded().archived(&parent)? {
+            return Ok(None);
+        }
+        self.resume_snapshot(&parent)
+    }
+
+    fn resume_snapshot(&self, thread_id: &str) -> Result<Option<ResumedWire>, String> {
+        let Some(record) = self.thread_as_it_stands(thread_id, 0, u64::MAX)? else {
+            return Ok(None);
+        };
+        let name = self.resolve_thread_harness_name(record.harness_instance.as_deref(), record.harness_name.as_deref());
+        let pending_move = record.pending_move.as_ref().and_then(|snap| {
+            let target_inst = record.harness_instance.as_deref()?;
+            Some(self.pending_move_wire(
+                snap,
+                target_inst,
+                record.harness_name.as_deref(),
+                record.model.as_deref(),
+                &record.mode,
+            ))
+        });
+        let newest = record.turns.last().map(|turn| turn.turn);
+        let keep_from = record
+            .turns
+            .iter()
+            .find(|turn| can_change(turn, Some(turn.turn) == newest))
+            .map(|turn| turn.turn);
+        let mut part = Part::new(PART_BYTES, keep_from, newest);
+        let more = !record.turns.iter().rev().all(|turn| part.take(turn));
+        let part = RecordPart {
+            turns: part.into_turns(),
+            seq: self.event_seq(),
+            more,
+        };
+        Ok(Some(resumed_thread(&record, name, pending_move, part)))
     }
 
     /// The turns of a thread older than `before` that the next part of its

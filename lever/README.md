@@ -1648,6 +1648,20 @@ task ID. Here the child has been deleted, so the link is absent.
 {"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
 ```
 
+#### `review-parent`
+
+The drawer can read a review's parent without leaving the child. On the
+surface socket, send `{"op":"review-parent","thread":"t-abcdef012345"}`
+with the **child** thread ID. Lever looks up the recorded assignment. The
+`review-parent` reply names that child in `thread` and gives the parent's
+latest page in `parent`, with the same fields as `resumed`. The connection
+receives subsequent events for the parent as well. This read starts no
+harness and marks neither thread seen.
+
+If the child has no available parent, either thread is archived, or the
+record cannot be read, the reply omits `parent`. A reply for a child the
+person has left must not select a thread or replace the new view.
+
 #### `review`
 
 Only the person socket accepts this request, and only from the person.

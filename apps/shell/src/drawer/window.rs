@@ -83,7 +83,8 @@ pub(crate) fn handle_agent_event(model: &Entity<Model>, agent_event: agent::Agen
         }
         agent::AgentEvent::Disconnected => {
             if let Some(w) = agent_window(model.read(cx)) {
-                let _ = w.update(cx, |surface, _, cx| {
+                let _ = w.update(cx, |surface, window, cx| {
+                    surface.remember_place(Some(window), cx);
                     surface.fail_lightbox_loading("The Agent is not reachable right now.", cx);
                 });
             }
@@ -388,9 +389,10 @@ pub(crate) fn open_to_target(
                 None
             }
         };
-        if let Some(action) = action {
-            let effects = model.update(cx, |m, _| m.agent.handle_intent(AgentIntent::Action(action)));
-            let _ = apply_effects_from_app(model, effects, cx);
+        if let Some(action) = action
+            && let Some(w) = agent_window(model.read(cx))
+        {
+            let _ = w.update(cx, |surface, window, cx| surface.action(action, window, cx));
         }
     }
     cx.refresh_windows();

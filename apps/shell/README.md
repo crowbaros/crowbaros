@@ -533,8 +533,21 @@ historical behavior evidence, not a current Fedora workflow.
   refusal or missing child keeps the details visible.
   Open a row (`task:<id>`) to read the child thread. Each row shows the
   work, status, assigned turn, harness and Model. A refusal or deleted
-  child has no thread to open. The child links back to the parent and
-  names the turn that asked.
+  child has no thread to open. A group with a child draft opens by
+  default. **Waiting for you** above the parent conversation opens the
+  asking child, even if the review is on an earlier page.
+- The child has its own conversation, composer and **Stop**. Answer its
+  questions there. **Back** (`review-back`) returns to the parent. At 760
+  pixels wide the drawer shows the parent conversation beside the child.
+  Read replies there as they arrive, open a sibling review, or choose the
+  parent title to work in the parent. At 1,048 pixels the list fits too.
+  If the parent is archived or unavailable, the child still opens on its own.
+- Changing width keeps the selected thread. Switching threads, closing the
+  drawer or popping it out keeps each draft and unfinished question with
+  its thread. The shell remembers the reading position and whether the
+  composer had focus in the last 16 conversations. It can load earlier
+  pages to return to the same turn. The parent beside a review scrolls
+  independently. A follow-up in the child leaves the assigned answer intact.
 - The thread list shows the parent where its most recent child activity
   would appear. It counts working reviews, questions and child drafts on
   that row. Search includes the children. A child whose parent is missing
@@ -645,7 +658,8 @@ historical behavior evidence, not a current Fedora workflow.
   instance that is off or removed, and a resting pointer is told which. The
   row's name in the tree says all of it in words, the harness by name. Once
   the surface is 760 pixels wide the list stays beside the thread, with the
-  thread in front marked. A filter field over the list narrows it to the
+  thread in front marked. An open review gives that space to its parent
+  until all three columns fit. A filter field over the list narrows it to the
   threads whose title or folder has every word typed, and the list's title
   says how many threads wait for the person.
 - A right click on a row, or the Menu key or `Shift+F10` on a row that has

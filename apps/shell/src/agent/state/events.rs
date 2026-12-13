@@ -96,7 +96,7 @@ impl AgentState {
                 true
             }
             // The controller puts it on the clipboard: nothing on screen changes.
-            AgentEvent::Transcript { .. } | AgentEvent::Attachment { .. } => false,
+            AgentEvent::Transcript { .. } | AgentEvent::Attachment { .. } | AgentEvent::ReviewParent { .. } => false,
             AgentEvent::Lifecycle {
                 thread,
                 deleted,

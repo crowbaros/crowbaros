@@ -399,12 +399,12 @@ pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String
     }
 }
 
-pub(super) fn resumed_reply(
+pub(super) fn resumed_thread(
     r: &ThreadRecord,
     harness_name: Option<String>,
     pending_move: Option<PendingMoveWire>,
     part: RecordPart,
-) -> ReplyFrame {
+) -> ResumedWire {
     let first = part.turns.first().map_or(0, |turn| turn.turn);
     let earlier_tasks = r
         .turns
@@ -413,7 +413,7 @@ pub(super) fn resumed_reply(
         .flat_map(|turn| wire::TaskSummary::active_groups(&turn.tasks))
         .cloned()
         .collect();
-    wire::Reply::Resumed(ResumedWire {
+    ResumedWire {
         parent: r.parent.clone().map(Box::new),
         earlier_tasks,
         thread: r.id.clone(),
@@ -433,8 +433,7 @@ pub(super) fn resumed_reply(
         turns: part.turns,
         seq: part.seq,
         more: part.more,
-    })
-    .into()
+    }
 }
 
 /// The turns of a part of a thread's record, the `seq` it was read at, and

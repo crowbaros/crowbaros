@@ -7,6 +7,7 @@
 mod code;
 mod effects;
 mod mark;
+mod reading;
 mod render;
 pub(crate) mod rows;
 pub(crate) mod selection;
@@ -120,6 +121,7 @@ pub(crate) fn should_answer_with_alt_digit(is_held: bool, list_view: bool, confi
 pub(crate) struct ControlFrame {
     pub(crate) controls: Vec<(String, Bounds<Pixels>, bool)>,
     pub(crate) thread_area: Option<Bounds<Pixels>>,
+    parent_area: Option<Bounds<Pixels>>,
 }
 
 /// An empty element over its parent that records the parent's bounds under
@@ -148,7 +150,14 @@ pub(crate) fn controls_on_display(frame: &ControlFrame, left: f32) -> Vec<agent:
     frame
         .controls
         .iter()
-        .filter(|(_, b, in_thread)| !in_thread || frame.thread_area.as_ref().is_some_and(|area| inside(b, area)))
+        .filter(|(_, b, in_thread)| {
+            let area = frame
+                .parent_area
+                .as_ref()
+                .filter(|area| b.left() < area.right())
+                .or(frame.thread_area.as_ref());
+            !in_thread || area.is_some_and(|area| inside(b, area))
+        })
         .map(|(id, b, _)| {
             let (x, y, w, h): (f32, f32, f32, f32) = (
                 b.origin.x.into(),
@@ -211,7 +220,7 @@ pub(crate) struct AgentSurface {
     pub(crate) input: Entity<Composer>,
     pub(crate) project_name_input: Entity<crowbar_ui::TextInput>,
     pub(crate) project_folder_input: Entity<crowbar_ui::TextInput>,
-    pub(crate) scroll: ScrollHandle,
+    scroll: reading::Transcripts,
     /// The project popup's list of folders, so the row the keys are on can
     /// be brought into view.
     pub(crate) project_scroll: ScrollHandle,
@@ -424,6 +433,9 @@ impl AgentSurface {
             this.apply_effects(effects, None, cx);
         });
         let release_sub = cx.on_release(|this, cx| {
+            if this.model.read(cx).agent_window.is_some() {
+                this.remember_place(None, cx);
+            }
             if reconcile_drawer_window(&this.model, cx) {
                 cx.refresh_windows();
             }
@@ -432,7 +444,7 @@ impl AgentSurface {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 let alive = this.update(cx, |this, cx| {
-                    if this.model.read(cx).agent.state().elapsed_time_running() {
+                    if this.model.read(cx).agent.elapsed_time_running() {
                         cx.notify();
                     }
                 });
@@ -448,7 +460,7 @@ impl AgentSurface {
             input,
             project_name_input,
             project_folder_input,
-            scroll: ScrollHandle::new(),
+            scroll: reading::Transcripts::default(),
             project_scroll: ScrollHandle::new(),
             share_menu_scroll: ScrollHandle::new(),
             scroll_to_bottom: false,
@@ -513,22 +525,32 @@ impl AgentSurface {
         cx.notify();
     }
 
+    fn answering_thread(&self, thread: &str, cx: &App) -> bool {
+        let state = self.model.read(cx).agent.state();
+        state.connected() && !state.list_view() && state.thread() == Some(thread)
+    }
+
     pub(crate) fn schedule_question_auto_advance(
         &mut self,
         request_id: String,
         question_id: String,
         cx: &mut Context<Self>,
     ) {
+        let Some(owner) = self.model.read(cx).agent.state().thread().map(str::to_owned) else {
+            return;
+        };
         self.question_advance_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(180)).await;
             let _ = this.update(cx, |this, cx| {
-                let matches = this.model.read(cx).agent.pending_question().is_some_and(|pq| {
-                    pq.request_id == request_id
-                        && pq.active_question.id == question_id
-                        && !pq.sending
-                        && !pq.collapsed
-                        && pq.custom_answer.trim().is_empty()
-                });
+                let agent = &this.model.read(cx).agent;
+                let matches = this.answering_thread(&owner, cx)
+                    && agent.pending_question().is_some_and(|pq| {
+                        pq.request_id == request_id
+                            && pq.active_question.id == question_id
+                            && !pq.sending
+                            && !pq.collapsed
+                            && pq.custom_answer.trim().is_empty()
+                    });
                 if matches {
                     let effects = this.model.update(cx, |m, _| {
                         m.agent
@@ -541,12 +563,44 @@ impl AgentSurface {
     }
 
     pub(crate) fn near_bottom(&self) -> bool {
-        self.scroll.max_offset().y + self.scroll.offset().y <= px(2.)
+        self.scroll.active.near_bottom()
+    }
+
+    fn remember_place(&self, window: Option<&Window>, cx: &mut App) {
+        let composer = window.map_or(self.scroll.composer_focused, |w| {
+            self.input.focus_handle(cx).is_focused(w)
+        });
+        if let Some((thread, place)) = self.scroll.active.position(composer) {
+            self.model.update(cx, |m, _| {
+                m.agent.handle_intent(AgentIntent::RememberPlace { thread, place });
+            });
+        }
     }
 
     /// Dispatches an `AgentIntent` from a view handler where `window` is at
     /// hand, returning `true` if any effects were emitted.
     pub(crate) fn dispatch_intent(&mut self, intent: AgentIntent, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let leaving = match &intent {
+            AgentIntent::Action(
+                ThreadAction::Open(_)
+                | ThreadAction::OpenDraft(_)
+                | ThreadAction::New
+                | ThreadAction::List
+                | ThreadAction::AskDelete
+                | ThreadAction::AskDeleteThread(_),
+            )
+            | AgentIntent::Pick(agent::slash::Run::New | agent::slash::Run::Threads | agent::slash::Run::Delete) => {
+                true
+            }
+            AgentIntent::Enter | AgentIntent::TakeMenuRow | AgentIntent::ClickMenuRow(_) => {
+                let agent = &self.model.read(cx).agent;
+                agent.current_draft().starts_with('/') && agent.pending_question().is_none()
+            }
+            _ => false,
+        };
+        if leaving {
+            self.remember_place(Some(window), cx);
+        }
         let effects = self.model.update(cx, |m, _| m.agent.handle_intent(intent));
         let had_effects = !effects.is_empty();
         self.apply_effects(effects, Some(window), cx);
@@ -645,12 +699,12 @@ impl AgentSurface {
             ViewEffect::ScrollToBottomIfNearBottom => {
                 if self.near_bottom() {
                     self.scroll_to_bottom = true;
-                    self.scroll.scroll_to_bottom();
+                    self.scroll.active.handle.scroll_to_bottom();
                 }
             }
             ViewEffect::ResetScroll => {
                 self.scroll_to_bottom = false;
-                self.scroll.set_offset(point(px(0.), px(0.)));
+                self.scroll.active = reading::Reading::default();
             }
             ViewEffect::NotifyDrawer => {
                 cx.notify();
@@ -659,6 +713,7 @@ impl AgentSurface {
     }
 
     pub(crate) fn action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.question_advance_task = None;
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
     }
 
@@ -1912,6 +1967,7 @@ impl AgentSurface {
     /// Puts the surface away. The keyboard goes back to the window that had
     /// it, if the surface holds it. A working turn keeps going behind it.
     pub(crate) fn put_away(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.remember_place(Some(window), cx);
         log::info!("SHELL agent-surface up=false");
         self.drop_lightbox_image(Some(window), cx);
         for (_, old) in self.quotes.thumb_cache.borrow_mut().drain() {

@@ -34,6 +34,7 @@ pub(crate) fn docked_ask_visible(picker_open: bool, share_menu_open: bool) -> bo
 }
 
 mod asks;
+mod beside;
 mod chrome;
 mod controls;
 mod markdown_view;
@@ -78,14 +79,6 @@ use turn::{
 
 impl Render for AgentSurface {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        if self.scroll_to_bottom {
-            self.scroll_to_bottom = false;
-            let scroll = self.scroll.clone();
-            window.on_next_frame(move |window, _| {
-                scroll.scroll_to_bottom();
-                window.refresh();
-            });
-        }
         *self.frame.borrow_mut() = ControlFrame::default();
         self.clear_selection_frame_for_render();
         let (p, mark_asset, controller, agent_view) = {
@@ -154,8 +147,6 @@ impl Render for AgentSurface {
         let needs_choice = state.needs_first_run_card();
         let draft = controller.draft.clone();
         let now = agent::unix_now();
-        let layout = style::layout_for(window.viewport_size().width.into());
-        let split = layout == Layout::Split;
         let showing_project_form = controller.project_form_open;
         let view = if controller.confirm_delete {
             View::Form
@@ -170,12 +161,38 @@ impl Render for AgentSurface {
 
         // Compute pixel column width explicitly because GPUI percentage widths do not respect max_w alone.
         let viewport_width: f32 = window.viewport_size().width.into();
-        let main_width = if split {
-            viewport_width - style::SIDEBAR_WIDTH
+        let parent = controller
+            .review_parent
+            .as_deref()
+            .filter(|_| in_thread && viewport_width >= style::WIDE_FROM);
+        let layout = style::layout_for(viewport_width);
+        let split = if parent.is_some() {
+            viewport_width >= style::SIDEBAR_WIDTH + style::WIDE_FROM
         } else {
-            viewport_width
+            layout == Layout::Split
         };
+        let room = viewport_width - if split { style::SIDEBAR_WIDTH } else { 0. };
+        let parent_width = if parent.is_some() {
+            (room * 0.45).clamp(drawer_place::MIN_WIDTH, style::COLUMN_MAX)
+        } else {
+            0.
+        };
+        let main_width = room - parent_width;
+        let layout = if parent.is_some() { Layout::Single } else { layout };
         let column = main_width.min(style::COLUMN_MAX);
+        self.scroll.active.prepare(
+            in_thread.then_some(state),
+            column,
+            controller.place,
+            std::mem::take(&mut self.scroll_to_bottom),
+            window,
+        );
+        if let Some(parent) = parent {
+            let follow = self.scroll.beside.near_bottom();
+            self.scroll
+                .beside
+                .prepare(Some(parent), parent_width, controller.parent_place, follow, window);
+        }
         // The act's row less its gutters, its rule, its kind, and its state.
         self.act_chars = ((column - 2. * style::GUTTER - 14. - 60. - 16. - 56.) / 7.25).max(12.) as usize;
         let mut body = div()
@@ -367,7 +384,7 @@ impl Render for AgentSurface {
                 palette: p,
                 sel: &sel_ctx,
             };
-            if let Some(parent) = state.task_parent() {
+            if let Some(parent) = state.visible_parent() {
                 let title = state
                     .threads()
                     .iter()
@@ -382,9 +399,16 @@ impl Render for AgentSurface {
                     .text_ellipsis()
                     .child(format!("From {title} · Turn {}", parent.turn));
                 body = body.child(
-                    self.task_link(format!("parent:{}", parent.task), &parent.thread, state, label, p, cx)
-                        .rounded(px(style::RADIUS_M))
-                        .aria_label(format!("Back to {title} · Turn {}", parent.turn)),
+                    self.task_link(
+                        reviews::ReviewLink::Parent(&parent.task),
+                        &parent.thread,
+                        state,
+                        label,
+                        p,
+                        cx,
+                    )
+                    .rounded(px(style::RADIUS_M))
+                    .aria_label(format!("Back to {title} · Turn {}", parent.turn)),
                 );
             }
             if let Some(before) = state.earlier_before() {
@@ -399,13 +423,17 @@ impl Render for AgentSurface {
                 body = body.children(self.earlier_review_links(&controller, before, p, cx));
             }
             for group in state.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-                body = body.child(self.review_group(&controller, group, &turn_view, cx));
+                body = body.child(self.review_group(&controller, group, p, now, cx));
             }
             for turn in state.turns() {
                 for moved in state.moves().iter().filter(|m| m.turn == turn.turn) {
                     body = body.child(self.move_divider_committed(state, moved, p));
                 }
-                body = body.child(self.turn(&controller, turn, &turn_view, cx));
+                body = body.child(
+                    self.scroll
+                        .active
+                        .track(turn.turn, self.turn(&controller, turn, &turn_view, cx)),
+                );
             }
             if let Some(pending) = state.pending_move() {
                 body = body.child(self.move_divider_pending(state, pending, p));
@@ -591,6 +619,7 @@ impl Render for AgentSurface {
             })
         };
         let composer_focused = self.input.focus_handle(cx).is_focused(window);
+        self.scroll.composer_focused = composer_focused;
         let resizing = self.resize_grab.is_some();
         let this = cx.entity().downgrade();
 
@@ -612,6 +641,9 @@ impl Render for AgentSurface {
                 window,
                 cx,
             ))
+            .when(in_thread, |main| {
+                main.children(self.waiting_reviews(state, state.thread(), p, cx))
+            })
             .child({
                 let frame = self.frame.clone();
                 div()
@@ -626,7 +658,7 @@ impl Render for AgentSurface {
                             .flex_1()
                             .min_h_0()
                             .overflow_y_scroll()
-                            .track_scroll(&self.scroll)
+                            .track_scroll(&self.scroll.active.handle)
                             .when(controller.share_menu.is_some() && !self.picker_open, |d| {
                                 d.opacity(0.62)
                             })
@@ -643,7 +675,7 @@ impl Render for AgentSurface {
                         .left_0()
                         .size_full(),
                     )
-                    .when(self.scroll.offset().y < px(-1.), |area| {
+                    .when(self.scroll.active.handle.offset().y < px(-1.), |area| {
                         area.child(
                             div()
                                 .absolute()
@@ -1082,6 +1114,9 @@ impl Render for AgentSurface {
             .when(split, |root| {
                 root.child(self.sidebar(&controller, mark(), p, window, cx))
             })
+            .when_some(parent, |root, parent| {
+                root.child(self.beside(&controller, parent, &self.scroll.beside, p, now, cx))
+            })
             .child(main)
             .children(self.selection_pill(p, window, cx))
             .children(self.quote_popover_layer(p, window, cx))
@@ -1160,6 +1195,7 @@ impl Render for AgentSurface {
             })
             .child({
                 let frame = self.frame.clone();
+                let parent_scroll = parent.map(|_| self.scroll.beside.handle.clone());
                 let (next_sel, last_sel, active_sel) = self.selection_frame_handles();
                 let surface = this;
                 let left = self.left;
@@ -1169,7 +1205,8 @@ impl Render for AgentSurface {
                 canvas(
                     move |_, _, cx| {
                         let (controls, thread_area) = {
-                            let f = frame.borrow();
+                            let mut f = frame.borrow_mut();
+                            f.parent_area = parent_scroll.as_ref().map(ScrollHandle::bounds);
                             (controls_on_display(&f, left), f.thread_area)
                         };
                         if let Ok(mut view) = agent_view.lock() {

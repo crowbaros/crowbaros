@@ -443,6 +443,10 @@ impl AgentState {
         })
     }
 
+    pub(crate) fn recovering_work(&self) -> bool {
+        self.working_before_disconnect.is_some() && self.working_before_disconnect == self.thread
+    }
+
     pub(crate) fn working(&self) -> bool {
         self.thread_mark == Mark::Working
             || self.turns.last().is_some_and(|t| matches!(t.state, TurnState::Working))
@@ -916,11 +920,8 @@ impl AgentState {
             .last()
             .filter(|t| matches!(t.state, TurnState::Working))
             .map(|t| t.turn);
-        let was_working = self.thread_mark == Mark::Working
-            || self
-                .working_before_disconnect
-                .take()
-                .is_some_and(|t| self.thread.as_deref() == Some(t.as_str()));
+        let was_working = self.thread_mark == Mark::Working || self.recovering_work();
+        self.working_before_disconnect = None;
         let any_subagent_working = resumed
             .turns
             .iter()
@@ -1079,6 +1080,12 @@ impl AgentState {
 
     pub(crate) fn task_parent(&self) -> Option<&TaskParent> {
         self.thread_instance.parent.as_deref()
+    }
+
+    pub(crate) fn visible_parent(&self) -> Option<&TaskParent> {
+        self.task_parent().filter(|parent| {
+            !self.list_received || self.threads.iter().any(|t| t.thread == parent.thread && !t.archived)
+        })
     }
 
     pub(crate) fn earlier_tasks(&self) -> &[TaskSummary] {

@@ -3801,6 +3801,7 @@ fn the_threads_root_allowance_control_acts_on_the_thread_in_front() {
     let mut ctrl = connected_controller();
     assert!(ctrl.handle_intent(AgentIntent::SwitchRootAllowance(true)).is_empty());
 
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         parent: None,
         earlier_tasks: Vec::new(),
@@ -8167,6 +8168,7 @@ fn stop_reaches_attached_work_without_making_an_idle_parent_busy() {
             |cmd| matches!(cmd,AgentCommand::Stop{thread,turn} if thread=="parent" && *turn==expected)
         ));
     };
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
     ctrl.handle_event(resumed(false, earlier.clone()));
     assert!(!ctrl.state().working());
     stop(&mut ctrl, None);
@@ -8228,4 +8230,264 @@ fn opening_an_earlier_review_page_and_toggling_a_group_leave_the_composer_alone(
     assert_eq!(snapshot.draft, "Check the tests too");
     ctrl.handle_intent(toggle(false));
     assert_eq!(ctrl.render_snapshot().review_groups.get("group"), Some(&false));
+}
+
+fn waiting_review(thread: &str) -> AgentEvent {
+    use serde_json::json;
+    super::wire::parse_agent_event(&json!({
+        "reply":"resumed","thread":thread,"title":thread,"working":true,
+        "parent":{"thread":"parent","turn":1,"group":"check","task":thread},
+        "turns":[{"turn":1,"state":"working","message":"Check the change",
+            "requests":[{"request":"same","kind":"question","state":"waiting","title":"Question",
+                "questions":[{"id":"choice","prompt":"Which part?"}]}]}]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn reconnect_keeps_the_partial_review_answer_separate_from_the_thread_draft() {
+    for draft in [Some("Next question for the reviewer"), None] {
+        let mut ctrl = connected_controller();
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+        if let Some(text) = draft {
+            ctrl.handle_intent(AgentIntent::DraftChanged(text.into()));
+        }
+        ctrl.handle_event(waiting_review("child"));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Partial answer".into()));
+        ctrl.handle_event(AgentEvent::Disconnected);
+        let AgentEvent::Resumed(record) = waiting_review("child") else {
+            unreachable!()
+        };
+        let mut request = record.turns[0].requests[0].clone();
+        ctrl.handle_event(AgentEvent::Connected {
+            status: status(true, true),
+            resumed: Some(Box::new(record)),
+            preserved_thread: None,
+            resume_error: None,
+        });
+        assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Partial answer");
+        request.state = RequestState::Answered;
+        ctrl.handle_event(AgentEvent::Request {
+            thread: "child".into(),
+            turn: 1,
+            request,
+        });
+        assert!(ctrl.pending_question().is_none());
+        assert_eq!(ctrl.current_draft(), draft.unwrap_or_default());
+        assert_eq!(ctrl.draft_for("child"), draft);
+    }
+}
+
+#[test]
+fn a_delayed_review_history_restores_only_the_still_waiting_answer() {
+    for waiting in [true, false] {
+        let mut ctrl = connected_controller();
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Another point".into()));
+        ctrl.handle_event(waiting_review("child"));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Half an answer".into()));
+        ctrl.handle_event(AgentEvent::Disconnected);
+        ctrl.handle_event(AgentEvent::Connected {
+            status: status(true, true),
+            resumed: None,
+            preserved_thread: Some("child".into()),
+            resume_error: Some("History timed out".into()),
+        });
+        assert!(ctrl.pending_question().is_none());
+        assert_eq!(ctrl.current_draft(), "Another point");
+        ctrl.handle_intent(AgentIntent::DraftChanged("Another point to check".into()));
+        ctrl.handle_event(AgentEvent::Status(status(true, true)));
+        let AgentEvent::Resumed(mut record) = waiting_review("child") else {
+            unreachable!()
+        };
+        if !waiting {
+            record.turns[0].requests[0].state = RequestState::Withdrawn;
+        }
+        ctrl.handle_event(AgentEvent::Recovered(record));
+        if waiting {
+            assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Half an answer");
+            assert_eq!(ctrl.current_draft(), "Half an answer");
+            let mut request = ctrl.state().turns()[0].requests[0].clone();
+            request.state = RequestState::Answered;
+            ctrl.handle_event(AgentEvent::Request {
+                thread: "child".into(),
+                turn: 1,
+                request,
+            });
+        }
+        assert!(ctrl.pending_question().is_none());
+        assert_eq!(ctrl.current_draft(), "Another point to check");
+        assert_eq!(ctrl.draft_for("child"), Some("Another point to check"));
+        ctrl.handle_event(waiting_review("child"));
+        assert_eq!(ctrl.pending_question().unwrap().custom_answer, "");
+    }
+}
+
+#[test]
+fn review_questions_with_the_same_id_keep_their_own_answers_and_drafts() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let open = |ctrl: &mut AgentController, thread: &str| {
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open(thread.into())));
+        ctrl.handle_event(waiting_review(thread));
+    };
+    open(&mut ctrl, "first");
+    ctrl.handle_intent(AgentIntent::DraftChanged("First answer".into()));
+    open(&mut ctrl, "second");
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "");
+    ctrl.handle_intent(AgentIntent::DraftChanged("Second answer".into()));
+    open(&mut ctrl, "first");
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "First answer");
+    let effects = ctrl.handle_intent(AgentIntent::QuestionAdvance { request: "same".into() });
+    assert!(effects.iter().any(|e| matches!(
+        e, AgentEffect::SendLeverCommand(AgentCommand::AnswerQuestion {thread,request,responses})
+            if thread == "first" && request == "same" && responses["choice"] == "First answer"
+    )));
+    open(&mut ctrl, "second");
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Second answer");
+}
+
+fn review_parent_reply(child: &str, parent: &str) -> AgentEvent {
+    super::wire::parse_agent_event(&serde_json::json!({
+        "reply":"review-parent","thread":child,"parent":{"thread":parent,"working":true,"title":"Parent",
+        "turns":[{"turn":1,"state":"working","message":"Parent question","answer":"Here",
+        "tasks":[{"id":child,"group":"check","turn":1,"state":"working","instance":"work","model":"example",
+        "position":0,"started":1,"child":{"thread":child,"turn":1}}]}]}
+    }))
+    .unwrap()
+}
+
+#[test]
+fn only_the_open_reviews_parent_is_shown_and_the_live_records_stay_separate() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("first".into())));
+    let effects = ctrl.handle_event(waiting_review("first"));
+    assert!(
+        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::ReviewParent {
+            thread: "first".into()
+        }))
+    );
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("second".into())));
+    ctrl.handle_event(waiting_review("second"));
+    ctrl.handle_intent(AgentIntent::DraftChanged("For the second".into()));
+    ctrl.handle_event(waiting_review("first"));
+    assert_eq!(ctrl.state().thread(), Some("second"));
+    ctrl.handle_event(review_parent_reply("first", "parent"));
+    ctrl.handle_event(review_parent_reply("second", "elsewhere"));
+    assert!(ctrl.render_snapshot().review_parent.is_none());
+    ctrl.handle_event(review_parent_reply("second", "parent"));
+    let update = |thread: &str, text: &str| AgentEvent::Text {
+        thread: thread.into(),
+        turn: 1,
+        text: text.into(),
+    };
+    let effects = ctrl.handle_event(update("parent", " and there"));
+    assert!(effects.contains(&AgentEffect::NotifyDrawer));
+    assert!(!effects.contains(&AgentEffect::ScrollToBottomIfNearBottom));
+    ctrl.handle_event(update("second", "My answer"));
+    ctrl.handle_event(update("first", "Other child"));
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.state.thread(), Some("second"));
+    assert_eq!(snap.state.turns()[0].answer, "My answer");
+    assert_eq!(snap.review_parent.unwrap().turns()[0].answer, "Here and there");
+    assert_eq!(snap.pending_question.unwrap().custom_answer, "For the second");
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert!(ctrl.render_snapshot().review_parent.is_none());
+    let AgentEvent::Resumed(record) = waiting_review("second") else {
+        unreachable!()
+    };
+    let effects = ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: Some(Box::new(record)),
+        preserved_thread: None,
+        resume_error: None,
+    });
+    assert!(
+        effects.contains(&AgentEffect::SendLeverCommand(AgentCommand::ReviewParent {
+            thread: "second".into()
+        }))
+    );
+    ctrl.handle_event(review_parent_reply("second", "parent"));
+    assert!(ctrl.render_snapshot().review_parent.is_some());
+    ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: "parent".into(),
+        deleted: true,
+        warning: None,
+        announced: true,
+    });
+    ctrl.handle_event(review_parent_reply("second", "parent"));
+    assert!(ctrl.render_snapshot().review_parent.is_none());
+    assert_eq!(ctrl.state().thread(), Some("second"));
+}
+
+#[test]
+fn a_saved_place_reloads_only_the_needed_pages_in_the_parent_and_beside_a_review() {
+    use super::{ReadingPlace, wire::parse_agent_event};
+    use serde_json::json;
+    let mut ctrl = connected_controller();
+    let read = |n: u64| json!({"turn":n, "message":format!("Question {n}"),"state":"done"});
+    let parent = |n: u64| json!({"thread":"parent","turns":[read(n)]});
+    let resume = |n: u64| {
+        let mut reply = parent(n);
+        reply["reply"] = json!("resumed");
+        parse_agent_event(&reply).unwrap()
+    };
+    let page = |n: u64| {
+        parse_agent_event(&json!({"reply":"turns","thread":"parent","more":true,
+        "turns":[read(n)]}))
+        .unwrap()
+    };
+    let before = |effects: &[AgentEffect], n| {
+        has_command(
+            effects,
+            |cmd| matches!(cmd, AgentCommand::EarlierTurns { thread, before } if thread == "parent" && *before == n),
+        )
+    };
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+    ctrl.handle_event(resume(4));
+    let place = ReadingPlace {
+        offset: -200,
+        turn: 4,
+        distance: -8,
+        height: 50,
+        at_bottom: false,
+        composer: true,
+    };
+    ctrl.handle_intent(AgentIntent::RememberPlace {
+        thread: "other".into(),
+        place,
+    });
+    assert!(ctrl.render_snapshot().place.is_none());
+    ctrl.handle_intent(AgentIntent::RememberPlace {
+        thread: "parent".into(),
+        place,
+    });
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+    ctrl.handle_event(waiting_review("child"));
+    let response = parse_agent_event(&json!({"reply":"review-parent","thread":"child","parent":parent(6)})).unwrap();
+    assert!(before(&ctrl.handle_event(response), 6));
+    assert!(before(&ctrl.handle_event(page(5)), 5));
+    assert!(!before(&ctrl.handle_event(page(5)), 5));
+    assert!(!before(&ctrl.handle_event(page(4)), 4));
+    let snapshot = ctrl.render_snapshot();
+    assert_eq!(snapshot.review_parent.unwrap().turns()[0].turn, 4);
+    assert_eq!(snapshot.state.thread(), Some("child"));
+    assert_eq!(snapshot.parent_place, Some(place));
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+    assert!(before(&ctrl.handle_event(resume(5)), 5));
+    assert!(!before(&ctrl.handle_event(page(4)), 4));
+    assert_eq!(ctrl.state().turns()[0].turn, 4);
+    ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: "parent".into(),
+        deleted: true,
+        warning: None,
+        announced: true,
+    });
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+    assert!(!before(&ctrl.handle_event(resume(5)), 5));
+    assert_eq!(ctrl.render_snapshot().place, None);
 }

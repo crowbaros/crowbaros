@@ -249,7 +249,11 @@ impl AgentSurface {
         } = meta;
         let state = &controller.state;
         let free = state.connected() && !state.loading() && !state.sending();
-        let split = layout == Layout::Split;
+        let back_to = state
+            .visible_parent()
+            .filter(|_| view == View::Thread)
+            .map(|link| link.thread.clone());
+        let split = layout == Layout::Split && back_to.is_none();
         let titled = matches!(view, View::Thread | View::Form);
         // Beside the list, the title starts at the thread column's edge.
         let main_width = f32::from(window.viewport_size().width) - style::SIDEBAR_WIDTH;
@@ -284,9 +288,35 @@ impl AgentSurface {
         if titled {
             if !split {
                 let fill = style::hover_fill(p);
+                let review = back_to.is_some();
+                let back = if let Some(parent) = back_to {
+                    ThreadAction::Open(parent)
+                } else if view != View::Form {
+                    ThreadAction::List
+                } else if controller.confirm_delete {
+                    ThreadAction::CancelDelete
+                } else {
+                    ThreadAction::CancelMakeProject
+                };
+                let click = back.clone();
+                let label = if view == View::Form || review {
+                    "Back"
+                } else {
+                    "Threads"
+                };
+                let action = if review {
+                    "review-back"
+                } else if view == View::Form {
+                    "back"
+                } else {
+                    "threads"
+                };
                 bar = bar.child(
                     div()
                         .id("agent-thread-list")
+                        .tab_index(0)
+                        .role(Role::Button)
+                        .aria_label(if review { "Back to parent thread" } else { label })
                         .relative()
                         .flex_none()
                         .h(px(style::CONTROL))
@@ -302,26 +332,13 @@ impl AgentSurface {
                         .text_color(rgb(p.muted))
                         .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
                         .child(icon("chevron-left", p.muted, 16.))
-                        .child(if view == View::Form { "Back" } else { "Threads" })
-                        .child(tracked(
-                            &self.frame,
-                            if view == View::Form {
-                                "back".into()
-                            } else {
-                                "threads".into()
-                            },
-                            false,
-                        ))
+                        .child(label)
+                        .child(tracked(&self.frame, action.into(), false))
                         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, w, cx| {
-                            let back = if view != View::Form {
-                                ThreadAction::List
-                            } else if this.model.read(cx).agent.confirm_delete() {
-                                ThreadAction::CancelDelete
-                            } else {
-                                ThreadAction::CancelMakeProject
-                            };
-                            this.action(back, w, cx);
+                        .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
+                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                            cx.stop_propagation();
+                            this.action(back.clone(), w, cx);
                         })),
                 );
             }
@@ -1401,6 +1418,8 @@ impl AgentSurface {
                 } else {
                     pq.can_advance
                 };
+            let prev_thread = pq.thread.clone();
+            let next_thread = pq.thread.clone();
             let req_prev = pq.request_id.clone();
             let req_next = pq.request_id.clone();
             let mut actions = div().flex_none().flex().items_center().gap(px(6.));
@@ -1424,6 +1443,9 @@ impl AgentSurface {
                         .child("Previous")
                         .when(!pq.sending && self.reachable, |b| {
                             b.on_click(cx.listener(move |this, _, w, cx| {
+                                if !this.answering_thread(&prev_thread, cx) {
+                                    return;
+                                }
                                 this.question_advance_task = None;
                                 this.dispatch_intent(
                                     AgentIntent::QuestionPrevious {
@@ -1459,6 +1481,9 @@ impl AgentSurface {
                     .child(primary_label)
                     .when(ready, |b| {
                         b.on_click(cx.listener(move |this, _, w, cx| {
+                            if !this.answering_thread(&next_thread, cx) {
+                                return;
+                            }
                             this.question_advance_task = None;
                             this.dispatch_intent(
                                 AgentIntent::QuestionAdvance {

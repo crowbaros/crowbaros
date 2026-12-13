@@ -12,7 +12,7 @@ const QUOTES_COMPOSER_PLACEHOLDER: &str = "Add a message, or send what you quote
 #[derive(Debug)]
 pub(super) struct Asks {
     pub(super) pending_question: Option<PendingQuestionState>,
-    saved_question_progress: HashMap<String, SavedQuestionProgress>,
+    saved_question_progress: HashMap<(String, String), SavedQuestionProgress>,
     collapsed_ask_id: Option<String>,
     last_composer_placeholder: String,
 }
@@ -101,7 +101,7 @@ impl Asks {
     pub(super) fn pending_question_snapshot(&self, state: &AgentState) -> Option<PendingQuestionSnapshot> {
         let pq = self.pending_question.as_ref()?;
         let (req, sending) = active_structured_question(state)?;
-        if req.id != pq.request_id {
+        if req.id != pq.request_id || state.thread() != Some(pq.thread.as_str()) {
             return None;
         }
         let idx = pq.question_index.min(req.questions.len().saturating_sub(1));
@@ -120,6 +120,7 @@ impl Asks {
             .all(|q| Self::resolved_question_answer(q, pq.drafts.get(&q.id)).is_some());
         let dismissible = req.answers.iter().any(|a| a.answer == "no");
         Some(PendingQuestionSnapshot {
+            thread: pq.thread.clone(),
             request_id: req.id.clone(),
             question_index: idx,
             question_count: req.questions.len(),
@@ -155,7 +156,7 @@ impl Asks {
                 self.saved_question_progress.remove(&evict_key);
             }
             self.saved_question_progress.insert(
-                prev.request_id,
+                (prev.thread, prev.request_id),
                 SavedQuestionProgress {
                     question_index: prev.question_index,
                     drafts: prev.drafts,
@@ -241,17 +242,25 @@ impl Asks {
         self.collapsed_ask_id = None;
     }
 
+    pub(super) fn forget_thread(&mut self, thread: &str) {
+        self.saved_question_progress.retain(|(owner, _), _| owner != thread);
+        if self.pending_question.as_ref().is_some_and(|q| q.thread == thread) {
+            self.pending_question = None;
+        }
+    }
+
     pub(super) fn forget_what_is_settled(&mut self, state: &AgentState) {
-        self.saved_question_progress.retain(|req_id, _| {
-            !state.turns().iter().any(|turn| {
-                turn.requests.iter().any(|r| {
-                    &r.id == req_id
-                        && !matches!(
-                            request_view(&turn.state, r),
-                            RequestView::Waiting | RequestView::Sending(_)
-                        )
+        self.saved_question_progress.retain(|(owner, req_id), _| {
+            state.thread() != Some(owner.as_str())
+                || !state.turns().iter().any(|turn| {
+                    turn.requests.iter().any(|r| {
+                        &r.id == req_id
+                            && !matches!(
+                                request_view(&turn.state, r),
+                                RequestView::Waiting | RequestView::Sending(_)
+                            )
+                    })
                 })
-            })
         });
 
         let head_matches_collapsed = active_ask_queue(state)
@@ -263,8 +272,9 @@ impl Asks {
         }
     }
 
-    pub(super) fn take_saved_progress(&mut self, req_id: &str) -> Option<SavedQuestionProgress> {
-        self.saved_question_progress.remove(req_id)
+    pub(super) fn take_saved_progress(&mut self, thread: &str, req_id: &str) -> Option<SavedQuestionProgress> {
+        self.saved_question_progress
+            .remove(&(thread.to_owned(), req_id.to_owned()))
     }
 }
 
@@ -342,6 +352,7 @@ pub(super) struct SavedQuestionProgress {
 
 #[derive(Clone, Debug)]
 pub(super) struct PendingQuestionState {
+    pub(super) thread: String,
     pub(super) request_id: String,
     pub(super) question_index: usize,
     pub(super) collapsed: bool,

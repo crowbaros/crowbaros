@@ -151,6 +151,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Watch
         | ClientRequest::List { .. }
         | ClientRequest::Resume { .. }
+        | ClientRequest::ReviewParent { .. }
         | ClientRequest::Tasks { .. }
         | ClientRequest::ReadTurns { .. }
         | ClientRequest::ReadText { .. }
@@ -372,6 +373,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             }
         }
         "resume" => ClientRequest::Resume { thread: thread(value)? },
+        "review-parent" => ClientRequest::ReviewParent { thread: thread(value)? },
         "tasks" => ClientRequest::Tasks {
             thread: thread(value)?,
             before: match value.get("before") {
@@ -966,6 +968,7 @@ mod tests {
                 archived: false,
             },
             ClientRequest::Resume { thread: thread() },
+            ClientRequest::ReviewParent { thread: thread() },
             ClientRequest::Tasks {
                 thread: thread(),
                 before: None,

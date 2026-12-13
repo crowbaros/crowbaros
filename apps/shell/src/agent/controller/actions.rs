@@ -127,7 +127,7 @@ impl AgentController {
                 self.slash_menu.effort_after = None;
                 effects.push(AgentEffect::ResetScroll);
                 effects.push(AgentEffect::ScrollToBottom);
-                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+                effects.push(AgentEffect::Focus(self.in_hand.focus(&self.state)));
             }
             ThreadAction::OpenDraft(draft_id) => {
                 if !self.state.connected() || self.state.is_busy() {
@@ -286,7 +286,7 @@ impl AgentController {
                     if self.state.list_view() || self.state.thread().is_none() {
                         FocusTarget::Surface
                     } else {
-                        FocusTarget::Composer
+                        self.in_hand.focus(&self.state)
                     },
                 ));
             }
