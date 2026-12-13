@@ -4486,6 +4486,25 @@ class BootModes(unittest.TestCase):
         self.assertEqual(disk.read_bytes(), b'unique')
         self.assertEqual(self.commands, [])
 
+    def test_an_empty_host_record_allows_first_contact_but_a_missing_record_stops_boot(self):
+        void_base.launch(window=False, persistent=True)
+        hosts = self.saved / 'known_hosts'
+        self.assertEqual(hosts.read_bytes(), b'')
+        void_base.launch(window=False, persistent=True)
+        hosts.unlink()
+        with self.assertRaisesRegex(SystemExit, 'known_hosts'):
+            void_base.launch(window=False, persistent=True)
+        self.assertFalse(hosts.exists())
+        self.assertEqual(len(self.commands), 2)
+
+    def test_each_mode_uses_its_own_disk_size_only_when_creating_the_disk(self):
+        with patch.dict(void_base.CFG, disk_gib=1, persistent_disk_gib=2):
+            void_base.launch(window=False, persistent=True)
+            void_base.launch(window=False)
+        self.assertEqual(void_base.DISK.stat().st_size, 1 << 30)
+        void_base.launch(window=False, persistent=True)
+        self.assertEqual((self.saved / 'disk.raw').stat().st_size, 2 << 30)
+
     def test_a_running_guest_blocks_both_modes_before_a_copy(self):
         void_base.PIDFILE.write_text(str(os.getpid()))
         void_base.DISK.write_bytes(b'in use')

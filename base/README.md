@@ -58,10 +58,11 @@ from the other.
 
 The persistent disk, UEFI variables, copy of the SSH key and SSH host key
 record live together in `.local/vms/base/` outside git. Keep that directory
-private. Anyone with the disk or the build's SSH key may have access to your
-accounts. To start a new persistent guest, shut down, move that whole directory
-to a safe location, build the image you want and boot with `--persistent`.
-Keep the old directory to return to it later.
+private and back it up as a unit. If a file is missing, boot stops and names
+the file to restore. Anyone with the disk or the build's SSH key may have
+access to your accounts. To start a new persistent guest, shut down, move
+that whole directory to a safe location, build the image you want and boot
+with `--persistent`. Keep the old directory to return to it later.
 
 ## What it builds
 

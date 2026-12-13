@@ -91,9 +91,9 @@ def guest_lock():
 
 def guest_disks(persistent):
     if persistent and PERSISTENT.exists():
-        for name in (DISK.name, NVRAM.name, KEY.name):
+        for name in (DISK.name, NVRAM.name, KEY.name, "known_hosts"):
             path = PERSISTENT / name
-            if not path.is_file() or not path.stat().st_size:
+            if not path.is_file() or (name != "known_hosts" and not path.stat().st_size):
                 raise SystemExit(f"The persistent guest is incomplete. Restore {path} before booting.")
         return PERSISTENT / DISK.name, PERSISTENT / NVRAM.name
     if not BASE_DISK.is_file() or not BASE_DISK.stat().st_size:
