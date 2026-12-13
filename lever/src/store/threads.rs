@@ -2165,7 +2165,7 @@ impl Store {
     pub fn archive_thread(&self, thread: &str, archived: bool) -> Result<(), String> {
         self.all_or_none("archive thread", || {
             if archived {
-                self.mark_tasks_stopped(Some(thread), None,None)?;
+                self.mark_tasks_stopped(Some(thread), None, None)?;
                 self.conn.execute(
                     "UPDATE threads SET waits_stopped=1 WHERE id IN
                      (SELECT t.child_thread FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE g.parent_thread=?1)",
