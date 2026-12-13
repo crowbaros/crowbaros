@@ -16100,3 +16100,30 @@ fn task_recovery_preserves_an_unanswered_request_when_shutdown_cannot_save_the_o
     assert_eq!(handle.spawns(), 0);
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn task_completion_waits_for_the_childs_buffered_events_across_wakes() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _db, thread) = assigned_turn(&dir);
+    finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+    let titles = (0..8).map(|i| HarnessEvent::TitleUpdated {
+        thread_id: thread.clone(),
+        title: format!("Review {i}"),
+    });
+    handle.buffer_events(
+        &thread,
+        titles.chain([HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "Private continuation".into(),
+        }]),
+    );
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert_eq!(svc.poll_timeout_ms(), 0);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "working");
+    finish_turn(&mut svc, &handle, &mut log, &thread, 2);
+    let events = task_events(&mut svc, &mut log);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["state"], "done");
+    svc.shutdown(&mut log).unwrap();
+}
