@@ -10,6 +10,13 @@ pub(super) fn rgb(r: u8, g: u8, b: u8) -> Rgb {
 }
 
 impl Rgb {
+    pub(super) fn radiance(self) -> [u8; 4] {
+        let scale = (self.0.max(self.1).max(self.2) / 255.0).ceil().max(1.0);
+        let mut pixel = (self * scale.recip()).pixel(0.0);
+        pixel[3] = scale as u8;
+        pixel
+    }
+
     pub(super) fn layer(self, transmission: f32) -> [u8; 4] {
         let mut pixel = self.pixel(0.0);
         pixel[3] = (transmission * 255.0 + 0.5) as u8;

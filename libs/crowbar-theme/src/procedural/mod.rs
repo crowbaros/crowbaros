@@ -5,6 +5,7 @@ mod bloom;
 mod color;
 mod ember;
 mod field;
+mod patch;
 mod random;
 mod relief;
 mod shape;

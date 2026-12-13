@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    Frame, Random, Study, bloom,
+    Frame, Patch, Random, Study, bloom,
     color::{Rgb, bell, clamp, ramp, rgb, smooth, unit},
     shape,
 };
@@ -9,8 +9,9 @@ use super::{
 const CX: f32 = 0.594;
 const CY: f32 = 0.36;
 
-fn sparks(frame: &Frame<'_>, rng: &mut Random) -> Option<Vec<u8>> {
-    let mut pixels = frame.plane(0)?;
+fn sparks(frame: &Frame<'_>, rng: &mut Random) -> Option<Patch> {
+    let mut sparks = Patch::new(frame, 0.46..0.73, 0.2..0.4)?;
+    let bounds = sparks.bounds(frame);
     for _ in 0..720 {
         frame.check()?;
         let rise = (rng.exponential() * 0.026).min(0.125);
@@ -20,19 +21,19 @@ fn sparks(frame: &Frame<'_>, rng: &mut Random) -> Option<Vec<u8>> {
         let x = start + span * t;
         let y = 0.36 - rise * 4.0 * t * (1.0 - t);
         let energy = (70.0 + 185.0 * rng.uniform()) as u8;
-        let (x0, y0) = frame.project(x, y);
-        let (x1, y1) = frame.project(x + span * 0.012, y - rise * (1.0 - 2.0 * t) * 0.048);
+        let a = sparks.local(frame.project(x, y));
+        let b = sparks.local(frame.project(x + span * 0.012, y - rise * (1.0 - 2.0 * t) * 0.048));
         let width = if energy > 225 { 2.0 } else { 1.0 };
         shape::stroke(
-            frame,
-            &mut pixels,
-            (x0.floor() as i32, y0.floor() as i32),
-            (x1.floor() as i32, y1.floor() as i32),
+            &bounds,
+            &mut sparks.values,
+            a,
+            b,
             ((width * frame.full_height / 1440.0).round() as i32).max(1),
             energy,
         )?;
     }
-    Some(pixels)
+    Some(sparks)
 }
 
 fn mountains(frame: &Frame<'_>, study: &mut Study<'_>) -> Option<[Vec<f32>; 3]> {
@@ -192,8 +193,7 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
     let mut wind = study.noise(7, 7, 0.61, 1.0)?;
     let mut smoke = study.noise(16, 6, 0.6, 1.0)?;
     let droplets = sparks(frame, &mut study.rng)?;
-    let mut glow = frame.copy_mask(&droplets)?;
-    bloom(frame, &mut glow, 0.004)?;
+    let glow = droplets.glow(frame, 0.004)?;
     let ridges = mountains(frame, &mut study)?;
     let lip = crater(frame, &mut study)?;
     let mut grain = study.noise(81, 4, 0.66, 1.0)?;
@@ -250,7 +250,9 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
             if valley < 1.0 {
                 let cone = smooth(-0.0008, 0.0008, y - lip[col]);
                 if cone < 1.0 {
-                    let sparks = rgb(240, 113, 29) * unit(droplets[i]) + rgb(172, 46, 3) * unit(glow[i]);
+                    let sparks = droplets.index(col, row).map_or_else(Rgb::default, |k| {
+                        rgb(240, 113, 29) * unit(droplets.values[k]) + rgb(172, 46, 3) * unit(glow[k])
+                    });
                     canvas = point.sky(sky, clouds[col], smoke[col], sparks, ridges.each_ref().map(|p| p[col]));
                 }
                 if cone > 0.0 {
