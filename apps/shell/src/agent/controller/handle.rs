@@ -777,6 +777,7 @@ impl AgentController {
     }
 
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
+        self.asks.forget_thread(thread);
         self.composer.drafts.remove(thread);
         self.composer.quotes.remove(thread);
         self.composer.attached_images.remove(thread);

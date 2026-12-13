@@ -519,16 +519,20 @@ impl AgentSurface {
         question_id: String,
         cx: &mut Context<Self>,
     ) {
+        let owner = self.model.read(cx).agent.state().thread().map(str::to_owned);
         self.question_advance_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(180)).await;
             let _ = this.update(cx, |this, cx| {
-                let matches = this.model.read(cx).agent.pending_question().is_some_and(|pq| {
-                    pq.request_id == request_id
-                        && pq.active_question.id == question_id
-                        && !pq.sending
-                        && !pq.collapsed
-                        && pq.custom_answer.trim().is_empty()
-                });
+                let agent = &this.model.read(cx).agent;
+                let matches = owner.is_some()
+                    && agent.state().thread() == owner.as_deref()
+                    && agent.pending_question().is_some_and(|pq| {
+                        pq.request_id == request_id
+                            && pq.active_question.id == question_id
+                            && !pq.sending
+                            && !pq.collapsed
+                            && pq.custom_answer.trim().is_empty()
+                    });
                 if matches {
                     let effects = this.model.update(cx, |m, _| {
                         m.agent
@@ -659,6 +663,7 @@ impl AgentSurface {
     }
 
     pub(crate) fn action(&mut self, action: ThreadAction, window: &mut Window, cx: &mut Context<Self>) {
+        self.question_advance_task = None;
         self.dispatch_intent(AgentIntent::Action(action), window, cx);
     }
 

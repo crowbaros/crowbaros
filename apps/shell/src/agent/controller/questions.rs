@@ -49,7 +49,7 @@ impl AgentController {
                 .asks
                 .pending_question
                 .as_ref()
-                .is_some_and(|p| p.request_id == req_id)
+                .is_some_and(|p| self.state.thread() == Some(p.thread.as_str()) && p.request_id == req_id)
             {
                 if let Some(pq) = &mut self.asks.pending_question {
                     pq.question_index = pq.question_index.min(q_count.saturating_sub(1));
@@ -72,7 +72,7 @@ impl AgentController {
                     .then(|| self.composer.current_draft.clone())
                 })
                 .or_else(|| self.composer.drafts.get(&key).cloned());
-            let saved = self.asks.take_saved_progress(&req_id);
+            let saved = self.asks.take_saved_progress(&key, &req_id);
             let question_index = saved
                 .as_ref()
                 .map_or(0, |s| s.question_index.min(q_count.saturating_sub(1)));
@@ -82,6 +82,7 @@ impl AgentController {
                 .and_then(|qid| drafts.get(qid))
                 .map_or_default(|d| d.custom.clone());
             self.asks.pending_question = Some(PendingQuestionState {
+                thread: key.clone(),
                 request_id: req_id,
                 question_index,
                 collapsed: false,

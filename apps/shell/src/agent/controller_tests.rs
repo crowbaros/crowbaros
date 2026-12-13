@@ -8229,3 +8229,39 @@ fn opening_an_earlier_review_page_and_toggling_a_group_leave_the_composer_alone(
     ctrl.handle_intent(toggle(false));
     assert_eq!(ctrl.render_snapshot().review_groups.get("group"), Some(&false));
 }
+
+fn waiting_review(thread: &str) -> AgentEvent {
+    use serde_json::json;
+    super::wire::parse_agent_event(&json!({
+        "reply":"resumed","thread":thread,"title":thread,"working":true,
+        "parent":{"thread":"parent","turn":1,"group":"check","task":thread},
+        "turns":[{"turn":1,"state":"working","message":"Check the change",
+            "requests":[{"request":"same","kind":"question","state":"waiting","title":"Question",
+                "questions":[{"id":"choice","prompt":"Which part?"}]}]}]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn review_questions_with_the_same_id_keep_their_own_answers_and_drafts() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let open = |ctrl: &mut AgentController, thread: &str| {
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open(thread.into())));
+        ctrl.handle_event(waiting_review(thread));
+    };
+    open(&mut ctrl, "first");
+    ctrl.handle_intent(AgentIntent::DraftChanged("First answer".into()));
+    open(&mut ctrl, "second");
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "");
+    ctrl.handle_intent(AgentIntent::DraftChanged("Second answer".into()));
+    open(&mut ctrl, "first");
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "First answer");
+    let effects = ctrl.handle_intent(AgentIntent::QuestionAdvance { request: "same".into() });
+    assert!(effects.iter().any(|e| matches!(
+        e, AgentEffect::SendLeverCommand(AgentCommand::AnswerQuestion {thread,request,responses})
+            if thread == "first" && request == "same" && responses["choice"] == "First answer"
+    )));
+    open(&mut ctrl, "second");
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Second answer");
+}
