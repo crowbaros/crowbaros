@@ -1,6 +1,8 @@
 use super::*;
-use crate::appearance::AppearanceSyncArgs;
-use crate::appearance::{AppearanceGetArgs, AppearanceSetArgs};
+use crate::appearance::{
+    AppearanceGetArgs, AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeListArgs, WallpaperNextArgs,
+    WallpaperSetArgs,
+};
 use crate::apps::{AppsListArgs, AppsStartArgs};
 use crate::diagnostics::CoreNameArgs;
 use crate::input::{InputGetArgs, InputSetArgs};
@@ -74,6 +76,10 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::DiagnosticsCore => args_type::<CoreNameArgs>(),
         ActionId::ThemeValidate => args_type::<ThemeValidateArgs>(),
         ActionId::AppearanceSync => args_type::<AppearanceSyncArgs>(),
+        ActionId::ThemeList => args_type::<ThemeListArgs>(),
+        ActionId::ThemeApply => args_type::<ThemeApplyArgs>(),
+        ActionId::WallpaperSet => args_type::<WallpaperSetArgs>(),
+        ActionId::WallpaperNext => args_type::<WallpaperNextArgs>(),
     }
 }
 

@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 use super::*;
+use crate::dispatch::run_json;
 use crate::error::ErrorKind;
+use serde_json::json;
 use std::cell::Cell;
 use std::fs;
 use std::path::PathBuf;
@@ -63,6 +65,14 @@ fn every_reader_returns_unsaved_defaults_without_creating_files() {
     assert_eq!(
         got,
         Appearance {
+            revision: 0,
+            theme_id: "nullkeel-dark".into(),
+            personal_theme: false,
+            background: Some("signal-feather.png".into()),
+            background_revision: None,
+            selected_background: Some("signal-feather.png".into()),
+            wallpaper_origin: WallpaperKind::BuiltIn,
+            wallpaper_revision: None,
             theme: Theme::Dark,
             wallpaper: Wallpaper::SignalFeather,
             studio: false,
@@ -99,6 +109,14 @@ fn set_publishes_one_revision_and_writes_the_app_files() {
     assert_eq!(
         updated,
         Appearance {
+            revision: 1,
+            theme_id: "nullkeel-light".into(),
+            personal_theme: false,
+            background: Some("nightwatch.png".into()),
+            background_revision: None,
+            selected_background: Some("nightwatch.png".into()),
+            wallpaper_origin: WallpaperKind::BuiltIn,
+            wallpaper_revision: None,
             theme: Theme::Light,
             wallpaper: Wallpaper::Nightwatch,
             studio: false,
@@ -530,6 +548,141 @@ fn save_own_themes(fx: &Fixture) {
 
 fn revision(fx: &Fixture) -> AppearanceRevision {
     load_for_edit(&fx.paths).unwrap().0
+}
+
+#[test]
+fn named_actions_list_without_writing_and_apply_the_named_background_under_studio_mode() {
+    let fx = Fixture::new("named");
+    let run = |thing, act, args| run_json(thing, act, args, &fx.paths).unwrap().1;
+    let defaults = run("theme", "list", json!({}));
+    assert_eq!(defaults["active"], run("appearance", "get", json!({})));
+    assert!(!fx.paths.config_dir().exists());
+    save_own_themes(&fx);
+    let catalog = run("theme", "list", json!({}));
+    assert!(!catalog.to_string().contains(fx.root.to_str().unwrap()));
+    let entries = catalog["themes"].as_array().unwrap();
+    assert!(entries.contains(&json!({
+        "id": "fixture", "name": "Fixture", "theme": "dark",
+        "personal_theme": true, "backgrounds": ["first.png", "second.png"]
+    })));
+    assert_eq!(catalog["next_offset"], json!(null));
+    run("appearance", "set", json!({"studio": true, "reduced_motion": false}));
+    for (thing, act, args, number, name) in [
+        (
+            "theme",
+            "apply",
+            json!({"id":"fixture", "background":"second.png"}),
+            2,
+            "second.png",
+        ),
+        ("wallpaper", "set", json!({"background":"first.png"}), 3, "first.png"),
+        ("wallpaper", "next", json!({}), 4, "second.png"),
+        ("theme", "apply", json!({"id":"fixture"}), 5, "second.png"),
+    ] {
+        let mut saved = run(thing, act, args);
+        let report = saved.as_object_mut().unwrap().remove("applications").unwrap();
+        assert_eq!(report["revision"], number);
+        assert_eq!(saved["theme_id"], "fixture");
+        assert_eq!(saved["personal_theme"], true);
+        assert_eq!(saved["theme"], "dark");
+        assert_eq!(saved["studio"], true);
+        assert_eq!(saved["reduced_motion"], false);
+        assert_eq!(saved["revision"], number);
+        assert_eq!(saved["wallpaper_origin"], "bundled");
+        assert_eq!(saved["selected_background"], name);
+        assert_eq!(saved["background"], name);
+        assert_eq!(saved["wallpaper_revision"], saved["background_revision"]);
+        assert_eq!(saved["wallpaper_revision"].as_str().unwrap().len(), 32);
+        assert_eq!(saved, run("appearance", "get", json!({})));
+        assert_eq!(saved, run("theme", "list", json!({}))["active"]);
+        assert_eq!(saved, serde_json::to_value(get(&fx.paths).unwrap()).unwrap());
+    }
+}
+
+#[test]
+fn named_actions_reject_strangers_and_invalid_arguments_before_a_write() {
+    let fx = Fixture::new("named-refusals");
+    save_own_themes(&fx);
+    apply_theme(&fx.paths, "fixture", None).unwrap();
+    let before = revision(&fx);
+    let bytes = wallpaper_bytes(&fx.paths);
+    for (thing, act, args) in [
+        ("theme", "apply", json!({"id":"missing"})),
+        ("theme", "apply", json!({"id":"../fixture"})),
+        ("theme", "apply", json!({"id":"fixture","background":null})),
+        ("theme", "apply", json!({"id":"nord","background":"first.png"})),
+        ("theme", "apply", json!({"id":"fixture","other":true})),
+        ("theme", "list", json!({"offset":-1})),
+        ("wallpaper", "set", json!({"background":"nightwatch.png"})),
+        ("wallpaper", "set", json!({"background":"../second.png"})),
+        ("wallpaper", "set", json!({"background":"second.png","id":"fixture"})),
+        ("wallpaper", "next", json!({"background":"first.png"})),
+    ] {
+        let error = run_json(thing, act, args.clone(), &fx.paths).unwrap_err();
+        assert_eq!(error.kind, ErrorKind::InvalidInput, "{thing} {act} {args}");
+        assert!(!error.message.contains("Unknown action"));
+        assert_eq!(revision(&fx), before);
+        assert_eq!(wallpaper_bytes(&fx.paths), bytes);
+    }
+}
+
+#[test]
+fn named_writes_still_report_the_committed_identity_when_an_app_cannot_sync() {
+    let fx = Fixture::new("named-warning");
+    save_own_themes(&fx);
+    fs::create_dir_all(fx.paths.xdg_config_dir().join("gtk-4.0/colors.css")).unwrap();
+    for (thing, act, args, revision, background) in [
+        ("theme", "apply", json!({"id":"fixture"}), 1, "first.png"),
+        ("wallpaper", "next", json!({}), 2, "second.png"),
+        ("wallpaper", "set", json!({"background":"first.png"}), 3, "first.png"),
+    ] {
+        let (_, answer) = run_json(thing, act, args, &fx.paths).unwrap();
+        assert_eq!(answer["revision"], revision);
+        assert_eq!(answer["theme_id"], "fixture");
+        assert_eq!(answer["selected_background"], background);
+        assert_eq!(answer["applications"]["revision"], revision);
+        assert_eq!(answer["applications"]["gtk4"], "write-failed");
+        assert!(answer["warnings"][0].as_str().unwrap().contains("GTK 4"));
+        assert_eq!(
+            serde_json::from_value::<Appearance>(answer).unwrap(),
+            get(&fx.paths).unwrap()
+        );
+    }
+}
+
+#[test]
+fn named_actions_page_through_large_catalogs_within_the_reply_limit() {
+    let fx = Fixture::new("named-page");
+    let store = fx.paths.theme_store();
+    let mut theme = crowbar_theme::builtin::nord();
+    theme.backgrounds = vec!["\u{1}".repeat(255); 16];
+    for n in 0..16 {
+        theme.id = format!("huge-{n}");
+        let dir = store.user_themes_dir().join(&theme.id);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+    }
+    let mut ids = Vec::new();
+    loop {
+        let (_, page) = run_json("theme", "list", json!({"offset":ids.len()}), &fx.paths).unwrap();
+        assert!(serde_json::to_vec_pretty(&page).unwrap().len() < 256 * 1024);
+        let themes = page["themes"].as_array().unwrap();
+        assert!(!themes.is_empty());
+        ids.extend(themes.iter().map(|theme| theme["id"].as_str().unwrap().to_owned()));
+        if page["next_offset"].is_null() {
+            break;
+        }
+        assert_eq!(page["next_offset"], ids.len());
+    }
+    assert_eq!(
+        ids,
+        store
+            .list_themes()
+            .into_iter()
+            .map(|theme| theme.id)
+            .collect::<Vec<_>>()
+    );
+    assert!(!store.appearance_directory().exists());
 }
 
 #[test]
@@ -1136,7 +1289,7 @@ fn staged_catalog_pixels_cannot_overwrite_a_new_photo_but_merge_other_settings()
         },
     )
     .unwrap();
-    let active = staged.commit(paths).unwrap();
+    let active = staged.commit(paths).unwrap().active_theme;
     assert!(active.studio);
     assert!(!revision(&fx).preferences().reduced_motion);
     assert_eq!(active.background.as_deref(), Some("second.png"));
@@ -1293,14 +1446,29 @@ fn apply_and_cycle_publish_the_pixels_of_the_background_they_chose_and_a_broken_
 }
 
 #[test]
-fn the_action_reads_catalog_identity_and_reports_the_builtin_family_and_pixel_presence() {
+fn the_action_reports_catalog_selection_and_displayed_pixels_from_one_committed_revision() {
     for case in crowbar_theme::saved_appearance_fixtures::cases() {
         let fx = Fixture::new("identity");
         case.install(&fx.paths.theme_store()).unwrap();
         assert_eq!(load_identity(&fx.paths).unwrap(), case.expected, "{}", case.name);
+        let (origin, pixels) = match &case.expected.wallpaper {
+            WallpaperSource::BuiltIn { .. } => ("built-in", None),
+            WallpaperSource::Pixels(info) => (
+                match info.origin {
+                    WallpaperOrigin::Personal => "personal",
+                    WallpaperOrigin::Bundled => "bundled",
+                    WallpaperOrigin::Ambiguous => "ambiguous",
+                },
+                Some(&info.revision),
+            ),
+        };
         assert_eq!(
             serde_json::to_value(get(&fx.paths).unwrap()).unwrap(),
             serde_json::json!({
+                "theme_id": case.expected.theme_id, "revision": 1,
+                "personal_theme": case.expected.theme_id == "harbor",
+                "background": case.expected.background, "background_revision": case.expected.background_revision,
+                "selected_background": case.selected, "wallpaper_origin": origin, "wallpaper_revision": pixels,
                 "theme": "dark", "wallpaper": "signal-feather", "studio": false,
                 "reduced_motion": true, "custom_wallpaper": case.pixels.is_some()
             }),
@@ -1492,6 +1660,10 @@ fn cycling_never_selects_a_different_design_with_the_same_id() {
             let before = revision(&fx);
             let bytes = before.choice().wallpaper_bytes(&store).unwrap();
             assert_eq!(cycle_background(&fx.paths).unwrap_err().kind(), ErrorKind::Conflict);
+            assert_eq!(
+                set_background(&fx.paths, "nightwatch.png").unwrap_err().kind(),
+                ErrorKind::Conflict
+            );
             assert_eq!(revision(&fx), before);
             assert_eq!(revision(&fx).choice().wallpaper_bytes(&store).unwrap(), bytes);
         };
@@ -1597,7 +1769,7 @@ fn every_writer_advances_the_same_choice() {
     assert_eq!(choice.active(&store), active);
     let identity = load_identity(paths).unwrap();
     let expected = revision(&fx);
-    assert_eq!(get(paths).unwrap(), Appearance::from(&choice));
+    assert_eq!(get(paths).unwrap(), Appearance::from_saved(&choice, &store));
     assert_eq!(expected.choice(), &choice);
     let update = AppearanceSetArgs {
         studio: Some(true),

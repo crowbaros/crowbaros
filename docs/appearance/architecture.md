@@ -214,10 +214,18 @@ the shell and launcher. The terminal action must work without a healthy GUI.
 
 ## Action contracts
 
-These are proposed two-word catalog names and arguments.
-`appearance get`, `appearance set` and `appearance sync` are established
-appearance commands. Include the full identity and revision in the typed
-result and update the command, generated catalog and readers together.
+The [appearance commands](../../libs/crowbar-actions/README.md#themes-and-backgrounds)
+read and edit built-in preferences with `appearance get` and `appearance set`.
+`theme list` pages through the catalog, `theme validate` checks a local
+bundle and `theme apply ID [BACKGROUND]` chooses a catalog design.
+`wallpaper set BACKGROUND` and `wallpaper next` use the active design.
+The `appearance sync` action retries app settings for the latest save.
+The saved appearance identifies the catalog entry, theme background,
+wallpaper origin and pixel revision even in Studio Mode. Each write
+reports the revision it committed.
+
+The table includes proposed actions and extensions to these contracts.
+Update the command, generated catalog and readers together.
 
 | Action | Input | Observable result |
 | --- | --- | --- |

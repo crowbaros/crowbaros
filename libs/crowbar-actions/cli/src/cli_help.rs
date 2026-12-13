@@ -33,6 +33,22 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar appearance sync [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::ThemeList => format!(
+            "Usage: crowbar theme list [--offset <number>] [--json]\n       crowbar theme list --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::ThemeApply => format!(
+            "Usage: crowbar theme apply <id> [<background>] [--json]\n       crowbar theme apply --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WallpaperSet => format!(
+            "Usage: crowbar wallpaper set <background> [--json]\n       crowbar wallpaper set --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WallpaperNext => format!(
+            "Usage: crowbar wallpaper next [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
         ActionId::ThemeValidate => format!(
             "Usage: crowbar theme validate <path> [--parent <path>] [--json]\n\
              \x20      crowbar theme validate --input <json|-> [--json]\n\n{}\n\nUse absolute paths in JSON input. Command arguments may use relative paths.\n",

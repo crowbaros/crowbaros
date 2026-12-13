@@ -4,7 +4,7 @@ use crate::error::ActionError;
 use crate::settings_store;
 use crowbar_theme::preferences::InvalidName;
 pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
-use crowbar_theme::{ThemeStore, store::SavedAppearance};
+use crowbar_theme::{ThemeStore, store::SavedAppearance, wallpaper::Origin};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 
@@ -17,9 +17,27 @@ impl From<InvalidName> for ActionError {
     }
 }
 
-/// Typed answer returned by `appearance get` and `appearance set`.
+/// Origin of the wallpaper in a saved appearance, including the built-in fallback.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum WallpaperKind {
+    BuiltIn,
+    Bundled,
+    Personal,
+    Ambiguous,
+}
+
+/// The saved catalog choice and wallpaper, even while Studio Mode masks them.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Appearance {
+    pub revision: u64,
+    pub theme_id: String,
+    pub personal_theme: bool,
+    pub background: Option<String>,
+    pub background_revision: Option<String>,
+    pub selected_background: Option<String>,
+    pub wallpaper_origin: WallpaperKind,
+    pub wallpaper_revision: Option<String>,
     pub theme: Theme,
     pub wallpaper: Wallpaper,
     pub studio: bool,
@@ -27,15 +45,31 @@ pub struct Appearance {
     pub custom_wallpaper: bool,
 }
 
-impl From<&SavedAppearance> for Appearance {
-    fn from(saved: &SavedAppearance) -> Self {
+impl Appearance {
+    pub fn from_saved(saved: &SavedAppearance, store: &ThemeStore) -> Self {
         let prefs = saved.preferences();
+        let identity = saved.identity(store);
+        let selected_background = identity.selected_background().map(str::to_owned);
+        let pixels = saved.wallpaper_info();
         Self {
+            revision: saved.revision(),
+            theme_id: identity.theme_id,
+            personal_theme: saved.personal_theme(),
+            background: identity.background,
+            background_revision: identity.background_revision,
+            selected_background,
+            wallpaper_origin: match pixels.map(|info| info.origin) {
+                None => WallpaperKind::BuiltIn,
+                Some(Origin::Bundled) => WallpaperKind::Bundled,
+                Some(Origin::Personal) => WallpaperKind::Personal,
+                Some(Origin::Ambiguous) => WallpaperKind::Ambiguous,
+            },
+            wallpaper_revision: pixels.map(|info| info.revision.clone()),
             theme: prefs.theme,
             wallpaper: prefs.wallpaper,
             studio: prefs.studio,
             reduced_motion: prefs.reduced_motion,
-            custom_wallpaper: saved.wallpaper_info().is_some(),
+            custom_wallpaper: pixels.is_some(),
         }
     }
 }
@@ -44,6 +78,51 @@ impl From<&SavedAppearance> for Appearance {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppearanceGetArgs {}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeListArgs {
+    #[serde(default)]
+    pub offset: usize,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ThemeApplyArgs {
+    pub id: String,
+    #[serde(
+        default,
+        deserialize_with = "settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub background: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WallpaperSetArgs {
+    pub background: String,
+}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WallpaperNextArgs {}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeEntry {
+    pub id: String,
+    pub name: String,
+    pub theme: Theme,
+    pub personal_theme: bool,
+    pub backgrounds: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeList {
+    pub active: Appearance,
+    pub themes: Vec<ThemeEntry>,
+    pub next_offset: Option<usize>,
+}
 
 /// Typed arguments for `appearance set`. At least one field must be specified.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]

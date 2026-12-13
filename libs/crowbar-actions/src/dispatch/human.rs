@@ -1,4 +1,4 @@
-use crate::appearance::{AppReport, Appearance};
+use crate::appearance::{AppReport, Appearance, ThemeList};
 use crate::apps::{self, AppList, AppStartResult};
 use crate::describe::ActionId;
 use crate::diagnostics::CoreCopy;
@@ -20,14 +20,39 @@ use serde_json::Value;
 /// Format an action's typed JSON output for a person at a terminal.
 pub fn format_human(id: ActionId, output: &Value) -> String {
     match id {
-        ActionId::AppearanceGet | ActionId::AppearanceSet => {
+        ActionId::AppearanceGet
+        | ActionId::AppearanceSet
+        | ActionId::ThemeApply
+        | ActionId::WallpaperSet
+        | ActionId::WallpaperNext => {
             if let Ok(app) = serde_json::from_value::<Appearance>(output.clone()) {
                 let mut lines = vec![
+                    format!("revision: {}", app.revision),
+                    format!("theme-id: {}", app.theme_id),
+                    format!("personal-theme: {}", app.personal_theme),
                     format!("theme: {}", app.theme),
+                    format!(
+                        "background: {}",
+                        app.background.as_deref().unwrap_or("none").escape_debug()
+                    ),
+                    format!(
+                        "selected-background: {}",
+                        app.selected_background.as_deref().unwrap_or("none").escape_debug()
+                    ),
                     format!("wallpaper: {}", app.wallpaper),
+                    format!(
+                        "wallpaper-origin: {}",
+                        output["wallpaper_origin"].as_str().unwrap_or_default()
+                    ),
                     format!("studio: {}", app.studio),
                     format!("reduced-motion: {}", app.reduced_motion),
                 ];
+                if let Some(revision) = app.background_revision {
+                    lines.push(format!("background-revision: {revision}"));
+                }
+                if let Some(revision) = app.wallpaper_revision {
+                    lines.push(format!("wallpaper-revision: {revision}"));
+                }
                 if app.custom_wallpaper {
                     lines.push("custom-wallpaper: true".to_string());
                 }
@@ -49,6 +74,32 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         ActionId::AppearanceSync => {
             serde_json::from_value::<AppReport>(output.clone()).map_or_else(|_| output.to_string(), AppReport::summary)
         }
+        ActionId::ThemeList => match serde_json::from_value::<ThemeList>(output.clone()) {
+            Ok(page) => {
+                let mut lines = vec![format!(
+                    "Active theme: {} (revision {})",
+                    page.active.theme_id, page.active.revision
+                )];
+                for theme in page.themes {
+                    let source = if theme.personal_theme { "personal" } else { "installed" };
+                    lines.push(format!(
+                        "{}  {} ({}, {})",
+                        theme.id,
+                        theme.name.escape_debug(),
+                        theme.theme,
+                        source
+                    ));
+                    for name in theme.backgrounds {
+                        lines.push(format!("  {}", name.escape_debug()));
+                    }
+                }
+                if let Some(offset) = page.next_offset {
+                    lines.push(format!("More themes: crowbar theme list --offset {offset}"));
+                }
+                lines.join("\n")
+            }
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
         ActionId::ThemeValidate => match serde_json::from_value::<ValidationReport>(output.clone()) {
             Ok(report) => {
                 let version = report.version.map_or_else(String::new, |v| format!("@{v}"));

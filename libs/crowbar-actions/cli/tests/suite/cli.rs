@@ -199,6 +199,10 @@ fn a_cli_motion_edit_preserves_the_catalog_choice_and_personal_picture() {
     assert_eq!(
         answer,
         serde_json::json!({
+            "revision": before.revision() + 1, "theme_id": "nord", "personal_theme": false,
+            "background": identity.background, "background_revision": identity.background_revision,
+            "selected_background": null, "wallpaper_origin": "personal",
+            "wallpaper_revision": before.wallpaper_info().unwrap().revision,
             "theme": "dark", "wallpaper": "signal-feather", "studio": false,
             "reduced_motion": false, "custom_wallpaper": true
         })

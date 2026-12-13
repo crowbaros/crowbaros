@@ -9,7 +9,10 @@ pub use human::format_human;
 #[cfg(test)]
 use human::format_window_list;
 
-use crate::appearance::{self, AppearanceGetArgs, AppearancePaths, AppearanceSetArgs, AppearanceSyncArgs};
+use crate::appearance::{
+    self, AppearanceGetArgs, AppearancePaths, AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeListArgs,
+    WallpaperNextArgs, WallpaperSetArgs,
+};
 use crate::apps::{self, AppsListArgs, AppsStartArgs};
 use crate::describe::ActionId;
 use crate::diagnostics::{self, CoreNameArgs};
@@ -50,6 +53,21 @@ pub struct DispatchContext<'a> {
     pub windows: &'a dyn WindowsPort,
     pub vendor_apps: &'a dyn VendorAppsPort,
     pub root_helper_socket: &'a Path,
+}
+
+fn saved_appearance(result: appearance::SaveResult) -> Result<Value, ActionError> {
+    let mut value = serde_json::to_value(result.appearance).map_err(|e| ActionError::internal(e.to_string()))?;
+    if let Some(report) = result.applications {
+        value["applications"] = serde_json::json!(report);
+    }
+    if let Some(warning) = result.theme_sync_warning {
+        value["warnings"] = serde_json::json!([warning]);
+    }
+    Ok(value)
+}
+
+fn theme_error(error: appearance::AppearanceError) -> ActionError {
+    ActionError::new(error.kind(), error.to_string())
 }
 
 /// Execute a named OS action from a JSON arguments object and return its typed
@@ -105,39 +123,49 @@ pub fn run_json_streaming_in(
             return Err(ActionError::invalid_input("Action arguments must be a JSON object."));
         }
     };
+    let appearance_paths = || {
+        ctx.appearance_paths
+            .ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))
+    };
     let value = match id {
         ActionId::AppearanceGet => {
-            let paths = ctx
-                .appearance_paths
-                .ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))?;
+            let paths = appearance_paths()?;
             let _: AppearanceGetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance get: {e}")))?;
             let result = appearance::get(paths)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::AppearanceSet => {
-            let paths = ctx
-                .appearance_paths
-                .ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))?;
+            let paths = appearance_paths()?;
             let parsed: AppearanceSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance set: {e}")))?;
-            let result = appearance::set_with_motion(paths, &parsed, &appearance::NoAnimations)?;
-            let mut value =
-                serde_json::to_value(result.appearance).map_err(|e| ActionError::internal(e.to_string()))?;
-            if let Some(report) = result.applications {
-                value["applications"] = serde_json::json!(report);
-            }
-            if let Some(warning) = result.theme_sync_warning
-                && let Some(map) = value.as_object_mut()
-            {
-                map.insert("warnings".to_string(), serde_json::json!([warning]));
-            }
-            value
+            saved_appearance(appearance::set_with_motion(paths, &parsed, &appearance::NoAnimations)?)?
+        }
+        ActionId::ThemeList => {
+            let parsed: ThemeListArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme list: {e}")))?;
+            let result = appearance::list_themes(appearance_paths()?, &parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::ThemeApply => {
+            let parsed: ThemeApplyArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme apply: {e}")))?;
+            let result = appearance::apply_theme_result(appearance_paths()?, &parsed.id, parsed.background.as_deref());
+            saved_appearance(result.map_err(theme_error)?)?
+        }
+        ActionId::WallpaperSet => {
+            let parsed: WallpaperSetArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper set: {e}")))?;
+            let result = appearance::set_background(appearance_paths()?, &parsed.background);
+            saved_appearance(result.map_err(theme_error)?)?
+        }
+        ActionId::WallpaperNext => {
+            let _: WallpaperNextArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper next: {e}")))?;
+            saved_appearance(appearance::cycle_background_result(appearance_paths()?).map_err(theme_error)?)?
         }
         ActionId::AppearanceSync => {
-            let paths = ctx
-                .appearance_paths
-                .ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))?;
+            let paths = appearance_paths()?;
             let _: AppearanceSyncArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance sync: {e}")))?;
             serde_json::to_value(appearance::sync_apps(paths)?).map_err(|e| ActionError::internal(e.to_string()))?

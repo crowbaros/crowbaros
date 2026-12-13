@@ -5,7 +5,7 @@ use crate::sys::Account;
 use base64::Engine;
 use crowbar_actions::{
     ErrorKind,
-    appearance::{AppearanceError, AppearancePaths},
+    appearance::{AppearanceError, AppearancePaths, SaveResult},
 };
 use crowbar_fs::dir_watcher::{ChangeSource, SnapshotWatcher};
 use crowbar_fs::{
@@ -13,8 +13,8 @@ use crowbar_fs::{
 };
 use crowbar_ipc::line::write_json_line;
 use crowbar_protocol::launcher::{
-    AppearanceChanged, AppearanceSnapshot, MAX_APPEARANCE_REPLY_BYTES, MAX_DOCK_PINS, OriginalArtwork, Reply, Themes,
-    WallpaperData, is_dock_pin_id,
+    AppearanceChanged, AppearanceSnapshot, MAX_APPEARANCE_REPLY_BYTES, MAX_DOCK_PINS, OriginalArtwork, Reply,
+    ThemeApplied, Themes, WallpaperData, is_dock_pin_id,
 };
 use crowbar_protocol::lever::DrawerPlace;
 use crowbar_theme::{
@@ -333,22 +333,36 @@ fn theme_error(error: AppearanceError) -> String {
     }
 }
 
+fn theme_applied(result: Result<SaveResult, AppearanceError>) -> Result<Value, String> {
+    let saved = result.map_err(theme_error)?;
+    Ok(Reply::Accepted(ThemeApplied {
+        theme_id: saved.appearance.theme_id,
+        revision: saved.appearance.revision,
+        notice: saved.theme_sync_warning,
+    })
+    .to_value())
+}
+
 /// Applies a theme the shell names, through the appearance
 /// actions' library. The shell's `id` must be a theme ID and its
 /// `background` a plain file name: either in another form is refused here,
 /// the ID first, before the library reads anything.
 pub(super) fn apply_theme(person: &Account, id: &str, background: Option<&str>) -> Result<Value, String> {
-    crowbar_theme::validate_slug(id)?;
+    crowbar_theme::validate_slug(id).map_err(|_| "Invalid theme ID.")?;
     if let Some(background) = background {
-        crowbar_theme::validate_filename(background)?;
+        crowbar_theme::validate_filename(background).map_err(|_| "Invalid background filename.")?;
     }
-    crowbar_actions::appearance::apply_theme(&appearance_paths(person), id, background).map_err(theme_error)?;
-    Ok(crate::done())
+    theme_applied(crowbar_actions::appearance::apply_theme_result(
+        &appearance_paths(person),
+        id,
+        background,
+    ))
 }
 
 pub(super) fn cycle_background(person: &Account) -> Result<Value, String> {
-    crowbar_actions::appearance::cycle_background(&appearance_paths(person)).map_err(theme_error)?;
-    Ok(crate::done())
+    theme_applied(crowbar_actions::appearance::cycle_background_result(&appearance_paths(
+        person,
+    )))
 }
 
 #[cfg(test)]
@@ -849,7 +863,12 @@ mod tests {
             }
             assert_eq!(
                 got,
-                reply.map(|()| json!({"ok": true})).map_err(str::to_owned),
+                reply
+                    .map(|()| json!({
+                        "ok": true, "theme_id": theme_after,
+                        "revision": expected.store().display_appearance().unwrap().revision()
+                    }))
+                    .map_err(str::to_owned),
                 "{id:?} {background:?}"
             );
             assert_eq!(files(&asked), files(&expected), "{id:?} {background:?}");
@@ -933,7 +952,11 @@ mod tests {
                 } else {
                     cycle_background(&person)
                 };
-                let error = reply.unwrap_err();
+                let reply = reply.unwrap();
+                assert_eq!(reply["ok"], true);
+                assert_eq!(reply["theme_id"], "fixture");
+                assert_eq!(reply["revision"], revision);
+                let error = reply["notice"].as_str().unwrap();
                 assert!(error.contains("Theme applied"));
                 assert!(error.contains(if file.starts_with("foot") { "Foot" } else { "GTK 4" }));
                 assert!(error.contains("appearance sync"));
@@ -973,30 +996,14 @@ mod tests {
         let person = person(&home);
         let before = files(&home);
         for (id, background, reply) in [
-            (
-                "../escape",
-                None,
-                "Invalid theme id '../escape': only lowercase ASCII letters, digits, and '-' are allowed.",
-            ),
-            ("", None, "Invalid theme id '': must be 1..=64 lowercase characters."),
-            ("-a", None, "Invalid theme id '-a': must not start or end with '-'."),
-            (
-                "../escape",
-                Some("../escape.png"),
-                "Invalid theme id '../escape': only lowercase ASCII letters, digits, and '-' are allowed.",
-            ),
-            (
-                "fixture",
-                Some("../escape.png"),
-                "Invalid filename '../escape.png': path traversal or separator characters are forbidden.",
-            ),
-            ("fixture", Some(""), "Invalid filename '': must be 1..=255 bytes."),
+            ("../escape", None, "Invalid theme ID."),
+            ("", None, "Invalid theme ID."),
+            ("-a", None, "Invalid theme ID."),
+            ("../escape", Some("../escape.png"), "Invalid theme ID."),
+            ("fixture", Some("../escape.png"), "Invalid background filename."),
+            ("fixture", Some(""), "Invalid background filename."),
             ("missing", None, "Theme not found."),
-            (
-                "missing",
-                Some("../escape.png"),
-                "Invalid filename '../escape.png': path traversal or separator characters are forbidden.",
-            ),
+            ("missing", Some("../escape.png"), "Invalid background filename."),
             (
                 "fixture",
                 Some("third.png"),
@@ -1016,7 +1023,10 @@ mod tests {
             assert_eq!(files(&home), before, "{id:?} {background:?}");
         }
 
-        assert_eq!(apply_theme(&person, "plain", None), Ok(json!({"ok": true})));
+        assert_eq!(
+            apply_theme(&person, "plain", None),
+            Ok(json!({"ok": true, "theme_id":"plain", "revision":1}))
+        );
         let plain = files(&home);
         assert_eq!(
             cycle_background(&person),
@@ -1024,7 +1034,10 @@ mod tests {
         );
         assert_eq!(files(&home), plain);
 
-        assert_eq!(apply_theme(&person, "gone", None), Ok(json!({"ok": true})));
+        assert_eq!(
+            apply_theme(&person, "gone", None),
+            Ok(json!({"ok": true, "theme_id":"gone", "revision":2}))
+        );
         std::fs::remove_dir_all(home.folder().join("themes/gone")).unwrap();
         let gone = files(&home);
         assert_eq!(cycle_background(&person), Err("Active theme is missing.".to_string()));

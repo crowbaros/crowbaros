@@ -35,7 +35,7 @@ impl AppearanceSnapshot {
             .map_err(Clone::clone);
         let appearance = revision
             .as_ref()
-            .map(|value| Appearance::from(value.choice()))
+            .map(|value| Appearance::from_saved(value.choice(), &paths.theme_store()))
             .map_err(Clone::clone);
         Self {
             revision,

@@ -10,6 +10,120 @@ const EXAMPLES: &str = concat!(
 );
 
 #[test]
+fn named_choices_round_trip_between_the_command_and_the_library_under_studio_mode() {
+    use crowbar_actions::appearance::{self, ThemeListArgs};
+
+    let home = TempHome::new("named-themes");
+    let paths = home.appearance_paths();
+    let store = paths.theme_store();
+    let run = |args: &[&str], input| {
+        let output = home.run(args, input);
+        assert!(output.status.success(), "{args:?} {output:?}");
+        serde_json::from_slice::<Value>(&output.stdout).unwrap()
+    };
+    for (thing, act, expected) in [
+        ("theme", "list", "[--offset"),
+        ("theme", "apply", "<id> [<background>]"),
+        ("wallpaper", "set", "<background>"),
+        ("wallpaper", "next", "--json"),
+    ] {
+        let help = home.run(&[thing, act, "--help"], None);
+        assert!(help.status.success());
+        let text = String::from_utf8(help.stdout).unwrap();
+        assert!(text.contains(expected) && text.contains("--input"), "{text}");
+    }
+    let initial = run(&["theme", "list", "--json"], None);
+    assert_eq!(initial["active"]["revision"], 0);
+    assert!(!home.xdg_config.exists());
+
+    let black = store.get_theme("nullkeel-black").unwrap();
+    let picture = store.resolve_background_path(&black, Some("black.png")).unwrap();
+    let custom = appearance::save_custom_theme(
+        &paths,
+        "Harbor",
+        black.colors,
+        black.appearance,
+        &[picture.clone(), picture],
+        false,
+    )
+    .unwrap();
+    let page = run(&["theme", "list", "--offset", "1", "--json"], None);
+    let expected = appearance::list_themes(&paths, &ThemeListArgs { offset: 1 }).unwrap();
+    assert_eq!(page, serde_json::to_value(expected).unwrap());
+    assert!(
+        page["themes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["id"] == custom.id)
+    );
+    run(&["appearance", "set", "--studio", "true", "--json"], None);
+    for (revision, id, file) in [
+        (2, "nord", "quiet-signal.png"),
+        (3, "tokyo-night", "nightwatch.png"),
+        (4, "harbor", "black-2.png"),
+    ] {
+        let mut saved = run(&["theme", "apply", id, file, "--json"], None);
+        let applications = saved.as_object_mut().unwrap().remove("applications").unwrap();
+        assert_eq!(applications["revision"], revision);
+        assert_eq!(applications["gtk4"], "restart-required");
+        assert_eq!(saved["theme_id"], id);
+        assert_eq!(saved["revision"], revision);
+        assert_eq!(saved["theme"], "dark");
+        assert_eq!(saved["studio"], true);
+        assert_eq!(saved["personal_theme"], id == "harbor");
+        assert_eq!(saved["selected_background"], file);
+        assert_eq!(saved, serde_json::to_value(appearance::get(&paths).unwrap()).unwrap());
+        assert_eq!(saved, run(&["appearance", "get", "--json"], None));
+        assert_eq!(saved, run(&["theme", "list", "--json"], None)["active"]);
+    }
+    let first = run(&["wallpaper", "set", "black.png", "--json"], None);
+    assert_eq!(first["background"], "black.png");
+    let second = run(&["wallpaper", "next", "--json"], None);
+    assert_eq!(second["background"], "black-2.png");
+    assert_ne!(first["wallpaper_revision"], second["wallpaper_revision"]);
+    let human = home.run(&["appearance", "get"], None);
+    let text = String::from_utf8(human.stdout).unwrap();
+    assert!(
+        text.contains("theme-id: harbor") && text.contains("background: black-2.png"),
+        "{text}"
+    );
+    assert!(
+        text.contains("wallpaper-origin: bundled") && text.contains("revision: 6"),
+        "{text}"
+    );
+    let applied = appearance::apply_theme_result(&paths, "nord", None).unwrap();
+    assert_eq!(
+        run(&["appearance", "get", "--json"], None),
+        serde_json::to_value(applied.appearance).unwrap()
+    );
+    let from_stdin = run(
+        &["theme", "apply", "--input", "-", "--json"],
+        Some(r#"{"id":"harbor"}"#),
+    );
+    assert_eq!(from_stdin["background"], "black.png");
+    let set = run(
+        &["wallpaper", "set", "--input", "-", "--json"],
+        Some(r#"{"background":"black-2.png"}"#),
+    );
+    assert_eq!(set["selected_background"], "black-2.png");
+    let head = fs::read(store.active_path()).unwrap();
+    for args in [
+        &["theme", "apply", "missing", "--json"][..],
+        &["theme", "apply", "nord", "nightwatch.png", "--json"],
+        &["theme", "apply", "harbor", "black.png", "extra", "--json"],
+        &["theme", "list", "--offset", "-1", "--json"],
+        &["wallpaper", "set", "quiet-signal.png", "--json"],
+        &["wallpaper", "set", "--json"],
+        &["wallpaper", "next", "extra", "--json"],
+    ] {
+        let out = home.run(args, None);
+        assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
+        assert_eq!(fs::read(store.active_path()).unwrap(), head);
+    }
+}
+
+#[test]
 fn theme_validate_accepts_a_local_parent_by_flags_or_stdin_and_distinguishes_warnings() {
     let home = TempHome::new("theme-validation");
     let out = home.run(&["theme", "validate", "--help"], None);

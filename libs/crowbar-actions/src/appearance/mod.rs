@@ -20,8 +20,13 @@ pub use projection::{AppearanceSyncArgs, sync_apps};
 pub use report::{AppReport, AppStatus};
 pub use revision::{AppearanceError, AppearanceField, AppearanceRevision, load_for_edit, load_preferences};
 pub use store::{SaveResult, get, load_active_theme, save_checked, set, set_with_motion};
-pub use themes::{apply_theme, cycle_background, delete_custom_theme, load_identity, save_custom_theme};
+pub(crate) use themes::THEME_PAGE_LIMIT;
+pub use themes::{
+    apply_theme, apply_theme_result, cycle_background, cycle_background_result, delete_custom_theme, list_themes,
+    load_identity, save_custom_theme, set_background,
+};
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths, AppearancePreferences,
-    AppearanceSetArgs, Motion, NoAnimations, Theme, Wallpaper,
+    AppearanceSetArgs, Motion, NoAnimations, Theme, ThemeApplyArgs, ThemeEntry, ThemeList, ThemeListArgs, Wallpaper,
+    WallpaperKind, WallpaperNextArgs, WallpaperSetArgs,
 };

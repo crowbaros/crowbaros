@@ -88,6 +88,64 @@ fn every_action_id_is_described_with_valid_two_word_name_and_schemas() {
 }
 
 #[test]
+fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands() {
+    let catalog = describe();
+    let action = |thing: &str, act: &str| {
+        catalog
+            .actions
+            .iter()
+            .find(|entry| entry.thing == thing && entry.act == act)
+            .unwrap()
+    };
+    let list = action("theme", "list");
+    assert!(!list.mutates && !list.needs_root);
+    assert_eq!(
+        list.output_schema["properties"]["active"],
+        action("appearance", "get").output_schema
+    );
+    let entries = &list.output_schema["properties"]["themes"];
+    assert_eq!(entries["maxItems"], crate::appearance::THEME_PAGE_LIMIT);
+    let fields = &entries["items"]["properties"];
+    let apply = action("theme", "apply");
+    assert_eq!(apply.input_schema["required"], json!(["id"]));
+    assert_eq!(apply.input_schema["properties"]["id"], fields["id"]);
+    assert_eq!(
+        apply.input_schema["properties"]["background"],
+        fields["backgrounds"]["items"]
+    );
+    let set = action("wallpaper", "set");
+    assert_eq!(set.input_schema["required"], json!(["background"]));
+    assert_eq!(
+        set.input_schema["properties"]["background"],
+        fields["backgrounds"]["items"]
+    );
+    for writer in [apply, set, action("wallpaper", "next")] {
+        assert!(writer.mutates && !writer.needs_root);
+        assert_eq!(writer.input_schema["additionalProperties"], false);
+        assert_eq!(writer.output_schema["additionalProperties"], false);
+        assert_eq!(writer.output_schema, action("appearance", "set").output_schema);
+        for field in [
+            "theme_id",
+            "personal_theme",
+            "revision",
+            "background",
+            "background_revision",
+            "selected_background",
+            "wallpaper_origin",
+            "wallpaper_revision",
+        ] {
+            assert!(
+                writer.output_schema["required"]
+                    .as_array()
+                    .unwrap()
+                    .contains(&json!(field))
+            );
+            assert!(writer.output_schema["properties"][field].is_object());
+        }
+    }
+}
+
+#[test]
 fn appearance_and_snapshots_metadata_flags_read_vs_write_and_root() {
     let get = descriptor_for(ActionId::AppearanceGet);
     assert!(!get.mutates);
