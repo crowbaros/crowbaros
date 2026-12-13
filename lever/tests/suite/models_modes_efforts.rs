@@ -1247,6 +1247,8 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
             "edit": { "*": "ask" },
             "crowbar_*": { "*": "ask" },
             "crowbar_make_project": { "*": "ask" },
+            "crowbar_delegate": { "*": "ask" },
+            "crowbar_cancel_task": { "*": "ask" },
             "crowbar_set_wait": { "*": "ask" },
             "crowbar_desktop_context": { "*": "allow" },
             "crowbar_read_clipboard": { "*": "allow" },
@@ -1270,6 +1272,8 @@ fn lever_adds_ask_first_for_its_own_harness_and_leaves_the_persons_opencode_file
             "crowbar_run_as_root_in_order": { "*": "allow" },
             "crowbar_read_thread": { "*": "allow" },
             "crowbar_list_threads": { "*": "allow" },
+            "crowbar_review_targets": { "*": "allow" },
+            "crowbar_task_result": { "*": "allow" },
             "subagent": {
                 "*": "ask",
                 "general": "deny",
