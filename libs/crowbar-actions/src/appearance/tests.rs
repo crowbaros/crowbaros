@@ -252,7 +252,7 @@ fn failed_motion_leaves_disk_unchanged_and_optimistic_conflict_is_reported() {
         &fx.paths,
         &AppearancePreferences::default(),
         &initial,
-        BuiltinSelection::default(),
+        AppearanceEdits::default(),
         &failing,
     )
     .unwrap_err();
@@ -267,14 +267,14 @@ fn failed_motion_leaves_disk_unchanged_and_optimistic_conflict_is_reported() {
         theme: Theme::WarmPaper,
         ..Default::default()
     };
-    save_checked(&fx.paths, &first, &initial, BuiltinSelection::default(), &ok_motion).unwrap();
+    save_checked(&fx.paths, &first, &initial, AppearanceEdits::default(), &ok_motion).unwrap();
     assert!(ok_motion.reduced.get());
 
     let second = AppearancePreferences {
         theme: Theme::Light,
         ..first.clone()
     };
-    let err = save_checked(&fx.paths, &second, &initial, BuiltinSelection::default(), &ok_motion).unwrap_err();
+    let err = save_checked(&fx.paths, &second, &initial, AppearanceEdits::default(), &ok_motion).unwrap_err();
     assert_eq!(err.kind(), ErrorKind::Conflict);
     assert_eq!(load_preferences(&fx.paths).unwrap(), Some(first));
 }
@@ -309,7 +309,7 @@ fn failed_rename_restores_previous_motion() {
         &fx.paths,
         &AppearancePreferences::default(),
         &revision(&fx),
-        BuiltinSelection::default(),
+        AppearanceEdits::default(),
         &motion,
     )
     .unwrap_err();
@@ -329,7 +329,7 @@ fn a_save_with_expected_preferences_waits_out_a_brief_hold_on_the_lock() {
         &fx.paths,
         &first,
         &revision(&fx),
-        BuiltinSelection::default(),
+        AppearanceEdits::default(),
         &NoAnimations,
     )
     .unwrap()
@@ -350,14 +350,7 @@ fn a_save_with_expected_preferences_waits_out_a_brief_hold_on_the_lock() {
         theme: Theme::WarmPaper,
         ..first.clone()
     };
-    let saved = save_checked(
-        &fx.paths,
-        &second,
-        &expected,
-        BuiltinSelection::default(),
-        &NoAnimations,
-    )
-    .unwrap();
+    let saved = save_checked(&fx.paths, &second, &expected, AppearanceEdits::default(), &NoAnimations).unwrap();
     release.join().unwrap();
     assert_eq!(saved.appearance.theme, Theme::WarmPaper);
 }
@@ -376,7 +369,7 @@ fn theme_sync_failure_after_commit_returns_ok_with_warning_and_allows_subsequent
         &fx.paths,
         &first,
         &revision(&fx),
-        BuiltinSelection::default(),
+        AppearanceEdits::default(),
         &NoAnimations,
     )
     .unwrap();
@@ -392,7 +385,7 @@ fn theme_sync_failure_after_commit_returns_ok_with_warning_and_allows_subsequent
         &fx.paths,
         &second,
         &saved.revision,
-        BuiltinSelection::default(),
+        AppearanceEdits::default(),
         &NoAnimations,
     )
     .unwrap();
@@ -581,7 +574,7 @@ fn overlapping_edits_report_all_affected_fields_and_the_latest_revision() {
     };
     set(&fx.paths, &theirs).unwrap();
     let latest = revision(&fx);
-    let result = save_checked(&fx.paths, &mine, &start, BuiltinSelection::default(), &NoAnimations);
+    let result = save_checked(&fx.paths, &mine, &start, AppearanceEdits::default(), &NoAnimations);
     assert_eq!(
         result.unwrap_err(),
         AppearanceError::Conflict {
@@ -643,7 +636,7 @@ fn checked_theme_switch_keeps_pixels_until_the_wallpaper_changes() {
         &fx.paths,
         &draft,
         &saved,
-        BuiltinSelection {
+        AppearanceEdits {
             theme: true,
             ..Default::default()
         },
@@ -658,7 +651,7 @@ fn checked_theme_switch_keeps_pixels_until_the_wallpaper_changes() {
         &fx.paths,
         &draft,
         &result.revision,
-        BuiltinSelection::default(),
+        AppearanceEdits::default(),
         &NoAnimations,
     )
     .unwrap();
@@ -678,7 +671,7 @@ fn checked_wallpaper_selection_replaces_catalog_pixels_even_for_the_same_saved_n
         &fx.paths,
         &draft,
         &saved,
-        BuiltinSelection {
+        AppearanceEdits {
             wallpaper: true,
             ..Default::default()
         },
@@ -703,7 +696,7 @@ fn checked_motion_save_keeps_the_installed_theme_and_its_second_background() {
     let mut draft = saved.preferences().clone();
     draft.reduced_motion = false;
 
-    let result = save_checked(&fx.paths, &draft, &saved, BuiltinSelection::default(), &NoAnimations).unwrap();
+    let result = save_checked(&fx.paths, &draft, &saved, AppearanceEdits::default(), &NoAnimations).unwrap();
 
     assert_eq!(result.active_theme.theme_id, "fixture");
     assert_eq!(load_active_theme(&fx.paths), active);
@@ -713,7 +706,7 @@ fn checked_motion_save_keeps_the_installed_theme_and_its_second_background() {
     for studio in [true, false] {
         let expected = revision(&fx);
         draft.studio = studio;
-        let result = save_checked(&fx.paths, &draft, &expected, BuiltinSelection::default(), &NoAnimations).unwrap();
+        let result = save_checked(&fx.paths, &draft, &expected, AppearanceEdits::default(), &NoAnimations).unwrap();
         assert!(result.theme_sync_warning.is_none());
         assert_eq!(result.active_theme.studio, studio);
         assert_eq!(result.active_theme.theme_id, active.theme_id);
@@ -1167,7 +1160,7 @@ fn the_same_held_lock_excludes_catalog_settings_and_personal_writes() {
                 paths,
                 expected.preferences(),
                 &expected,
-                BuiltinSelection::default(),
+                AppearanceEdits::default(),
                 &NoAnimations,
             )
             .unwrap_err()

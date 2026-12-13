@@ -155,16 +155,18 @@ impl From<&ThemeStore> for AppearancePaths {
     }
 }
 
-/// An explicit built-in choice can replace an installed theme even when
-/// the saved appearance category and wallpaper name stay the same.
+/// Fields explicitly chosen in a draft, including choices that match the
+/// starting revision but differ from a more recent change.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct BuiltinSelection {
+pub struct AppearanceEdits {
     pub theme: bool,
     pub wallpaper: bool,
+    pub studio: bool,
+    pub reduced_motion: bool,
 }
 
-impl BuiltinSelection {
+impl AppearanceEdits {
     pub fn any(self) -> bool {
-        self.theme || self.wallpaper
+        self.theme || self.wallpaper || self.studio || self.reduced_motion
     }
 }

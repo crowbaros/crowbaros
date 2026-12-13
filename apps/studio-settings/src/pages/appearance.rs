@@ -7,7 +7,7 @@ use crate::pages::{FooterMode, SettingsPage};
 use crate::theme::{self, Palette};
 use crowbar_actions::ActionError;
 use crowbar_actions::appearance::{
-    self, AppearancePaths, AppearancePreferences as Preferences, AppearanceRevision, BuiltinSelection, NoAnimations,
+    self, AppearanceEdits, AppearancePaths, AppearancePreferences as Preferences, AppearanceRevision, NoAnimations,
     Theme, Wallpaper,
 };
 use crowbar_theme::store::{ShellAssetName, builtin_background_path};
@@ -33,7 +33,7 @@ pub(crate) struct AppearanceState {
     external: Option<AppearanceRevision>,
     refresh_warning: Option<(String, String)>,
     pub(crate) draft: Preferences,
-    selection: BuiltinSelection,
+    selection: AppearanceEdits,
     live_theme: theme::LiveTheme,
     pub(crate) previewing: bool,
     pub(crate) load_error: bool,
@@ -47,7 +47,7 @@ struct PendingSave {
     paths: AppearancePaths,
     expected: AppearanceRevision,
     draft: Preferences,
-    selection: BuiltinSelection,
+    selection: AppearanceEdits,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -89,7 +89,7 @@ impl AppearanceState {
             external: None,
             refresh_warning: None,
             draft: live_theme.fallback.clone(),
-            selection: BuiltinSelection::default(),
+            selection: AppearanceEdits::default(),
             live_theme,
             previewing: false,
             load_error: false,
@@ -148,7 +148,40 @@ impl AppearanceState {
 
     pub(crate) fn active_palette(&self) -> Palette {
         self.live_theme
-            .resolve(self.previewing.then_some(&self.draft), self.targets_theme())
+            .resolve(self.previewing.then_some(&self.displayed()), self.targets_theme())
+    }
+
+    fn latest(&self) -> &Preferences {
+        self.external
+            .as_ref()
+            .map_or_else(|| self.baseline(), AppearanceRevision::preferences)
+    }
+
+    fn displayed(&self) -> Preferences {
+        let latest = self.latest();
+        Preferences {
+            theme: if self.targets_theme() {
+                self.draft.theme
+            } else {
+                latest.theme
+            },
+            wallpaper: if self.selection.wallpaper {
+                self.draft.wallpaper
+            } else {
+                latest.wallpaper
+            },
+            studio: if self.selection.studio {
+                self.draft.studio
+            } else {
+                latest.studio
+            },
+            reduced_motion: if self.selection.reduced_motion {
+                self.draft.reduced_motion
+            } else {
+                latest.reduced_motion
+            },
+            ..self.draft
+        }
     }
 
     pub(crate) fn dirty(&self) -> bool {
@@ -197,7 +230,13 @@ impl AppearanceState {
         if self.in_flight() {
             return false;
         }
-        self.draft.studio = !self.draft.studio;
+        let value = !self.displayed().studio;
+        self.selection.studio = value != self.latest().studio;
+        self.draft.studio = if self.selection.studio {
+            value
+        } else {
+            self.baseline().studio
+        };
         self.mark_changed();
         true
     }
@@ -206,7 +245,13 @@ impl AppearanceState {
         if self.in_flight() {
             return false;
         }
-        self.draft.reduced_motion = !self.draft.reduced_motion;
+        let value = !self.displayed().reduced_motion;
+        self.selection.reduced_motion = value != self.latest().reduced_motion;
+        self.draft.reduced_motion = if self.selection.reduced_motion {
+            value
+        } else {
+            self.baseline().reduced_motion
+        };
         self.mark_changed();
         true
     }
@@ -247,8 +292,10 @@ impl AppearanceState {
                 let refresh = self.external.as_ref().is_some_and(|rev| rev != &saved.revision);
                 self.live_theme = saved.live_theme;
                 self.adopt(saved.revision);
-                self.selection.theme = false;
-                self.selection.wallpaper = saved.custom_wallpaper_warning.is_some();
+                self.selection = AppearanceEdits {
+                    wallpaper: saved.custom_wallpaper_warning.is_some(),
+                    ..Default::default()
+                };
                 self.previewing = self.has_unsaved_edits();
                 if let Some(ref warning) = saved.theme_sync_warning {
                     log::warn!("STUDIO event=theme-sync-failed {warning}");
@@ -294,7 +341,7 @@ impl AppearanceState {
         } else {
             self.draft = self.baseline().clone();
         }
-        self.selection = BuiltinSelection::default();
+        self.selection = AppearanceEdits::default();
         self.previewing = false;
         self.status = "Preview reset.".into();
         if !self.load_error {
@@ -450,12 +497,13 @@ impl AppearancePage {
     }
 
     fn log_preview(&self) {
+        let preview = self.state.displayed();
         log::info!(
             "STUDIO event=preview theme={:?} studio={} reduced_motion={} wallpaper={:?}",
-            self.state.draft.theme,
-            self.state.draft.studio,
-            self.state.draft.reduced_motion,
-            self.state.draft.wallpaper
+            preview.theme,
+            preview.studio,
+            preview.reduced_motion,
+            preview.wallpaper
         );
     }
 
@@ -470,7 +518,7 @@ impl AppearancePage {
         let selected = self.state.theme_selected(theme);
         let preview = theme::palette_for_preferences(&Preferences {
             theme,
-            studio: self.state.draft.studio,
+            studio: self.state.displayed().studio,
             ..Preferences::default()
         });
         let handle = &self.theme_handles[index];
@@ -554,7 +602,7 @@ impl AppearancePage {
         let handle = &self.wallpaper_handles[index];
         let focus = handle.is_focused(window);
         let focus_click = handle.clone();
-        let preview = if self.state.draft.studio {
+        let preview = if self.state.displayed().studio {
             div()
                 .h(px(72.))
                 .rounded(px(6.))
@@ -815,6 +863,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+        let displayed = self.state.displayed();
         div()
             .flex()
             .flex_col()
@@ -860,7 +909,7 @@ impl SettingsPage for AppearancePage {
                         div()
                             .text_size(px(12.))
                             .text_color(rgb(p.muted))
-                            .child(if self.state.draft.studio {
+                            .child(if displayed.studio {
                                 "Studio Mode is showing neutral grays. Your selected mode is kept for later."
                             } else {
                                 "Previewed here immediately. Save to remember your choice."
@@ -886,7 +935,7 @@ impl SettingsPage for AppearancePage {
                                 .map(|(i, w)| self.wallpaper_choice(i, w, p, window, cx)),
                         ),
                     )
-                    .when(self.state.draft.studio, |d| {
+                    .when(displayed.studio, |d| {
                         d.child(
                             div()
                                 .text_size(px(12.))
@@ -909,7 +958,7 @@ impl SettingsPage for AppearancePage {
                             toggle: AppearanceToggle::Studio,
                             title: "Studio Mode",
                             description: "Use neutral grays for visual work. This does not calibrate your display.",
-                            value: self.state.draft.studio,
+                            value: displayed.studio,
                         },
                         p,
                         window,
@@ -923,7 +972,7 @@ impl SettingsPage for AppearancePage {
                             toggle: AppearanceToggle::ReducedMotion,
                             title: "Reduced motion preference",
                             description: "Saved for compatible desktops. This desktop has no animations.",
-                            value: self.state.draft.reduced_motion,
+                            value: displayed.reduced_motion,
                         },
                         p,
                         window,
@@ -1078,6 +1127,77 @@ mod tests {
         assert_eq!(state.active_palette().canvas, preview.canvas);
         assert_eq!(state.draft.theme, Theme::Light);
         assert_eq!(state.draft.wallpaper, Wallpaper::Nightwatch);
+    }
+
+    #[test]
+    fn a_theme_preview_follows_untouched_studio_and_motion_settings() {
+        let fx = TempAppearance::new("preview-toggles");
+        let mut state = theme_draft_with_external_toggles(&fx);
+        assert!(state.displayed().studio);
+        assert!(!state.displayed().reduced_motion);
+        assert_eq!(state.active_palette(), Palette::studio_neutral());
+        let pending = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(pending.run()), SaveOutcome::Refresh);
+        reload(&mut state);
+        assert_eq!(state.draft.theme, Theme::Light);
+        assert!(state.draft.studio);
+        assert!(!state.draft.reduced_motion);
+        assert_eq!(state.active_palette(), Palette::studio_neutral());
+    }
+
+    #[test]
+    fn toggling_back_to_the_external_values_keeps_only_the_theme_edit() {
+        let fx = TempAppearance::new("toggle-back");
+        let mut state = theme_draft_with_external_toggles(&fx);
+        for _ in 0..2 {
+            assert!(state.toggle_studio());
+            assert!(state.toggle_reduced_motion());
+        }
+        assert!(state.displayed().studio);
+        assert!(!state.displayed().reduced_motion);
+        let save = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(save.run()), SaveOutcome::Refresh);
+        reload(&mut state);
+        assert_eq!(state.draft.theme, Theme::Light);
+        assert!(state.draft.studio);
+        assert!(!state.draft.reduced_motion);
+        assert!(!state.can_save());
+    }
+
+    #[test]
+    fn toggling_after_external_changes_conflicts_even_when_returning_to_the_baseline() {
+        let fx = TempAppearance::new("toggle-conflict");
+        let mut state = theme_draft_with_external_toggles(&fx);
+        assert!(state.toggle_studio());
+        assert!(state.toggle_reduced_motion());
+        assert!(!state.draft.studio);
+        assert!(state.draft.reduced_motion);
+        assert!(!state.active_palette().is_dark);
+        let save = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(save.run()), SaveOutcome::Failed);
+        let error = state.error.as_deref().unwrap();
+        assert!(error.contains("Studio Mode") && error.contains("reduced motion"));
+        assert!(state.undo());
+        assert!(state.draft.studio);
+        assert!(!state.draft.reduced_motion);
+        assert_eq!(state.draft.theme, Theme::Dark);
+    }
+
+    fn theme_draft_with_external_toggles(fx: &TempAppearance) -> AppearanceState {
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.select_theme(Theme::Light));
+        appearance::set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                studio: Some(true),
+                reduced_motion: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+        state.apply_external_snapshot(Ok(revision), theme::LiveTheme::from_active(&fx.paths, active));
+        state
     }
 
     #[test]

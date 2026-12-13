@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::types::{
-    APPEARANCE_SCHEMA_VERSION, Appearance, AppearancePaths, AppearancePreferences, AppearanceSetArgs, BuiltinSelection,
+    APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearancePaths, AppearancePreferences, AppearanceSetArgs,
     Motion, NoAnimations,
 };
 use crate::error::ActionError;
@@ -87,7 +87,7 @@ pub fn set_with_motion(
     commit_preferences(paths, current.preferences(), args, motion)
 }
 
-impl BuiltinSelection {
+impl AppearanceEdits {
     /// A wallpaper-only edit keeps a built-in theme. It replaces a catalog
     /// theme that the built-in picker cannot represent.
     pub fn targets_theme(self, initial: &AppearanceRevision, latest: &AppearanceRevision) -> bool {
@@ -105,22 +105,24 @@ pub fn save_checked(
     paths: &AppearancePaths,
     draft: &AppearancePreferences,
     expected: &AppearanceRevision,
-    selection: BuiltinSelection,
+    selection: AppearanceEdits,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, AppearanceError> {
     if draft.schema_version != APPEARANCE_SCHEMA_VERSION {
         return Err(ActionError::invalid_input("Unsupported settings version.").into());
     }
     let base = expected.preferences();
-    let selected = BuiltinSelection {
+    let selected = AppearanceEdits {
         theme: base.theme != draft.theme || selection.theme,
         wallpaper: base.wallpaper != draft.wallpaper || selection.wallpaper,
+        studio: base.studio != draft.studio || selection.studio,
+        reduced_motion: base.reduced_motion != draft.reduced_motion || selection.reduced_motion,
     };
     let changes = AppearanceSetArgs {
         theme: selected.theme.then_some(draft.theme),
         wallpaper: selected.wallpaper.then_some(draft.wallpaper),
-        studio: (base.studio != draft.studio).then_some(draft.studio),
-        reduced_motion: (base.reduced_motion != draft.reduced_motion).then_some(draft.reduced_motion),
+        studio: selected.studio.then_some(draft.studio),
+        reduced_motion: selected.reduced_motion.then_some(draft.reduced_motion),
     };
     let _lock = lock(paths)?;
     let (current, _) = read_locked(paths)?;
