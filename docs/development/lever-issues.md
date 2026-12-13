@@ -169,8 +169,9 @@ Let the person promote a child with its attached work. Keep the original
 task, answer and source link. Explain what will continue before detaching.
 Cover deeper branches with store fixtures until nested work is available.
 
-- After promotion and restart, Stop on the former parent leaves the branch
-  running. Stop on its new root still reaches its attached work.
+- Promote a working child. Verify the former parent’s Stop leaves it running.
+  Restart, resume work in the promoted thread and repeat the check. Stop on
+  its new root still reaches its attached work.
 - Race promotion with Stop and result delivery. Keep one owner, preserve
   earlier outcomes and prevent a second return or a grant of access.
 
@@ -297,9 +298,9 @@ discussion through Lever’s MCP bridge. Keep both visible to the person and
 parent. Default to independent work. Preserve the sender and request origin
 across relays.
 
-- Exchange a message across harnesses and reopen the record as the parent and
-  as the person. Block cross-group reads and writes for independent
-  reviewers, including via tools.
+- Exchange a message across harnesses and reopen the record as parent and
+  person. For independent reviewers, block reads and messages between members
+  of the same group and across groups, including through tools.
 - Reject attempts to grant access, answer a protected ask or pass on a share.
   Bound automatic replies, report a loop and let Stop break it.
 
@@ -568,13 +569,13 @@ another iteration or discard the alternatives.
 [#1082](https://github.com/crowbaros/crowbaros/issues/1082) · **Needs** [L32](#l32-start-a-delegated-task-in-a-project-copy) · [Q56](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q57](lever-plan.md#q53-to-q61-copies-integration-and-undo), [Q60](lever-plan.md#q53-to-q61-copies-integration-and-undo)
 
 Apply only authorized, reversible, conflict-free changes within the
-assignment. Keep a recovery point before applying them. Allow automatic
-integration when these checks pass. For alternatives, wait for the person to
-select changes from one or more copies.
+assignment. Save the state about to change so this integration can be
+recovered. Allow automatic integration when these checks pass. For
+alternatives, wait for the person to select changes from one or more copies.
 
-- Combine two selected changes, keep a later edit in the original and recover
-  from interruption using the saved recovery point. Verify checks against the
-  result.
+- Combine two selected changes and keep a later edit in the original.
+  Interrupt the integration and recover from the saved state without losing
+  another edit. Run the relevant checks on the result.
 - Escalate conflicts and protected actions before applying them. Show known
   irreversible consequences and leave unchosen alternatives untouched.
 

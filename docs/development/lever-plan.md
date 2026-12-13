@@ -22,7 +22,7 @@ A harness owns its native subagents. When a parent delegates through
 Lever, each reviewer gets a fresh child thread, its own session and a
 verified read-only assignment in the same folder. A task names the
 turn that asked and the turn that answered. A later message in the
-child cannot replace that result.
+child cannot replace that result. Related assignments form a task group.
 
 | Harness | Can its main session request a review? | Can it take a verified review? |
 | --- | --- | --- |
@@ -130,7 +130,7 @@ and [design](https://github.com/crowbaros/crowbaros/pull/847) came first.
 The [vision](../VISION.md#when-threads-work-together) defines the
 experience. The [architecture guide](../architecture.md#delegation-between-threads)
 defines ownership and enforcement. Use the [glossary](../../GLOSSARY.md#the-agent)
-for thread, task, group, role and team. The [shared account](../architecture.md#what-is-not-separated)
+for thread, task, task group, role and team. The [shared account](../architecture.md#what-is-not-separated)
 limits what Lever can guarantee about access to files.
 
 Each Q number identifies one decision. **In use** applies to the current
@@ -207,7 +207,7 @@ Keep these numbers stable when updating status.
 | --- | --- | --- |
 | **Q38** | Lead with the purpose and a harness icon. Let a person inspect Model, effort and permissions in the details. | **In use** · Expanding a review group reveals the harness icon, Model, effort and the child’s access label when available. A finding still needs links to its evidence. [C4] [L11] [L12] |
 | **Q39** | Show progress as work happens. Fold completed work unless the person expanded it or something still needs attention. | **In use** · Questions, failures and interrupted work stay visible. A stopped group can be folded by hand. [C4] |
-| **Q40** | Use Back when narrow, parent and child side by side when wide, and add the thread list when space permits. Keep focus, drafts and reading position. | **In use** · The shell remembers the last 16 places. Tests cover navigation and reconnect without drawing a real desktop. [C5] [L11] |
+| **Q40** | Use Back when narrow, parent and child side by side when wide, and add the thread list when space permits. Keep focus, drafts and reading position. | **In use** · The shell remembers reading position and composer focus for the last 16 threads. Tests cover navigation and reconnect without drawing a real desktop. [C5] [L11] |
 | **Q41** | Use the mark to communicate progress without opening the drawer. Offer a brief summary on hover or by keyboard and go straight to the chosen request. | **Partial** · The mark and parent row show activity. Direct navigation from a summary still needs work. [C4] [L23] |
 | **Q42** | Keep one answer in the parent. Identify agreement, dissent, missing evidence, decisions and next steps. Keep each source accessible. | **In use** · The skill asks for citations to the assigned turns. The scripted trials verify delivery. A live assessment remains open. [C1] [C6] [L06] |
 | **Q43** | Offer meaningful drawer operations through ordinary language, with the same permissions and protected asks. | **Partial** · The bridge supports review operations. Apply the same rule to each new control, including teams, group Stop and workspace visits. [C2] [L13] [L20] [L29] |
