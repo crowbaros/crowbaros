@@ -843,6 +843,41 @@ mod tests {
     }
 
     #[gpui::test]
+    fn keyboard_focus_moves_within_named_groups_without_editing_the_selection(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let saved = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        focused_radio(cx, "Theme: Nullkeel Dark");
+        cx.simulate_keystrokes("tab");
+        let focus = |cx: &mut VisualTestContext, selected: &str, next: &str, dirty| {
+            let tree = capture_window_tree(cx).unwrap();
+            let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+            assert!(report.find(Role::RadioGroup, "Themes").is_some());
+            assert!(report.find(Role::RadioGroup, "Wallpapers").is_some());
+            let focused = report.find(Role::RadioButton, next).unwrap();
+            assert_eq!(tree.focus, focused.id);
+            assert_eq!(focused.toggled, Some(Toggled::False));
+            assert_eq!(
+                report.find(Role::RadioButton, selected).unwrap().toggled,
+                Some(Toggled::True)
+            );
+            assert_eq!(report.find(Role::Status, "Unsaved changes").is_some(), dirty);
+        };
+        focus(cx, "Theme: Nullkeel Dark", "Theme: Nullkeel Light", false);
+        keypress(cx, "space");
+        cx.simulate_keystrokes("tab");
+        focus(cx, "Theme: Nullkeel Light", "Theme: Warm Paper", true);
+        cx.simulate_keystrokes("shift-tab");
+        focused_radio(cx, "Theme: Nullkeel Light");
+        assert_eq!(store.display_appearance().unwrap(), saved);
+    }
+
+    #[gpui::test]
     fn keyboard_opens_the_whole_catalog_and_saves_a_personal_second_background(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);

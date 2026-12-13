@@ -32,6 +32,11 @@ backgrounds. Studio Mode keeps the choice behind its neutral canvas.
 | [Graphite](collection/graphite/README.md) | Lightwell | Graphite Daylight | Quarry |
 | [Porcelain](collection/porcelain/README.md) | Sunlit Clay | Porcelain Dark | Inlay |
 
+Both `Theme::variant_label` and `SavedAppearance::variant_label` report
+the installed variant, including community names such as Frappé and
+Moon. A personal v1 theme reports its tone even if it shares an ID with
+an installed variant.
+
 The default variant uses the family ID. The other uses its suffix,
 such as `ember-daylight` or `porcelain-dark`. A v1 system entry with
 the same ID takes precedence. A personal entry wins over both.
@@ -66,6 +71,10 @@ unavailable. It does no decoding. The [catalog test](tests/installed.rs)
 compares every palette, order and picture with the offline resolver.
 The launcher checks and decodes a selected image before publication.
 Personal folders still use v1. This path does not install arbitrary v2 bundles.
+
+The [image helpers](src/images.rs) reduce catalog pictures to the
+desktop's dimensions and RGBA pixels before making thumbnails. Stored
+wallpapers use the same final reduction to at most 384 × 216 pixels.
 
 ## Saved revisions
 

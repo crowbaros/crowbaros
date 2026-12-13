@@ -536,10 +536,12 @@ impl AppearancePage {
                             .truncate()
                             .text_size(px(11.))
                             .text_color(rgb(if selected { p.focus } else { p.muted }))
-                            .child(if selected {
-                                format!("Selected · {origin}")
-                            } else {
+                            .child(if !selected {
                                 subtitle
+                            } else if name != theme.name {
+                                format!("Selected · {subtitle}")
+                            } else {
+                                format!("Selected · {origin}")
                             }),
                     ),
             )
@@ -606,7 +608,7 @@ impl AppearancePage {
         let first = self.gallery.strip(row).first;
         let count = row.count(&self.state);
         let end = (first + row.size()).min(count);
-        let mut group = div().flex().flex_col().gap_2().child(self.heading(row, p, window, cx));
+        let group = div().flex().flex_col().gap_2().child(self.heading(row, p, window, cx));
         if count == 0 && row == Row::Theme && self.state.read == super::ReadState::Ready {
             let empty = "No themes match your search";
             return group.child(
@@ -631,6 +633,13 @@ impl AppearancePage {
                 },
             ));
         }
+        let mut choices = div()
+            .id(row.label())
+            .role(Role::RadioGroup)
+            .aria_label(row.label())
+            .flex()
+            .flex_col()
+            .gap_2();
         for start in (first..end).step_by(COLUMNS) {
             let mut line = div().flex().gap_2();
             for index in start..start + COLUMNS {
@@ -643,9 +652,9 @@ impl AppearancePage {
                     });
                 }
             }
-            group = group.child(line);
+            choices = choices.child(line);
         }
-        group
+        group.child(choices)
     }
 
     pub(super) fn gallery(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {

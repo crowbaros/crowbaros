@@ -41,9 +41,11 @@ to find a theme and its pictures. `crowbar appearance get` shows the saved
 choice and revision, even in Studio Mode.
 
 [Studio Settings](../../apps/studio-settings/README.md#appearance) lets you
-try any installed or personal theme and choose its wallpaper by keyboard
-or pointer. The preview stays in Settings until you save. Studio Mode
-keeps the underlying choice visible by name. A new account starts with
+search the gallery, try any installed or personal design and choose its
+wallpaper by keyboard or pointer. Inspect the variant and picture source,
+reset the theme or open Theme Studio with your draft still in Settings.
+The desktop preview stays local until you save. Studio Mode keeps the
+underlying choice visible by name. A new account starts with
 Nullkeel Dark and Signal Feather. From the first save, every reader uses the
 [same published revision](architecture.md#storage-and-first-save).
 The shell, native apps, Settings and portal [subscribe to changes](architecture.md#apply-preview-and-recovery).

@@ -31,12 +31,19 @@ is retained as dated evidence.
 
 ## Appearance
 
-The heading names the active theme. When you try a different design, the
-heading shows your preview and the label beside it identifies the saved
-theme. If two names match, their source and ID distinguish them. Nullkeel
-Dark, Nullkeel Light and Warm Paper come first. The gallery also shows the
-rest of the [offline collection](../../docs/appearance/collection.md#offline-installation)
-and designs you make in Theme Studio.
+The desktop preview shows your wallpaper behind two sample windows, the
+bar and the dock. It uses the current draft's palette. The heading names
+the preview and the **Active theme** line names the saved choice. The
+page shows **Unsaved changes** as soon as you edit. A dashed outline
+marks keyboard focus. **Selected** stays with the chosen card when you
+move focus with Tab.
+
+Nullkeel Dark, Nullkeel Light and Warm Paper come first. The gallery
+also shows the rest of the [offline collection](../../docs/appearance/collection.md#offline-installation)
+and designs you make in Theme Studio. Search by name, catalog ID, variant,
+tone or source. For example, try `personal dark` or `mocha`. Enter tries
+the first match. **Clear search** reveals your choice again, even after
+a search with no results. Filtering leaves your draft alone.
 
 Browse six themes or three wallpapers at a time with **Previous** and
 **Next**. Turning the page leaves the draft alone. Choose a theme to try
@@ -45,6 +52,16 @@ current picture. A personal picture stays in place until you explicitly
 choose a wallpaper. Studio Mode covers the colors and pictures with a
 neutral preview. The names and selection marks stay visible. Turn it off
 to see the underlying choice again.
+
+**Inspect** shows the variant, source and ID, the wallpaper choice and
+whether you edited either global switch. **Reset theme** tries the
+selected design's first wallpaper. It keeps a locked personal picture,
+Studio Mode and reduced motion, including changes to the switches that
+you have yet to save. Undo can still return you to the saved desktop.
+
+**Theme Studio** opens the [editor](../theme-studio/README.md) in a
+separate window. The draft stays in Settings, even if the launch fails.
+The gallery picks up designs you save in the editor.
 
 **Save changes** applies the draft to the desktop and keeps it across a
 reboot. **Undo** drops the local preview and returns to the latest saved
@@ -56,8 +73,10 @@ Undo and the theme kept across a reboot.
 
 Opening Settings and choosing **Reload saved** read the saved appearance
 and catalog in the background. You can leave the page or close the window
-as the controls load. A single worker decodes visible thumbnails at up to
-384 × 216 pixels. A missing preview leaves the name available. If a
+as the controls load. A single worker decodes the desktop picture and
+up to three visible thumbnails at up to 384 × 216 pixels each. Saved
+artwork comes from its committed pixels, even if the catalog file changes.
+A missing preview leaves the name available. If a
 catalog file changes after its thumbnail loads, choose the picture again
 before saving. The three built-in wallpaper choices on the presets use
 the shell's own artwork. Choosing the same theme again keeps the pending
@@ -90,7 +109,11 @@ Older shared-home images can display storage usage but cannot stage a restore.
 
 | Input | Action |
 | --- | --- |
-| Tab / Shift+Tab | Move visible focus |
+| Tab / Shift+Tab | Move visible focus without choosing a card |
+| Ctrl+F | Search the theme gallery |
+| Ctrl+I | Show or hide the theme details |
+| Alt+R | Reset the selected theme within the draft |
+| Ctrl+Shift+E | Open Theme Studio and keep the current draft |
 | Enter / Space | Activate the focused control |
 | Left / Right | Try the previous or next design or wallpaper, wrapping at either end |
 | Home / End | Try the first or last choice in the focused group |
@@ -98,7 +121,7 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Ctrl+S | Save or apply draft changes on the active page (Appearance or Displays) |
 | Ctrl+Z | Undo draft changes on the active page (Appearance or Displays) |
 | Ctrl+Q | Close with unsaved-change protection |
-| Escape | Cancel the close confirmation or active Wi-Fi passphrase prompt |
+| Escape | Clear a focused search, dismiss details or cancel the close confirmation or Wi-Fi prompt |
 | Drag title bar | Move the window |
 | Double-click title bar | Maximize or restore the window |
 
