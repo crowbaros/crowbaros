@@ -148,6 +148,46 @@ fn replacing_an_overlap_restoring_and_undoing_the_latest_each_record_one_change(
 }
 
 #[test]
+fn undo_a_builtin_wallpaper_after_a_theme_change_cycles_from_the_restored_choice() {
+    let home = TempHome::new("history-background");
+    result(&home, &["appearance", "set", "--wallpaper", "nightwatch"]);
+    result(&home, &["appearance", "set", "--theme", "light"]);
+    let undone = result(&home, &["theme", "undo", "1"]);
+    assert_eq!(undone["fields"], json!(["wallpaper"]));
+    assert_eq!(undone["theme_id"], "nullkeel-light");
+    assert_eq!(undone["selected_background"], "signal-feather.png");
+    assert_eq!(undone["background"], undone["selected_background"]);
+    assert_eq!(
+        result(&home, &["wallpaper", "next"])["selected_background"],
+        "nightwatch.png"
+    );
+}
+
+#[test]
+fn undo_a_builtin_theme_while_keeping_a_later_wallpaper_cycles_from_the_kept_choice() {
+    let home = TempHome::new("history-keep-background");
+    result(
+        &home,
+        &["appearance", "set", "--theme", "light", "--wallpaper", "nightwatch"],
+    );
+    result(&home, &["appearance", "set", "--wallpaper", "quiet-signal"]);
+    let question = result(&home, &["theme", "undo", "1"]);
+    assert_eq!(question["conflicts"], json!(["wallpaper"]));
+    let kept = result(
+        &home,
+        &["theme", "undo", "1", "--overlap", "keep", "--expected-revision", "2"],
+    );
+    assert_eq!(kept["fields"], json!(["theme"]));
+    assert_eq!(kept["theme_id"], "nullkeel-dark");
+    assert_eq!(kept["selected_background"], "quiet-signal.png");
+    assert_eq!(kept["background"], kept["selected_background"]);
+    assert_eq!(
+        result(&home, &["wallpaper", "next"])["selected_background"],
+        "signal-feather.png"
+    );
+}
+
+#[test]
 fn local_history_lists_picture_metadata_without_files_or_pixels() {
     use crowbar_actions::appearance::{load_for_edit, set_personal_wallpaper};
     let home = TempHome::new("history-wallpaper");

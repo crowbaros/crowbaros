@@ -319,10 +319,21 @@ impl AppearanceLock {
             Some(_) => Vec::new(),
             None => undo.exclude_overlaps(&saved, &self.current),
         };
-        if saved.before.design.is_none() && saved.design != self.current.design {
-            undo.background = None;
-        }
+        let combine = match (undo.design.is_some(), undo.artwork.is_some()) {
+            (true, false) => saved.artwork != self.current.artwork,
+            (false, true) if saved.design != self.current.design => {
+                undo.background = None;
+                true
+            }
+            _ => false,
+        };
         undo.apply(&mut next);
+        if combine && next.artwork.picture.is_none() && next.matches_theme(&next.preferences().theme.builtin()) {
+            next.background = CatalogBackground {
+                filename: Some(next.artwork.wallpaper.background_filename().to_owned()),
+                revision: None,
+            };
+        }
         next.wallpaper_bytes(&self.store)?;
         Ok(HistoryPlan {
             base: head.record,
