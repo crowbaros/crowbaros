@@ -186,16 +186,15 @@ impl Point {
     }
 }
 
-pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
-    let mut study = Study::new(frame, 9102);
+fn landscape(frame: &Frame<'_>, study: &mut Study<'_>) -> Option<(Vec<u8>, Vec<u8>)> {
     let mut haze = study.noise(8, 6, 0.57, 5.0)?;
     let mut clouds = study.noise(5, 7, 0.57, 2.0)?;
     let mut wind = study.noise(7, 7, 0.61, 1.0)?;
     let mut smoke = study.noise(16, 6, 0.6, 1.0)?;
     let droplets = sparks(frame, &mut study.rng)?;
     let glow = droplets.glow(frame, 0.004)?;
-    let ridges = mountains(frame, &mut study)?;
-    let lip = crater(frame, &mut study)?;
+    let ridges = mountains(frame, study)?;
+    let lip = crater(frame, study)?;
     let mut grain = study.noise(81, 4, 0.66, 1.0)?;
     let mut erosion = study.noise(22, 6, 0.64, 1.0)?;
     let width = frame.full_width.round();
@@ -271,17 +270,18 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
             pixels.extend_from_slice(&point.foreground(canvas, crests.each_ref().map(|p| p[col])));
         }
     }
+    Some((pixels, streams))
+}
+
+pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
+    let mut study = Study::new(frame, 9102);
+    let (pixels, mut streams) = landscape(frame, &mut study)?;
     let mut halo = frame.copy_mask(&streams)?;
     bloom(frame, &mut streams, 0.006)?;
     bloom(frame, &mut halo, 0.036)?;
-    for (row, line) in pixels.chunks_exact_mut(frame.width * 4).enumerate() {
-        frame.check()?;
-        for (col, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let i = row * frame.width + col;
-            let glow = rgb(150, 37, 3) * unit(streams[i]) + rgb(180, 25, 2) * unit(halo[i]);
-            let color = Rgb::read(pixel) + glow * unit(pixel[3]);
-            *pixel = color.pixel(study.rng.normal());
-        }
-    }
-    Some(pixels)
+    study.finish(pixels, |row, col, pixel| {
+        let i = row * frame.width + col;
+        let glow = rgb(150, 37, 3) * unit(streams[i]) + rgb(180, 25, 2) * unit(halo[i]);
+        Rgb::read(pixel) + glow * unit(pixel[3])
+    })
 }

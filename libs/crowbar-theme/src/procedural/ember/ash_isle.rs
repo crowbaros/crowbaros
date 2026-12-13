@@ -108,13 +108,17 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
             let basalt = basalt[col];
             let sketch = 4.3 * veil[col] + 2.7 * cloud[col] + water * (2.5 + 7.0 * d) * (wave + 0.75 * flecks);
             let mut canvas = sky + rgb(1, 1, 1) * sketch + rgb(7, 6, 3) * bell((x - 0.58) / 0.23);
-            let disc = ((x - SUN_X) * ASPECT).hypot(y - SUN_Y);
-            canvas = canvas.mix(sun, smooth(0.046, 0.0445, disc));
-            let glitter = bell((x - SUN_X + 0.007 * wave) / (0.015 + 0.024 * d.abs()));
-            canvas = canvas.mix(
-                rgb(252, 97, 45),
-                water * glitter * smooth(0.46, 1.65, wave - 0.6 * flecks) * bell(d / 0.21),
-            );
+            if (y - SUN_Y).abs() < 0.046 {
+                let disc = ((x - SUN_X) * ASPECT).hypot(y - SUN_Y);
+                canvas = canvas.mix(sun, smooth(0.046, 0.0445, disc));
+            }
+            if water > 0.0 {
+                let glitter = bell((x - SUN_X + 0.007 * wave) / (0.015 + 0.024 * d.abs()));
+                canvas = canvas.mix(
+                    rgb(252, 97, 45),
+                    water * glitter * smooth(0.46, 1.65, wave - 0.6 * flecks) * bell(d / 0.21),
+                );
+            }
             for coast in &coasts {
                 let land = smooth(-0.0009, 0.0009, y - coast[col]) * smooth(0.0, 0.055, -d + mist * 0.008);
                 canvas = canvas.mix(rgb(115, 109, 114), land * 0.16);
@@ -123,6 +127,10 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
                 x + water * (0.0023 + 0.073 * d) * (wave + 0.4 * flecks) + (0.00039 * erosion + 0.00058 * mist);
             let rock_y = HORIZON - d.abs() + water * (0.0025 + 0.095 * d) * (wave + flecks);
             let outline = outline(rock_x) + (profile[col] * 0.0031 + columns * 0.001);
+            if rock_y - outline <= -0.001 {
+                pixels.extend_from_slice(&canvas.pixel(study.rng.normal()));
+                continue;
+            }
             let arch = ((rock_x - 0.397) / 0.021).hypot((rock_y - 0.632) / 0.069)
                 + (0.011 * erosion + 0.017 * columns + 0.081 * (74.0 * rock_y + 99.0 * rock_x).sin());
             let mut mask = smooth(-0.001, 0.001, rock_y - outline) * smooth(0.98, 1.04, arch);

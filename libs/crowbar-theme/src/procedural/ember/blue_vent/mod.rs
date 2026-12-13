@@ -236,17 +236,13 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
     } = scene(frame, &mut study)?;
     lens(frame, &mut pixels, &mut fire, &blue)?;
     let glow = mask.glow(frame, 0.016)?;
-    for (row, line) in pixels.chunks_exact_mut(4 * frame.width).enumerate() {
-        frame.check()?;
-        for (col, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let mut color = Rgb::read(pixel);
-            if let Some(k) = mask.index(col, row) {
-                let ice = rgb(73, 215, 232).mix(rgb(216, 229, 236), unit(frost[k]));
-                color += rgb(9, 127, 149) * unit(glow[k]);
-                color = color.mix(ice, unit(mask.values[k]));
-            }
-            *pixel = color.pixel(study.rng.normal());
+    study.finish(pixels, |row, col, pixel| {
+        let mut color = Rgb::read(pixel);
+        if let Some(k) = mask.index(col, row) {
+            let ice = rgb(73, 215, 232).mix(rgb(216, 229, 236), unit(frost[k]));
+            color += rgb(9, 127, 149) * unit(glow[k]);
+            color = color.mix(ice, unit(mask.values[k]));
         }
-    }
-    Some(pixels)
+        color
+    })
 }

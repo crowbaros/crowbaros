@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Frame, random::Random};
+use super::{Frame, color::Rgb, random::Random};
 
 pub(super) struct Study<'a> {
     frame: &'a Frame<'a>,
@@ -13,6 +13,20 @@ impl<'a> Study<'a> {
             frame,
             rng: Random::new(seed),
         }
+    }
+
+    pub(super) fn finish(
+        mut self,
+        mut pixels: Vec<u8>,
+        shade: impl Fn(usize, usize, &[u8; 4]) -> Rgb,
+    ) -> Option<Vec<u8>> {
+        for (row, line) in pixels.chunks_exact_mut(self.frame.width * 4).enumerate() {
+            self.frame.check()?;
+            for (col, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                *pixel = shade(row, col, pixel).pixel(self.rng.normal());
+            }
+        }
+        Some(pixels)
     }
 
     pub(super) fn noise(&mut self, scale: usize, octaves: usize, falloff: f64, stretch: f64) -> Option<Field<'a>> {

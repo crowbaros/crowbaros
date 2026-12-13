@@ -68,8 +68,13 @@ impl Basalt {
     }
 }
 
-pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
-    let mut study = Study::new(frame, 9101);
+struct Crust {
+    pixels: Vec<u8>,
+    heat_map: Vec<u8>,
+    fissure_map: Vec<u8>,
+}
+
+fn crust(frame: &Frame<'_>, study: &mut Study<'_>) -> Option<Crust> {
     let mut stone = study.noise(5, 6, 0.62, 1.0)?;
     let mut folds = study.noise(26, 6, 0.68, 1.0)?;
     let mut grit = study.noise(135, 4, 0.72, 1.0)?;
@@ -111,26 +116,31 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
                     14.0 * x + 0.18 * stone + 0.016 * folds,
                     9.0 * y + 0.14 * bend + 0.009 * grit,
                 );
-                let blocks = blocks.gap(35.0 * x + 0.5 * lava, 26.0 * y + 0.5 * bend + 0.17 * stone);
                 let seams = bell(cracks / 0.035);
                 sample.height = 0.023 * stone
                     + 0.007 * folds.abs()
                     + 0.0012 * flint.abs()
                     + 0.00058 * grit
                     + (0.018 * smooth(0.0, 0.16, cracks) - 0.028 * smooth(-0.03, 0.025, depth));
-                let pockets = smooth(0.25, 0.77, 1.7 * blocks + 0.56 * lava + 0.12 * flint - 2.6 * depth);
-                let surge = 0.05 * (176.0 * v + 2.0 * lava + 0.4 * folds).cos();
-                let liquid = 0.51 + 0.31 * heat + 0.067 * folds + surge - 0.62 * pockets;
-                let edge = depth + 0.013 * seams - 0.019 * pockets;
-                let fire = smooth(-0.002, 0.003, edge);
-                let temperature = liquid * (0.54 + 0.46 * smooth(0.0, 0.048, edge));
+                let edge = depth + 0.013 * seams;
+                let (fire, temperature) = if edge > -0.002 {
+                    let blocks = blocks.gap(35.0 * x + 0.5 * lava, 26.0 * y + 0.5 * bend + 0.17 * stone);
+                    let pockets = smooth(0.25, 0.77, 1.7 * blocks + 0.56 * lava + 0.12 * flint - 2.6 * depth);
+                    let surge = 0.05 * (176.0 * v + 2.0 * lava + 0.4 * folds).cos();
+                    let liquid = 0.51 + 0.31 * heat + 0.067 * folds + surge - 0.62 * pockets;
+                    let edge = edge - 0.019 * pockets;
+                    let fire = smooth(-0.002, 0.003, edge);
+                    (fire, liquid * (0.54 + 0.46 * smooth(0.0, 0.048, edge)) * fire)
+                } else {
+                    (0.0, 0.0)
+                };
                 let fissures = bell(cracks / 0.027) * clamp(0.82 + 0.29 * stone + 0.1 * grit + depth * 4.7);
                 sample.material = Basalt {
                     ash: 0.23 + 0.11 * stone + 0.04 * grit + 0.05 * flint,
                     exposure: (0.1 + 0.9 * bell((v + 0.12) / 0.37)) * (1.0 - 0.8 * seams),
                     side: v.signum(),
                     warmth: bell(depth.min(0.0) / 0.038),
-                    temperature: (temperature * fire).max(0.65 * fissures),
+                    temperature: temperature.max(0.65 * fissures),
                     fissures,
                     fire,
                 };
@@ -145,18 +155,27 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
         },
     )?;
 
+    Some(Crust {
+        pixels,
+        heat_map,
+        fissure_map,
+    })
+}
+
+pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
+    let mut study = Study::new(frame, 9101);
+    let Crust {
+        pixels,
+        mut heat_map,
+        mut fissure_map,
+    } = crust(frame, &mut study)?;
     let mut glow = frame.copy_mask(&heat_map)?;
     bloom(frame, &mut heat_map, 0.052)?;
     bloom(frame, &mut fissure_map, 0.004)?;
     bloom(frame, &mut glow, 0.008)?;
-    for (row, line) in pixels.chunks_exact_mut(frame.width * 4).enumerate() {
-        frame.check()?;
-        for (col, pixel) in line.as_chunks_mut::<4>().0.iter_mut().enumerate() {
-            let i = row * frame.width + col;
-            let rock = rgb(139, 20, 2) * unit(heat_map[i]) + rgb(45, 5, 1) * unit(fissure_map[i]);
-            let color = Rgb::read(pixel) + rock * unit(pixel[3]) + rgb(82, 27, 3) * unit(glow[i]);
-            *pixel = color.pixel(study.rng.normal());
-        }
-    }
-    Some(pixels)
+    study.finish(pixels, |row, col, pixel| {
+        let i = row * frame.width + col;
+        let rock = rgb(139, 20, 2) * unit(heat_map[i]) + rgb(45, 5, 1) * unit(fissure_map[i]);
+        Rgb::read(pixel) + rock * unit(pixel[3]) + rgb(82, 27, 3) * unit(glow[i])
+    })
 }

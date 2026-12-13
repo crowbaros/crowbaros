@@ -17,7 +17,7 @@ const ASPECT: f32 = 16.0 / 9.0;
 /// Maximum width or height of one render, in physical pixels.
 pub const MAX_EDGE: u32 = 16_384;
 /// Maximum pixel count of one render, including the visible crop only.
-pub const MAX_PIXELS: u32 = 33_554_432;
+pub const MAX_PIXELS: u64 = 33_554_432;
 
 type Painter = fn(&Frame<'_>) -> Option<Vec<u8>>;
 
@@ -57,7 +57,10 @@ struct Frame<'a> {
 
 impl<'a> Frame<'a> {
     fn new(width: u32, height: u32, cancelled: &'a dyn Fn() -> bool) -> Option<Self> {
-        if !(1..=MAX_EDGE).contains(&width) || !(1..=MAX_EDGE).contains(&height) || width * height > MAX_PIXELS {
+        if !(1..=MAX_EDGE).contains(&width)
+            || !(1..=MAX_EDGE).contains(&height)
+            || u64::from(width) * u64::from(height) > MAX_PIXELS
+        {
             return None;
         }
         Some(Self {
