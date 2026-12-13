@@ -490,6 +490,7 @@ mod tests {
                 click_control(cx, Role::Switch, name);
             }
             cx.simulate_keystrokes("ctrl-s");
+            cx.update(|_, cx| assert!(view.read(cx).pages.appearance.error().is_none()));
             let current = store.saved_appearance().unwrap().unwrap();
             assert_eq!(current.revision(), revision);
             assert!(current.matches_theme(&harbor));
@@ -508,8 +509,9 @@ mod tests {
             }
             saved(revision);
         }
-        click_control(cx, Role::Button, "Previous themes");
-        click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
+        click_control(cx, Role::RadioButton, "Theme: Harbor");
+        cx.simulate_keystrokes("home right");
+        focused_radio(cx, "Theme: Nullkeel Light");
         switch();
         cx.simulate_keystrokes("ctrl-s");
         assert_retry(cx);
@@ -538,8 +540,8 @@ mod tests {
     #[ignore = "peer for the saved appearance journey"]
     fn appearance_journey_settings(cx: &mut TestAppContext) {
         use std::io::{Read, Write};
-        let (home, mut driver) = crowbar_theme::saved_appearance_fixtures::journey_account().unwrap();
-        let paths = AppearancePaths::in_dir(home.join(".config/crowbaros"), home.join("themes"));
+        let (_, mut driver) = crowbar_theme::saved_appearance_fixtures::journey_account().unwrap();
+        let paths = AppearancePaths::for_user().unwrap();
         let mut draft = driver.try_clone().unwrap();
         save_harbor_and_switches(
             paths,

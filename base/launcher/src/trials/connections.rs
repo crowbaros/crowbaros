@@ -97,7 +97,7 @@ fn appearance_journey_editor() {
         },
     )
     .unwrap();
-    writeln!(driver, "ready").unwrap();
+    writeln!(driver, "{}", serde_json::to_string(owner.info()).unwrap()).unwrap();
     driver.read_exact(&mut [0]).unwrap();
     drop(owner);
 }

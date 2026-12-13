@@ -46,7 +46,7 @@ header before replacing it with a fixed value for comparison.
 Run the [foundation journey](../../../../../docs/appearance/roadmap.md#1-foundation)
 from the repository root on a Linux development host with the
 [interface build dependencies](../../../../../.github/workflows/ci.yml).
-Use a normal user account and Python 3 with assertions enabled.
+Use a normal user account and run Python 3 without `-O`.
 
 ```sh
 python3 third_party/gpui/packaging/prepare-gpui.py
@@ -55,7 +55,8 @@ python3 libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py
 
 [The driver](journey.py) gets the programs and test executables from
 Cargo's JSON output. It starts the participants in a private directory
-with a temporary home and sockets. Five test functions marked
+with a temporary home and sockets. The clients use the normal read-only
+system catalog and a private personal catalog. Five test functions marked
 `appearance_journey_*` need this driver. Ordinary Settings tests also
 exercise the selection, failed save, motion, Studio Mode and stale draft
 without the driver.
@@ -69,10 +70,11 @@ without the driver.
    the person changes only reduced motion and turns Studio Mode on and
    off. At each revision, compare Settings, the shell's transferred
    pixels, the frame command sent to a test peer, a newly opened Viewer,
-   the terminal query and the generated Foot and Ghostty colors.
-3. Preview Light and cancel. Repeat with a connected editor killed
-   during Preview. Check the desktop revision, saved history, file
-   contents, permissions and modification times.
+   the terminal query and the generated Foot and Ghostty background colors.
+3. Preview Light and verify the command's trial ID. Cancel and check the
+   returned revision. Repeat with a connected editor killed during Preview.
+   Both paths must restore Harbor before expiry. Check the desktop revision,
+   saved history, file contents, permissions and modification times.
 4. Refuse a missing design. Apply Nord from the command line while
    Settings has a different draft. Saving the stale draft must fail.
    Discover the actions with `crowbar describe` and use the Agent's

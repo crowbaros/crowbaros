@@ -11,6 +11,7 @@ import socket
 import struct
 import subprocess
 import tempfile
+import time
 import zlib
 
 
@@ -106,12 +107,14 @@ class Account:
             try:
                 connection, _ = self.listener.accept()
                 with connection, connection.makefile("rwb", buffering=0) as stream:
-                    connection.settimeout(35)
+                    connection.settimeout(15 if role == "shell" else 35)
                     yield stream
                     if role in ("settings", "viewer"):
                         assert child.wait(timeout=15) == 0
                     else:
                         assert child.poll() is None
+                        child.kill()
+                        assert child.wait(timeout=15) == -signal.SIGKILL
             finally:
                 if child.poll() is None:
                     child.kill()
@@ -137,6 +140,7 @@ class Account:
 
     def interrupt_first_save(self):
         def limit_writer():
+            signal.signal(signal.SIGXFSZ, signal.SIG_DFL)
             resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
             resource.setrlimit(resource.RLIMIT_FSIZE, (128, 128))
 
@@ -151,8 +155,10 @@ class Account:
         assert self.cli("appearance", "history")["entries"] == []
         print("The first writer stopped inside its private staging directory. No history was published.")
 
-    def saved(self, shell, revision, theme):
+    def saved(self, shell, revision, theme, before=None):
         desktop = json.loads(shell.readline())
+        if before is not None:
+            assert time.monotonic() < before, "Desktop restored too late to distinguish cancellation from expiry"
         assert not desktop["trial"]
         active = desktop["active"]
         current = self.cli("appearance", "get")
@@ -188,25 +194,34 @@ class Account:
         self.before_preview = inventory(self.home)
         history = self.cli("appearance", "history")
         for owner in ["command", "editor"]:
+            started = time.monotonic()
             if owner == "command":
                 receipt = self.cli("theme", "preview", "nullkeel-light")
-                self.assert_preview(shell, committed)
-                self.cli("theme", "cancel", receipt["trial_id"])
+                deadline = started + receipt["expires_in_seconds"] - 1
+                self.assert_preview(shell, committed, receipt)
+                canceled = self.cli("theme", "cancel", receipt["trial_id"])
+                assert canceled["revision"] == committed["revision"]
+                assert self.cli("appearance", "get") == committed
             else:
                 with self.peer("editor") as editor:
-                    assert editor.readline() == b"ready\n"
-                    self.assert_preview(shell, committed)
-            assert self.saved(shell, 4, "harbor") == committed
+                    receipt = json.loads(editor.readline())
+                    deadline = started + receipt["expires_in_seconds"] - 1
+                    self.assert_preview(shell, committed, None)
+            assert self.saved(shell, 4, "harbor", before=deadline) == committed
             assert self.cli("appearance", "history") == history
             assert inventory(self.home) == self.before_preview
-        print("Cancel and editor termination restored the current desktop without touching account files or history.")
+        print("Cancel and editor SIGKILL restored Harbor before expiry without changing account files or history.")
 
-    def assert_preview(self, shell, committed):
+    def assert_preview(self, shell, committed, receipt):
         preview = json.loads(shell.readline())
         assert preview["trial"] and preview["active"]["theme_id"] == "nullkeel-light"
         assert preview["revision"] == committed["revision"]
         current = self.cli("appearance", "get")
-        current.pop("trial", None)
+        if receipt is not None:
+            trial = current.pop("trial")
+            assert trial["trial_id"] == receipt["trial_id"]
+            assert trial["theme_id"] == receipt["theme_id"] == "nullkeel-light"
+            assert trial["base_revision"] == receipt["base_revision"] == committed["revision"]
         assert current == committed
         assert inventory(self.home) == self.before_preview
 
