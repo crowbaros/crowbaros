@@ -33,6 +33,7 @@ struct Pixel {
     x: f32,
     y: f32,
     pitch: f32,
+    texture: f32,
     grain: f32,
 }
 
@@ -57,25 +58,65 @@ impl Pixel {
     }
 }
 
-fn draw(frame: &Frame<'_>, mut rng: Random, shade: impl Fn(Pixel) -> [u8; 4]) -> Option<Vec<u8>> {
-    let mut pixels = frame.output()?;
+struct Texture(Vec<[u8; 4]>);
+
+impl Texture {
+    fn new(frame: &Frame<'_>, rng: &mut Random, width: usize, height: usize) -> Option<Self> {
+        frame.check()?;
+        let size = frame.width * frame.height;
+        let mut samples = Vec::new();
+        samples.try_reserve_exact(size).ok()?;
+        for row in 0..height + 2 {
+            frame.check()?;
+            for col in 0..width + 2 {
+                let noise = rng.normal();
+                if row < height && col < width && samples.len() < size {
+                    samples.push(noise.to_ne_bytes());
+                }
+            }
+        }
+        Some(Self(samples))
+    }
+
+    fn fill(mut self, frame: &Frame<'_>, rng: &mut Random) -> Option<Vec<[u8; 4]>> {
+        let size = frame.width * frame.height;
+        while self.0.len() < size {
+            frame.check()?;
+            let count = (size - self.0.len()).min(frame.width);
+            self.0.extend((0..count).map(|_| rng.normal().to_ne_bytes()));
+        }
+        Some(self.0)
+    }
+}
+
+fn draw(
+    frame: &Frame<'_>,
+    mut rng: Random,
+    texture: Option<Texture>,
+    shade: impl Fn(Pixel) -> [u8; 4],
+) -> Option<Vec<u8>> {
+    let mut pixels = match texture {
+        Some(samples) => samples.fill(frame, &mut rng)?,
+        None => frame.plane([0; 4])?,
+    };
     let pitch = WIDTH as f32 / frame.full_width;
-    for row in 0..frame.height {
+    for (row, line) in pixels.chunks_exact_mut(frame.width).enumerate() {
         frame.check()?;
         let y = frame.y(row) * HEIGHT as f32;
-        for col in 0..frame.width {
+        for (col, pixel) in line.iter_mut().enumerate() {
             let p = Pixel {
                 col,
                 row,
                 x: frame.x(col) * WIDTH as f32,
                 y,
                 pitch,
+                texture: f32::from_ne_bytes(*pixel),
                 grain: rng.normal(),
             };
-            pixels.extend_from_slice(&shade(p));
+            *pixel = shade(p);
         }
     }
-    Some(pixels)
+    Some(pixels.into_flattened())
 }
 
 fn glow(distance: f32, width: f32) -> f32 {

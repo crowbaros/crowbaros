@@ -5,7 +5,7 @@ use super::{Frame, Noise, Pixel, Random, blend, draw, glow, smooth};
 pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
     let mut rng = Random::new(90504);
     let brush = Noise::<1, 54>::new(frame, &mut rng)?;
-    draw(frame, rng, |p| {
+    draw(frame, rng, None, |p| {
         let x = p.x - 1600.0;
         let y = p.y - 870.0;
         let r = x.hypot(y);

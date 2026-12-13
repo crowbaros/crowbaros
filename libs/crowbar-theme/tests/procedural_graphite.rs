@@ -75,12 +75,12 @@ fn lightwell_keeps_the_piers_opening_and_stair_in_the_cast_shadow() {
     check_study(
         "lightwell.webp",
         &[
-            (20, 67, [28, 31, 35]),
-            (113, 36, [91, 97, 101]),
-            (172, 64, [198, 198, 196]),
-            (217, 91, [216, 215, 211]),
-            (221, 102, [75, 81, 86]),
-            (227, 118, [20, 23, 27]),
+            (20, 67, [24, 28, 32]),
+            (113, 36, [104, 109, 113]),
+            (172, 64, [198, 198, 195]),
+            (217, 91, [213, 212, 208]),
+            (221, 102, [69, 75, 80]),
+            (227, 118, [19, 22, 26]),
         ],
     );
 }
@@ -99,4 +99,27 @@ fn quarry_reflects_the_sun_and_the_cut_in_the_rippled_lake() {
             (264, 164, [50, 55, 59]),
         ],
     );
+}
+
+#[test]
+fn lightwell_crops_keep_the_clouds_and_concrete_under_fresh_grain() {
+    let file = "lightwell.webp";
+    let full = draw(file, 320, 180);
+    for (width, height) in [(320, 90), (100, 180)] {
+        let crop = draw(file, width, height);
+        let (w, h) = (width as usize, height as usize);
+        let mut grain = 0;
+        let mut patches = vec![0_i32; w * h / 100];
+        for (i, pixel) in crop.as_chunks::<4>().0.iter().enumerate() {
+            let (x, y) = (i % w, i / w);
+            let j = ((y + (180 - h) / 2) * 320 + x + (320 - w) / 2) * 4;
+            let delta = i32::from(pixel[0]) - i32::from(full[j]);
+            grain += delta.abs();
+            patches[y / 10 * (w / 10) + x / 10] += delta;
+        }
+        let area = (width * height) as i32;
+        let lighting = patches.into_iter().map(i32::abs).sum::<i32>();
+        assert!(grain > area, "the crop copied individual pixels");
+        assert!(lighting < area, "the light over the concrete shifted");
+    }
 }

@@ -1,19 +1,19 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Frame, Noise, Pixel, Random, blend, draw, glow, smooth};
+use super::{Frame, HEIGHT, Noise, Pixel, Random, Texture, WIDTH, blend, draw, glow, smooth};
 
 pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
     let mut rng = Random::new(90500);
     let aggregate = Noise::<2, 2>::new(frame, &mut rng)?;
-    let fine = Noise::<1, 1>::new(frame, &mut rng)?;
+    let fine = Texture::new(frame, &mut rng, WIDTH, HEIGHT)?;
     let grit = Noise::<8, 8>::new(frame, &mut rng)?;
     let mottling = Noise::<64, 64>::new(frame, &mut rng)?;
     let streaks = Noise::<4, 150>::new(frame, &mut rng)?;
     let wash = Noise::<350, 400>::new(frame, &mut rng)?;
     let sky = Noise::<340, 110>::new(frame, &mut rng)?;
-    draw(frame, rng, |p| {
+    draw(frame, rng, Some(fine), |p| {
         let pores = (aggregate.at(p) + 1.25).min(0.0);
-        let grain = 0.06 * fine.at(p)
+        let grain = 0.06 * p.texture
             + 0.22 * pores
             + 0.04 * grit.at(p)
             + 0.045 * mottling.at(p)

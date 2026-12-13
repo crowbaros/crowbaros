@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Frame, HEIGHT, Noise, Pixel, Random, WIDTH, blend, draw, glow};
+use super::{Frame, HEIGHT, Pixel, Random, Texture, WIDTH, blend, draw, glow};
 
 const FACES: [(f32, f32, f32); 7] = [
     (1710.0, 0.46, 0.4),
@@ -26,12 +26,12 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
         }
         tool.push(rng.normal());
     }
-    let noise = Noise::<1, 1>::new(frame, &mut rng)?;
-    draw(frame, rng, |p| {
+    let noise = Texture::new(frame, &mut rng, frame.width, frame.height)?;
+    draw(frame, rng, Some(noise), |p| {
         let x = p.x - 1940.0;
         let y = p.y - 1210.0;
         let r = x.hypot(y);
-        let brush = tool[(r / p.pitch) as usize] * 0.044 + 0.015 * noise.at(p);
+        let brush = tool[(r / p.pitch) as usize] * 0.044 + 0.015 * p.texture;
         p.silver(steel(p, r, 2.0 * y.atan2(x), brush))
     })
 }

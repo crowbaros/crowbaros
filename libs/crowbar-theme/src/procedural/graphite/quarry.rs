@@ -96,7 +96,7 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
         let veil = 0.36 * glow(p.y - SHORE + 14.0 + 12.0 * fog, 49.0) * glow(p.x - 1640.0, 775.0);
         blend(light, 152.0 + 7.0 * mist.at(p), veil)
     };
-    draw(frame, rng, |p| {
+    draw(frame, rng, None, |p| {
         let water = p.y - SHORE;
         if water <= -1.5 {
             return p.silver(shore(p));
