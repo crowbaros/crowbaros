@@ -245,25 +245,31 @@ impl ThemeStore {
     }
 }
 
+fn not_retained() -> io::Error {
+    io::Error::new(io::ErrorKind::NotFound, "That appearance revision is not retained.")
+}
+
 impl AppearanceLock {
-    fn retained_change(&self, revision: u64) -> io::Result<(Head, String, SavedAppearance)> {
-        let missing = || io::Error::new(io::ErrorKind::NotFound, "That appearance revision is not retained.");
-        let head = self.verify_current()?.ok_or_else(missing)?;
-        let (record, saved) = retention::retained(&self.store.appearance_directory(), &head)?
+    fn history_head(&self) -> io::Result<Head> {
+        self.verify_current()?.ok_or_else(not_retained)
+    }
+
+    fn retained_change(&self, head: &Head, revision: u64) -> io::Result<(String, SavedAppearance)> {
+        retention::retained(&self.store.appearance_directory(), head)?
             .into_iter()
             .find(|(_, saved)| saved.revision == revision)
-            .ok_or_else(missing)?;
-        Ok((head, record, saved))
+            .ok_or_else(not_retained)
     }
 
     /// Keep a committed change past the most recent thirty, or release that pin.
     pub fn set_pinned(&mut self, revision: u64, pinned: bool) -> io::Result<()> {
-        let (head, record, _) = self.retained_change(revision)?;
-        if head.pins.contains_key(&revision) == pinned {
-            return Ok(());
-        }
+        let head = self.history_head()?;
         let mut updated = head.clone();
         if pinned {
+            let (record, _) = self.retained_change(&head, revision)?;
+            if head.pins.contains_key(&revision) {
+                return Ok(());
+            }
             if updated.pins.len() >= retention::MAX_PINS {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidInput,
@@ -271,8 +277,9 @@ impl AppearanceLock {
                 ));
             }
             updated.pins.insert(revision, record);
-        } else {
-            updated.pins.remove(&revision);
+        } else if updated.pins.remove(&revision).is_none() {
+            self.retained_change(&head, revision)?;
+            return Ok(());
         }
         if self.verify_current()?.as_ref() != Some(&head) {
             return Err(super::invalid("The appearance changed before the pin could be saved."));
@@ -287,7 +294,8 @@ impl AppearanceLock {
 
     /// Prepare the exact saved design and artwork, independent of the current catalog.
     pub fn prepare_restore(&self, revision: u64) -> io::Result<HistoryPlan> {
-        let (head, record, next) = self.retained_change(revision)?;
+        let head = self.history_head()?;
+        let (record, next) = self.retained_change(&head, revision)?;
         next.wallpaper_bytes(&self.store)?;
         Ok(HistoryPlan {
             base: head.record,
@@ -311,7 +319,8 @@ impl AppearanceLock {
     }
 
     fn undo(&self, revision: u64, reviewed: Option<u64>) -> io::Result<HistoryPlan> {
-        let (head, record, saved) = self.retained_change(revision)?;
+        let head = self.history_head()?;
+        let (record, saved) = self.retained_change(&head, revision)?;
         let mut next = self.current.clone();
         let mut undo = saved.before.clone();
         let conflicts = match reviewed {
@@ -348,7 +357,8 @@ impl AppearanceLock {
 
     /// Publish only the planned changes as one new revision. An empty plan leaves the store unchanged.
     pub fn apply_history(&mut self, plan: HistoryPlan) -> io::Result<()> {
-        let (head, record, _) = self.retained_change(plan.revision)?;
+        let head = self.history_head()?;
+        let (record, _) = self.retained_change(&head, plan.revision)?;
         if head.record != plan.base || record != plan.record {
             return Err(stale());
         }

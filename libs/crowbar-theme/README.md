@@ -170,6 +170,12 @@ A failed pixel digest check prevents transfer or replacement. A missing
 or damaged historical picture blocks restoring that picture. The person
 can still list changes, remove a pin and make unrelated edits.
 
+If an older pinned record itself is missing or damaged, history reports
+its revision and stops. Restore the record from a trusted backup to keep
+it. To release that pin, use `crowbar appearance pin REV --remove`.
+This checks the active reference and removes only the named pin. The
+recent 30 changes still need their records even after unpinning.
+
 For a damaged store, stop desktop clients and writers. Keep a private
 copy of the entire configuration directory. Restore a complete known-good
 `appearance/` directory with its referenced objects from a trusted backup

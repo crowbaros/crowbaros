@@ -27,7 +27,12 @@ pub(super) fn retained(dir: &Path, head: &Head) -> io::Result<Vec<(String, Saved
         record = previous;
     }
     for (&number, id) in head.pins.range(..=head.revision.saturating_sub(RETAINED as u64)).rev() {
-        entries.push((id.clone(), Head::load_record(dir, number, id)?));
+        let saved = Head::load_record(dir, number, id).map_err(|_| {
+            files::invalid(format!(
+                "Cannot verify pinned revision {number}. Restore its record from a backup or remove the pin."
+            ))
+        })?;
+        entries.push((id.clone(), saved));
     }
     Ok(entries)
 }

@@ -842,7 +842,10 @@ crowbar appearance pin 28 --remove
 
 Pin a revision to keep it beyond the latest 30 changes. Removing an
 older pin can release the choice and its images immediately. Neither
-operation changes the active revision.
+operation changes the active revision. If history reports an unreadable
+older pin, restore its record from a backup or remove the pin by the
+reported revision number. Removing that pin works even if the record
+is gone.
 
 Use `crowbar theme undo` for the last change or name a revision, as in
 `crowbar theme undo 34`. Suppose revision 34 changed the theme and Studio

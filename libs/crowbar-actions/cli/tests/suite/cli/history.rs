@@ -39,6 +39,66 @@ fn two_edits(home: &TempHome) {
 }
 
 #[test]
+fn a_broken_old_pin_can_be_released_without_reading_the_damaged_record() {
+    for missing in [false, true] {
+        let home = TempHome::new("broken-old-pin");
+        two_edits(&home);
+        for revision in ["1", "2"] {
+            result(&home, &["appearance", "pin", revision]);
+        }
+        for i in 0..31 {
+            let studio = if i % 2 == 0 { "false" } else { "true" };
+            result(&home, &["appearance", "set", "--studio", studio]);
+        }
+        let directory = home.xdg_config.join("crowbaros/appearance");
+        let head = directory.join("active.json");
+        let bytes = fs::read(&head).unwrap();
+        let current: Value = serde_json::from_slice(&bytes).unwrap();
+        let broken = current["pins"]["1"].as_str().unwrap();
+        let path = directory.join(format!("revision-{broken}.json"));
+        if missing {
+            fs::remove_file(&path).unwrap();
+        } else {
+            fs::write(&path, b"damaged").unwrap();
+        }
+        let active = result(&home, &["appearance", "get"]);
+        for request in [
+            &["appearance", "history"][..],
+            &["appearance", "restore", "1"],
+            &["theme", "undo", "1"],
+        ] {
+            refused(&home, request, ErrorKind::CorruptState);
+        }
+        let failed = home.run(&["appearance", "history", "--json"], None);
+        let report: Value = serde_json::from_slice(&failed.stderr).unwrap();
+        assert!(
+            report["error"]["message"]
+                .as_str()
+                .unwrap()
+                .contains("pinned revision 1")
+        );
+        assert!(!report.to_string().contains(home.root.to_str().unwrap()));
+        assert_eq!(fs::read(&head).unwrap(), bytes);
+        let unpinned = result(&home, &["appearance", "pin", "1", "--remove"]);
+        assert_eq!(unpinned, json!({"revision": 1, "pinned": false}));
+        assert_eq!(result(&home, &["appearance", "get"]), active);
+        let entries = result(&home, &["appearance", "history"]);
+        assert_eq!(entries["entries"].as_array().unwrap().len(), 30);
+        let old = result(&home, &["appearance", "history", "--before", "4"]);
+        assert_eq!(old["entries"].as_array().unwrap().len(), 1);
+        assert_eq!(old["entries"][0]["revision"], 2);
+        assert_eq!(old["entries"][0]["pinned"], true);
+        if !missing {
+            assert_eq!(fs::read(&path).unwrap(), b"damaged");
+        }
+        refused(&home, &["appearance", "pin", "1", "--remove"], ErrorKind::InvalidInput);
+        assert_eq!(result(&home, &["appearance", "restore", "2"])["status"], "applied");
+        assert_eq!(result(&home, &["theme", "undo"])["status"], "applied");
+        assert_eq!(result(&home, &["appearance", "get"])["revision"], 35);
+    }
+}
+
+#[test]
 fn history_is_read_only_and_pins_do_not_create_new_revisions() {
     let home = TempHome::new("history");
     let empty = result(&home, &["appearance", "history"]);
