@@ -127,6 +127,7 @@ pub struct ReviewSession {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessLaunchOptions {
     pub review: Option<ReviewSession>,
+    pub review_home: Option<PathBuf>,
     pub session_continuation_key: Option<String>,
     /// Whether free hosted Models (when the harness offers them) are enabled.
     pub free_hosted_models: bool,

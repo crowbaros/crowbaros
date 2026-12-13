@@ -76,8 +76,6 @@ pub(crate) fn private_review_store(key: &str) -> bool {
     key.starts_with("opencode:")
 }
 
-pub(crate) use opencode::review::remove_home as remove_review_home;
-
 pub(crate) fn review_model(kind: HarnessKind, model: &str) -> bool {
     kind != HarnessKind::OpenCode || opencode::review::free_model(model)
 }
@@ -85,6 +83,7 @@ pub(crate) fn review_model(kind: HarnessKind, model: &str) -> bool {
 pub(crate) fn review_efforts(instance: &HarnessInstanceConfig, version: Option<&str>) -> &'static [&'static str] {
     if instance.kind == HarnessKind::OpenCode
         && (version != Some(opencode::review::VERSION)
+            || (!instance.program.contains('/') && instance.sensitive_env.iter().any(|k| k == "PATH"))
             || !opencode::review::supported_launch(
                 &crowbar_protocol::lever::expand_tilde(&instance.program).to_string_lossy(),
                 &instance.effective_args(),
@@ -203,6 +202,10 @@ mod tests {
             assert!(review_efforts(&instance, version).is_empty());
         }
         assert!(review_efforts(&instance, Some("2.4.5")).contains(&"high"));
+        instance.program = "opencode".into();
+        instance.sensitive_env.push("PATH".into());
+        assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
+        instance.sensitive_env.clear();
         instance.args.push("--config".into());
         assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
         instance.args.pop();

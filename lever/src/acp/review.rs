@@ -5,14 +5,14 @@ use serde_json::Value;
 use std::collections::HashSet;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::sync::mpsc;
+use std::thread::JoinHandle;
 
 type Prepare = Box<dyn FnOnce(Option<String>, &UnixStream) -> Option<String> + Send>;
 
 struct Check {
     turn: u64,
     wake: UnixStream,
-    result: mpsc::Receiver<Option<String>>,
+    worker: JoinHandle<Option<String>>,
 }
 
 pub(crate) struct AcpReview {
@@ -32,6 +32,15 @@ pub(super) fn failed(thread: &str, turn: u64) -> HarnessEvent {
         turn,
         message: "The harness could not verify the folder, Model, effort and read-only review permissions.".into(),
         no_models: false,
+    }
+}
+
+impl Drop for AcpReview {
+    fn drop(&mut self) {
+        if let Some(check) = self.check.take() {
+            drop(check.wake);
+            let _ = check.worker.join();
+        }
     }
 }
 
@@ -94,17 +103,13 @@ impl AcpReview {
             return false;
         };
         let existing = existing.map(str::to_owned);
-        let (tx, result) = mpsc::channel();
-        if std::thread::Builder::new()
+        let Ok(worker) = std::thread::Builder::new()
             .name("review-session".into())
-            .spawn(move || {
-                let _ = tx.send(prepare(existing, &cancel));
-            })
-            .is_err()
-        {
+            .spawn(move || prepare(existing, &cancel))
+        else {
             return false;
-        }
-        self.check = Some(Check { turn, wake, result });
+        };
+        self.check = Some(Check { turn, wake, worker });
         true
     }
 
@@ -138,14 +143,14 @@ impl AcpReview {
         events: &mut Vec<HarnessEvent>,
     ) -> bool {
         let Some(check) = &self.check else { return true };
-        let turn = check.turn;
-        let result = check.result.try_recv();
-        if matches!(result, Err(mpsc::TryRecvError::Empty)) {
+        if !check.worker.is_finished() {
             return false;
         }
-        self.check = None;
+        let Some(Check { turn, worker, .. }) = self.check.take() else {
+            return false;
+        };
         let thread_id = self.thread.clone();
-        let Ok(Some(session_id)) = result else {
+        let Ok(Some(session_id)) = worker.join() else {
             events.push(failed(&thread_id, turn));
             return false;
         };

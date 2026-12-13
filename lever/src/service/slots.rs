@@ -749,7 +749,12 @@ impl Service {
             None
         };
 
+        let review_home = review
+            .as_ref()
+            .and(thread_id.as_deref())
+            .and_then(|id| self.recorded().review_home(id));
         let spawn_opts = HarnessLaunchOptions {
+            review_home: review_home.clone(),
             review: review.clone(),
             session_continuation_key: session_continuation_key.clone(),
             free_hosted_models,
@@ -768,6 +773,7 @@ impl Service {
                 match self.harness_factory.spawn(
                     &cfg,
                     HarnessLaunchOptions {
+                        review_home,
                         review: review.clone(),
                         session_continuation_key,
                         free_hosted_models,

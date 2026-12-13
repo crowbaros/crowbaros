@@ -331,6 +331,7 @@ pub(crate) fn bounded_output_until(
         let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
         poll(&mut pfd, timeout_ms).map_err(|e| format!("poll failed: {e}"))?;
         if pfd[1].revents != 0 {
+            child.finish(Duration::ZERO);
             return Err("cancelled".into());
         }
         match std::io::Read::read(&mut stdout, &mut chunk) {

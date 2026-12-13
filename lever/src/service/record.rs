@@ -76,6 +76,15 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn attachments_dir(&self, thread: &str) -> Option<std::path::PathBuf> {
+        self.thread_dir("attachments", thread)
+    }
+
+    pub(super) fn review_home(&self, thread: &str) -> Option<std::path::PathBuf> {
+        let path = self.thread_dir("review-homes", thread)?;
+        std::path::absolute(path).ok()
+    }
+
+    fn thread_dir(&self, folder: &str, thread: &str) -> Option<std::path::PathBuf> {
         let valid = !thread.is_empty()
             && thread.len() <= 128
             && !thread.starts_with('.')
@@ -88,7 +97,7 @@ impl<'a> Recorded<'a> {
         self.store
             .path()
             .parent()
-            .map(|parent| parent.join("attachments").join(thread))
+            .map(|parent| parent.join(folder).join(thread))
     }
 
     /// How long until Lever tries again to save an end the store did not

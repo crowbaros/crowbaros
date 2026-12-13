@@ -1739,10 +1739,7 @@ fn deleting_a_codex_review_leaves_opencode_files_alone() {
     let receipt = call(&mut peer, review(&parent, "remove", "Review this"));
     assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
     let child = receipt["child"].as_str().unwrap();
-    let other = dir
-        .0
-        .join("lever-home/.local/share/crowbaros/opencode-reviews")
-        .join(child);
+    let other = dir.0.join("state/review-homes").join(child);
     std::fs::create_dir_all(&other).unwrap();
     let reply = call(&mut peer, json!({"op":"delete","thread":child}));
     assert_eq!(reply["reply"], "deleted", "{reply}");

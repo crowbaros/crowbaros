@@ -1772,10 +1772,11 @@ Choose an offered `opencode/` Model ending in `-free` and an explicit
 effort. No sign-in is needed. The hosted Model receives the brief and
 anything OpenCode reads, including sensitive files in the project.
 
-Each child has its own OpenCode home under `crowbaros/opencode-reviews` in the
-person's data directory. Lever resolves the program using the same search
-path as the version check. The review omits project configuration and
-the instance environment, including proxy and certificate variables.
+Each child has its own OpenCode home under `review-homes` in Lever's
+state directory. Lever resolves the program using the same search path as
+the version check. If the keyring sets `PATH`, use an absolute program
+path. The review omits project configuration and the instance
+environment, including proxy and certificate variables.
 Lever verifies the folder, the absence of tool servers and the session
 permissions that allow only `read`. It checks the selected
 Model, effort and agent on resume. Follow-ups queue and repeat every

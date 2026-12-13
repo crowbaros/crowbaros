@@ -173,6 +173,16 @@ fn opencode_review_stops_the_check_and_the_active_prompt() {
         assert_eq!(stop["reply"], "ok", "{stop}");
         assert_eq!(review_ended(&mut watcher, &receipt)["state"], "stopped");
         if case == "hold" {
+            let reply = call(&mut peer, json!({"op":"delete","thread":receipt["child"]}));
+            assert_eq!(reply["reply"], "deleted", "{reply}");
+            assert!(reply["warning"].is_null(), "{reply}");
+            assert!(!alive(fs::read_to_string(&checking).unwrap().parse().unwrap()));
+            assert!(
+                !dir.0
+                    .join("state/review-homes")
+                    .join(receipt["child"].as_str().unwrap())
+                    .exists()
+            );
             for file in [checking, dir.0.join("pid")] {
                 let pid = fs::read_to_string(file).unwrap().parse().unwrap();
                 wait_until("verification exit", || !alive(pid));
@@ -210,14 +220,11 @@ fn opencode_review_deletes_the_private_session_after_restart() {
         my_uid(),
         my_uid(),
         &["--settings".into(), dir.0.join("settings.json").display().to_string()],
-        &[],
+        &[("XDG_DATA_HOME", dir.0.join("other-data").to_str().unwrap())],
     );
     let mut peer = handshake(&lever.person);
     let child = receipt["child"].as_str().unwrap();
-    let home = dir
-        .0
-        .join("lever-home/.local/share/crowbaros/opencode-reviews")
-        .join(child);
+    let home = dir.0.join("state/review-homes").join(child);
     assert!(home.join("saved").exists());
     let other = home.with_file_name("other");
     fs::create_dir(&other).unwrap();
@@ -238,7 +245,7 @@ fn opencode_review_cleanup_refuses_a_redirected_home() {
     let receipt = launch(&mut peer, &parent, "redirect");
     assert_eq!(review_ended(&mut peer, &receipt)["state"], "failed");
     let child = receipt["child"].as_str().unwrap();
-    let homes = dir.0.join("lever-home/.local/share/crowbaros/opencode-reviews");
+    let homes = dir.0.join("state/review-homes");
     let other = dir.0.join("elsewhere");
     fs::rename(&homes, &other).unwrap();
     std::os::unix::fs::symlink(&other, &homes).unwrap();

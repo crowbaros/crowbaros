@@ -1,4 +1,4 @@
-use super::{OpenCodeAcpDialect, discoverer};
+use super::OpenCodeAcpDialect;
 use crate::acp::{AcpHarness, AcpReview};
 use crate::harness::{Harness, HarnessConfig, HarnessLaunchOptions, HarnessSpawnError, ReviewSession};
 use crate::sys;
@@ -121,32 +121,6 @@ impl Review {
     }
 }
 
-fn review_home(thread: &str) -> Option<PathBuf> {
-    if thread.is_empty()
-        || !thread
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-    {
-        return None;
-    }
-    let data = discoverer::data_dir(&[]).filter(|p| p.is_absolute())?;
-    Some(
-        sys::normalize_lexical(&data)
-            .with_file_name("crowbaros")
-            .join("opencode-reviews")
-            .join(thread),
-    )
-}
-
-pub(crate) fn remove_home(thread: &str) -> std::io::Result<()> {
-    let home = review_home(thread).ok_or(std::io::ErrorKind::InvalidInput)?;
-    crowbar_fs::refuse_symlink_ancestors(&home)?;
-    match std::fs::remove_dir_all(home) {
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        result => result,
-    }
-}
-
 pub(super) fn spawn(
     config: &HarnessConfig,
     options: HarnessLaunchOptions,
@@ -164,7 +138,10 @@ pub(super) fn spawn(
         .filter(|path| path.is_absolute())
         .and_then(|path| path.into_os_string().into_string().ok())
         .ok_or_else(refused)?;
-    let home = review_home(&thread).ok_or_else(refused)?;
+    let home = options
+        .review_home
+        .filter(|path| path.is_absolute() && path.ends_with(&thread))
+        .ok_or_else(refused)?;
     let config_dir = home.join(".config/opencode");
     crowbar_fs::refuse_symlink_ancestors(&config_dir)
         .and_then(|()| crowbar_fs::ensure_dir(&config_dir, 0o700))
