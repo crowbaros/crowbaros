@@ -76,11 +76,12 @@ pub enum ActionId {
     WallpaperPin,
     WallpaperFollow,
     ThemeFavorite,
+    AppearanceRemove,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 54;
+    pub const COUNT: usize = 55;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -138,6 +139,7 @@ impl ActionId {
         Self::WallpaperPin,
         Self::WallpaperFollow,
         Self::ThemeFavorite,
+        Self::AppearanceRemove,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -197,6 +199,7 @@ impl ActionId {
             Self::WallpaperPin => 51,
             Self::WallpaperFollow => 52,
             Self::ThemeFavorite => 53,
+            Self::AppearanceRemove => 54,
         }
     }
 
@@ -208,7 +211,8 @@ impl ActionId {
             | Self::AppearanceReset
             | Self::AppearanceHistory
             | Self::AppearancePin
-            | Self::AppearanceRestore => "appearance",
+            | Self::AppearanceRestore
+            | Self::AppearanceRemove => "appearance",
             Self::AppsList | Self::AppsStart => "apps",
             Self::InputGet | Self::InputSet => "input",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
@@ -269,7 +273,7 @@ impl ActionId {
             Self::SoftwareShow | Self::WorkspacesShow | Self::ServicesShow | Self::VendorAppsShow => "show",
             Self::VendorAppsSave => "save",
             Self::SoftwareInstall | Self::VendorAppsInstall => "install",
-            Self::SoftwareRemove | Self::VendorAppsRemove => "remove",
+            Self::SoftwareRemove | Self::VendorAppsRemove | Self::AppearanceRemove => "remove",
             Self::SoftwareUpdate | Self::VendorAppsUpdate => "update",
             Self::WindowsMove => "move",
             Self::WindowsFocus => "focus",
@@ -371,6 +375,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::AppearanceHistory => history::history(id),
         ActionId::AppearancePin => history::pin(id),
         ActionId::AppearanceRestore => history::restore(id),
+        ActionId::AppearanceRemove => history::remove(id),
         ActionId::ThemeUndo => history::undo(id),
         ActionId::ThemePreview => theme::preview(id),
         ActionId::ThemeCancel => theme::cancel(id),

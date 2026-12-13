@@ -181,6 +181,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "AppearanceSync",
             "AppearanceHistory",
             "AppearancePin",
+            "AppearanceRemove",
             "AppearanceRestore",
             "ThemeUndo",
             "ThemeList",

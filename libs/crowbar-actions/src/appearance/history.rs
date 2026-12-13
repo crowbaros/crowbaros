@@ -41,7 +41,7 @@ pub struct PinResult {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct AppearanceRestoreArgs {
+pub struct HistoryTarget {
     pub revision: u64,
     #[serde(
         default,
@@ -49,6 +49,15 @@ pub struct AppearanceRestoreArgs {
         skip_serializing_if = "Option::is_none"
     )]
     pub expected_revision: Option<u64>,
+}
+
+pub type AppearanceRestoreArgs = HistoryTarget;
+pub type AppearanceRemoveArgs = HistoryTarget;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct RemovalResult {
+    pub removed_revision: u64,
+    pub revision: u64,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -152,6 +161,17 @@ fn writer(paths: &AppearancePaths, expected: Option<u64>) -> Result<AppearanceLo
         )));
     }
     Ok(lock)
+}
+
+/// Remove one unpinned prior choice while keeping the active desktop.
+pub fn remove_history(paths: &AppearancePaths, args: &AppearanceRemoveArgs) -> Result<RemovalResult, ActionError> {
+    valid_revision(args.revision)?;
+    let mut lock = writer(paths, args.expected_revision)?;
+    lock.remove_history(args.revision).map_err(error)?;
+    Ok(RemovalResult {
+        removed_revision: args.revision,
+        revision: lock.current().revision(),
+    })
 }
 
 /// Make a retained design, its wallpaper and preferences current again.

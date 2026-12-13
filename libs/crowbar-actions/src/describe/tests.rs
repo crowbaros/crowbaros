@@ -322,7 +322,13 @@ fn history_actions_describe_local_choices_and_guarded_decisions() {
     let pin = descriptor_for(ActionId::AppearancePin);
     let restore = descriptor_for(ActionId::AppearanceRestore);
     let undo = descriptor_for(ActionId::ThemeUndo);
-    for action in [&list, &pin, &restore, &undo] {
+    let remove = descriptor_for(ActionId::AppearanceRemove);
+    assert_eq!(remove.input_schema, restore.input_schema);
+    assert_eq!(
+        remove.output_schema["required"],
+        json!(["removed_revision", "revision"])
+    );
+    for action in [&list, &pin, &restore, &remove, &undo] {
         assert!(!action.needs_root);
         assert_eq!(action.mutates, action.act != "history");
         assert_eq!(action.input_schema["additionalProperties"], false);

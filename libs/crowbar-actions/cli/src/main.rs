@@ -211,6 +211,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::WallpaperFollow
         | ActionId::AppearanceHistory
         | ActionId::AppearancePin
+        | ActionId::AppearanceRemove
         | ActionId::AppearanceRestore
         | ActionId::ThemeUndo => Some(AppearancePaths::for_user().map_err(|e| (e, json_requested))?),
         _ => None,

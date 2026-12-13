@@ -560,3 +560,42 @@ fn reset_works_offline_with_a_broken_personal_theme_and_a_blocked_app_file() {
     assert_eq!(current["automation_paused"], true);
     assert!(run(&home, &["appearance", "reset"], None).contains("automation-paused: true"));
 }
+
+#[test]
+fn removing_one_reviewed_entry_never_changes_the_active_desktop_or_a_pin() {
+    let home = TempHome::new("history-remove");
+    two_edits(&home);
+    let saved = result(&home, &["appearance", "get"]);
+    refused(
+        &home,
+        &["appearance", "remove", "1", "--expected-revision", "1"],
+        ErrorKind::Conflict,
+    );
+    for number in ["0", "2", "3"] {
+        refused(&home, &["appearance", "remove", number], ErrorKind::InvalidInput);
+    }
+    result(&home, &["appearance", "pin", "1"]);
+    refused(&home, &["appearance", "remove", "1"], ErrorKind::InvalidInput);
+    result(&home, &["appearance", "pin", "1", "--remove"]);
+    let response = run(
+        &home,
+        &["appearance", "remove", "--json", "--input", "-"],
+        Some(r#"{"revision":1,"expected_revision":2}"#),
+    );
+    assert_eq!(
+        serde_json::from_str::<Value>(&response).unwrap(),
+        json!({"removed_revision":1, "revision":2})
+    );
+    assert_eq!(result(&home, &["appearance", "get"]), saved);
+    let history = result(&home, &["appearance", "history"]);
+    assert_eq!(history["entries"].as_array().unwrap().len(), 1);
+    assert_eq!(history["entries"][0]["revision"], 2);
+    for act in ["remove", "restore", "pin"] {
+        refused(&home, &["appearance", act, "1"], ErrorKind::InvalidInput);
+    }
+    assert_eq!(result(&home, &["theme", "undo", "2"])["revision"], 3);
+    assert!(
+        run(&home, &["appearance", "remove", "2", "--expected-revision=3"], None)
+            .contains("Removed appearance revision 2")
+    );
+}

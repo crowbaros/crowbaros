@@ -83,6 +83,10 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20      crowbar appearance pin --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
+        ActionId::AppearanceRemove => format!(
+            "Usage: crowbar appearance remove REV [--expected-revision N] [--json]\n       crowbar appearance remove --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::AppearanceRestore => format!(
             "Usage: crowbar appearance restore REV [--expected-revision N] [--json]\n\
              \x20      crowbar appearance restore --input <json|-> [--json]\n\n{}\n",

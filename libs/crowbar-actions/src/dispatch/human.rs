@@ -1,7 +1,7 @@
 mod history;
 
 use crate::appearance::{
-    AppReport, Appearance, HistoryPage, HistoryResult, PinResult, ThemeList, TrialCanceled, TrialInfo,
+    AppReport, Appearance, HistoryPage, HistoryResult, PinResult, RemovalResult, ThemeList, TrialCanceled, TrialInfo,
 };
 use crate::apps::{self, AppList, AppStartResult};
 use crate::describe::ActionId;
@@ -162,6 +162,10 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         },
         ActionId::AppearanceHistory => match serde_json::from_value::<HistoryPage>(output.clone()) {
             Ok(page) => history::page(&page),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::AppearanceRemove => match serde_json::from_value::<RemovalResult>(output.clone()) {
+            Ok(result) => format!("Removed appearance revision {} from history.", result.removed_revision),
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
         ActionId::AppearancePin => match serde_json::from_value::<PinResult>(output.clone()) {

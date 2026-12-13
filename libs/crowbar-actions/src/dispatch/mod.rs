@@ -10,10 +10,10 @@ pub use human::format_human;
 use human::format_window_list;
 
 use crate::appearance::{
-    self, AppearanceGetArgs, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceResetArgs,
-    AppearanceRestoreArgs, AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
-    ThemeListArgs, ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs,
-    WallpaperSetArgs,
+    self, AppearanceGetArgs, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceRemoveArgs,
+    AppearanceResetArgs, AppearanceRestoreArgs, AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeCancelArgs,
+    ThemeFavoriteArgs, ThemeListArgs, ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs,
+    WallpaperPinArgs, WallpaperSetArgs,
 };
 use crate::apps::{self, AppsListArgs, AppsStartArgs};
 use crate::describe::ActionId;
@@ -132,6 +132,7 @@ pub fn run_json_streaming_in(
             | ActionId::AppearanceReset
             | ActionId::AppearanceHistory
             | ActionId::AppearancePin
+            | ActionId::AppearanceRemove
             | ActionId::AppearanceRestore
             | ActionId::ThemeUndo
     );
@@ -248,6 +249,13 @@ pub fn run_json_streaming_in(
             let parsed: AppearancePinArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance pin: {e}")))?;
             let result = appearance::pin(paths, &parsed)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+        }
+        ActionId::AppearanceRemove => {
+            let paths = appearance_paths()?;
+            let parsed: AppearanceRemoveArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance remove: {e}")))?;
+            let result = appearance::remove_history(paths, &parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::AppearanceRestore => {

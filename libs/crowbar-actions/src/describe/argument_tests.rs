@@ -1,8 +1,9 @@
 use super::*;
 use crate::appearance::{
-    AppearanceGetArgs, AppearanceHistoryArgs, AppearancePinArgs, AppearanceResetArgs, AppearanceRestoreArgs,
-    AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs, ThemeListArgs,
-    ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
+    AppearanceGetArgs, AppearanceHistoryArgs, AppearancePinArgs, AppearanceRemoveArgs, AppearanceResetArgs,
+    AppearanceRestoreArgs, AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
+    ThemeListArgs, ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs,
+    WallpaperSetArgs,
 };
 use crate::apps::{AppsListArgs, AppsStartArgs};
 use crate::diagnostics::CoreNameArgs;
@@ -47,6 +48,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::AppearanceHistory => args_type::<AppearanceHistoryArgs>(),
         ActionId::AppearancePin => args_type::<AppearancePinArgs>(),
         ActionId::AppearanceRestore => args_type::<AppearanceRestoreArgs>(),
+        ActionId::AppearanceRemove => args_type::<AppearanceRemoveArgs>(),
         ActionId::ThemeUndo => args_type::<ThemeUndoArgs>(),
         ActionId::AppsList => args_type::<AppsListArgs>(),
         ActionId::AppsStart => args_type::<AppsStartArgs>(),
