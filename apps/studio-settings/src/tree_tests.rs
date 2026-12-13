@@ -609,6 +609,60 @@ mod tests {
     }
 
     #[gpui::test]
+    fn changing_designs_reveals_the_selected_picture_after_browsing_other_wallpapers(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance::{self, AppearanceSetArgs};
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        for name in ["Sea", "Sky"] {
+            let pictures = (1..=4)
+                .map(|i| {
+                    let file = dir.path().join(format!("{name}-{i}.png"));
+                    image::RgbaImage::from_pixel(3, 2, image::Rgba([i, 40, 75, 255]))
+                        .save(&file)
+                        .unwrap();
+                    file
+                })
+                .collect::<Vec<_>>();
+            store
+                .save_custom_theme(
+                    name,
+                    crowbar_theme::builtin::nord().colors,
+                    crowbar_theme::Appearance::Dark,
+                    &pictures,
+                )
+                .unwrap();
+        }
+        appearance::set(
+            &paths,
+            &AppearanceSetArgs {
+                studio: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let before = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end");
+        focused_radio(cx, "Theme: Sky");
+        click_control(cx, Role::Button, "Next wallpapers");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::RadioButton, "Wallpaper: sky-4.png")
+                .is_some()
+        );
+        click_control(cx, Role::RadioButton, "Theme: Sea");
+        focused_radio(cx, "Theme: Sea");
+        let tree = assert_window_tree(cx);
+        let picture = tree.find(Role::RadioButton, "Wallpaper: sea-1.png").unwrap();
+        assert_eq!(picture.toggled, Some(Toggled::True));
+        assert_eq!(store.display_appearance().unwrap(), before);
+    }
+
+    #[gpui::test]
     fn a_motion_update_keeps_the_page_and_keyboard_focus_while_browsing_other_designs(cx: &mut TestAppContext) {
         use crowbar_actions::appearance::{self, AppearanceSetArgs};
         use crowbar_actions::watch::AppearanceWatcher;

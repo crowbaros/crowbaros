@@ -73,6 +73,11 @@ impl Strip {
         }
     }
 
+    fn reset(&mut self) {
+        self.first = 0;
+        self.selected = None;
+    }
+
     fn reveal(&mut self, index: usize) -> &FocusHandle {
         self.first = index / self.choices.len() * self.choices.len();
         &self.choices[index - self.first]
@@ -110,6 +115,7 @@ struct Pictures {
     first: usize,
     epoch: u64,
     busy: bool,
+    stale: bool,
     tiles: Vec<Option<Thumbnail>>,
 }
 
@@ -148,15 +154,13 @@ impl Gallery {
 
     pub(super) fn invalidate_pictures(&mut self) {
         self.pictures.epoch += 1;
-        self.pictures.design = None;
+        self.pictures.stale = true;
     }
 
     pub(super) fn reset(&mut self) {
         self.invalidate_pictures();
-        self.themes.selected = None;
-        self.wallpapers.selected = None;
-        self.themes.first = 0;
-        self.wallpapers.first = 0;
+        self.themes.reset();
+        self.wallpapers.reset();
     }
 }
 
@@ -194,6 +198,11 @@ impl AppearancePage {
     pub(crate) fn prepare_gallery(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
         let gallery = &mut self.gallery;
         gallery.themes.follow(Row::Theme, &self.state, window, cx);
+        let design = self.state.chosen_design();
+        let switched = gallery.pictures.design.as_ref() != design;
+        if switched {
+            gallery.wallpapers.reset();
+        }
         let count = Row::Wallpaper.count(&self.state);
         if count == 0
             && (gallery.wallpapers.pager_focused(window)
@@ -204,12 +213,9 @@ impl AppearancePage {
         }
         gallery.wallpapers.follow(Row::Wallpaper, &self.state, window, cx);
         let pictures = &mut gallery.pictures;
-        let design = self.state.chosen_design();
         let first = gallery.wallpapers.first;
-        if pictures.design.as_ref() != design
-            || first != pictures.first
-            || (design.is_none() && !pictures.tiles.is_empty())
-        {
+        if switched || pictures.stale || first != pictures.first {
+            pictures.stale = false;
             pictures.epoch += 1;
             for thumbnail in pictures.tiles.drain(..).flatten() {
                 let _ = window.drop_image(thumbnail.image);
