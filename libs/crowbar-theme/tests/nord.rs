@@ -2,8 +2,7 @@
 #![cfg(feature = "validation")]
 
 use crowbar_theme::{
-    Appearance, ThemeColors, ThemeStore, builtin, contrast_ratio, from_rgb, hsl_to_rgb, mix, parse_hex, review,
-    rgb_components, rgb_to_hsl,
+    Appearance, ThemeColors, ThemeStore, builtin, contrast_ratio, hsl_to_rgb, mix, parse_hex, review, rgb_to_hsl,
     validation::{Attribution, LocalCatalog, ResolvedBundle, ValidationError, resolve_bundle},
 };
 use image::{ImageFormat, ImageReader};
@@ -125,29 +124,33 @@ fn both_role_maps_follow_the_nord_swatches_and_alacritty_order() {
     assert_eq!(source.swatches.len(), 16);
     let color = |name: &str| parse_hex(&source.swatches[name]).unwrap();
     let nord: [u32; 16] = std::array::from_fn(|index| color(&format!("nord{index}")));
+    assert_eq!(family.variants["dark"].colors.canvas, nord[0]);
+    assert_eq!(family.variants["light"].colors.text, nord[0]);
     assert_eq!([nord[10], nord[12]], [0x5e81ac, 0xd08770]);
     let mut ansi = source.ansi.map(|name| color(&name));
     assert_eq!(builtin::nord().colors.ansi, ansi);
-    ansi[0] = mix(nord[1], nord[4], 0.40);
-    ansi[8] = mix(nord[3], nord[4], 0.55);
+    ansi[0] = mix(nord[1], nord[4], 0.60);
+    ansi[8] = mix(nord[3], nord[4], 0.67);
+    for slot in [1, 9] {
+        ansi[slot] = mix(nord[11], nord[4], 0.38);
+    }
+    for slot in [5, 13] {
+        ansi[slot] = mix(nord[15], nord[4], 0.08);
+    }
 
-    let deepen = |index: usize, amount| {
-        let (r, g, b) = rgb_components(nord[index]);
-        from_rgb(r - amount, g - amount, b - amount)
-    };
     let dark = ThemeColors {
-        canvas: deepen(0, 35),
-        surface: deepen(1, 41),
-        surface_elevated: deepen(2, 46),
+        canvas: nord[0],
+        surface: mix(nord[0], nord[1], 0.50),
+        surface_elevated: nord[1],
         text: nord[6],
         muted: nord[4],
-        line: mix(nord[3], nord[4], 0.16),
-        accent: nord[8],
+        line: mix(nord[3], nord[4], 0.42),
+        accent: mix(nord[8], 0xffffff, 0.49),
         on_accent: nord[0],
-        focus: mix(nord[9], nord[6], 0.56),
-        danger: mix(nord[11], nord[6], 0.35),
-        warning: nord[13],
-        success: nord[14],
+        focus: mix(nord[9], 0xffffff, 0.95),
+        danger: mix(nord[11], 0xffffff, 0.74),
+        warning: mix(nord[13], 0xffffff, 0.26),
+        success: mix(nord[14], 0xffffff, 0.47),
         ansi,
     };
     assert_eq!(family.variants["dark"].colors, dark);
@@ -166,7 +169,7 @@ fn both_role_maps_follow_the_nord_swatches_and_alacritty_order() {
         canvas: nord[6],
         surface: nord[5],
         surface_elevated: nord[4],
-        text: deepen(0, 38),
+        text: nord[0],
         muted: nord[2],
         line: mix(nord[3], nord[4], 0.28),
         accent: cyan,

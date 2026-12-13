@@ -51,42 +51,43 @@ light port is [a proposal][proposal].
 ## Role mapping
 
 All desktop assignments and contrast adjustments are CrowbarOS choices.
-Numbers below are Nord swatch indices. “Less” subtracts the same integer
-from each sRGB channel. “Toward” mixes sRGB channels by the stated amount.
+Numbers below are Nord swatch indices. “Toward” mixes sRGB channels by
+the stated amount. White is `#ffffff`.
 Lightness percentages are fractions of each swatch’s original HSL
 lightness with hue and saturation held fixed. Round channels to the nearest
 byte. The [tests](../../tests/nord.rs) reconstruct each role from the reference.
 
 | Role | Dark | Light |
 | --- | --- | --- |
-| Canvas, surface, elevated | 0 less 35, 1 less 41, 2 less 46 | 6, 5, 4 |
-| Text, muted | 6, 4 | 0 less 38, 2 |
-| Line and terminal selection | 3 toward 4 by 16% | 3 toward 4 by 28% |
-| Accent, label on accent | 8, 0 | 8 at 40% lightness, 6 |
-| Keyboard focus | 9 toward 6 by 56% | 9 at 28% lightness |
-| Danger | 11 toward 6 by 35% | 11 at 65% lightness |
-| Warning | 13 | 13 at 32% lightness |
-| Success | 14 | 14 at 40% lightness |
+| Canvas, surface, elevated | 0, midpoint of 0 and 1, 1 | 6, 5, 4 |
+| Text, muted | 6, 4 | 0, 2 |
+| Line and terminal selection | 3 toward 4 by 42% | 3 toward 4 by 28% |
+| Accent, label on accent | 8 toward white by 49%, 0 | 8 at 40% lightness, 6 |
+| Keyboard focus | 9 toward white by 95% | 9 at 28% lightness |
+| Danger | 11 toward white by 74% | 11 at 65% lightness |
+| Warning | 13 toward white by 26% | 13 at 32% lightness |
+| Success | 14 toward white by 47% | 14 at 40% lightness |
 
-Dark deepens the backgrounds to keep Nord red legible in the terminal. The
-line must separate controls on every surface and support selected text.
-The focus ink also doubles as the meter fill against that line. Status
-red needs a separate tint on selected rows. Both palettes also keep the
-accent, syntax and status inks readable over all three selection tints.
+Dark keeps Polar Night `nord0` on the canvas. The raised surface uses
+`nord1` because the same line separates controls and carries a focus-colored
+meter. Even white reaches only 8.63:1 against `nord2`. Both adjacent
+pairs need 3:1, which requires 9:1 between the endpoints. The lighter
+status and action inks stay readable over all three selection tints.
 
 | ANSI slots | Source | Dark | Light |
 | --- | --- | --- | --- |
-| 0, 8 · black | 1, 3 | Toward 4 by 40%, 55% respectively | 1, 3 |
-| 1, 9 · red | 11 | 11 | Danger |
+| 0, 8 · black | 1, 3 | Toward 4 by 60%, 67% respectively | 1, 3 |
+| 1, 9 · red | 11 | Toward 4 by 38% | Danger |
 | 2, 10 · green | 14 | 14 | Success |
 | 3, 11 · yellow | 13 | 13 | Warning |
 | 4, 12 · blue | 9 | 9 | 9 at 55% lightness |
-| 5, 13 · magenta | 15 | 15 | 15 at 60% lightness |
+| 5, 13 · magenta | 15 | Toward 4 by 8% | 15 at 60% lightness |
 | 6, 14 · cyan | 8, 7 | 8, 7 | 8 at 40% lightness, 7 at 45% lightness |
 | 7, 15 · white | 5, 6 | 5, 6 | 2, 0 |
 
-The shipped ANSI array and generated Foot slots match Nord Alacritty
-exactly. Dark keeps 14 slots unchanged and lifts both black inks. Light
+The shipped v1 ANSI array and generated Foot slots match Nord Alacritty
+exactly. Dark keeps ten slots unchanged and lifts the two black inks and
+both pairs of reds and magentas for contrast against Polar Night. Light
 uses darker inks on Snow Storm and keeps the repeated red through magenta
 pairs and distinct cyans.
 
@@ -94,11 +95,11 @@ pairs and distinct cyans.
 
 | File | Bytes |
 | --- | ---: |
-| [theme.json](theme.json) | 2,392 |
+| [theme.json](theme.json) | 2,335 |
 | [NOTICES](NOTICES) | 2,212 |
 | [Long Night](wallpapers/long-night.webp) | 184,562 |
 | [Short Day](wallpapers/short-day.webp) | 181,890 |
-| **Total** | **371,056** |
+| **Total** | **370,999** |
 
 Sven Greb’s palette and terminal colors are MIT licensed. The mappings,
 [generator](source/nord.py) and both individually credited original WebPs
@@ -138,22 +139,22 @@ rounded down to three decimal places.
 
 | Pair | Dark | Light |
 | --- | ---: | ---: |
-| Selected terminal text | 4.594:1 | 4.597:1 |
-| All 16 ANSI inks | 4.615:1 | 6.023:1 |
-| Muted text on selection | 8.861:1 | 4.969:1 |
-| Focus outline on selection | 7.382:1 | 8.087:1 |
-| Control boundary | 3.146:1 | 3.107:1 |
-| Status text | 6.580:1 | 5.991:1 |
-| Editor syntax | 8.607:1 | 6.754:1 |
+| Selected terminal text | 4.505:1 | 4.501:1 |
+| All 16 ANSI inks | 4.639:1 | 6.023:1 |
+| Muted text on selection | 4.959:1 | 4.969:1 |
+| Focus outline on selection | 6.414:1 | 8.087:1 |
+| Control boundary | 3.095:1 | 3.107:1 |
+| Status text | 7.065:1 | 5.991:1 |
+| Editor syntax | 7.872:1 | 6.754:1 |
 
 The additional checks for accent, focus and status text over all three
-selected surfaces measured at least 4.727:1 in Dark and 4.662:1 in Light.
+selected surfaces measured at least 4.704:1 in Dark and 4.662:1 in Light.
 In a deuteranopia simulation, Light's danger, warning and success colors
 looked similar. Keep the status words visible alongside the colors.
 
 Static layouts used the 17 shared scenes and bundled fonts. Dashed keyboard
 focus stays distinct from the tinted selection. Reduced effects use the
-opaque elevated color. Missing blur uses `#141c2d` or `#dfe4ed`. A flat copy
+opaque elevated color. Missing blur uses `#383f4e` or `#dfe4ed`. A flat copy
 with `flatten(&[])` reopens on solid canvases with no wallpaper directory.
 
 Both images keep the cabin in centered portrait and ultrawide crops.
