@@ -1259,8 +1259,8 @@ fn lever_speaks_every_message_documented_in_readme() {
     request["instance"] = json!("fixture");
     request["model"] = json!("fixture");
     let receipt = ask_lever(&mut reviewer, request);
-    assert_eq!(receipt["reply"],"review-accepted","{receipt}");
-    record(receipt,&mut seen_replies,&mut seen_events);
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    record(receipt, &mut seen_replies, &mut seen_events);
     let seen_reply_names: BTreeSet<String> = seen_replies.keys().cloned().collect();
     let seen_event_names: BTreeSet<String> = seen_events.keys().cloned().collect();
     let _ = fulcrum_thread.join();

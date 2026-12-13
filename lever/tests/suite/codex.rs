@@ -1160,20 +1160,48 @@ fn review_keeps_the_parents_folder_in_place_and_a_stop_reaches_the_working_child
     let mut watcher = handshake(&lever.person);
     resume(&mut watcher, &parent);
     let receipt = call(&mut peer, review(&parent, "first", "wait"));
-    assert_eq!(receipt["reply"],"review-accepted","{receipt}");
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
     crate::common::wait_until("the live review", || dir.0.join("reviews").exists());
-    let next = call(&mut peer,json!({"op":"send","thread":parent,"text":"move parent"}));
+    let next = call(&mut peer, json!({"op":"send","thread":parent,"text":"move parent"}));
     assert_eq!(next["reply"], "sent", "{next}");
-    let events = turn_events(&mut peer,&parent,2);
-    assert_eq!(text_of(&events),"declined","{events:?}");
-    assert_eq!(resume(&mut peer, &parent)["cwd"],"/tmp");
+    let events = turn_events(&mut peer, &parent, 2);
+    assert_eq!(text_of(&events), "declined", "{events:?}");
+    assert_eq!(resume(&mut peer, &parent)["cwd"], "/tmp");
     let mut surface = handshake(&lever.surface);
-    let stop = call(&mut surface,json!({"op":"stop","thread":parent}));
-    assert_eq!(stop["reply"],"ok","{stop}");
-    let task = review_ended(&mut watcher,&receipt);
-    assert_eq!(task["state"],"stopped","{task}");
-    let second = call(&mut peer,review(&parent,"second","Check again"));
-    assert_eq!(second["reply"],"review-accepted","{second}");
-    assert_eq!(second["turn"],1);
-    assert_eq!(review_ended(&mut watcher,&second)["state"],"done");
+    let stop = call(&mut surface, json!({"op":"stop","thread":parent}));
+    assert_eq!(stop["reply"], "ok", "{stop}");
+    let task = review_ended(&mut watcher, &receipt);
+    assert_eq!(task["state"], "stopped", "{task}");
+    let second = call(&mut peer, review(&parent, "second", "Check again"));
+    assert_eq!(second["reply"], "review-accepted", "{second}");
+    assert_eq!(second["turn"], 1);
+    assert_eq!(review_ended(&mut watcher, &second)["state"], "done");
+}
+
+#[test]
+fn review_stops_if_the_parents_harness_tightens_access_while_they_work() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let receipt = call(&mut peer, review(&parent, "first", "wait"));
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    crate::common::wait_until("the live review", || dir.0.join("reviews").exists());
+    let next = call(&mut peer, json!({"op":"send","thread":parent,"text":"tighten"}));
+    assert_eq!(next["reply"], "sent", "{next}");
+    let events = turn_events(&mut peer, &parent, 2);
+    assert_eq!(text_of(&events), "after settings", "{events:?}");
+    assert_eq!(resume(&mut peer, &parent)["mode"], "read-only");
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let stopped: bool = db
+        .query_row(
+            "SELECT stop_requested FROM tasks WHERE id=?1",
+            [receipt["task"].as_str().unwrap()],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert!(stopped);
+    assert_eq!(review_ended(&mut watcher, &receipt)["state"], "stopped");
+    let again = call(&mut peer, review(&parent, "next", "Still allowed?"));
+    assert_eq!(again["code"], "refused", "{again}");
 }
