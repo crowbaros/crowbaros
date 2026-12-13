@@ -171,7 +171,11 @@ impl Store {
             for (index, (choice, plan)) in request.assignments.iter().zip(plans).enumerate() {
                 let id = format!("task-{}", sys::random_hex(12));
                 let (state, child, turn, ended, error) = match plan {
-                    ReviewPlan::Launch { child, name } => {
+                    ReviewPlan::Launch {
+                        child,
+                        name,
+                        continuation_key,
+                    } => {
                         let title = choice.purpose.clone().unwrap_or_else(|| format!("Review with {name}"));
                         let thread = NewThread {
                             title: &title,
@@ -181,6 +185,9 @@ impl Store {
                             mode: &mode,
                         };
                         self.create_thread(child, &thread, now)?;
+                        if let Some(key) = continuation_key {
+                            self.set_thread_session_continuation_key(child, Some(key))?;
+                        }
                         self.set_thread_model(child, &choice.model, now)?;
                         self.set_thread_effort(child, Some(&choice.effort), now)?;
                         let turn = self.create_turn(child, &choice.brief, None, None, now)?;

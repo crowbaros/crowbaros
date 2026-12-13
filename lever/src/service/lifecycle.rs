@@ -218,8 +218,8 @@ impl Service {
 
     pub(super) fn delete_record(&mut self, thread: &str, warning: Option<&str>, log: &mut Log) -> RequestOutcome {
         let private_store = match self.recorded().meta(thread) {
-            Ok(Some(meta)) => self
-                .effective_session_continuation_key(&meta)
+            Ok(Some(meta)) => meta
+                .session_continuation_key
                 .as_deref()
                 .is_some_and(crate::factory::private_review_store),
             Ok(None) => false,

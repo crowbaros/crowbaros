@@ -80,10 +80,20 @@ pub(crate) fn review_model(kind: HarnessKind, model: &str) -> bool {
     kind != HarnessKind::OpenCode || opencode::review::free_model(model)
 }
 
+pub(crate) fn check_review_program(instance: &HarnessInstanceConfig) -> Result<(), &'static str> {
+    if instance.kind == HarnessKind::OpenCode
+        && !instance.program.contains('/')
+        && instance.sensitive_env.iter().any(|k| k == "PATH")
+    {
+        return Err("Choose an absolute program path for OpenCode reviews when the keyring sets PATH.");
+    }
+    Ok(())
+}
+
 pub(crate) fn review_efforts(instance: &HarnessInstanceConfig, version: Option<&str>) -> &'static [&'static str] {
     if instance.kind == HarnessKind::OpenCode
         && (version != Some(opencode::review::VERSION)
-            || (!instance.program.contains('/') && instance.sensitive_env.iter().any(|k| k == "PATH"))
+            || check_review_program(instance).is_err()
             || !opencode::review::supported_launch(
                 &crowbar_protocol::lever::expand_tilde(&instance.program).to_string_lossy(),
                 &instance.effective_args(),

@@ -189,6 +189,9 @@ impl Service {
                 match self.review_choice(&choice.instance, &choice.model, &choice.effort, &parent.cwd, &limits)? {
                     ReviewChoice::Available(name) => ReviewPlan::Launch {
                         child: format!("t-{}", crate::sys::random_hex(6)),
+                        continuation_key: self
+                            .continuation_key_for_instance(&choice.instance)
+                            .filter(|key| factory::private_review_store(key)),
                         name,
                     },
                     ReviewChoice::Unavailable(reason) => {

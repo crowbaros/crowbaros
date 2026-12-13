@@ -698,6 +698,20 @@ impl Service {
             .map(|tid| self.recorded().review_session(tid, instance_id))
             .transpose()?
             .flatten();
+        let pre_resolved = if review.is_some()
+            && self
+                .continuation_key_for_instance(instance_id)
+                .as_deref()
+                .is_some_and(crate::factory::private_review_store)
+        {
+            let instance = self
+                .instance_config(instance_id)
+                .ok_or("This review harness is no longer configured.")?;
+            crate::factory::check_review_program(instance)?;
+            Some(crate::settings::to_harness_config(instance))
+        } else {
+            pre_resolved
+        };
         let wayland_display = if let Some(tid) = key.thread_id() {
             let display = if self.harnesses.gather_departing_of(&key) {
                 Poll::Pending

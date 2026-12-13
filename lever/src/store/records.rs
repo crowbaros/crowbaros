@@ -33,7 +33,11 @@ impl From<ReviewRequest> for ReviewGroup {
 }
 
 pub(crate) enum ReviewPlan {
-    Launch { child: String, name: String },
+    Launch {
+        child: String,
+        name: String,
+        continuation_key: Option<String>,
+    },
     Refused(&'static str),
 }
 
