@@ -455,3 +455,59 @@ fn losing_the_launcher_during_a_trial_preserves_the_latest_studio_and_motion_pro
     assert_eq!(fallback.saved.catalog.active.colors, ThemeColors::studio_neutral());
     assert!(fallback.saved.trial_sequence.is_none());
 }
+
+#[test]
+fn a_stale_reference_on_cancel_drops_the_trial_without_rolling_back_the_desktop() {
+    for (event_revision, snapshot_revision) in [(3, None), (6, Some(3)), (7, Some(6))] {
+        let service = Service::new();
+        let (watcher, mut stream, frames) = service.start();
+        let saved = choice(6, Theme::WarmPaper);
+        event(&mut stream, 1, 6);
+        service.reply(&saved);
+        assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+        assert_eq!(take(&watcher).saved, saved);
+        let mut trial = choice(6, Theme::Light);
+        trial.trial_sequence = Some(8);
+        event(&mut stream, 2, 6);
+        service.reply(&trial);
+        assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), trial.catalog.active.colors);
+        assert_eq!(take(&watcher).saved, trial);
+        event(&mut stream, 3, event_revision);
+        if let Some(revision) = snapshot_revision {
+            service.reply(&choice(revision, Theme::Dark));
+        }
+        assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+        assert_eq!(take(&watcher).saved, saved);
+    }
+}
+
+#[test]
+fn a_stale_reference_during_a_wallpaper_transfer_also_discards_the_pending_trial() {
+    use crowbar_theme::wallpaper;
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let saved = choice(5, Theme::WarmPaper);
+    event(&mut stream, 1, 5);
+    service.reply(&saved);
+    frames.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(take(&watcher).saved, saved);
+    let mut trial = choice(5, Theme::Light);
+    trial.trial_sequence = Some(9);
+    let bytes = wallpaper::encode(1, 1, [0x08; 16], &[42, 43, 44, 255]).unwrap();
+    let info = wallpaper::decode(&bytes).unwrap().0;
+    trial.wallpaper = Some(info.clone());
+    event(&mut stream, 2, 5);
+    service.reply(&trial);
+    let mut download = service.request(Request::WallpaperData {
+        revision: info.revision,
+    });
+    event(&mut stream, 3, 4);
+    write_json_line(&mut download, &json!({"ok":false, "error":"Expired"})).unwrap();
+    assert!(frames.recv_timeout(Duration::from_millis(200)).is_err());
+    event(&mut stream, 4, 6);
+    let latest = choice(6, Theme::Dark);
+    service.reply(&latest);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), latest.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, latest);
+    assert!(frames.try_recv().is_err());
+}

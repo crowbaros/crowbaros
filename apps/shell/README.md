@@ -836,10 +836,11 @@ appearance requests and schedules no redraw to check for changes.
 A [desktop preview](../../base/launcher/README.md#desktop-previews)
 arrives on the same subscription. The snapshot carries `trial_sequence`
 with the saved revision. If a newer notice arrives while a picture is
-loading, the worker discards the stale result. On disconnect it clears
-the preview, using the cached committed choice for that revision or the
-built-in fallback with the latest Studio Mode and motion settings until
-a fresh snapshot arrives.
+loading, the worker discards the stale result. On disconnect or a new
+notice with a stale saved revision it clears the preview. It uses the
+cached committed choice for that revision or the built-in fallback
+with the latest Studio Mode and motion settings until a fresh snapshot
+arrives.
 
 A separate [lock reporter](src/theme_catalog/locks.rs) writes Fulcrum's
 lock state back over the open watch even during picture transfers.

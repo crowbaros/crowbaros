@@ -26,12 +26,11 @@ struct Palette {
 
 impl Palette {
     fn observe(&mut self, revision: Option<u64>, active: ActiveTheme) {
-        if let Some(number) = revision {
-            if number != 0 && number < self.revision {
-                return;
-            }
-            self.revision = number;
+        let Some(number) = revision else { return };
+        if number != 0 && number < self.revision {
+            return;
         }
+        self.revision = number;
         self.saved = active;
     }
 
@@ -75,9 +74,8 @@ impl Shared {
             return !palette.tx.is_closed();
         }
         palette.trial = active;
-        match store.display_appearance() {
-            Ok(saved) => palette.observe(Some(saved.revision()), saved.active(store)),
-            Err(_) => palette.observe(None, ActiveTheme::fallback()),
+        if let Ok(saved) = store.display_appearance() {
+            palette.observe(Some(saved.revision()), saved.active(store));
         }
         palette.publish()
     }

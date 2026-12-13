@@ -152,10 +152,12 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
                 return Ok(());
             };
             if !first && self.older(revision) {
+                self.clear_trial();
                 return Ok(());
             }
             let saved = launcher.appearance()?;
             if saved.revision < revision || self.older(saved.revision) {
+                self.clear_trial();
                 return Ok(());
             }
             let image = wallpaper::load(
@@ -169,10 +171,17 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
                     Wake::Retry => return self.update(saved, image),
                     Wake::Changed => {
                         event = stream.next()?;
-                        if event.sequence > *sequence && event.revision.is_none_or(|n| n == 0 || n >= saved.revision) {
+                        if event.sequence <= *sequence {
+                            continue;
+                        }
+                        if event.revision.is_none_or(|n| n == 0 || n >= saved.revision) {
                             continue 'read;
                         }
-                        *sequence = (*sequence).max(event.sequence);
+                        *sequence = event.sequence;
+                        if saved.trial_sequence.is_some() {
+                            self.clear_trial();
+                            return Ok(());
+                        }
                     }
                 }
             }

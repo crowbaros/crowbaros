@@ -194,7 +194,10 @@ choice. The [launcher contract](../../base/launcher/README.md#what-it-serves-the
 describes the limits and the behavior on damage. During a trial the
 snapshot gives the committed revision alongside the temporary sequence,
 effective palette and picture. A native app subscribes separately to
-the saved choice and to the current trial palette.
+the saved choice and to the current trial palette. A failed read keeps
+the last verified native palette, including Studio Mode. The shell can
+discard a trial on a newer notification even if the saved revision in
+that notification is stale.
 
 **Preview.** The [launcher](../../base/launcher/README.md#desktop-previews)
 keeps one temporary overlay per desktop. It verifies the caller, reserves
