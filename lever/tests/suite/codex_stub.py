@@ -76,6 +76,8 @@ for line in sys.stdin:
                               "supportedReasoningEfforts": [{"reasoningEffort": "high"}],
                               "serviceTiers": [{"id": "priority"}],
                               "defaultReasoningEffort": "high"}]}
+            if (home / "extra-effort").exists():
+                result["data"][0]["supportedReasoningEfforts"].append({"reasoningEffort": "ultra"})
             if review and (home / "changed-catalog").exists():
                 result["data"][0]["supportedReasoningEfforts"] = []
             if (home / "no-limits").exists():
