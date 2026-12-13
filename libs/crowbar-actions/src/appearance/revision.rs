@@ -41,6 +41,7 @@ pub struct AppearanceRevision {
     preferences: AppearancePreferences,
     choice: SavedAppearance,
     builtin_wallpaper: bool,
+    selected_background: Option<String>,
 }
 
 impl AppearanceRevision {
@@ -62,6 +63,11 @@ impl AppearanceRevision {
 
     pub fn uses_builtin_theme(&self) -> bool {
         self.choice.matches_theme(&self.preferences.theme.builtin())
+    }
+
+    /// The catalog picture to highlight, excluding personal or unrelated pixels.
+    pub fn selected_background(&self) -> Option<&str> {
+        self.selected_background.as_deref()
     }
 
     pub fn uses_builtin_wallpaper(&self) -> bool {
@@ -148,19 +154,21 @@ impl std::error::Error for AppearanceError {}
 fn snapshot(store: &ThemeStore, choice: SavedAppearance) -> (AppearanceRevision, ActiveTheme) {
     let active = choice.active(store);
     let preferences = choice.preferences();
-    let builtin_wallpaper = choice.wallpaper_info().is_none_or(|info| {
-        let selected = preferences.wallpaper.background_filename();
-        preferences.identity(&active, Some(info), &[]).selected_background() == Some(selected)
-            && store
-                .get_theme(&active.theme_id)
-                .filter(|theme| choice.matches_theme(theme))
-                .is_some_and(|theme| store.shipped_backgrounds(&theme).iter().any(|name| name == selected))
-    });
+    let shipped = store
+        .get_theme(&active.theme_id)
+        .filter(|theme| choice.matches_theme(theme))
+        .map_or_else(Vec::new, |theme| store.shipped_backgrounds(&theme));
+    let identity = preferences.identity(&active, choice.wallpaper_info(), &shipped);
+    let selected_background = identity.selected_background().map(str::to_owned);
+    let builtin_wallpaper = choice.wallpaper_info().is_none()
+        || (selected_background.as_deref() == Some(preferences.wallpaper.background_filename())
+            && shipped.iter().any(|name| Some(name) == selected_background.as_ref()));
     (
         AppearanceRevision {
             choice,
             preferences,
             builtin_wallpaper,
+            selected_background,
         },
         active,
     )

@@ -579,6 +579,126 @@ fn a_checked_draft_detects_a_renamed_active_design_even_with_identical_colors() 
 }
 
 #[test]
+fn a_catalog_draft_commits_the_chosen_art_and_switches_as_one_change() {
+    let fx = Fixture::new("catalog-draft");
+    save_own_themes(&fx);
+    let base = revision(&fx);
+    let theme = theme_catalog(&fx.paths)
+        .into_iter()
+        .find(|t| t.id == "fixture")
+        .unwrap();
+    let picture = preview_background(&fx.paths, &theme, "second.png").unwrap();
+    assert_eq!((picture.width, picture.height), (1, 1));
+    assert!(!fx.paths.theme_store().appearance_directory().exists());
+    let draft = CatalogEdit {
+        theme: &theme,
+        background: Some("second.png"),
+        digest: Some(picture.digest),
+        studio: Some(true),
+        reduced_motion: Some(false),
+    };
+    let motion = FakeMotion {
+        reduced: Cell::new(true),
+        fail: true,
+    };
+    let error = save_catalog_checked(&fx.paths, &base, draft, &motion).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Unavailable);
+    assert_eq!(revision(&fx), base);
+    let saved = save_catalog_checked(&fx.paths, &base, draft, &NoAnimations).unwrap();
+    assert_eq!(saved.appearance.revision, 1);
+    assert_eq!(saved.applications.unwrap().revision, 1);
+    assert!(saved.appearance.studio && !saved.appearance.reduced_motion);
+    assert_eq!(saved.revision.choice().colors(), &theme.colors);
+    assert!(saved.revision.choice().matches_theme(&theme));
+    assert_eq!(saved.appearance.selected_background.as_deref(), Some("second.png"));
+    assert_eq!(saved.appearance, get(&fx.paths).unwrap());
+    let history = fx.paths.theme_store().appearance_history().unwrap();
+    assert_eq!(history.len(), 1);
+    assert_eq!(history[0].fields.len(), 4);
+    let error = save_catalog_checked(&fx.paths, &base, draft, &NoAnimations).unwrap_err();
+    assert!(matches!(error, AppearanceError::Conflict { fields, .. } if fields.len() == 4));
+    assert_eq!(revision(&fx), saved.revision);
+}
+
+#[test]
+fn a_catalog_draft_refuses_replaced_art_or_design_and_merges_untouched_fields() {
+    let fx = Fixture::new("catalog-replacement");
+    save_own_themes(&fx);
+    let base = revision(&fx);
+    let store = fx.paths.theme_store();
+    let theme = store.get_theme("fixture").unwrap();
+    let picture = preview_background(&fx.paths, &theme, "second.png").unwrap();
+    let draft = CatalogEdit {
+        theme: &theme,
+        background: Some("second.png"),
+        digest: Some(picture.digest),
+        studio: None,
+        reduced_motion: None,
+    };
+    let dir = store.user_themes_dir().join("fixture");
+    let path = dir.join("backgrounds/second.png");
+    fs::write(&path, ONE_BLUE_PIXEL_PNG).unwrap();
+    let refuses = || {
+        assert_eq!(
+            save_catalog_checked(&fx.paths, &base, draft, &NoAnimations)
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Conflict
+        );
+        assert_eq!(revision(&fx), base);
+    };
+    refuses();
+    fs::write(&path, ONE_ORANGE_PIXEL_PNG).unwrap();
+    let mut other = theme.clone();
+    other.colors = crowbar_theme::builtin::tokyo_night().colors;
+    fs::write(dir.join("theme.json"), serde_json::to_vec(&other).unwrap()).unwrap();
+    refuses();
+    fs::write(dir.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            studio: Some(true),
+            reduced_motion: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let saved = save_catalog_checked(&fx.paths, &base, draft, &NoAnimations).unwrap();
+    assert_eq!(saved.appearance.revision, 2);
+    assert_eq!(saved.appearance.background.as_deref(), Some("second.png"));
+    assert!(saved.appearance.studio && !saved.appearance.reduced_motion);
+    assert_eq!(saved.revision.choice().colors(), &theme.colors);
+}
+
+#[test]
+fn choosing_a_catalog_design_preserves_a_personal_picture_until_a_background_is_chosen() {
+    let fx = Fixture::new("catalog-photo");
+    save_own_themes(&fx);
+    let store = fx.paths.theme_store();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[19; 4]).unwrap();
+    let base = revision(&fx);
+    let theme = store.get_theme("fixture").unwrap();
+    let mut draft = CatalogEdit {
+        theme: &theme,
+        background: None,
+        digest: None,
+        studio: None,
+        reduced_motion: None,
+    };
+    let saved = save_catalog_checked(&fx.paths, &base, draft, &NoAnimations).unwrap();
+    assert_eq!(saved.appearance.wallpaper_origin, WallpaperKind::Personal);
+    assert_eq!(saved.appearance.selected_background, None);
+    assert_eq!(
+        saved.revision.choice().wallpaper_bytes(&store).unwrap(),
+        base.choice().wallpaper_bytes(&store).unwrap()
+    );
+    draft.background = Some("first.png");
+    let saved = save_catalog_checked(&fx.paths, &saved.revision, draft, &NoAnimations).unwrap();
+    assert_eq!(saved.appearance.wallpaper_origin, WallpaperKind::Bundled);
+    assert_eq!(saved.appearance.selected_background.as_deref(), Some("first.png"));
+}
+
+#[test]
 fn named_actions_list_without_writing_and_apply_the_named_background_under_studio_mode() {
     let fx = Fixture::new("named");
     let run = |thing, act, args| run_json(thing, act, args, &fx.paths).unwrap().1;

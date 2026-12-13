@@ -28,6 +28,17 @@ pub fn read(path: &Path) -> Result<Vec<u8>, String> {
     })
 }
 
+/// Decode one local wallpaper thumbnail with the same input limits and orientation as the desktop.
+pub fn thumbnail(bytes: Vec<u8>) -> Result<RgbaImage, String> {
+    if bytes.len() as u64 > MAX_FILE {
+        return Err("Image exceeds 64 MiB.".into());
+    }
+    let image = decode(bytes)?;
+    Ok(image
+        .thumbnail(image.width().min(384), image.height().min(216))
+        .into_rgba8())
+}
+
 /// Decode a bounded source image and size it for the desktop.
 pub fn wallpaper_pixels(bytes: Vec<u8>) -> Result<RgbaImage, String> {
     if bytes.len() as u64 > MAX_FILE {
