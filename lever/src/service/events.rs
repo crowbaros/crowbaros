@@ -338,6 +338,16 @@ impl Service {
         effects
     }
 
+    fn note_catalog_efforts(&mut self, key: &HarnessKey, instance: &str, catalog: &ModelCatalog) {
+        if let Some(harness) = self.harnesses.harness(key) {
+            for model in &catalog.models {
+                if let Some(levels) = harness.catalog_efforts(&model.id) {
+                    self.catalog.note_efforts(instance, model.id.clone(), levels.to_vec());
+                }
+            }
+        }
+    }
+
     fn on_models_probed(
         &mut self,
         key: &HarnessKey,
@@ -393,6 +403,7 @@ impl Service {
                 if home {
                     self.catalog.note_offer_read(&instance_id);
                 }
+                self.note_catalog_efforts(key, &instance_id, &catalog);
                 self.apply_model_catalog(&instance_id, dir, catalog, true, log, &mut effects);
             }
             Err(msg) => {
@@ -443,6 +454,7 @@ impl Service {
             && let Some(ref inst_id) = instance_id
         {
             let dir = self.thread_models_dir(thread_id, inst_id);
+            self.note_catalog_efforts(&thread_key, inst_id, &cat);
             self.apply_model_catalog(inst_id, &dir, cat, false, log, &mut effects);
         }
         let session_key = self

@@ -295,9 +295,6 @@ impl ClaudeHarness {
         }
         self.cached_catalog = Some(parsed.catalog.clone());
 
-        for model in &parsed.catalog.models {
-            events.push(self.effort_result(&model.id));
-        }
         events.push(HarnessEvent::SessionReady {
             thread_id,
             session_id,

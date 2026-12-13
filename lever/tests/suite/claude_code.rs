@@ -1978,6 +1978,11 @@ fn claude_review_verifies_the_session_and_rechecks_before_a_followup() {
 fn claude_review_withholds_the_brief_when_any_check_fails() {
     for mut script in [
         json!({"version":"2.1.337"}),
+        json!({"review_init":{"subtype":"status"}}),
+        json!({"review_check_turns":1}),
+        json!({"review_init":{"skills":["custom"]}}),
+        json!({"review_init":{"slash_commands":["custom"]}}),
+        json!({"review_init":{"plugins":[{"path":"custom"}]}}),
         json!({"review_init":{"session_id":"wrong"}}),
         json!({"review_init":{"cwd":"/"}}),
         json!({"review_init":{"additional_directories":["/"]}}),
@@ -2088,17 +2093,61 @@ fn claude_review_stop_during_verification_ends_the_process_without_a_brief() {
     common::wait_until("local tool check", || {
         read_log_entries(&log).iter().any(|v| v["text"] == "/cost")
     });
-    let pid = stub_claude_children(lever.pid())
-        .into_iter()
-        .find(|pid| {
-            std::fs::read(format!("/proc/{pid}/cmdline"))
-                .is_ok_and(|raw| String::from_utf8_lossy(&raw).contains("--restricted"))
-        })
-        .unwrap();
+    let pid = review_pid(&log);
     let stop = call(&mut peer, json!({"op":"stop","thread":receipt["child"]}));
     assert_eq!(stop["reply"], "ok", "{stop}");
     let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
     assert_eq!(task["task"]["state"], "stopped", "{task}");
     common::wait_until("stopped verification process", || !common::alive(pid));
     assert!(!read_log_entries(&log).iter().any(|v| v["text"] == "Review fixture"));
+}
+
+fn review_pid(log: &Path) -> u32 {
+    let entry = read_log_entries(log)
+        .into_iter()
+        .find(|v| v["text"] == "/cost")
+        .unwrap();
+    serde_json::from_value(entry["pid"].clone()).unwrap()
+}
+
+#[test]
+fn claude_review_ends_the_process_if_access_widens_or_a_helper_starts() {
+    for step in [
+        json!({"step":"permission_mode","mode":"bypassPermissions"}),
+        json!({"step":"subagent","task_id":"helper","tool_use_id":"call","description":"helper","prompt":"read","steps":[]}),
+    ] {
+        let dir = TempDir::new();
+        let (_lever, mut peer, parent) = review_parent(&dir.0);
+        common::write_script(
+            &dir.0,
+            &json!({"version":"2.1.345","rules":[{"contains":"Review fixture","steps":[step,{"step":"sleep_ms","ms":30000}]}]}),
+        );
+        review(&mut peer, &parent, "changed");
+        let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+        assert_eq!(task["task"]["state"], "failed", "{step} {task}");
+        let pid = review_pid(&dir.0.join("log"));
+        common::wait_until("failed review process to exit", || !common::alive(pid));
+    }
+}
+
+#[test]
+fn claude_review_cannot_restart_a_missing_session_for_a_followup() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let receipt = review(&mut peer, &parent, "missing");
+    let task = read_until(&mut peer, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(task["task"]["state"], "done", "{task}");
+    let log = dir.0.join("log");
+    let entries = read_log_entries(&log);
+    let brief = entries.iter().find(|v| v["text"] == "Review fixture").unwrap();
+    let sid = brief["session_id"].as_str().unwrap();
+    std::fs::remove_file(dir.0.join("account/stub-sessions").join(format!("{sid}.json"))).unwrap();
+    let child = receipt["child"].as_str().unwrap();
+    let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Withhold this"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(turn_events(&mut peer, child, 2).last().unwrap()["event"], "failed");
+    let entries = read_log_entries(&log);
+    assert!(entries.iter().any(|v| v["resumed"] == true && v["session_id"] == sid));
+    assert!(!entries.iter().any(|v| v["text"] == "Withhold this"));
+    assert_eq!(entries.iter().filter(|v| v["text"] == "/cost").count(), 1);
 }

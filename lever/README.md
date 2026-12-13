@@ -1749,7 +1749,10 @@ shows the failure and the harness gets no brief. Open the child for the
 answer or to follow up with text. Lever checks the live session and
 project limits before steering, too. A Claude Code reviewer queues
 follow-ups and repeats the checks on resume. It needs Claude Code 2.1.345
-or later with no extra instance arguments. Only Read, Glob and Grep are
+or later with no extra instance arguments. Lever trusts the configured
+program and instance environment, including the account directory and
+provider settings. It checks the effective session before sending any
+review text. Only Read, Glob and Grep are
 available. Lever compares the working directory of the Claude Code
 process with the project folder before sending each message. If the
 folder was replaced or the comparison fails, Lever withholds the message.

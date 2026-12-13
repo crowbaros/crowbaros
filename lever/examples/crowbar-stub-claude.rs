@@ -85,6 +85,8 @@ enum Step {
         #[serde(default)]
         plan: String,
     },
+    #[serde(rename = "permission_mode")]
+    PermissionMode { mode: String },
     #[serde(rename = "subagent")]
     Subagent {
         task_id: String,
@@ -149,6 +151,8 @@ struct Script {
     version: Option<String>,
     #[serde(default)]
     review_init: HashMap<String, Value>,
+    #[serde(default)]
+    review_check_turns: u64,
     #[serde(default)]
     review_controls: HashMap<String, Value>,
     #[serde(default)]
@@ -716,6 +720,9 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 } else {
                     emit_stream_text(out, "Plan refused; staying in plan mode.", parent_tool_use_id);
                 }
+            }
+            Step::PermissionMode { mode } => {
+                emit(out, &json!({"type":"system","subtype":"status","permissionMode":mode}));
             }
             Step::Subagent {
                 task_id,
@@ -1414,12 +1421,15 @@ fn main() -> ExitCode {
                 let (lock, cv) = &*shared;
                 let mut guard = lock.lock().unwrap();
                 if review {
-                    append_log(guard.log_path.as_deref(), &json!({"event":"review","text":prompt}));
+                    append_log(
+                        guard.log_path.as_deref(),
+                        &json!({"event":"review","text":prompt,"pid":std::process::id(),"session_id":session_id}),
+                    );
                     emit(&out, &init);
                     if prompt == "/cost" {
                         emit(
                             &out,
-                            &json!({"type":"result","subtype":"success","is_error":false,"session_id":session_id,"num_turns":0}),
+                            &json!({"type":"result","subtype":"success","is_error":false,"session_id":session_id,"num_turns":guard.script.review_check_turns}),
                         );
                         continue;
                     }

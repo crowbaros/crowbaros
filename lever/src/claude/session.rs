@@ -165,9 +165,6 @@ impl ClaudeHarness {
         let Some(catalog) = self.cached_catalog.clone() else {
             return;
         };
-        for model in &catalog.models {
-            self.enqueue_probe_efforts_result(&model.id);
-        }
         self.pending_events.push_back(HarnessEvent::ModelsProbed {
             cwd: self.probe_cwd.clone(),
             result: Ok(catalog),
@@ -182,15 +179,11 @@ impl ClaudeHarness {
 
     pub(super) fn enqueue_probe_efforts_result(&mut self, model: &str) {
         self.probing_efforts.remove(model);
-        self.pending_events.push_back(self.effort_result(model));
-    }
-
-    pub(super) fn effort_result(&self, model: &str) -> HarnessEvent {
         let levels = self.model_efforts.get(model).cloned().unwrap_or_default();
-        HarnessEvent::EffortsProbed {
+        self.pending_events.push_back(HarnessEvent::EffortsProbed {
             model: model.to_string(),
             result: Ok(levels),
-        }
+        });
     }
 
     pub(super) fn known_ids(&self, thread_id: Option<&str>) -> Vec<&str> {
