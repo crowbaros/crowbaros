@@ -32,7 +32,7 @@ impl ThemeStore {
 
     /// Resolve a background filename for `theme` to an existing file on disk, if available.
     ///
-    /// Search order:
+    /// Personal bundles use only their own files. Installed designs and embedded presets search in order:
     /// 1. `theme.root_dir/backgrounds/<bg>` or the installed family's shared `wallpapers/<bg>`
     /// 2. `<system_dir>/<theme.id>/backgrounds/<bg>`
     /// 3. `/usr/share/crowbaros/themes/<theme.id>/backgrounds/<bg>`
@@ -62,6 +62,9 @@ impl ThemeStore {
             }
         }
 
+        if !theme.builtin {
+            return None;
+        }
         let sys_candidate = self.system_dir.join(&theme.id).join("backgrounds").join(filename);
         if sys_candidate.is_file() {
             return Some(sys_candidate);
@@ -103,6 +106,18 @@ pub enum ShellAssetName {
 
 /// The folder the shell's assets and the built-in backgrounds are installed in.
 pub const SHELL_ASSETS_DIR: &str = "/usr/share/crowbaros-shell";
+
+/// Resolve the exact installed or checkout asset the shell draws.
+pub fn shell_asset_path(name: &str) -> PathBuf {
+    let installed = Path::new(SHELL_ASSETS_DIR).join(name);
+    if installed.exists() {
+        installed
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/shell/assets")
+            .join(name)
+    }
+}
 
 /// Find the image of the built-in background `filename` on disk, if it is there.
 ///

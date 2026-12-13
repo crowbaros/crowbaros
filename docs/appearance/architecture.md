@@ -12,7 +12,7 @@ desktop, opening a draft and asking for the active theme leave the store
 empty until the person makes a choice.
 
 The [Settings save](../../apps/studio-settings/src/pages/appearance.rs)
-uses [`save_checked`](../../libs/crowbar-actions/src/appearance/store.rs)
+uses [`save_checked`](../../libs/crowbar-actions/src/appearance/preferences.rs)
 to distinguish an explicit built-in selection from a motion or Studio Mode
 edit. The [catalog editor](../../libs/crowbar-actions/src/appearance/themes/editor.rs)
 keeps a named design, optional background and any switches the person

@@ -55,13 +55,22 @@ pub fn restore_wallpaper(paths: &AppearancePaths, expected: &AppearanceRevision)
 pub(super) fn follow_builtin(
     paths: &AppearancePaths,
     expected: &AppearanceRevision,
+    asset: &Path,
 ) -> Result<SaveResult, AppearanceError> {
-    replace_checked(
-        paths,
-        expected,
-        None,
-        &[AppearanceField::Theme, AppearanceField::Wallpaper],
-    )
+    use crowbar_theme::images;
+    let unavailable =
+        || ActionError::unavailable("The built-in wallpaper is missing or damaged. Your picture is still pinned.");
+    let bytes = images::read(asset).map_err(|_| unavailable())?;
+    images::validate(&bytes).map_err(|_| unavailable())?;
+    let mut lock = lock(paths)?;
+    let (current, _) = read_locked(paths, &lock);
+    expected.check(&current, &[AppearanceField::Theme, AppearanceField::Wallpaper])?;
+    if images::read(asset).map_err(|_| unavailable())? != bytes {
+        return Err(ActionError::conflict("The built-in wallpaper changed. Review it and try again.").into());
+    }
+    lock.commit(current.preferences(), None, WallpaperEdit::Restore)
+        .map_err(store_error)?;
+    Ok(saved(paths, lock, None))
 }
 
 fn replace_checked(

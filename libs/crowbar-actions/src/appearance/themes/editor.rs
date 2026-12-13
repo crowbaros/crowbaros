@@ -62,8 +62,6 @@ pub fn preview_wallpaper(
     revision: &AppearanceRevision,
     builtin: Option<crate::appearance::Wallpaper>,
 ) -> Result<BackgroundPreview, ActionError> {
-    use crowbar_theme::store::{ShellAssetName, builtin_background_path};
-
     let stored = if builtin.is_none() {
         revision
             .choice()
@@ -78,8 +76,7 @@ pub fn preview_wallpaper(
         (picture, digest)
     } else {
         let wallpaper = builtin.unwrap_or(revision.preferences().wallpaper);
-        let path = builtin_background_path(wallpaper.background_filename(), ShellAssetName::Shipped)
-            .ok_or_else(|| ActionError::unavailable("Built-in wallpaper unavailable."))?;
+        let path = crowbar_theme::store::shell_asset_path(wallpaper.asset_name());
         let bytes = images::read(&path).map_err(ActionError::io)?;
         let digest = Sha256::digest(&bytes).into();
         let picture = images::thumbnail(bytes).map_err(ActionError::invalid_input)?;

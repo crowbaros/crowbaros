@@ -113,11 +113,15 @@ pub fn follow_theme_wallpaper(
         return Err(ActionError::invalid_input("No personal picture is pinned.").into());
     }
     let store = paths.theme_store();
+    let follow_builtin = || {
+        let asset = crowbar_theme::store::shell_asset_path(expected.preferences().wallpaper.asset_name());
+        pictures::follow_builtin(paths, expected, &asset)
+    };
     if expected.uses_builtin_theme()
         && saved.background() == Some(expected.preferences().wallpaper.background_filename())
         && saved.active(&store).background_revision.is_none()
     {
-        return pictures::follow_builtin(paths, expected);
+        return follow_builtin();
     }
     let theme = store
         .get_theme(saved.theme_id())
@@ -129,7 +133,7 @@ pub fn follow_theme_wallpaper(
         .background()
         .or_else(|| theme.backgrounds.first().map(String::as_str))
     else {
-        return pictures::follow_builtin(paths, expected);
+        return follow_builtin();
     };
     let name = name.to_owned();
     PreparedTheme::prepare(&store, expected.clone(), theme, Some(&name), Selection::Wallpaper)?.commit(paths)

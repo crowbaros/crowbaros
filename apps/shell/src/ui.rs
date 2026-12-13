@@ -3,7 +3,7 @@
 //! and icons, and how each of its layers opens.
 
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
-use std::{borrow::Cow, path::PathBuf};
+use std::borrow::Cow;
 
 use crate::theme;
 
@@ -106,14 +106,7 @@ pub(crate) fn icon(name: &'static str, color: u32, size: f32) -> Svg {
     svg().path(name).size(px(size)).text_color(rgb(color))
 }
 
-pub(crate) fn asset(name: &str) -> PathBuf {
-    let installed = PathBuf::from(crowbar_theme::store::SHELL_ASSETS_DIR).join(name);
-    if installed.exists() {
-        installed
-    } else {
-        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("assets").join(name)
-    }
-}
+pub(crate) use crowbar_theme::store::shell_asset_path as asset;
 
 pub(crate) fn palette_keycap(label: &'static str, p: theme::Palette) -> Div {
     div()

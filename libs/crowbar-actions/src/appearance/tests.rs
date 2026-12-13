@@ -625,6 +625,66 @@ fn wallpaper_pin_treats_unidentified_pixels_as_private_until_released() {
 }
 
 #[test]
+fn follow_preserves_the_pin_until_the_shell_asset_can_be_decoded() {
+    let fx = Fixture::new("builtin-unavailable");
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[83; 4]).unwrap();
+    let pinned = revision(&fx);
+    let asset = fx.root.join(pinned.preferences().wallpaper.asset_name());
+    for damaged in [false, true] {
+        if damaged {
+            fs::write(&asset, b"corrupt").unwrap();
+        }
+        assert!(pictures::follow_builtin(&fx.paths, &pinned, &asset).is_err());
+        assert_eq!(revision(&fx), pinned);
+        assert_eq!(wallpaper_pixels(&fx).unwrap(), [83; 4]);
+    }
+    fs::write(&asset, ONE_BLUE_PIXEL_PNG).unwrap();
+    let restored = pictures::follow_builtin(&fx.paths, &pinned, &asset).unwrap();
+    assert_eq!(restored.appearance.revision, pinned.choice().revision() + 1);
+    assert!(!restored.appearance.wallpaper_pinned);
+    assert!(wallpaper_bytes(&fx.paths).is_none());
+}
+
+#[test]
+fn follow_never_substitutes_a_shipped_file_for_missing_personal_artwork() {
+    let fx = Fixture::new("personal-filename-collision");
+    let source = fx.root.join("nightwatch.png");
+    fs::write(&source, ONE_BLUE_PIXEL_PNG).unwrap();
+    let design = Theme::Dark.builtin();
+    let created = save_custom_theme(&fx.paths, "Moonrise", design.colors, design.appearance, &[source], true).unwrap();
+    let file = created.root_dir.unwrap().join("backgrounds/nightwatch.png");
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [10, 100, 200, 255]);
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[27; 4]).unwrap();
+    let pinned = revision(&fx);
+    fs::remove_file(&file).unwrap();
+    for damaged in [false, true] {
+        if damaged {
+            fs::write(&file, b"not an image").unwrap();
+        }
+        assert!(follow_theme_wallpaper(&fx.paths, &pinned).is_err());
+        assert_eq!(revision(&fx), pinned);
+        assert_eq!(wallpaper_pixels(&fx).unwrap(), [27; 4]);
+    }
+    fs::write(file, ONE_BLUE_PIXEL_PNG).unwrap();
+    let follow = follow_theme_wallpaper(&fx.paths, &pinned).unwrap();
+    assert_eq!(follow.appearance.selected_background.as_deref(), Some("nightwatch.png"));
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [10, 100, 200, 255]);
+}
+
+#[test]
+fn following_a_design_without_art_returns_to_the_builtin_wallpaper() {
+    let fx = Fixture::new("plain-design");
+    save_own_themes(&fx);
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[76; 4]).unwrap();
+    let pinned = apply_theme_result(&fx.paths, "plain", None).unwrap();
+    assert!(pinned.appearance.wallpaper_pinned);
+    let restored = follow_theme_wallpaper(&fx.paths, &pinned.revision).unwrap();
+    assert!(!restored.appearance.wallpaper_pinned);
+    assert_eq!(restored.appearance.theme_id, "plain");
+    assert!(wallpaper_bytes(&fx.paths).is_none());
+}
+
+#[test]
 fn a_pinned_picture_survives_creating_and_applying_a_personal_design() {
     let fx = Fixture::new("pinned-create");
     set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[39; 4]).unwrap();
