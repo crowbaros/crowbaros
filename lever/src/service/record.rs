@@ -442,6 +442,10 @@ impl<'a> Recorded<'a> {
         crate::thread_read::list_threads(self.store, arguments)
     }
 
+    pub(super) fn turn_references(&self, thread: &str) -> Option<Vec<String>> {
+        self.store.turn_references(thread).ok()
+    }
+
     /// The IDs a harness gave a thread's acts, and those it gave the
     /// sessions of its subagents, each where the store could be read.
     pub(super) fn harness_ids(&self, thread_id: &str) -> (Option<Vec<String>>, Option<Vec<String>>) {

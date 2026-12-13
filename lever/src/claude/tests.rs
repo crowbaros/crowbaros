@@ -1224,7 +1224,7 @@ fn user_message_line_embeds_pdf_documents_and_falls_back_for_other_or_oversized(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn claude_thread_config() -> crate::harness::HarnessConfig {
+pub(super) fn claude_thread_config() -> crate::harness::HarnessConfig {
     crate::harness::HarnessConfig {
         id: "claude-code".into(),
         name: "Claude Code".into(),
@@ -1291,4 +1291,34 @@ fn claude_review_refuses_extra_arguments_before_starting_the_cli() {
     assert!(
         matches!(harness.pending_events.back(), Some(HarnessEvent::SessionFailed {message, ..}) if message.contains("extra arguments"))
     );
+}
+
+#[test]
+fn a_resumed_native_task_notification_does_not_finish_the_queued_parent_command() {
+    use super::ClaudeHarness;
+    use crate::harness::{HarnessEvent, HarnessLaunchOptions};
+    let options = HarnessLaunchOptions {
+        thread_id: Some("parent".into()),
+        ..Default::default()
+    };
+    let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    harness.active_turn = Some((2, "parent".into()));
+    harness.caller.begin("next");
+    let mut events = Vec::new();
+    harness.handle_message(
+        json!({"type":"result","subtype":"success","num_turns":0,
+        "origin":{"kind":"task-notification"},"result":"","is_error":false}),
+        &mut events,
+    );
+    assert!(events.is_empty());
+    assert!(harness.active_turn.is_some());
+    harness.handle_message(
+        json!({"type":"result","subtype":"success","num_turns":1,
+        "user_message_uuid":"next","result":"Done","is_error":false}),
+        &mut events,
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [HarnessEvent::PromptFinished { turn: 2, .. }]
+    ));
 }

@@ -594,8 +594,20 @@ impl Harness for ClaudeHarness {
         self.session_to_thread.get(session_id).map(String::as_str)
     }
 
-    fn review_calls_ready(&self) -> bool {
-        self.caller.ready()
+    fn review_calls_ready(&self) -> std::task::Poll<bool> {
+        if self.pending_controls.values().any(|control| {
+            matches!(
+                control,
+                PendingControl::InitializeThread {
+                    requested_hooks: true,
+                    ..
+                }
+            )
+        }) {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(self.caller.ready())
+        }
     }
 
     fn claim_review_call(&mut self, evidence: &str, tool: &str, arguments: &Value, has_token: bool) -> bool {
@@ -723,6 +735,7 @@ impl Harness for ClaudeHarness {
 
     fn forget_session(&mut self, thread_id: &str) {
         self.detach_session(thread_id, None);
+        self.caller = caller::ParentCalls::default();
         self.thread_tool_ids.remove(thread_id);
         self.thread_subagent_ids.remove(thread_id);
         self.tracked_plan_files.clear();
@@ -1091,6 +1104,14 @@ impl Harness for ClaudeHarness {
 
     fn list_sessions(&mut self) -> bool {
         false
+    }
+
+    fn needs_turn_references(&self) -> bool {
+        !self.options.unsaved && self.options.review.is_none()
+    }
+
+    fn remember_turn_references(&mut self, references: Option<Vec<String>>) {
+        self.caller.restore(references);
     }
 
     fn remember_tool_ids(&mut self, thread_id: &str, ids: Vec<String>) {

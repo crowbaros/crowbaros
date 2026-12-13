@@ -2,6 +2,7 @@ use super::format::crowbar_mcp_tool_name;
 use crate::mcp;
 use crowbar_protocol::lever::MCP_TOOL_PREFIX;
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use std::collections::{HashMap, HashSet};
 
 pub(super) const DENIED: &str = "Only the main session on the current turn can use this tool.";
@@ -22,7 +23,10 @@ enum Prompt {
     Idle,
     Sent(String),
     Started,
-    Active(String),
+    Active {
+        id: String,
+        reference: String,
+    },
 }
 
 enum Call {
@@ -36,7 +40,7 @@ enum Call {
 pub(super) struct ParentCalls {
     session: Option<String>,
     prompt: Prompt,
-    seen_prompts: HashSet<String>,
+    seen_prompts: Option<HashSet<String>>,
     calls: HashMap<String, Call>,
 }
 
@@ -55,9 +59,26 @@ fn main_only(value: &Value) -> bool {
 }
 
 impl ParentCalls {
+    pub(super) fn restore(&mut self, references: Option<Vec<String>>) {
+        if let Some(references) = references {
+            self.seen_prompts.get_or_insert_default().extend(references);
+        } else {
+            self.close();
+            self.seen_prompts = None;
+        }
+    }
+
+    pub(super) fn reference(&self) -> Option<&str> {
+        match &self.prompt {
+            Prompt::Active { reference, .. } => Some(reference),
+            _ => None,
+        }
+    }
+
     pub(super) fn initialize(&mut self, session: &str, requested_hooks: bool, version: Option<&str>) {
         self.end();
-        self.session = (requested_hooks && super::supports_review(version)).then(|| session.into());
+        self.session =
+            (requested_hooks && self.seen_prompts.is_some() && super::supports_review(version)).then(|| session.into());
     }
 
     pub(super) fn close(&mut self) {
@@ -103,7 +124,7 @@ impl ParentCalls {
                 continue;
             };
             if fresh
-                && matches!(self.prompt, Prompt::Active(_))
+                && matches!(self.prompt, Prompt::Active { .. })
                 && self.session.as_deref() == value["session_id"].as_str()
                 && value.get("parent_tool_use_id") == Some(&Value::Null)
                 && main_only(value)
@@ -117,10 +138,19 @@ impl ParentCalls {
     }
 
     fn submit_prompt(&mut self, id: &str) {
-        let fresh = self.seen_prompts.insert(id.into());
+        let reference = format!("{:x}", Sha256::digest(id.as_bytes()));
+        let fresh = self
+            .seen_prompts
+            .as_mut()
+            .is_some_and(|seen| seen.insert(reference.clone()));
         match &self.prompt {
-            Prompt::Started if fresh => self.prompt = Prompt::Active(id.into()),
-            Prompt::Active(current) if current == id => {}
+            Prompt::Started if fresh => {
+                self.prompt = Prompt::Active {
+                    id: id.into(),
+                    reference,
+                }
+            }
+            Prompt::Active { id: current, .. } if current == id => {}
             _ => self.end(),
         }
     }
@@ -155,7 +185,7 @@ impl ParentCalls {
             && main
             && req["callback_id"] == CALL
             && input["hook_event_name"] == "PreToolUse"
-            && matches!(&self.prompt, Prompt::Active(prompt) if input["prompt_id"] == *prompt)
+            && matches!(&self.prompt, Prompt::Active {id: prompt, ..} if input["prompt_id"] == *prompt)
             && input["mcp_server"]["name"] == mcp::MCP_SERVER_NAME
             && input["mcp_server"]["source"] == "dynamic"
             && input["tool_use_id"] == id
@@ -239,6 +269,7 @@ mod tests {
 
     fn parent() -> ParentCalls {
         let mut calls = ParentCalls::default();
+        calls.restore(Some(vec![]));
         calls.initialize("owner", true, Some("2.1.345"));
         calls.begin("command");
         calls.started("command", Some("owner"), false);
@@ -268,7 +299,11 @@ mod tests {
 
     #[test]
     fn only_a_supported_cli_initialized_with_hooks_offers_review_tools() {
-        assert!(!ParentCalls::default().ready());
+        let mut unavailable = ParentCalls::default();
+        assert!(!unavailable.ready());
+        unavailable.restore(None);
+        unavailable.initialize("owner", true, Some("2.1.345"));
+        assert!(!unavailable.ready());
         for (hooks, version, ready) in [
             (true, None, false),
             (true, Some("2.1.344"), false),
@@ -276,6 +311,7 @@ mod tests {
             (true, Some("2.1.345"), true),
         ] {
             let mut calls = ParentCalls::default();
+            calls.restore(Some(vec![]));
             calls.initialize("owner", hooks, version);
             assert_eq!(calls.ready(), ready);
             calls.close();
@@ -302,6 +338,7 @@ mod tests {
             calls.end();
             if reopen {
                 calls.close();
+                calls.restore(Some(vec![]));
                 calls.initialize("owner", true, Some("2.1.345"));
             }
             calls.begin("next-command");
@@ -376,6 +413,32 @@ mod tests {
     }
 
     #[test]
+    fn a_buffered_native_result_retires_a_parent_call_awaiting_confirmation() {
+        use super::super::{ClaudeHarness, tests::claude_thread_config};
+        use crate::harness::{Harness, HarnessLaunchOptions};
+
+        let options = HarnessLaunchOptions {
+            thread_id: Some("thread".into()),
+            ..Default::default()
+        };
+        let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+        harness.active_turn = Some((1, "thread".into()));
+        harness.caller = parent();
+        harness.caller.observe(&message(), &mut HashSet::new());
+        harness.caller.callback(&hook());
+        assert!(claim(&mut harness.caller));
+        assert!(harness.review_call_current("owner", "one"));
+        harness.handle_message(
+            json!({"type":"user","parent_tool_use_id":"unknown","message":{"role":"user","content":[
+                {"type":"tool_result","tool_use_id":"one","content":"Done"}
+            ]}}),
+            &mut Vec::new(),
+        );
+        assert!(harness.buffered_child_messages.contains_key("unknown"));
+        assert!(!harness.review_call_current("owner", "one"));
+    }
+
+    #[test]
     fn conflicting_callback_ids_retire_both_candidates() {
         let mut calls = parent();
         let mut msg = message();
@@ -398,6 +461,7 @@ mod tests {
     fn a_prompt_from_another_command_cannot_enable_delegation() {
         for (command, session) in [("other", Some("owner")), ("command", None), ("command", Some("other"))] {
             let mut calls = ParentCalls::default();
+            calls.restore(Some(vec![]));
             calls.initialize("owner", true, Some("2.1.345"));
             calls.begin("command");
             calls.started(command, session, false);

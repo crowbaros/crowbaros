@@ -1485,10 +1485,15 @@ impl Service {
                 return Vec::new();
             }
             let (tool_ids, sub_ids) = self.recorded().harness_ids(thread_id);
+            let references = self
+                .thread_harness(thread_id)
+                .filter(|h| h.needs_turn_references() && tool_ids.is_some())
+                .and_then(|_| self.recorded().turn_references(thread_id));
             let Some(harness) = self.thread_harness_mut(thread_id) else {
                 return Vec::new();
             };
             // Re-seed historical act/subagent IDs so a restarted harness's references resolve cleanly.
+            harness.remember_turn_references(references);
             if let Some(ids) = tool_ids {
                 harness.remember_tool_ids(thread_id, ids);
             }

@@ -154,6 +154,10 @@ struct Script {
     #[serde(default)]
     version: Option<String>,
     #[serde(default)]
+    ignore_interrupt: bool,
+    #[serde(default)]
+    prompt_ids: Vec<String>,
+    #[serde(default)]
     review_init: HashMap<String, Value>,
     #[serde(default)]
     review_check_turns: u64,
@@ -512,7 +516,15 @@ fn callback(ctx: &StubCtx<'_>, event: &str, mut input: Value) -> Option<Value> {
     let callback = guard.hooks[event][0]["hookCallbackIds"][0].as_str()?.to_string();
     input["hook_event_name"] = json!(event);
     input["session_id"] = json!(guard.session_id);
-    input["prompt_id"] = json!(guard.prior_prompts.len().to_string());
+    let n = guard.prior_prompts.len();
+    input["prompt_id"] = json!(
+        guard
+            .script
+            .prompt_ids
+            .get(n.saturating_sub(1))
+            .cloned()
+            .unwrap_or_else(|| n.to_string())
+    );
     drop(guard);
     send_control(
         ctx,
@@ -1206,6 +1218,13 @@ fn main() -> ExitCode {
                 match subtype {
                     "initialize" => {
                         guard.hooks = req["hooks"].clone();
+                        if guard.hooks.is_object()
+                            && let Some(dir) = config_dir_path()
+                        {
+                            while dir.join("hold-init").exists() {
+                                thread::sleep(Duration::from_millis(10));
+                            }
+                        }
                         let init_err = std::env::var("STUB_CLAUDE_INIT_ERROR")
                             .ok()
                             .filter(|s| !s.is_empty())
@@ -1359,6 +1378,7 @@ fn main() -> ExitCode {
                             }),
                         );
                     }
+                    "interrupt" if guard.script.ignore_interrupt => continue,
                     "interrupt" => {
                         guard.interrupted = true;
                         let cancel_queued = req.get("cancel_queued").and_then(Value::as_bool).unwrap_or(false);

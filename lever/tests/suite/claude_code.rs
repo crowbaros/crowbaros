@@ -1891,22 +1891,29 @@ fn review_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
 }
 
 fn scripted_parent(dir: &Path, rules: Value) -> (RunningLever, UnixStream, String) {
+    parent_with_script(dir, json!({"version":"2.1.345","rules":rules}))
+}
+
+fn configured_parent(dir: &Path, config: Value) -> (RunningLever, UnixStream) {
     let cfg = dir.join("account");
     write_stub_account(&cfg, "person@example.org");
-    let script = common::write_script(dir, &json!({"version":"2.1.345","rules":rules}));
+    let script = common::write_script(dir, &config);
     let mut instance = claude_instance_json("claude-code", "Claude Code", &script, None, Some(&cfg));
     instance["args"] = json!([]);
     instance["env"] = json!({"STUB_CLAUDE_SCRIPT":script, "STUB_CLAUDE_LOG":dir.join("log")});
     let settings = write_claude_settings(dir, json!([instance]));
-    let lever = RunningLever::start_raw(
-        dir,
-        my_uid(),
-        my_uid(),
-        &["--settings".into(), settings.display().to_string()],
-        &[],
-    );
+    let mut args = vec!["--settings".into(), settings.display().to_string()];
+    if config["ignore_interrupt"] == true {
+        args.extend(["--stop-timeout-ms".into(), "300".into()]);
+    }
+    let lever = RunningLever::start_raw(dir, my_uid(), my_uid(), &args, &[]);
     let mut peer = handshake(&lever.person);
     wait_for_instance_state(&mut peer, "claude-code", "signed-in");
+    (lever, peer)
+}
+
+fn parent_with_script(dir: &Path, config: Value) -> (RunningLever, UnixStream, String) {
+    let (lever, mut peer) = configured_parent(dir, config);
     let cwd = dir.join("work");
     std::fs::create_dir(&cwd).unwrap();
     let sent = call(
@@ -2379,4 +2386,80 @@ fn claude_parent_cannot_use_an_ordinary_permission_to_authorize_a_review() {
     let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
     assert_eq!(tasks["tasks"], json!([]));
     assert_eq!(event["event"], "done", "{event}");
+}
+
+#[test]
+fn claude_parent_rejects_the_stopped_prompt_after_a_forced_restart() {
+    let dir = TempDir::new();
+    let targets =
+        |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"review_targets","arguments":{}});
+    let (lever, mut peer, parent) = parent_with_script(
+        &dir.0,
+        json!({
+            "version":"2.1.345","ignore_interrupt":true,
+            "prompt_ids":["first","retired","retired","fresh"],
+            "rules":[
+                {"contains":"Hold open","steps":[{"step":"text","text":"Waiting"},{"step":"sleep_ms","ms":30000}]},
+                {"contains":"Replay","steps":[targets("replay")]},
+                {"contains":"Fresh","steps":[targets("fresh")]}
+            ]
+        }),
+    );
+    let send = |stream: &mut UnixStream, text: &str| send_to(stream, Some(&parent), None, text, &dir.0.join("work")).1;
+    let turn = send(&mut peer, "Hold open");
+    read_until(&mut peer, |v| v["event"] == "text");
+    let mut person = handshake(&lever.person);
+    assert_eq!(call(&mut person, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    assert_eq!(
+        turn_events(&mut peer, &parent, turn).last().unwrap()["event"],
+        "stopped"
+    );
+    for text in ["Replay", "Fresh"] {
+        let turn = send(&mut peer, text);
+        assert_eq!(turn_events(&mut peer, &parent, turn).last().unwrap()["event"], "done");
+    }
+    let log = read_log_entries(&dir.0.join("log"));
+    assert!(log.iter().any(|v| v["event"] == "spawn" && v["resumed"] == true));
+    let calls: Vec<_> = log
+        .iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(json!(calls), json!([["replay", false], ["fresh", true]]));
+}
+
+#[test]
+fn claude_parent_listing_before_initialization_waits_for_the_cli_version() {
+    for (version, available) in [("2.1.344", false), ("2.1.345", true)] {
+        let dir = TempDir::new();
+        let (_lever, mut peer) = configured_parent(&dir.0, json!({"version":version}));
+        let hold = dir.0.join("account/hold-init");
+        std::fs::write(&hold, "").unwrap();
+        let (parent, turn) = send_to(&mut peer, None, Some("claude-code"), "Initialize", &dir.0);
+        let mut path = None;
+        common::wait_until("main session configuration", || {
+            path = read_log_entries(&dir.0.join("log"))
+                .into_iter()
+                .find(|v| v["event"] == "spawn" && v["no_session_persistence"] == false)
+                .and_then(|v| v["mcp_config_path"].as_str().map(str::to_owned));
+            path.is_some()
+        });
+        let config: Value = serde_json::from_slice(&std::fs::read(path.unwrap()).unwrap()).unwrap();
+        let env = &config["mcpServers"]["crowbar"]["env"];
+        let socket = Path::new(env["CROWBAR_MCP_SOCKET"].as_str().unwrap());
+        let mut bridge = handshake(socket);
+        let request = json!({"op":"mcp-list-tools","auth":env["CROWBAR_MCP_AUTH"]});
+        write_frame(&mut bridge, &request).unwrap();
+        bridge.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        assert!(read_frame(&mut bridge).is_err());
+        assert_eq!(call(&mut peer, json!({"op":"instances"}))["reply"], "instances");
+        std::fs::remove_file(&hold).unwrap();
+        bridge.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let response = read_frame(&mut bridge).unwrap();
+        let tools = response["tools"].as_array().unwrap();
+        for name in ["review_targets", "delegate", "cancel_task", "task_result"] {
+            assert_eq!(tools.iter().any(|t| t["name"] == name), available, "{version} {name}");
+        }
+        assert_eq!(turn_events(&mut peer, &parent, turn).last().unwrap()["event"], "done");
+    }
 }

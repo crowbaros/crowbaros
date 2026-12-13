@@ -695,10 +695,12 @@ pub trait Harness {
         None
     }
 
-    fn review_calls_ready(&self) -> bool {
-        true
+    fn review_calls_ready(&self) -> std::task::Poll<bool> {
+        std::task::Poll::Ready(true)
     }
 
+    /// Adapters that identify individual calls must reserve each one once.
+    /// The default relies on a main session ID checked by `review_call_current`.
     fn claim_review_call(
         &mut self,
         _evidence: &str,
@@ -823,6 +825,14 @@ pub trait Harness {
 
     /// Seeds previously recorded tool call IDs for redaction after restart.
     fn remember_tool_ids(&mut self, thread_id: &str, ids: Vec<String>);
+
+    fn needs_turn_references(&self) -> bool {
+        false
+    }
+
+    /// Restores opaque turn references. Missing history cannot prove freshness.
+    fn remember_turn_references(&mut self, _references: Option<Vec<String>>) {}
+
     /// Seeds previously recorded subagent session IDs for redaction after restart.
     fn remember_subagent_ids(&mut self, thread_id: &str, ids: Vec<String>);
 }

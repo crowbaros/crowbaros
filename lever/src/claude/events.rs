@@ -23,7 +23,16 @@ impl ClaudeHarness {
                 }
                 self.handle_assistant_message(&value, events);
             }
-            "user" => self.handle_user_message(&value, events),
+            "user" => {
+                for block in value["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "tool_result"
+                        && let Some(id) = block["tool_use_id"].as_str()
+                    {
+                        self.caller.finish(id);
+                    }
+                }
+                self.handle_user_message(&value, events);
+            }
             "system" => self.handle_system_message(&value, events),
             "command_lifecycle" => self.handle_command_lifecycle(&value, events),
             "result" => self.handle_result_message(&value, events),
@@ -367,7 +376,18 @@ impl ClaudeHarness {
             return;
         };
         if req["subtype"] == "hook_callback" && self.options.review.is_none() {
+            let had_prompt = self.caller.reference().is_some();
             let response = self.caller.callback(req);
+            if !had_prompt
+                && let Some(reference) = self.caller.reference()
+                && let Some((turn, thread_id)) = &self.active_turn
+            {
+                events.push(HarnessEvent::TurnBound {
+                    thread_id: thread_id.clone(),
+                    turn: *turn,
+                    reference: reference.into(),
+                });
+            }
             self.send_json(&json!({"type":"control_response","response":{
                 "subtype":"success","request_id":request_id,"response":response
             }}));
@@ -827,7 +847,6 @@ impl ClaudeHarness {
             let Some(call_id) = block.get("tool_use_id").and_then(Value::as_str) else {
                 continue;
             };
-            self.caller.finish(call_id);
             let is_error = block.get("is_error").and_then(Value::as_bool).unwrap_or(false);
             if let Some((plan_path, content)) = self.pending_plan_writes.remove(call_id)
                 && !is_error
@@ -1120,6 +1139,9 @@ impl ClaudeHarness {
     }
 
     fn handle_result_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
+        if value["origin"]["kind"] == "task-notification" {
+            return;
+        }
         let errors: Vec<String> = value
             .get("errors")
             .and_then(Value::as_array)

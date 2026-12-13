@@ -100,7 +100,7 @@ child can do in a project with its own configuration.
 
 [#1051](https://github.com/crowbaros/crowbaros/issues/1051) · **Needs** [C2](lever-plan.md#the-first-council) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
-[Claude Code caller checks](lever-claude-caller-2026-12-13.md) · [Steers and permissions](lever-claude-steer-2026-12-13.md)
+[Claude Code caller checks](lever-claude-caller-2026-12-13.md) · [Steers and permissions](lever-claude-steer-2026-12-13.md) · [Stop and resume](lever-claude-resume-2026-12-13.md)
 
 Expose delegation from a Claude Code parent only when Lever can distinguish
 the main session from its native tasks on every call. Preserve the existing

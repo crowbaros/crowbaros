@@ -417,7 +417,7 @@ impl Service {
                 total_bytes,
             } => self.handle_terminal_text(&scope, &text, truncated, total_bytes),
             ClientRequest::Notified { app } => self.handle_notified(&app, log),
-            ClientRequest::McpListTools { auth } => self.handle_mcp_list_tools(&auth),
+            ClientRequest::McpListTools { auth } => self.handle_mcp_list_tools(peer_id, auth),
             ClientRequest::McpCall {
                 auth,
                 session,
