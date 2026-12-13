@@ -947,8 +947,9 @@ The shell, window frames and participating apps follow a
 Terminals and GTK apps wait for a save and may need reopening. A lock,
 dismissal or expiry brings back the latest saved desktop. If a preview
 does not reach the desktop within ten seconds of the launcher reply,
-the switcher releases it so you can try again. A warning about an app
-that needs attention stays visible when the save arrives. When the
+the switcher releases it so you can try again. If a preview fails while
+you are on its wallpaper row, focus returns to the theme. A warning about
+an app that needs attention stays visible when the save arrives. When the
 saved design matches the catalog, choosing one of its wallpapers
 changes only the picture. A pinned picture stays visible across themes.
 **Follow theme wallpaper** checks the saved revision, design ID and

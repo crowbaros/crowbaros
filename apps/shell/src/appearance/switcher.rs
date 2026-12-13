@@ -75,11 +75,16 @@ impl Live {
         let timeout = cx.spawn(async move |view, cx| {
             cx.background_executor().timer(wait).await;
             let _ = view.update(cx, |this, cx| {
+                let displayed = this.displayed(cx).is_some();
                 if let Some(live) = &mut this.live
                     && live.owner.info().sequence == sequence
                     && matches!(live.visibility, Visibility::Waiting { .. })
                 {
-                    live.visibility = Visibility::Ended;
+                    live.visibility = if displayed {
+                        Visibility::Shown
+                    } else {
+                        Visibility::Ended
+                    };
                     cx.notify();
                 }
             });
@@ -130,6 +135,7 @@ pub(crate) struct ThemeSwitcher {
     browser: Browser,
     input: Entity<TextInput>,
     controls: FocusPool<SwitcherControl>,
+    wallpaper_row: FocusHandle,
     pictures: Pictures,
     pending: Option<Pending>,
     live: Option<Live>,
@@ -258,6 +264,10 @@ impl ThemeSwitcher {
                 }
                 self.message = Some("Preview ended. Choose a theme to try it again.".into());
             }
+        }
+        if self.backgrounds().is_empty() && self.wallpaper_row.contains_focused(w, cx) {
+            self.browser.wallpapers = false;
+            self.focus_cursor(w, cx);
         }
     }
 
@@ -467,6 +477,7 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
                     browser,
                     input,
                     controls: FocusPool::new(),
+                    wallpaper_row: cx.focus_handle(),
                     pictures: Pictures::default(),
                     pending: None,
                     live: None,

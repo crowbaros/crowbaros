@@ -358,6 +358,7 @@ impl ThemeSwitcher {
         {
             let mut strip = row()
                 .id("theme-backgrounds")
+                .track_focus(&self.wallpaper_row)
                 .role(Role::RadioGroup)
                 .aria_label("Wallpapers")
                 .justify_center()

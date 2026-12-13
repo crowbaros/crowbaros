@@ -15,6 +15,14 @@ use std::{
     time::Duration,
 };
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reply {
+    Ready,
+    Warning,
+    Refuse,
+    Unavailable,
+}
+
 struct Switcher {
     model: Entity<Model>,
     window: VisualTestContext,
@@ -26,10 +34,10 @@ struct Switcher {
 
 impl Switcher {
     fn open(pinned: bool, cx: &mut TestAppContext) -> Self {
-        Self::fixture(pinned, false, cx)
+        Self::fixture(pinned, Reply::Ready, cx)
     }
 
-    fn fixture(pinned: bool, warning: bool, cx: &mut TestAppContext) -> Self {
+    fn fixture(pinned: bool, scenario: Reply, cx: &mut TestAppContext) -> Self {
         let home = tempfile::tempdir().unwrap();
         let path = home.path().join("switcher.sock");
         let service = UnixListener::bind(&path).unwrap();
@@ -56,7 +64,7 @@ impl Switcher {
             let mut revision = 3;
             let report = appearance::AppReport {
                 revision: 4,
-                foot: if warning {
+                foot: if scenario == Reply::Warning {
                     appearance::AppStatus::WriteFailed
                 } else {
                     appearance::AppStatus::Unchanged
@@ -76,6 +84,8 @@ impl Switcher {
                 received.lock().unwrap().push(request.clone());
                 let command = &request["command"];
                 let reply = match request["op"].as_str().unwrap() {
+                    "browse_themes" if scenario == Reply::Unavailable => json!({"ok":false,"error":"No catalog"}),
+                    "theme_trial" if scenario == Reply::Refuse => json!({"ok":false,"error":"Preview refused"}),
                     "browse_themes" => json!({"ok":true,"revision":revision,"choices":choices}),
                     "theme_thumbnail" => json!({
                         "ok":true,"design":request["design"],"background":request["background"],
@@ -717,7 +727,7 @@ fn keep_and_follow_preserve_the_app_warning_when_the_saved_revision_arrives(cx: 
     use gpui::Role;
     let warning = "Foot settings could not be written. Run crowbar appearance sync to retry.";
     for pinned in [false, true] {
-        let mut ui = Switcher::fixture(pinned, true, cx);
+        let mut ui = Switcher::fixture(pinned, Reply::Warning, cx);
         if pinned {
             ui.keys("down enter");
             assert_eq!(ui.calls("follow_theme_wallpaper").len(), 1);
@@ -802,5 +812,88 @@ fn the_display_deadline_follows_the_current_request_and_stops_once_seen(cx: &mut
     assert_eq!(requests.len(), 3);
     assert_eq!(requests[2]["action"], "apply");
     assert_eq!(requests[2]["trial_id"], format!("{:032x}", 2));
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn a_refused_preview_keeps_the_theme_keyboard_reachable_when_its_wallpaper_row_disappears(cx: &mut TestAppContext) {
+    for reply in [Reply::Refuse, Reply::Unavailable] {
+        let mut ui = Switcher::fixture(false, reply, cx);
+        ui.window.simulate_keystrokes("right down");
+        ui.window.run_until_parked();
+        let focus = |ui: &mut Switcher| {
+            let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+            let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+            report.controls.into_iter().find(|c| c.id == tree.focus).map(|c| c.name)
+        };
+        assert!(focus(&mut ui).is_some_and(|name| name.starts_with("Wallpaper:")));
+        ui.window.executor().advance_clock(Duration::from_millis(100));
+        ui.window.run_until_parked();
+        assert_eq!(ui.trials().len(), usize::from(reply == Reply::Refuse));
+        let report = crowbar_ui::assert_window_tree(&mut ui.window);
+        assert!(report.find(gpui::Role::RadioGroup, "Wallpapers").is_none());
+        assert!(report.find(gpui::Role::Button, "Keep").unwrap().disabled);
+        assert!(focus(&mut ui).is_some_and(|name| name.contains("Nullkeel Light")));
+        ui.keys("escape");
+        assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+    }
+}
+
+#[gpui::test]
+fn a_refused_preview_respects_focus_moved_to_search(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    for reply in [Reply::Refuse, Reply::Unavailable] {
+        let mut ui = Switcher::fixture(false, reply, cx);
+        ui.keys("right down ctrl-f");
+        ui.window.update(|w, cx| {
+            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+            assert!(view.read(cx).input.focus_handle(cx).is_focused(w));
+        });
+        ui.keys("escape");
+        assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+    }
+}
+
+#[gpui::test]
+fn held_space_and_shifted_arrows_do_not_start_search_or_move_a_tile(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    let mut space = gpui::Keystroke::parse("space").unwrap();
+    space.key_char = Some(" ".into());
+    ui.window.simulate_event(gpui::KeyDownEvent {
+        keystroke: space,
+        is_held: true,
+        prefer_character_input: false,
+    });
+    for key in ["shift-left", "shift-right", "shift-down", "down shift-up"] {
+        ui.keys(key);
+        ui.window.update(|w, cx| {
+            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+            let state = view.read(cx);
+            assert_eq!(state.browser.query, "");
+            assert_eq!(state.browser.wallpapers, key == "down shift-up");
+            assert_eq!(state.browser.index(), Some(0));
+        });
+        assert!(ui.trials().is_empty());
+    }
+}
+
+#[gpui::test]
+fn the_display_deadline_accepts_a_matching_desktop_before_the_next_draw(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.window.update(|_, cx| {
+        ui.model.update(cx, |m, _| {
+            m.trial_sequence = Some(1);
+            m.themes.as_mut().unwrap().active = crowbar_theme::ActiveTheme::from_theme(nullkeel_light(), false, None);
+        });
+    });
+    ui.window.executor().advance_clock(Duration::from_secs(11));
+    ui.window.run_until_parked();
+    ui.window.update(|_, cx| cx.refresh_windows());
+    ui.window.run_until_parked();
+    ui.keys("enter");
+    let commands = ui.trials();
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[1]["action"], "apply");
     ui.assert_disconnected();
 }
