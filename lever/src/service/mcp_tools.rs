@@ -16,7 +16,7 @@ use crate::project;
 use crate::store::ThreadMeta;
 use crate::sys;
 use crowbar_protocol::lever::{DirEntry, DirListing, ErrorCode, Reply as WireReply};
-pub(super) use reviews::{ReviewCaller, review_reply, stale_review_caller};
+pub(super) use reviews::{review_reply, stale_review_caller};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, HashMap};
 use std::path::{Path, PathBuf};

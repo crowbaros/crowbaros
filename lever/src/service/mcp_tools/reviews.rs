@@ -1,3 +1,4 @@
+use super::super::decode::ReviewCaller;
 use super::super::turns::TurnDispatch;
 use super::super::wire::ReplyFrame;
 use super::{HarnessKey, McpCall, RequestOutcome, Service, error_outcome, mcp, mcp_result};
@@ -5,13 +6,6 @@ use crate::log::Log;
 use crate::store::ReviewResult;
 use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewRequest, TaskChild};
 use serde::Serialize;
-
-pub(in super::super) struct ReviewCaller {
-    turn: u64,
-    auth: String,
-    token: String,
-    session: String,
-}
 
 impl ReviewCaller {
     pub(in super::super) fn valid(&self, service: &Service, thread: &str) -> bool {

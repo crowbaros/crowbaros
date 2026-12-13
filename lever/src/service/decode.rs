@@ -40,6 +40,13 @@ pub(super) struct McpCall<'a> {
     pub(super) arguments: &'a Value,
 }
 
+pub(super) struct ReviewCaller {
+    pub(super) turn: u64,
+    pub(super) auth: String,
+    pub(super) token: String,
+    pub(super) session: String,
+}
+
 /// A message for a thread, or one that begins a thread, that passed the
 /// checks Lever makes of a `send` request.
 #[derive(Clone)]

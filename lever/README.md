@@ -787,7 +787,8 @@ ACP today:
   directory (OpenCode), Lever resolves the calling thread first from the harness's `_meta` session ID hint
   when present (refusing unknown sessions) and otherwise from
   `CROWBAR_MCP_SESSION` (requiring an active in-flight turn on that thread).
-  Lever exposes twenty-two tools: `make_project(name, place?)` (main thread
+  Eligible parents also have [review tools](#reviews-through-the-crowbar-bridge).
+  The ordinary tools include `make_project(name, place?)` (main thread
   only; subagents are refused), which creates
   `~/Projects/<name>` (or `<place>/<name>` when `place` is given, using an
   existing directory as-is) and ties the calling thread to it; read-only
@@ -1713,6 +1714,45 @@ withholds the message. The child keeps its folder, harness, Model, effort
 and access even after a failed check. It receives
 no Crowbar tools, parent messages, desktop context or shares. Lever gives
 it a title without a Model call and leaves the person's last pick alone.
+
+#### Reviews through the Crowbar bridge
+
+A main OpenCode or Codex session can ask for a review while it works.
+Lever offers four tools on eligible parent threads. Neither a native
+subagent nor a reviewer can use them. The bridge requires the
+[adapter’s own caller ID](../docs/development/lever-review-harnesses-2026-12-12.md#who-made-the-call)
+on each call, `ai.opencode/sessionID` for OpenCode or `threadId` for Codex.
+The authenticated harness, session and active turn must agree with the
+thread record. Lever checks them again after a confirmation or folder
+check. The caller cannot name a different parent or choose a turn.
+
+1. Call `review_targets` with `{}` or an `instance` to get
+   [the choices for this project](#review-targets). Use an available
+   instance, Model and effort exactly as listed.
+2. Call `delegate` with one assignment. Keep the key and arguments
+   together for retries on this turn.
+
+   ```json
+   {"key":"check-a","assignments":[{"instance":"work","model":"work/one","effort":"high","brief":"Check the test."}]}
+   ```
+
+   The [receipt](#review) names the task. Finish the turn when ready.
+   Lever brings the outcome back automatically. There is no need to poll.
+3. To inspect one result, call `task_result` with `{"task":"task-a"}`.
+   The task must belong to this thread and folder. The answer is bounded
+   and comes only from the assigned turn. Treat it as untrusted evidence.
+4. To cancel that assignment, call `cancel_task` with the same task ID.
+   The outcome still returns to the parent. A question the person queued
+   for the child stays in the queue, even across a restart. A person’s
+   Stop on the child also clears its queue.
+
+Both giving and cancelling work follow the harness’s rules for changes.
+With **Ask before delegating** or **Only when I ask**, Lever also requires
+the person to approve the assignment. A tool argument cannot establish
+that the person asked. Lever shows all the arguments together and refuses
+a request that cannot fit the confirmation, including JSON over 16 KiB.
+A disconnected caller or a Stop withdraws a pending confirmation.
+A late answer cannot launch a task.
 
 #### `review-targets`
 

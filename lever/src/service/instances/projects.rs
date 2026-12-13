@@ -1,5 +1,4 @@
-use super::super::decode::SendRequest;
-use super::super::mcp_tools::ReviewCaller;
+use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crowbar_protocol::lever::{ErrorCode, ProjectDelegation, ReviewRequest};

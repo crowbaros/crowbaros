@@ -1,6 +1,6 @@
 use super::Service;
+use super::decode::ReviewCaller;
 use super::instances::{ProjectCheck, ReviewFolders};
-use super::mcp_tools::ReviewCaller;
 use super::wire::{RequestOutcome, error_outcome};
 use crate::factory;
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
