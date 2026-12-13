@@ -273,7 +273,7 @@ impl AppearanceState {
         if self.in_flight() {
             return false;
         }
-        if self.catalog_draft.take().is_some() {
+        if self.catalog_draft.take().is_some() || self.draft.theme != theme {
             self.selection.wallpaper = false;
             self.draft.wallpaper = self.baseline().wallpaper;
         }
@@ -1020,6 +1020,47 @@ mod tests {
         assert_eq!(state.selected_picture(), Some("nightwatch.png"));
         save_and_reload(&mut state);
         assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+    }
+
+    #[test]
+    fn follow_is_unavailable_if_a_pinned_store_becomes_unreadable() {
+        let fx = TempAppearance::new("unreadable-pinned-store");
+        let (base, _) = appearance::load_for_edit(&fx.paths).unwrap();
+        appearance::set_personal_wallpaper(&fx.paths, &base, 1, 1, &[5; 4]).unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.photo_lock());
+        fs::write(fx.paths.theme_store().active_path(), b"invalid").unwrap();
+        let paths = state.begin_reload().unwrap();
+        assert!(state.finish_reload(AppearanceState::load(paths)));
+        assert!(state.load_error);
+        assert!(state.wallpaper_status().is_none());
+        assert!(!state.photo_lock());
+        assert!(!state.can_change_picture());
+    }
+
+    #[test]
+    fn browsing_another_preset_does_not_save_its_remembered_picture_to_the_original() {
+        let fx = TempAppearance::new("browse-presets");
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        assert!(state.select_wallpaper(Wallpaper::QuietSignal));
+        save_and_reload(&mut state);
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-dark")));
+        assert!(state.select_wallpaper(Wallpaper::Nightwatch));
+        save_and_reload(&mut state);
+        let baseline = state.latest_revision().unwrap().choice().revision();
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        assert_eq!(state.selected_picture(), Some("quiet-signal.png"));
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-dark")));
+        assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+        assert!(!state.has_unsaved_edits());
+        assert!(!state.can_save());
+        assert!(state.toggle_reduced_motion());
+        save_and_reload(&mut state);
+        assert_eq!(state.latest_revision().unwrap().choice().revision(), baseline + 1);
+        assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        assert_eq!(state.selected_picture(), Some("quiet-signal.png"));
     }
 
     #[test]

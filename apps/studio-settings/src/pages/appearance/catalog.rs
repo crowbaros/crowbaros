@@ -69,8 +69,8 @@ impl AppearanceState {
     }
 
     pub(super) fn photo_lock(&self) -> bool {
-        self.latest_revision()
-            .is_some_and(|revision| revision.choice().wallpaper_pinned())
+        self.wallpaper_status()
+            .is_some_and(crowbar_theme::wallpaper::Status::pinned)
     }
 
     pub(super) fn can_reset(&self) -> bool {
