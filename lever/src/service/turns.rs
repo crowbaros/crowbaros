@@ -287,6 +287,7 @@ pub(super) struct TurnTracker {
     /// next message: a turn the harness begins on one is stopped as it
     /// begins, as what reports to it was.
     held_stops: HashSet<String>,
+    task_parents: HashMap<String, crowbar_protocol::lever::TaskParent>,
     /// The harness session IDs of the subagents heard of per thread since that
     /// thread's harness last started.
     harness_children: HashMap<String, HashSet<String>>,
@@ -641,6 +642,22 @@ impl TurnTracker {
 
     pub(super) fn lift_held_stop(&mut self, thread_id: &str) -> bool {
         self.held_stops.remove(thread_id)
+    }
+
+    pub(super) fn remember_parent(&mut self, child: &str, parent: Option<crowbar_protocol::lever::TaskParent>) {
+        if let Some(parent) = parent {
+            self.task_parents.insert(child.to_owned(), parent);
+        } else {
+            self.task_parents.remove(child);
+        }
+    }
+
+    pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
+        self.task_parents
+            .iter()
+            .filter(|(_, p)| p.thread == thread && turn.is_none_or(|n| p.turn == n))
+            .map(|(child, _)| child.clone())
+            .collect()
     }
 
     /// Whether a thread has active work on its current harness session that

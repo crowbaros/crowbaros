@@ -46,6 +46,21 @@ fn task_event(thread: String, task: TaskSummary) -> Broadcast {
 }
 
 impl<'a> Recorded<'a> {
+    pub(super) fn attached_children(&self, thread: &str, turn: Option<u64>) -> Result<Vec<String>, String> {
+        self.store.attached_children(thread, turn)
+    }
+
+    pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
+        self.turns.known_children(thread, turn)
+    }
+
+    pub(super) fn is_active_child(&self, thread: &str) -> Result<bool, String> {
+        Ok(self
+            .store
+            .task_for_child(thread)?
+            .is_some_and(|(_, t)| t.state.is_active()))
+    }
+
     pub(super) fn task_pending(&self, thread: &str) -> bool {
         self.journal.task_pending(thread)
     }
@@ -489,11 +504,17 @@ impl<'a> Recorder<'a> {
         attachments: crate::store::TurnAttachments<'_>,
         now: i64,
     ) -> Result<u64, String> {
+        if new_thread.is_none() {
+            self.turns
+                .remember_parent(thread_id, self.store.task_parent(thread_id)?);
+        }
         self.store
             .begin_turn_with_attachments(thread_id, new_thread, message, mode, attachments, now)
     }
 
     pub(super) fn wait_turn_begun(&mut self, wait: &WaitRecord, message: &str, now: i64) -> Result<u64, String> {
+        self.turns
+            .remember_parent(&wait.thread_id, self.store.task_parent(&wait.thread_id)?);
         self.store.begin_wait_turn(wait, message, now)
     }
 
@@ -679,6 +700,7 @@ impl<'a> Recorder<'a> {
     pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Option<Broadcast>, String> {
         let assignment = self.store.task_for_child(thread_id)?;
         self.store.delete_thread(thread_id, unix_now())?;
+        self.turns.remember_parent(thread_id, None);
         self.turns.forget_subagent_thread(thread_id);
         self.turns.lift_held_stop(thread_id);
         self.turns.drain_done(thread_id);
