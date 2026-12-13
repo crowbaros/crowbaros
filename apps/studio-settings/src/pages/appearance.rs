@@ -6,6 +6,7 @@ mod desktop;
 mod gallery;
 mod inspector;
 mod pictures;
+mod wallpaper;
 
 use crate::Settings;
 use crate::pages::common::{tab_focus, toggled};
@@ -84,12 +85,18 @@ impl PendingSave {
             appearance::save_checked(&self.paths, &self.draft, &self.expected, self.selection, &NoAnimations)
         }
         .map_err(|e| e.to_string())?;
-        Ok(SavedAppearance {
+        Ok(saved.into())
+    }
+}
+
+impl From<appearance::SaveResult> for SavedAppearance {
+    fn from(saved: appearance::SaveResult) -> Self {
+        Self {
             live_theme: theme::LiveTheme::from_active(saved.active_theme, Some(&saved.revision)),
             revision: saved.revision,
             theme_sync_warning: saved.theme_sync_warning,
             restart_notice: saved.applications.and_then(appearance::AppReport::restart_notice),
-        })
+        }
     }
 }
 
@@ -508,6 +515,7 @@ pub(crate) struct AppearancePage {
     gallery: gallery::Gallery,
     inspector: inspector::Inspector,
     pictures: pictures::Pictures,
+    wallpaper: wallpaper::Controls,
     pub(crate) scroll: gpui::ScrollHandle,
     studio_handle: FocusHandle,
     reduced_motion_handle: FocusHandle,
@@ -541,6 +549,7 @@ impl AppearancePage {
             gallery: gallery::Gallery::new(window, cx),
             inspector: inspector::Inspector::new(start_app, cx),
             pictures: pictures::Pictures::default(),
+            wallpaper: wallpaper::Controls::new(cx),
             scroll: gpui::ScrollHandle::new(),
             studio_handle: tab_focus(cx),
             reduced_motion_handle: tab_focus(cx),

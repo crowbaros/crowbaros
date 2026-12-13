@@ -47,11 +47,18 @@ a search with no results. Filtering leaves your draft alone.
 
 Browse six themes or three wallpapers at a time with **Previous** and
 **Next**. Turning the page leaves the draft alone. Choose a theme to try
-its colors in Settings. Select one of its wallpapers to replace the
-current picture. A personal picture stays in place until you explicitly
-choose a wallpaper. Studio Mode covers the colors and pictures with a
-neutral preview. The names and selection marks stay visible. Turn it off
-to see the underlying choice again.
+its colors in Settings. Choose a wallpaper to remember it for that
+design when you save. Studio Mode covers the colors and pictures with
+a neutral preview. The names and selection marks stay visible. Turn it
+off to see the underlying choice again.
+
+The Wallpapers section shows the saved source and pin, just as in Files
+and Viewer. **Pin a picture…** opens the file chooser. Choosing a
+picture immediately saves a private copy of its pixels. **Follow theme
+wallpaper** releases the pin and restores the theme's last background.
+Save or undo any draft before either action. While pinned, you can
+browse wallpaper cards without changing the photo. Missing pictures,
+unreadable files and a newer selection leave the saved choice alone.
 
 **Inspect** shows the variant, source and ID, the wallpaper choice and
 whether you edited either global switch. From a switch or a wallpaper,
@@ -116,6 +123,8 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Ctrl+I | Show or hide the theme details |
 | Alt+R | Reset the selected theme within the draft |
 | Ctrl+Shift+E | Open Theme Studio and keep the current draft |
+| Ctrl+Shift+W | Choose a personal picture to pin across themes |
+| Ctrl+Alt+W | Follow the theme wallpaper again |
 | Enter / Space | Activate the focused control |
 | Left / Right | Try the previous or next design or wallpaper, wrapping at either end |
 | Home / End | Try the first or last choice in the focused group |
@@ -182,9 +191,7 @@ state, and bounds (with passphrases keeping their text out of the tree even when
 and verified by `crowbar_ui::assert_window_tree` (`src/tree_tests.rs`, #542).
 IME, third-party themes, and the production Settings API require separate
 qualification. The shell follows saved preferences, including Studio Mode.
-Viewer can set a personal picture. Explicitly selecting a wallpaper in
-Settings and saving replaces that picture, even when you choose the same
-wallpaper as before.
+An unverified picture stays pinned until you explicitly release it.
 
 Owned source is MIT ([`LICENSE`](LICENSE)). The app draws with the Manrope
 and IBM Plex Mono faces `crowbar-ui` embeds, which keep their OFL notices in

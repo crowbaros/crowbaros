@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceState, Theme, Wallpaper, appearance};
+use super::{AppearanceState, Theme, Wallpaper};
 use crowbar_theme::Theme as Design;
 
 #[derive(Clone)]
@@ -70,8 +70,7 @@ impl AppearanceState {
 
     pub(super) fn photo_lock(&self) -> bool {
         self.latest_revision()
-            .and_then(|revision| revision.choice().wallpaper_info())
-            .is_some_and(|info| info.origin != appearance::WallpaperOrigin::Bundled)
+            .is_some_and(|revision| revision.choice().wallpaper_pinned())
     }
 
     pub(super) fn can_reset(&self) -> bool {
@@ -190,7 +189,16 @@ impl AppearanceState {
     }
 
     pub(super) fn choose_picture(&mut self, index: usize, digest: Option<[u8; 32]>) -> bool {
-        if self.in_flight() {
+        if self.in_flight() || self.load_error {
+            return false;
+        }
+        if self.photo_lock() {
+            self.status = if self.has_unsaved_edits() {
+                "Save or undo your draft, then choose Follow theme wallpaper."
+            } else {
+                "Choose Follow theme wallpaper to release the pinned picture first."
+            }
+            .into();
             return false;
         }
         let Some(theme) = self.chosen_design().cloned() else {

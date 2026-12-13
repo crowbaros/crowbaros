@@ -546,6 +546,14 @@ const COVERED_SURFACES: &[ParityRule] = &[
         actions: &["WallpaperPin", "WallpaperFollow"],
         required_calls: &[
             (
+                "apps/studio-settings/src/pages/appearance/wallpaper.rs",
+                &[
+                    "crowbar_actions::appearance::load_wallpaper_for_edit",
+                    "crowbar_actions::appearance::pin_wallpaper",
+                    "crowbar_actions::appearance::follow_theme_wallpaper",
+                ],
+            ),
+            (
                 "apps/files/src/controller/wallpaper.rs",
                 &[
                     "crowbar_actions::appearance::load_wallpaper_for_edit",
