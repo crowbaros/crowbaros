@@ -16458,6 +16458,15 @@ fn attached_work_can_be_stopped_when_the_parent_link_cannot_be_read() {
     handle.take_calls();
     db.execute_batch("UPDATE task_groups SET delivery='ready'; ALTER TABLE tasks RENAME TO offline_tasks;")
         .unwrap();
+    let earlier = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"stop","thread":"parent","turn":1}),
+        &mut log,
+    );
+    assert_eq!(earlier.reply.unwrap()["code"], "storage-error");
+    assert!(task_cancellations(&handle).is_empty());
     let stop = svc.handle_request(1, true, false, &json!({"op":"stop","thread":"parent"}), &mut log);
     assert_eq!(task_cancellations(&handle), ["s-review"]);
     assert_eq!(stop.reply.unwrap()["code"], "storage-error");
@@ -16551,6 +16560,42 @@ fn attached_work_holds_a_wait_through_a_failed_write_and_restart() {
     notify(&mut svc, &mut log, "Editor");
     svc.on_wake(&mut log);
     assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+    assert_eq!(handle.spawns(), 0);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn attached_work_keeps_a_saved_stop_when_lever_exits_before_it_can_drop_the_queue() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+    let queued = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"send","thread":child,"text":"Do not run"}),
+        &mut log,
+    );
+    assert_eq!(queued.reply.unwrap()["reply"], "queued");
+    db.execute_batch(
+        "CREATE TRIGGER refuse_drop BEFORE UPDATE OF state ON queued WHEN NEW.state='dropped'
+        BEGIN SELECT RAISE(ABORT, 'full'); END;",
+    )
+    .unwrap();
+    handle.take_calls();
+    let stop = svc.handle_request(1, true, false, &json!({"op":"stop","thread":"parent"}), &mut log);
+    assert_eq!(stop.reply.unwrap()["code"], "storage-error");
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    drop(svc);
+    db.execute_batch("DROP TRIGGER refuse_drop").unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "stopped");
+    assert_eq!(
+        db.query_row("SELECT state FROM queued WHERE thread_id=?1", [&child], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "dropped"
+    );
+    svc.on_wake(&mut log);
     assert_eq!(handle.spawns(), 0);
     svc.shutdown(&mut log).unwrap();
 }
