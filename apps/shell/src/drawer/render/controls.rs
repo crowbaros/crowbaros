@@ -167,8 +167,12 @@ pub(super) struct ToggleSpec {
 }
 
 impl AgentSurface {
+    pub(super) fn control(&self, id: String, in_thread: bool) -> impl IntoElement {
+        tracked(&self.frame, id, in_thread)
+    }
+
     pub(super) fn thread_control(&self, id: String) -> impl IntoElement {
-        tracked(&self.frame, id, true)
+        self.control(id, true)
     }
 
     pub(super) fn button(

@@ -120,6 +120,7 @@ impl Asks {
             .all(|q| Self::resolved_question_answer(q, pq.drafts.get(&q.id)).is_some());
         let dismissible = req.answers.iter().any(|a| a.answer == "no");
         Some(PendingQuestionSnapshot {
+            thread: pq.thread.clone(),
             request_id: req.id.clone(),
             question_index: idx,
             question_count: req.questions.len(),

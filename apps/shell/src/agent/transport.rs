@@ -451,20 +451,11 @@ pub(super) fn start_with_stream_clone(
                                             save_active_thread(state_path.as_deref(), None);
                                         }
                                     }
-                                    AgentEvent::Recovered(r) => {
+                                    AgentEvent::Recovered(r) | AgentEvent::Resumed(r) => {
                                         let Ok(active) = active_thread.lock() else {
                                             continue;
                                         };
                                         if active.as_deref() != Some(r.thread.as_str()) {
-                                            continue;
-                                        }
-                                        skipped_resume = None;
-                                    }
-                                    AgentEvent::Resumed(r) => {
-                                        if active_thread
-                                            .lock()
-                                            .is_ok_and(|active| active.as_deref() != Some(&r.thread))
-                                        {
                                             continue;
                                         }
                                         skipped_resume = None;

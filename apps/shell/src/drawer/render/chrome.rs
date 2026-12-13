@@ -1418,6 +1418,8 @@ impl AgentSurface {
                 } else {
                     pq.can_advance
                 };
+            let prev_thread = pq.thread.clone();
+            let next_thread = pq.thread.clone();
             let req_prev = pq.request_id.clone();
             let req_next = pq.request_id.clone();
             let mut actions = div().flex_none().flex().items_center().gap(px(6.));
@@ -1441,6 +1443,9 @@ impl AgentSurface {
                         .child("Previous")
                         .when(!pq.sending && self.reachable, |b| {
                             b.on_click(cx.listener(move |this, _, w, cx| {
+                                if !this.answering_thread(&prev_thread, cx) {
+                                    return;
+                                }
                                 this.question_advance_task = None;
                                 this.dispatch_intent(
                                     AgentIntent::QuestionPrevious {
@@ -1476,6 +1481,9 @@ impl AgentSurface {
                     .child(primary_label)
                     .when(ready, |b| {
                         b.on_click(cx.listener(move |this, _, w, cx| {
+                            if !this.answering_thread(&next_thread, cx) {
+                                return;
+                            }
                             this.question_advance_task = None;
                             this.dispatch_intent(
                                 AgentIntent::QuestionAdvance {

@@ -544,6 +544,7 @@ pub(crate) struct PendingQuestionDraft {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct PendingQuestionSnapshot {
+    pub(crate) thread: String,
     pub(crate) request_id: String,
     pub(crate) question_index: usize,
     pub(crate) question_count: usize,

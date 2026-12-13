@@ -177,6 +177,7 @@ impl AgentSurface {
                         }
                     })),
             )
+            .children(self.waiting_reviews(&controller.state, parent.thread(), p, cx))
             .child(
                 div()
                     .id("review-parent")

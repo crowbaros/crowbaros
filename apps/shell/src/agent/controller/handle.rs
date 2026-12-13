@@ -28,7 +28,8 @@ impl AgentController {
 
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
-        if matches!(&event, AgentEvent::Recovered(record) if self.state.thread() != Some(&record.thread)) {
+        if matches!(&event, AgentEvent::Resumed(record) | AgentEvent::Recovered(record) if self.state.thread() != Some(&record.thread))
+        {
             return Vec::new();
         }
         self.composer.keep_removed_quotes_in_front(&self.state);

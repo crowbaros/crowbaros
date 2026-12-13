@@ -525,19 +525,25 @@ impl AgentSurface {
         cx.notify();
     }
 
+    fn answering_thread(&self, thread: &str, cx: &App) -> bool {
+        let state = self.model.read(cx).agent.state();
+        state.connected() && !state.list_view() && state.thread() == Some(thread)
+    }
+
     pub(crate) fn schedule_question_auto_advance(
         &mut self,
         request_id: String,
         question_id: String,
         cx: &mut Context<Self>,
     ) {
-        let owner = self.model.read(cx).agent.state().thread().map(str::to_owned);
+        let Some(owner) = self.model.read(cx).agent.state().thread().map(str::to_owned) else {
+            return;
+        };
         self.question_advance_task = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(180)).await;
             let _ = this.update(cx, |this, cx| {
                 let agent = &this.model.read(cx).agent;
-                let matches = owner.is_some()
-                    && agent.state().thread() == owner.as_deref()
+                let matches = this.answering_thread(&owner, cx)
                     && agent.pending_question().is_some_and(|pq| {
                         pq.request_id == request_id
                             && pq.active_question.id == question_id

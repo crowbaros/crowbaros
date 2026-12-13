@@ -3801,6 +3801,7 @@ fn the_threads_root_allowance_control_acts_on_the_thread_in_front() {
     let mut ctrl = connected_controller();
     assert!(ctrl.handle_intent(AgentIntent::SwitchRootAllowance(true)).is_empty());
 
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
         parent: None,
         earlier_tasks: Vec::new(),
@@ -8167,6 +8168,7 @@ fn stop_reaches_attached_work_without_making_an_idle_parent_busy() {
             |cmd| matches!(cmd,AgentCommand::Stop{thread,turn} if thread=="parent" && *turn==expected)
         ));
     };
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
     ctrl.handle_event(resumed(false, earlier.clone()));
     assert!(!ctrl.state().working());
     stop(&mut ctrl, None);
@@ -8290,6 +8292,8 @@ fn only_the_open_reviews_parent_is_shown_and_the_live_records_stay_separate() {
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("second".into())));
     ctrl.handle_event(waiting_review("second"));
     ctrl.handle_intent(AgentIntent::DraftChanged("For the second".into()));
+    ctrl.handle_event(waiting_review("first"));
+    assert_eq!(ctrl.state().thread(), Some("second"));
     ctrl.handle_event(review_parent_reply("first", "parent"));
     ctrl.handle_event(review_parent_reply("second", "elsewhere"));
     assert!(ctrl.render_snapshot().review_parent.is_none());

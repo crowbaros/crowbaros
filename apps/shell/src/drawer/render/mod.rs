@@ -399,9 +399,16 @@ impl Render for AgentSurface {
                     .text_ellipsis()
                     .child(format!("From {title} · Turn {}", parent.turn));
                 body = body.child(
-                    self.task_link(format!("parent:{}", parent.task), &parent.thread, state, label, p, cx)
-                        .rounded(px(style::RADIUS_M))
-                        .aria_label(format!("Back to {title} · Turn {}", parent.turn)),
+                    self.task_link(
+                        reviews::ReviewLink::Parent(&parent.task),
+                        &parent.thread,
+                        state,
+                        label,
+                        p,
+                        cx,
+                    )
+                    .rounded(px(style::RADIUS_M))
+                    .aria_label(format!("Back to {title} · Turn {}", parent.turn)),
                 );
             }
             if let Some(before) = state.earlier_before() {
@@ -633,6 +640,9 @@ impl Render for AgentSurface {
                 window,
                 cx,
             ))
+            .when(in_thread, |main| {
+                main.children(self.waiting_reviews(state, state.thread(), p, cx))
+            })
             .child({
                 let frame = self.frame.clone();
                 div()

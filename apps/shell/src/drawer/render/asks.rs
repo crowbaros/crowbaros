@@ -5,7 +5,7 @@ use crowbar_protocol::lever::{SHARE_KIND_DISPLAY, SHARE_KIND_USE_DISPLAY, SHARE_
 
 #[derive(Clone)]
 enum DockedDismissTarget {
-    Question(String),
+    Question { thread: String, request: String },
     Request(String),
     Share(String),
 }
@@ -520,7 +520,7 @@ impl AgentSurface {
             13.,
         )));
         if let Some((dismiss_id, target, interactive)) =
-            dismiss.filter(|(_, target, _)| matches!(target, DockedDismissTarget::Question(_)))
+            dismiss.filter(|(_, target, _)| matches!(target, DockedDismissTarget::Question { .. }))
         {
             right = right.child(
                 div()
@@ -545,7 +545,14 @@ impl AgentSurface {
                         }
                         this.question_advance_task = None;
                         let intent = match &target {
-                            DockedDismissTarget::Question(id) => AgentIntent::QuestionDismiss { request: id.clone() },
+                            DockedDismissTarget::Question { thread, request } => {
+                                if !this.answering_thread(thread, cx) {
+                                    return;
+                                }
+                                AgentIntent::QuestionDismiss {
+                                    request: request.clone(),
+                                }
+                            }
                             DockedDismissTarget::Request(id) => AgentIntent::AnswerRequest {
                                 request: id.clone(),
                                 answer: "no".into(),
@@ -939,7 +946,10 @@ impl AgentSurface {
         let dismiss = pq.dismissible.then(|| {
             (
                 format!("pending-question-dismiss:{}", pq.request_id),
-                DockedDismissTarget::Question(pq.request_id.clone()),
+                DockedDismissTarget::Question {
+                    thread: pq.thread.clone(),
+                    request: pq.request_id.clone(),
+                },
                 interactive,
             )
         });
@@ -1004,6 +1014,7 @@ impl AgentSurface {
             let mut opts_col = div().w_full().flex().flex_col().gap(px(2.));
             for (opt_idx, opt) in q.options.iter().enumerate() {
                 let is_selected = pq.selected_options.iter().any(|s| s == &opt.label);
+                let owner = pq.thread.clone();
                 let req_id = pq.request_id.clone();
                 let q_id = q.id.clone();
                 let opt_label = opt.label.clone();
@@ -1102,7 +1113,7 @@ impl AgentSurface {
                 }
 
                 let row_btn = row_btn.on_click(cx.listener(move |this, _, w, cx| {
-                    if !this.reachable {
+                    if !this.answering_thread(&owner, cx) {
                         return;
                     }
                     if multi {
