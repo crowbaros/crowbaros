@@ -6,25 +6,26 @@ use crowbar_protocol::lever::{
     AccessMode, ErrorCode, HarnessInstanceConfig, InstanceState, ProjectDelegation, Reply, Review, ReviewModel,
     ReviewStatus, ReviewTarget, WriteScope,
 };
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-fn project_limits<'a>(rules: &'a [ProjectDelegation], cwd: &str) -> Option<Vec<&'a ProjectDelegation>> {
+fn project_limits<'a>(
+    rules: &'a [ProjectDelegation],
+    cwd: &str,
+    resolved: &[PathBuf],
+) -> Option<Vec<&'a ProjectDelegation>> {
     if rules.is_empty() {
         return Some(Vec::new());
     }
-    let path = Path::new(cwd);
-    if !path.is_absolute() || !path.is_dir() {
+    let (real, targets) = resolved.split_first()?;
+    if targets.len() != rules.len() {
         return None;
     }
-    let real = path.canonicalize().ok()?;
+    let path = Path::new(cwd);
     let mut limits = Vec::new();
-    for rule in rules {
+    for (rule, target) in rules.iter().zip(targets) {
         let folder = Path::new(&rule.folder);
-        if !folder.is_dir() {
-            return None;
-        }
-        let target = folder.canonicalize().ok()?;
-        if path.starts_with(folder) || real.starts_with(folder) || real.starts_with(target) {
+        if path.starts_with(folder) || path.starts_with(target) || real.starts_with(folder) || real.starts_with(target)
+        {
             limits.push(rule);
         }
     }
@@ -53,12 +54,67 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_review_targets(&self, thread: &str, instance: Option<&str>) -> RequestOutcome {
-        let parent = match self.recorded().meta(thread) {
-            Ok(Some(parent)) => parent,
-            Ok(None) => return error_outcome(ErrorCode::NoThread, "There is no such parent thread."),
-            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+    pub(super) fn handle_review_targets(
+        &mut self,
+        peer: u64,
+        thread: String,
+        instance: Option<String>,
+    ) -> RequestOutcome {
+        let parent = match self.review_parent(&thread) {
+            Ok(parent) => parent,
+            Err(outcome) => return outcome,
         };
+        let rules = self.project_delegation();
+        if rules.is_empty() || self.delegation_settings().is_none() {
+            return self.review_targets(&thread, instance.as_deref(), parent, Some(&[]));
+        }
+        if let Err(outcome) = self.instances_for_query(instance.as_deref()) {
+            return outcome;
+        }
+        self.check_project_folders(
+            peer,
+            super::instances::ProjectCheck::Review {
+                thread,
+                instance,
+                cwd: parent.cwd,
+                rules: rules.to_vec(),
+            },
+        )
+    }
+
+    fn review_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
+        match self.recorded().meta(thread) {
+            Ok(Some(parent)) => Ok(parent),
+            Ok(None) => Err(error_outcome(ErrorCode::NoThread, "There is no such parent thread.")),
+            Err(err) => Err(error_outcome(ErrorCode::StorageError, &err)),
+        }
+    }
+
+    pub(super) fn checked_review_targets(
+        &self,
+        thread: &str,
+        instance: Option<&str>,
+        cwd: &str,
+        rules: &[ProjectDelegation],
+        resolved: Option<&[PathBuf]>,
+    ) -> RequestOutcome {
+        let parent = match self.review_parent(thread) {
+            Ok(parent) => parent,
+            Err(outcome) => return outcome,
+        };
+        let limits = resolved
+            .filter(|_| parent.cwd == cwd && self.project_delegation() == rules)
+            .and_then(|paths| project_limits(rules, cwd, paths));
+        self.review_targets(thread, instance, parent, limits.as_deref())
+    }
+
+    fn review_targets(
+        &self,
+        thread: &str,
+        instance: Option<&str>,
+        parent: ThreadMeta,
+        limits: Option<&[&ProjectDelegation]>,
+    ) -> RequestOutcome {
         let compatible = match self.review_access_fits(thread, &parent) {
             Ok(fits) => fits,
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
@@ -67,10 +123,9 @@ impl Service {
             Ok(instances) => instances,
             Err(outcome) => return outcome,
         };
-        let limits = project_limits(self.project_delegation(), &parent.cwd);
         let targets = instances
             .iter()
-            .map(|inst| self.review_target(inst, &parent.cwd, compatible, limits.as_deref()))
+            .map(|inst| self.review_target(inst, &parent.cwd, compatible, limits))
             .collect();
         let reply = Reply::ReviewTargets {
             thread: thread.into(),

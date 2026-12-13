@@ -383,6 +383,13 @@ impl LeverSettingsView {
             cx.notify();
             return;
         }
+        if self.state.page == PageId::Threads
+            && self.state.confirm.is_none()
+            && std::mem::take(&mut self.project_limits_open)
+        {
+            cx.notify();
+            return;
+        }
         let had_wizard = self.state.add_wizard.is_some();
         if self.state.handle_escape() {
             self.clear_secret_inputs(cx);

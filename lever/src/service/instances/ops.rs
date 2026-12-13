@@ -472,26 +472,66 @@ impl Service {
 
     pub(in super::super) fn handle_set_project_delegation(
         &mut self,
+        peer_id: u64,
         expected: Vec<ProjectDelegation>,
         projects: Vec<ProjectDelegation>,
         log: &mut Log,
     ) -> RequestOutcome {
-        let settings = &mut self.instances.settings;
-        let current = settings.settings();
-        if current.project_delegation != expected || !settings.backing_file_unchanged() {
-            return settings_changed();
-        }
         if let Err(err) = settings::validate_projects(&projects) {
             return error_outcome(ErrorCode::InvalidRequest, &err);
         }
-        for rule in &projects {
-            if rule.allowed.iter().any(|id| current.instance(id).is_none()) {
-                return error_outcome(ErrorCode::NoInstance, "Choose a configured harness instance.");
+        if projects
+            .iter()
+            .any(|rule| !expected.iter().any(|old| old.folder == rule.folder))
+        {
+            if let Err(outcome) = self.check_project_change(&expected, &projects) {
+                return outcome;
             }
-            if !expected.iter().any(|old| old.folder == rule.folder) && !std::path::Path::new(&rule.folder).is_dir() {
-                return error_outcome(ErrorCode::ProjectError, "Choose an existing project folder.");
-            }
+            return self.check_project_folders(peer_id, super::ProjectCheck::Save { expected, projects });
         }
+        self.save_project_delegation(expected, projects, true, log)
+    }
+
+    fn check_project_change(
+        &self,
+        expected: &[ProjectDelegation],
+        projects: &[ProjectDelegation],
+    ) -> Result<(), RequestOutcome> {
+        if let Some(error) = self.refuse_if_settings_error(true) {
+            return Err(error);
+        }
+        let settings = &self.instances.settings;
+        let current = settings.settings();
+        if current.project_delegation != expected || !settings.backing_file_unchanged() {
+            return Err(settings_changed());
+        }
+        if projects
+            .iter()
+            .any(|rule| rule.allowed.iter().any(|id| current.instance(id).is_none()))
+        {
+            return Err(error_outcome(
+                ErrorCode::NoInstance,
+                "Choose a configured harness instance.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(in super::super) fn save_project_delegation(
+        &mut self,
+        expected: Vec<ProjectDelegation>,
+        projects: Vec<ProjectDelegation>,
+        folders_available: bool,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        if let Err(outcome) = self.check_project_change(&expected, &projects) {
+            return outcome;
+        }
+        if !folders_available {
+            return error_outcome(ErrorCode::ProjectError, "Choose an existing project folder.");
+        }
+        let settings = &mut self.instances.settings;
+        let current = settings.settings();
         let mut next = current.clone();
         next.project_delegation = projects;
         if let Err(err) = settings.save(next) {

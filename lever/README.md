@@ -342,13 +342,17 @@ Harness instances are never passed on Lever's command line.
   link. A folder with an empty `allowed` list rules out every harness.
   A project cannot enable a harness or override **Allow delegation**.
   Removing a harness through Lever removes its ID from every project's
-  list. Adding it again gives it no place on those lists.
+  list. Adding it again gives it no place on those lists. A thread cannot
+  remove a harness on a list. When editing the file by hand, remove its ID
+  from every list too. Lever rejects lists with unknown IDs.
   Use `version` 2 while `project_delegation` has entries so that an older
   Lever refuses the file. Removing the last limit restores version 1.
   Lever accepts up to 32 absolute folder paths. Use the real folder name
   to keep a rule tied to that location if a link changes.
-  This governs assignments through Lever. It does not isolate files from
-  other programs running as the person.
+  Lever checks folders in the background during reviewer discovery. If a
+  check takes more than five seconds or the limits change during the check,
+  Lever offers no Models. These limits do not isolate files from other
+  programs running as the person.
 - **Titles.** `titles` names the harness instance and Model that write a
   thread's title, as `{instance, model}`. It is left out of the file while
   nothing is set, and is cleared when its instance is removed. See

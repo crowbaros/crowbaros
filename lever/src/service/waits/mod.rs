@@ -74,7 +74,7 @@ impl Service {
 
     /// Returns all pollable descriptors held by active waits, active draw waits,
     /// and per-thread `crowbar_agent_context_v1` watchers.
-    pub fn wait_poll_fds(&self) -> Vec<RawFd> {
+    pub(super) fn wait_source_fds(&self) -> Vec<RawFd> {
         let mut fds = self.waits.poll_fds();
         fds.extend(self.later.poll_fds());
         fds.extend(self.root_ask_wake_fd());
