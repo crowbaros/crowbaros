@@ -112,7 +112,13 @@ fn safe_error(error: AppearanceError) -> ActionError {
 
 fn disconnected(stream: &UnixStream) -> bool {
     let mut fds = [PollFd::new(stream, PollFlags::IN)];
-    !matches!(poll(&mut fds, Some(&Timespec::default())), Ok(0))
+    loop {
+        match poll(&mut fds, Some(&Timespec::default())) {
+            Err(Errno::INTR) => continue,
+            Ok(0) => return false,
+            _ => return true,
+        }
+    }
 }
 
 impl Trials {
@@ -192,7 +198,8 @@ impl Trials {
         background: Option<&str>,
         connected: bool,
     ) -> Result<(Value, Option<Ticket>), ActionError> {
-        let ticket = self.with(|s, now| s.reserve(client, connected, now))?;
+        let token = super::trial_id()?;
+        let ticket = self.with(|s, now| s.reserve(client, connected, now, token))?;
         let _staging = WriteLocks::lock(&self.staging);
         if !self.with(|s, _| s.preparing(&ticket)) {
             return Err(stale());
@@ -243,11 +250,7 @@ impl Trials {
         background: Option<&str>,
         trial_id: Option<&str>,
     ) -> Result<Value, ActionError> {
-        let current = self.with(|s, _| {
-            let shown = s.matches(client, id, background, trial_id)?;
-            s.applying = true;
-            Ok::<_, ActionError>(shown)
-        })?;
+        let current = self.with(|s, _| s.begin_apply(client, id, background, trial_id))?;
         let from_agent = matches!(client, Client::Agent(_));
         let result = if let Some(shown) = current {
             shown.choice.apply(paths, from_agent, || {
@@ -299,10 +302,26 @@ impl Trials {
         Ok((response, None))
     }
 
-    pub(crate) fn serve(&self, mut stream: UnixStream, person: &Account, command: TrialCommand, shell: bool) {
+    pub(crate) fn serve(&self, stream: UnixStream, person: &Account, command: TrialCommand, shell: bool) {
         let client = if shell { Ok(Client::Shell) } else { caller(&stream) };
         let paths = person_state::appearance_paths(person);
-        let result = client.and_then(|owner| self.command(&paths, &owner, &stream, command));
+        self.serve_as(stream, &paths, client, command);
+    }
+
+    fn serve_as(
+        &self,
+        mut stream: UnixStream,
+        paths: &AppearancePaths,
+        client: Result<Client, ActionError>,
+        command: TrialCommand,
+    ) {
+        let result = match client {
+            Ok(owner) => self.command(paths, &owner, &stream, command),
+            Err(_) if matches!(command, TrialCommand::Current {}) => {
+                Ok((Reply::Accepted(TrialStatus { trial: None }).to_value(), None))
+            }
+            Err(error) => Err(error),
+        };
         let (response, ticket) = match result {
             Ok(v) => v,
             Err(err) => (Reply::<()>::Refused(serde_json::json!(err)).to_value(), None),
@@ -320,5 +339,50 @@ impl Trials {
             }
         }
         self.with(|s, _| s.disconnect(&ticket));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn an_unidentified_caller_can_check_for_a_trial_but_cannot_change_one() {
+        let home = crate::tests::Home::new();
+        let paths = AppearancePaths::from(&home.store());
+        let service = Trials::default();
+        service.set_locked(false);
+        let (client, server) = UnixStream::pair().unwrap();
+        let reply = service
+            .command(
+                &paths,
+                &Client::Shell,
+                &server,
+                TrialCommand::Preview {
+                    id: "nord".into(),
+                    background: None,
+                    connected: false,
+                },
+            )
+            .unwrap()
+            .0;
+        let id = reply["trial_id"].as_str().unwrap().to_owned();
+        drop((client, server));
+        for refusal in [ActionError::permission_denied("No thread."), unavailable("No session.")] {
+            let ask = |command| {
+                let (mut client, server) = UnixStream::pair().unwrap();
+                service.serve_as(server, &paths, Err(refusal.clone()), command);
+                let bytes = crowbar_ipc::line::read_request_line(&mut client, 1024).unwrap();
+                serde_json::from_slice::<Value>(&bytes).unwrap()
+            };
+            assert_eq!(
+                ask(TrialCommand::Current {}),
+                serde_json::json!({"ok":true, "trial":null})
+            );
+            let rejected = ask(TrialCommand::Cancel { trial_id: id.clone() });
+            assert_eq!(rejected["ok"], false);
+            assert_eq!(rejected["error"]["kind"], refusal.kind.as_str());
+            assert!(service.current().is_some());
+        }
     }
 }

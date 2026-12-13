@@ -153,13 +153,19 @@ subscription is usable. A worker that loses a watch reconnects with
 increasing delays up to two seconds, then reads the latest choice.
 A healthy subscription has no retry timer.
 A missing store returns to revision zero. A damaged reference gives the
-display its fallback until a readable revision returns.
+subscription its fallback with no revision. Native apps keep their last
+verified palette and Studio Mode setting through a failed read.
 
 Use `spawn_with_revision` when combining a saved palette with a temporary
 one. The revision number and colors come from the same snapshot.
 The [native UI](../crowbar-ui/README.md#following-appearance) follows
 trial palettes separately. A store subscription alone, including the
 portal's light or dark preference, sees committed changes only.
+
+`ThemeStore::uses_account_config` checks the effective user's home in
+the system account database through `nix` before an app or command uses
+the launcher's default socket. A temporary home or configuration folder
+can therefore have its own saved choices on the same desktop.
 
 The launcher uses `ThemeWatcher::with_catalog` to include installed and
 personal themes. It watches the catalog roots before listing their

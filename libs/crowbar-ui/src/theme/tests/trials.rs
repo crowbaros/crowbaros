@@ -50,7 +50,7 @@ fn native_trials_follow_the_saved_studio_switch_and_cancel_to_the_latest_choice(
     let fx = TempStore::new("native-preview");
     let socket = fx.root.join("launcher");
     let listener = UnixListener::bind(&socket).unwrap();
-    let (theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), socket);
+    let (theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket));
     let mut stream = connect(&listener);
     let preview = make_active(builtin::nullkeel_light(), false);
     event(&mut stream, 7, Some(preview.clone()));
@@ -80,7 +80,7 @@ fn a_new_subscription_after_disconnect_resets_its_sequence_and_refuses_invalid_t
     let fx = TempStore::new("trial-restart");
     let path = fx.root.join("launcher");
     let listener = UnixListener::bind(&path).unwrap();
-    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), path);
+    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(path));
     let committed = fx.store.load_active();
     let mut stream = connect(&listener);
     let preview = make_active(builtin::warm_paper(), false);
@@ -111,7 +111,7 @@ fn a_stale_reference_during_cancel_cannot_roll_back_the_most_recent_saved_palett
     let stale = fs::read(&head).unwrap();
     let socket = fx.root.join("launcher");
     let listener = UnixListener::bind(&socket).unwrap();
-    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), socket);
+    let (_theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(socket));
     let mut stream = connect(&listener);
     let preview = make_active(builtin::nullkeel_light(), false);
     event(&mut stream, 1, Some(preview.clone()));
@@ -122,4 +122,36 @@ fn a_stale_reference_during_cancel_cannot_roll_back_the_most_recent_saved_palett
     fs::write(&head, stale).unwrap();
     event(&mut stream, 2, None);
     assert_eq!(next(&rx), latest);
+}
+
+#[test]
+fn an_unreadable_reference_keeps_the_verified_studio_palette_during_a_trial_and_cancel() {
+    let fx = TempStore::new("trial-unreadable");
+    fx.store.apply_theme("warm-paper", None, Some(true)).unwrap();
+    let saved = fx.store.load_active();
+    let head = fx.store.active_path();
+    let before = fs::read(&head).unwrap();
+    let watcher = ThemeWatcher::new(fx.store.clone()).unwrap();
+    let (tx, rx) = async_channel::bounded(1);
+    let pair = super::super::trials::Shared::new(watcher.revision(), watcher.current(), tx);
+    let socket = fx.root.join("launcher");
+    let listener = UnixListener::bind(&socket).unwrap();
+    let _worker = pair.clone().follow(fx.store.clone(), socket).unwrap();
+    let mut stream = connect(&listener);
+    fs::write(&head, b"unreadable").unwrap();
+    event(&mut stream, 1, Some(make_active(builtin::nullkeel_light(), false)));
+    let masked = next(&rx);
+    assert!(masked.studio);
+    assert_eq!(masked.colors, ThemeColors::studio_neutral());
+    assert_ne!(masked.theme_id, saved.theme_id);
+    assert!(pair.saved(None, ActiveTheme::fallback()));
+    assert!(rx.try_recv().is_err());
+    event(&mut stream, 2, None);
+    assert_eq!(next(&rx), saved);
+    fs::write(&head, before).unwrap();
+    fx.store.apply_theme("nord", None, Some(false)).unwrap();
+    event(&mut stream, 3, Some(make_active(builtin::nullkeel_light(), false)));
+    assert!(!next(&rx).studio);
+    event(&mut stream, 4, None);
+    assert_eq!(next(&rx), fx.store.load_active());
 }

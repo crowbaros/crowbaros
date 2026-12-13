@@ -24,7 +24,9 @@ fn run(home: &TempHome, args: &[&str], command: Value, reply: Value) -> Output {
             serde_json::from_slice::<Value>(&line).unwrap(),
             json!({"op":"theme_trial","command":command})
         );
-        write_json_line(&mut stream, &reply).unwrap();
+        if !reply.is_null() {
+            write_json_line(&mut stream, &reply).unwrap();
+        }
     });
     let output = home.run_with_env(args, None, &[(SOCKET_ENV, path.to_str().unwrap())]);
     thread.join().unwrap();
@@ -220,4 +222,61 @@ fn an_invalid_expired_or_lost_trial_cannot_turn_into_a_fresh_apply() {
         assert!(!out.status.success());
     }
     assert!(!home.xdg_config.exists());
+}
+
+#[test]
+fn a_temporary_home_without_xdg_config_never_applies_to_the_login_account() {
+    use std::io::Read;
+    use std::os::unix::net::UnixStream;
+    let home = TempHome::new("temporary-home");
+    let runtime = home.root.join("runtime");
+    let path = crowbar_protocol::launcher::socket_for_caller(None, Some(runtime.clone().into_os_string()), 0);
+    std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+    let listener = UnixListener::bind(&path).unwrap();
+    let server = std::thread::spawn(move || {
+        let (mut stream, _) = listener.accept().unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        stream.read(&mut [0]).unwrap()
+    });
+    let result = std::process::Command::new(env!("CARGO_BIN_EXE_crowbar"))
+        .env_clear()
+        .env("HOME", &home.root)
+        .env("XDG_RUNTIME_DIR", &runtime)
+        .args(["theme", "apply", "nord", "--json"])
+        .output()
+        .unwrap();
+    drop(UnixStream::connect(path));
+    assert_eq!(server.join().unwrap(), 0, "the login launcher received a command");
+    assert_eq!(read(result)["theme_id"], "nord");
+    let store =
+        appearance::AppearancePaths::in_dir(home.root.join(".config/crowbaros"), home.root.join("system-themes"));
+    assert_eq!(appearance::get(&store).unwrap().theme_id, "nord");
+}
+
+#[test]
+fn saved_appearance_survives_a_busy_or_restarting_preview_service() {
+    let home = TempHome::new("trial-status");
+    let saved = read(home.run(&["theme", "apply", "nord", "--json"], None));
+    for reply in [
+        json!({"ok":false,"error":"The launcher is busy."}),
+        json!({"ok":false,"error":{"kind":"unavailable","message":"Unavailable."}}),
+        Value::Null,
+    ] {
+        let status = read(run(
+            &home,
+            &["appearance", "get", "--json"],
+            json!({"action":"current"}),
+            reply,
+        ));
+        assert_eq!(status["theme_id"], "nord");
+        assert_eq!(status["revision"], saved["revision"]);
+        assert!(status.get("trial").is_none());
+    }
+    let denied = run(
+        &home,
+        &["appearance", "get", "--json"],
+        json!({"action":"current"}),
+        json!({"ok":false,"error":{"kind":"permission-denied","message":"Wrong account."}}),
+    );
+    assert_eq!(denied.status.code(), Some(5));
 }

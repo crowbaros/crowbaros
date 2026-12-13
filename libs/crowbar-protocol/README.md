@@ -31,8 +31,10 @@ links none of what is here (`xtask` checks it,
   and `theme_trial`. Lever Settings saves where the Agent's surface shows
   through the launcher, so `drawer.json` has one writer. Only the person's
   socket reads `watch_theme_trial`. The module also gives where the sockets are
-  (`SHELL_SOCKET`, `person_socket`, `SOCKET_ENV`, `socket_for_caller`), and
-  the limits both ends hold to: the
+  (`SHELL_SOCKET`, `person_socket`, `SOCKET_ENV`, `socket_for_caller`).
+  For previews, `trial_socket` honors an empty override as an opt-out
+  and restricts the default socket to the login account's configuration.
+  Both ends observe the wire limits, including the
   longest request each socket reads (`MAX_SHELL_REQUEST_BYTES`,
   `MAX_PERSON_REQUEST_BYTES`), the longest replies (`MAX_REPLY_BYTES`,
   `MAX_APPEARANCE_REPLY_BYTES`, `MAX_APPEARANCE_EVENT_BYTES`, `MAX_TRIAL_PALETTE_BYTES`,

@@ -208,12 +208,7 @@ impl AppearancePaths {
     pub fn for_user() -> Result<Self, ActionError> {
         let config_dir = settings_store::user_crowbar_config_dir()?;
         let mut paths = Self::in_dir(config_dir, PathBuf::from(crowbar_theme::store::SYSTEM_THEMES_DIR));
-        if std::env::var_os(crowbar_protocol::launcher::SOCKET_ENV).is_some_and(|v| !v.is_empty())
-            || std::env::var_os("HOME")
-                .is_some_and(|home| crowbar_fs::person_config_dir(&PathBuf::from(home)) == paths.config_dir())
-        {
-            paths.launcher_socket = Some(crate::apps::default_launcher_socket_path());
-        }
+        paths.launcher_socket = crowbar_protocol::launcher::trial_socket(|| paths.store.uses_account_config());
         Ok(paths)
     }
 

@@ -148,8 +148,11 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance get: {e}")))?;
             let result = appearance::get(paths)?;
             let mut value = serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?;
-            if let Some(trial) = appearance::current_trial(paths)? {
-                value["trial"] = serde_json::json!(trial);
+            match appearance::current_trial(paths) {
+                Ok(Some(trial)) => value["trial"] = serde_json::json!(trial),
+                Ok(None) => {}
+                Err(error) if matches!(error.kind, crate::ErrorKind::Unavailable | crate::ErrorKind::IoError) => {}
+                Err(error) => return Err(error),
             }
             value
         }

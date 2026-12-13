@@ -807,8 +807,10 @@ The first command prints the commands to keep or cancel this selection.
 Use the same terminal or Agent thread. With JSON, the receipt gives
 `trial_id`, `base_revision`, `sequence`, `theme_id`, `background`,
 `keeps_photo` and `expires_in_seconds`. The `trial` field in
-`appearance get` shows only the caller's current receipt. The other
-fields and `theme list`'s `active` describe the saved choice.
+`appearance get` shows only the caller's current receipt. If the launcher
+is busy, reconnecting or unable to identify the caller, the command still
+returns the saved choice and omits `trial`. The other fields and
+`theme list`'s `active` describe the saved choice.
 
 - `crowbar theme apply nord --trial TRIAL_ID` commits exactly the
   previewed selection, including its picture. Supply the receipt's
@@ -827,9 +829,11 @@ Call `preview_theme`, `current_trial`, `cancel_trial` and `apply_named_theme`
 from Rust. An editor can hold the handle from `connected_trial` for up
 to two minutes. Dropping the handle dismisses its preview. Locking or
 losing the [launcher session](../../base/launcher/README.md#desktop-previews)
-also ends it. The launcher's normal account uses `$HOME/.config/crowbaros`.
-A different configuration directory stays local unless a launcher socket
-is supplied explicitly.
+also ends it. The launcher serves `.config/crowbaros` under the home
+directory recorded for the login account. Changing `HOME` or
+`XDG_CONFIG_HOME` to use a different configuration directory keeps
+the command local unless you supply `CROWBAR_LAUNCH_SOCKET` explicitly.
+Set the variable to an empty string to disable the preview connection.
 
 ### Concurrent edits
 

@@ -72,7 +72,9 @@ account. Failure in one app leaves the desktop usable. The person can run
 
 Both sockets take [`theme_trial`](../../libs/crowbar-protocol/src/launcher/trial.rs)
 with one command. `preview` stages a catalog ID and optional background
-in memory. `current` returns the caller's own receipt, if any. `cancel`
+in memory. `current` returns the caller's own receipt, if any. A caller
+without an identifiable session or Agent thread receives no receipt and
+cannot start or change a preview. `cancel`
 requires its ID. `apply` accepts an optional ID to require that exact
 trial. It uses the [appearance actions](../../libs/crowbar-actions/README.md#desktop-previews)
 and returns the saved revision and application report. The switcher's
@@ -91,9 +93,11 @@ identifies an Agent thread from the peer's control group. For other
 commands it uses the terminal session leader, or the parent process
 when detached, with the process start time. A connected editor also
 has to match the calling process. The launcher accepts no caller-supplied
-owner name. A personal trial can displace an unattended one. The reverse
-is refused. Unconnected trials expire within 30 seconds. Connected ones
-end on disconnect or after at most two minutes.
+owner name. A terminal command or connected editor has priority over an
+Agent thread or a detached one-shot command. A personal preview or direct
+Apply can displace an unattended preview even during decoding. A receipt
+cannot commit a superseded choice. Unconnected trials expire within 30
+seconds. Connected ones end on disconnect or after at most two minutes.
 
 On the person's socket, `watch_theme_trial` immediately sends the current
 palette and then any changes. Each line fits in 8 KiB and has a sequence

@@ -243,3 +243,15 @@ fn a_visible_entry_gets_a_watch_before_unused_catalog_folders() {
     assert!(watcher.drain_changed().unwrap());
     assert!(!watcher.drain_changed().unwrap());
 }
+
+#[test]
+fn the_launcher_serves_only_the_configuration_under_the_accounts_recorded_home() {
+    use nix::unistd::{Uid, User};
+    let (_root, other) = temp_store();
+    assert!(!other.uses_account_config());
+    if let Some(account) = User::from_uid(Uid::effective()).unwrap() {
+        let config = crowbar_fs::person_config_dir(&account.dir);
+        let account_store = ThemeStore::new(config, other.system_dir().to_owned());
+        assert!(account_store.uses_account_config());
+    }
+}

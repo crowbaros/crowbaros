@@ -27,12 +27,16 @@ newest pending theme. GPUI updates the views that are still open, including
 the shared component colours, when that theme reaches its event loop.
 
 The app also shares one [trial palette subscription](src/theme/trials.rs)
-to the launcher's private socket. It checks the service's user ID and
+to the launcher's private socket. It uses the default socket only for
+the login account's configuration directory. An empty `CROWBAR_LAUNCH_SOCKET`
+disables the subscription. The app checks the service's user ID and
 accepts bounded palettes without filesystem paths. A trial supplies the
 colors while the saved Studio Mode switch can still mask them. On a
 trial change the worker rereads the saved revision so dismissal shows
-the latest choice even before a file notification arrives. Loss of the
-stream clears the trial and starts a reconnect with increasing delays.
+the latest choice even before a file notification arrives. A failed
+read preserves the last verified colors and Studio Mode setting.
+Loss of the stream clears the trial and starts a reconnect with
+increasing delays.
 Neither healthy subscription needs an idle timer.
 
 ## Test

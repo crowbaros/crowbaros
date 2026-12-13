@@ -114,26 +114,22 @@ impl gpui::Global for UserTheme {}
 
 impl UserTheme {
     fn prepare(watcher: Result<ThemeWatcher, String>) -> (Self, async_channel::Receiver<ActiveTheme>) {
-        Self::prepare_with_socket(
-            watcher,
-            crowbar_protocol::launcher::socket_for_caller(
-                std::env::var_os(crowbar_protocol::launcher::SOCKET_ENV),
-                std::env::var_os("XDG_RUNTIME_DIR"),
-                crowbar_ipc::peer::current_euid(),
-            ),
-        )
+        let socket = crowbar_protocol::launcher::trial_socket(|| {
+            watcher.as_ref().is_ok_and(|w| w.store().uses_account_config())
+        });
+        Self::prepare_with_socket(watcher, socket)
     }
 
     fn prepare_with_socket(
         watcher: Result<ThemeWatcher, String>,
-        socket: std::path::PathBuf,
+        socket: Option<std::path::PathBuf>,
     ) -> (Self, async_channel::Receiver<ActiveTheme>) {
         let (tx, rx) = async_channel::bounded(1);
         let (active, watch, trials) = match watcher {
             Ok(watcher) => {
                 let initial = watcher.current();
                 let shared = trials::Shared::new(watcher.revision(), initial.clone(), tx);
-                let trials = shared.clone().follow(watcher.store().clone(), socket).ok();
+                let trials = socket.and_then(|path| shared.clone().follow(watcher.store().clone(), path).ok());
                 let watch = watcher.spawn_with_revision(move |(revision, active)| shared.saved(revision, active));
                 (initial, watch.map_err(|error| error.to_string()), trials)
             }

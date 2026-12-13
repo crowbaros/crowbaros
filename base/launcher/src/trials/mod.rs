@@ -112,7 +112,7 @@ impl Session {
         }
     }
 
-    fn reserve(&mut self, client: &Client, connected: bool, now: Instant) -> Result<Ticket, ActionError> {
+    fn reserve(&mut self, client: &Client, connected: bool, now: Instant, id: String) -> Result<Ticket, ActionError> {
         self.expire(now);
         if self.applying {
             return Err(busy());
@@ -134,7 +134,7 @@ impl Session {
         self.next = self.next.checked_add(1).ok_or_else(stale)?;
         let ticket = Ticket {
             sequence: self.next,
-            id: trial_id()?,
+            id,
             client: client.clone(),
             connected,
             until: now + if connected { CONNECTED_TRIAL } else { ONE_SHOT_TRIAL },
@@ -209,6 +209,19 @@ impl Session {
         Ok(())
     }
 
+    fn begin_apply(
+        &mut self,
+        client: &Client,
+        id: &str,
+        background: Option<&str>,
+        trial_id: Option<&str>,
+    ) -> Result<Option<Visible>, ActionError> {
+        let shown = self.matches(client, id, background, trial_id)?;
+        self.pending = None;
+        self.applying = true;
+        Ok(shown)
+    }
+
     fn matches(
         &self,
         client: &Client,
@@ -216,7 +229,12 @@ impl Session {
         background: Option<&str>,
         trial_id: Option<&str>,
     ) -> Result<Option<Visible>, ActionError> {
-        if self.applying || self.pending.is_some() {
+        if self.applying
+            || self
+                .pending
+                .as_ref()
+                .is_some_and(|t| trial_id.is_some() || client.unattended(false) || !t.client.unattended(t.connected))
+        {
             return Err(busy());
         }
         let Some(shown) = self.visible() else {

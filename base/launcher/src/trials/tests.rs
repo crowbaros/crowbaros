@@ -38,8 +38,8 @@ fn a_slow_picture_cannot_replace_a_newer_selection_or_cancel_its_owner() {
     let mut s = unlocked();
     let now = Instant::now();
     let who = terminal(7);
-    let first = s.reserve(&who, false, now).unwrap();
-    let last = s.reserve(&who, false, now).unwrap();
+    let first = s.reserve(&who, false, now, trial_id().unwrap()).unwrap();
+    let last = s.reserve(&who, false, now, trial_id().unwrap()).unwrap();
     assert!(last.sequence > first.sequence);
     let info = s.publish(&last, preview("Second"), now).unwrap();
     assert!(s.publish(&first, preview("First"), now).is_err());
@@ -66,15 +66,15 @@ fn a_person_can_interrupt_an_agent_but_another_terminal_cannot_take_the_trial() 
     let other = Client::Agent("thread-b".into());
     let who = terminal(21);
     let neighbor = terminal(34);
-    let first = s.reserve(&agent, false, now).unwrap();
+    let first = s.reserve(&agent, false, now, trial_id().unwrap()).unwrap();
     s.publish(&first, preview("First"), now).unwrap();
-    assert!(s.reserve(&other, false, now).is_err());
-    let next = s.reserve(&who, false, now).unwrap();
-    assert!(s.reserve(&agent, false, now).is_err());
+    assert!(s.reserve(&other, false, now, trial_id().unwrap()).is_err());
+    let next = s.reserve(&who, false, now, trial_id().unwrap()).unwrap();
+    assert!(s.reserve(&agent, false, now, trial_id().unwrap()).is_err());
     let info = s.publish(&next, preview("Second"), now).unwrap();
     for client in [&agent, &neighbor, &Client::Shell] {
         assert_eq!(s.status(client, now), None);
-        assert!(s.reserve(client, true, now).is_err());
+        assert!(s.reserve(client, true, now, trial_id().unwrap()).is_err());
         assert!(s.cancel(client, &info.trial_id).is_err());
         assert!(s.matches(client, "second", None, Some(&info.trial_id)).is_err());
     }
@@ -103,34 +103,34 @@ fn disconnect_expiry_lock_and_a_new_service_each_drop_the_overlay() {
     let who = terminal(2);
     let now = Instant::now();
     let mut s = Session::default();
-    assert!(s.reserve(&who, true, now).is_err());
+    assert!(s.reserve(&who, true, now, trial_id().unwrap()).is_err());
     s.set_locked(false);
-    let connected = s.reserve(&who, true, now).unwrap();
+    let connected = s.reserve(&who, true, now, trial_id().unwrap()).unwrap();
     s.publish(&connected, preview("One"), now).unwrap();
     let neighbor = Client::Person {
         invocation: Invocation::Terminal { leader: 2, started: 31 },
         pid: 900,
     };
-    assert!(s.reserve(&neighbor, false, now).is_err());
+    assert!(s.reserve(&neighbor, false, now, trial_id().unwrap()).is_err());
     assert!(s.cancel(&neighbor, &connected.id).is_err());
     s.disconnect(&connected);
     assert!(s.visible().is_none());
-    let timed = s.reserve(&who, false, now).unwrap();
+    let timed = s.reserve(&who, false, now, trial_id().unwrap()).unwrap();
     let info = s.publish(&timed, preview("Two"), now).unwrap();
     assert_eq!(info.expires_in_seconds, ONE_SHOT_TRIAL.as_secs());
     s.expire((now + ONE_SHOT_TRIAL).checked_sub(Duration::from_millis(1)).unwrap());
     assert!(s.visible().is_some());
     s.expire(now + ONE_SHOT_TRIAL);
     assert!(s.visible().is_none());
-    let locked = s.reserve(&who, false, now).unwrap();
+    let locked = s.reserve(&who, false, now, trial_id().unwrap()).unwrap();
     s.publish(&locked, preview("Three"), now).unwrap();
-    let pending = s.reserve(&who, false, now).unwrap();
+    let pending = s.reserve(&who, false, now, trial_id().unwrap()).unwrap();
     s.set_locked(true);
     assert!(s.visible().is_none());
     s.set_locked(false);
     assert!(s.publish(&pending, preview("Late"), now).is_err());
     let mut restarted = unlocked();
-    let fresh = restarted.reserve(&who, false, now).unwrap();
+    let fresh = restarted.reserve(&who, false, now, trial_id().unwrap()).unwrap();
     assert_eq!(fresh.sequence, connected.sequence);
     assert_ne!(fresh.id, connected.id);
     restarted.publish(&fresh, preview("New"), now).unwrap();
@@ -141,16 +141,40 @@ fn disconnect_expiry_lock_and_a_new_service_each_drop_the_overlay() {
 fn stale_disconnects_and_failed_replacements_leave_the_latest_good_preview() {
     let mut s = unlocked();
     let now = Instant::now();
-    let first = s.reserve(&Client::Shell, true, now).unwrap();
+    let first = s.reserve(&Client::Shell, true, now, trial_id().unwrap()).unwrap();
     s.publish(&first, preview("One"), now).unwrap();
-    let second = s.reserve(&Client::Shell, true, now).unwrap();
+    let second = s.reserve(&Client::Shell, true, now, trial_id().unwrap()).unwrap();
     let info = s.publish(&second, preview("Two"), now).unwrap();
     s.disconnect(&first);
-    let broken = s.reserve(&Client::Shell, true, now).unwrap();
+    let broken = s.reserve(&Client::Shell, true, now, trial_id().unwrap()).unwrap();
     s.abort(&broken);
     assert_eq!(s.status(&Client::Shell, now), Some(info));
-    let pending = s.reserve(&Client::Shell, true, now).unwrap();
+    let pending = s.reserve(&Client::Shell, true, now, trial_id().unwrap()).unwrap();
     s.cancel(&Client::Shell, &second.id).unwrap();
     assert!(s.publish(&pending, preview("Rejected"), now).is_err());
     assert!(s.visible().is_none());
+}
+
+#[test]
+fn a_personal_apply_can_overtake_an_unattended_decode_but_no_one_can_keep_an_older_ticket() {
+    let mut s = unlocked();
+    let now = Instant::now();
+    let agent = Client::Agent("background".into());
+    let who = terminal(2);
+    let first = s.reserve(&agent, false, now, trial_id().unwrap()).unwrap();
+    let info = s.publish(&first, preview("One"), now).unwrap();
+    let pending = s.reserve(&agent, false, now, trial_id().unwrap()).unwrap();
+    assert!(s.matches(&agent, "one", None, Some(&info.trial_id)).is_err());
+    assert!(s.matches(&who, "one", None, Some(&info.trial_id)).is_err());
+    assert!(s.matches(&agent, "other", None, None).is_err());
+    assert!(s.preparing(&pending));
+    assert!(s.begin_apply(&who, "other", None, None).unwrap().is_none());
+    assert!(s.applying);
+    assert!(!s.preparing(&pending));
+    assert!(s.publish(&pending, preview("Late"), now).is_err());
+    s.applying = false;
+    let personal = s.reserve(&who, false, now, trial_id().unwrap()).unwrap();
+    assert!(s.matches(&terminal(9), "two", None, None).is_err());
+    assert!(s.matches(&agent, "one", None, None).is_err());
+    assert!(s.preparing(&personal));
 }

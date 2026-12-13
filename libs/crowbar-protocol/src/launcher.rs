@@ -69,6 +69,28 @@ pub fn socket_for_caller(explicit: Option<OsString>, runtime_dir: Option<OsStrin
     }
 }
 
+/// Resolve the socket for appearance commands and native palette subscriptions.
+pub fn trial_socket(uses_account_config: impl FnOnce() -> bool) -> Option<PathBuf> {
+    trial_socket_in(
+        std::env::var_os(SOCKET_ENV),
+        std::env::var_os("XDG_RUNTIME_DIR"),
+        crowbar_ipc::current_euid(),
+        uses_account_config,
+    )
+}
+
+fn trial_socket_in(
+    explicit: Option<OsString>,
+    runtime_dir: Option<OsString>,
+    euid: u32,
+    uses_account_config: impl FnOnce() -> bool,
+) -> Option<PathBuf> {
+    match explicit {
+        Some(value) => (!value.is_empty()).then(|| PathBuf::from(value)),
+        None => uses_account_config().then(|| socket_for_caller(None, runtime_dir, euid)),
+    }
+}
+
 /// The longest request line the shell's socket reads, newline included.
 pub const MAX_SHELL_REQUEST_BYTES: usize = crowbar_ipc::line::MAX_REQUEST;
 
@@ -1454,6 +1476,25 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 refusal
+            );
+        }
+    }
+
+    #[test]
+    fn trial_sockets_respect_an_empty_override_and_an_isolated_config_directory() {
+        let resolve = |path: Option<&str>, account| {
+            trial_socket_in(path.map(OsString::from), Some("/run/example".into()), 42, || account)
+        };
+        assert_eq!(resolve(None, false), None);
+        assert_eq!(
+            resolve(None, true),
+            Some(PathBuf::from("/run/example/crowbar-launcher/socket"))
+        );
+        for account in [false, true] {
+            assert_eq!(resolve(Some(""), account), None);
+            assert_eq!(
+                resolve(Some("/tmp/example.sock"), account),
+                Some(PathBuf::from("/tmp/example.sock"))
             );
         }
     }
