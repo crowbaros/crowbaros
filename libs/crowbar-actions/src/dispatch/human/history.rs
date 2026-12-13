@@ -3,7 +3,7 @@
 use super::printable;
 use crate::appearance::{
     AppearanceField, ChangeSource, HistoryEntry, HistoryPage, HistoryResult, HistoryStatus, HistoryValues,
-    WallpaperOrigin,
+    WallpaperKind, WallpaperOrigin,
 };
 use crate::describe::ActionId;
 
@@ -90,7 +90,8 @@ pub(super) fn page(page: &HistoryPage) -> String {
 
 pub(super) fn outcome(id: ActionId, result: &HistoryResult) -> String {
     let source = result.source_revision;
-    let revision = result.revision;
+    let active = &result.appearance;
+    let revision = active.revision;
     let changed = fields(&result.fields);
     let overlaps = fields(&result.conflicts);
     let mut lines = Vec::new();
@@ -126,6 +127,20 @@ pub(super) fn outcome(id: ActionId, result: &HistoryResult) -> String {
     if result.status != HistoryStatus::NeedsDecision && !overlaps.is_empty() {
         lines.push(format!("Kept later edits to {overlaps}."));
     }
+    let wallpaper = active
+        .selected_background
+        .as_deref()
+        .unwrap_or(match active.wallpaper_origin {
+            WallpaperKind::BuiltIn => active.wallpaper.slug(),
+            WallpaperKind::Bundled => "bundled picture",
+            WallpaperKind::Personal => "personal picture",
+            WallpaperKind::Ambiguous => "picture",
+        });
+    lines.push(format!(
+        "Active theme: {}. Wallpaper: {}.",
+        printable(&active.theme_id),
+        printable(wallpaper)
+    ));
     for warning in &result.warnings {
         lines.push(format!("Warning: {}", printable(warning)));
     }

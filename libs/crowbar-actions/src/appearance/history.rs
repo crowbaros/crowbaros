@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceField, AppearancePaths, NoAnimations, revision, store};
+use super::{AppReport, Appearance, AppearanceField, AppearancePaths, NoAnimations, revision, store};
 use crate::ActionError;
 use crowbar_theme::store::{AppearanceLock, HistoryEntry, HistoryPlan};
 use serde::{Deserialize, Serialize};
@@ -93,7 +93,10 @@ pub enum HistoryStatus {
 pub struct HistoryResult {
     pub status: HistoryStatus,
     pub source_revision: u64,
-    pub revision: u64,
+    #[serde(flatten)]
+    pub appearance: Appearance,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub applications: Option<AppReport>,
     pub fields: Vec<AppearanceField>,
     pub conflicts: Vec<AppearanceField>,
     pub warnings: Vec<String>,
@@ -193,32 +196,34 @@ fn apply(
     plan: HistoryPlan,
     needs_decision: bool,
 ) -> Result<HistoryResult, ActionError> {
-    let mut report = HistoryResult {
-        status: HistoryStatus::Unchanged,
-        source_revision,
-        revision: lock.current().revision(),
-        fields: plan.fields().to_vec(),
-        conflicts: plan.conflicts().to_vec(),
-        warnings: Vec::new(),
+    let fields = plan.fields().to_vec();
+    let conflicts = plan.conflicts().to_vec();
+    let status = if needs_decision {
+        HistoryStatus::NeedsDecision
+    } else if fields.is_empty() {
+        HistoryStatus::Unchanged
+    } else {
+        store::with_motion(&NoAnimations, plan.reduced_motion(), || lock.apply_history(plan))?;
+        HistoryStatus::Applied
     };
-    if needs_decision {
-        report.status = HistoryStatus::NeedsDecision;
-        return Ok(report);
+    let appearance = Appearance::from_saved(lock.current(), &paths.theme_store());
+    let update_apps = status == HistoryStatus::Applied
+        && fields
+            .iter()
+            .any(|f| matches!(f, AppearanceField::Theme | AppearanceField::Studio));
+    let applications = update_apps.then(|| super::projection::project(paths, lock, true));
+    let mut warnings = Vec::new();
+    if let Some(report) = applications {
+        warnings.extend(report.warning());
+        warnings.extend(report.restart_notice());
     }
-    if plan.fields().is_empty() {
-        return Ok(report);
-    }
-    store::with_motion(&NoAnimations, plan.reduced_motion(), || lock.apply_history(plan))?;
-    report.status = HistoryStatus::Applied;
-    report.revision = lock.current().revision();
-    if report
-        .fields
-        .iter()
-        .any(|f| matches!(f, AppearanceField::Theme | AppearanceField::Studio))
-    {
-        let applications = super::projection::project(paths, lock, true);
-        report.warnings.extend(applications.warning());
-        report.warnings.extend(applications.restart_notice());
-    }
-    Ok(report)
+    Ok(HistoryResult {
+        status,
+        source_revision,
+        appearance,
+        applications,
+        fields,
+        conflicts,
+        warnings,
+    })
 }

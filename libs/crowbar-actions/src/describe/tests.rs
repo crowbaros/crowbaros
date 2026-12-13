@@ -297,6 +297,16 @@ fn history_actions_describe_local_choices_and_guarded_decisions() {
         assert_eq!(action.input_schema["additionalProperties"], false);
         assert_eq!(action.output_schema["additionalProperties"], false);
     }
+    let get = descriptor_for(ActionId::AppearanceGet);
+    let sync = descriptor_for(ActionId::AppearanceSync);
+    for action in [&restore, &undo] {
+        let required = action.output_schema["required"].as_array().unwrap();
+        for field in get.output_schema["required"].as_array().unwrap() {
+            assert!(required.contains(field), "missing {field} from {}", action.act);
+        }
+        assert_eq!(action.output_schema["properties"]["applications"], sync.output_schema);
+        assert!(!required.contains(&json!("applications")));
+    }
     let entries = &list.output_schema["properties"]["entries"];
     assert_eq!(entries["maxItems"], 30);
     assert_eq!(entries["items"]["properties"]["from_agent"]["type"], "boolean");

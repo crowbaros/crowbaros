@@ -687,7 +687,8 @@ saves. Programs drawing the desktop can use `load_active_theme` to fall
 back to Nullkeel Dark.
 
 `appearance get` reads one saved revision. `appearance set`, `theme apply`,
-`wallpaper set` and `wallpaper next` return the revision each committed.
+`wallpaper set`, `wallpaper next`, `appearance restore` and `theme undo`
+return the revision each committed or the current one if unchanged.
 These fields identify the saved choice even under Studio Mode.
 
 | Field | Meaning |
@@ -729,10 +730,9 @@ releases the lock before asking Ghostty to reload. A fresh account has
 revision zero and needs no files. No retry creates a history entry.
 
 The JSON result has `revision`, `foot`, `ghostty`, `gtk3` and `gtk4`.
-`theme apply`, `wallpaper set`, `wallpaper next` and any `appearance set`
-that updates app settings return the same report in
-`applications`, with any problems in `warnings`. Each status has a specific
-meaning.
+`theme apply`, `wallpaper set` and `wallpaper next` return the same report
+in `applications`. So do `appearance set`, `appearance restore` and `theme undo`
+when they update app settings. The `warnings` field lists any problems.
 
 | Status | What to do |
 | --- | --- |
@@ -862,10 +862,13 @@ retained and 36 is still current. Restore verifies the original pixels
 even if their catalog entry has gone away. Missing or damaged pixels
 prevent that restore.
 
-A successful change returns `applied` with the source and new revision.
-A request that would change nothing returns `unchanged` without an entry.
-When Restore or Undo changes the theme or Studio Mode, `warnings` names
-apps that need attention or a restart. The revision stays saved if an
+Restore and Undo return the same saved choice as `appearance get` along
+with `source_revision`, `status`, `fields`, `conflicts` and `warnings`.
+An `applied` result describes the new revision. Both `unchanged` and
+`needs-decision` describe the current revision without adding an entry.
+When Restore or Undo changes the theme or Studio Mode, `applications`
+reports each app's result for that revision and `warnings` names apps
+that need attention or a restart. The revision stays saved if an
 app update fails. Fix the app configuration and run
 [`crowbar appearance sync`](#retrying-application-settings) to retry the
 latest revision without adding another history entry.

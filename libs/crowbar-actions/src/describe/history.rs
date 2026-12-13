@@ -116,23 +116,19 @@ pub(super) fn pin(id: ActionId) -> ActionDescriptor {
 }
 
 fn outcome(statuses: &[&str]) -> Value {
-    json!({
-        "type": "object",
-        "additionalProperties": false,
-        "required": ["status", "source_revision", "revision", "fields", "conflicts", "warnings"],
-        "properties": {
-            "status": { "type": "string", "enum": statuses },
-            "source_revision": revision(),
-            "revision": revision(),
-            "fields": fields(),
-            "conflicts": fields(),
-            "warnings": {
-                "type": "array",
-                "items": { "type": "string" },
-                "description": "Application settings that need attention or a restart after the change was saved."
-            }
-        }
-    })
+    let mut schema = settings::appearance_set_output_schema();
+    let props = &mut schema["properties"];
+    props["status"] = json!({ "type": "string", "enum": statuses });
+    props["source_revision"] = revision();
+    props["revision"] = revision();
+    props["fields"] = fields();
+    props["conflicts"] = fields();
+    props["warnings"]["description"] =
+        json!("Application settings that need attention or a restart after the change was saved.");
+    if let Some(required) = schema["required"].as_array_mut() {
+        required.extend(["status", "source_revision", "fields", "conflicts", "warnings"].map(Value::from));
+    }
+    schema
 }
 
 pub(super) fn restore(id: ActionId) -> ActionDescriptor {

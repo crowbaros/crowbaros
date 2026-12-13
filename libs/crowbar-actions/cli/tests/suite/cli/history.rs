@@ -272,6 +272,9 @@ fn a_restore_survives_an_app_write_failure_and_sync_repairs_the_saved_choice() {
     let restored = result(&home, &["appearance", "restore", "1", "--expected-revision", "2"]);
     assert_eq!(restored["status"], "applied");
     assert_eq!(restored["revision"], 3);
+    assert_eq!(restored["applications"]["revision"], 3);
+    assert_eq!(restored["applications"]["gtk4"], "write-failed");
+    assert_eq!(restored["applications"]["foot"], "restart-required");
     assert_eq!(result(&home, &["appearance", "get"])["theme"], "light");
     assert_eq!(fs::read(&foot).unwrap(), light_foot);
     let warnings = restored["warnings"].as_array().unwrap();
@@ -300,4 +303,79 @@ fn a_restore_survives_an_app_write_failure_and_sync_repairs_the_saved_choice() {
     assert_eq!(retry["foot"], "unchanged");
     assert_eq!(fs::read(&css).unwrap(), light_css);
     assert_eq!(result(&home, &["appearance", "history"]), before);
+}
+
+fn matches_active(home: &TempHome, outcome: &Value) {
+    let saved = result(home, &["appearance", "get"]);
+    for (key, value) in saved.as_object().unwrap() {
+        assert_eq!(outcome.get(key), Some(value), "missing or incorrect {key}: {outcome}");
+    }
+}
+
+#[test]
+fn undo_and_restore_report_the_named_choice_and_only_the_app_updates_they_made() {
+    let home = TempHome::new("history-named");
+    let paths = home.appearance_paths();
+    let store = paths.theme_store();
+    let black = store.get_theme("nullkeel-black").unwrap();
+    let picture = store.resolve_background_path(&black, Some("black.png")).unwrap();
+    crowbar_actions::appearance::save_custom_theme(
+        &paths,
+        "Harbor",
+        black.colors,
+        black.appearance,
+        &[picture.clone(), picture],
+        false,
+    )
+    .unwrap();
+    result(&home, &["theme", "apply", "nord"]);
+    result(&home, &["theme", "apply", "harbor"]);
+    let selected = result(&home, &["wallpaper", "set", "black-2.png"]);
+    let before = fs::read(store.active_path()).unwrap();
+    let question = result(&home, &["theme", "undo", "1"]);
+    assert_eq!(question["status"], "needs-decision");
+    assert_eq!(question["revision"], 3);
+    matches_active(&home, &question);
+    assert!(question.get("applications").is_none());
+    let human = run(&home, &["theme", "undo", "1"], None);
+    assert!(human.contains("harbor") && human.contains("black-2.png"), "{human}");
+    let kept = result(
+        &home,
+        &["theme", "undo", "1", "--overlap", "keep", "--expected-revision", "3"],
+    );
+    assert_eq!(kept["status"], "unchanged");
+    matches_active(&home, &kept);
+    assert!(kept.get("applications").is_none());
+    assert_eq!(fs::read(store.active_path()).unwrap(), before);
+    let replaced = result(
+        &home,
+        &["theme", "undo", "1", "--overlap", "replace", "--expected-revision", "3"],
+    );
+    assert_eq!(replaced["theme_id"], "nullkeel-dark");
+    assert_eq!(replaced["applications"]["revision"], 4);
+    matches_active(&home, &replaced);
+    let restored = result(&home, &["appearance", "restore", "3", "--expected-revision", "4"]);
+    assert_eq!(restored["theme_id"], "harbor");
+    assert_eq!(restored["personal_theme"], true);
+    assert_eq!(restored["selected_background"], "black-2.png");
+    assert_eq!(restored["wallpaper_origin"], "bundled");
+    assert_eq!(restored["wallpaper_revision"], selected["wallpaper_revision"]);
+    assert_eq!(restored["applications"]["revision"], 5);
+    matches_active(&home, &restored);
+    let next = result(&home, &["wallpaper", "next"]);
+    assert_eq!(next["selected_background"], "black.png");
+    let undone = result(&home, &["theme", "undo"]);
+    assert_eq!(undone["revision"], 7);
+    assert_eq!(undone["fields"], json!(["wallpaper"]));
+    assert_eq!(undone["wallpaper_revision"], selected["wallpaper_revision"]);
+    assert!(undone.get("applications").is_none());
+    matches_active(&home, &undone);
+    assert_eq!(result(&home, &["appearance", "sync"])["revision"], 7);
+    assert_eq!(
+        result(&home, &["appearance", "history"])["entries"]
+            .as_array()
+            .unwrap()
+            .len(),
+        7
+    );
 }

@@ -2022,17 +2022,17 @@ fn a_reviewed_undo_preserves_later_choices_and_does_not_apply_anything_while_wai
     let question = undo(&fx.paths, &args).unwrap();
     assert_eq!(question.status, HistoryStatus::NeedsDecision);
     assert_eq!(question.source_revision, 1);
-    assert_eq!(question.revision, 2);
+    assert_eq!(question.appearance.revision, 2);
     assert_eq!(question.fields, [AppearanceField::Studio]);
     assert_eq!(question.conflicts, [AppearanceField::Theme]);
     assert_eq!(snapshot(), prior);
     args.overlap = Some(Overlap::Keep);
     assert_eq!(undo(&fx.paths, &args).unwrap_err().kind, ErrorKind::InvalidInput);
     assert_eq!(snapshot(), prior);
-    args.expected_revision = Some(question.revision);
+    args.expected_revision = Some(question.appearance.revision);
     let kept = undo(&fx.paths, &args).unwrap();
     assert_eq!(kept.status, HistoryStatus::Applied);
-    assert_eq!(kept.revision, 3);
+    assert_eq!(kept.appearance.revision, 3);
     assert_eq!(kept.conflicts, [AppearanceField::Theme]);
     let after = snapshot();
     assert_eq!(after.1.theme_id(), "warm-paper");
@@ -2045,9 +2045,9 @@ fn a_reviewed_undo_preserves_later_choices_and_does_not_apply_anything_while_wai
     args.overlap = Some(Overlap::Replace);
     assert_eq!(undo(&fx.paths, &args).unwrap_err().kind, ErrorKind::Conflict);
     assert_eq!(snapshot(), after);
-    args.expected_revision = Some(kept.revision);
+    args.expected_revision = Some(kept.appearance.revision);
     let reversed = undo(&fx.paths, &args).unwrap();
-    assert_eq!(reversed.revision, 4);
+    assert_eq!(reversed.appearance.revision, 4);
     assert_eq!(reversed.fields, [AppearanceField::Theme]);
     assert_eq!(store.load_active().theme_id, "nullkeel-dark");
     assert!(!get(&fx.paths).unwrap().reduced_motion);
@@ -2115,7 +2115,7 @@ fn local_history_pages_cover_pins_beyond_the_recent_window_without_repeating_ent
     assert_eq!(restore(paths, &args).unwrap_err().kind, ErrorKind::InvalidInput);
     let args = AppearanceRestoreArgs { revision: 1, ..args };
     let restored = restore(paths, &args).unwrap();
-    assert_eq!(restored.revision, 35);
+    assert_eq!(restored.appearance.revision, 35);
     assert_eq!(restored.fields, [AppearanceField::ReducedMotion]);
     assert!(!get(paths).unwrap().reduced_motion);
     assert_eq!(restore(paths, &args).unwrap_err().kind, ErrorKind::Conflict);
@@ -2128,6 +2128,67 @@ fn local_history_pages_cover_pins_beyond_the_recent_window_without_repeating_ent
     )
     .unwrap();
     assert_eq!(same.status, HistoryStatus::Unchanged);
-    assert_eq!(same.revision, 35);
+    assert_eq!(same.appearance.revision, 35);
     assert_eq!(store.appearance_history().unwrap()[0].source, ChangeSource::Restore);
+}
+
+#[test]
+fn history_subscribers_receive_restore_and_undo_once_and_skip_pins_and_overlap_review() {
+    let fx = Fixture::new("history-events");
+    let paths = &fx.paths;
+    for theme in [Theme::Light, Theme::WarmPaper] {
+        set(
+            paths,
+            &AppearanceSetArgs {
+                theme: Some(theme),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let mut subscription = crowbar_theme::ThemeSubscription::new(paths.theme_store()).unwrap();
+    pin(
+        paths,
+        &AppearancePinArgs {
+            revision: 1,
+            remove: false,
+        },
+    )
+    .unwrap();
+    assert!(subscription.drain().unwrap().is_none());
+    let question = undo(
+        paths,
+        &ThemeUndoArgs {
+            revision: Some(1),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    assert_eq!(question.status, HistoryStatus::NeedsDecision);
+    assert!(subscription.drain().unwrap().is_none());
+    assert_eq!(subscription.revision(), Some(2));
+
+    let restored = restore(
+        paths,
+        &AppearanceRestoreArgs {
+            revision: 1,
+            expected_revision: Some(2),
+        },
+    )
+    .unwrap();
+    assert_eq!(
+        subscription.drain().unwrap().unwrap().theme_id,
+        restored.appearance.theme_id
+    );
+    assert_eq!(subscription.revision(), Some(3));
+    assert!(subscription.drain().unwrap().is_none());
+
+    let undone = undo(paths, &ThemeUndoArgs::default()).unwrap();
+    assert_eq!(
+        subscription.drain().unwrap().unwrap().theme_id,
+        undone.appearance.theme_id
+    );
+    assert_eq!(undone.appearance.theme_id, question.appearance.theme_id);
+    assert_eq!(subscription.revision(), Some(4));
+    assert!(subscription.drain().unwrap().is_none());
 }

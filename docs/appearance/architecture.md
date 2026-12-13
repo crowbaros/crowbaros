@@ -136,8 +136,8 @@ No source image path goes in the record.
 4. Keep the latest 30 revisions plus pins and the pixels needed to
    restore or undo each change. If the active reference or a required
    object is damaged or unsupported, report it and leave the saved files
-   alone. A display can fall back to
-   embedded Nullkeel Dark. [Recovery](../../libs/crowbar-theme/README.md#recovery)
+   alone. A display can fall back to embedded Nullkeel Dark.
+   [Recovery](../../libs/crowbar-theme/README.md#recovery)
    needs a complete, verified set of files.
 
 As variants, style, placement, adjustments, locks, app choices, profiles,
@@ -210,9 +210,10 @@ read the last 30 committed choices plus pins. Restore the full choice or
 reverse a named change as a new revision. If any field no longer matches,
 show the overlaps before writing. Bind the decision to the reviewed
 revision. A later unrelated edit survives either decision. Restoring or
-undoing a theme or Studio Mode change updates the same managed files
-and reports any failures and restart needs in `warnings`. History stays
-local and includes no screenshots. Render thumbnails from fixtures.
+undoing a theme or Studio Mode change updates the same managed files.
+`applications` reports the result for each app and `warnings` lists
+failures and restart needs. History stays local and includes no
+screenshots. Render thumbnails from fixtures.
 
 **Recovery.** Use built-in defaults independently of the installed
 catalog, pause rules and retain personal work. Fulcrum
@@ -230,8 +231,9 @@ The `appearance sync` action retries app settings for the latest save.
 `appearance history` lists local changes and `appearance pin` retains one.
 `appearance restore` brings back a saved choice and `theme undo` reverses one edit.
 The saved appearance identifies the catalog entry, theme background,
-wallpaper origin and pixel revision even in Studio Mode. Each write
-reports the revision it committed.
+wallpaper origin and pixel revision even in Studio Mode. Each change
+reports the choice it committed. A pending Undo decision or a request
+that leaves the desktop unchanged reports the current choice.
 
 The table includes proposed actions and extensions to these contracts.
 Update the command, generated catalog and readers together.
@@ -246,7 +248,7 @@ Update the command, generated catalog and readers together.
 | `theme apply`, `theme random` | ID and variant, trial ID, or favorites filter | Actual chosen ID, revision and integration results |
 | `wallpaper set`, `wallpaper next` | Local image or theme background, optional display | Source, pin state and effective background |
 | `appearance history`, `appearance pin` | Older-page cursor or retained revision and optional removal | Local changes or the resulting pin state |
-| `theme undo`, `appearance restore` | Last change or retained entry and optional expected revision | Restored fields, conflicts and resulting revision |
+| `theme undo`, `appearance restore` | Last change or retained entry and optional expected revision | Restored fields, conflicts, saved choice and any app updates |
 | `appearance reset` | Recovery request | Safe appearance and paused rules |
 | `theme create`, `theme edit`, `theme export` | Draft inputs, patch or destination | Draft ID, validation, excluded assets or package result |
 | `theme install`, `theme update` | Validated local bundle or pinned source | Installed identity or update comparison, with activation separate |
