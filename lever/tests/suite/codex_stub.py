@@ -16,6 +16,10 @@ cli = (home / "session_index.jsonl").exists()
 sid = "native-cli" if cli else f"native-{owner}"
 turn = 0
 ready = False
+review = "agents.enabled=false" in sys.argv
+if review:
+    assert owner and not any(k.startswith("CROWBAR_MCP_") for k in os.environ)
+    (home / "review-opened").touch()
 
 
 def send(**frame):
@@ -99,6 +103,13 @@ for line in sys.stdin:
         full = (home / "full").exists() or params["cwd"] == "/var"
         result = {"config": {"sandbox_mode": "danger-full-access" if full else "read-only",
                              "approval_policy": "never" if full else "on-request"}}
+        if review:
+            result["config"].update({"agents": {"enabled": False},
+                "features": {a[9:-6]:False for a in sys.argv if a.startswith("features.") and a.endswith("=false")},
+                "web_search": "disabled", "mcp_servers": {"example": {"enabled": True}}, "plugins": {}})
+    elif method == "mcpServerStatus/list":
+        assert review and params["threadId"] == sid
+        result = {"data": [{"name":"example", "runtimeStatus":"disabled", "tools":{}, "resources":[], "resourceTemplates":[]}], "nextCursor":None}
     elif method == "thread/turns/list":
         (home / "history-read").touch()
         assert cli and params["threadId"] == sid and params["sortDirection"] == "asc"
@@ -141,7 +152,14 @@ for line in sys.stdin:
         assert params["runtimeWorkspaceRoots"] == [cwd]
         sandbox = {"read-only": {"type": "readOnly", "networkAccess": False},
                    "danger-full-access": {"type": "dangerFullAccess"}}[params["sandbox"]]
-        if owner:
+        if review:
+            assert params["model"] == "fixture" and params["config"]["model_reasoning_effort"] == "high"
+            assert params["config"]["mcp_servers"]["example"]["enabled"] is False
+            assert "mcp_servers.crowbar" not in params["config"]
+            assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
+            if method == "thread/start":
+                assert params["allowProviderModelFallback"] is False
+        elif owner:
             assert not cli or method == "thread/resume"
             (home / "opened").write_text(params["sandbox"])
             bridge = params["config"]["mcp_servers.crowbar"]
@@ -174,6 +192,13 @@ for line in sys.stdin:
             (home / "access").write_text(policy + "/" + params["approvalPolicy"])
         turn += 1
         text = next(block["text"] for block in reversed(params["input"]) if block["type"] == "text")
+        if review:
+            assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
+            assert params["model"] == "fixture" and params["effort"] == "high"
+            assert policy == "readOnly" and params["sandboxPolicy"]["networkAccess"] is False
+            assert params["approvalPolicy"] == "never"
+            with (home / "reviews").open("a") as out:
+                print(text, file=out)
         if text == "restart the harness":
             sys.exit()
         if text == "delayed":
@@ -183,7 +208,9 @@ for line in sys.stdin:
         send(id=i, result={"turn": {"id": str(turn)}})
         emit("turn/started", turn={"id": str(turn)})
         emit("unknown/future", secret="never-persist")
-        if text == "Use $check":
+        if text == "Private review":
+            done("Independent answer")
+        elif text == "Use $check":
             assert params["input"][-1] == {"type": "skill", "name": "check", "path": "/fixture/SKILL.md"}
             assert params["serviceTier"] == "priority" and params["collaborationMode"]["mode"] == "plan"
             emit("thread/tokenUsage/updated", turnId=str(turn), tokenUsage={

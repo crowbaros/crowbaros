@@ -873,3 +873,117 @@ fn a_new_terminal_turn_refreshes_the_readable_record_without_a_second_session() 
     assert_eq!(turns[2]["answer"], "third");
     assert!(!dir.0.join("opened").exists());
 }
+
+fn review_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
+    std::fs::write(dir.join("full"), "").unwrap();
+    std::fs::write(dir.join("workspace"), "example").unwrap();
+    let lever = start(dir);
+    let mut peer = handshake(&lever.person);
+    let (tid, turn) = send(&mut peer, None, "Private parent question");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "answered");
+    call(&mut peer, json!({"op":"instances"}));
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    (lever, peer, tid)
+}
+
+fn review(thread: &str, key: &str, brief: &str) -> Value {
+    json!({"op":"review","thread":thread,"turn":1,"key":key,"instance":"fixture","model":"fixture","effort":"high","brief":brief})
+}
+
+#[test]
+fn review_on_one_turn_is_recorded_once_and_the_child_gets_only_the_brief() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let pick = call(&mut peer, json!({"op":"instances"}))["last_pick"].clone();
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let request = review(&parent, "check", "Private review");
+    let receipt = call(&mut peer, request.clone());
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    let child = receipt["child"].as_str().unwrap();
+    assert_ne!(child, parent);
+    assert_eq!(receipt["turn"], 1);
+    assert_eq!(receipt["thread"], parent);
+    assert_eq!(receipt["key"], "check");
+    assert_eq!(call(&mut peer, request.clone()), receipt);
+    let different = call(&mut peer, review(&parent, "check", "Different question"));
+    assert_eq!(different["code"], "invalid-request", "{different}");
+    let done = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(done["task"]["state"], "done", "{done}");
+    assert_eq!(done["task"]["id"], receipt["task"]);
+    assert_eq!(done["task"]["group"], receipt["group"]);
+    assert_eq!(done["task"]["child"], json!({"thread":child,"turn":1}));
+    let record = resume(&mut peer, &parent);
+    assert_eq!(record["turns"][0]["tasks"], json!([done["task"]]));
+    assert!(!record.to_string().contains("Private review"));
+    let record = resume(&mut peer, child);
+    assert_eq!(record["parent"]["thread"], parent);
+    assert_eq!(record["turns"][0]["message"], "Private review");
+    assert_eq!(record["turns"][0]["answer"], "Independent answer");
+    assert_eq!(record["mode"], "read-only+never");
+    assert!(!record.to_string().contains("Private parent"));
+    assert_eq!(call(&mut peer, json!({"op":"instances"}))["last_pick"], pick);
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Private review\n"
+    );
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    assert_eq!(call(&mut peer, request), receipt);
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Private review\n"
+    );
+    assert_eq!(resume(&mut peer, &parent)["turns"].as_array().unwrap().len(), 1);
+}
+
+#[test]
+fn review_commit_failure_creates_neither_a_group_nor_a_child_and_launches_nothing() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute_batch("CREATE TRIGGER refuse_task BEFORE INSERT ON tasks BEGIN SELECT RAISE(ABORT, 'full'); END;")
+        .unwrap();
+    let result = call(&mut peer, review(&parent, "atomic", "Check"));
+    assert_eq!(result["code"], "storage-error", "{result}");
+    for (table, count) in [("threads", 1), ("turns", 1), ("task_groups", 0), ("tasks", 0)] {
+        assert_eq!(
+            db.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get::<_, i64>(0))
+                .unwrap(),
+            count,
+            "{table}"
+        );
+    }
+    assert!(!dir.0.join("review-opened").exists());
+    assert!(!dir.0.join("reviews").exists());
+}
+
+#[test]
+fn review_requires_the_person_and_an_exact_available_target_on_an_existing_turn() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let request = review(&parent, "fixed", "Review");
+    let mut surface = handshake(&lever.surface);
+    let denied = call(&mut surface, request.clone());
+    assert_eq!(denied["reply"], "error", "{denied}");
+    for (name, value) in [
+        ("turn", json!(2)),
+        ("turn", json!(0)),
+        ("model", json!("invented")),
+        ("effort", json!("invented")),
+        ("instance", json!("missing")),
+        ("key", json!("")),
+        ("brief", json!(" ")),
+        ("mode", json!("unrestricted")),
+        ("cwd", json!("/elsewhere")),
+    ] {
+        let mut changed = request.clone();
+        changed[name] = value;
+        let result = call(&mut peer, changed);
+        assert_eq!(result["reply"], "error", "{name} {result}");
+    }
+    let history = call(&mut peer, json!({"op":"tasks","thread":parent}));
+    assert_eq!(history["tasks"], json!([]));
+    assert!(!dir.0.join("review-opened").exists());
+}
