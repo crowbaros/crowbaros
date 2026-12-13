@@ -39,6 +39,7 @@ mod controls;
 mod markdown_view;
 mod picker;
 mod quotes;
+mod reviews;
 mod shares;
 #[cfg(test)]
 mod tests;
@@ -380,8 +381,11 @@ impl Render for AgentSurface {
                     .text_size(px(style::SMALL))
                     .text_ellipsis()
                     .child(format!("From {title} · Turn {}", parent.turn));
-                body =
-                    body.child(self.task_link(format!("parent:{}", parent.task), &parent.thread, state, label, p, cx));
+                body = body.child(
+                    self.task_link(format!("parent:{}", parent.task), &parent.thread, state, label, p, cx)
+                        .rounded(px(style::RADIUS_M))
+                        .aria_label(format!("Back to {title} · Turn {}", parent.turn)),
+                );
             }
             if state.earlier_before().is_some() {
                 body = body.child(self.button(
@@ -393,8 +397,8 @@ impl Render for AgentSurface {
                     cx,
                 ));
             }
-            for task in state.earlier_tasks() {
-                body = body.child(self.task_row(state, task, &turn_view, cx));
+            for group in state.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
+                body = body.child(self.review_group(&controller, group, &turn_view, cx));
             }
             for turn in state.turns() {
                 for moved in state.moves().iter().filter(|m| m.turn == turn.turn) {

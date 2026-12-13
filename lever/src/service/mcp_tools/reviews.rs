@@ -77,7 +77,7 @@ struct Task {
 pub(super) enum ReviewTool {
     Targets(Option<String>),
     Give(ReviewGroup),
-    Result(ReviewResult),
+    Result(Box<ReviewResult>),
     Stop(TaskChild),
 }
 
@@ -174,7 +174,7 @@ impl Service {
                     .map_err(|_| error_outcome(ErrorCode::StorageError, "Could not look up this task."))?
                     .ok_or_else(|| bad_request("There is no such task in this thread and folder."))?;
                 if call.tool == mcp::TOOL_TASK_RESULT {
-                    ReviewTool::Result(result)
+                    ReviewTool::Result(Box::new(result))
                 } else {
                     let child = result
                         .task

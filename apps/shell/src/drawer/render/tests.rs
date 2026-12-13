@@ -1699,8 +1699,7 @@ fn a_turn_that_has_ended_says_how_it_ended_on_its_status_line() {
     assert_eq!(settled_status(&TurnState::Stopped, None, None), "Stopped");
 }
 
-#[gpui::test]
-fn popped_out_agent_window_exposes_minimize_maximize_and_close_controls(cx: &mut gpui::TestAppContext) {
+fn drawer_test_model(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
     use crate::{
         agent::{AgentController, AgentViewSnapshot},
         compositor::CompositorClient,
@@ -1713,30 +1712,31 @@ fn popped_out_agent_window_exposes_minimize_maximize_and_close_controls(cx: &mut
     use gpui::AppContext;
     use std::sync::{Arc, Mutex};
 
-    let make_model = |cx: &mut gpui::TestAppContext| {
-        let (tx, _rx) = events::channel();
-        let controller = AgentController::new(true);
-        let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
-            state: controller.state().clone(),
-            ..Default::default()
-        }));
-        cx.new(|_| {
-            Model::new(ModelInit {
-                preferences: before_any_is_read(),
-                agent: controller,
-                agent_tx: None,
-                agent_view,
-                tx,
-                compositor: CompositorClient::disconnected(),
-                launcher_client: LauncherClient::default(),
-                unlock_client: UnlockClient::from_env(),
-                notify_link: None,
-                agent_surface_moved: |_, _| {},
-                person: "crowbar".into(),
-            })
+    let (tx, _rx) = events::channel();
+    let controller = AgentController::new(true);
+    let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
+        state: controller.state().clone(),
+        ..Default::default()
+    }));
+    cx.new(|_| {
+        Model::new(ModelInit {
+            preferences: before_any_is_read(),
+            agent: controller,
+            agent_tx: None,
+            agent_view,
+            tx,
+            compositor: CompositorClient::disconnected(),
+            launcher_client: LauncherClient::default(),
+            unlock_client: UnlockClient::from_env(),
+            notify_link: None,
+            agent_surface_moved: |_, _| {},
+            person: "crowbar".into(),
         })
-    };
+    })
+}
 
+#[gpui::test]
+fn popped_out_agent_window_exposes_minimize_maximize_and_close_controls(cx: &mut gpui::TestAppContext) {
     let buttons = |cx: &mut gpui::VisualTestContext| -> Vec<String> {
         let update = cx.activate_a11y().expect("AccessKit tree update");
         update
@@ -1747,7 +1747,7 @@ fn popped_out_agent_window_exposes_minimize_maximize_and_close_controls(cx: &mut
             .collect()
     };
 
-    let popped_model = make_model(cx);
+    let popped_model = drawer_test_model(cx);
     let (_, popped_cx) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(popped_model, "Virtual-1".into(), 0., 1280., true, cx));
     popped_cx.run_until_parked();
@@ -1775,7 +1775,7 @@ fn popped_out_agent_window_exposes_minimize_maximize_and_close_controls(cx: &mut
         );
     }
 
-    let drawer_model = make_model(cx);
+    let drawer_model = drawer_test_model(cx);
     let (_, drawer_cx) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(drawer_model, "Virtual-1".into(), 850., 1280., false, cx));
     drawer_cx.run_until_parked();
@@ -1857,7 +1857,7 @@ fn toggle_from_bar_restores_minimized_popped_out_agent_window_and_puts_visible_a
 
 #[test]
 fn a_task_distinguishes_waiting_work_from_a_refusal_and_a_deleted_child() {
-    use super::turn::task_status;
+    use super::reviews::task_status;
     use crowbar_protocol::lever::{TaskState, TaskSummary};
 
     let mut task: TaskSummary = serde_json::from_value(serde_json::json!({
@@ -1874,4 +1874,144 @@ fn a_task_distinguishes_waiting_work_from_a_refusal_and_a_deleted_child() {
     assert_eq!(task_status(&task, false, true), "Child unavailable");
     task.state = TaskState::Refused;
     assert_eq!(task_status(&task, false, true), "Refused");
+}
+
+#[test]
+fn review_group_progress_keeps_the_work_first_and_only_folds_success() {
+    use super::reviews::ReviewGroup;
+    use crowbar_protocol::lever::{TaskState, TaskSummary, ThreadSummary};
+    use serde_json::json;
+    let mut tasks: Vec<TaskSummary> = (0..3)
+        .map(|i| {
+            serde_json::from_value(json!({
+                "id":format!("task-{i}"),"group":"check","group_purpose":"Reviewing the change",
+                "purpose":format!("Check {i}"),"turn":7,"position":i,"state":"working",
+                "instance":"work","model":"example","started":10+i,"child":{"thread":format!("child-{i}"),"turn":1}
+            }))
+            .unwrap()
+        })
+        .collect();
+    let waiting: ThreadSummary =
+        serde_json::from_value(json!({"thread":"child-2","turns":1,"working":true,"waiting":true})).unwrap();
+    let live = ReviewGroup::new(&tasks, &[], true, None, 25);
+    assert_eq!(live.purpose, "Reviewing the change");
+    assert_eq!(live.progress, "3 working");
+    assert_eq!(live.elapsed, "15s");
+    assert!(live.open && !live.attention);
+    assert!(!ReviewGroup::new(&tasks, &[], true, Some(false), 25).open);
+    tasks[1].state = TaskState::Done;
+    tasks[1].ended = Some(28);
+    let urgent = ReviewGroup::new(&tasks, std::slice::from_ref(&waiting), true, Some(false), 30);
+    assert!(urgent.open && urgent.attention);
+    assert_eq!(urgent.progress, "1 waiting for you · 1 working · 1 done");
+    assert_eq!(
+        ReviewGroup::new(&tasks, &[], false, None, 30).progress,
+        "2 offline · 1 done"
+    );
+    for (i, end) in [(2, 33), (0, 36)] {
+        tasks[i].state = TaskState::Done;
+        tasks[i].ended = Some(end);
+    }
+    let done = ReviewGroup::new(&tasks, &[], true, None, 70);
+    assert!(!done.open);
+    assert_eq!(done.progress, "3 done");
+    assert_eq!(done.elapsed, "26s");
+    assert!(ReviewGroup::new(&tasks, &[], true, Some(true), 70).open);
+    let later = ThreadSummary { turns: 2, ..waiting };
+    let follow = ReviewGroup::new(&tasks, &[later], true, Some(false), 70);
+    assert!(follow.open && follow.attention);
+    assert_eq!(follow.progress, "1 waiting for you · 2 done");
+    assert_eq!(follow.elapsed, "26s");
+    for state in [
+        TaskState::Failed,
+        TaskState::Interrupted,
+        TaskState::Stopped,
+        TaskState::Refused,
+    ] {
+        tasks[1].state = state;
+        let problem = ReviewGroup::new(&tasks, &[], true, Some(false), 70);
+        assert!(problem.open && problem.attention, "{}", problem.progress);
+    }
+    tasks[1].state = TaskState::Done;
+    tasks[1].child = None;
+    assert!(ReviewGroup::new(&tasks, &[], true, None, 70).attention);
+}
+
+fn review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
+    use crate::agent::{AgentEvent, AgentIntent, ThreadAction, types::StatusInfo, wire::parse_agent_event};
+    use serde_json::json;
+    let model = drawer_test_model(cx);
+    model.update(cx, |m, _| {
+        let ctrl = &mut m.agent;
+        ctrl.handle_event(AgentEvent::Connected {
+            status: StatusInfo {
+                lever_version: "test".into(),
+                harness_started: true,
+                harnesses: vec!["Codex".into()],
+                harness_ids: vec!["work".into()],
+                free_hosted_models: false,
+                models_chosen: true,
+                default_mode: None,
+                new_thread: Default::default(),
+                last_pick: Default::default(),
+                settings_error: None,
+            },
+            resumed: None,
+            preserved_thread: None,
+            resume_error: None,
+        });
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+        ctrl.handle_event(
+            parse_agent_event(&json!({"event":"threads","threads":[
+                {"thread":"parent","title":"Review the work"},
+                {"thread":"child","title":"Check the tests",
+                 "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}
+            ]}))
+            .unwrap(),
+        );
+        ctrl.handle_event(parse_agent_event(&json!({"reply":"resumed","thread":"parent","turns":[
+            {"turn":1,"message":"Review the work","state":"done","answer":"Done",
+             "subagents":[{"subagent":"helper","title":"Compare","state":"done"}],
+             "tasks":[{"id":"test","group":"check","group_purpose":"Reviewing the change","purpose":"Check the tests",
+              "turn":1,"position":0,"state":"done","instance":"work","model":"example","started":1,"ended":5,
+              "child":{"thread":"child","turn":1}}]}
+        ]})).unwrap());
+    });
+    model
+}
+
+#[gpui::test]
+fn review_group_controls_expand_collapse_and_open_the_selected_child(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let model = review_drawer(cx);
+    let surface_model = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(440.), px(950.)));
+    win.run_until_parked();
+    let control = |win: &mut gpui::VisualTestContext, id: &str| {
+        view.read_with(win, |view, _| {
+            view.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(name, _, _)| name == id)
+                .map(|(_, bounds, _)| *bounds)
+        })
+    };
+    let click = |win: &mut gpui::VisualTestContext, id: &str| {
+        let bounds = control(win, id).unwrap_or_else(|| panic!("missing {id}"));
+        assert!(bounds.size.width > px(0.) && bounds.size.height > px(0.));
+        win.simulate_click(bounds.center(), Default::default());
+        win.run_until_parked();
+    };
+    assert!(control(win, "task:test").is_none());
+    click(win, "reviews:check");
+    assert!(control(win, "task:test").is_some());
+    click(win, "reviews:check");
+    assert!(control(win, "task:test").is_none());
+    click(win, "reviews:check");
+    click(win, "task:test");
+    assert!(model.read_with(win, |m, _| m.agent.state().thread() == Some("child")));
 }
