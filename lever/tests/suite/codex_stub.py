@@ -120,6 +120,10 @@ for line in sys.stdin:
     elif method == "mcpServerStatus/list":
         assert review and params["threadId"] == sid
         result = {"data": [{"name":"example", "runtimeStatus":"disabled", "tools":{}, "resources":[], "resourceTemplates":[]}], "nextCursor":None}
+        if (home / "changed-during-check").exists():
+            emit("thread/settings/updated", threadSettings={"model":"other", "reasoningEffort":"high"})
+        if (home / "helper-during-check").exists():
+            emit("thread/started", thread={"id":"unexpected","parentThreadId":sid})
         if (home / "active-tool").exists():
             result["data"][0]["runtimeStatus"] = "ready"
         if (home / "missing-server").exists():
@@ -323,6 +327,7 @@ for line in sys.stdin:
         assert params["expectedTurnId"] == str(turn)
         if review:
             assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
+            (home / "review-steer").write_text(params["input"][0]["text"])
         steer = params["input"][-1]["text"]
         if steer == "disconnect":
             sys.exit()
