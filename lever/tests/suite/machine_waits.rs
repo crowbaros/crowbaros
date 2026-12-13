@@ -255,7 +255,7 @@ fn a_notification_event_says_which_app_and_when_and_never_its_text() {
             ] }]
         }),
     );
-    let project_dir = project(&dir.0, "p");
+    let project_dir = project(&dir.0, "project-4821");
     let mut lever = start_lever(&dir.0, &script, &report);
     let mut peer = handshake(&lever.person);
 
@@ -273,7 +273,7 @@ fn a_notification_event_says_which_app_and_when_and_never_its_text() {
     assert_eq!(other["reply"], "ok", "{other}");
     let said = ask_lever(
         &mut shell,
-        json!({ "op": "notified", "app": "Firefox", "summary": "Your code is 4821", "body": "secret words" }),
+        json!({ "op": "notified", "app": "Firefox", "summary": "Your code is example-code-4821", "body": "secret words" }),
     );
     assert_eq!(said["reply"], "ok", "{said}");
 
@@ -286,8 +286,10 @@ fn a_notification_event_says_which_app_and_when_and_never_its_text() {
     assert_eq!(carried["app"], "Firefox");
     let at = carried["at"].as_i64().unwrap();
     assert!(at >= before && at <= before + 30, "{note}");
-    let record = resume(&mut peer, &tid).to_string();
-    for word in ["4821", "secret", "Your code"] {
+    let record = resume(&mut peer, &tid);
+    assert_eq!(record["cwd"], json!(project_dir));
+    let record = record.to_string();
+    for word in ["example-code-4821", "secret", "Your code"] {
         assert!(!record.contains(word), "{word} in the thread's record: {record}");
     }
     lever.kill_and_wait();
