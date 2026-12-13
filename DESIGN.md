@@ -254,6 +254,8 @@ The shell centers the Quick Theme Switcher over the current work. Its two horizo
 
 A 196 × 116px desktop preview shared with the switcher uses the selected wallpaper, two sample windows, a bar and a dock. The samples use the draft palette and contain no personal content. Place the design name, active theme, variant and unsaved state beside the preview. Keep Inspect, Reset theme and Theme Studio together. Inspect expands the sources and locks in place. Search sits beside the Themes heading. An empty result keeps the preview, wallpapers and Clear search available.
 
+The [accent inspector](apps/studio-settings/README.md#personal-accents) names each swatch and underlines the selected name. Keyboard focus has a dashed border. Show the displayed hex color and its source together. Keep the local choice visible under a lock. When a contrast adjustment changes the fill, show the requested color as well. Studio Mode hides the color dots and keeps their names.
+
 A 59px theme card pairs a 40 × 36px schematic in the design's colors with its name and source. Each wallpaper card shows a 57px-high crop and the picture's name. The active and previewed choices remain identifiable by name. Duplicate names include the source and catalog ID in the accessible label and heading.
 
 Selection adds the focus-colored border and “Selected” text. Keyboard focus changes the border to dashed. Tab moves focus without changing the draft. The focused group scrolls into view above the footer. Choosing a card previews the design in Settings. Paging and filtering leave the selection alone. Studio Mode makes the schematics gray and replaces wallpaper images with a neutral canvas while keeping the underlying choices labeled.

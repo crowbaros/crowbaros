@@ -71,10 +71,10 @@ unreadable files and a newer selection leave the saved choice alone.
 **Inspect** shows the variant, source and ID, the wallpaper choice and
 whether you edited either global switch. From a switch or a wallpaper,
 **Ctrl+I** moves focus to **Hide details** so the next keypress reaches
-a visible control. **Reset theme** tries the
-selected design's first wallpaper. It keeps a locked personal picture,
-Studio Mode and reduced motion, including changes to the switches that
-you have yet to save. Undo can still return you to the saved desktop.
+a visible control. **Reset theme** clears the selected design's local
+accent and tries its first wallpaper. It keeps a locked accent, a pinned
+picture, Studio Mode and reduced motion, including changes you have
+yet to save. Undo can still return you to the saved desktop.
 
 **Theme Studio** opens the [editor](../theme-studio/README.md) in a
 separate window. The draft stays in Settings, even if the launch fails.
@@ -100,13 +100,37 @@ the shell's own artwork. Choosing the same theme again keeps the pending
 wallpaper. An error keeps the draft open. **Reload saved** discards the
 draft after a successful read.
 
+### Personal accents
+
+Choose **Inspect** or press **Ctrl+I**. The **Accent** line names the
+color on screen and what sets it. **This theme** shows the local choice
+even under a lock. Try Blue, Orange, Green, Violet or Rose. Use the arrow
+keys to change the color, Home or End to reach the first or last swatch,
+or Enter or Space to select the focused swatch. A line under the name
+marks the selection. The [command line](../../libs/crowbar-actions/README.md#personal-accents)
+accepts any six-digit hex color.
+
+**Lock across themes** keeps the color you chose. If a theme needs a
+different fill for contrast, the inspector shows the adjusted color
+and the one you chose. Studio Mode hides the color dots and shows the
+neutral accent. You can still edit an individual theme under the lock.
+**Unlock accent** reveals that theme's choice. **Use inherited value**
+removes its local adjustment and leaves any lock alone.
+
+Save changes to recall your choices next time. A personal copy has
+its own accent even when the installed theme has the same ID. If
+another app changes an accent in your draft, review the saved and
+draft colors in the inspector. **Reload saved** discards the draft.
+
 ### Appearance history
 
 Choose **History** or press **Ctrl+H** on Appearance after saving or
 undoing your draft. The left card shows the current revision. The right
 card starts on the preceding one when available. Each shows local time,
 the theme, the source of the change, its pin and any Agent attribution.
-The sample desktops use saved colors. They never show your windows,
+Each card explains its accent and shows any local choice beneath a lock.
+Restore brings back the selected design's adjustment and the saved lock.
+Other designs keep their adjustments. The samples never show your windows,
 documents or personal pictures.
 
 | Key | In history |

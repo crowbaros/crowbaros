@@ -83,17 +83,23 @@ direct writes cannot silently replace another person's active trial.
 The shell asks [the catalog](src/person_state/browse.rs) for
 `browse_themes` and requests individual pictures with `theme_thumbnail`.
 The first reply lists up to 128 designs with their fingerprints,
-remembered backgrounds, favorites and recent ranks. A thumbnail reply
-carries at most 384 × 216 RGBA pixels in base64, the design fingerprint
-and a digest of the source bytes. Each reply fits in 512 KiB and omits
-paths. `favorite_theme` checks the fingerprint and changes the private
-list without publishing a desktop revision.
+remembered backgrounds, favorites and recent ranks. An optional
+`AccentHint` gives the requested RGB color for each design and whether
+it comes from a lock. The design fingerprint covers the author's
+design. The shell applies Studio Mode and contrast rules when it draws
+the cards. A thumbnail reply carries at most 384 × 216 RGBA pixels in
+base64, the design fingerprint and a digest of the source bytes. Each
+reply fits in 512 KiB and omits paths. `favorite_theme` checks the
+fingerprint and changes the private list without publishing a desktop
+revision.
 
 Only the shell can issue the `browse` trial command. It names the reviewed
 design, base revision, optional picture digest and whether the change
 affects only the saved design's wallpaper. A disconnected request cannot
 reserve a new preview. The launcher checks the selection before showing
-it and again when applying it. Browsing preserves a pinned picture.
+it and again when applying it. A changed lock or local accent on the
+previewed design requires a fresh preview. Changes to another design's
+accent survive Keep. Browsing preserves a pinned picture.
 
 For **Customize**, the shell sends `customize_theme` with its connected
 trial ID. The launcher opens the system Studio Settings desktop entry

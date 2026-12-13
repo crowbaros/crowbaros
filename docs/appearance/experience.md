@@ -74,6 +74,20 @@ Select the bar, a frame, the dock, wallpaper or Agent drawer to open its
 inspector. Highlight the affected part. Keep Apply, Cancel and Save as theme
 reachable by keyboard. A trusted ask takes precedence and cannot be inspected.
 
+### Choose a personal accent
+
+Open **Inspect** in Appearance. Try **Orange** on Nullkeel Dark. The
+**Accent** line gives the color and its source. Choose **Lock across
+themes** and try a light theme. If the color needs more contrast, the
+line shows both the readable color and the orange you chose. Studio Mode
+keeps the choice under its neutral colors.
+
+Choose **Green** on that theme while the lock is on. **This theme**
+shows green. **Unlock accent** reveals it. **Use inherited value**
+clears just the selected theme's adjustment. **Save changes** keeps
+the draft together. The [inspector guide](../../apps/studio-settings/README.md#personal-accents)
+lists the keyboard controls.
+
 ### Wallpapers and time of day
 
 Choosing a personal picture in Viewer, Files or Settings pins it across

@@ -102,7 +102,7 @@ symbolic links.
 | File in `appearance/` | Purpose |
 | --- | --- |
 | `active.json` | Store schema version 2, revision number, SHA-256 of the committed record, pins and predecessor links for removed entries |
-| `revision-<sha256>.json` | Immutable selection, previous record ID, time, operation, prior values for changed fields, theme ID, name, tone, personal or installed origin, unmasked palette, selected background, wallpaper choice and pixel metadata, Studio Mode and reduced motion |
+| `revision-<sha256>.json` | Immutable selection, previous record ID, time, operation, prior values for changed fields, theme ID, name, tone, personal or installed origin, unmasked palette, personal accents and lock, selected background, wallpaper choice and pixel metadata, Studio Mode and reduced motion |
 | `wallpaper-<sha256>.rgba` | Immutable header and pixels for a personal or bundled image |
 
 The [actions](../crowbar-actions/README.md#concurrent-edits) take
@@ -120,6 +120,40 @@ saved ID, colors and pixels intact. The store matches the recorded design
 and its `personal_theme` flag before using an installed path. A personal
 copy can share an ID with an installed theme. Applying the built-in
 explicitly still selects its embedded palette.
+
+### Personal accents
+
+The [field resolver](src/personalization.rs) gives the displayed
+`value` and its `source` alongside the underlying `choice` and
+`choice_source`. The [precedence tests](tests/personalization.rs)
+exercise a locked font, an app preference, a profile and the remaining
+[levels](../../docs/appearance/architecture.md#which-value-wins).
+Protected surfaces, accessibility, Studio Mode and display fallbacks
+can override presentation without erasing the choice.
+
+Accent is the first field you can edit in the
+[inspector](../../apps/studio-settings/README.md#personal-accents).
+A lock wins across themes. Unlocking reveals the selected theme's
+adjustment or the author's color. `SavedAppearance::colors` keeps the
+author's palette for catalog matching. `accent` explains which color
+wins. `effective_colors` produces the palette for display and app files.
+For a personal accent, the contrast target is 4.5 to 1 against the
+canvas and both surfaces and for the label against its fill. Only the
+displayed colors change to improve readability.
+
+The [store](src/store/revisions/personalization.rs) keeps adjustments for
+up to 128 designs, keyed by ID and installed or personal origin. Entries
+survive switching themes and temporarily losing a catalog entry. A full
+list requires clearing an adjustment before adding one for another
+design. `AppearanceLock::stage_personalization` merges edits to different
+designs under the writer lock. Two edits to the same design's accent
+or to the lock require review. All the draft's changes publish together.
+
+Restore takes the selected design's adjustment and the saved lock,
+preserving other designs' choices. Undo checks each edited design and
+the lock separately for later changes. **Reset theme** in Settings
+clears the selected design's adjustment. Desktop [recovery](#recovery)
+clears all adjustments and the lock.
 
 ### Pictures across themes
 
@@ -264,8 +298,9 @@ interrupted saves, writer races, missing and damaged files and retention.
 ## Application settings
 
 After publication, `AppearanceLock::project_app_files` verifies the current
-revision and renders its effective palette, including Studio Mode. The lock
-orders file updates with later saves. Each app can succeed independently.
+revision and renders its effective palette, including personal accents
+and Studio Mode. The lock orders file updates with later saves. Each
+app can succeed independently.
 Matching files keep their existing contents and inode. An interrupted write
 can be [retried](../crowbar-actions/README.md#retrying-application-settings)
 without publishing another choice.

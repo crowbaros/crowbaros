@@ -135,7 +135,28 @@ readable fallback without changing the saved choice.
 
 For example, a locked monospace font survives a profile's font and an
 editor's theme preference. Unlock it and the editor preference wins there.
-Other apps use the profile. Keep these examples as table-driven tests.
+Other apps use the profile. The [precedence tests](../../libs/crowbar-theme/tests/personalization.rs)
+exercise that order and the independent presentation requirements.
+
+The [field resolver](../../libs/crowbar-theme/src/personalization.rs)
+returns both the displayed value and its source, and the underlying choice
+and its source. Accent is the first editable field to use this model.
+The [inspector](../../apps/studio-settings/README.md#personal-accents)
+and [action query](../../libs/crowbar-actions/README.md#personal-accents)
+share its explanation. The current accent inputs are the author's color,
+a personal adjustment and a cross-theme lock. Studio Mode supplies the
+neutral palette. In color mode the resolver checks a personal accent
+against the canvas and both surfaces, then checks the label against
+the fill. The target contrast is 4.5 to 1. Only the displayed colors
+change for contrast.
+
+[Personal adjustments](../../libs/crowbar-theme/src/store/revisions/personalization.rs)
+belong to the design ID and its installed or personal origin. The
+author's palette stays intact for catalog matching. A lock holds the
+requested sRGB color across designs. Editing the local color underneath
+a lock leaves the lock in effect. A draft follows changes to untouched
+designs and reports overlapping edits to the same design or lock. A
+desktop trial checks its design's adjustment and the lock again on Keep.
 
 ## Storage and first save
 
@@ -143,7 +164,8 @@ The [versioned store](../../libs/crowbar-theme/README.md#saved-revisions)
 lives in the person's CrowbarOS configuration directory. An account without
 a store reads the embedded defaults as revision zero. Each save records
 the theme ID, installed or personal origin, name, tone, unmasked palette,
-selected background, wallpaper choice, Studio Mode and reduced motion.
+selected background, wallpaper choice, personal accents, the accent lock,
+Studio Mode and reduced motion.
 The record binds any displayed pixels to their own origin and revision.
 No source image path goes in the record.
 
@@ -163,7 +185,7 @@ No source image path goes in the record.
    blocks publication, including recovery. A display can fall back to
    embedded Nullkeel Dark while the person [repairs the store](../../libs/crowbar-theme/README.md#recovery).
 
-As variants, style, placement, adjustments, locks, app choices, profiles,
+As variants, style, placement, further locks, app choices, profiles,
 rules and accessibility settings arrive, extend the record of intent.
 The resolved snapshot and app configs remain reproducible outputs.
 
@@ -208,10 +230,11 @@ decodes one thumbnail at a time and retains the desktop and up to three
 visible pictures. It drops late results when the page, artwork or design
 changes. Studio Mode clears the pictures and keeps the underlying names.
 
-Reset theme stages the selected design's default picture while preserving
-a personal picture lock and global switches. The separate desktop
-recovery gesture resets the account. Opening Theme Studio uses the
-ordinary app launch action and leaves the unsaved draft in Settings.
+Reset theme clears the selected design's accent adjustment and stages
+its default picture while preserving the accent lock, a personal picture
+lock and global switches. The desktop recovery gesture clears all local
+accents and the accent lock. Opening Theme Studio uses the ordinary app
+launch action and leaves the unsaved draft in Settings.
 
 The [shell](../../apps/shell/src/theme_catalog.rs) subscribes to
 `watch_appearance` on the existing launcher socket. Each notification
