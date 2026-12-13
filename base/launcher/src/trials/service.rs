@@ -1,0 +1,324 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Client, Session, Ticket, stale};
+use crate::{InFlight, WriteLocks, person_state, sys::Account};
+use crowbar_actions::{
+    ActionError,
+    appearance::{self, AppearanceError, AppearancePaths, ThemeTrial},
+};
+use crowbar_ipc::{
+    cgroup::{self, CgroupCaller, DEFAULT_LEVER_CGROUP_PATH},
+    line::write_json_line,
+    peer_cred,
+    process::peer_invocation,
+};
+use crowbar_protocol::launcher::{Reply, TrialApplied, TrialCanceled, TrialCommand, TrialPalette, TrialStatus};
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
+use serde_json::Value;
+use std::{
+    io,
+    os::unix::net::{UnixDatagram, UnixStream},
+    sync::{Arc, Mutex, Weak},
+    time::Instant,
+};
+
+const MAX_OBSERVERS: usize = 64;
+
+pub(crate) enum Wake {
+    Change,
+    Peer,
+}
+
+pub(crate) struct Listener {
+    receiver: UnixDatagram,
+    pub(crate) signal: Arc<UnixDatagram>,
+}
+
+impl Listener {
+    pub(crate) fn wait(&self, peer: &UnixStream, until: Option<Instant>) -> io::Result<Wake> {
+        let mut fds = [
+            PollFd::new(peer, PollFlags::IN),
+            PollFd::new(&self.receiver, PollFlags::IN),
+        ];
+        loop {
+            let remaining = until.map(|end| end.saturating_duration_since(Instant::now()));
+            let timeout = remaining
+                .map(Timespec::try_from)
+                .transpose()
+                .map_err(io::Error::other)?;
+            match poll(&mut fds, timeout.as_ref()) {
+                Err(Errno::INTR) => continue,
+                Err(error) => return Err(error.into()),
+                Ok(0) => return Ok(Wake::Change),
+                Ok(_) if !fds[0].revents().is_empty() => return Ok(Wake::Peer),
+                Ok(_) => {
+                    for _ in 0..64 {
+                        if self.receiver.recv(&mut [0]).is_err() {
+                            break;
+                        }
+                    }
+                    return Ok(Wake::Change);
+                }
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+struct State {
+    session: Session,
+    sequence: u64,
+    listeners: Vec<Weak<UnixDatagram>>,
+}
+
+pub(crate) struct Trials {
+    state: Mutex<State>,
+    staging: Mutex<()>,
+    pub(crate) observers: Arc<InFlight>,
+}
+
+impl Default for Trials {
+    fn default() -> Self {
+        Self {
+            state: Mutex::default(),
+            staging: Mutex::default(),
+            observers: InFlight::new(MAX_OBSERVERS),
+        }
+    }
+}
+
+fn unavailable(_: impl std::fmt::Display) -> ActionError {
+    ActionError::unavailable("Could not connect the preview to this session.")
+}
+
+fn caller(stream: &UnixStream) -> Result<Client, ActionError> {
+    let peer = peer_cred(stream).map_err(unavailable)?;
+    match cgroup::caller_for_peer_under(stream, peer.pid, DEFAULT_LEVER_CGROUP_PATH).map_err(unavailable)? {
+        CgroupCaller::Thread(thread) => Ok(Client::Agent(thread)),
+        CgroupCaller::Other => Ok(Client::Person {
+            pid: peer.pid,
+            invocation: peer_invocation(stream).map_err(unavailable)?,
+        }),
+        CgroupCaller::Lever | CgroupCaller::UnderLever => Err(ActionError::permission_denied(
+            "A preview needs an identifiable Agent thread.",
+        )),
+    }
+}
+
+fn safe_error(error: AppearanceError) -> ActionError {
+    ActionError::new(error.kind(), person_state::theme_error(error))
+}
+
+fn disconnected(stream: &UnixStream) -> bool {
+    let mut fds = [PollFd::new(stream, PollFlags::IN)];
+    !matches!(poll(&mut fds, Some(&Timespec::default())), Ok(0))
+}
+
+impl Trials {
+    fn with<R>(&self, f: impl FnOnce(&mut Session, Instant) -> R) -> R {
+        let mut state = WriteLocks::lock(&self.state);
+        let now = Instant::now();
+        let before = state.session.visible().map(|v| v.ticket.sequence);
+        state.session.expire(now);
+        let result = f(&mut state.session, now);
+        if before != state.session.visible().map(|v| v.ticket.sequence) {
+            state.sequence = state.sequence.saturating_add(1);
+            state.listeners.retain(|weak| {
+                if let Some(signal) = weak.upgrade() {
+                    let _ = signal.send(&[1]);
+                    true
+                } else {
+                    false
+                }
+            });
+        }
+        result
+    }
+
+    pub(crate) fn listen(&self) -> io::Result<Listener> {
+        let (receiver, signal) = UnixDatagram::pair()?;
+        receiver.set_nonblocking(true)?;
+        signal.set_nonblocking(true)?;
+        let signal = Arc::new(signal);
+        let mut state = WriteLocks::lock(&self.state);
+        state.listeners.retain(|listener| listener.strong_count() != 0);
+        state.listeners.push(Arc::downgrade(&signal));
+        Ok(Listener { receiver, signal })
+    }
+
+    pub(crate) fn set_locked(&self, locked: bool) {
+        self.with(|s, _| s.set_locked(locked));
+    }
+
+    pub(crate) fn current(&self) -> Option<(u64, Arc<ThemeTrial>)> {
+        self.with(|s, _| s.visible().map(|v| (v.ticket.sequence, v.choice.clone())))
+    }
+
+    pub(crate) fn deadline(&self) -> Option<Instant> {
+        self.with(|s, _| s.visible().map(|v| v.ticket.until))
+    }
+
+    pub(crate) fn watch_native(&self, mut stream: UnixStream) {
+        let Ok(listener) = self.listen() else { return };
+        let mut sent = None;
+        loop {
+            let deadline = self.deadline();
+            let palette = {
+                let state = WriteLocks::lock(&self.state);
+                TrialPalette {
+                    sequence: state.sequence,
+                    active: state.session.visible().map(|shown| shown.choice.active(false)),
+                }
+            };
+            if sent != Some(palette.sequence) {
+                sent = Some(palette.sequence);
+                if write_json_line(&mut stream, &Reply::Accepted(palette)).is_err() {
+                    return;
+                }
+            }
+            if !matches!(listener.wait(&stream, deadline), Ok(Wake::Change)) {
+                return;
+            }
+        }
+    }
+
+    fn stage(
+        &self,
+        stream: &UnixStream,
+        paths: &AppearancePaths,
+        client: &Client,
+        id: &str,
+        background: Option<&str>,
+        connected: bool,
+    ) -> Result<(Value, Option<Ticket>), ActionError> {
+        let ticket = self.with(|s, now| s.reserve(client, connected, now))?;
+        let _staging = WriteLocks::lock(&self.staging);
+        if !self.with(|s, _| s.preparing(&ticket)) {
+            return Err(stale());
+        }
+        let result = ThemeTrial::stage(paths, id, background).map_err(safe_error);
+        self.with(|s, now| {
+            if result.is_err() || disconnected(stream) {
+                s.abort(&ticket);
+                return Err(result.err().unwrap_or_else(stale));
+            }
+            let info = s.publish(&ticket, result?, now)?;
+            Ok((Reply::Accepted(info).to_value(), Some(ticket)))
+        })
+    }
+
+    pub(crate) fn shell_edit(&self, write: impl FnOnce() -> Result<Value, String>) -> Result<Value, String> {
+        self.with(|s, _| {
+            if s.applying
+                || s.pending.as_ref().is_some_and(|t| !t.client.unattended(t.connected))
+                || s.visible()
+                    .is_some_and(|v| !v.ticket.client.unattended(v.ticket.connected))
+            {
+                return Err("Finish the current appearance preview first.".to_string());
+            }
+            s.pending = None;
+            s.applying = true;
+            Ok(())
+        })?;
+        let result = write();
+        self.finish_apply(result.is_ok());
+        result
+    }
+
+    fn finish_apply(&self, committed: bool) {
+        self.with(|s, _| {
+            s.applying = false;
+            if committed {
+                s.visible = None;
+            }
+        });
+    }
+
+    fn apply(
+        &self,
+        paths: &AppearancePaths,
+        client: &Client,
+        id: &str,
+        background: Option<&str>,
+        trial_id: Option<&str>,
+    ) -> Result<Value, ActionError> {
+        let current = self.with(|s, _| {
+            let shown = s.matches(client, id, background, trial_id)?;
+            s.applying = true;
+            Ok::<_, ActionError>(shown)
+        })?;
+        let from_agent = matches!(client, Client::Agent(_));
+        let result = if let Some(shown) = current {
+            shown.choice.apply(paths, from_agent, || {
+                self.with(|s, _| s.visible().is_some_and(|v| v.ticket.id == shown.ticket.id))
+            })
+        } else {
+            ThemeTrial::apply_fresh(paths, id, background, from_agent)
+        };
+        self.finish_apply(result.is_ok());
+        let saved = result.map_err(safe_error)?;
+        let applications = saved
+            .applications
+            .ok_or_else(|| ActionError::internal("Application status is missing."))?;
+        Ok(Reply::Accepted(TrialApplied {
+            appearance: saved.appearance,
+            applications,
+        })
+        .to_value())
+    }
+
+    fn command(
+        &self,
+        paths: &AppearancePaths,
+        client: &Client,
+        stream: &UnixStream,
+        command: TrialCommand,
+    ) -> Result<(Value, Option<Ticket>), ActionError> {
+        let response = match command {
+            TrialCommand::Preview {
+                id,
+                background,
+                connected,
+            } => return self.stage(stream, paths, client, &id, background.as_deref(), connected),
+            TrialCommand::Apply {
+                id,
+                background,
+                trial_id,
+            } => self.apply(paths, client, &id, background.as_deref(), trial_id.as_deref())?,
+            TrialCommand::Cancel { trial_id } => {
+                self.with(|s, _| s.cancel(client, &trial_id))?;
+                let revision = appearance::get(paths).map_err(|err| safe_error(err.into()))?.revision;
+                Reply::Accepted(TrialCanceled { revision }).to_value()
+            }
+            TrialCommand::Current {} => Reply::Accepted(TrialStatus {
+                trial: self.with(|s, now| s.status(client, now)),
+            })
+            .to_value(),
+        };
+        Ok((response, None))
+    }
+
+    pub(crate) fn serve(&self, mut stream: UnixStream, person: &Account, command: TrialCommand, shell: bool) {
+        let client = if shell { Ok(Client::Shell) } else { caller(&stream) };
+        let paths = person_state::appearance_paths(person);
+        let result = client.and_then(|owner| self.command(&paths, &owner, &stream, command));
+        let (response, ticket) = match result {
+            Ok(v) => v,
+            Err(err) => (Reply::<()>::Refused(serde_json::json!(err)).to_value(), None),
+        };
+        let delivered = write_json_line(&mut stream, &response).is_ok();
+        let Some(ticket) = ticket else { return };
+        if delivered && !ticket.connected {
+            return;
+        }
+        if delivered && let Ok(listener) = self.listen() {
+            while self.with(|s, _| s.visible().is_some_and(|shown| shown.ticket.id == ticket.id)) {
+                if !matches!(listener.wait(&stream, Some(ticket.until)), Ok(Wake::Change)) {
+                    break;
+                }
+            }
+        }
+        self.with(|s, _| s.disconnect(&ticket));
+    }
+}

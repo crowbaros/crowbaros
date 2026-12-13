@@ -61,11 +61,39 @@ impl ThemeTrial {
         self.prepared.background.as_ref().map(|bg| bg.pixels.as_slice())
     }
 
-    /// Recheck the preview against the catalog and saved choice, then publish those exact bytes.
-    pub fn apply(&self, paths: &AppearancePaths, from_agent: bool) -> Result<SaveResult, AppearanceError> {
+    /// Apply a fresh selection on behalf of a verified session client.
+    pub fn apply_fresh(
+        paths: &AppearancePaths,
+        id: &str,
+        background: Option<&str>,
+        from_agent: bool,
+    ) -> Result<SaveResult, AppearanceError> {
+        let prepared = PreparedTheme::stage(paths, Some(id), background)?;
+        Self::publish(paths, &prepared, from_agent, || true)
+    }
+
+    /// Recheck both the selection and the trial's ownership after waiting for the writer.
+    pub fn apply(
+        &self,
+        paths: &AppearancePaths,
+        from_agent: bool,
+        current: impl FnOnce() -> bool,
+    ) -> Result<SaveResult, AppearanceError> {
+        Self::publish(paths, &self.prepared, from_agent, current)
+    }
+
+    fn publish(
+        paths: &AppearancePaths,
+        prepared: &PreparedTheme,
+        from_agent: bool,
+        ongoing: impl FnOnce() -> bool,
+    ) -> Result<SaveResult, AppearanceError> {
         let mut lock = revision::lock(paths)?.with_agent_source(from_agent);
         let (current, before) = revision::read_locked(paths, &lock);
-        self.prepared.commit_locked(paths, &current, &mut lock)?;
+        if !ongoing() {
+            return Err(ActionError::conflict("This preview is no longer current.").into());
+        }
+        prepared.commit_locked(paths, &current, &mut lock)?;
         Ok(finish(paths, lock, &before))
     }
 }

@@ -32,6 +32,7 @@ mod session_bus;
 #[expect(unsafe_code, reason = "POSIX credential, session, and parent-death syscalls")]
 mod sys;
 mod terminal;
+mod trials;
 
 use crowbar_actions::input::INPUT_FILE_NAME;
 use crowbar_actions::power::{POWER_FILE_NAME, PowerAct};
@@ -170,6 +171,7 @@ impl InFlight {
 
 #[derive(Default)]
 struct WriteLocks {
+    trials: trials::Trials,
     theme: Mutex<()>,
     dock_pins: Mutex<()>,
     drawer_place: Mutex<()>,
@@ -180,7 +182,7 @@ struct WriteLocks {
 }
 
 impl WriteLocks {
-    fn lock(mutex: &Mutex<()>) -> MutexGuard<'_, ()> {
+    fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
         mutex.lock().unwrap_or_else(PoisonError::into_inner)
     }
 }
@@ -221,16 +223,25 @@ fn dispatch(
     match request {
         Request::ApplyTheme { id, background } => {
             let _guard = WriteLocks::lock(&writes.theme);
-            person_state::apply_theme(person, &id, background.as_deref())
+            writes
+                .trials
+                .shell_edit(|| person_state::apply_theme(person, &id, background.as_deref()))
         }
         Request::CycleBackground {} => {
             let _guard = WriteLocks::lock(&writes.theme);
-            person_state::cycle_background(person)
+            writes.trials.shell_edit(|| person_state::cycle_background(person))
         }
         Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
         Request::WatchAppearance {} => Err("An appearance watch needs a connection".into()),
-        Request::Appearance {} => Ok(Reply::Accepted(person_state::appearance(&person.dir, person.uid)?).to_value()),
-        Request::WallpaperData { revision } => person_state::wallpaper_data(&person.dir, person.uid, &revision),
+        Request::Appearance {} => Ok(Reply::Accepted(person_state::appearance(
+            &person.dir,
+            person.uid,
+            writes.trials.current(),
+        )?)
+        .to_value()),
+        Request::WallpaperData { revision } => {
+            person_state::desktop_picture(&person.dir, person.uid, &revision, writes.trials.current())
+        }
         Request::InputPreferences {} => Ok(saved_preferences(person_state::preferences(
             &person.dir,
             person.uid,
@@ -390,40 +401,41 @@ fn read_shell_request(reader: &mut std::io::BufReader<&mut impl Read>) -> Result
     serde_json::from_value(raw).map_err(|e| e.to_string())
 }
 
+fn read_person_request(peer: u32, stream: &mut impl Read, person: &Account) -> Result<PersonRequest, String> {
+    if peer != person.uid {
+        return Err("Only the person's account may make a request".to_string());
+    }
+    let line = line::read_request_line(stream, MAX_PERSON_REQUEST_BYTES)?;
+    let raw: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
+    if !raw.is_object() {
+        return Err("A request must be a JSON object".to_string());
+    }
+    serde_json::from_value(raw).map_err(|e| e.to_string())
+}
+
 fn dispatch_person(
-    peer: u32,
-    stream: &mut impl Read,
+    parsed: PersonRequest,
     person: &Account,
     writes: &WriteLocks,
     runner: &mut dyn CommandRunner,
-) -> Value {
-    let reply = (|| {
-        if peer != person.uid {
-            return Err("Only the person's account may make a request".to_string());
+) -> Result<Value, String> {
+    match parsed {
+        PersonRequest::ThemeTrial { .. } | PersonRequest::WatchThemeTrial {} => {
+            Err("A theme trial needs a connection".into())
         }
-        let line = line::read_request_line(stream, MAX_PERSON_REQUEST_BYTES)?;
-        let raw: Value = serde_json::from_slice(&line).map_err(|e| e.to_string())?;
-        if !raw.is_object() {
-            return Err("A request must be a JSON object".to_string());
+        PersonRequest::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
+        PersonRequest::SaveDrawerPlace { fraction, popped } => {
+            let _guard = WriteLocks::lock(&writes.drawer_place);
+            person_state::save_drawer_place(person, fraction, popped)
         }
-        let parsed: PersonRequest = serde_json::from_value(raw).map_err(|e| e.to_string())?;
-        match parsed {
-            PersonRequest::ThemeTrial { .. } | PersonRequest::WatchThemeTrial {} => {
-                Err("A theme trial needs a connection".into())
-            }
-            PersonRequest::Launch { desktop, args } => run_launch_request(&desktop, &args, person, runner),
-            PersonRequest::SaveDrawerPlace { fraction, popped } => {
-                let _guard = WriteLocks::lock(&writes.drawer_place);
-                person_state::save_drawer_place(person, fraction, popped)
-            }
-        }
-    })();
-    reply.unwrap_or_else(refusal)
+    }
 }
 
 #[cfg(test)]
 fn answer_person(peer: u32, stream: &mut impl Read, person: &Account, runner: &mut dyn CommandRunner) -> Value {
-    dispatch_person(peer, stream, person, &WriteLocks::default(), runner)
+    read_person_request(peer, stream, person)
+        .and_then(|req| dispatch_person(req, person, &WriteLocks::default(), runner))
+        .unwrap_or_else(refusal)
 }
 
 fn refuse_busy(mut connection: UnixStream) {
@@ -518,15 +530,23 @@ impl ShellServer {
                 return;
             }
         };
+        if let Request::ThemeTrial { command } = parsed {
+            drop(reader);
+            self.writes.trials.serve(connection, &self.person, command, true);
+            return;
+        }
         if let Request::WatchAppearance {} = parsed {
+            let buffered = reader.buffer().to_vec();
             drop(reader);
             let person = self.person.clone();
+            let writes = self.writes.clone();
             drop(spawn_bounded(
                 &self.appearance_watch,
                 connection,
                 "appearance-watch",
                 move |stream| {
-                    person_state::watch_appearance(&person, stream);
+                    person_state::watch_appearance(&person, stream, &writes.trials, &buffered);
+                    writes.trials.set_locked(true);
                 },
             ));
             return;
@@ -575,8 +595,27 @@ impl PersonServer {
     fn serve_person_connection(&self, mut connection: UnixStream, runner: &mut dyn CommandRunner) {
         let _ = connection.set_read_timeout(Some(Duration::from_secs(2)));
         let _ = connection.set_write_timeout(Some(Duration::from_secs(2)));
-        let reply = match sys::peer_uid(&connection) {
-            Ok(peer) => dispatch_person(peer, &mut connection, &self.person, &self.writes, runner),
+        let parsed = sys::peer_uid(&connection)
+            .map_err(|error| error.to_string())
+            .and_then(|peer| read_person_request(peer, &mut connection, &self.person));
+        let reply = match parsed {
+            Ok(PersonRequest::ThemeTrial { command }) => {
+                self.writes.trials.serve(connection, &self.person, command, false);
+                return;
+            }
+            Ok(PersonRequest::WatchThemeTrial {}) => {
+                let writes = self.writes.clone();
+                drop(spawn_bounded(
+                    &self.writes.trials.observers,
+                    connection,
+                    "theme-trial-watch",
+                    move |stream| {
+                        writes.trials.watch_native(stream);
+                    },
+                ));
+                return;
+            }
+            Ok(parsed) => dispatch_person(parsed, &self.person, &self.writes, runner).unwrap_or_else(refusal),
             Err(error) => refusal(error),
         };
         let _ = connection.write_all(format!("{reply}\n").as_bytes());

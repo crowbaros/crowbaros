@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: MIT
+
+use super::*;
+use crate::tests::Home;
+use crowbar_actions::appearance::AppearancePaths;
+use crowbar_ipc::process::Invocation;
+
+fn terminal(leader: u32) -> Client {
+    Client::Person {
+        invocation: Invocation::Terminal { leader, started: 31 },
+        pid: leader + 1,
+    }
+}
+
+fn preview(name: &str) -> ThemeTrial {
+    let home = Home::new();
+    let store = home.store();
+    store
+        .save_custom_theme(
+            name,
+            crowbar_theme::builtin::nord().colors,
+            crowbar_theme::Appearance::Dark,
+            &[],
+        )
+        .unwrap();
+    ThemeTrial::stage(&AppearancePaths::from(&store), &name.to_lowercase(), None).unwrap()
+}
+
+fn unlocked() -> Session {
+    let mut s = Session::default();
+    s.set_locked(false);
+    s
+}
+
+#[test]
+fn a_slow_picture_cannot_replace_a_newer_selection_or_cancel_its_owner() {
+    let mut s = unlocked();
+    let now = Instant::now();
+    let who = terminal(7);
+    let first = s.reserve(&who, false, now).unwrap();
+    let last = s.reserve(&who, false, now).unwrap();
+    assert!(last.sequence > first.sequence);
+    let info = s.publish(&last, preview("Second"), now).unwrap();
+    assert!(s.publish(&first, preview("First"), now).is_err());
+    s.disconnect(&first);
+    assert_eq!(s.status(&who, now), Some(info.clone()));
+    assert_eq!(s.visible().unwrap().choice.design().id, "second");
+    assert!(s.cancel(&who, &first.id).is_err());
+    assert!(s.matches(&who, "first", None, Some(&info.trial_id)).is_err());
+    assert!(
+        s.matches(&who, "second", Some("unknown.png"), Some(&info.trial_id))
+            .is_err()
+    );
+    assert!(s.matches(&who, "second", None, Some(&info.trial_id)).unwrap().is_some());
+    s.cancel(&who, &info.trial_id).unwrap();
+    assert!(s.matches(&who, "second", None, Some(&info.trial_id)).is_err());
+    assert!(s.visible().is_none());
+}
+
+#[test]
+fn a_person_can_interrupt_an_agent_but_another_terminal_cannot_take_the_trial() {
+    let mut s = unlocked();
+    let now = Instant::now();
+    let agent = Client::Agent("thread-a".into());
+    let other = Client::Agent("thread-b".into());
+    let who = terminal(21);
+    let neighbor = terminal(34);
+    let first = s.reserve(&agent, false, now).unwrap();
+    s.publish(&first, preview("First"), now).unwrap();
+    assert!(s.reserve(&other, false, now).is_err());
+    let next = s.reserve(&who, false, now).unwrap();
+    assert!(s.reserve(&agent, false, now).is_err());
+    let info = s.publish(&next, preview("Second"), now).unwrap();
+    for client in [&agent, &neighbor, &Client::Shell] {
+        assert_eq!(s.status(client, now), None);
+        assert!(s.reserve(client, true, now).is_err());
+        assert!(s.cancel(client, &info.trial_id).is_err());
+        assert!(s.matches(client, "second", None, Some(&info.trial_id)).is_err());
+    }
+    let again = Client::Person {
+        invocation: Invocation::Terminal {
+            leader: 21,
+            started: 31,
+        },
+        pid: 503,
+    };
+    assert_eq!(s.status(&again, now), Some(info.clone()));
+    let reused = Client::Person {
+        invocation: Invocation::Terminal {
+            leader: 21,
+            started: 32,
+        },
+        pid: 504,
+    };
+    assert_eq!(s.status(&reused, now), None);
+    s.cancel(&again, &info.trial_id).unwrap();
+    assert!(s.visible().is_none());
+}
+
+#[test]
+fn disconnect_expiry_lock_and_a_new_service_each_drop_the_overlay() {
+    let who = terminal(2);
+    let now = Instant::now();
+    let mut s = Session::default();
+    assert!(s.reserve(&who, true, now).is_err());
+    s.set_locked(false);
+    let connected = s.reserve(&who, true, now).unwrap();
+    s.publish(&connected, preview("One"), now).unwrap();
+    let neighbor = Client::Person {
+        invocation: Invocation::Terminal { leader: 2, started: 31 },
+        pid: 900,
+    };
+    assert!(s.reserve(&neighbor, false, now).is_err());
+    assert!(s.cancel(&neighbor, &connected.id).is_err());
+    s.disconnect(&connected);
+    assert!(s.visible().is_none());
+    let timed = s.reserve(&who, false, now).unwrap();
+    let info = s.publish(&timed, preview("Two"), now).unwrap();
+    assert_eq!(info.expires_in_seconds, ONE_SHOT.as_secs());
+    s.expire((now + ONE_SHOT).checked_sub(Duration::from_millis(1)).unwrap());
+    assert!(s.visible().is_some());
+    s.expire(now + ONE_SHOT);
+    assert!(s.visible().is_none());
+    let locked = s.reserve(&who, false, now).unwrap();
+    s.publish(&locked, preview("Three"), now).unwrap();
+    let pending = s.reserve(&who, false, now).unwrap();
+    s.set_locked(true);
+    assert!(s.visible().is_none());
+    s.set_locked(false);
+    assert!(s.publish(&pending, preview("Late"), now).is_err());
+    let mut restarted = unlocked();
+    let fresh = restarted.reserve(&who, false, now).unwrap();
+    assert_eq!(fresh.sequence, connected.sequence);
+    assert_ne!(fresh.id, connected.id);
+    restarted.publish(&fresh, preview("New"), now).unwrap();
+    assert!(restarted.cancel(&who, &connected.id).is_err());
+}
+
+#[test]
+fn stale_disconnects_and_failed_replacements_leave_the_latest_good_preview() {
+    let mut s = unlocked();
+    let now = Instant::now();
+    let first = s.reserve(&Client::Shell, true, now).unwrap();
+    s.publish(&first, preview("One"), now).unwrap();
+    let second = s.reserve(&Client::Shell, true, now).unwrap();
+    let info = s.publish(&second, preview("Two"), now).unwrap();
+    s.disconnect(&first);
+    let broken = s.reserve(&Client::Shell, true, now).unwrap();
+    s.abort(&broken);
+    assert_eq!(s.status(&Client::Shell, now), Some(info));
+    let pending = s.reserve(&Client::Shell, true, now).unwrap();
+    s.cancel(&Client::Shell, &second.id).unwrap();
+    assert!(s.publish(&pending, preview("Rejected"), now).is_err());
+    assert!(s.visible().is_none());
+}
