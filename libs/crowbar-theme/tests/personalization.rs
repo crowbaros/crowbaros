@@ -284,3 +284,85 @@ fn overlapping_accent_edits_require_the_reviewed_revision_even_when_they_are_hid
     assert_eq!(writer.current().accent().choice_source, Source::Author);
     assert!(writer.current().preferences().studio);
 }
+
+#[test]
+fn restoring_or_undoing_an_accent_at_capacity_leaves_other_designs_intact() {
+    use crowbar_theme::{ThemeStore, builtin, store::WallpaperEdit};
+    use std::io::ErrorKind;
+    let root = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(root.path().join("config"), root.path().join("system"));
+    let mut writer = store.lock_appearance().unwrap();
+    let prefs = writer.current().preferences();
+    let dark = builtin::nullkeel_dark();
+    let orange = "#ff8c42".parse().unwrap();
+    for value in [Some(orange), None] {
+        let base = writer.current().clone();
+        let mut draft = base.personalization().draft();
+        draft.values.set_accent(&dark, value);
+        writer.stage_personalization(&base, &draft).unwrap();
+        writer.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    }
+    let base = writer.current().clone();
+    let mut full = base.personalization().draft();
+    let mut other = builtin::nord();
+    for index in 0..128 {
+        other.id = format!("design-{index}");
+        full.values.set_accent(&other, Some(orange));
+    }
+    writer.stage_personalization(&base, &full).unwrap();
+    writer.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    let saved = writer.current().clone();
+    let mut extra = saved.personalization().draft();
+    extra.values.set_accent(&dark, Some(orange));
+    let direct = writer.stage_personalization(&saved, &extra).unwrap_err();
+    assert_eq!(direct.kind(), ErrorKind::InvalidInput);
+    for plan in [writer.prepare_restore(1), writer.prepare_undo(2)] {
+        let error = plan.and_then(|plan| writer.apply_history(plan)).unwrap_err();
+        assert_eq!(error.kind(), ErrorKind::InvalidInput);
+        assert_eq!(error.to_string(), direct.to_string());
+        assert_eq!(store.display_appearance().unwrap(), saved);
+    }
+    let mut remove = saved.personalization().draft();
+    remove.values.set_accent(&other, None);
+    writer.stage_personalization(&saved, &remove).unwrap();
+    writer.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    let restored = writer.prepare_restore(1).unwrap();
+    writer.apply_history(restored).unwrap();
+    assert_eq!(writer.current().accents().adjustment, Some(orange));
+    other.id = "design-0".into();
+    assert_eq!(
+        writer.current().personalization().accents(&other).adjustment,
+        Some(orange)
+    );
+}
+
+#[test]
+fn recovery_clears_all_accents_and_rejects_a_draft_from_before_the_reset() {
+    use crowbar_theme::{ThemeStore, builtin, store::WallpaperEdit};
+    let root = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(root.path().join("config"), root.path().join("system"));
+    let mut writer = store.lock_appearance().unwrap();
+    let base = writer.current().clone();
+    let orange = "#ff8c42".parse().unwrap();
+    let mut draft = base.personalization().draft();
+    draft.values.set_accent(&builtin::nullkeel_dark(), Some(orange));
+    draft.values.set_accent(&builtin::nord(), Some(orange));
+    draft.values.locked_accent = Some("#2255aa".parse().unwrap());
+    writer.stage_personalization(&base, &draft).unwrap();
+    writer.commit(&base.preferences(), None, WallpaperEdit::Keep).unwrap();
+    let first = writer.current().clone();
+    let mut stale = first.personalization().draft();
+    stale.values.set_accent(&builtin::nullkeel_light(), Some(orange));
+    drop(writer);
+    store.reset_appearance(false).unwrap();
+    let mut writer = store.lock_appearance().unwrap();
+    assert_eq!(writer.current().personalization(), base.personalization());
+    assert_eq!(writer.current().accent().source, Source::Author);
+    assert_eq!(
+        writer.stage_personalization(&first, &stale).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    let undo = writer.prepare_undo(writer.current().revision()).unwrap();
+    writer.apply_history(undo).unwrap();
+    assert_eq!(writer.current().personalization(), first.personalization());
+}

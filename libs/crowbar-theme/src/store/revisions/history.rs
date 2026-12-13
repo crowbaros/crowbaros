@@ -463,6 +463,7 @@ impl AppearanceLock {
             return Ok(());
         }
         let mut next = plan.next;
+        next.personalization.check_capacity()?;
         next.generation = self.current.generation.saturating_add(1);
         self.save(next, plan.source, None)
     }

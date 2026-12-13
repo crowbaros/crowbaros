@@ -84,6 +84,16 @@ impl Personalization {
         self.locked_accent.is_none() && self.accents.is_empty()
     }
 
+    pub(super) fn check_capacity(&self) -> io::Result<()> {
+        if self.accents.len() > LIMIT {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Clear an adjustment before customizing another theme.",
+            ));
+        }
+        Ok(())
+    }
+
     pub(super) fn validate(&self) -> io::Result<()> {
         if self.accents.len() > LIMIT || !self.accents.keys().all(|name| valid(name)) {
             return Err(invalid("Invalid saved theme adjustments."));
@@ -215,12 +225,7 @@ impl AppearanceLock {
         }
         let mut next = self.current.personalization.clone();
         edits.apply(&mut next);
-        if next.accents.len() > LIMIT {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "Clear an adjustment before customizing another theme.",
-            ));
-        }
+        next.check_capacity()?;
         next.validate()?;
         self.staged = Some(next);
         Ok(())
