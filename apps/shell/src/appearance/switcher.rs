@@ -371,7 +371,11 @@ impl ThemeSwitcher {
             if let Some(live) = &self.live {
                 self.rapid_through = live.owner.info().sequence;
             }
-            crate::chrome::finish_transition(&self.model, cx);
+            self.model.update(cx, |m, cx| {
+                if m.motion.fading.is_some() {
+                    cx.emit(crate::model::motion::InterruptFade);
+                }
+            });
         }
         if self.browser.is_saved(&choice) && self.browser.active.is_some() {
             self.live = None;

@@ -10,7 +10,7 @@ use crate::{
     lock,
     model::{
         Model,
-        motion::{FADE, Outgoing, Picture},
+        motion::{FADE, InterruptFade, Outgoing, Picture},
     },
     theme,
     ui::{asset, layer},
@@ -22,6 +22,8 @@ mod tests;
 
 pub(crate) fn open_backgrounds(model: &Entity<Model>, cx: &mut App) {
     sync_backgrounds(model, cx);
+    cx.subscribe(model, |model, _: &InterruptFade, cx| finish_transition(&model, cx))
+        .detach();
     let model = model.clone();
     cx.observe_displays(move |_, cx| sync_backgrounds(&model, cx)).detach();
 }
