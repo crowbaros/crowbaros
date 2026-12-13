@@ -24,6 +24,7 @@ impl Service {
             PendingStop::Tasks {
                 thread: None,
                 turn: None,
+                returns_from: None,
                 children: Vec::new(),
             },
             log,
@@ -85,6 +86,7 @@ impl Service {
             PendingStop::Tasks {
                 thread: Some(thread_id.into()),
                 turn: requested_turn,
+                returns_from: requested_turn.filter(|_| scoped),
                 children,
             },
             log,
@@ -161,9 +163,15 @@ impl Service {
             PendingStop::Queue(thread) => self.drop_queued(thread),
             PendingStop::Waits(thread) => self.hold_waits_for_stop(thread.as_deref(), log),
             PendingStop::NewWaits(thread) => self.record().stop_new_waits(thread.as_deref()).map(|()| Vec::new()),
-            PendingStop::Tasks { thread, turn, .. } => {
-                self.record().stop_tasks(thread.as_deref(), *turn).map(|()| Vec::new())
-            }
+            PendingStop::Tasks {
+                thread,
+                turn,
+                returns_from,
+                ..
+            } => self
+                .record()
+                .stop_tasks(thread.as_deref(), *turn, *returns_from)
+                .map(|()| Vec::new()),
         };
         match result {
             Ok(events) => events,

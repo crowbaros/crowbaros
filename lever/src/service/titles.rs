@@ -13,7 +13,7 @@ use crate::factory;
 use crate::harness::{FirstTitleTiming, Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, TurnOutcome};
 use crate::log::{Event, Log};
 use crate::settings;
-use crate::store::{ThreadMeta, ThreadRecord, TitleBy};
+use crate::store::{ThreadMeta, ThreadRecord, TitleBy, TurnRecord};
 use crowbar_protocol::lever::{ErrorCode, Event as WireEvent, Reply as WireReply, TitleModel, UnnamedThreadRefused};
 use serde_json::Value;
 use std::collections::{BTreeMap, VecDeque};
@@ -194,6 +194,13 @@ fn thread_so_far_for_title(record: &ThreadRecord) -> String {
         let text = head_and_tail(text.trim(), MAX_MESSAGE_CHARS).replace("</conversation>", "</ conversation>");
         format!("{who}: {text}")
     };
+    let message = |turn: &TurnRecord| {
+        if turn.origin == Some(crowbar_protocol::lever::TurnOrigin::TaskResult) {
+            crowbar_protocol::lever::task_result_heading(&turn.message).to_owned()
+        } else {
+            quoted("The person", &turn.message)
+        }
+    };
     let mut parts: Vec<(u64, u8, String)> = Vec::new();
     let mut left = MAX_CONTEXT_CHARS;
     let mut take = |turn: u64, order: u8, part: String, parts: &mut Vec<(u64, u8, String)>| {
@@ -207,17 +214,14 @@ fn thread_so_far_for_title(record: &ThreadRecord) -> String {
     };
     let first = record.turns.iter().find(|turn| !turn.message.trim().is_empty());
     if let Some(turn) = first {
-        take(turn.turn, 0, quoted("The person", &turn.message), &mut parts);
+        take(turn.turn, 0, message(turn), &mut parts);
     }
     for turn in record.turns.iter().rev() {
         if !turn.answer.trim().is_empty() && !take(turn.turn, 1, quoted("The Agent", &turn.answer), &mut parts) {
             break;
         }
         let is_first = first.is_some_and(|f| f.turn == turn.turn);
-        if !is_first
-            && !turn.message.trim().is_empty()
-            && !take(turn.turn, 0, quoted("The person", &turn.message), &mut parts)
-        {
+        if !is_first && !turn.message.trim().is_empty() && !take(turn.turn, 0, message(turn), &mut parts) {
             break;
         }
     }
@@ -266,7 +270,11 @@ pub(super) fn thread_markdown(record: &ThreadRecord) -> String {
         }
     };
     for turn in &record.turns {
-        says("You", &turn.message);
+        if turn.origin == Some(crowbar_protocol::lever::TurnOrigin::TaskResult) {
+            says("Lever", crowbar_protocol::lever::task_result_heading(&turn.message));
+        } else {
+            says("You", &turn.message);
+        }
         let answer = turn.answer.as_str();
         let mut from = 0;
         for steer in &turn.steered {
@@ -999,7 +1007,6 @@ impl Service {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::store::TurnRecord;
 
     fn turn(number: u64, message: &str, answer: &str) -> TurnRecord {
         TurnRecord {

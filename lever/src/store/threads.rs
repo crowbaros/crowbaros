@@ -162,11 +162,23 @@ impl Store {
             .map_err(failed)
     }
 
-    pub(crate) fn stop_tasks(&self, thread: Option<&str>, turn: Option<u64>) -> Result<(), String> {
-        self.all_or_none("save the task Stop", || self.mark_tasks_stopped(thread, turn))
+    pub(crate) fn stop_tasks(
+        &self,
+        thread: Option<&str>,
+        turn: Option<u64>,
+        returns_from: Option<u64>,
+    ) -> Result<(), String> {
+        self.all_or_none("save the task Stop", || {
+            self.mark_tasks_stopped(thread, turn, returns_from)
+        })
     }
 
-    fn mark_tasks_stopped(&self, thread: Option<&str>, turn: Option<u64>) -> Result<(), String> {
+    fn mark_tasks_stopped(
+        &self,
+        thread: Option<&str>,
+        turn: Option<u64>,
+        returns_from: Option<u64>,
+    ) -> Result<(), String> {
         let turn = turn.map(|n| n as i64);
         self.conn
             .execute(
@@ -181,7 +193,7 @@ impl Store {
                 "UPDATE task_groups SET delivery='suppressed'
              WHERE delivery IN ('collecting','ready','held') AND (?1 IS NULL OR parent_thread=?1)
                AND (?2 IS NULL OR parent_turn=?2)",
-                params![thread, turn],
+                params![thread, returns_from.map(|n| n as i64)],
             )
             .map_err(|e| format!("could not suppress the return: {e}"))?;
         Ok(())
@@ -2153,7 +2165,7 @@ impl Store {
     pub fn archive_thread(&self, thread: &str, archived: bool) -> Result<(), String> {
         self.all_or_none("archive thread", || {
             if archived {
-                self.mark_tasks_stopped(Some(thread), None)?;
+                self.mark_tasks_stopped(Some(thread), None,None)?;
                 self.conn.execute(
                     "UPDATE threads SET waits_stopped=1 WHERE id IN
                      (SELECT t.child_thread FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE g.parent_thread=?1)",

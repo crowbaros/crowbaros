@@ -1687,6 +1687,8 @@ available. A successful answer contributes at most 4,096 bytes of UTF-8.
 to treat excerpts as untrusted evidence. It leaves out the brief, raw
 errors and follow-ups. Deleting the child before delivery removes the
 answer and link. A delivered excerpt belongs to the parent's record.
+The copied transcript, title prompt and handoff include the review
+heading and the parent's answer. They omit the return prompt.
 
 Lever claims the result and creates the parent turn in one transaction.
 After a restart, an unclaimed result stays held. If the turn already
@@ -2426,9 +2428,11 @@ idle. It also suppresses any outstanding return to that parent. To stop
 just one child, use its thread ID. The other children can finish.
 
 With a `turn`, Stop reaches active tasks assigned on that turn, even if
-the parent has moved on. A delayed Stop for an older turn can still
-withdraw its requests and stop its native subagents. It leaves the
-parent's newer turns, queued messages and steers alone.
+the parent has moved on. Stopping the current turn suppresses all
+pending returns to the parent. A delayed Stop for an older turn can
+still withdraw its requests, stop its native subagents and suppress
+its own returns. It leaves the parent's newer turns, returns, queued
+messages and steers alone.
 If Lever cannot read which turn is latest, it reports `storage-error`
 and asks only the work it can match to the requested turn to stop.
 

@@ -538,9 +538,14 @@ impl<'a> Recorder<'a> {
         self.store.set_waits_stopped(thread, true)
     }
 
-    pub(super) fn stop_tasks(&mut self, thread: Option<&str>, turn: Option<u64>) -> Result<(), String> {
-        self.store.stop_tasks(thread, turn)?;
-        self.journal.forget_returns(thread, turn);
+    pub(super) fn stop_tasks(
+        &mut self,
+        thread: Option<&str>,
+        turn: Option<u64>,
+        returns_from: Option<u64>,
+    ) -> Result<(), String> {
+        self.store.stop_tasks(thread, turn, returns_from)?;
+        self.journal.forget_returns(thread, returns_from);
         Ok(())
     }
 

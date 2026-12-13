@@ -2791,7 +2791,7 @@ fn task_recovery_keeps_saved_stops_without_changing_a_finished_sibling() {
            VALUES ('checked','group',0,'one','example','/tmp','read-only','done',10,15,'one',1),
                   ('stopping','group',1,'two','example','/tmp','read-only','working',10,NULL,'two',1);"
     ).unwrap();
-    store.stop_tasks(Some("parent"), None).unwrap();
+    store.stop_tasks(Some("parent"), None, None).unwrap();
     store.close().unwrap();
     for now in [30, 40] {
         let store = Store::open(&path, now).unwrap();

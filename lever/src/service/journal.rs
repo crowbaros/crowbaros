@@ -44,6 +44,7 @@ pub(super) enum PendingStop {
     Tasks {
         thread: Option<String>,
         turn: Option<u64>,
+        returns_from: Option<u64>,
         children: Vec<String>,
     },
 }
