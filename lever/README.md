@@ -204,7 +204,8 @@ Harness instances are never passed on Lever's command line.
   Open the subagent in the thread to see the assignment, acts, requests
   and report. You can answer a worker's questions and see the exact
   command it wants to run. Stop applies to the whole turn, including
-  its workers.
+  its workers. Once the prompt ends, Lever ignores late worker tool
+  calls and updates and cancels late permission requests.
 
   A worker stays open until the parent prompt ends. Done means Lever
   found a report to the parent or a new post by that worker on the
@@ -1884,9 +1885,12 @@ An `available` entry offers only Models and efforts the adapter can check
 for a review. See the checks for
 [Codex](../docs/development/lever-codex-review-2026-12-13.md) and
 [Claude Code](../docs/development/lever-claude-review-2026-12-13.md).
-Other [harnesses](../docs/development/lever-review-harnesses-2026-12-12.md)
-remain `unverified` even with a Full access parent. A catalog entry alone
-cannot start a review. Lever verifies the session on each launch.
+[Antigravity](../docs/development/lever-antigravity-review-2026-12-13.md)
+cannot confirm the folder and worker restrictions before the first
+prompt, even with Plan and `--sandbox`. A Full access parent cannot
+lift an [unverified status](../docs/development/lever-review-harnesses-2026-12-12.md).
+A catalog entry alone cannot start a review. Lever verifies the session
+on each launch.
 
 #### `models`
 

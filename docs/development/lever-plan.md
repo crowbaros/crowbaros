@@ -29,7 +29,7 @@ child cannot replace that result. Related assignments form a task group.
 | Codex | Yes | Yes, with [verified limits](lever-codex-review-2026-12-13.md) |
 | OpenCode | Yes | Pending [L03] |
 | Claude Code | Pending [L04] | Yes, with [verified tools and settings](lever-claude-review-2026-12-13.md) |
-| Antigravity | Pending [L05] | Pending [L02] |
+| Antigravity | Pending [L05] | No. [The CLI leaves worker access unverified](lever-antigravity-review-2026-12-13.md) |
 | Generic ACP | Requires evidence for the particular server | Requires evidence for the particular server |
 
 The [caller check](../../lever/README.md#reviews-through-the-crowbar-bridge)
@@ -55,9 +55,10 @@ can pass one check without passing the other. The person can also
 
 ## Where to start
 
-1. Establish whether [Antigravity][L02] can enforce read-only work.
-   If it cannot, explain the missing guarantee and keep that choice
-   unavailable. Do not send the brief.
+1. Keep [Antigravity][L02] unavailable for reviews until the official
+   CLI can verify the folder and effective restrictions for the session
+   and its workers before receiving any review text. Plan and
+   `--sandbox` leave those checks incomplete.
 2. Once Antigravity qualifies, use a Codex or OpenCode parent for
    [the live council][L06]. Verify Claude Opus, Gemini Neon through the
    official Antigravity CLI and GPT 6.3 Astra through Codex. An additional
