@@ -234,54 +234,61 @@ struct Background {
 }
 
 fn artwork(
-    wallpaper: theme::Wallpaper,
+    fallback: &'static str,
     ordinary: Option<Arc<RenderImage>>,
     exact: Option<Arc<RenderImage>>,
     window: &Window,
-) -> (u32, Img) {
+) -> Div {
+    let layer = div().absolute().inset_0();
     if let Some(image) = exact {
-        return (lock::LOCK_VOID, img(image).size_full().object_fit(ObjectFit::Fill));
+        return layer.child(img(image).size_full().object_fit(ObjectFit::Fill));
     }
     if let Some(image) = ordinary {
-        return (lock::LOCK_VOID, img(image).size_full().object_fit(ObjectFit::Cover));
+        return layer.child(img(image).size_full().object_fit(ObjectFit::Cover));
     }
-    let image = img(asset(wallpaper.asset_name()));
+    let image = img(asset(fallback));
     let vp = window.viewport_size();
-    if wallpaper == theme::Wallpaper::Nightwatch
+    if fallback == theme::Wallpaper::Nightwatch.asset_name()
         && let Some((width, height)) = lock::nightwatch_size(vp.width.into(), vp.height.into())
     {
-        return (
-            lock::LOCK_GROUND,
-            image
-                .absolute()
-                .top_0()
-                .right_0()
-                .w(px(width))
-                .h(px(height))
-                .object_fit(ObjectFit::Fill),
-        );
+        return layer
+            .when(vp.width > px(width), |layer| {
+                layer.child(
+                    div()
+                        .absolute()
+                        .left_0()
+                        .top_0()
+                        .bottom_0()
+                        .right(px(width))
+                        .bg(rgb(lock::LOCK_GROUND)),
+                )
+            })
+            .child(
+                image
+                    .absolute()
+                    .top_0()
+                    .right_0()
+                    .w(px(width))
+                    .h(px(height))
+                    .object_fit(ObjectFit::Fill),
+            );
     }
-    (lock::LOCK_VOID, image.size_full().object_fit(ObjectFit::Cover))
+    layer.child(image.size_full().object_fit(ObjectFit::Cover))
 }
 
 impl Render for Background {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
-        if background_asset(&m.preferences, m.themes.as_ref()).is_none() {
+        let Some(fallback) = background_asset(&m.preferences, m.themes.as_ref()) else {
             return div().size_full().bg(rgb(m.palette().canvas));
-        }
+        };
         let native = self.exact.then(|| m.native.image(self.physical_size)).flatten();
-        let (ground, current) = artwork(
-            m.preferences.wallpaper,
-            m.wallpaper.as_ref().map(|p| p.image.clone()),
-            native,
-            window,
-        );
+        let current = artwork(fallback, m.wallpaper.as_ref().map(|p| p.image.clone()), native, window);
         let desktop = div()
             .relative()
             .size_full()
             .overflow_hidden()
-            .bg(rgb(ground))
+            .bg(rgb(lock::LOCK_VOID))
             .child(current);
         if cx.reduce_motion() && m.motion.fading.is_some() {
             let model = self.model.clone();
@@ -302,7 +309,12 @@ impl Render for Background {
                 .iter()
                 .find(|frame| frame.size(0) == self.physical_size)
                 .cloned();
-            let (_, outgoing) = artwork(previous.wallpaper, previous.picture.clone(), native, window);
+            let outgoing = artwork(
+                previous.wallpaper.asset_name(),
+                previous.picture.clone(),
+                native,
+                window,
+            );
             if !self.frame_pending {
                 self.frame_pending = true;
                 cx.on_next_frame(window, |layer, _, cx| {
@@ -312,7 +324,7 @@ impl Render for Background {
                     }
                 });
             }
-            return desktop.child(outgoing.absolute().top_0().right_0().opacity(opacity));
+            return desktop.child(outgoing.opacity(opacity));
         }
         desktop
     }

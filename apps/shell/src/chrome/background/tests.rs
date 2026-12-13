@@ -708,3 +708,36 @@ fn native_artwork_releases_the_previous_frame_before_resuming_at_output_size(cx:
     assert!(displayed(layer, &finished, cx));
     assert!(!displayed(layer, &original, cx));
 }
+
+#[gpui::test]
+fn nightwatch_fades_the_exposed_ground_only_to_the_left_of_its_artwork(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, theme::Wallpaper, theme_catalog};
+    let model = test_model(LauncherClient::default(), cx);
+    let id = DisplayId::new(1);
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(320.), px(90.)));
+    cx.simulate_display_geometry_change(id, bounds, Some(pixels(320, 90)));
+    let mut night = theme_catalog::fallback(false, None);
+    night.saved.revision = 1;
+    night.saved.preferences.wallpaper = Wallpaper::Nightwatch;
+    cx.update(|cx| {
+        apply_appearance(&model, night, cx);
+        open_backgrounds(&model, cx);
+    });
+    let layer = backgrounds(cx)[&id];
+    cx.simulate_window_resize(layer.into(), bounds.size);
+    draw(layer, cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.update(|cx| apply_appearance(&model, picture(2, crate::theme::Theme::Light), cx));
+    cx.executor().advance_clock(Duration::from_millis(120));
+    assert_eq!(draw(layer, cx), 1);
+    layer
+        .update(cx, |_, w, _| {
+            let ground = gpui::Hsla::from(gpui::rgb(lock::LOCK_GROUND)).opacity(0.5);
+            let quads = w.painted_quads();
+            let edge = quads.iter().find(|q| q.background.as_solid() == Some(ground)).unwrap();
+            assert_eq!(edge.bounds.origin.x.0, 0.);
+            assert_eq!(edge.bounds.size.height.0, 90.);
+            assert_eq!(edge.bounds.size.width.0, 160.);
+        })
+        .unwrap();
+}
