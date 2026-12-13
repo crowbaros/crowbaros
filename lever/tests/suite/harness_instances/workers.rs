@@ -153,6 +153,11 @@ fn antigravity_links_a_workers_command_and_request_only_to_its_own_row() {
         assert_eq!(turn["subagents"][0]["state"], state);
         if stop {
             assert_eq!(turn["requests"][0]["state"], "withdrawn");
+            assert_eq!(turn["subagents"][0]["acts"][0]["state"], "failed");
+            assert_eq!(
+                turn["subagents"][0]["acts"][0]["detail"],
+                "The user declined this tool call"
+            );
         } else {
             assert_eq!(
                 turn["subagents"][0]["messages"][1],
@@ -189,6 +194,10 @@ fn antigravity_stop_rejects_late_swarm_requests_and_keeps_the_worker_stopped() {
     );
     write_atomic(&generated(&dir, ROOT).join("swarm/board.jsonl"), b"");
     let mut steps = launch("swarm", &args);
+    steps.push(json!({"kind":"unknown","update":{
+        "sessionUpdate":"tool_call","kind":"read","toolCallId":format!("{OAK}:call_788"),
+        "title":"Read fixture","status":"completed"
+    }}));
     let call = format!("{OAK}:call_789");
     steps.push(json!({"kind":"unknown","update":{
         "sessionUpdate":"tool_call","kind":"execute","toolCallId":call,"title":"Run command","status":"in_progress"
@@ -222,7 +231,10 @@ fn antigravity_stop_rejects_late_swarm_requests_and_keeps_the_worker_stopped() {
     let stopped = &saved["turns"][0];
     assert_eq!(stopped["acts"].as_array().unwrap().len(), 1, "{stopped}");
     assert_eq!(stopped["subagents"][0]["state"], "stopped", "{stopped}");
-    assert_eq!(stopped["subagents"][0]["acts"].as_array().unwrap().len(), 1);
+    let acts = stopped["subagents"][0]["acts"].as_array().unwrap();
+    assert_eq!(acts.len(), 2);
+    assert_eq!(acts[0]["state"], "done");
+    assert_eq!(acts[1]["state"], "failed");
     assert_eq!(stopped["requests"], json!([]));
     let (_, turn) = send(&mut peer, Some(&thread), "again");
     assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Ready.");

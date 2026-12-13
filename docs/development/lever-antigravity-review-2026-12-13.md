@@ -19,7 +19,7 @@ Lever cannot count it as a restriction enforced by Antigravity.
 | Folder | `agy acp` accepted `session/new` even for a missing folder. The reply omitted the folder. In a fresh profile, `session/list` was empty before the first prompt. After the turn it listed the session with the expected folder. Resuming a saved session with a different requested folder returned success without confirming the effective folder. |
 | Model and effort | `session/set_config_option` reported `gemini-4-neon` and the chosen `thought_level`. The catalog offered low, medium, high and xhigh. An unknown Model and an unsupported effort each returned an invalid parameter error. |
 | Policy | The CLI accepted Plan and rejected a mode named `read-only`. Even with `--sandbox`, which the CLI describes as terminal restrictions, the session supplied no effective read-only policy for tools or workers. Swarm appeared in the command list. |
-| Another CLI interface | With stream-JSON input and output, Plan, `--sandbox` and slash commands disabled, closing the input without sending a prompt produced an `init` record. Both low and high runs reported the folder, Model, `request-review` and a tool list. Neither reported effort. The list included `run_command`, `write_to_file`, `read_url_content`, `call_mcp_tool` and `invoke_subagent`. |
+| `agy` outside ACP | With stream-JSON input and output, Plan, `--sandbox` and slash commands disabled, closing the input without sending a prompt produced an `init` record. Both low and high runs reported the folder, Model, `request-review` and a tool list. Neither reported effort. The list included `run_command`, `write_to_file`, `read_url_content`, `call_mcp_tool` and `invoke_subagent`. |
 
 A listed tool does not establish that the CLI would allow a particular
 call. A denial of one call cannot establish what the CLI runs without
@@ -63,7 +63,7 @@ Gemini Neon at high effort. Lever refused a matching assignment, an
 unknown Model and an invalid effort because worker access was unverified.
 There were no tasks and only the parent thread.
 
-The socket tests at `5e81a8f17` used scripted harnesses. The
+The socket tests used scripted harnesses. The
 [review checks](../../lever/tests/suite/codex/antigravity.rs) counted
 session starts and prompts. Refusal opened no review session and sent
 no brief. Replacing a verified instance with Antigravity under the same

@@ -204,7 +204,8 @@ Harness instances are never passed on Lever's command line.
   Open the subagent in the thread to see the assignment, acts, requests
   and report. You can answer a worker's questions and see the exact
   command it wants to run. Stop applies to the whole turn, including
-  its workers. Between prompts, Lever ignores worker tool events and
+  its workers. When the CLI confirms cancellation, Lever marks unfinished
+  worker acts as failed. Between prompts, Lever ignores worker tool events and
   cancels worker permission requests. During a later prompt, it ignores
   updates to a previous call unless the CLI starts that call again or
   requests permission for it on the live prompt.

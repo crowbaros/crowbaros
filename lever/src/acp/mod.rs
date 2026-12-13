@@ -55,7 +55,7 @@ use agent_client_protocol_schema::v1::{
     ElicitationFormCapabilities, Error as AcpError, Implementation, InitializeRequest, ListSessionsRequest,
     LoadSessionRequest, NewSessionRequest, PROTOCOL_LEVEL_METHOD_NAMES, PromptRequest, RequestId,
     RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigId, SessionId,
-    SetSessionConfigOptionRequest, SubagentCapabilities,
+    SetSessionConfigOptionRequest, SubagentCapabilities, ToolCallStatus,
 };
 use crowbar_fs::dir_watcher::Target;
 use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, RequestQuestion};
@@ -224,7 +224,7 @@ pub(super) enum PendingRpc {
         turn: u64,
         mode: Option<String>,
         question_calls: HashMap<String, QuestionCall>,
-        worker_calls: HashSet<String>,
+        worker_calls: HashMap<String, ToolCallStatus>,
         workers: Option<Box<WorkerTurn>>,
         steer: Option<PromptSteer>,
     },
@@ -938,7 +938,7 @@ impl Harness for AcpHarness {
                 turn,
                 mode: self.session_current_mode(session_id).map(str::to_owned),
                 question_calls: HashMap::new(),
-                worker_calls: HashSet::new(),
+                worker_calls: HashMap::new(),
                 workers: self
                     .dialect
                     .worker_links(session_id)
