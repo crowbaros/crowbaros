@@ -15,15 +15,26 @@ fn draw(file: &str, width: u32, height: u32) -> Vec<u8> {
 
 #[test]
 fn the_center_of_each_study_keeps_its_authored_landmarks_and_repeats_its_grain() {
-    for (file, samples) in [(
-        "heartwood.webp",
-        [
-            (1260, 200, [68, 116, 100]),
-            (1280, 400, [143, 179, 145]),
-            (1290, 700, [34, 73, 65]),
-            (1249, 1271, [13, 39, 35]),
-        ],
-    )] {
+    for (file, samples) in [
+        (
+            "heartwood.webp",
+            [
+                (1260, 200, [68, 116, 100]),
+                (1280, 400, [143, 179, 145]),
+                (1290, 700, [34, 73, 65]),
+                (1249, 1271, [13, 39, 35]),
+            ],
+        ),
+        (
+            "hemlock.webp",
+            [
+                (1260, 200, [239, 239, 220]),
+                (1272, 744, [47, 76, 50]),
+                (1280, 750, [77, 101, 75]),
+                (1289, 1380, [210, 219, 202]),
+            ],
+        ),
+    ] {
         assert!(supports("evergreen", file), "{file} is unavailable");
         let pixels = draw(file, 64, 1440);
         assert!(pixels == draw(file, 64, 1440), "{file} changed on a second draw");

@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
+mod branches;
 mod heartwood;
+mod hemlock;
+mod mask;
 
 use super::{
     ASPECT, Frame, Painter,
@@ -15,6 +18,7 @@ const HEIGHT: f32 = 1440.0;
 pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
         "heartwood.webp" => Some(heartwood::paint),
+        "hemlock.webp" => Some(hemlock::paint),
         _ => None,
     }
 }
