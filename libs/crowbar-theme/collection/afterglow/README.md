@@ -39,6 +39,25 @@ files in place. The renders used Python 3.13.16, NumPy 2.5.5, Pillow 13.0.0
 and libwebp 1.6.0. Encoder versions can affect the bytes. Only the manifest
 and referenced images belong in a local theme folder for review.
 
+## Native rendering
+
+The optional [procedural feature](../../README.md#procedural-wallpaper)
+draws all five studies at the display's physical size. Both variants use
+the family ID `afterglow` and an exact filename from the table. This keeps
+Afterglow's sandstone Fold distinct from Graphite's `fold.webp`. The
+installed WebPs remain available as fallbacks.
+
+The [Rust painters](../../src/procedural/afterglow/) use the same seeds,
+terrain profiles and light sources as the authoring code. They sample a
+centered 16:9 cover crop one row at a time. Ridge lighting can reach beyond
+the crop, and the mesas keep the erosion pattern from the full scene.
+Ridge filters round to whole pixels. Vesper's stars and meteor scale with
+the scene. Grain is drawn afresh at each output pixel. Floating-point
+rounding and WebP compression can change individual color values.
+
+Run `cargo test --locked -p crowbar-theme --features procedural --test procedural_afterglow`
+to check the filenames, seeded landmarks, crops, size limits and cancellation.
+
 ## Review scope
 
 The [integration test](../../tests/afterglow.rs) resolves the local files

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Trusted, deterministic artwork drawn at the physical display size.
 
+mod afterglow;
 mod bloom;
 mod color;
 mod ember;
@@ -24,6 +25,7 @@ type Painter = fn(&Frame<'_>) -> Option<Vec<u8>>;
 
 fn painter(family: &str, file: &str) -> Option<Painter> {
     match family {
+        "afterglow" => afterglow::painter(file),
         "ember" => ember::painter(file),
         "graphite" => graphite::painter(file),
         _ => None,
