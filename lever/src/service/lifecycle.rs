@@ -162,13 +162,19 @@ impl Service {
         if let Some(session) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
             && let Some(session_inst) = self.resolve_session_instance(&meta)
         {
+            let active_ck = self.effective_session_continuation_key(&meta);
+            let private_review = active_ck.as_deref().is_some_and(crate::factory::private_review_store)
+                && match self.recorded().task_for_child(thread) {
+                    Ok(task) => task.is_some(),
+                    Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+                };
             let owned_by_other = self.session_owned_by_other(&session_inst, thread, session);
-            if !owned_by_other
+            if !private_review
+                && !owned_by_other
                 && !sessions
                     .iter()
                     .any(|t| t.instance_id == session_inst && t.session_id == session)
             {
-                let active_ck = self.effective_session_continuation_key(&meta);
                 sessions.push_back(DeleteTarget {
                     instance_id: session_inst,
                     session_id: session.to_string(),
@@ -236,6 +242,17 @@ impl Service {
         let ended = self.end_thread_processes(thread, "on thread delete", log);
         self.reply_later_all(ended.replies);
         self.remove_thread_files(thread, log);
+        let warning = if task.is_some()
+            && let Err(err) = crate::factory::remove_review_home(thread)
+        {
+            let _ = log.write(
+                Event::Error,
+                &format!("could not remove the private review home for {thread}: {err}"),
+            );
+            Some("Lever could not remove the private review home. Its files may remain.")
+        } else {
+            warning
+        };
         if let Some(att_dir) = self.recorded().attachments_dir(thread) {
             match std::fs::remove_dir_all(&att_dir) {
                 Ok(()) => {}
@@ -443,20 +460,11 @@ impl Service {
             }
             let thread_key = HarnessKey::Thread(thread.to_string());
             self.kill_departures_of(&thread_key, log);
-            let private_review = !target.retired
-                && self
-                    .instance_config(&dispatch_instance)
-                    .is_some_and(|inst| crate::factory::private_review_store(inst.kind))
-                && self
-                    .recorded()
-                    .review_session(thread, &dispatch_instance)
-                    .is_ok_and(|review| review.is_some());
-            let harness_key =
-                if private_review || self.harnesses.instance_of(&thread_key) == Some(dispatch_instance.as_str()) {
-                    thread_key
-                } else {
-                    HarnessKey::Probe(dispatch_instance.clone())
-                };
+            let harness_key = if self.harnesses.instance_of(&thread_key) == Some(dispatch_instance.as_str()) {
+                thread_key
+            } else {
+                HarnessKey::Probe(dispatch_instance.clone())
+            };
             if let Err(err) = self.ensure_harness(harness_key.clone(), &dispatch_instance, log) {
                 if target.retired {
                     let _ = log.write(Event::Error, "could not start harness to delete a retired session");

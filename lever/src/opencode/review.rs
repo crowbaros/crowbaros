@@ -14,7 +14,7 @@ const AGENT: &str = "crowbar-review";
 const DESCRIPTION: &str = "Read-only review";
 
 pub(crate) fn supported_launch(program: &str, args: &[String], free: bool) -> bool {
-    free && args == ["acp"] && (!program.contains('/') || program.starts_with('/'))
+    free && !program.trim().is_empty() && args == ["acp"] && (!program.contains('/') || program.starts_with('/'))
 }
 
 pub(crate) fn free_model(model: &str) -> bool {
@@ -121,21 +121,39 @@ impl Review {
     }
 }
 
+fn review_home(thread: &str) -> Option<PathBuf> {
+    if thread.is_empty()
+        || !thread
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+    {
+        return None;
+    }
+    let data = discoverer::data_dir(&[]).filter(|p| p.is_absolute())?;
+    Some(
+        sys::normalize_lexical(&data)
+            .with_file_name("crowbaros")
+            .join("opencode-reviews")
+            .join(thread),
+    )
+}
+
+pub(crate) fn remove_home(thread: &str) -> std::io::Result<()> {
+    let home = review_home(thread).ok_or(std::io::ErrorKind::InvalidInput)?;
+    crowbar_fs::refuse_symlink_ancestors(&home)?;
+    match std::fs::remove_dir_all(home) {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        result => result,
+    }
+}
+
 pub(super) fn spawn(
     config: &HarnessConfig,
     options: HarnessLaunchOptions,
     target: ReviewSession,
 ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
     let refused = || HarnessSpawnError::Harness("OpenCode cannot verify this read-only review.".into());
-    let thread = options
-        .thread_id
-        .filter(|id| {
-            !id.is_empty()
-                && id
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
-        })
-        .ok_or_else(refused)?;
+    let thread = options.thread_id.ok_or_else(refused)?;
     if !supported_launch(&config.program, &config.args, options.free_hosted_models)
         || !free_model(&target.model)
         || options.mcp_server.is_some()
@@ -146,12 +164,7 @@ pub(super) fn spawn(
         .filter(|path| path.is_absolute())
         .and_then(|path| path.into_os_string().into_string().ok())
         .ok_or_else(refused)?;
-    let home = discoverer::data_dir(&[])
-        .filter(|p| p.is_absolute())
-        .ok_or_else(refused)?
-        .with_file_name("crowbaros")
-        .join("opencode-reviews")
-        .join(&thread);
+    let home = review_home(&thread).ok_or_else(refused)?;
     let config_dir = home.join(".config/opencode");
     crowbar_fs::refuse_symlink_ancestors(&config_dir)
         .and_then(|()| crowbar_fs::ensure_dir(&config_dir, 0o700))

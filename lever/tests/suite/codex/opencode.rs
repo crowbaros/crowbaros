@@ -214,7 +214,36 @@ fn opencode_review_deletes_the_private_session_after_restart() {
     );
     let mut peer = handshake(&lever.person);
     let child = receipt["child"].as_str().unwrap();
+    let home = dir
+        .0
+        .join("lever-home/.local/share/crowbaros/opencode-reviews")
+        .join(child);
+    assert!(home.join("saved").exists());
+    let other = home.with_file_name("other");
+    fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&other, home.join("link")).unwrap();
     let reply = call(&mut peer, json!({"op":"delete","thread":child}));
     assert_eq!(reply["reply"], "deleted", "{reply}");
-    assert!(calls(&dir.0).contains(&format!("deleted ses_{child}")), "{reply}");
+    assert!(reply["warning"].is_null(), "{reply}");
+    assert!(!home.exists());
+    assert!(other.exists());
+    assert!(!calls(&dir.0).contains("delete session"));
+}
+
+#[test]
+fn opencode_review_cleanup_refuses_a_redirected_home() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = setup(&dir.0);
+    fs::write(dir.0.join("case"), "permission").unwrap();
+    let receipt = launch(&mut peer, &parent, "redirect");
+    assert_eq!(review_ended(&mut peer, &receipt)["state"], "failed");
+    let child = receipt["child"].as_str().unwrap();
+    let homes = dir.0.join("lever-home/.local/share/crowbaros/opencode-reviews");
+    let other = dir.0.join("elsewhere");
+    fs::rename(&homes, &other).unwrap();
+    std::os::unix::fs::symlink(&other, &homes).unwrap();
+    let reply = call(&mut peer, json!({"op":"delete","thread":child}));
+    assert_eq!(reply["reply"], "deleted", "{reply}");
+    assert!(reply["warning"].is_string(), "{reply}");
+    assert!(other.join(child).join("saved").exists());
 }

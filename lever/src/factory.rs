@@ -72,9 +72,11 @@ pub(crate) fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
     registration(kind).spec
 }
 
-pub(crate) fn private_review_store(kind: HarnessKind) -> bool {
-    kind == HarnessKind::OpenCode
+pub(crate) fn private_review_store(key: &str) -> bool {
+    key.starts_with("opencode:")
 }
+
+pub(crate) use opencode::review::remove_home as remove_review_home;
 
 pub(crate) fn review_model(kind: HarnessKind, model: &str) -> bool {
     kind != HarnessKind::OpenCode || opencode::review::free_model(model)
@@ -204,6 +206,8 @@ mod tests {
         instance.args.push("--config".into());
         assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
         instance.args.pop();
+        instance.program.clear();
+        assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
         instance.program = "./opencode".into();
         assert!(review_efforts(&instance, Some("2.4.5")).is_empty());
     }

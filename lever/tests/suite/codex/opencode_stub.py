@@ -109,9 +109,7 @@ for line in sys.stdin:
                   "agentInfo": {"name": "OpenCode", "version": version},
                   "agentCapabilities": {"sessionCapabilities": {"resume": {}, "delete": {}}}}
     elif method == "session/delete":
-        assert review and params["sessionId"] == sid
-        (home / "saved").unlink()
-        note("deleted " + sid)
+        note("delete session")
         result = {}
     elif method == "session/new":
         assert not review

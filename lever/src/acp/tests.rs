@@ -925,3 +925,59 @@ fn an_os_actions_request_carries_every_field_of_its_input() {
     .unwrap();
     assert_eq!(request_detail(Some(ToolKind::Other), &huge, home), (None, None));
 }
+
+#[test]
+fn review_sessions_cannot_list_or_change_ordinary_sessions_and_stop_at_a_violation() {
+    let cfg = HarnessConfig {
+        id: "review".into(),
+        name: "review".into(),
+        program: "/bin/cat".into(),
+        args: Vec::new(),
+        env: Vec::new(),
+        watch_paths: Vec::new(),
+        kind: HarnessKind::Acp,
+    };
+    let mut harness =
+        AcpHarness::spawn_with_dialect(&cfg, HarnessLaunchOptions::default(), Box::new(GenericAcpDialect)).unwrap();
+    harness.initialized = true;
+    harness.caps.list_sessions = true;
+    harness.caps.load_session = true;
+    harness.caps.delete_session = true;
+    harness.caps.prompt_steering = true;
+    assert!(harness.capabilities().supports_list_sessions);
+    harness.session_modes.review = Some(AcpReview::new(
+        "t".into(),
+        crate::harness::ReviewSession {
+            cwd: "/tmp".into(),
+            model: "example".into(),
+            effort: "high".into(),
+        },
+        "fixture",
+        "1",
+        "review",
+        Box::new(|_, _| None),
+    ));
+    assert_eq!(harness.capabilities(), HarnessCapabilities::default());
+    assert!(!harness.list_sessions());
+    assert!(!harness.load_session_history("t", "s", "/tmp", &[]));
+    assert!(!harness.delete_session("t", "s"));
+    harness.probe_models("/tmp");
+    harness.probe_efforts("/tmp", "example");
+    assert!(!harness.probing_models());
+    assert!(harness.probing_efforts.is_empty());
+    assert!(harness.bind_session("t", "s"));
+    for update in [
+        json!({"sessionUpdate":"tool_call","kind":"edit"}),
+        json!({"sessionUpdate":"agent_message_chunk","content":{"type":"text","text":"late"}}),
+    ] {
+        harness
+            .transport
+            .inbox
+            .push_back(json!({"method":"session/update","params":{"sessionId":"s","update":update}}));
+    }
+    let mut events = Vec::new();
+    assert!(!harness.drain_messages(&mut events));
+    assert!(matches!(events.as_slice(), [HarnessEvent::Exited]));
+    assert!(harness.transport.inbox.is_empty());
+    Box::new(harness).kill_tree(&[]);
+}
