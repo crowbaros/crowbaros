@@ -42,6 +42,27 @@ family totals **1,707,663 bytes**. This counts file contents only. The
 authoring script, documentation and tests are separate. The
 [installed entries](../../README.md#installed-originals) share the art.
 
+## Native rendering
+
+The optional [procedural feature](../../README.md#procedural-wallpaper)
+draws all five studies at the display's physical size. Use the family ID
+`glacier` for both variants and the exact filename of a WebP in the table.
+The installed WebPs remain available as fallbacks.
+
+The [Rust painters](../../src/procedural/glacier/) use the seeds above and
+sample a centered cover crop of the 2560 × 1440 scene. Grain is drawn at
+each output pixel. Soundings samples ice beyond the crop to light the
+visible faces. First Light keeps just the rows the fjord can reflect, at
+16 bits per color channel. Drift samples each floe at three times the
+output resolution on each axis. A 32:9 crop trims the peak in Soundings.
+
+Slope and reflection offsets round to display pixels. Blur stops at the
+frame edges. Sampling, floating-point rounding and WebP compression can
+change individual color values.
+
+Run the [painter tests](../../tests/procedural_glacier.rs) with
+`cargo test --locked -p crowbar-theme --features procedural --test procedural_glacier`.
+
 ## Reproduce offline
 
 From the repository root, use Python with NumPy and a WebP-enabled Pillow.
