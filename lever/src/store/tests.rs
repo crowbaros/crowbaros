@@ -2983,3 +2983,62 @@ fn a_saved_review_cancellation_keeps_the_queue_unless_the_person_also_stops_the_
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_recovery() {
+    let store = store_in_temp("group-recovery");
+    let path = store.path().to_owned();
+    begin_thread(&store, "parent", "Check a change");
+    store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
+    let mut request = ReviewGroup {
+        thread: "parent".into(),
+        turn: 1,
+        key: "check".into(),
+        assignments: ["one", "two", "three"]
+            .into_iter()
+            .map(|instance| crowbar_protocol::lever::ReviewAssignment {
+                instance: instance.into(),
+                model: "selected".into(),
+                effort: "high".into(),
+                brief: format!("Read {instance}"),
+            })
+            .collect(),
+    };
+    let launch = |name: &str| ReviewPlan::Launch {
+        child: name.into(),
+        name: name.into(),
+    };
+    let plans = [launch("one"), ReviewPlan::Refused("Unavailable"), launch("three")];
+    let (receipt, tasks) = store.begin_review(&request, "/tmp", &plans, 12).unwrap();
+    assert_eq!(tasks.len(), 3);
+    store.finish_turn("three", 1, &TurnState::Done, None, 13).unwrap();
+    assert!(store.finish_task("three", 1, 13).unwrap().unwrap().ready.is_none());
+    store.close().unwrap();
+    for now in [14, 15] {
+        let store = Store::open(&path, now).unwrap();
+        assert_eq!(store.prior_review(&request).unwrap().unwrap(), (receipt.clone(), true));
+        request.assignments.swap(0, 2);
+        assert!(!store.prior_review(&request).unwrap().unwrap().1);
+        request.assignments.swap(0, 2);
+        let after = store.task_history("parent", None).unwrap().tasks;
+        assert_eq!(
+            after.iter().map(|task| task.state.as_str()).collect::<Vec<_>>(),
+            ["interrupted", "refused", "done"]
+        );
+        for (i, task) in after.iter().enumerate() {
+            assert_eq!(task.id, tasks[i].id);
+            assert_eq!(task.child, tasks[i].child);
+        }
+        assert!(store.active_reviews("parent").unwrap().is_empty());
+        assert_eq!(
+            store
+                .conn
+                .query_row("SELECT delivery FROM task_groups", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "held"
+        );
+        assert_eq!(store.get_thread("parent").unwrap().unwrap().turns.len(), 1);
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

@@ -148,15 +148,8 @@ impl Service {
         cwd: &str,
         limits: &[&ProjectDelegation],
     ) -> Result<ReviewChoice, RequestOutcome> {
-        let delegation = self
-            .delegation_settings()
-            .ok_or_else(|| refused(ReviewStatus::SettingsError.label()))?;
-        if delegation.disabled.iter().any(|id| id == instance) {
-            return Err(refused(ReviewStatus::DelegationOff.label()));
-        }
-        if limits.iter().any(|rule| !rule.allowed.iter().any(|id| id == instance)) {
-            return Err(refused(ReviewStatus::ProjectRestricted.label()));
-        }
+        self.review_permission(instance, Some(limits))
+            .map_err(|status| refused(status.label()))?;
         let Some(inst) = self.instance_config(instance) else {
             return Ok(ReviewChoice::Unavailable("There is no such review harness."));
         };
@@ -427,6 +420,18 @@ impl Service {
         }
     }
 
+    fn review_permission(&self, instance: &str, limits: Option<&[&ProjectDelegation]>) -> Result<(), ReviewStatus> {
+        let delegation = self.delegation_settings().ok_or(ReviewStatus::SettingsError)?;
+        if delegation.disabled.iter().any(|id| id == instance) {
+            return Err(ReviewStatus::DelegationOff);
+        }
+        let limits = limits.ok_or(ReviewStatus::ProjectUnavailable)?;
+        if limits.iter().any(|rule| !rule.allowed.iter().any(|id| id == instance)) {
+            return Err(ReviewStatus::ProjectRestricted);
+        }
+        Ok(())
+    }
+
     fn review_models(
         &self,
         inst: &HarnessInstanceConfig,
@@ -436,14 +441,7 @@ impl Service {
         if !inst.enabled {
             return Err(ReviewStatus::Off);
         }
-        let delegation = self.delegation_settings().ok_or(ReviewStatus::SettingsError)?;
-        if delegation.disabled.contains(&inst.id) {
-            return Err(ReviewStatus::DelegationOff);
-        }
-        let limits = limits.ok_or(ReviewStatus::ProjectUnavailable)?;
-        if limits.iter().any(|p| !p.allowed.contains(&inst.id)) {
-            return Err(ReviewStatus::ProjectRestricted);
-        }
+        self.review_permission(&inst.id, limits)?;
         let instance = &inst.id;
         let dir = self.models_dir(instance, Some(cwd));
         let catalog = self
