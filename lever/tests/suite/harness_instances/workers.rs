@@ -215,6 +215,10 @@ fn antigravity_stop_rejects_late_swarm_requests_and_keeps_the_worker_stopped() {
     ]);
     setup["turns"][1]["steps"] = json!([
         setup["turns"][0]["after"][0],
+        {"kind":"unknown","update":{
+            "sessionUpdate":"tool_call_update","toolCallId":format!("{OAK}:call_456"),
+            "kind":"execute","status":"failed"
+        }},
         {"kind":"text","text":"Ready."}
     ]);
     let (mut lever, mut peer, thread) = start(&dir, &setup);

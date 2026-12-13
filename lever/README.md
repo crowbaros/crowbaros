@@ -206,9 +206,9 @@ Harness instances are never passed on Lever's command line.
   command it wants to run. Stop applies to the whole turn, including
   its workers. When the CLI confirms cancellation, Lever marks unfinished
   worker acts as failed. Between prompts, Lever ignores worker tool events and
-  cancels worker permission requests. During a later prompt, it ignores
-  updates to a previous call unless the CLI starts that call again or
-  requests permission for it on the live prompt.
+  cancels worker permission requests. Lever accepts a worker tool update
+  only when the CLI has started that call or requested permission for it
+  during the current prompt.
 
   A worker stays open until the parent prompt ends. Done means Lever
   found a report to the parent or a new post by that worker on the

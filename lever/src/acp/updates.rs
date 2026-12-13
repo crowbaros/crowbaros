@@ -71,9 +71,8 @@ impl AcpHarness {
         if self.thread_to_session.get(thread).is_none_or(|root| root != session) {
             return false;
         }
-        let known = update && self.thread_tool_ids.get(thread).is_some_and(|ids| ids.contains(call));
         self.worker_calls(thread)
-            .is_some_and(|calls| !known || calls.contains_key(call))
+            .is_some_and(|calls| !update || calls.contains_key(call))
     }
 
     fn note_worker_call(&mut self, thread: &str, call: &str, status: Option<ToolCallStatus>) {

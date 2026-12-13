@@ -364,6 +364,8 @@ pub(crate) struct AcpHarness {
     /// Externally-started sessions whose history is currently being replayed
     /// during `session/load`, keyed by harness session ID.
     history_loads: HashMap<String, HistoryBuilder>,
+    /// Tool call IDs seen per thread, used only to redact harness error messages
+    /// and unrecognized updates without altering normal model output.
     thread_tool_ids: HashMap<String, HashSet<String>>,
     /// Subagent session IDs seen per thread, used for redaction and to keep
     /// child sessions separate from top-level threads.
