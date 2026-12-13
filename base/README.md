@@ -9,14 +9,59 @@ lab ran them. It has no apply engine and no generations.
 base/void_base.py check          # build, boot, check, record a log, power off
 base/void_base.py build          # install the Void roots, build the desktop, write the boot disk
                                  # (--lab-account to ignore your account file, as the checks do)
-base/void_base.py boot           # boot a fresh copy of the disk (--window to see the desktop)
+base/void_base.py boot --clean   # fresh copy of the latest build (default)
+base/void_base.py boot --persistent  # keep this guest across boots
+                                 # add --window to either boot to see the desktop
 base/void_base.py ssh [CMD]      # a root shell, or one command
+base/void_base.py ssh --person [CMD]  # a shell or command as the desktop account
 base/void_base.py console        # the serial console (Ctrl-] to leave)
 base/void_base.py stop           # power off
 base/void_base.py root save|restore ARCHIVE
                                  # pack the finished Void root, or unpack one in its place
 base/void_base.py root key       # name what installs the Void root, as CI's cache keys it
 ```
+
+## Choose a clean or persistent VM
+
+For real sign-ins, first set up [your account](#the-persons-account) and run
+`base/void_base.py build`. Check the account on the last line of the build.
+The checks replace the build image with one whose lab password is public.
+Always rebuild with your own account after a check before creating a guest
+for sign-ins.
+
+From the repository root, boot the persistent guest.
+
+```sh
+base/void_base.py boot --persistent --window
+```
+
+Set up the harnesses in [Lever Settings](../apps/lever-settings/README.md).
+On the host, `base/void_base.py ssh --person crowbar-agent harnesses` lists
+them as the same person. Plain `ssh` opens a root shell in the guest.
+
+The first persistent boot copies the build image to a private, sparse 32 GiB
+disk. Later persistent boots reuse that disk, including the desktop account,
+installed programs, home and machine ID. Rebuilding Base leaves this guest
+on its existing version. A provider can still expire a sign-in.
+
+Shut down from inside the guest or run `base/void_base.py stop` before
+switching modes. The window title identifies the mode.
+The persistent window ignores the close button to avoid cutting power.
+If SSH is down, `stop` leaves the persistent guest running so you can shut it
+down from the desktop or serial console. Both modes share the SSH port,
+console and monitor. Only one can run at a time.
+
+To try the latest build in isolation, run `base/void_base.py boot --clean --window`.
+Plain `boot` and `check` also use a fresh copy. Each clean boot replaces
+the last clean disk and its firmware settings. Neither mode imports changes
+from the other.
+
+The persistent disk, UEFI variables, copy of the SSH key and SSH host key
+record live together in `.local/vms/base/` outside git. Keep that directory
+private. Anyone with the disk or the build's SSH key may have access to your
+accounts. To start a new persistent guest, shut down, move that whole directory
+to a safe location, build the image you want and boot with `--persistent`.
+Keep the old directory to return to it later.
 
 ## What it builds
 
@@ -56,9 +101,9 @@ running system stays until the next boot.
   only what Void's `current` offered that week. Each passing boot of main's
   newest commit keeps only the packages and the root it used, and deletes
   main's others.
-- The root, the build root, the Cargo target, the disks, the SSH key, and boot
-  logs: `.lab/base/`, outside git. The build root and the target are kept, so
-  the next build starts from them.
+- The root, build root, Cargo target, build image, clean disk, SSH key and boot
+  logs live in `.lab/base/`, outside git. The build root and the target are
+  kept, so the next build starts from them.
 - CI's cached Void root: `root save` packs the finished root into one archive,
   inside the user namespace, so every file keeps its owner and group, and
   `root restore` unpacks one in place of the root there. The build checks a

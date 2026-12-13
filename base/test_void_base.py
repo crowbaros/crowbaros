@@ -4002,6 +4002,9 @@ class SharedVmHelpers(unittest.TestCase):
     def test_void_base_stop_falls_back_to_sigterm_and_errors_if_guest_stays_alive(self):
         with tempfile.TemporaryDirectory() as tmp:
             pidfile = Path(tmp) / 'qemu.pid'
+            paths = patch.multiple(void_base, WORK=Path(tmp), SSH_CONTROLS=Path(tmp) / 'controls')
+            paths.start()
+            self.addCleanup(paths.stop)
             pidfile.write_text('424242\n')
             killed = []
             running_state = [True]
@@ -4371,7 +4374,7 @@ class Launch(unittest.TestCase):
             names = ('BASE_DISK', 'DISK', 'NVRAM', 'SERIAL_SOCK', 'SERIAL_LOG', 'MONITOR_SOCK', 'PIDFILE', 'WORK',
                      'SSH_CONTROLS')
             with patch.multiple(void_base, **{name: Path(tmp) / name for name in names}):
-                void_base.BASE_DISK.touch()
+                void_base.BASE_DISK.write_bytes(b'seed')
                 void_base.launch(window)
                 close_ssh_controls.assert_called_once_with(void_base.SSH_CONTROLS)
         return commands[-1]
@@ -4395,6 +4398,148 @@ class Launch(unittest.TestCase):
         self.assertIs(void_base.preflight, image.preflight)
         self.assertIs(void_base.qemu, vm.qemu_command)
         self.assertIs(void_base.boot_checks, boot_checks.boot_checks)
+
+
+class BootModes(unittest.TestCase):
+    def setUp(self):
+        temporary = tempfile.TemporaryDirectory()
+        self.addCleanup(temporary.cleanup)
+        root = Path(temporary.name)
+        work = root / 'work'
+        work.mkdir()
+        self.saved = root / 'vms/base'
+        self.firmware = root / 'vars.fd'
+        self.firmware.write_bytes(b'firmware')
+        self.commands = []
+
+        def run(*args):
+            if args[0] == 'cp':
+                subprocess.run(args, check=True)
+            else:
+                self.commands.append(args)
+
+        for p in (
+            patch.multiple(void_base, WORK=work, BASE_DISK=work / 'base.raw', DISK=work / 'disk.raw',
+                           NVRAM=work / 'nvram.fd', KEY=work / 'id_ed25519', PERSISTENT=self.saved,
+                           SERIAL_SOCK=work / 'serial.sock', SERIAL_LOG=work / 'serial.log',
+                           MONITOR_SOCK=work / 'monitor.sock', PIDFILE=work / 'qemu.pid',
+                           SSH_CONTROLS=root / 'controls', run=run),
+            patch.dict(void_base.CFG, firmware_vars=str(self.firmware), disk_gib=0, persistent_disk_gib=0),
+            patch.object(void_base.image, 'preflight'),
+        ):
+            p.start()
+            self.addCleanup(p.stop)
+        void_base.BASE_DISK.write_bytes(b'seed')
+        void_base.KEY.write_bytes(b'test key')
+
+    def test_saved_guest_survives_clean_boot_rebuild_and_removal_of_the_build(self):
+        void_base.launch(window=True, persistent=True)
+        disk = self.saved / 'disk.raw'
+        nvram = self.saved / 'nvram.fd'
+        hosts = self.saved / 'known_hosts'
+        self.assertEqual(disk.read_bytes(), b'seed')
+        self.assertEqual(nvram.read_bytes(), b'firmware')
+        self.assertEqual(self.saved.stat().st_mode & 0o777, 0o700)
+        for path in (disk, nvram, hosts, self.saved / 'id_ed25519', void_base.SERIAL_LOG):
+            self.assertEqual(path.stat().st_mode & 0o777, 0o600)
+        self.assertIn(f'file={disk},format=raw,if=virtio,cache=writeback', self.commands[-1])
+        self.assertIn(f'if=pflash,format=raw,file={nvram}', self.commands[-1])
+        self.assertIn('gtk,show-cursor=on,window-close=off', self.commands[-1])
+        disk.write_bytes(b'installed')
+        nvram.write_bytes(b'boot order')
+        hosts.write_bytes(b'pinned')
+
+        void_base.BASE_DISK.write_bytes(b'rebuilt')
+        void_base.KEY.write_bytes(b'new key')
+        void_base.launch(window=False)
+        self.assertEqual(void_base.DISK.read_bytes(), b'rebuilt')
+        self.assertEqual(void_base.NVRAM.read_bytes(), b'firmware')
+        self.assertIn(str(void_base.KEY), void_base.ssh_args())
+        void_base.DISK.write_bytes(b'throw away')
+        void_base.NVRAM.write_bytes(b'throw away')
+        void_base.launch(window=False)
+        self.assertEqual(void_base.DISK.read_bytes(), b'rebuilt')
+        self.assertEqual(void_base.NVRAM.read_bytes(), b'firmware')
+
+        void_base.BASE_DISK.unlink()
+        void_base.KEY.unlink()
+        void_base.launch(window=False, persistent=True)
+        self.assertEqual(disk.read_bytes(), b'installed')
+        self.assertEqual(nvram.read_bytes(), b'boot order')
+        self.assertEqual(hosts.read_bytes(), b'pinned')
+        self.assertEqual((self.saved / 'id_ed25519').read_bytes(), b'test key')
+        self.assertIn(str(self.saved / 'id_ed25519'), void_base.ssh_args())
+        self.assertIn(f'UserKnownHostsFile={hosts}', void_base.ssh_args())
+        self.assertIn(f'file={disk},format=raw,if=virtio,cache=writeback', self.commands[-1])
+
+    def test_failed_first_copy_leaves_no_guest_and_incomplete_saved_state_is_never_replaced(self):
+        self.firmware.unlink()
+        with self.assertRaises(FileNotFoundError):
+            void_base.launch(window=False, persistent=True)
+        self.assertFalse(self.saved.exists())
+        self.firmware.write_bytes(b'firmware')
+        self.saved.mkdir(parents=True)
+        disk = self.saved / 'disk.raw'
+        disk.write_bytes(b'unique')
+        with self.assertRaisesRegex(SystemExit, 'incomplete'):
+            void_base.launch(window=False, persistent=True)
+        self.assertEqual(disk.read_bytes(), b'unique')
+        self.assertEqual(self.commands, [])
+
+    def test_a_running_guest_blocks_both_modes_before_a_copy(self):
+        void_base.PIDFILE.write_text(str(os.getpid()))
+        void_base.DISK.write_bytes(b'in use')
+        for persistent in (True, False):
+            with self.assertRaisesRegex(SystemExit, 'already running'):
+                void_base.launch(window=False, persistent=persistent)
+        self.assertEqual(void_base.DISK.read_bytes(), b'in use')
+        self.assertFalse(self.saved.exists())
+        self.assertEqual(self.commands, [])
+
+    def test_only_an_explicit_persistent_boot_uses_the_saved_disk(self):
+        for flags, persistent in (([], False), (['--clean'], False), (['--persistent'], True)):
+            with patch.object(void_base.sys, 'argv', ['base', 'boot', '--window', *flags]), \
+                    patch.object(void_base, 'boot') as boot:
+                void_base.main()
+                boot.assert_called_once_with(window=True, persistent=persistent)
+        with patch.object(void_base.sys, 'argv', ['base', 'boot', '--clean', '--persistent']), \
+                patch.object(void_base.sys, 'stderr', io.StringIO()), self.assertRaises(SystemExit):
+            void_base.main()
+
+    def test_check_cannot_replace_a_running_guest_or_race_another_launch(self):
+        with patch.object(void_base.sys, 'argv', ['base', 'check']), patch.object(void_base, 'check') as check:
+            with void_base.guest_lock(), self.assertRaisesRegex(SystemExit, 'in progress'):
+                void_base.main()
+            void_base.PIDFILE.write_text(str(os.getpid()))
+            with self.assertRaisesRegex(SystemExit, 'already running'):
+                void_base.main()
+            check.assert_not_called()
+
+    def test_stop_does_not_cut_power_to_a_persistent_guest_when_ssh_is_down(self):
+        void_base.launch(window=False, persistent=True)
+        void_base.PIDFILE.write_text(str(os.getpid()))
+        with patch.object(void_base, 'ssh_up', return_value=False), patch.object(void_base, 'monitor') as monitor, \
+                self.assertRaisesRegex(SystemExit, 'did not power off'):
+            void_base.stop()
+        monitor.assert_not_called()
+        self.assertTrue(void_base.PIDFILE.is_file())
+
+    def test_ssh_as_the_person_uses_the_running_guests_account_and_never_falls_back_to_root(self):
+        void_base.launch(window=False, persistent=True)
+        void_base.PIDFILE.write_text(str(os.getpid()))
+        with patch.object(void_base.sys, 'argv', ['base', 'ssh', '--person', 'crowbar-agent', 'status']), \
+                patch.object(void_base, 'ssh') as ssh, patch.object(os, 'execvp') as execute:
+            ssh.return_value = subprocess.CompletedProcess([], 0, stdout='person\n')
+            void_base.main()
+            ssh.assert_called_once_with(f'id -nu {image.PERSON_UID}')
+            argv = execute.call_args.args[1]
+            self.assertIn(str(self.saved / 'id_ed25519'), argv)
+            self.assertEqual(argv[-2:], ['person@127.0.0.1', 'crowbar-agent status'])
+            for code, name in ((1, ''), (0, 'root'), (0, '-option')):
+                ssh.return_value = subprocess.CompletedProcess([], code, stdout=name)
+                with self.assertRaisesRegex(SystemExit, 'desktop account'):
+                    void_base.main()
+            execute.assert_called_once()
 
 
 class CrowbarActionsChecks(unittest.TestCase):

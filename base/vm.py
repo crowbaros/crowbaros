@@ -17,7 +17,7 @@ def pid_running(pidfile):
         return False
 
 
-def qemu_command(name, disk, nvram, ssh_port, cfg=None, outputs=2):
+def qemu_command(name, disk, nvram, ssh_port, cfg=None, outputs=2, persistent=False):
     """The VM an image boots in: UEFI firmware with its own variables, KVM, a
     virtio disk and network with SSH forwarded, and for the desktop a virtio
     GPU with `outputs` connectors (past the first, each starts unplugged), a
@@ -25,13 +25,14 @@ def qemu_command(name, disk, nvram, ssh_port, cfg=None, outputs=2):
     device, and the primary one. Add the serial port, a control socket, and a
     display."""
     cfg = rootfs.CFG if cfg is None else cfg
+    cache = "writeback" if persistent else "unsafe"
     return [
         "qemu-system-x86_64", "-name", name,
         "-machine", "q35,accel=kvm", "-cpu", "host",
         "-m", str(cfg["memory_mib"]), "-smp", str(cfg["vcpus"]),
         "-drive", f"if=pflash,format=raw,readonly=on,file={cfg['firmware_code']}",
         "-drive", f"if=pflash,format=raw,file={nvram}",
-        "-drive", f"file={disk},format=raw,if=virtio,cache=unsafe",
+        "-drive", f"file={disk},format=raw,if=virtio,cache={cache}",
         "-netdev", f"user,id=n0,hostfwd=tcp:127.0.0.1:{ssh_port}-:22",
         "-device", "virtio-net-pci,netdev=n0",
         "-vga", "none", "-device", f"virtio-gpu-pci,id=gpu0,max_outputs={outputs},xres=1280,yres=960",
