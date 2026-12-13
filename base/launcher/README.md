@@ -129,8 +129,9 @@ no appearance files. The launcher refuses a damaged revision.
 Only the shell socket accepts `reset_appearance`, with no arguments.
 The launcher drops pending and displayed previews, then calls the
 [recovery action](../../libs/crowbar-actions/README.md#recover-a-readable-desktop).
-The appearance watch also checks the most recent reset number so a
-terminal reset followed by another edit ends older previews.
+The appearance watch and trial commands check the most recent reset
+number. An immediate status query or cancellation after a terminal
+reset cannot reuse an old preview while notification is pending.
 
 Successful `apply_theme`, `cycle_background` and `reset_appearance` replies include the
 `theme_id` and `revision` that request committed. If writing app

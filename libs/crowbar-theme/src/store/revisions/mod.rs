@@ -178,7 +178,7 @@ impl SavedAppearance {
         self.last_reset
     }
 
-    /// A reset pauses automatic appearance changes until the person resumes them.
+    /// Whether recovery has paused automatic appearance changes.
     pub fn automation_paused(&self) -> bool {
         self.last_reset != 0
     }

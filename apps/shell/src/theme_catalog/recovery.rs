@@ -2,28 +2,81 @@
 
 use super::{LauncherClient, LockReporter, Update};
 use crate::theme::{Appearance, Preferences, ThemeCatalog};
+use crowbar_theme::ThemeColors;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+#[derive(Default, PartialEq, Eq)]
+enum Phase {
+    #[default]
+    Following,
+    Pending,
+    Unconfirmed,
+}
 
 #[derive(Default)]
 struct State {
     latest: u64,
     minimum: u64,
-    pending: bool,
+    generation: u64,
+    phase: Phase,
 }
 
+type FrameWriter = dyn FnMut(&ThemeColors) -> anyhow::Result<()> + Send;
+
 #[derive(Clone, Default)]
-pub(crate) struct Recovery(Arc<Mutex<State>>);
+pub(crate) struct Recovery {
+    state: Arc<Mutex<State>>,
+    frames: Option<Arc<Mutex<FrameWriter>>>,
+}
 
 impl gpui::Global for Recovery {}
 
 impl Recovery {
+    pub(super) fn new(set_theme: impl FnMut(&ThemeColors) -> anyhow::Result<()> + Send + 'static) -> Self {
+        Self {
+            frames: Some(Arc::new(Mutex::new(set_theme))),
+            ..Self::default()
+        }
+    }
+
     fn state(&self) -> MutexGuard<'_, State> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.state.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    pub(super) fn start_read(&self, revision: u64) -> Option<u64> {
+        let mut state = self.state();
+        if state.phase == Phase::Pending {
+            return None;
+        }
+        state.latest = state.latest.max(revision);
+        Some(state.generation)
+    }
+
+    pub(super) fn start_transfer(&self, generation: u64, revision: u64) -> bool {
+        let mut state = self.state();
+        state.latest = state.latest.max(revision);
+        if state.generation != generation {
+            if state.phase == Phase::Unconfirmed {
+                state.minimum = state.minimum.max(revision.saturating_add(1));
+            }
+            return false;
+        }
+        state.phase != Phase::Pending && revision >= state.minimum
+    }
+
+    pub(super) fn frame(&self, revision: Option<u64>, colors: &ThemeColors) -> anyhow::Result<()> {
+        if let Some(frames) = &self.frames {
+            let mut write = frames.lock().unwrap_or_else(PoisonError::into_inner);
+            if revision.is_none_or(|n| self.accepts(n)) {
+                write(colors)?;
+            }
+        }
+        Ok(())
     }
 
     pub(super) fn accepts(&self, revision: u64) -> bool {
         let mut state = self.state();
-        if state.pending || revision < state.minimum {
+        if state.phase == Phase::Pending || revision < state.minimum {
             return false;
         }
         state.latest = state.latest.max(revision);
@@ -32,11 +85,12 @@ impl Recovery {
 
     fn begin(&self) -> bool {
         let mut state = self.state();
-        if state.pending {
+        if state.phase == Phase::Pending {
             return false;
         }
         state.minimum = state.latest.saturating_add(1);
-        state.pending = true;
+        state.generation = state.generation.wrapping_add(1);
+        state.phase = Phase::Pending;
         true
     }
 
@@ -45,8 +99,11 @@ impl Recovery {
         if let Some(confirmed) = revision {
             state.latest = state.latest.max(confirmed);
             state.minimum = state.minimum.max(confirmed);
+            state.phase = Phase::Following;
+        } else {
+            state.minimum = state.latest.saturating_add(1);
+            state.phase = Phase::Unconfirmed;
         }
-        state.pending = false;
     }
 
     pub(crate) fn request(&self, launcher: LauncherClient, locks: Option<LockReporter>) {
@@ -69,6 +126,9 @@ impl Recovery {
                         None
                     }
                 };
+                if let Err(error) = recovery.frame(None, &crowbar_theme::ActiveTheme::fallback().colors) {
+                    log::warn!("Restoring compositor colors: {error}");
+                }
                 recovery.finish(revision);
                 if let Some(locks) = locks {
                     locks.refresh();

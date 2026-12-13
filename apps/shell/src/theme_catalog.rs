@@ -52,7 +52,7 @@ pub(crate) fn watch(
         return Ok(None);
     }
     let locks = LockReporter::start()?;
-    let recovery = Recovery::default();
+    let recovery = Recovery::new(set_theme);
     let guard = recovery.clone();
     let lock_writer = locks.clone();
     let (stop, worker) = UnixStream::pair()?;
@@ -62,7 +62,6 @@ pub(crate) fn watch(
         .spawn(move || {
             let mut delivery = Delivery {
                 sender,
-                set_theme,
                 sent: None,
                 committed: None,
                 locks: lock_writer,
@@ -114,9 +113,8 @@ fn wait(stop: &UnixStream, stream: Option<&AppearanceStream>, retry: Option<Dura
     }
 }
 
-struct Delivery<F> {
+struct Delivery {
     sender: async_channel::Sender<Update>,
-    set_theme: F,
     sent: Option<Update>,
     committed: Option<Update>,
     locks: LockReporter,
@@ -125,7 +123,7 @@ struct Delivery<F> {
     retry_picture: bool,
 }
 
-impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
+impl Delivery {
     fn follow(&mut self, launcher: &LauncherClient, stop: &UnixStream, delay: &mut Duration) -> anyhow::Result<()> {
         let mut stream = launcher.watch_appearance()?;
         let _lock_writer = self.locks.attach(stream.socket())?;
@@ -171,7 +169,13 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
                 self.clear_trial();
                 return Ok(());
             }
+            let Some(generation) = self.recovery.start_read(revision) else {
+                return Ok(());
+            };
             let saved = launcher.appearance()?;
+            if !self.recovery.start_transfer(generation, saved.revision) {
+                return Ok(());
+            }
             if saved.revision < revision || self.older(saved.revision) {
                 self.clear_trial();
                 return Ok(());
@@ -301,12 +305,10 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
 
     fn frame(&mut self) {
         self.retry_frame = false;
-        if let Some(last) = self
-            .sent
-            .as_ref()
-            .filter(|last| self.recovery.accepts(last.saved.revision))
-        {
-            self.retry_frame = (self.set_theme)(&last.saved.catalog.active.colors)
+        if let Some(last) = &self.sent {
+            self.retry_frame = self
+                .recovery
+                .frame(Some(last.saved.revision), &last.saved.catalog.active.colors)
                 .inspect_err(|error| log::warn!("Applying compositor theme: {error}"))
                 .is_err();
         }

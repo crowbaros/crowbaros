@@ -1152,7 +1152,7 @@ feature on, as CI does.
   `apps/shell/src/drawer` and at `render` inside it; and `LeverSettingsState`
   in Lever Settings. `FIELD_REACH_CEILINGS` in
   [`xtask/src/structs.rs`](../xtask/src/structs.rs) also pins the row count
-  for Fulcrum's `State` at `compositor/src` (216) and Lever's `Service` at
+  for Fulcrum's `State` at `compositor/src` (213) and Lever's `Service` at
   `lever/src/service` (108), failing if a change exceeds either ceiling or
   shrinks the table without lowering the ceiling.
 - **The lists are printed from the code** (`cargo run -p xtask -- knots`,

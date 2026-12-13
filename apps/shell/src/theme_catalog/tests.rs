@@ -512,6 +512,122 @@ fn a_stale_reference_during_a_wallpaper_transfer_also_discards_the_pending_trial
     assert!(frames.try_recv().is_err());
 }
 
+fn refuse_reset(service: &Service, watcher: &Watch, stream: &UnixStream) {
+    let mut reports = std::io::BufReader::new(stream.try_clone().unwrap());
+    reports.get_ref().set_read_timeout(Some(TIMEOUT)).unwrap();
+    let mut report = || crowbar_ipc::line::read_buffered_request_line(&mut reports, 128).unwrap();
+    watcher.locks.set(false);
+    let initial = report();
+    watcher
+        .recovery
+        .request(service.client.clone(), Some(watcher.locks.clone()));
+    let mut reset = service.request(Request::ResetAppearance {});
+    write_json_line(&mut reset, &json!({"ok":false, "error":"Could not save"})).unwrap();
+    assert_eq!(report(), initial);
+}
+
+#[test]
+fn failed_recovery_discards_the_newer_picture_already_in_flight() {
+    use base64::Engine;
+    use crowbar_protocol::launcher::WallpaperData;
+    use crowbar_theme::wallpaper;
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    event(&mut stream, 1, 5);
+    service.reply(&choice(5, Theme::Light));
+    frames.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(take(&watcher).saved.revision, 5);
+    let bytes = wallpaper::encode(1, 1, [0x4a; 16], &[30, 60, 90, 255]).unwrap();
+    let info = wallpaper::decode(&bytes).unwrap().0;
+    let mut incoming = choice(6, Theme::WarmPaper);
+    incoming.wallpaper = Some(info.clone());
+    event(&mut stream, 2, 5);
+    service.reply(&incoming);
+    let mut download = service.request(Request::WallpaperData {
+        revision: info.revision.clone(),
+    });
+    refuse_reset(&service, &watcher, &stream);
+    write_json_line(
+        &mut download,
+        &Reply::Accepted(WallpaperData::of(
+            info,
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+        )),
+    )
+    .unwrap();
+    let safe = crowbar_theme::ActiveTheme::fallback().colors;
+    while let Ok(painted) = frames.recv_timeout(Duration::from_millis(150)) {
+        assert_eq!(painted, safe);
+    }
+    assert!(watcher.initial().is_none());
+    event(&mut stream, 3, 7);
+    let new = choice(7, Theme::Light);
+    service.reply(&new);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), new.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, new);
+}
+
+#[test]
+fn failed_recovery_discards_a_snapshot_requested_before_the_gesture() {
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    event(&mut stream, 1, 5);
+    service.reply(&choice(5, Theme::Light));
+    frames.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(take(&watcher).saved.revision, 5);
+    event(&mut stream, 2, 5);
+    let mut slow = service.request(Request::Appearance {});
+    refuse_reset(&service, &watcher, &stream);
+    let older = choice(6, Theme::WarmPaper);
+    write_json_line(&mut slow, &Reply::Accepted(&older)).unwrap();
+    event(&mut stream, 3, 6);
+    service.reply(&older);
+    while let Ok(painted) = frames.recv_timeout(Duration::from_millis(150)) {
+        assert_eq!(painted, crowbar_theme::ActiveTheme::fallback().colors);
+    }
+    assert!(watcher.initial().is_none());
+    event(&mut stream, 4, 7);
+    let new = choice(7, Theme::Dark);
+    service.reply(&new);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), new.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, new);
+}
+
+#[test]
+fn failed_recovery_finishes_with_default_frames_after_a_delayed_color_command() {
+    let service = Service::new();
+    let (frames, rx) = mpsc::channel();
+    let (started, writing) = mpsc::sync_channel(1);
+    let (release, delayed) = mpsc::channel();
+    let mut first = true;
+    let watcher = watch(service.client.clone(), move |colors| {
+        if std::mem::take(&mut first) {
+            started.send(()).unwrap();
+            delayed.recv_timeout(TIMEOUT).unwrap();
+        }
+        frames.send(colors.clone()).unwrap();
+        Ok(())
+    })
+    .unwrap()
+    .unwrap();
+    let mut stream = service.request(Request::WatchAppearance {});
+    event(&mut stream, 1, 5);
+    let light = choice(5, Theme::Light);
+    service.reply(&light);
+    writing.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(take(&watcher).saved, light);
+    watcher.recovery.request(service.client.clone(), None);
+    let mut reset = service.request(Request::ResetAppearance {});
+    write_json_line(&mut reset, &json!({"ok":false, "error":"Could not save"})).unwrap();
+    release.send(()).unwrap();
+    assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), light.catalog.active.colors);
+    assert_eq!(
+        rx.recv_timeout(TIMEOUT).unwrap(),
+        crowbar_theme::ActiveTheme::fallback().colors
+    );
+    assert!(watcher.initial().is_none());
+}
+
 #[gpui::test]
 fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut gpui::TestAppContext) {
     use crate::{events::Event, follow_appearance, handle_events, tests::test_model};
@@ -550,6 +666,10 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     )
     .unwrap();
     assert_eq!(read_lock(), first);
+    assert_eq!(
+        frames.recv_timeout(TIMEOUT).unwrap(),
+        crowbar_theme::ActiveTheme::fallback().colors
+    );
     let dark = choice(6, Theme::Dark);
     event(&mut stream, 3, 6);
     service.reply(&dark);

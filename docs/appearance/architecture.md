@@ -245,7 +245,12 @@ screenshots. Render thumbnails from fixtures.
 unlocked and outside a live ask. It restores its default colors before
 sending the shell [`reset_appearance`](../../compositor/tests/fixtures/shell-control/reset_appearance.event.json).
 The shell switches to the embedded appearance immediately, then asks the
-launcher to reset the account. [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+launcher to reset the account. A reset retires outstanding snapshot
+requests and pictures. The shell records each revision before loading
+its artwork. It sends the default colors after any outstanding frame
+command, even when the launcher cannot save. A failed reset leaves the
+embedded appearance in place until a newer save arrives.
+[`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 calls the action directly and works without a GUI. A reset saves a fresh
 revision, retains reduced motion and pauses appearance rules. The record's
 `last_reset` is zero until recovery. It survives further saves, Restore
