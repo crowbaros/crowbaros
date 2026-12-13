@@ -27,7 +27,9 @@ pub use history::{
 pub use pictures::{pin_wallpaper, restore_wallpaper, set_personal_wallpaper};
 pub use projection::{AppearanceSyncArgs, sync_apps};
 pub use report::{AppReport, AppStatus};
-pub use revision::{AppearanceError, AppearanceField, AppearanceRevision, load_for_edit, load_preferences};
+pub use revision::{
+    AppearanceError, AppearanceField, AppearanceRevision, load_for_edit, load_preferences, load_wallpaper_for_edit,
+};
 pub use store::{SaveResult, get, load_active_theme, reset, save_checked, set, set_with_motion};
 pub(crate) use themes::THEME_PAGE_LIMIT;
 pub use themes::{

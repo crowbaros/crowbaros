@@ -187,3 +187,17 @@ pub fn load_for_edit(paths: &AppearancePaths) -> Result<(AppearanceRevision, Act
     let saved = store.display_appearance().map_err(store_error)?;
     Ok(snapshot(&store, saved))
 }
+
+/// Start a wallpaper edit only if the source shown to the person is still current.
+pub fn load_wallpaper_for_edit(
+    paths: &AppearancePaths,
+    shown: crowbar_theme::wallpaper::Status,
+) -> Result<AppearanceRevision, ActionError> {
+    let (current, _) = load_for_edit(paths)?;
+    if current.choice().wallpaper_status() != shown {
+        return Err(ActionError::conflict(
+            "The desktop changed. Review the wallpaper and try again.",
+        ));
+    }
+    Ok(current)
+}

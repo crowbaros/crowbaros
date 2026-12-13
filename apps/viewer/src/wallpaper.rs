@@ -2,7 +2,7 @@
 //! Save a normalized image that the shell can read through Base's launcher.
 use crate::image_document::LoadedImage;
 use crowbar_actions::appearance::{self, AppearancePaths};
-use crowbar_theme::wallpaper::{MAX_EDGE, MAX_PIXELS};
+use crowbar_theme::wallpaper::{MAX_EDGE, MAX_PIXELS, Status};
 
 /// Reduce before rotating so even a large source needs only one bounded output.
 fn normalized(image: &LoadedImage, turns: u8) -> Result<image::RgbaImage, String> {
@@ -25,21 +25,22 @@ fn normalized(image: &LoadedImage, turns: u8) -> Result<image::RgbaImage, String
     })
 }
 
-fn save_in(paths: &AppearancePaths, image: &LoadedImage, turns: u8) -> Result<(), String> {
-    let (expected, _) = appearance::load_for_edit(paths).map_err(|e| e.message)?;
-    let pixels = normalized(image, turns)?;
-    appearance::set_personal_wallpaper(paths, &expected, pixels.width(), pixels.height(), pixels.as_raw())
-        .map_err(|e| e.to_string())
-}
-
-pub(crate) fn save(image: &LoadedImage, turns: u8) -> Result<(), String> {
-    save_in(&AppearancePaths::for_user().map_err(|e| e.message)?, image, turns)
-}
-
-pub(crate) fn restore() -> Result<(), String> {
+pub(crate) fn change(shown: Status, photo: Option<(&LoadedImage, u8)>) -> Result<(), String> {
     let paths = AppearancePaths::for_user().map_err(|e| e.message)?;
-    let (expected, _) = appearance::load_for_edit(&paths).map_err(|e| e.message)?;
-    appearance::restore_wallpaper(&paths, &expected).map_err(|e| e.to_string())
+    change_in(&paths, shown, photo)
+}
+
+fn change_in(paths: &AppearancePaths, shown: Status, photo: Option<(&LoadedImage, u8)>) -> Result<(), String> {
+    let expected = appearance::load_wallpaper_for_edit(paths, shown).map_err(|e| e.message)?;
+    if let Some((image, turns)) = photo {
+        let pixels = normalized(image, turns)?;
+        appearance::set_personal_wallpaper(paths, &expected, pixels.width(), pixels.height(), pixels.as_raw())
+            .map_err(|e| e.to_string())
+    } else {
+        appearance::follow_theme_wallpaper(paths, &expected)
+            .map(drop)
+            .map_err(|e| e.to_string())
+    }
 }
 
 #[cfg(test)]
@@ -50,6 +51,15 @@ mod tests {
 
     fn paths(dir: &Path) -> AppearancePaths {
         AppearancePaths::in_dir(dir.into(), dir.join("system-themes"))
+    }
+
+    fn save_in(paths: &AppearancePaths, image: &LoadedImage, turns: u8) -> Result<(), String> {
+        let shown = paths
+            .theme_store()
+            .display_appearance()
+            .map_err(|e| e.to_string())?
+            .wallpaper_status();
+        change_in(paths, shown, Some((image, turns)))
     }
 
     fn example() -> LoadedImage {
@@ -92,6 +102,53 @@ mod tests {
             );
         }
     }
+    #[test]
+    fn following_after_rotating_a_photo_restores_the_last_picture_of_the_current_design() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = paths(tmp.path());
+        let store = paths.theme_store();
+        let first = tmp.path().join("first.png");
+        let second = tmp.path().join("second.png");
+        for (file, value) in [(&first, 1u8), (&second, 77)] {
+            image::RgbaImage::from_pixel(1, 1, image::Rgba([value, 30, 60, 255]))
+                .save(file)
+                .unwrap();
+        }
+        let palette = crowbar_theme::builtin::nord();
+        let design = appearance::save_custom_theme(
+            &paths,
+            "Harbor",
+            palette.colors,
+            palette.appearance,
+            &[first, second],
+            false,
+        )
+        .unwrap();
+        appearance::apply_theme_result(&paths, &design.id, Some("second.png")).unwrap();
+        save_in(&paths, &example(), 1).unwrap();
+        let pinned = store.display_appearance().unwrap();
+        assert!(pinned.wallpaper_pinned());
+        change_in(&paths, pinned.wallpaper_status(), None).unwrap();
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(saved.theme_id(), "harbor");
+        assert_eq!(saved.identity(&store).selected_background(), Some("second.png"));
+        let bytes = saved.wallpaper_bytes(&store).unwrap().unwrap();
+        assert_eq!(wallpaper::decode(&bytes).unwrap().1, [77, 30, 60, 255]);
+    }
+
+    #[test]
+    fn following_cannot_replace_another_picture_pinned_since_the_inspector_was_drawn() {
+        let tmp = tempfile::tempdir().unwrap();
+        let paths = paths(tmp.path());
+        let store = paths.theme_store();
+        save_in(&paths, &example(), 0).unwrap();
+        let shown = store.display_appearance().unwrap().wallpaper_status();
+        save_in(&paths, &example(), 1).unwrap();
+        let saved = store.display_appearance().unwrap();
+        assert!(change_in(&paths, shown, None).is_err());
+        assert_eq!(store.display_appearance().unwrap(), saved);
+    }
+
     #[test]
     fn wide_images_fit_the_transfer_budget() {
         let source = LoadedImage {

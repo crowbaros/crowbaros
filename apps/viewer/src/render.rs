@@ -315,13 +315,6 @@ impl Render for Viewer {
                     .flex_col()
                     .gap_3()
                     .child("Image information")
-                    .child(self.button(
-                        "restore-wallpaper",
-                        "Restore built-in wallpaper",
-                        RestoreWallpaper,
-                        !self.busy,
-                        w,
-                    ))
                     .children(image.metadata.iter().map(|(key, value)| {
                         div()
                             .flex()
@@ -376,7 +369,7 @@ impl Render for Viewer {
             .on_action(cx.listener(|s, _: &GoTo, w, cx| s.ask(Prompt::Page, w, cx)))
             .on_action(cx.listener(|s, _: &CopyImage, _, cx| s.copy(cx)))
             .on_action(cx.listener(|s, _: &SetWallpaper, _, cx| s.wallpaper(false, cx)))
-            .on_action(cx.listener(|s, _: &RestoreWallpaper, _, cx| s.wallpaper(true, cx)))
+            .on_action(cx.listener(|s, _: &FollowThemeWallpaper, _, cx| s.wallpaper(true, cx)))
             .on_action(cx.listener(|s, _: &CopyPageText, _, cx| {
                 if s.text_page == Some(s.page) && !s.page_text.trim().is_empty() {
                     cx.write_to_clipboard(ClipboardItem::new_string(s.page_text.clone()));
@@ -442,7 +435,13 @@ impl Render for Viewer {
                             .child(self.button("rotate", "Rotate", Rotate, has && !self.busy, w))
                             .child(self.button("info", "Information", Inspector, has, w))
                             .child(self.button("copy", "Copy image", CopyImage, has && !self.busy, w))
-                            .child(self.button("wallpaper", "Set as wallpaper", SetWallpaper, has && !self.busy, w))
+                            .child(self.button(
+                                "wallpaper",
+                                "Pin as wallpaper",
+                                SetWallpaper,
+                                has && !self.busy && self.prompt.is_none() && self.wallpaper_source.is_some(),
+                                w,
+                            ))
                     }),
             );
         if let Some(hit) = self.matches.get(self.match_index) {
@@ -507,6 +506,29 @@ impl Render for Viewer {
                 .text_color(rgb(p.muted))
                 .text_size(px(12.))
                 .child(div().flex_1().min_w_0().overflow_hidden().child(self.status.clone()))
+                .when(has && !pdf, |footer| {
+                    footer.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap_2()
+                            .mr_3()
+                            .child(crowbar_ui::wallpaper_label(self.wallpaper_source))
+                            .when(
+                                self.wallpaper_source
+                                    .is_some_and(crowbar_theme::wallpaper::Status::pinned),
+                                |bar| {
+                                    bar.child(self.button(
+                                        "follow-theme-wallpaper",
+                                        "Follow theme wallpaper",
+                                        FollowThemeWallpaper,
+                                        !self.busy && self.prompt.is_none(),
+                                        w,
+                                    ))
+                                },
+                            ),
+                    )
+                })
                 .child(
                     div()
                         .font_family(FONT_MONO)

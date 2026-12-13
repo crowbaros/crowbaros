@@ -547,9 +547,9 @@ const COVERED_SURFACES: &[ParityRule] = &[
         required_calls: &[(
             "apps/viewer/src/wallpaper.rs",
             &[
-                "crowbar_actions::appearance::load_for_edit",
+                "crowbar_actions::appearance::load_wallpaper_for_edit",
                 "crowbar_actions::appearance::set_personal_wallpaper",
-                "crowbar_actions::appearance::restore_wallpaper",
+                "crowbar_actions::appearance::follow_theme_wallpaper",
             ],
         )],
         forbidden_writes: &[],
