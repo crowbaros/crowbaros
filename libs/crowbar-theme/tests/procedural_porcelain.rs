@@ -1,0 +1,56 @@
+// SPDX-License-Identifier: MIT
+
+#![cfg(feature = "procedural")]
+
+use crowbar_theme::procedural::{render, supports};
+
+fn draw(file: &str, width: u32, height: u32) -> Vec<u8> {
+    assert!(supports("porcelain", file), "missing painter for {file}");
+    let Some(pixels) = render("porcelain", file, width, height, &|| false) else {
+        panic!("could not draw {file} at {width} × {height}");
+    };
+    assert_eq!(pixels.len(), (width * height * 4) as usize);
+    assert!(pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "{file} opacity");
+    pixels
+}
+
+fn check_study(file: &str, samples: &[(usize, usize, [u8; 3])]) {
+    let pixels = draw(file, 320, 180);
+    assert!(pixels == draw(file, 320, 180), "{file} changed on a second draw");
+    for &(x, y, expected) in samples {
+        let start = (y * 320 + x) * 4;
+        let actual = &pixels[start..start + 3];
+        assert!(
+            actual.iter().zip(expected).all(|(a, b)| a.abs_diff(b) <= 2),
+            "{file} at ({x}, {y}) gave {actual:?}, expected {expected:?}"
+        );
+    }
+}
+
+#[test]
+fn inlay_lights_the_fluted_shade_ice_rim_and_table() {
+    check_study(
+        "inlay.webp",
+        &[
+            (26, 37, [30, 40, 54]),
+            (141, 55, [83, 106, 124]),
+            (148, 69, [72, 214, 231]),
+            (159, 78, [255, 255, 225]),
+            (192, 149, [142, 113, 78]),
+        ],
+    );
+}
+
+#[test]
+fn slip_carries_the_gold_edge_between_ivory_and_blue_folds() {
+    check_study(
+        "slip.webp",
+        &[
+            (26, 37, [248, 237, 222]),
+            (187, 35, [245, 226, 176]),
+            (140, 63, [154, 112, 70]),
+            (181, 101, [4, 25, 46]),
+            (237, 102, [71, 109, 121]),
+        ],
+    );
+}
