@@ -1,0 +1,76 @@
+{
+  "schema_version": 2,
+  "id": "dracula",
+  "name": "Dracula",
+  "version": "1.0.0",
+  "author": "Zeno Rocha and Lucas de França",
+  "license": "MIT",
+  "credits": "Classic and Alucard · CrowbarOS roles · Include NOTICES.txt",
+  "default_variant": "classic",
+  "variants": {
+    "classic": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#282a36",
+        "surface": "#21222c",
+        "surface_elevated": "#343746",
+        "text": "#f8f8f2",
+        "muted": "#c4c9d7",
+        "line": "#7482ad",
+        "accent": "#bd93f9",
+        "on_accent": "#282a36",
+        "focus": "#a4ffff",
+        "danger": "#ffb3b3",
+        "warning": "#ffb86c",
+        "success": "#50fa7b",
+        "ansi": [
+          "#959697", "#ff5555", "#50fa7b", "#f1fa8c",
+          "#bd93f9", "#ff79c6", "#8be9fd", "#f8f8f2",
+          "#9ea8c3", "#ff6e6e", "#69ff94", "#ffffa5",
+          "#d6acff", "#ff92df", "#a4ffff", "#ffffff"
+        ]
+      },
+      "wallpapers": ["moonrise", "first-bell"],
+      "default_wallpaper": "moonrise"
+    },
+    "alucard": {
+      "appearance": "light",
+      "colors": {
+        "canvas": "#fffbeb",
+        "surface": "#efeddc",
+        "surface_elevated": "#fffefa",
+        "text": "#1f1f1f",
+        "muted": "#5d5842",
+        "line": "#8c876e",
+        "accent": "#644ac9",
+        "on_accent": "#fffbeb",
+        "focus": "#023a53",
+        "danger": "#9e2d21",
+        "warning": "#675610",
+        "success": "#126609",
+        "ansi": [
+          "#4c4b48", "#cb3a2a", "#14710a", "#846e15",
+          "#644ac9", "#a3144d", "#036a96", "#1f1f1f",
+          "#6c664b", "#c64638", "#17820b", "#9e661c",
+          "#7862d0", "#bf185a", "#0477a9", "#2c2b31"
+        ]
+      },
+      "wallpapers": ["first-bell", "moonrise"],
+      "default_wallpaper": "first-bell"
+    }
+  },
+  "wallpapers": {
+    "moonrise": {
+      "file": "moonrise.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Moonrise · A lakeside cloister at night · Include NOTICES.txt"
+    },
+    "first-bell": {
+      "file": "first-bell.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "First Bell · Dawn through the cloister arches · Include NOTICES.txt"
+    }
+  }
+}
