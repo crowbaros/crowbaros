@@ -26,7 +26,7 @@
 
 mod browse;
 mod trial;
-pub use browse::{ThemeGuide, ThemeHint, ThemePicture};
+pub use browse::{AccentHint, ThemeGuide, ThemeHint, ThemePicture};
 pub use trial::{
     TrialApplied, TrialCanceled, TrialCommand, TrialDraft, TrialInfo, TrialLock, TrialPalette, TrialReview, TrialStatus,
 };
@@ -230,7 +230,7 @@ pub enum Request {
     ThemeTrial { command: TrialCommand },
     /// Open Studio Settings with this connected shell preview. Replies with [`Done`].
     CustomizeTheme { trial_id: String },
-    /// Request favorites, recent choices and remembered backgrounds. Replies with [`ThemeGuide`].
+    /// Request favorites, recent choices, accents and remembered backgrounds. Replies with [`ThemeGuide`].
     BrowseThemes {},
     /// Ask for the named artwork from the reviewed catalog entry. Replies with [`ThemePicture`].
     ThemeThumbnail {
