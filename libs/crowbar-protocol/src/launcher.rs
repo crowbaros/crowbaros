@@ -24,7 +24,9 @@
 //! presence on the wire carries meaning, its type keeps left out, null, and
 //! a value apart.
 
+mod browse;
 mod trial;
+pub use browse::{ThemeGuide, ThemeHint, ThemePicture};
 pub use trial::{
     TrialApplied, TrialCanceled, TrialCommand, TrialDraft, TrialInfo, TrialLock, TrialPalette, TrialStatus,
 };
@@ -228,6 +230,20 @@ pub enum Request {
     ThemeTrial { command: TrialCommand },
     /// Open Studio Settings with this connected shell preview. Replies with [`Done`].
     CustomizeTheme { trial_id: String },
+    /// Request favorites, recent choices and remembered backgrounds. Replies with [`ThemeGuide`].
+    BrowseThemes {},
+    /// Ask for the named artwork from the reviewed catalog entry. Replies with [`ThemePicture`].
+    ThemeThumbnail {
+        id: String,
+        design: [u8; 32],
+        background: String,
+    },
+    /// Set the favorite mark without applying the design.
+    FavoriteTheme {
+        id: String,
+        design: [u8; 32],
+        favorite: bool,
+    },
     /// Use an installed theme. Replies with [`ThemeApplied`].
     ApplyTheme {
         /// The theme's ID.
@@ -1005,7 +1021,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 34;
+    const REQUEST_VARIANTS: usize = 37;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1042,6 +1058,9 @@ mod tests {
             Request::SetBackground { .. } => 31,
             Request::FollowThemeWallpaper { .. } => 32,
             Request::CustomizeTheme { .. } => 33,
+            Request::BrowseThemes {} => 34,
+            Request::ThemeThumbnail { .. } => 35,
+            Request::FavoriteTheme { .. } => 36,
             Request::OpenTerminal {} => 0,
         }
     }
@@ -1091,6 +1110,23 @@ mod tests {
                     trial_id: REVISION.into(),
                 },
                 json!({"op":"customize_theme","trial_id":REVISION}),
+            ),
+            (Request::BrowseThemes {}, json!({"op": "browse_themes"})),
+            (
+                Request::ThemeThumbnail {
+                    id: "nord".into(),
+                    design: [19; 32],
+                    background: "sea.png".into(),
+                },
+                json!({"op":"theme_thumbnail","id":"nord","design":vec![19;32],"background":"sea.png"}),
+            ),
+            (
+                Request::FavoriteTheme {
+                    id: "nord".into(),
+                    design: [19; 32],
+                    favorite: true,
+                },
+                json!({"op":"favorite_theme","id":"nord","design":vec![19;32],"favorite":true}),
             ),
             (Request::CycleBackground {}, json!({"op": "cycle_background"})),
             (Request::ResetAppearance {}, json!({"op": "reset_appearance"})),
@@ -1623,6 +1659,7 @@ mod tests {
     fn zero_arg_requests_use_struct_variants_and_reject_extra_fields() {
         for op in [
             "cycle_background",
+            "browse_themes",
             "reset_appearance",
             "appearance",
             "watch_appearance",

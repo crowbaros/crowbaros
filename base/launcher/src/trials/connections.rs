@@ -302,6 +302,69 @@ fn applying_a_trial_publishes_the_transferred_pixels_once_and_rejects_replay() {
 }
 
 #[test]
+fn the_switcher_gets_path_free_browsing_hints_and_only_the_reviewed_catalog_art() {
+    use base64::Engine;
+    use serde_json::json;
+
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let ask = |request| next(&mut d.shell_line(request));
+    let browse = || ask(json!({"op":"browse_themes"}));
+    let catalog = browse();
+    assert_eq!(catalog["ok"], true, "{catalog}");
+    assert_eq!(catalog["revision"], 0);
+    assert!(!catalog.to_string().contains(d.home.path().to_str().unwrap()));
+    let harbor = |catalog: &Value| {
+        catalog["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "harbor")
+            .unwrap()
+            .clone()
+    };
+    let mark = harbor(&catalog);
+    assert_eq!(mark["favorite"], false);
+    assert_eq!(mark["personal_theme"], true);
+    assert_eq!(mark["background"], "east.png");
+    assert!(mark["recent_rank"].is_null());
+    let design = &mark["design"];
+    let favorite =
+        |expected: &Value| ask(json!({"op":"favorite_theme","id":"harbor","design":expected,"favorite":true}));
+    let tile = |expected: &Value, file: &str| {
+        ask(json!({
+            "op":"theme_thumbnail","id":"harbor","design":expected,"background":file
+        }))
+    };
+    let wrong = json!([0u8; 32].to_vec());
+    assert_eq!(favorite(&wrong)["ok"], false);
+    assert_eq!(tile(&wrong, "west.png")["ok"], false);
+    for name in ["../west.png", "not-listed.png", "/west.png"] {
+        assert_eq!(tile(design, name)["ok"], false);
+    }
+    let picture = tile(design, "west.png");
+    assert_eq!(picture["ok"], true, "{picture}");
+    assert_eq!(
+        (picture["width"].as_u64(), picture["height"].as_u64()),
+        (Some(2), Some(1))
+    );
+    let rgba = base64::engine::general_purpose::STANDARD
+        .decode(picture["rgba"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(rgba, [170, 30, 60, 255, 170, 30, 60, 255]);
+    assert_eq!(favorite(design)["ok"], true);
+    assert_eq!(harbor(&browse())["favorite"], true);
+    assert!(!d.home.store().appearance_directory().exists());
+    let paths = d.paths();
+    appearance::apply_theme_result(&paths, "harbor", Some("west.png")).unwrap();
+    appearance::apply_theme_result(&paths, "nord", None).unwrap();
+    let later = browse();
+    assert_eq!(later["revision"], 2);
+    assert_eq!(harbor(&later)["recent_rank"], 2);
+    assert_eq!(harbor(&later)["background"], "west.png");
+}
+
+#[test]
 fn switcher_arrows_replace_a_connected_preview_and_only_enter_can_commit_it_once() {
     let d = Desktop::new();
     let _watch = d.watch();
