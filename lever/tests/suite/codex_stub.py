@@ -115,8 +115,12 @@ for line in sys.stdin:
                 result["config"]["agents"]["enabled"] = True
             if (home / "has-hook").exists():
                 result["config"]["notify"] = ["example"]
-    elif method == "configRequirements/read" and review and (home / "required-approval").exists():
-        result = {"requirements":{"allowedApprovalPolicies":["on-request"]}}
+    elif method == "configRequirements/read" and review:
+        result = {"requirements": None}
+        if (home / "required-approval").exists():
+            result = {"requirements":{"allowedApprovalPolicies":["on-request"]}}
+        if (home / "missing-requirements").exists():
+            result = {}
     elif method == "mcpServerStatus/list":
         assert review and params["threadId"] == sid
         result = {"data": [{"name":"example", "runtimeStatus":"disabled", "tools":{}, "resources":[], "resourceTemplates":[]}], "nextCursor":None}
