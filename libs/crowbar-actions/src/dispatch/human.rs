@@ -52,6 +52,8 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         | ActionId::AppearanceReset
         | ActionId::ThemeApply
         | ActionId::WallpaperSet
+        | ActionId::WallpaperPin
+        | ActionId::WallpaperFollow
         | ActionId::WallpaperNext => {
             if let Ok(app) = serde_json::from_value::<Appearance>(output.clone()) {
                 let mut lines = vec![
@@ -72,6 +74,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                         "wallpaper-origin: {}",
                         output["wallpaper_origin"].as_str().unwrap_or_default()
                     ),
+                    format!("wallpaper-pinned: {}", app.wallpaper_pinned),
                     format!("studio: {}", app.studio),
                     format!("reduced-motion: {}", app.reduced_motion),
                     format!("automation-paused: {}", app.automation_paused),

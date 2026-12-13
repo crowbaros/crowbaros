@@ -12,7 +12,7 @@ use human::format_window_list;
 use crate::appearance::{
     self, AppearanceGetArgs, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceResetArgs,
     AppearanceRestoreArgs, AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeListArgs,
-    ThemePreviewArgs, ThemeUndoArgs, WallpaperNextArgs, WallpaperSetArgs,
+    ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
 };
 use crate::apps::{self, AppsListArgs, AppsStartArgs};
 use crate::describe::ActionId;
@@ -125,6 +125,8 @@ pub fn run_json_streaming_in(
             | ActionId::ThemeApply
             | ActionId::WallpaperSet
             | ActionId::WallpaperNext
+            | ActionId::WallpaperPin
+            | ActionId::WallpaperFollow
             | ActionId::AppearanceReset
             | ActionId::AppearanceHistory
             | ActionId::AppearancePin
@@ -195,6 +197,20 @@ pub fn run_json_streaming_in(
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for wallpaper set: {e}")))?;
             let result = appearance::set_background(appearance_paths()?, &parsed.background);
             saved_appearance(result.map_err(theme_error)?)?
+        }
+        ActionId::WallpaperPin => {
+            let parsed: WallpaperPinArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Provide a local picture path."))?;
+            let paths = appearance_paths()?;
+            let (expected, _) = appearance::load_for_edit(paths)?;
+            saved_appearance(appearance::pin_wallpaper(paths, &expected, &parsed.path).map_err(theme_error)?)?
+        }
+        ActionId::WallpaperFollow => {
+            let _: WallpaperFollowArgs = serde_json::from_value(args)
+                .map_err(|_| ActionError::invalid_input("Wallpaper follow takes no arguments."))?;
+            let paths = appearance_paths()?;
+            let (expected, _) = appearance::load_for_edit(paths)?;
+            saved_appearance(appearance::follow_theme_wallpaper(paths, &expected).map_err(theme_error)?)?
         }
         ActionId::WallpaperNext => {
             let _: WallpaperNextArgs = serde_json::from_value(args)

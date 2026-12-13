@@ -6,6 +6,7 @@ mod desktop;
 mod gallery;
 mod inspector;
 mod pictures;
+mod wallpaper;
 
 use crate::Settings;
 use crate::pages::common::{tab_focus, toggled};
@@ -84,12 +85,18 @@ impl PendingSave {
             appearance::save_checked(&self.paths, &self.draft, &self.expected, self.selection, &NoAnimations)
         }
         .map_err(|e| e.to_string())?;
-        Ok(SavedAppearance {
+        Ok(saved.into())
+    }
+}
+
+impl From<appearance::SaveResult> for SavedAppearance {
+    fn from(saved: appearance::SaveResult) -> Self {
+        Self {
             live_theme: theme::LiveTheme::from_active(saved.active_theme, Some(&saved.revision)),
             revision: saved.revision,
             theme_sync_warning: saved.theme_sync_warning,
             restart_notice: saved.applications.and_then(appearance::AppReport::restart_notice),
-        })
+        }
     }
 }
 
@@ -266,7 +273,7 @@ impl AppearanceState {
         if self.in_flight() {
             return false;
         }
-        if self.catalog_draft.take().is_some() {
+        if self.catalog_draft.take().is_some() || self.draft.theme != theme {
             self.selection.wallpaper = false;
             self.draft.wallpaper = self.baseline().wallpaper;
         }
@@ -349,6 +356,31 @@ impl AppearanceState {
             selection: self.selection,
             catalog_draft: self.catalog_draft.clone(),
         })
+    }
+
+    fn wallpaper_status(&self) -> Option<crowbar_theme::wallpaper::Status> {
+        if self.load_error {
+            return None;
+        }
+        Some(self.latest_revision()?.choice().wallpaper_status())
+    }
+
+    fn can_change_picture(&self) -> bool {
+        !self.in_flight() && !self.has_unsaved_edits() && self.wallpaper_status().is_some()
+    }
+
+    fn finish_picture(&mut self, result: Option<Result<SavedAppearance, String>>) -> bool {
+        if result.as_ref().is_none_or(Result::is_err)
+            && let Some(current) = self.external.take()
+        {
+            self.adopt(current);
+        }
+        if let Some(result) = result {
+            return self.finish_save(result) == SaveOutcome::Refresh;
+        }
+        self.busy = false;
+        self.status.clear();
+        false
     }
 
     fn finish_save(&mut self, result: Result<SavedAppearance, String>) -> SaveOutcome {
@@ -508,6 +540,7 @@ pub(crate) struct AppearancePage {
     gallery: gallery::Gallery,
     inspector: inspector::Inspector,
     pictures: pictures::Pictures,
+    wallpaper: wallpaper::Controls,
     pub(crate) scroll: gpui::ScrollHandle,
     studio_handle: FocusHandle,
     reduced_motion_handle: FocusHandle,
@@ -541,10 +574,40 @@ impl AppearancePage {
             gallery: gallery::Gallery::new(window, cx),
             inspector: inspector::Inspector::new(start_app, cx),
             pictures: pictures::Pictures::default(),
+            wallpaper: wallpaper::Controls::new(cx),
             scroll: gpui::ScrollHandle::new(),
             studio_handle: tab_focus(cx),
             reduced_motion_handle: tab_focus(cx),
         }
+    }
+
+    pub(crate) fn change_picture(&mut self, follow: bool, window: &mut Window, cx: &mut Context<Settings>) {
+        if !self.state.can_change_picture() {
+            if !self.state.in_flight() && self.state.has_unsaved_edits() {
+                self.state.status = "Save or undo your draft before changing the pinned picture.".into();
+                cx.notify();
+            }
+            return;
+        }
+        let Some(shown) = self
+            .state
+            .wallpaper_status()
+            .filter(|status| !follow || status.pinned())
+        else {
+            return;
+        };
+        let paths = self.state.paths.clone();
+        self.state.busy = true;
+        self.state.status = if follow {
+            "Following theme wallpaper…"
+        } else {
+            "Choose a picture to pin."
+        }
+        .into();
+        self.wallpaper.focus(window, cx);
+        self.scroll.scroll_to_item(2);
+        cx.notify();
+        wallpaper::save(paths, shown, follow, cx);
     }
 
     pub(crate) fn finish_open(&mut self, state: AppearanceState) {
@@ -957,6 +1020,74 @@ mod tests {
         assert_eq!(state.selected_picture(), Some("nightwatch.png"));
         save_and_reload(&mut state);
         assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+    }
+
+    #[test]
+    fn follow_is_unavailable_if_a_pinned_store_becomes_unreadable() {
+        let fx = TempAppearance::new("unreadable-pinned-store");
+        let (base, _) = appearance::load_for_edit(&fx.paths).unwrap();
+        appearance::set_personal_wallpaper(&fx.paths, &base, 1, 1, &[5; 4]).unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.photo_lock());
+        fs::write(fx.paths.theme_store().active_path(), b"invalid").unwrap();
+        let paths = state.begin_reload().unwrap();
+        assert!(state.finish_reload(AppearanceState::load(paths)));
+        assert!(state.load_error);
+        assert!(state.wallpaper_status().is_none());
+        assert!(!state.photo_lock());
+        assert!(!state.can_change_picture());
+    }
+
+    #[test]
+    fn browsing_another_preset_does_not_save_its_remembered_picture_to_the_original() {
+        let fx = TempAppearance::new("browse-presets");
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        assert!(state.select_wallpaper(Wallpaper::QuietSignal));
+        save_and_reload(&mut state);
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-dark")));
+        assert!(state.select_wallpaper(Wallpaper::Nightwatch));
+        save_and_reload(&mut state);
+        let baseline = state.latest_revision().unwrap().choice().revision();
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        assert_eq!(state.selected_picture(), Some("quiet-signal.png"));
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-dark")));
+        assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+        assert!(!state.has_unsaved_edits());
+        assert!(!state.can_save());
+        assert!(state.toggle_reduced_motion());
+        save_and_reload(&mut state);
+        assert_eq!(state.latest_revision().unwrap().choice().revision(), baseline + 1);
+        assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        assert_eq!(state.selected_picture(), Some("quiet-signal.png"));
+    }
+
+    #[test]
+    fn a_preset_remembers_its_own_picture_in_the_preview_and_after_save() {
+        let fx = TempAppearance::new("return-to-presets");
+        let store = fx.paths.theme_store();
+        let dir = store.system_dir().join("nullkeel-light/backgrounds");
+        fs::create_dir_all(&dir).unwrap();
+        image::RgbaImage::from_pixel(1, 1, image::Rgba([5u8, 32, 160, 255]))
+            .save(dir.join("hoarfrost.png"))
+            .unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.choose_picture(1, None));
+        save_and_reload(&mut state);
+        assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        assert!(state.choose_picture(0, None));
+        save_and_reload(&mut state);
+        assert_eq!(state.selected_picture(), Some("hoarfrost.png"));
+        for (id, name) in [("nullkeel-dark", "nightwatch.png"), ("nullkeel-light", "hoarfrost.png")] {
+            assert!(state.choose_design(catalog_index(&state, id)));
+            assert_eq!(state.selected_picture(), Some(name));
+            save_and_reload(&mut state);
+            assert_eq!(state.selected_picture(), Some(name));
+            let saved = store.display_appearance().unwrap();
+            assert_eq!(saved.identity(&store).selected_background(), Some(name));
+        }
     }
 
     #[test]

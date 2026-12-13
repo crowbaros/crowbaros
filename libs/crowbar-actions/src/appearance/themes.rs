@@ -61,8 +61,7 @@ pub fn load_identity(paths: &AppearancePaths) -> Result<AppearanceIdentity, Acti
     paths.theme_store().load_identity().map_err(revision::store_error)
 }
 
-/// Apply a catalog entry with its chosen background, retaining the current
-/// choice for the same theme when possible and otherwise taking its first.
+/// Apply a catalog design. Without an explicit background, keep a pin or recall this design's own picture.
 pub fn apply_theme(
     paths: &AppearancePaths,
     id: &str,
@@ -92,11 +91,66 @@ pub fn set_background(paths: &AppearancePaths, background: &str) -> Result<SaveR
 
 /// Change only the picture, provided the switcher still shows the current design.
 pub fn set_background_for(paths: &AppearancePaths, id: &str, background: &str) -> Result<SaveResult, AppearanceError> {
-    let choice = PreparedTheme::stage(paths, None, Some(background))?;
-    if choice.theme.id != id {
-        return Err(ActionError::conflict("The active design changed. Choose its wallpaper again.").into());
+    let (expected, _) = load_for_edit(paths)?;
+    if expected.choice().wallpaper_pinned() {
+        return Err(ActionError::conflict("Choose Follow theme wallpaper before replacing the pinned picture.").into());
     }
-    choice.commit(paths)
+    let store = paths.theme_store();
+    let theme = store
+        .get_theme(id)
+        .filter(|design| expected.choice().matches_theme(design))
+        .ok_or_else(|| ActionError::conflict("The active design changed. Choose its wallpaper again."))?;
+    PreparedTheme::prepare(&store, expected, theme, Some(background), Selection::Wallpaper)?.commit(paths)
+}
+
+/// Release a personal picture and restore the saved design's own background.
+pub fn follow_theme_wallpaper(
+    paths: &AppearancePaths,
+    expected: &AppearanceRevision,
+) -> Result<SaveResult, AppearanceError> {
+    let saved = expected.choice();
+    if !saved.wallpaper_pinned() {
+        return Err(ActionError::invalid_input("No personal picture is pinned.").into());
+    }
+    let store = paths.theme_store();
+    let follow_builtin = || {
+        let asset = crowbar_theme::store::shell_asset_path(expected.preferences().wallpaper.asset_name());
+        pictures::follow_builtin(paths, expected, &asset)
+    };
+    if expected.uses_builtin_theme()
+        && saved.background() == Some(expected.preferences().wallpaper.background_filename())
+        && saved.active(&store).background_revision.is_none()
+    {
+        return follow_builtin();
+    }
+    let theme = store
+        .get_theme(saved.theme_id())
+        .filter(|design| saved.matches_theme(design))
+        .ok_or_else(|| {
+            ActionError::conflict("The active design changed. Choose a theme before releasing the picture.")
+        })?;
+    let Some(name) = saved
+        .background()
+        .or_else(|| theme.backgrounds.first().map(String::as_str))
+    else {
+        return follow_builtin();
+    };
+    let name = name.to_owned();
+    let prepared = PreparedTheme::prepare(&store, expected.clone(), theme, Some(&name), Selection::Wallpaper)?;
+    if !prepared.theme.builtin
+        && !prepared
+            .theme
+            .root_dir
+            .as_ref()
+            .zip(prepared.background.as_ref())
+            .is_some_and(|(root, picture)| picture.source.starts_with(root))
+    {
+        return Err(ActionError::invalid_input(
+            "The personal theme's own picture is missing. Restore it or choose a wallpaper explicitly.",
+        )
+        .into());
+    }
+    prepared.commit(paths)
 }
 
 /// Advance to the next background and report the exact revision committed by this write.
@@ -166,15 +220,6 @@ impl PreparedTheme {
         id: Option<&str>,
         background: Option<&str>,
     ) -> Result<Self, AppearanceError> {
-        Self::resolve(paths, id, background, false)
-    }
-
-    fn resolve(
-        paths: &AppearancePaths,
-        id: Option<&str>,
-        background: Option<&str>,
-        keep_photo: bool,
-    ) -> Result<Self, AppearanceError> {
         if id.is_some_and(|id| crowbar_theme::validate_slug(id).is_err()) {
             return Err(ActionError::invalid_input("Theme not found.").into());
         }
@@ -196,20 +241,6 @@ impl PreparedTheme {
             )
             .into());
         }
-        if keep_photo
-            && background.is_none()
-            && expected
-                .choice()
-                .wallpaper_info()
-                .is_some_and(|info| info.origin != WallpaperOrigin::Bundled)
-        {
-            return Ok(Self {
-                selection: Selection::KeepPhoto,
-                expected,
-                theme,
-                background: None,
-            });
-        }
         let selection = if id.is_some() {
             Selection::Theme
         } else {
@@ -225,6 +256,20 @@ impl PreparedTheme {
         background: Option<&str>,
         selection: Selection,
     ) -> Result<Self, AppearanceError> {
+        if background.is_none() && expected.choice().wallpaper_pinned() {
+            if selection == Selection::Wallpaper {
+                return Err(ActionError::conflict(
+                    "Your picture is pinned. Choose Follow theme wallpaper before cycling backgrounds.",
+                )
+                .into());
+            }
+            return Ok(Self {
+                selection: Selection::KeepPhoto,
+                expected,
+                theme,
+                background: None,
+            });
+        }
         let current = expected.choice().background_for(&theme);
         let selected = if selection == Selection::Theme || background.is_some() {
             background

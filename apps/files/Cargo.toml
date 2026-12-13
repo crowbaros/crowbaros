@@ -8,11 +8,12 @@ publish = false
 description = "CrowbarOS Files — quiet, keyboard-first file manager"
 
 [dependencies]
+crowbar-actions = { path = "../../libs/crowbar-actions" }
 crowbar-protocol = { path = "../../libs/crowbar-protocol" }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
 crowbar-fs = { path = "../../libs/crowbar-fs" }
-crowbar-theme = { path = "../../libs/crowbar-theme" }
+crowbar-theme = { path = "../../libs/crowbar-theme", features = ["images"] }
 crowbar-ui = { path = "../../libs/crowbar-ui" }
 chrono = { workspace = true }
 flate2 = { workspace = true }

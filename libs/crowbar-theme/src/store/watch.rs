@@ -232,6 +232,11 @@ impl ThemeSubscription {
         self.saved.as_ref().map(SavedAppearance::revision)
     }
 
+    /// Read the wallpaper source from the same snapshot as the palette.
+    pub fn wallpaper_status(&self) -> Option<crate::wallpaper::Status> {
+        self.saved.as_ref().map(SavedAppearance::wallpaper_status)
+    }
+
     /// Project the observed snapshot, falling back to Nullkeel Dark on damage.
     pub fn current(&self) -> ActiveTheme {
         self.saved
@@ -256,10 +261,10 @@ impl ThemeSubscription {
         self.watch_in_thread("crowbar-theme-watch", on_change)
     }
 
-    /// Pair each palette with the revision from the same read. Damage has no revision.
-    pub fn spawn_with_revision<F>(self, on_change: F) -> io::Result<WatchHandle>
+    /// Pair each palette with the saved wallpaper status. Damage has no verified status.
+    pub fn spawn_with_wallpaper<F>(self, on_change: F) -> io::Result<WatchHandle>
     where
-        F: FnMut((Option<u64>, ActiveTheme)) -> bool + Send + 'static,
+        F: FnMut((Option<crate::wallpaper::Status>, ActiveTheme)) -> bool + Send + 'static,
     {
         Revisioned(self).watch_in_thread("crowbar-theme-watch", on_change)
     }
@@ -268,7 +273,7 @@ impl ThemeSubscription {
 struct Revisioned(ThemeSubscription);
 
 impl SnapshotWatcher for Revisioned {
-    type Snapshot = (Option<u64>, ActiveTheme);
+    type Snapshot = (Option<crate::wallpaper::Status>, ActiveTheme);
 
     fn watcher_mut(&mut self) -> &mut impl ChangeSource {
         self.0.watcher_mut()
@@ -276,7 +281,7 @@ impl SnapshotWatcher for Revisioned {
 
     fn capture_if_changed(&mut self) -> Option<Self::Snapshot> {
         let active = self.0.capture_if_changed()?;
-        Some((self.0.revision(), active))
+        Some((self.0.wallpaper_status(), active))
     }
 }
 

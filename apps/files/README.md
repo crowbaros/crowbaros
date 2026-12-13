@@ -25,7 +25,13 @@ picker leaves saved preferences alone. Archives are selected as files.
 - **Inspector pane**: Live preview of images up to 40 megapixels and of
   text/code files,
   file metadata, and a primary `Open folder` / `Open` / `Restore` action
-  (`Ctrl+I` to toggle).
+  (`Ctrl+I` to toggle). For a still picture, the inspector also shows the
+  saved wallpaper source and whether it is pinned. **Pin as wallpaper**
+  saves a private copy of the normalized pixels. **Follow theme wallpaper**
+  returns to the current design's last background. Files checks the picture
+  against its preview before and after decoding. A missing, replaced or
+  unverified image leaves the saved choice alone. These actions are
+  unavailable in Trash and in the file picker.
 - **Space quick preview**: Instant full-size preview overlay for images,
   text/code files, and folder contents.
 - **Sidebar**: `HOME` directories, pinned folders (`Ctrl+P`), `Views`
@@ -110,6 +116,8 @@ Pass an optional path or `file://` URI to open directly at that location:
 | Ctrl+P | Pin or unpin folder |
 | Ctrl+H | Show or hide hidden files |
 | Ctrl+I | Toggle inspector pane |
+| Ctrl+Shift+W | Pin one previewed picture as wallpaper, or show the inspector to check it |
+| Ctrl+Alt+W | Follow theme wallpaper |
 | Ctrl+Alt+N, Tab | Split pane, switch active pane |
 | Alt+Enter | Context menu |
 | Ctrl+Shift+T | Open terminal here |

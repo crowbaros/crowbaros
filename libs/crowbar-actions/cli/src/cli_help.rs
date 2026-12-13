@@ -57,6 +57,14 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar wallpaper set <background> [--json]\n       crowbar wallpaper set --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
+        ActionId::WallpaperPin => format!(
+            "Usage: crowbar wallpaper pin <image> [--json]\n       crowbar wallpaper pin --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::WallpaperFollow => format!(
+            "Usage: crowbar wallpaper follow [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
         ActionId::WallpaperNext => format!(
             "Usage: crowbar wallpaper next [--json] [--input <json|->]\n\n{}\n",
             desc.description

@@ -59,6 +59,8 @@ actions!(
         DeletePermanent,
         NewFolder,
         TogglePin,
+        PinWallpaper,
+        FollowThemeWallpaper,
         ToggleHidden,
         ToggleInspector,
         ToggleSplit,
@@ -167,6 +169,8 @@ fn key_bindings(picking: bool) -> Vec<KeyBinding> {
             KeyBinding::new("shift-delete", DeletePermanent, Some("FilesBrowser")),
             KeyBinding::new("ctrl-shift-n", NewFolder, Some("FilesBrowser")),
             KeyBinding::new("ctrl-p", TogglePin, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-shift-w", PinWallpaper, Some("FilesBrowser")),
+            KeyBinding::new("ctrl-alt-w", FollowThemeWallpaper, Some("FilesBrowser")),
             KeyBinding::new("ctrl-shift-t", OpenTerminal, Some("FilesBrowser")),
             KeyBinding::new("alt-enter", OpenContextMenu, Some("FilesBrowser")),
             KeyBinding::new("?", ToggleHelp, Some("FilesBrowser")),
@@ -260,6 +264,21 @@ mod tests {
         assert_eq!(layout::grid_columns(28. + 124. * 7. + 60.), 7);
         assert_eq!(layout::grid_columns(0.), 1);
         assert_eq!(layout::grid_columns(60.), 1);
+    }
+
+    #[test]
+    fn wallpaper_shortcuts_belong_to_the_browser_and_stay_out_of_pickers() {
+        for picking in [false, true] {
+            for key in ["ctrl-shift-w", "ctrl-alt-w"] {
+                assert_eq!(
+                    key_bindings(picking).iter().any(|binding| binding
+                        .predicate()
+                        .is_some_and(|p| p.to_string() == "FilesBrowser")
+                        && binding.keystrokes()[0].unparse(gpui::OperatingSystem::Linux) == key),
+                    !picking
+                );
+            }
+        }
     }
 
     #[test]

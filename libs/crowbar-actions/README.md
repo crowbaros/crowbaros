@@ -33,6 +33,9 @@ conventions:
      - `theme apply`, `wallpaper set` and `wallpaper next`
        (`mutates: true`, `needs_root: false`) choose a catalog design or
        one of its backgrounds.
+     - [`wallpaper pin` and `wallpaper follow`](#personal-pictures)
+       (`mutates: true`, `needs_root: false`) pin a local image across
+       themes or return to the theme's own wallpaper.
      - [`appearance history`](#history-and-undo) (`mutates: false`, `needs_root: false`)
      - `appearance pin`, `appearance restore` and `theme undo` (`mutates: true`, `needs_root: false`)
      - [`theme validate`](#theme-validation) (`mutates: false`,
@@ -183,7 +186,8 @@ conventions:
      (for example `appearance_get`, `appearance_set`, `appearance_sync`,
      `appearance_history`, `appearance_pin`, `appearance_restore`,
      `theme_list`, `theme_apply`, `theme_undo`, `theme_validate`,
-     `wallpaper_set`, `wallpaper_next`, `apps_list`, `apps_start`,
+     `wallpaper_set`, `wallpaper_next`, `wallpaper_pin`, `wallpaper_follow`,
+     `apps_list`, `apps_start`,
      `input_get`, `input_set`, `power_get`, `power_set`, `power_restart`,
      `power_off`, `power_sleep`, `snapshots_list`, `snapshots_create`,
      `snapshots_restore`, `software_search`, `software_show`,
@@ -690,8 +694,8 @@ reads and saves. Programs drawing the desktop can use `load_active_theme` to fal
 back to Nullkeel Dark.
 
 `appearance get` reads one saved revision. `appearance set`, `appearance reset`, `theme apply`,
-`wallpaper set`, `wallpaper next`, `appearance restore` and `theme undo`
-return the revision each committed or the current one if unchanged.
+`wallpaper set`, `wallpaper next`, `wallpaper pin`, `wallpaper follow`,
+`appearance restore` and `theme undo` return the revision each committed or the current one if unchanged.
 These fields identify the saved choice even under Studio Mode.
 
 | Field | Meaning |
@@ -704,14 +708,15 @@ These fields identify the saved choice even under Studio Mode.
 | `wallpaper` | Built-in wallpaper choice, retained when separate pixels cover it. |
 | `wallpaper_origin`, `wallpaper_revision` | [Pixel origin](../crowbar-theme/tests/fixtures/saved-appearance/README.md) and revision. The origin is `built-in` with a null revision, or `bundled`, `personal` or `ambiguous` with a pixel revision. |
 | `custom_wallpaper` | Whether the revision includes separate pixels, including bundled artwork. |
+| `wallpaper_pinned` | True for personal pictures and pictures of unverified origin. The saved theme background remains available underneath the pin. |
 | `studio`, `reduced_motion` | Studio Mode and motion preferences. |
 | `automation_paused` | Whether recovery has paused automatic appearance changes. |
 
 A motion-only edit preserves the design and skips app configuration when
 there is already a revision. Studio Mode masks the saved palette. An
 explicit theme or built-in wallpaper selection applies a built-in design.
-Only an explicit wallpaper choice clears the separate picture in this
-command.
+Returning to a preset can restore its last background. A pinned picture
+stays in place unless the command explicitly selects a wallpaper.
 
 Theme changes update `ghostty.conf`, `foot/theme.ini`, GTK 3 and 4
 `colors.css` and GTK 3's dark preference. The store creates missing Foot
@@ -795,17 +800,18 @@ an offset of 128 in JSON is `{"offset":128}`. A null offset in the answer
 ends the list. Offsets refer to the current catalog. If an entry is
 added, renamed or removed while paging, start again at the first page.
 
-Without a matching preview, `theme apply ID [BACKGROUND]` keeps a listed
-background when the saved design matches the ID, origin, name, tone and
-underlying colors. Otherwise
-it uses the first background unless the command names one. A theme with no
-backgrounds clears the separate picture. `wallpaper set BACKGROUND`
-accepts `{"background":"short-day.webp"}` for the installed Nord family.
-`wallpaper next` wraps from the last background to the first. Both
-wallpaper commands check the saved design against the catalog and
-report a conflict if its origin, name, tone or palette has changed.
-Unknown IDs, paths and names outside the chosen theme are refused
-before saving. All three commands preserve Studio Mode and reduced motion.
+Without a matching preview, `theme apply ID` keeps a pinned picture.
+Otherwise it recalls the last listed background for that design or
+uses the first one. A design without pictures falls back to built-in
+artwork. The saved design matches on ID, origin, name, tone and
+underlying colors. A personal copy with the same ID has its own choices.
+
+`wallpaper set BACKGROUND` accepts `{"background":"short-day.webp"}`
+for the installed Nord family. `wallpaper next` wraps from the last
+background to the first and refuses to replace a pin. Both commands
+check the saved design against the catalog. Unknown IDs, paths and names
+outside the chosen theme are refused before saving. These commands
+preserve Studio Mode and reduced motion.
 
 In `crowbar_actions::appearance`, `list_themes` reads a catalog page.
 `apply_theme_result`, `set_background` and `cycle_background_result`
@@ -813,6 +819,31 @@ return the saved selection, revision and any app configuration warning.
 The shell's launcher uses the same writes and returns the committed
 theme ID and revision. An optional `notice` in that successful reply
 names apps that need attention without exposing personal paths.
+
+### Personal pictures
+
+Pin a local image across theme changes. The store keeps bounded pixels
+and the background to return to. The original file can move or disappear.
+
+```sh
+crowbar wallpaper pin ./portrait.png
+crowbar theme apply nord
+crowbar appearance get --json
+crowbar wallpaper follow
+```
+
+The JSON input for `wallpaper pin` takes an absolute path, for example
+`{"path":"/tmp/portrait.png"}`. The terminal also accepts a relative
+filename. The source path stays out of replies and appearance history.
+`wallpaper follow` takes `{}` and restores the current theme's own
+picture. A missing or damaged selection leaves the pin intact. An
+unverified picture has the same protection as a personal photo.
+
+Explicit wallpaper choices through `wallpaper set BACKGROUND`,
+`theme apply ID BACKGROUND` or `appearance set --wallpaper` also release
+a pin. Choosing a palette alone, opening a preview without a background
+and cycling through pictures cannot do that. The separate
+[`appearance pin`](#history-and-undo) command retains a history entry.
 
 ### Desktop previews
 
@@ -892,8 +923,10 @@ replaces it. A picture edit within the current design records a wallpaper
 change. A replaced source cannot silently stand in for a picture the
 person previewed.
 
-Viewer calls `set_personal_wallpaper` or `restore_wallpaper` with the
-revision from before conversion. An overlapping edit returns
+Viewer and Files call `set_personal_wallpaper` with normalized pixels.
+Settings and the command use `pin_wallpaper` for a local file. Each
+editor checks the displayed revision before conversion. To release the
+pin, `follow_theme_wallpaper` checks the design and picture again. An overlapping edit returns
 `AppearanceError::Conflict` with the affected fields and latest revision.
 The caller keeps its draft for review.
 

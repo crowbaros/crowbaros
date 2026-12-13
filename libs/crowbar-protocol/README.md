@@ -77,9 +77,11 @@ links none of what is here (`xtask` checks it,
   The shell's `reset_appearance` request takes no arguments.
   `Themes.active_in_catalog` records whether the displayed design matches
   its catalog entry. The switcher's `set_background` request supplies its
-  ID and a filename. After `reset_appearance`, `apply_theme`,
-  `set_background` or `cycle_background`, `ThemeApplied` carries the
-  committed ID and revision. Its optional `notice` names any app that needs
+  ID and a filename. To release a pin, `follow_theme_wallpaper` supplies
+  the displayed theme ID and `wallpaper_revision` from the picture header.
+  After `reset_appearance`, `apply_theme`, `set_background`,
+  `follow_theme_wallpaper` or `cycle_background`, `ThemeApplied` carries
+  the committed ID and revision. Its optional `notice` names any app that needs
   attention without disclosing a personal path. A failed recovery write
   returns `ok: false` with a `ResetRefusal` in `error`. It carries a message
   and the saved revision at refusal, or null for an unreadable revision.

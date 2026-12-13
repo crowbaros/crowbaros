@@ -14,7 +14,7 @@ pub struct ThemeTrial {
 impl ThemeTrial {
     /// Read and validate the choice without creating any account files.
     pub fn stage(paths: &AppearancePaths, id: &str, background: Option<&str>) -> Result<Self, AppearanceError> {
-        let prepared = PreparedTheme::resolve(paths, Some(id), background, true)?;
+        let prepared = PreparedTheme::stage(paths, Some(id), background)?;
         let wallpaper = prepared
             .background
             .as_ref()

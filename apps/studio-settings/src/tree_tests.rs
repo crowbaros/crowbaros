@@ -530,6 +530,100 @@ mod tests {
     }
 
     #[gpui::test]
+    fn settings_pins_one_picture_and_follows_the_last_collection_choice(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        appearance::apply_theme(&paths, &harbor.id, Some("harbor-west.png")).unwrap();
+        let store = paths.theme_store();
+        let original = store.display_appearance().unwrap();
+        let picture = dir.path().join("lake.png");
+        let pixels = [7u8, 88, 164, 255];
+        image::RgbaImage::from_pixel(3, 2, image::Rgba(pixels))
+            .save(&picture)
+            .unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        assert!(assert_window_tree(cx).find(Role::Status, "Theme wallpaper").is_some());
+        click_control(cx, Role::Button, "Pin a picture…");
+        cx.simulate_path_prompt_response(|options| {
+            assert!(options.files && !options.directories && !options.multiple);
+            None
+        });
+        cx.run_until_parked();
+        assert_eq!(store.display_appearance().unwrap(), original);
+        cx.simulate_keystrokes("ctrl-shift-w");
+        cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
+        cx.run_until_parked();
+        let pinned = store.display_appearance().unwrap();
+        assert_eq!(pinned.revision(), original.revision() + 1);
+        assert!(pinned.wallpaper_pinned());
+        assert_eq!(
+            crowbar_theme::wallpaper::decode(&pinned.wallpaper_bytes(&store).unwrap().unwrap())
+                .unwrap()
+                .1,
+            pixels.repeat(6)
+        );
+        let tree = assert_window_tree(cx);
+        assert!(tree.find(Role::Status, "Personal picture · Pinned").is_some());
+        assert!(tree.find(Role::Button, "Follow theme wallpaper").is_some());
+        fs::remove_file(&picture).unwrap();
+        click_control(cx, Role::RadioButton, "Wallpaper: harbor-east.png");
+        cx.simulate_keystrokes("ctrl-s");
+        assert_eq!(store.display_appearance().unwrap(), pinned);
+        assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_none());
+        cx.simulate_keystrokes("ctrl-alt-w");
+        cx.run_until_parked();
+        let restored = store.display_appearance().unwrap();
+        assert_eq!(restored.revision(), pinned.revision() + 1);
+        assert_eq!(restored.identity(&store).selected_background(), Some("harbor-west.png"));
+        assert!(!restored.wallpaper_pinned());
+        let tree = assert_window_tree(cx);
+        assert!(tree.find(Role::Button, "Follow theme wallpaper").is_none());
+        assert_eq!(
+            tree.find(Role::RadioButton, "Wallpaper: harbor-west.png")
+                .unwrap()
+                .toggled,
+            Some(Toggled::True)
+        );
+    }
+
+    #[gpui::test]
+    fn settings_refuses_a_stale_picture_prompt_and_keeps_a_draft_intact(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let original = store.display_appearance().unwrap();
+        let picture = dir.path().join("photo.png");
+        cx.update(crate::bind_settings_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths.clone(), backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("right ctrl-shift-w");
+        assert!(!cx.did_prompt_for_paths());
+        assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_some());
+        cx.simulate_keystrokes("ctrl-z ctrl-shift-w");
+        cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
+        cx.run_until_parked();
+        assert_eq!(store.display_appearance().unwrap(), original);
+        cx.update(|_, cx| assert!(view.read(cx).pages.appearance.error().is_some()));
+        image::RgbaImage::new(1, 1).save(&picture).unwrap();
+        cx.simulate_keystrokes("ctrl-shift-w");
+        assert!(cx.did_prompt_for_paths());
+        let (revision, _) = appearance::load_for_edit(&paths).unwrap();
+        appearance::set_personal_wallpaper(&paths, &revision, 1, 1, &[14, 23, 72, 255]).unwrap();
+        let newer = store.display_appearance().unwrap();
+        cx.simulate_path_prompt_response(|_| Some(vec![picture.clone()]));
+        cx.run_until_parked();
+        assert_eq!(store.display_appearance().unwrap(), newer);
+        cx.update(|_, cx| assert!(view.read(cx).pages.appearance.error().is_some()));
+    }
+
+    #[gpui::test]
     fn reset_theme_keeps_the_locked_photo_and_studio_draft_across_selection(cx: &mut TestAppContext) {
         use crowbar_actions::appearance;
         let dir = tempfile::tempdir().unwrap();
@@ -544,7 +638,12 @@ mod tests {
         cx.simulate_resize(size(px(980.), px(720.)));
         cx.run_until_parked();
         cx.simulate_keystrokes("end down right");
-        focused_radio(cx, "Wallpaper: harbor-west.png");
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let west = report.find(Role::RadioButton, "Wallpaper: harbor-west.png").unwrap();
+        assert_eq!(tree.focus, west.id);
+        assert_eq!(west.toggled, Some(Toggled::False));
+        assert!(report.find(Role::Status, "Personal picture · Pinned").is_some());
         click_control(cx, Role::Switch, "Studio Mode");
         cx.simulate_keystrokes("alt-r ctrl-i");
         let details = assert_window_tree(cx);

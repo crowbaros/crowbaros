@@ -57,7 +57,15 @@ fn status(id: &'static str, text: impl Into<String>, color: u32) -> gpui::Statef
 
 fn picture_description(state: &AppearanceState) -> (&str, &'static str) {
     if state.photo_lock() && !state.selection.wallpaper {
-        return ("Personal picture", "Locked across themes");
+        let name = if state
+            .wallpaper_status()
+            .is_some_and(|s| s.origin == Some(super::appearance::WallpaperOrigin::Ambiguous))
+        {
+            "Unverified picture"
+        } else {
+            "Personal picture"
+        };
+        return (name, "Locked across themes");
     }
     if let Some(name) = state.selected_picture() {
         let source = if !state.selection.wallpaper {
@@ -315,7 +323,7 @@ impl AppearancePage {
         let context = if neutral {
             format!("{variant} · Studio Mode · {label}")
         } else if state.photo_lock() && !state.selection.wallpaper && image.is_some() {
-            format!("{variant} · Personal picture locked")
+            format!("{variant} · {label} locked")
         } else {
             format!("{variant} · {label}")
         };

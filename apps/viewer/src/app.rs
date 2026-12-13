@@ -28,6 +28,7 @@ pub(crate) struct Viewer {
     pub(crate) text_field: Entity<TextareaState>,
     window: AnyWindowHandle,
     pub(crate) palette: UiPalette,
+    pub(crate) wallpaper_source: Option<crowbar_theme::wallpaper::Status>,
     pub(crate) path: Option<PathBuf>,
     pub(crate) document: Option<Document>,
     pub(crate) raster: Option<Raster>,
@@ -64,7 +65,12 @@ impl Viewer {
             s.palette = palette;
             cx.notify();
         });
+        let wallpaper_source = crowbar_ui::watch_user_wallpaper(cx, |viewer, source, cx| {
+            viewer.wallpaper_source = source;
+            cx.notify();
+        });
         let mut s = Self {
+            wallpaper_source,
             focus: cx.focus_handle(),
             window_controls_focus: crowbar_ui::WindowControlFocus::new(cx),
             field: cx.new(|cx| InputState::new(w, cx)),
@@ -617,28 +623,24 @@ impl Viewer {
         cx.notify();
     }
     pub(crate) fn wallpaper(&mut self, restore: bool, cx: &mut Context<Self>) {
-        if self.busy {
-            return;
-        }
-        let Some(Document::Image(image, _)) = &self.document else {
+        let (Some(shown), Some(Document::Image(image, _))) = (self.wallpaper_source, &self.document) else {
             return;
         };
-        let image = image.clone();
+        if self.busy || self.prompt.is_some() || (restore && !shown.pinned()) {
+            return;
+        }
+        let image = (!restore).then(|| image.clone());
         let turns = self.view.quarter_turns;
         self.busy = true;
         self.status = if restore {
-            "Restoring wallpaper…"
+            "Following theme wallpaper…"
         } else {
             "Saving wallpaper…"
         }
         .into();
-        let task = cx.background_executor().spawn(async move {
-            if restore {
-                crate::wallpaper::restore()
-            } else {
-                crate::wallpaper::save(&image, turns)
-            }
-        });
+        let task = cx
+            .background_executor()
+            .spawn(async move { crate::wallpaper::change(shown, image.as_deref().map(|image| (image, turns))) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |s, cx| {
@@ -647,9 +649,9 @@ impl Viewer {
                     Ok(()) => {
                         eprintln!("VIEWER wallpaper={}", if restore { "restored" } else { "saved" });
                         if restore {
-                            "Built-in wallpaper restored."
+                            "Following theme wallpaper."
                         } else {
-                            "Wallpaper saved."
+                            "Picture pinned across themes."
                         }
                         .into()
                     }

@@ -23,8 +23,8 @@ on the same page, and shows the current result with surrounding text.
 | Left / Right | Previous / next sibling image |
 | Ctrl+I | Toggle image metadata |
 | Ctrl+C | Copy the image or selected text |
-| Ctrl+Shift+W | Set the image as wallpaper |
-| Ctrl+Alt+W | Restore the built-in wallpaper |
+| Ctrl+Shift+W | Pin the image as wallpaper across themes |
+| Ctrl+Alt+W | Follow theme wallpaper again |
 | Page Up / Page Down | Previous / next PDF page |
 | Ctrl+G | Go to a PDF page |
 | Ctrl+F | Find text in a PDF |
@@ -82,15 +82,17 @@ rendering.
 
 ## Wallpaper and PDF text
 
-**Set as wallpaper** saves the image with its current rotation. Viewer reads
-the appearance revision, reduces the image to at most 4,194,304 pixels and
-4,096 pixels on either side, then asks the [appearance actions](../../libs/crowbar-actions/README.md#concurrent-edits)
-to replace the wallpaper. Set and Restore leave a newer picture in place
-if another app changes it during the operation. The launcher validates and sends
-those normalized pixels to the shell, which follows changes and restores the
-saved background when it starts. The shell never opens the source image or
-runs its image decoder. **Restore wallpaper** removes that override and returns
-to the background selected in Studio Settings.
+**Pin as wallpaper** keeps the image and its current rotation across theme
+changes. Viewer reduces the image to at most 4,194,304 pixels and 4,096
+pixels on either side. The [appearance actions](../../libs/crowbar-actions/README.md#concurrent-edits)
+save those pixels without the source path. The launcher validates and
+sends them to the shell. Removing the original file leaves the pin intact.
+
+The footer shows the saved wallpaper source, even under Studio Mode.
+**Follow theme wallpaper** releases the pin and returns to the current
+design's last picture. If the selected artwork is missing or invalid, the
+picture stays pinned. A change made in another app while Viewer is saving
+cannot silently replace the newer picture.
 
 PDF text selection is in the **Select text** panel; it does not overlay text
 on the page image. Click or open that panel to select with the mouse, Shift

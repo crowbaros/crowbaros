@@ -235,6 +235,12 @@ pub enum Request {
     },
     /// Choose a named background only while this design is in use. Replies with [`ThemeApplied`].
     SetBackground { id: String, background: String },
+    /// Release only the picture shown for the current design. Replies with [`ThemeApplied`].
+    FollowThemeWallpaper {
+        id: String,
+        appearance_revision: u64,
+        wallpaper_revision: String,
+    },
     /// Use the next background of the theme in use. Replies with [`ThemeApplied`].
     CycleBackground {},
     /// Restore the embedded appearance. A save returns [`ThemeApplied`], a failed write [`ResetRefusal`].
@@ -991,7 +997,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 32;
+    const REQUEST_VARIANTS: usize = 33;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1026,6 +1032,7 @@ mod tests {
             Request::ThemeTrial { .. } => 29,
             Request::ResetAppearance {} => 30,
             Request::SetBackground { .. } => 31,
+            Request::FollowThemeWallpaper { .. } => 32,
             Request::OpenTerminal {} => 0,
         }
     }
@@ -1061,6 +1068,14 @@ mod tests {
                     background: "nightwatch.png".into(),
                 },
                 json!({"op": "set_background", "id": "dark", "background":"nightwatch.png"}),
+            ),
+            (
+                Request::FollowThemeWallpaper {
+                    id: "nord".into(),
+                    appearance_revision: 7,
+                    wallpaper_revision: REVISION.into(),
+                },
+                json!({"op":"follow_theme_wallpaper","id":"nord","appearance_revision":7,"wallpaper_revision":REVISION}),
             ),
             (Request::CycleBackground {}, json!({"op": "cycle_background"})),
             (Request::ResetAppearance {}, json!({"op": "reset_appearance"})),

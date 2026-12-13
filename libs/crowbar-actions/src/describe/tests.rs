@@ -136,7 +136,16 @@ fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands(
         set.input_schema["properties"]["background"],
         fields["backgrounds"]["items"]
     );
-    for writer in [apply, set, action("wallpaper", "next")] {
+    let pin = action("wallpaper", "pin");
+    assert_eq!(pin.input_schema["required"], json!(["path"]));
+    assert_eq!(pin.input_schema["properties"]["path"]["pattern"], "^/");
+    for writer in [
+        apply,
+        set,
+        action("wallpaper", "next"),
+        pin,
+        action("wallpaper", "follow"),
+    ] {
         assert!(writer.mutates && !writer.needs_root);
         assert_eq!(writer.input_schema["additionalProperties"], false);
         assert_eq!(writer.output_schema["additionalProperties"], false);
@@ -149,6 +158,7 @@ fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands(
             "background_revision",
             "selected_background",
             "wallpaper_origin",
+            "wallpaper_pinned",
             "wallpaper_revision",
         ] {
             assert!(

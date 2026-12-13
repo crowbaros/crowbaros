@@ -542,16 +542,38 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
-        surface: "Viewer wallpaper",
-        actions: &[],
-        required_calls: &[(
-            "apps/viewer/src/wallpaper.rs",
-            &[
-                "crowbar_actions::appearance::load_for_edit",
-                "crowbar_actions::appearance::set_personal_wallpaper",
-                "crowbar_actions::appearance::restore_wallpaper",
-            ],
-        )],
+        surface: "Personal wallpaper",
+        actions: &["WallpaperPin", "WallpaperFollow"],
+        required_calls: &[
+            (
+                "base/launcher/src/person_state.rs",
+                &["crowbar_actions::appearance::follow_theme_wallpaper"],
+            ),
+            (
+                "apps/studio-settings/src/pages/appearance/wallpaper.rs",
+                &[
+                    "crowbar_actions::appearance::load_wallpaper_for_edit",
+                    "crowbar_actions::appearance::pin_wallpaper",
+                    "crowbar_actions::appearance::follow_theme_wallpaper",
+                ],
+            ),
+            (
+                "apps/files/src/controller/wallpaper.rs",
+                &[
+                    "crowbar_actions::appearance::load_wallpaper_for_edit",
+                    "crowbar_actions::appearance::set_personal_wallpaper",
+                    "crowbar_actions::appearance::follow_theme_wallpaper",
+                ],
+            ),
+            (
+                "apps/viewer/src/wallpaper.rs",
+                &[
+                    "crowbar_actions::appearance::load_wallpaper_for_edit",
+                    "crowbar_actions::appearance::set_personal_wallpaper",
+                    "crowbar_actions::appearance::follow_theme_wallpaper",
+                ],
+            ),
+        ],
         forbidden_writes: &[],
         forbidden_files: &[],
         only_options: &[],

@@ -29,7 +29,24 @@ pub enum Origin {
     Ambiguous,
 }
 
+/// Saved wallpaper source and the revision a wallpaper control was shown for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Status {
+    pub revision: u64,
+    pub origin: Option<Origin>,
+}
+
+impl Status {
+    pub fn pinned(self) -> bool {
+        self.origin.is_some_and(Origin::pinned)
+    }
+}
+
 impl Origin {
+    pub fn pinned(self) -> bool {
+        matches!(self, Self::Personal | Self::Ambiguous)
+    }
+
     fn is_ambiguous(&self) -> bool {
         *self == Self::Ambiguous
     }

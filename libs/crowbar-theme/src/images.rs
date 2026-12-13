@@ -28,6 +28,14 @@ pub fn read(path: &Path) -> Result<Vec<u8>, String> {
     })
 }
 
+/// Verify a wallpaper that the shell will load from its own assets.
+pub fn validate(bytes: &[u8]) -> Result<(), String> {
+    if bytes.len() as u64 > MAX_FILE {
+        return Err("Image exceeds 64 MiB.".into());
+    }
+    decode(bytes).map(drop)
+}
+
 /// Decode one local wallpaper thumbnail with the same input limits and orientation as the desktop.
 pub fn thumbnail(bytes: Vec<u8>) -> Result<RgbaImage, String> {
     Ok(reduce(wallpaper_pixels(bytes)?))

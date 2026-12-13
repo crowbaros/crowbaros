@@ -243,6 +243,12 @@ fn changing_only_motion_keeps_the_picture_without_fetching_it_again() {
     let latest = take(&watcher);
     assert_eq!(latest.saved, selection);
     assert!(std::sync::Arc::ptr_eq(&first.image, &latest.image.unwrap().image));
+    selection.revision = 3;
+    event(&mut stream, 3, 3);
+    service.reply(&selection);
+    let next = take(&watcher);
+    assert_eq!(next.saved, selection);
+    assert!(std::sync::Arc::ptr_eq(&first.image, &next.image.unwrap().image));
     assert!(!service.ready(Duration::from_millis(100)));
     assert!(frames.try_recv().is_err());
 }

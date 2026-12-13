@@ -10,6 +10,69 @@ const EXAMPLES: &str = concat!(
 );
 
 #[test]
+fn a_local_picture_survives_theme_switches_until_follow_restores_the_previous_selection() {
+    let home = TempHome::new("wallpaper-pin");
+    let paths = home.appearance_paths();
+    let store = paths.theme_store();
+    let source = home.root.join("portrait with spaces.png");
+    let black = store.get_theme("nullkeel-black").unwrap();
+    fs::copy(
+        store.resolve_background_path(&black, Some("black.png")).unwrap(),
+        &source,
+    )
+    .unwrap();
+    let run = |args: &[&str], input| {
+        let output = home.run(args, input);
+        assert!(output.status.success());
+        let text = String::from_utf8(output.stdout).unwrap();
+        assert!(!text.contains("portrait with spaces") && !text.contains(home.root.to_str().unwrap()));
+        serde_json::from_str::<Value>(&text).unwrap()
+    };
+    let original = run(&["theme", "apply", "nord", "quiet-signal.png", "--json"], None);
+    let pin = run(&["wallpaper", "pin", source.to_str().unwrap(), "--json"], None);
+    assert_eq!(pin["revision"], 2);
+    assert_eq!(pin["wallpaper_pinned"], true);
+    assert_eq!(pin["wallpaper_origin"], "personal");
+    let state = home.run(&["appearance", "get"], None);
+    assert!(
+        String::from_utf8(state.stdout)
+            .unwrap()
+            .contains("wallpaper-pinned: true")
+    );
+    let input = json!({"path":source}).to_string();
+    let again = run(&["wallpaper", "pin", "--json", "--input", "-"], Some(&input));
+    fs::remove_file(&source).unwrap();
+    for id in ["nullkeel-black", "nord"] {
+        let updated = run(&["theme", "apply", id, "--json"], None);
+        assert_eq!(updated["wallpaper_revision"], again["wallpaper_revision"]);
+        assert_eq!(updated["wallpaper_pinned"], true);
+        assert_eq!(updated["selected_background"], Value::Null);
+    }
+    let previous = store.saved_appearance().unwrap().unwrap();
+    for args in [
+        vec!["wallpaper", "next", "--json"],
+        vec!["wallpaper", "follow", "bad", "--json"],
+        vec!["wallpaper", "follow", "--input", r#"{"force":true}"#, "--json"],
+        vec!["wallpaper", "pin", "--input", r#"{"path":"missing.png"}"#, "--json"],
+        vec!["wallpaper", "pin", source.to_str().unwrap(), "--json"],
+    ] {
+        let failed = home.run(&args, None);
+        assert!(!failed.status.success());
+        assert!(
+            !String::from_utf8(failed.stderr)
+                .unwrap()
+                .contains("portrait with spaces")
+        );
+        assert_eq!(store.saved_appearance().unwrap().unwrap(), previous);
+    }
+    let follow = run(&["wallpaper", "follow", "--input", "-", "--json"], Some("{}"));
+    assert_eq!(follow["revision"], 6);
+    assert_eq!(follow["wallpaper_pinned"], false);
+    assert_eq!(follow["wallpaper_origin"], "bundled");
+    assert_eq!(follow["selected_background"], original["selected_background"]);
+}
+
+#[test]
 fn named_choices_round_trip_between_the_command_and_the_library_under_studio_mode() {
     use crowbar_actions::appearance::{self, ThemeListArgs};
 
@@ -26,6 +89,8 @@ fn named_choices_round_trip_between_the_command_and_the_library_under_studio_mod
         ("theme", "apply", "<id> [<background>]"),
         ("wallpaper", "set", "<background>"),
         ("wallpaper", "next", "--json"),
+        ("wallpaper", "pin", "<image>"),
+        ("wallpaper", "follow", "--json"),
     ] {
         let help = home.run(&[thing, act, "--help"], None);
         assert!(help.status.success());
@@ -101,12 +166,12 @@ fn named_choices_round_trip_between_the_command_and_the_library_under_studio_mod
         &["theme", "apply", "--input", "-", "--json"],
         Some(r#"{"id":"harbor"}"#),
     );
-    assert_eq!(from_stdin["background"], "black.png");
+    assert_eq!(from_stdin["background"], second["background"]);
     let set = run(
         &["wallpaper", "set", "--input", "-", "--json"],
-        Some(r#"{"background":"black-2.png"}"#),
+        Some(r#"{"background":"black.png"}"#),
     );
-    assert_eq!(set["selected_background"], "black-2.png");
+    assert_eq!(set["selected_background"], "black.png");
     let head = fs::read(store.active_path()).unwrap();
     for args in [
         &["theme", "apply", "missing", "--json"][..],

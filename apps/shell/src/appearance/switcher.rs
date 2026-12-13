@@ -14,7 +14,15 @@ use crate::{
 #[derive(Clone)]
 enum SwitcherAction {
     ApplyTheme(String),
-    SetBackground { id: String, background: String },
+    SetBackground {
+        id: String,
+        background: String,
+    },
+    Follow {
+        id: String,
+        appearance_revision: u64,
+        wallpaper_revision: String,
+    },
     CycleBackground,
     CreateTheme,
 }
@@ -31,6 +39,7 @@ struct SwitcherButtonSpec {
 enum SwitcherControl {
     Theme(String),
     Background(String),
+    Follow,
     NextBackground,
     CreateTheme,
 }
@@ -42,6 +51,13 @@ impl SwitcherAction {
             SwitcherAction::SetBackground { id, background } => {
                 launcher.set_background(&id, &background).map_err(|e| e.to_string())
             }
+            SwitcherAction::Follow {
+                id,
+                appearance_revision,
+                wallpaper_revision,
+            } => launcher
+                .follow_theme_wallpaper(&id, appearance_revision, &wallpaper_revision)
+                .map_err(|e| e.to_string()),
             SwitcherAction::CycleBackground => launcher.cycle_background().map_err(|e| e.to_string()),
             SwitcherAction::CreateTheme => launcher
                 .launch_desktop_sync(THEME_STUDIO_DESKTOP)
@@ -156,11 +172,20 @@ impl Render for ThemeSwitcher {
                     .child("Themes"),
             );
         if let Some(catalog) = catalog {
-            let identity = m.preferences.identity(
-                &catalog.active,
-                m.wallpaper.as_ref().map(|w| &w.info),
-                &catalog.shipped_backgrounds,
-            );
+            let info = m.wallpaper_info.as_ref();
+            let appearance_revision = m.appearance_revision;
+            let pin = info.filter(|picture| picture.origin.pinned()).map(|picture| {
+                (
+                    picture.revision.clone(),
+                    crowbar_ui::wallpaper_label(Some(crowbar_theme::wallpaper::Status {
+                        revision: appearance_revision,
+                        origin: Some(picture.origin),
+                    })),
+                )
+            });
+            let identity = m
+                .preferences
+                .identity(&catalog.active, info, &catalog.shipped_backgrounds);
             let active = catalog
                 .themes
                 .iter()
@@ -205,7 +230,25 @@ impl Render for ThemeSwitcher {
                 );
             }
             panel = panel.child(list);
-            if let Some(active) = active {
+            if let Some((wallpaper_revision, source)) = pin {
+                panel = panel
+                    .child(div().text_color(rgb(p.muted)).child(source))
+                    .child(self.button(
+                        SwitcherButtonSpec {
+                            id: "follow-theme-wallpaper".into(),
+                            control: SwitcherControl::Follow,
+                            label: "Follow theme wallpaper".into(),
+                            action: SwitcherAction::Follow {
+                                id: identity.theme_id,
+                                appearance_revision,
+                                wallpaper_revision,
+                            },
+                            selected: false,
+                        },
+                        w,
+                        cx,
+                    ));
+            } else if let Some(active) = active {
                 let mut backgrounds = div()
                     .id("theme-backgrounds")
                     .max_h(px(130.))
@@ -334,6 +377,126 @@ mod tests {
     use super::{LauncherClient, SwitcherControl, ThemeSwitcher, toggle};
     use crate::{tests::test_model, theme::ThemeCatalog, theme_catalog};
     use gpui::TestAppContext;
+
+    fn open_switcher(
+        client: LauncherClient,
+        pin: Option<crowbar_theme::wallpaper::Origin>,
+        cx: &mut TestAppContext,
+    ) -> gpui::VisualTestContext {
+        let model = test_model(client, cx);
+        let design = crowbar_theme::builtin::nullkeel_dark();
+        let saved = crate::theme::Appearance {
+            trial_sequence: None,
+            revision: 3,
+            preferences: Default::default(),
+            catalog: ThemeCatalog {
+                active: crowbar_theme::ActiveTheme::fallback(),
+                active_in_catalog: true,
+                themes: vec![design],
+                shipped_backgrounds: vec![],
+                original_family: None,
+            },
+            wallpaper: pin.map(|origin| crowbar_theme::wallpaper::Info {
+                revision: "ab".repeat(16),
+                width: 3,
+                height: 1,
+                origin,
+            }),
+        };
+        cx.update(|cx| {
+            crate::apply_appearance(&model, theme_catalog::Update { saved, image: None }, cx);
+            toggle(model.clone(), cx);
+        });
+        cx.run_until_parked();
+        let handle = model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+        gpui::VisualTestContext::from_window(*handle, cx)
+    }
+
+    #[gpui::test]
+    fn pinned_pictures_hide_replacement_controls_even_when_the_pixels_are_unavailable(cx: &mut TestAppContext) {
+        use crowbar_theme::wallpaper::Origin;
+        for origin in [Origin::Personal, Origin::Ambiguous] {
+            let mut window = open_switcher(LauncherClient::default(), Some(origin), cx);
+            window.update(|w, cx| {
+                let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+                let controls = &view.read(cx).controls;
+                assert!(controls.get(&SwitcherControl::Theme("nullkeel-dark".into())).is_some());
+                assert!(
+                    controls
+                        .get(&SwitcherControl::Background("nightwatch.png".into()))
+                        .is_none()
+                );
+                assert!(controls.get(&SwitcherControl::NextBackground).is_none());
+                assert!(controls.get(&SwitcherControl::Follow).is_some());
+                w.remove_window();
+            });
+        }
+    }
+
+    fn activate_background(
+        pin: Option<crowbar_theme::wallpaper::Origin>,
+        control: SwitcherControl,
+        cx: &mut TestAppContext,
+    ) -> serde_json::Value {
+        use crowbar_ipc::line::{read_request_line, write_json_line};
+        use rustix::event::{PollFd, PollFlags, Timespec, poll};
+        use std::{os::unix::net::UnixListener, time::Duration};
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("shell.sock");
+        let listener = UnixListener::bind(&path).unwrap();
+        let mut window = open_switcher(LauncherClient::with_socket(path), pin, cx);
+        window.update(|w, cx| {
+            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+            let focus = view.read(cx).controls.get(&control).unwrap().clone();
+            w.focus(&focus, cx);
+        });
+        let server = std::thread::spawn(move || {
+            let timeout = Duration::from_secs(3);
+            let limit = Timespec::try_from(timeout).unwrap();
+            assert_ne!(
+                poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&limit)).unwrap(),
+                0
+            );
+            let (mut stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(timeout)).unwrap();
+            let bytes = read_request_line(&mut stream, crowbar_protocol::launcher::MAX_SHELL_REQUEST_BYTES).unwrap();
+            write_json_line(
+                &mut stream,
+                &serde_json::json!({"ok":true,"theme_id":"nullkeel-dark","revision":4}),
+            )
+            .unwrap();
+            serde_json::from_slice(&bytes).unwrap()
+        });
+        window.simulate_keystrokes("enter");
+        window.run_until_parked();
+        window.update(|w, cx| {
+            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+            assert!(!view.read(cx).busy);
+            assert!(view.read(cx).message.is_none());
+            w.remove_window();
+        });
+        server.join().unwrap()
+    }
+
+    #[gpui::test]
+    fn following_a_pin_names_the_picture_that_was_shown(cx: &mut TestAppContext) {
+        assert_eq!(
+            activate_background(
+                Some(crowbar_theme::wallpaper::Origin::Personal),
+                SwitcherControl::Follow,
+                cx
+            ),
+            serde_json::json!({"op":"follow_theme_wallpaper","id":"nullkeel-dark","appearance_revision":3,"wallpaper_revision":"ab".repeat(16)})
+        );
+    }
+
+    #[gpui::test]
+    fn a_named_wallpaper_button_only_requests_a_background_change(cx: &mut TestAppContext) {
+        assert_eq!(
+            activate_background(None, SwitcherControl::Background("nightwatch.png".into()), cx),
+            serde_json::json!({"op":"set_background","id":"nullkeel-dark","background":"nightwatch.png"})
+        );
+    }
 
     #[gpui::test]
     fn recovery_switcher_only_offers_backgrounds_for_a_verified_design(cx: &mut TestAppContext) {

@@ -4,6 +4,7 @@
 mod ghostty;
 mod history;
 mod pictures;
+mod preferences;
 mod projection;
 mod report;
 mod revision;
@@ -24,16 +25,20 @@ pub use history::{
     AppearanceHistoryArgs, AppearancePinArgs, AppearanceRestoreArgs, HistoryPage, HistoryResult, HistoryStatus,
     Overlap, PinResult, ThemeUndoArgs, history, pin, restore, undo,
 };
-pub use pictures::{restore_wallpaper, set_personal_wallpaper};
+pub use pictures::{pin_wallpaper, restore_wallpaper, set_personal_wallpaper};
+pub use preferences::{save_checked, set, set_with_motion};
 pub use projection::{AppearanceSyncArgs, sync_apps};
 pub use report::{AppReport, AppStatus};
-pub use revision::{AppearanceError, AppearanceField, AppearanceRevision, load_for_edit, load_preferences};
-pub use store::{SaveResult, get, load_active_theme, reset, save_checked, set, set_with_motion};
+pub use revision::{
+    AppearanceError, AppearanceField, AppearanceRevision, load_for_edit, load_preferences, load_wallpaper_for_edit,
+};
+pub use store::{SaveResult, get, load_active_theme, reset};
 pub(crate) use themes::THEME_PAGE_LIMIT;
 pub use themes::{
     BackgroundPreview, CatalogEdit, ThemeTrial, apply_theme, apply_theme_result, cycle_background,
-    cycle_background_result, delete_custom_theme, list_themes, load_identity, preview_background, preview_wallpaper,
-    save_catalog_checked, save_custom_theme, set_background, set_background_for, theme_catalog,
+    cycle_background_result, delete_custom_theme, follow_theme_wallpaper, list_themes, load_identity,
+    preview_background, preview_wallpaper, save_catalog_checked, save_custom_theme, set_background, set_background_for,
+    theme_catalog,
 };
 pub use trials::{
     ConnectedTrial, ThemeApplied, apply_named_theme, cancel_trial, connected_trial, current_trial, preview_theme,
@@ -41,5 +46,6 @@ pub use trials::{
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths, AppearancePreferences,
     AppearanceResetArgs, AppearanceSetArgs, Motion, NoAnimations, Theme, ThemeApplyArgs, ThemeCancelArgs, ThemeEntry,
-    ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperKind, WallpaperNextArgs, WallpaperSetArgs,
+    ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperFollowArgs, WallpaperKind, WallpaperNextArgs,
+    WallpaperPinArgs, WallpaperSetArgs,
 };

@@ -295,18 +295,7 @@ impl Delivery {
             log::warn!("Loading the wallpaper: {error}");
             None
         });
-        if let Some(last) = &mut self.sent
-            && self.recovery.accepts(last.saved.revision)
-            && last.saved.trial_sequence == saved.trial_sequence
-            && last.saved.catalog == saved.catalog
-            && last.saved.preferences == saved.preferences
-            && last.saved.wallpaper == saved.wallpaper
-            && last.image.is_some() == image.is_some()
-        {
-            last.saved.revision = saved.revision;
-            if let Some(committed) = self.committed.as_mut().filter(|_| saved.trial_sequence.is_none()) {
-                committed.saved.revision = saved.revision;
-            }
+        if previous.is_some_and(|last| last.saved == saved && last.image.is_some() == image.is_some()) {
             return Ok(());
         }
         self.send(Update { saved, image })?;

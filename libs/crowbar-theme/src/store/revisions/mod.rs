@@ -2,6 +2,7 @@
 
 mod files;
 mod history;
+mod remembered;
 mod retention;
 
 use super::{MAX_JSON_BYTES, ThemeStore};
@@ -60,6 +61,7 @@ pub struct SavedAppearance {
     generation: u64,
     design: Design,
     background: CatalogBackground,
+    remembered: Vec<remembered::Background>,
     artwork: Artwork,
     studio: bool,
     reduced_motion: bool,
@@ -94,6 +96,14 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Design {
+    fn matches_theme(&self, theme: &crate::Theme) -> bool {
+        self.personal_theme != theme.builtin
+            && self.theme_id == theme.id
+            && self.theme_name == theme.name
+            && self.appearance == theme.appearance
+            && self.colors == theme.colors
+    }
+
     fn validate(&self) -> io::Result<()> {
         if validate_slug(&self.theme_id).is_err() || self.theme_name.trim().is_empty() || self.theme_name.len() > 128 {
             return Err(invalid("The saved theme has an invalid ID or name."));
@@ -155,6 +165,7 @@ impl SavedAppearance {
                 appearance: active.appearance,
                 colors: active.colors,
             },
+            remembered: Vec::new(),
             background: CatalogBackground {
                 filename: active.background,
                 revision: active.background_revision,
@@ -236,11 +247,7 @@ impl SavedAppearance {
 
     /// Match the recorded design before attaching catalog artwork, even under Studio Mode.
     pub fn matches_theme(&self, theme: &crate::Theme) -> bool {
-        self.design.personal_theme != theme.builtin
-            && self.design.theme_id == theme.id
-            && self.design.theme_name == theme.name
-            && self.design.appearance == theme.appearance
-            && self.design.colors == theme.colors
+        self.design.matches_theme(theme)
     }
 
     fn selected_theme(&self, store: &ThemeStore) -> Option<crate::Theme> {
@@ -253,10 +260,17 @@ impl SavedAppearance {
         self.background.filename.as_deref()
     }
 
-    /// The saved background if this is still the same design and it still lists that file.
-    pub fn background_for(&self, theme: &crate::Theme) -> Option<&str> {
-        let name = self.background()?;
-        (self.matches_theme(theme) && theme.backgrounds.iter().any(|entry| entry == name)).then_some(name)
+    /// Personal and unidentified pixels stay pinned until an explicit wallpaper choice.
+    pub fn wallpaper_pinned(&self) -> bool {
+        self.wallpaper_status().pinned()
+    }
+
+    /// Identify the saved source without exposing a personal path or picture.
+    pub fn wallpaper_status(&self) -> wallpaper::Status {
+        wallpaper::Status {
+            revision: self.revision(),
+            origin: self.wallpaper_info().map(|info| info.origin),
+        }
     }
 
     /// The palette applications display while the saved design may be masked by Studio Mode.
@@ -325,6 +339,7 @@ impl SavedAppearance {
         }
         self.design.validate()?;
         self.background.validate()?;
+        self.validate_backgrounds()?;
         self.artwork.validate()?;
         self.before.validate()
     }
@@ -555,10 +570,20 @@ impl AppearanceLock {
     /// Select the embedded palette even if a catalog entry shares its ID.
     pub fn commit_builtin(&mut self, prefs: &AppearancePreferences, wallpaper: WallpaperEdit<'_>) -> io::Result<()> {
         let builtin = prefs.theme.builtin();
-        let keep = matches!(wallpaper, WallpaperEdit::Keep) && self.current.matches_theme(&builtin);
-        let mut active = ActiveTheme::from_theme(builtin, false, Some(prefs.wallpaper.background_filename().into()));
+        let keep = matches!(wallpaper, WallpaperEdit::Keep);
+        let same = self.current.matches_theme(&builtin);
+        let name = if keep && (same || self.current.wallpaper_pinned()) {
+            self.current.background_for(&builtin)
+        } else {
+            None
+        };
+        let mut active = ActiveTheme::from_theme(
+            builtin,
+            false,
+            Some(name.unwrap_or(prefs.wallpaper.background_filename()).to_owned()),
+        );
         active.generation = self.current.generation.saturating_add(1);
-        if keep && self.current.background.filename == active.background {
+        if keep && same && self.current.background.filename == active.background {
             active.background_revision.clone_from(&self.current.background.revision);
         }
         self.publish(
@@ -717,6 +742,7 @@ impl AppearanceLock {
         } else {
             self.current.last_reset
         };
+        next.remember_backgrounds(&self.current)?;
         next.source = source;
         next.from_agent = self.from_agent;
         next.unix_seconds = SystemTime::now()

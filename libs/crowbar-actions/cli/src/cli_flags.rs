@@ -46,6 +46,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
         | ActionId::AppearanceSync
         | ActionId::AppearanceReset
         | ActionId::WallpaperNext
+        | ActionId::WallpaperFollow
         | ActionId::AppsList
         | ActionId::InputGet
         | ActionId::PowerGet
@@ -112,6 +113,16 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             [id] => Ok(json!({"trial_id":id})),
             _ => Err(ActionError::invalid_input("Usage: crowbar theme cancel <trial-id>")),
         },
+        ActionId::WallpaperPin => {
+            let usage = || ActionError::invalid_input("Usage: crowbar wallpaper pin <image>");
+            let path = match flags {
+                [value] if !value.starts_with('-') && !value.is_empty() => value,
+                [separator, value] if separator == "--" && !value.is_empty() => value,
+                _ => return Err(usage()),
+            };
+            let path = std::path::absolute(path).map_err(|_| usage())?;
+            Ok(json!({"path":path.to_str().ok_or_else(usage)?}))
+        }
         ActionId::WallpaperSet => match flags {
             [background] if !background.starts_with('-') => Ok(json!({"background": background})),
             _ => Err(ActionError::invalid_input("Usage: crowbar wallpaper set <background>")),

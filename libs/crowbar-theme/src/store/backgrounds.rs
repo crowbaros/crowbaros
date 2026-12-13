@@ -104,6 +104,18 @@ pub enum ShellAssetName {
 /// The folder the shell's assets and the built-in backgrounds are installed in.
 pub const SHELL_ASSETS_DIR: &str = "/usr/share/crowbaros-shell";
 
+/// Resolve the exact installed or checkout asset the shell draws.
+pub fn shell_asset_path(name: &str) -> PathBuf {
+    let installed = Path::new(SHELL_ASSETS_DIR).join(name);
+    if installed.exists() {
+        installed
+    } else {
+        Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../apps/shell/assets")
+            .join(name)
+    }
+}
+
 /// Find the image of the built-in background `filename` on disk, if it is there.
 ///
 /// Search order:

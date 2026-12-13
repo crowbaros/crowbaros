@@ -1120,3 +1120,126 @@ fn blocked_or_oversized_pin_state_surfaces_error_and_unpin_clears_stale_error() 
     );
     assert!(ctrl.status.as_deref().is_some_and(|s| s.starts_with("Unpinned")));
 }
+
+fn picture_browser() -> (
+    tempfile::TempDir,
+    FilesController,
+    crowbar_actions::appearance::AppearancePaths,
+) {
+    let dir = temp_dir();
+    let gallery = dir.path().join("photos");
+    fs::create_dir(&gallery).unwrap();
+    image::RgbaImage::from_pixel(2, 1, image::Rgba([10, 20, 30, 255]))
+        .save(gallery.join("lake.png"))
+        .unwrap();
+    let saved = SavedState {
+        show_inspector: true,
+        ..Default::default()
+    };
+    let (mut ctrl, startup, _) = FilesController::new(dir.path().to_owned(), saved, gallery, MockLauncher::ok());
+    ctrl.apply_initial_open(startup.run());
+    ctrl.pane_mut().selected = Some(0);
+    let paths =
+        crowbar_actions::appearance::AppearancePaths::in_dir(dir.path().join("config"), dir.path().join("themes"));
+    (dir, ctrl, paths)
+}
+
+#[test]
+fn wallpaper_requires_a_verified_single_image_outside_a_picker_or_trash() {
+    let (_dir, mut ctrl, paths) = picture_browser();
+    let source = Some(paths.theme_store().display_appearance().unwrap().wallpaper_status());
+    assert!(ctrl.wallpaper_job(source, false, false).is_none());
+    let job = ctrl.sync_image_probe_job().unwrap();
+    assert!(ctrl.apply_image_probe_result(job.run()));
+    assert!(ctrl.wallpaper_job(source, false, false).is_some());
+    assert!(ctrl.wallpaper_job(source, true, false).is_none());
+    assert!(ctrl.wallpaper_job(None, false, false).is_none());
+    assert!(ctrl.wallpaper_job(source, false, true).is_none());
+    ctrl.active_operation = Some("Moving…");
+    assert!(ctrl.wallpaper_job(source, false, false).is_none());
+    ctrl.active_operation = None;
+    ctrl.pane_mut().location = Location::Trash;
+    assert!(ctrl.wallpaper_job(source, false, false).is_none());
+    let pinned = crowbar_theme::wallpaper::Status {
+        revision: 5,
+        origin: Some(crowbar_theme::wallpaper::Origin::Personal),
+    };
+    assert!(ctrl.wallpaper_job(Some(pinned), true, false).is_none());
+    assert!(ctrl.wallpaper_job(Some(pinned), true, true).is_none());
+}
+
+#[test]
+fn wallpaper_cannot_pin_different_pixels_after_an_in_place_edit_or_replacement() {
+    for replace in [false, true] {
+        let (dir, mut ctrl, paths) = picture_browser();
+        let job = ctrl.sync_image_probe_job().unwrap();
+        ctrl.apply_image_probe_result(job.run());
+        let before = paths.theme_store().display_appearance().unwrap();
+        let request = ctrl
+            .wallpaper_job(Some(before.wallpaper_status()), false, false)
+            .unwrap();
+        let path = ctrl.pane().selected_entry().unwrap().path.clone();
+        if replace {
+            fs::rename(&path, dir.path().join("old.png")).unwrap();
+        }
+        image::RgbaImage::new(4, 7).save(&path).unwrap();
+        assert!(request.run_in(&paths).is_err());
+        assert_eq!(paths.theme_store().display_appearance().unwrap(), before);
+    }
+}
+
+#[test]
+fn wallpaper_actions_use_the_shown_revision_and_follow_even_after_the_file_disappears() {
+    let (_dir, mut ctrl, paths) = picture_browser();
+    let job = ctrl.sync_image_probe_job().unwrap();
+    ctrl.apply_image_probe_result(job.run());
+    let store = paths.theme_store();
+    let initial = Some(store.display_appearance().unwrap().wallpaper_status());
+    let pin = ctrl.wallpaper_job(initial, false, false).unwrap();
+    let stale = ctrl.wallpaper_job(initial, false, false).unwrap();
+    pin.run_in(&paths).unwrap();
+    let pinned = store.display_appearance().unwrap();
+    assert!(pinned.wallpaper_pinned());
+    let bytes = pinned.wallpaper_bytes(&store).unwrap().unwrap();
+    assert_eq!(
+        crowbar_theme::wallpaper::decode(&bytes).unwrap().1,
+        [10, 20, 30, 255].repeat(2)
+    );
+    assert!(stale.run_in(&paths).is_err());
+    fs::remove_file(&ctrl.pane().selected_entry().unwrap().path).unwrap();
+    let shown = Some(pinned.wallpaper_status());
+    assert!(ctrl.wallpaper_job(shown, false, false).unwrap().run_in(&paths).is_err());
+    assert_eq!(store.display_appearance().unwrap(), pinned);
+    ctrl.wallpaper_job(shown, true, false).unwrap().run_in(&paths).unwrap();
+    let back = store.display_appearance().unwrap();
+    assert!(!back.wallpaper_pinned());
+    assert_eq!(back.background(), Some("signal-feather.png"));
+}
+
+#[test]
+fn a_wallpaper_request_belongs_to_one_selected_picture_and_revision() {
+    let (dir, mut ctrl, paths) = picture_browser();
+    let gallery = dir.path().join("photos");
+    fs::copy(gallery.join("lake.png"), gallery.join("river.png")).unwrap();
+    std::os::unix::fs::symlink("lake.png", gallery.join("stream.png")).unwrap();
+    let batch = ctrl.reload_all(Some(gallery.join("lake.png")));
+    drain_reload(&mut ctrl, batch);
+    let source = paths.theme_store().display_appearance().unwrap().wallpaper_status();
+    let job = ctrl.sync_image_probe_job().unwrap();
+    ctrl.apply_image_probe_result(job.run());
+    let shown = ctrl.wallpaper_job(Some(source), false, false).unwrap();
+    let mut updated = source;
+    updated.revision += 1;
+    assert!(ctrl.wallpaper_job(Some(updated), false, false).as_ref() != Some(&shown));
+    ctrl.pane_mut().select(1, false, true);
+    assert_eq!(ctrl.pane().selected_entries().len(), 2);
+    let job = ctrl.sync_image_probe_job().unwrap();
+    ctrl.apply_image_probe_result(job.run());
+    assert!(ctrl.wallpaper_job(Some(source), false, false).is_none());
+    ctrl.pane_mut().select(1, false, false);
+    assert!(ctrl.wallpaper_job(Some(source), false, false).unwrap() != shown);
+    ctrl.pane_mut().select(2, false, false);
+    assert!(ctrl.pane().selected_entry().unwrap().is_symlink);
+    assert!(ctrl.wallpaper_job(Some(source), false, false).is_none());
+    assert!(paths.theme_store().saved_appearance().unwrap().is_none());
+}

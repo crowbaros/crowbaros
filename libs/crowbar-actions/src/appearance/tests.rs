@@ -66,6 +66,7 @@ fn every_reader_returns_unsaved_defaults_without_creating_files() {
         got,
         Appearance {
             revision: 0,
+            wallpaper_pinned: false,
             theme_id: "nullkeel-dark".into(),
             personal_theme: false,
             background: Some("signal-feather.png".into()),
@@ -111,6 +112,7 @@ fn set_publishes_one_revision_and_writes_the_app_files() {
         updated,
         Appearance {
             revision: 1,
+            wallpaper_pinned: false,
             theme_id: "nullkeel-light".into(),
             personal_theme: false,
             background: Some("nightwatch.png".into()),
@@ -529,6 +531,383 @@ const ONE_ORANGE_PIXEL_PNG: [u8; 70] = [
     137, 0, 0, 0, 13, 73, 68, 65, 84, 120, 156, 99, 56, 145, 194, 245, 31, 0, 5, 100, 2, 54, 221, 224, 203, 169, 0, 0,
     0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
+
+#[test]
+fn wallpaper_pin_and_follow_return_to_the_theme_picture_without_exposing_the_source() {
+    let fx = Fixture::new("pin-follow");
+    save_own_themes(&fx);
+    let picture = fx.root.join("family-portrait.png");
+    fs::write(&picture, ONE_BLUE_PIXEL_PNG).unwrap();
+    apply_theme_result(&fx.paths, "fixture", Some("second.png")).unwrap();
+    let (_, pinned) = run_json("wallpaper", "pin", json!({"path":picture}), &fx.paths).unwrap();
+    assert_eq!(pinned["wallpaper_pinned"], true);
+    assert_eq!(pinned["wallpaper_origin"], "personal");
+    assert_eq!(pinned["revision"], 2);
+    assert!(pinned["selected_background"].is_null());
+    assert!(!pinned.to_string().contains("family-portrait"));
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [10, 100, 200, 255]);
+    fs::remove_file(&picture).unwrap();
+    for id in ["plain", "fixture"] {
+        let (_, reply) = run_json("theme", "apply", json!({"id":id}), &fx.paths).unwrap();
+        assert_eq!(reply["wallpaper_pinned"], true);
+        assert_eq!(reply["wallpaper_revision"], pinned["wallpaper_revision"]);
+    }
+    let (_, followed) = run_json("wallpaper", "follow", json!({}), &fx.paths).unwrap();
+    assert_eq!(followed["wallpaper_pinned"], false);
+    assert_eq!(followed["wallpaper_origin"], "bundled");
+    assert_eq!(followed["selected_background"], "second.png");
+    assert_eq!(followed["revision"], 5);
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [200, 100, 10, 255]);
+    let (_, current) = run_json("appearance", "get", json!({}), &fx.paths).unwrap();
+    assert_eq!(current["wallpaper_pinned"], false);
+    assert_eq!(current["wallpaper_revision"], followed["wallpaper_revision"]);
+    for entry in fs::read_dir(fx.paths.theme_store().appearance_directory()).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_some_and(|ext| ext == "json") {
+            assert!(!fs::read_to_string(path).unwrap().contains("family-portrait"));
+        }
+    }
+}
+
+#[test]
+fn wallpaper_pin_and_follow_fail_closed_on_missing_or_invalid_pictures() {
+    let fx = Fixture::new("follow-missing");
+    save_own_themes(&fx);
+    apply_theme_result(&fx.paths, "fixture", Some("second.png")).unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[44; 4]).unwrap();
+    let saved = revision(&fx);
+    let pixels = wallpaper_bytes(&fx.paths);
+    let picture = fx
+        .paths
+        .theme_store()
+        .user_themes_dir()
+        .join("fixture/backgrounds/second.png");
+    fs::remove_file(&picture).unwrap();
+    for broken in [false, true] {
+        if broken {
+            fs::write(&picture, b"not a picture").unwrap();
+        }
+        for (act, args) in [("pin", json!({"path":picture})), ("follow", json!({}))] {
+            let error = run_json("wallpaper", act, args, &fx.paths).unwrap_err();
+            assert!(!error.message.contains(fx.root.to_str().unwrap()));
+            assert_eq!(revision(&fx), saved);
+            assert_eq!(wallpaper_bytes(&fx.paths), pixels);
+        }
+    }
+    fs::write(&picture, ONE_ORANGE_PIXEL_PNG).unwrap();
+    assert!(run_json("wallpaper", "follow", json!({}), &fx.paths).is_ok());
+}
+
+#[test]
+fn wallpaper_pin_treats_unidentified_pixels_as_private_until_released() {
+    let fx = Fixture::new("unidentified-photo");
+    let bytes = WallpaperOrigin::Ambiguous.encode(1, 1, [33; 16], &[21; 4]).unwrap();
+    let store = fx.paths.theme_store();
+    store
+        .lock_appearance()
+        .unwrap()
+        .commit(
+            &AppearancePreferences::default(),
+            None,
+            crowbar_theme::store::WallpaperEdit::Replace(&bytes),
+        )
+        .unwrap();
+    let (_, current) = run_json("appearance", "get", json!({}), &fx.paths).unwrap();
+    assert_eq!(current["wallpaper_origin"], "ambiguous");
+    assert_eq!(current["wallpaper_pinned"], true);
+    assert!(cycle_background_result(&fx.paths).is_err());
+    assert_eq!(wallpaper_bytes(&fx.paths), Some(bytes));
+    let (_, released) = run_json("wallpaper", "follow", json!({}), &fx.paths).unwrap();
+    assert_eq!(released["wallpaper_origin"], "built-in");
+    assert_eq!(released["selected_background"], "signal-feather.png");
+    assert_eq!(released["wallpaper_pinned"], false);
+    assert_eq!(wallpaper_bytes(&fx.paths), None);
+}
+
+#[test]
+fn follow_preserves_the_pin_until_the_shell_asset_can_be_decoded() {
+    let fx = Fixture::new("builtin-unavailable");
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[83; 4]).unwrap();
+    let pinned = revision(&fx);
+    let asset = fx.root.join(pinned.preferences().wallpaper.asset_name());
+    for damaged in [false, true] {
+        if damaged {
+            fs::write(&asset, b"corrupt").unwrap();
+        }
+        assert!(pictures::follow_builtin(&fx.paths, &pinned, &asset).is_err());
+        assert_eq!(revision(&fx), pinned);
+        assert_eq!(wallpaper_pixels(&fx).unwrap(), [83; 4]);
+    }
+    fs::write(&asset, ONE_BLUE_PIXEL_PNG).unwrap();
+    let restored = pictures::follow_builtin(&fx.paths, &pinned, &asset).unwrap();
+    assert_eq!(restored.appearance.revision, pinned.choice().revision() + 1);
+    assert!(!restored.appearance.wallpaper_pinned);
+    assert!(wallpaper_bytes(&fx.paths).is_none());
+}
+
+#[test]
+fn direct_v1_choices_can_use_shipped_art_but_follow_requires_a_verified_personal_file() {
+    let fx = Fixture::new("v1-shipped-art");
+    let mut design = Theme::Dark.builtin();
+    design.id = "harbor".into();
+    design.name = "Harbor".into();
+    design.backgrounds = vec!["nightwatch.png".into()];
+    let folder = fx.paths.theme_store().user_themes_dir().join(&design.id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("theme.json"), serde_json::to_vec(&design).unwrap()).unwrap();
+    let saved = apply_theme_result(&fx.paths, &design.id, None).unwrap();
+    assert!(saved.appearance.personal_theme);
+    assert_eq!(saved.appearance.selected_background.as_deref(), Some("nightwatch.png"));
+    let pixels = wallpaper_pixels(&fx).unwrap();
+    set_personal_wallpaper(&fx.paths, &saved.revision, 1, 1, &[45; 4]).unwrap();
+    let pinned = revision(&fx);
+    assert!(follow_theme_wallpaper(&fx.paths, &pinned).is_err());
+    assert_eq!(revision(&fx), pinned);
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [45; 4]);
+    set_background(&fx.paths, "nightwatch.png").unwrap();
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), pixels);
+}
+
+#[test]
+fn follow_never_substitutes_a_shipped_file_for_missing_personal_artwork() {
+    let fx = Fixture::new("personal-filename-collision");
+    let source = fx.root.join("nightwatch.png");
+    fs::write(&source, ONE_BLUE_PIXEL_PNG).unwrap();
+    let design = Theme::Dark.builtin();
+    let created = save_custom_theme(&fx.paths, "Moonrise", design.colors, design.appearance, &[source], true).unwrap();
+    let file = created.root_dir.unwrap().join("backgrounds/nightwatch.png");
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [10, 100, 200, 255]);
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[27; 4]).unwrap();
+    let pinned = revision(&fx);
+    fs::remove_file(&file).unwrap();
+    for damaged in [false, true] {
+        if damaged {
+            fs::write(&file, b"not an image").unwrap();
+        }
+        assert!(follow_theme_wallpaper(&fx.paths, &pinned).is_err());
+        assert_eq!(revision(&fx), pinned);
+        assert_eq!(wallpaper_pixels(&fx).unwrap(), [27; 4]);
+    }
+    fs::write(file, ONE_BLUE_PIXEL_PNG).unwrap();
+    let follow = follow_theme_wallpaper(&fx.paths, &pinned).unwrap();
+    assert_eq!(follow.appearance.selected_background.as_deref(), Some("nightwatch.png"));
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [10, 100, 200, 255]);
+}
+
+#[test]
+fn following_a_design_without_art_returns_to_the_builtin_wallpaper() {
+    let fx = Fixture::new("plain-design");
+    save_own_themes(&fx);
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[76; 4]).unwrap();
+    let pinned = apply_theme_result(&fx.paths, "plain", None).unwrap();
+    assert!(pinned.appearance.wallpaper_pinned);
+    let restored = follow_theme_wallpaper(&fx.paths, &pinned.revision).unwrap();
+    assert!(!restored.appearance.wallpaper_pinned);
+    assert_eq!(restored.appearance.theme_id, "plain");
+    assert!(wallpaper_bytes(&fx.paths).is_none());
+}
+
+#[test]
+fn a_pinned_picture_survives_creating_and_applying_a_personal_design() {
+    let fx = Fixture::new("pinned-create");
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[39; 4]).unwrap();
+    let pixels = wallpaper_bytes(&fx.paths).unwrap();
+    let path = fx.root.join("blue.png");
+    fs::write(&path, ONE_BLUE_PIXEL_PNG).unwrap();
+    let builtin = Theme::Dark.builtin();
+    let created = save_custom_theme(&fx.paths, "Ocean", builtin.colors, builtin.appearance, &[path], true).unwrap();
+    let choice = revision(&fx);
+    assert_eq!(choice.theme_id(), created.id);
+    assert_eq!(wallpaper_bytes(&fx.paths), Some(pixels));
+    let result = follow_theme_wallpaper(&fx.paths, &choice).unwrap();
+    assert_eq!(result.appearance.selected_background.as_deref(), Some("blue.png"));
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [10, 100, 200, 255]);
+}
+
+#[test]
+fn a_pinned_picture_survives_deleting_the_active_design_even_without_an_installed_catalog() {
+    let fx = Fixture::new("pinned-delete");
+    save_own_themes(&fx);
+    apply_theme_result(&fx.paths, "fixture", Some("first.png")).unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[44; 4]).unwrap();
+    let pixels = wallpaper_bytes(&fx.paths).unwrap();
+    delete_custom_theme(&fx.paths, "fixture").unwrap();
+    let choice = revision(&fx);
+    assert_eq!(choice.theme_id(), "nullkeel-dark");
+    assert_eq!(wallpaper_bytes(&fx.paths), Some(pixels));
+    assert!(follow_theme_wallpaper(&fx.paths, &choice).is_ok());
+}
+
+#[test]
+fn a_pinned_picture_cannot_be_released_by_a_stale_or_unverified_follow_request() {
+    let fx = Fixture::new("pinned-stale");
+    save_own_themes(&fx);
+    apply_theme_result(&fx.paths, "fixture", Some("second.png")).unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[33; 4]).unwrap();
+    let first = revision(&fx);
+    set_personal_wallpaper(&fx.paths, &first, 1, 1, &[44; 4]).unwrap();
+    let second = revision(&fx);
+    let pixels = wallpaper_bytes(&fx.paths);
+    let stale = follow_theme_wallpaper(&fx.paths, &first).unwrap_err();
+    assert_eq!(stale.kind(), ErrorKind::Conflict);
+    assert_eq!(revision(&fx), second);
+    let store = fx.paths.theme_store();
+    let mut design = store.get_theme("fixture").unwrap();
+    let file = store.user_themes_dir().join(&design.id).join("theme.json");
+    design.name = "Winter".into();
+    fs::write(file, serde_json::to_vec(&design).unwrap()).unwrap();
+    let renamed = follow_theme_wallpaper(&fx.paths, &second).unwrap_err();
+    assert_eq!(renamed.kind(), ErrorKind::Conflict);
+    assert_eq!(revision(&fx).choice(), second.choice());
+    assert_eq!(wallpaper_bytes(&fx.paths), pixels);
+}
+
+#[test]
+fn a_pinned_picture_restores_the_previous_preset_background_after_a_palette_change() {
+    let fx = Fixture::new("pinned-preset");
+    let preset = |theme, wallpaper| {
+        set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(theme),
+                wallpaper,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    preset(Theme::Dark, Some(Wallpaper::Nightwatch));
+    preset(Theme::Light, Some(Wallpaper::QuietSignal));
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[55; 4]).unwrap();
+    let pixels = wallpaper_bytes(&fx.paths);
+    assert!(preset(Theme::Dark, None).wallpaper_pinned);
+    assert_eq!(wallpaper_bytes(&fx.paths), pixels);
+    let restored = follow_theme_wallpaper(&fx.paths, &revision(&fx)).unwrap();
+    assert_eq!(
+        restored.appearance.selected_background.as_deref(),
+        Some("nightwatch.png")
+    );
+    assert_eq!(
+        preset(Theme::Light, None).selected_background.as_deref(),
+        Some("quiet-signal.png")
+    );
+}
+
+#[test]
+fn a_preset_remembers_art_outside_the_three_wallpapers_through_pin_and_follow() {
+    let fx = Fixture::new("preset-hoarfrost");
+    let pictures = fx.paths.theme_store().system_dir().join("nullkeel-light/backgrounds");
+    fs::create_dir_all(&pictures).unwrap();
+    fs::write(pictures.join("hoarfrost.png"), ONE_ORANGE_PIXEL_PNG).unwrap();
+    let choose = |theme| {
+        set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                theme: Some(theme),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+    };
+    apply_theme_result(&fx.paths, "nullkeel-light", Some("hoarfrost.png")).unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[15; 4]).unwrap();
+    choose(Theme::Dark);
+    let back = choose(Theme::Light);
+    assert_eq!(back.background.as_deref(), Some("hoarfrost.png"));
+    assert!(back.wallpaper_pinned);
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [15; 4]);
+    let released = follow_theme_wallpaper(&fx.paths, &revision(&fx)).unwrap();
+    assert_eq!(
+        released.appearance.selected_background.as_deref(),
+        Some("hoarfrost.png")
+    );
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [200, 100, 10, 255]);
+    choose(Theme::Dark);
+    assert_eq!(
+        choose(Theme::Light).selected_background.as_deref(),
+        Some("hoarfrost.png")
+    );
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [200, 100, 10, 255]);
+}
+
+#[test]
+fn a_pinned_picture_keeps_other_design_choices_when_history_restores_an_older_save() {
+    let fx = Fixture::new("pinned-restore");
+    save_own_themes(&fx);
+    apply_theme_result(&fx.paths, "plain", None).unwrap();
+    apply_theme_result(&fx.paths, "fixture", Some("second.png")).unwrap();
+    restore(
+        &fx.paths,
+        &AppearanceRestoreArgs {
+            revision: 1,
+            expected_revision: Some(2),
+        },
+    )
+    .unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[44; 4]).unwrap();
+    let back = apply_theme_result(&fx.paths, "fixture", None).unwrap();
+    assert!(back.appearance.wallpaper_pinned);
+    let restored = follow_theme_wallpaper(&fx.paths, &back.revision).unwrap();
+    assert_eq!(restored.appearance.selected_background.as_deref(), Some("second.png"));
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [200, 100, 10, 255]);
+}
+
+#[test]
+fn a_pinned_picture_follows_theme_switches_and_refuses_automatic_cycles() {
+    let fx = Fixture::new("pinned-switch");
+    save_own_themes(&fx);
+    apply_theme_result(&fx.paths, "fixture", Some("second.png")).unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[61, 75, 37, 255]).unwrap();
+    let pixels = wallpaper_bytes(&fx.paths).unwrap();
+    for id in ["plain", "fixture"] {
+        let saved = apply_theme_result(&fx.paths, id, None).unwrap();
+        assert_eq!(saved.appearance.theme_id, id);
+        assert_eq!(saved.appearance.wallpaper_origin, WallpaperKind::Personal);
+        assert_eq!(saved.appearance.selected_background, None);
+        assert_eq!(wallpaper_bytes(&fx.paths).as_ref(), Some(&pixels));
+    }
+    let before = get(&fx.paths).unwrap();
+    assert_eq!(before.background.as_deref(), Some("second.png"));
+    let error = cycle_background_result(&fx.paths).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Conflict);
+    assert_eq!(get(&fx.paths).unwrap(), before);
+    assert_eq!(wallpaper_bytes(&fx.paths).as_ref(), Some(&pixels));
+}
+
+#[test]
+fn a_cycle_while_a_personal_picture_is_pinned_cannot_publish_a_change() {
+    let fx = Fixture::new("pinned-cycle");
+    save_own_themes(&fx);
+    apply_theme_result(&fx.paths, "fixture", Some("second.png")).unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[33, 98, 56, 255]).unwrap();
+    let initial = revision(&fx);
+    assert!(cycle_background_result(&fx.paths).is_err());
+    assert_eq!(revision(&fx), initial);
+}
+
+#[test]
+fn revisiting_a_design_uses_its_own_background_after_history_rolls_over() {
+    let fx = Fixture::new("per-theme");
+    save_own_themes(&fx);
+    let saved = apply_theme_result(&fx.paths, "fixture", Some("second.png")).unwrap();
+    let orange = wallpaper_pixels(&fx).unwrap();
+    apply_theme_result(&fx.paths, "plain", None).unwrap();
+    for i in 0..33 {
+        set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                studio: Some(i % 2 == 0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let shown = ThemeTrial::stage(&fx.paths, "fixture", None).unwrap();
+    assert_eq!(shown.active(false).background, saved.appearance.background);
+    let back = apply_theme_result(&fx.paths, "fixture", None).unwrap();
+    assert_eq!(back.appearance.selected_background.as_deref(), Some("second.png"));
+    assert_eq!(wallpaper_pixels(&fx), Some(orange));
+}
 
 fn save_own_themes(fx: &Fixture) {
     let backgrounds: Vec<PathBuf> = [("first.png", ONE_BLUE_PIXEL_PNG), ("second.png", ONE_ORANGE_PIXEL_PNG)]
@@ -1836,6 +2215,7 @@ fn the_action_reports_catalog_selection_and_displayed_pixels_from_one_committed_
                 "personal_theme": case.expected.theme_id == "harbor",
                 "background": case.expected.background, "background_revision": case.expected.background_revision,
                 "selected_background": case.selected, "wallpaper_origin": origin, "wallpaper_revision": pixels,
+                "wallpaper_pinned": matches!(origin,"personal"|"ambiguous"),
                 "theme": "dark", "wallpaper": "signal-feather", "studio": false,
                 "reduced_motion": true, "custom_wallpaper": case.pixels.is_some(), "automation_paused": false
             }),

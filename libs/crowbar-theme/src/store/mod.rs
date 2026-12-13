@@ -16,7 +16,7 @@ pub use revisions::{
     HistoryEntry, HistoryPlan, HistoryValues, SavedAppearance, WallpaperEdit,
 };
 
-pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path};
+pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path, shell_asset_path};
 
 use crate::{
     ActiveTheme, SCHEMA_VERSION, Theme,

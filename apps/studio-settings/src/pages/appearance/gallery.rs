@@ -284,7 +284,7 @@ impl AppearancePage {
                 || gallery.search.focus_handle(cx).is_focused(window)
             {
                 self.scroll.scroll_to_item(1);
-            } else if gallery.wallpapers.focused(window) {
+            } else if gallery.wallpapers.focused(window) || self.wallpaper.focused(window) {
                 self.scroll.scroll_to_item(2);
             } else if self.studio_handle.is_focused(window) || self.reduced_motion_handle.is_focused(window) {
                 self.scroll.scroll_to_item(3);
@@ -609,7 +609,14 @@ impl AppearancePage {
         let first = self.gallery.strip(row).first;
         let count = row.count(&self.state);
         let end = (first + row.size()).min(count);
-        let group = div().flex().flex_col().gap_2().child(self.heading(row, p, window, cx));
+        let group = div()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .child(self.heading(row, p, window, cx))
+            .when(row == Row::Wallpaper, |group| {
+                group.child(self.wallpaper.render(&self.state, p, window, cx))
+            });
         if count == 0 && row == Row::Theme && self.state.read == super::ReadState::Ready {
             let empty = "No themes match your search";
             return group.child(

@@ -42,6 +42,8 @@ actions!(
         SearchThemes,
         InspectTheme,
         ResetTheme,
+        PinWallpaper,
+        FollowThemeWallpaper,
         OpenStudio
     ]
 );
@@ -425,6 +427,16 @@ impl Render for Settings {
                     this.pages.appearance.reset_theme(cx);
                 }
             }))
+            .on_action(cx.listener(|this, _: &PinWallpaper, window, cx| {
+                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                    this.pages.appearance.change_picture(false, window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &FollowThemeWallpaper, window, cx| {
+                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                    this.pages.appearance.change_picture(true, window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &OpenStudio, _, cx| {
                 if this.page == PageId::Appearance && !this.close_guard.confirming_close {
                     this.pages.appearance.open_studio(cx);
@@ -538,6 +550,8 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("ctrl-i", InspectTheme, Some("StudioSettings")),
         KeyBinding::new("alt-r", ResetTheme, Some("StudioSettings")),
         KeyBinding::new("ctrl-shift-e", OpenStudio, Some("StudioSettings")),
+        KeyBinding::new("ctrl-shift-w", PinWallpaper, Some("StudioSettings")),
+        KeyBinding::new("ctrl-alt-w", FollowThemeWallpaper, Some("StudioSettings")),
         KeyBinding::new("ctrl-s", Save, Some("StudioSettings")),
         KeyBinding::new("ctrl-z", Undo, Some("StudioSettings")),
         KeyBinding::new("ctrl-q", Quit, Some("StudioSettings")),
