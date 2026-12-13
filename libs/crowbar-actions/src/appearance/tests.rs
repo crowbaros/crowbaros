@@ -1400,6 +1400,7 @@ fn apply_theme_refuses_a_path_or_a_stranger_and_writes_nothing() {
         ),
         ("../escape", Some("../first.png"), "Theme not found."),
         ("missing", None, "Theme not found."),
+        ("missing", Some("../first.png"), "Theme not found."),
         (
             "fixture",
             Some("third.png"),

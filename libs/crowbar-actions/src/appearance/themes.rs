@@ -144,9 +144,6 @@ impl PreparedTheme {
         if id.is_some_and(|id| crowbar_theme::validate_slug(id).is_err()) {
             return Err(ActionError::invalid_input("Theme not found.").into());
         }
-        if background.is_some_and(|name| crowbar_theme::validate_filename(name).is_err()) {
-            return Err(ActionError::invalid_input("This background does not belong to the theme.").into());
-        }
         let (expected, active) = load_for_edit(paths)?;
         let store = paths.theme_store();
         let theme = store.get_theme(id.unwrap_or(&active.theme_id)).ok_or_else(|| {
@@ -156,6 +153,9 @@ impl PreparedTheme {
                 "Active theme is missing."
             })
         })?;
+        if background.is_some_and(|name| crowbar_theme::validate_filename(name).is_err()) {
+            return Err(ActionError::invalid_input("This background does not belong to the theme.").into());
+        }
         if id.is_none() && !expected.choice().matches_theme(&theme) {
             return Err(ActionError::conflict(
                 "The active design changed. Choose a theme before changing backgrounds.",
