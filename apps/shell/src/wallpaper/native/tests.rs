@@ -185,9 +185,11 @@ fn a_native_frame_above_the_photo_limit_reaches_gpui_without_resizing() {
     let cached = cache::pixels(job.directory.as_deref(), &job.target, &|| false, || None).unwrap();
     assert_eq!(cached.len(), bytes);
     assert!(
-        data.chunks_exact(4)
-            .zip(cached.chunks_exact(4))
-            .all(|(bgra, rgba)| { bgra == [rgba[2], rgba[1], rgba[0], 255] })
+        data.as_chunks::<4>()
+            .0
+            .iter()
+            .zip(cached.as_chunks::<4>().0)
+            .all(|(&bgra, rgba)| { bgra == [rgba[2], rgba[1], rgba[0], 255] })
     );
     assert_eq!(state.finish(Some(frame)), Some(size));
     assert!(state.image(pixels(1440, 3440)).is_none());
