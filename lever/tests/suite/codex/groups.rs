@@ -299,3 +299,77 @@ fn a_project_exclusion_rejects_the_whole_group_before_launch() {
     assert!(!dir.0.join("review-opened").exists());
     assert!(!other.join("review-opened").exists());
 }
+
+#[test]
+fn review_purposes_survive_live_updates_history_retries_and_restart() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let mut request = give("purpose", &["Private review", "Withheld"]);
+    let args = &mut request["arguments"];
+    args["purpose"] = json!("Reviewing the change");
+    args["assignments"][0]["purpose"] = json!("Checking recovery");
+    args["assignments"][1]["purpose"] = json!("Checking access");
+    args["assignments"][1]["model"] = json!("missing");
+    let mut renamed = request.clone();
+    renamed["arguments"]["purpose"] = json!("Other group");
+    let mut changed = request.clone();
+    changed["arguments"]["assignments"][0]["purpose"] = json!("Other task");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([request, request, renamed, changed]));
+    let replies = tool_results(&mut peer, &parent, n);
+    let receipt = &replies["replies"][0];
+    assert_eq!(receipt["reply"], "review-accepted", "{replies}");
+    assert_eq!(receipt, &replies["replies"][1]);
+    for index in [2, 3] {
+        assert!(replies["replies"][index]["error"].is_string());
+    }
+    let done = review_ended(&mut watcher, &receipt["tasks"][0]);
+    assert_eq!(done["purpose"], "Checking recovery");
+    assert_eq!(done["group_purpose"], "Reviewing the change");
+    assert!(!done.to_string().contains("Private review"));
+    assert_eq!(report(&mut peer, &parent, n)[0]["answer"], "Independent answer");
+    let query = json!({"op":"tasks","thread":parent});
+    let before = call(&mut peer, query.clone());
+    assert_eq!(before["tasks"][0], done);
+    assert_eq!(before["tasks"][1]["purpose"], "Checking access");
+    assert_eq!(before["tasks"][1]["group_purpose"], "Reviewing the change");
+    assert!(!before.to_string().contains("Withheld"));
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    let restarted = start(&dir.0);
+    let mut peer = handshake(&restarted.person);
+    assert_eq!(call(&mut peer, query), before);
+    assert_eq!(
+        resume(&mut peer, &parent)["turns"][n as usize - 1]["tasks"],
+        before["tasks"]
+    );
+}
+
+#[test]
+fn misleading_or_excessive_review_labels_are_refused_before_launch() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let mut calls = Vec::new();
+    for label in ["   ", "Line\nbreak", "Left\u{202e}right", &"x".repeat(97)] {
+        for group in [true, false] {
+            let mut submit = give("label", &["Private review"]);
+            let args = &mut submit["arguments"];
+            if group {
+                args["purpose"] = json!(label);
+            } else {
+                args["assignments"][0]["purpose"] = json!(label);
+            }
+            calls.push(submit);
+        }
+    }
+    let n = send_calls(&dir.0, &mut peer, &parent, json!(calls));
+    let replies = tool_results(&mut peer, &parent, n);
+    assert_eq!(replies["replies"].as_array().unwrap().len(), calls.len());
+    for item in replies["replies"].as_array().unwrap() {
+        assert!(item["error"].is_string(), "{replies}");
+    }
+    let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}));
+    assert!(tasks["tasks"].as_array().unwrap().is_empty());
+    assert!(!dir.0.join("review-opened").exists());
+}
