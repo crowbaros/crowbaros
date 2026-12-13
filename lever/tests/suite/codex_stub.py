@@ -280,7 +280,7 @@ for line in sys.stdin:
             done("planned")
         elif text == "wait":
             emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta="waiting")
-        elif text in ("set a wait", "private wait", "child wait", "child project", "stale wait", "unknown wait",
+        elif text in ("set a wait", "private wait", "child wait", "child project", "move parent", "stale wait", "unknown wait",
                       "missing wait", "empty wait", "invalid wait", "no metadata"):
             child_call = text in ("child wait", "child project")
             if child_call:
@@ -292,7 +292,7 @@ for line in sys.stdin:
                        "empty wait": "", "invalid wait": 42}
             request = {"id": 1, "jsonrpc": "2.0", "method": "tools/call",
                        "params": {"name": "set_wait", "arguments": {"on": "time", "in_minutes": 20}}}
-            if text == "child project":
+            if text in ("child project", "move parent"):
                 request["params"] = {"name": "make_project", "arguments": {"name": "sample"}}
             if text != "no metadata":
                 meta = {"sessionId": sid}
