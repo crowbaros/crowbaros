@@ -761,7 +761,8 @@ crowbar appearance get --json
 up to 128 entries and stops earlier for long names. If `next_offset` is
 an integer, pass it to `crowbar theme list --offset NUMBER`. For example,
 an offset of 128 in JSON is `{"offset":128}`. A null offset in the answer
-ends the list.
+ends the list. Offsets refer to the current catalog. If an entry is
+added, renamed or removed while paging, start again at the first page.
 
 `theme apply ID [BACKGROUND]` keeps a listed background when the saved
 design matches the ID, origin, name, tone and underlying colors. Otherwise
