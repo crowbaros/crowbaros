@@ -204,6 +204,10 @@ fn antigravity_stop_rejects_late_swarm_requests_and_keeps_the_worker_stopped() {
         }},
         ask_worker()
     ]);
+    setup["turns"][1]["steps"] = json!([
+        setup["turns"][0]["after"][0],
+        {"kind":"text","text":"Ready."}
+    ]);
     let (_lever, mut peer, thread) = start(&dir, &setup);
     read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Running.");
     let stop = ask_lever(&mut peer, json!({"op":"stop","thread":thread}));
@@ -224,6 +228,7 @@ fn antigravity_stop_rejects_late_swarm_requests_and_keeps_the_worker_stopped() {
     assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Ready.");
     let resumed = resume(&mut peer, &thread);
     assert_eq!(resumed["turns"][0], *stopped);
+    assert_eq!(resumed["turns"][1]["acts"], json!([]));
     assert!(resumed["turns"][1]["requests"].as_array().is_none_or(Vec::is_empty));
 }
 
@@ -548,9 +553,12 @@ fn antigravity_shows_an_earlier_workers_activity_on_the_live_parent_even_after_r
         let mut setup = script(launch.clone());
         let act = json!({"kind":"unknown","update":{
             "sessionUpdate":"tool_call","kind":"execute","toolCallId":format!("{OAK}:call_125"),
-            "title":"Read a word","status":"completed"
+            "title":"Read a word","status":"in_progress"
         }});
-        setup["turns"][1]["steps"] = json!([launch[1], launch[2], act, ask_worker()]);
+        let done = json!({"kind":"unknown","update":{
+            "sessionUpdate":"tool_call_update","toolCallId":format!("{OAK}:call_125"),"status":"completed"
+        }});
+        setup["turns"][1]["steps"] = json!([launch[1], launch[2], act, done, ask_worker()]);
         let (mut lever, mut peer, thread) = start(&dir, &setup);
         assert_eq!(turn_events(&mut peer, &thread, 1).last().unwrap()["event"], "done");
         let first = resume(&mut peer, &thread)["turns"][0]["subagents"][0].clone();

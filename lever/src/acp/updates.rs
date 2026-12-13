@@ -53,13 +53,28 @@ impl AcpHarness {
             .then(|| (id.to_owned(), self.child_titles.get(id).cloned()))
     }
 
-    fn worker_outside_prompt(&self, thread: &str, session: &str, call: &str) -> bool {
-        self.dialect.worker_caller(call).is_some()
-            && (self.thread_to_session.get(thread).is_none_or(|root| root != session)
-                || !self
-                    .pending
-                    .values()
-                    .any(|rpc| matches!(rpc, PendingRpc::Prompt { thread_id, .. } if thread_id == thread)))
+    fn accept_worker_call(&mut self, thread: &str, session: &str, call: &str, update: bool) -> bool {
+        if self.dialect.worker_caller(call).is_none() {
+            return true;
+        }
+        if self.thread_to_session.get(thread).is_none_or(|root| root != session) {
+            return false;
+        }
+        let Some(calls) = self.pending.values_mut().find_map(|rpc| match rpc {
+            PendingRpc::Prompt {
+                thread_id,
+                worker_calls,
+                ..
+            } if thread_id == thread => Some(worker_calls),
+            _ => None,
+        }) else {
+            return false;
+        };
+        if update && self.thread_tool_ids.get(thread).is_some_and(|ids| ids.contains(call)) {
+            return calls.contains(call);
+        }
+        calls.insert(call.to_owned());
+        true
     }
 
     fn earlier_worker(&self, thread: &str, call: &str) -> bool {
@@ -172,7 +187,7 @@ impl AcpHarness {
             }
             let owner = self.session_to_thread.get(sid).cloned()?;
             let call = r.tool_call.tool_call_id.0.as_ref();
-            if self.worker_outside_prompt(&owner, sid, call) {
+            if !self.accept_worker_call(&owner, sid, call, false) {
                 return None;
             }
             if let Some((child_sid, child_title)) = self.child_for_tool(&owner, &params?["toolCall"]) {
@@ -913,9 +928,13 @@ impl AcpHarness {
             Some("tool_call" | "tool_call_update")
         );
         if is_tool
-            && raw_update["toolCallId"]
-                .as_str()
-                .is_some_and(|call| self.worker_outside_prompt(&thread_id, session_id, call))
+            && let Some(call) = raw_update["toolCallId"].as_str()
+            && !self.accept_worker_call(
+                &thread_id,
+                session_id,
+                call,
+                raw_update["sessionUpdate"] == "tool_call_update",
+            )
         {
             return;
         }

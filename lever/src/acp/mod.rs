@@ -224,6 +224,7 @@ pub(super) enum PendingRpc {
         turn: u64,
         mode: Option<String>,
         question_calls: HashMap<String, QuestionCall>,
+        worker_calls: HashSet<String>,
         workers: Option<Box<WorkerTurn>>,
         steer: Option<PromptSteer>,
     },
@@ -363,8 +364,6 @@ pub(crate) struct AcpHarness {
     /// Externally-started sessions whose history is currently being replayed
     /// during `session/load`, keyed by harness session ID.
     history_loads: HashMap<String, HistoryBuilder>,
-    /// Tool call IDs seen per thread, used only to redact harness error messages
-    /// and unrecognized updates without altering normal model output.
     thread_tool_ids: HashMap<String, HashSet<String>>,
     /// Subagent session IDs seen per thread, used for redaction and to keep
     /// child sessions separate from top-level threads.
@@ -939,6 +938,7 @@ impl Harness for AcpHarness {
                 turn,
                 mode: self.session_current_mode(session_id).map(str::to_owned),
                 question_calls: HashMap::new(),
+                worker_calls: HashSet::new(),
                 workers: self
                     .dialect
                     .worker_links(session_id)
