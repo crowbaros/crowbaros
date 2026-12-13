@@ -763,6 +763,7 @@ impl Store {
             let Some(session_inst) = session_instance else {
                 return Err(format!("thread {thread_id} has no session_instance to restore"));
             };
+            let restore_access = mode_override.is_none() && pre_move_mode.is_some();
             let restored_mode = mode_override
                 .map(str::to_string)
                 .or(pre_move_mode)
@@ -772,11 +773,22 @@ impl Store {
                 .execute(
                     "UPDATE threads \
                      SET harness_instance = ?1, harness_name = ?2, model = ?3, mode = ?4, effort = ?5, \
+                         access_config = CASE WHEN ?8 THEN access_config END, \
+                         access_cwd = CASE WHEN ?8 THEN access_cwd END, \
                          pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                          pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
                          pending_mode_tightened = 0, updated_at = ?6 \
                      WHERE id = ?7",
-                    params![session_inst, harness_name, model, restored_mode, effort, now, thread_id,],
+                    params![
+                        session_inst,
+                        harness_name,
+                        model,
+                        restored_mode,
+                        effort,
+                        now,
+                        thread_id,
+                        restore_access
+                    ],
                 )
                 .map_err(|e| format!("could not cancel pending move: {e}"))?;
             Ok(restored_mode)
@@ -798,6 +810,7 @@ impl Store {
                      harness_name = COALESCE(?2, harness_name), \
                      model = ?3, \
                      mode = COALESCE(?4, mode), \
+                     access_config = NULL, access_cwd = NULL, \
                      effort = ?5, \
                      pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                      pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
