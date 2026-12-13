@@ -129,7 +129,14 @@ impl Background {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Theme,
+    Wallpaper,
+}
+
 pub(super) struct PreparedTheme {
+    selection: Selection,
     expected: AppearanceRevision,
     theme: Theme,
     background: Option<Background>,
@@ -162,13 +169,12 @@ impl PreparedTheme {
             )
             .into());
         }
-        Self::prepare(
-            &store,
-            expected,
-            theme,
-            background,
-            id.is_none() && background.is_none(),
-        )
+        let selection = if id.is_some() {
+            Selection::Theme
+        } else {
+            Selection::Wallpaper
+        };
+        Self::prepare(&store, expected, theme, background, selection)
     }
 
     fn prepare(
@@ -176,10 +182,10 @@ impl PreparedTheme {
         expected: AppearanceRevision,
         theme: Theme,
         background: Option<&str>,
-        cycle: bool,
+        selection: Selection,
     ) -> Result<Self, AppearanceError> {
         let current = expected.choice().background_for(&theme);
-        let selected = if !cycle {
+        let selected = if selection == Selection::Theme || background.is_some() {
             background
                 .or(current)
                 .or_else(|| theme.backgrounds.first().map(String::as_str))
@@ -196,6 +202,7 @@ impl PreparedTheme {
             .map(|name| Background::stage(store, &theme, name.to_owned()))
             .transpose()?;
         Ok(Self {
+            selection,
             expected,
             theme,
             background,
@@ -228,6 +235,12 @@ impl PreparedTheme {
         let background = self.background.as_ref();
         if background.is_some_and(|bg| !bg.matches(&store, &self.theme)) {
             return Err(conflict(AppearanceField::Wallpaper));
+        }
+        if self.selection == Selection::Wallpaper {
+            let bg = background.ok_or_else(|| ActionError::invalid_input("This theme has no backgrounds."))?;
+            lock.commit_background(&bg.name, &bg.pixels)
+                .map_err(revision::store_error)?;
+            return Ok(());
         }
         let pixels = background.map(|bg| bg.pixels.as_slice());
         let revision = pixels

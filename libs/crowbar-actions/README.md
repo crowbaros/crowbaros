@@ -827,9 +827,11 @@ Read the [local history](../crowbar-theme/README.md#local-history) with
 page. The terminal shows UTC time, the kind of edit, its changed fields
 and a label for edits made in an Agent thread. The action records only
 a yes or no for the thread hint. It never saves a thread ID or relies
-on the hint for authorization. Picture descriptions contain metadata only.
-In JSON, pass `next_before` as `before` to read the next page, stopping
-when the cursor is null.
+on the hint for authorization. History labels both `wallpaper set` and
+`wallpaper next` as wallpaper edits. It shows the catalog filename when
+the saved picture matches that selection. Personal pictures have no
+source path in history. In JSON, pass `next_before` as `before` to read
+the next page, stopping when the cursor is null.
 
 ```sh
 crowbar appearance history --json

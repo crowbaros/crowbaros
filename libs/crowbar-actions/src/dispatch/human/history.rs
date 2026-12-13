@@ -31,12 +31,20 @@ fn choice(values: &HistoryValues, field: AppearanceField) -> &str {
     let toggle = |enabled| if enabled { "on" } else { "off" };
     match field {
         AppearanceField::Theme => &values.theme_id,
-        AppearanceField::Wallpaper => match values.picture.as_ref().map(|info| info.origin) {
-            Some(WallpaperOrigin::Personal) => "personal picture",
-            Some(WallpaperOrigin::Bundled) => "bundled picture",
-            Some(WallpaperOrigin::Ambiguous) => "picture",
-            None => values.wallpaper.slug(),
-        },
+        AppearanceField::Wallpaper => {
+            let Some(info) = &values.picture else {
+                return values.wallpaper.slug();
+            };
+            match info.origin {
+                WallpaperOrigin::Personal => "personal picture",
+                WallpaperOrigin::Bundled => values
+                    .background
+                    .as_deref()
+                    .filter(|_| values.background_revision.as_ref() == Some(&info.revision))
+                    .unwrap_or("bundled picture"),
+                WallpaperOrigin::Ambiguous => "picture",
+            }
+        }
         AppearanceField::Studio => toggle(values.studio),
         AppearanceField::ReducedMotion => toggle(values.reduced_motion),
     }

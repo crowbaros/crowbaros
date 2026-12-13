@@ -496,6 +496,32 @@ impl AppearanceLock {
         )
     }
 
+    /// Select a background from the saved design without replacing that design.
+    pub fn commit_background(&mut self, name: &str, pixels: &[u8]) -> io::Result<()> {
+        let (info, _) = wallpaper::decode(pixels).map_err(invalid)?;
+        if info.origin != wallpaper::Origin::Bundled
+            || !self
+                .current
+                .selected_theme(&self.store)
+                .is_some_and(|theme| theme.backgrounds.iter().any(|background| background == name))
+        {
+            return Err(io::Error::new(
+                io::ErrorKind::WouldBlock,
+                "The selected background is no longer available.",
+            ));
+        }
+        let mut next = self.current.clone();
+        next.generation = next.generation.saturating_add(1);
+        next.background = CatalogBackground {
+            filename: Some(name.to_owned()),
+            revision: Some(info.revision),
+        };
+        if let Some(choice) = Wallpaper::of_background(name) {
+            next.artwork.wallpaper = choice;
+        }
+        self.save(next, ChangeSource::Wallpaper, Some(pixels))
+    }
+
     /// Publish a catalog selection. Passing no selection keeps the unmasked design.
     pub fn commit(
         &mut self,

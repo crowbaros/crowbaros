@@ -145,7 +145,7 @@ impl Wallpaper {
         }
     }
 
-    fn of_background(background: &str) -> Option<Self> {
+    pub(crate) fn of_background(background: &str) -> Option<Self> {
         match background {
             "signal-feather.png" | "wallpaper.png" => Some(Self::SignalFeather),
             "nightwatch.png" => Some(Self::Nightwatch),

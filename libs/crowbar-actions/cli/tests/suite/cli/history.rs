@@ -364,6 +364,16 @@ fn undo_and_restore_report_the_named_choice_and_only_the_app_updates_they_made()
     matches_active(&home, &restored);
     let next = result(&home, &["wallpaper", "next"]);
     assert_eq!(next["selected_background"], "black.png");
+    let entries = &result(&home, &["appearance", "history"])["entries"];
+    assert_eq!(entries[0]["source"], "wallpaper");
+    assert_eq!(entries[3]["source"], "wallpaper");
+    assert_eq!(entries[4]["source"], "theme");
+    let human = run(&home, &["appearance", "history"], None);
+    assert!(
+        human.contains("UTC\twallpaper\tharbor, wallpaper black-2.png → black.png")
+            && human.contains("UTC\twallpaper\tharbor, wallpaper black.png → black-2.png"),
+        "{human}"
+    );
     let undone = result(&home, &["theme", "undo"]);
     assert_eq!(undone["revision"], 7);
     assert_eq!(undone["fields"], json!(["wallpaper"]));
