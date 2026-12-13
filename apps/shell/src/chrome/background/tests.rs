@@ -385,3 +385,74 @@ fn a_studio_theme_hides_the_fallback_before_preferences_arrive(cx: &mut TestAppC
     })
     .unwrap();
 }
+
+fn picture(n: u8, theme: crate::theme::Theme) -> crate::theme_catalog::Update {
+    use crowbar_theme::ActiveTheme;
+    let mut update = ember("open-vein.webp", &format!("{n:02x}").repeat(16));
+    update.saved.catalog.original_family = None;
+    update.saved.catalog.active = ActiveTheme::from_theme(theme.builtin(), false, None);
+    update.saved.revision = u64::from(n);
+    update.saved.preferences.theme = theme;
+    update.saved.preferences.reduced_motion = false;
+    update
+}
+
+fn draw(layer: WindowHandle<Background>, cx: &mut TestAppContext) -> usize {
+    use gpui::AppContext;
+    cx.update_window(layer.into(), |_, window, cx| {
+        window.refresh();
+        window.draw(cx).clear(cx);
+        window.simulate_next_frame(cx)
+    })
+    .unwrap()
+}
+
+fn displayed(layer: WindowHandle<Background>, image: &gpui::RenderImage, cx: &mut TestAppContext) -> bool {
+    use gpui::AppContext;
+    cx.update_window(layer.into(), |_, window, _| window.has_image_atlas_entry(image))
+        .unwrap()
+}
+
+#[gpui::test]
+fn settled_choices_fade_the_picture_with_one_readable_palette_and_then_sleep(cx: &mut TestAppContext) {
+    use crate::{
+        apply_appearance,
+        theme::{Palette, Theme},
+    };
+    let model = test_model(LauncherClient::default(), cx);
+    let first = picture(1, Theme::Dark);
+    let before = first.image.as_ref().unwrap().image.clone();
+    cx.update(|cx| {
+        apply_appearance(&model, first, cx);
+        open_backgrounds(&model, cx);
+    });
+    let layer = backgrounds(cx)[&DisplayId::new(1)];
+    cx.simulate_window_resize(layer.into(), size(px(80.), px(60.)));
+    assert_eq!(draw(layer, cx), 0);
+    assert!(displayed(layer, &before, cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    let next = picture(2, Theme::Light);
+    let after = next.image.as_ref().unwrap().image.clone();
+    let light = Palette::from_colors(&next.saved.catalog.active.colors);
+    cx.update(|cx| apply_appearance(&model, next, cx));
+    for _ in 0..5 {
+        cx.executor().advance_clock(Duration::from_millis(40));
+        assert_eq!(draw(layer, cx), 1);
+        assert!(displayed(layer, &before, cx));
+        assert!(displayed(layer, &after, cx));
+        assert_eq!(model.read_with(cx, |m, _| m.palette().ui), light.ui);
+        assert!(crowbar_theme::contrast_ratio(light.text, light.surface) >= 4.5);
+    }
+    cx.executor().advance_clock(Duration::from_millis(100));
+    cx.run_until_parked();
+    assert!(!displayed(layer, &before, cx));
+    assert!(draw(layer, cx) <= 1);
+    assert_eq!(draw(layer, cx), 0);
+    assert!(!displayed(layer, &before, cx));
+    assert!(displayed(layer, &after, cx));
+    cx.run_until_parked();
+    let wakes = cx.frame_wake_count(layer.into());
+    cx.executor().advance_clock(Duration::from_secs(60));
+    cx.run_until_parked();
+    assert_eq!(cx.frame_wake_count(layer.into()), wakes);
+}

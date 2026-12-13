@@ -331,6 +331,8 @@ impl ThemeSwitcher {
         if self.live.as_ref().is_some_and(|live| live.matches(&choice)) {
             return;
         }
+        self.model
+            .update(cx, |m, cx| m.motion.browse(cx.background_executor().now()));
         if self.browser.is_saved(&choice) && self.browser.active.is_some() {
             self.live = None;
             return;

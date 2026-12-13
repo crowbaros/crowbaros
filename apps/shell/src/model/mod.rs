@@ -5,6 +5,7 @@
 //! that draws it, so the views are above this module and it names none.
 
 mod dock_apps;
+pub(crate) mod motion;
 
 pub(crate) use dock_apps::{
     LAUNCH_PULSE, activate_app, close_window, focus_window, launch_app, minimize_window, move_app, pin_app, quit_app,
@@ -130,6 +131,7 @@ pub(crate) struct Model {
     pub(crate) wallpaper: Option<crate::wallpaper::RenderedWallpaper>,
     pub(crate) wallpaper_info: Option<crowbar_theme::wallpaper::Info>,
     pub(crate) native: crate::wallpaper::native::Native,
+    pub(crate) motion: motion::Motion,
     pub(crate) last_region: Option<crate::capture::LastRegion>,
     pub(crate) screenshot_editor: Option<AnyWindowHandle>,
     pub(crate) screenshot_notice: Option<AnyWindowHandle>,
@@ -215,6 +217,7 @@ impl Model {
             wallpaper: None,
             wallpaper_info: None,
             native: crate::wallpaper::native::Native::new(),
+            motion: motion::Motion::default(),
             preferences: init.preferences,
             themes: None,
             appearance_revision: 0,

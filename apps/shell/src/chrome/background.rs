@@ -4,11 +4,14 @@ use gpui::{
     prelude::*,
     *,
 };
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::Arc};
 
 use crate::{
     lock,
-    model::Model,
+    model::{
+        Model,
+        motion::{FADE, Outgoing},
+    },
     theme,
     ui::{asset, layer},
     wallpaper::native,
@@ -53,12 +56,73 @@ fn sync_backgrounds(model: &Entity<Model>, cx: &mut App) {
                 display_id,
                 physical_size,
                 exact,
+                frame_pending: false,
             })
         }) {
             log::error!("Opening wallpaper on {display_id:?}: {error}");
         }
     }
     sync_native(model, cx);
+}
+
+pub(crate) fn transition(
+    m: &mut Model,
+    saved: &theme::Appearance,
+    picture_changed: bool,
+    loaded: bool,
+    cx: &mut Context<Model>,
+) {
+    let switched = picture_changed || (!loaded && m.preferences.wallpaper != saved.preferences.wallpaper);
+    let returning = saved.trial_sequence.is_none() && (m.trial_sequence.is_some() || saved.revision == 0);
+    let immediate = saved.preferences.reduced_motion
+        || cx.reduce_motion()
+        || m.lock.is_some()
+        || m.snapshot.locked
+        || returning
+        || native::in_studio(Some(&saved.catalog), saved.preferences.studio)
+        || native::in_studio(m.themes.as_ref(), m.preferences.studio);
+    if !switched && !immediate {
+        return;
+    }
+    m.motion.finish(cx);
+    let start = cx.background_executor().now();
+    if m.themes.is_none()
+        || !switched
+        || !m.motion.settled(start, saved.trial_sequence.is_some())
+        || immediate
+        || saved.wallpaper.is_some() != loaded
+        || m.wallpaper_info.is_some() != m.wallpaper.is_some()
+        || !cx
+            .windows()
+            .into_iter()
+            .filter_map(|w| w.downcast::<Background>())
+            .any(|w| w.read(cx).is_ok_and(|b| b.exact))
+    {
+        return;
+    }
+    let timer = cx.background_executor().timer(FADE);
+    let release = cx.spawn(async move |weak, cx| {
+        timer.await;
+        let Some(model) = weak.upgrade() else { return };
+        cx.update(|cx| {
+            model.update(cx, |m, cx| m.motion.finish(cx));
+            for window in cx.windows().into_iter().filter_map(|w| w.downcast::<Background>()) {
+                let _ = window.update(cx, |layer, _, cx| {
+                    if layer.exact {
+                        cx.notify();
+                    }
+                });
+            }
+            draw_next(&model, cx);
+        });
+    });
+    m.motion.fading = Some(Outgoing {
+        start,
+        wallpaper: m.preferences.wallpaper,
+        picture: m.wallpaper.take().map(|old| old.image),
+        native: m.native.sync(None, []),
+        _release: release,
+    });
 }
 
 pub(crate) fn sync_native(model: &Entity<Model>, cx: &mut App) {
@@ -92,6 +156,9 @@ fn refresh_size(size: Size<DevicePixels>, cx: &mut App) {
 }
 
 fn draw_next(model: &Entity<Model>, cx: &mut App) {
+    if model.read(cx).motion.fading.is_some() {
+        return;
+    }
     let Some(job) = model.update(cx, |m, _| m.native.start()) else {
         return;
     };
@@ -140,55 +207,85 @@ struct Background {
     display_id: DisplayId,
     physical_size: Size<DevicePixels>,
     exact: bool,
+    frame_pending: bool,
+}
+
+fn artwork(
+    wallpaper: theme::Wallpaper,
+    ordinary: Option<Arc<RenderImage>>,
+    exact: Option<Arc<RenderImage>>,
+    window: &Window,
+) -> (u32, Img) {
+    if let Some(image) = exact {
+        return (lock::LOCK_VOID, img(image).size_full().object_fit(ObjectFit::Fill));
+    }
+    if let Some(image) = ordinary {
+        return (lock::LOCK_VOID, img(image).size_full().object_fit(ObjectFit::Cover));
+    }
+    let image = img(asset(wallpaper.asset_name()));
+    let vp = window.viewport_size();
+    if wallpaper == theme::Wallpaper::Nightwatch
+        && let Some((width, height)) = lock::nightwatch_size(vp.width.into(), vp.height.into())
+    {
+        return (
+            lock::LOCK_GROUND,
+            image
+                .absolute()
+                .top_0()
+                .right_0()
+                .w(px(width))
+                .h(px(height))
+                .object_fit(ObjectFit::Fill),
+        );
+    }
+    (lock::LOCK_VOID, image.size_full().object_fit(ObjectFit::Cover))
 }
 
 impl Render for Background {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
-        let p = m.palette();
-        let Some(file) = background_asset(&m.preferences, m.themes.as_ref()) else {
-            return div().size_full().bg(rgb(p.canvas));
-        };
+        if background_asset(&m.preferences, m.themes.as_ref()).is_none() {
+            return div().size_full().bg(rgb(m.palette().canvas));
+        }
+        let native = self.exact.then(|| m.native.image(self.physical_size)).flatten();
+        let (ground, current) = artwork(
+            m.preferences.wallpaper,
+            m.wallpaper.as_ref().map(|p| p.image.clone()),
+            native,
+            window,
+        );
+        let desktop = div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .bg(rgb(ground))
+            .child(current);
+        let now = cx.background_executor().now();
         if self.exact
-            && let Some(image) = m.native.image(self.physical_size)
+            && !cx.reduce_motion()
+            && m.lock.is_none()
+            && !m.snapshot.locked
+            && let Some(previous) = &m.motion.fading
+            && previous.opacity(now) > 0.
         {
-            return div()
-                .size_full()
-                .bg(rgb(lock::LOCK_VOID))
-                .child(img(image).size_full().object_fit(ObjectFit::Fill));
-        }
-        if let Some(wallpaper) = &m.wallpaper {
-            return div()
-                .size_full()
-                .bg(rgb(lock::LOCK_VOID))
-                .child(img(wallpaper.image.clone()).size_full().object_fit(ObjectFit::Cover));
-        }
-        match m.preferences.wallpaper {
-            theme::Wallpaper::Nightwatch => {
-                let vp = window.viewport_size();
-                let vp_w: f32 = vp.width.into();
-                let vp_h: f32 = vp.height.into();
-                let artwork = match lock::nightwatch_size(vp_w, vp_h) {
-                    Some((bg_w, bg_h)) => img(asset(file))
-                        .absolute()
-                        .top_0()
-                        .right_0()
-                        .w(px(bg_w))
-                        .h(px(bg_h))
-                        .object_fit(ObjectFit::Fill),
-                    None => img(asset(file)).size_full().object_fit(ObjectFit::Cover),
-                };
-                div()
-                    .relative()
-                    .size_full()
-                    .overflow_hidden()
-                    .bg(rgb(lock::LOCK_GROUND))
-                    .child(artwork)
+            let opacity = previous.opacity(now);
+            let native = previous
+                .native
+                .iter()
+                .find(|frame| frame.size(0) == self.physical_size)
+                .cloned();
+            let (_, outgoing) = artwork(previous.wallpaper, previous.picture.clone(), native, window);
+            if !self.frame_pending {
+                self.frame_pending = true;
+                cx.on_next_frame(window, |layer, _, cx| {
+                    layer.frame_pending = false;
+                    if layer.model.read(cx).motion.fading.is_some() {
+                        cx.notify();
+                    }
+                });
             }
-            theme::Wallpaper::SignalFeather | theme::Wallpaper::QuietSignal => div()
-                .size_full()
-                .bg(rgb(lock::LOCK_VOID))
-                .child(img(asset(file)).size_full().object_fit(ObjectFit::Cover)),
+            return desktop.child(outgoing.absolute().top_0().right_0().opacity(opacity));
         }
+        desktop
     }
 }

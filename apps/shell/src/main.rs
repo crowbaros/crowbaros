@@ -399,6 +399,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         log::info!("SHELL theme={}", saved.catalog.active.theme_id);
     }
     model.update(cx, |m, cx| {
+        chrome::transition(m, &saved, picture_changed, image.is_some(), cx);
         m.preferences = saved.preferences;
         m.themes = Some(saved.catalog);
         m.appearance_revision = saved.revision;
