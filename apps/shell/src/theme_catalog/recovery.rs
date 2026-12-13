@@ -42,7 +42,10 @@ impl Recovery {
 
     fn finish(&self, revision: Option<u64>) {
         let mut state = self.state();
-        state.minimum = state.minimum.max(revision.unwrap_or_default());
+        if let Some(confirmed) = revision {
+            state.latest = state.latest.max(confirmed);
+            state.minimum = state.minimum.max(confirmed);
+        }
         state.pending = false;
     }
 
@@ -104,6 +107,20 @@ pub(crate) fn fallback(reduced_motion: bool, catalog: Option<&ThemeCatalog>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_second_recovery_failure_cannot_revive_a_picture_before_the_first_reset() {
+        let gate = Recovery::default();
+        assert!(gate.accepts(7));
+        assert!(gate.begin());
+        gate.finish(Some(10));
+        assert!(!gate.accepts(9));
+        assert!(gate.begin());
+        gate.finish(None);
+        assert!(!gate.accepts(9));
+        assert!(!gate.accepts(10));
+        assert!(gate.accepts(11));
+    }
 
     #[test]
     fn recovery_coalesces_requests_and_keeps_a_local_fallback_when_the_service_fails() {
