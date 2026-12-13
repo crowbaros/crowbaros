@@ -6,11 +6,11 @@ use std::os::unix::fs::PermissionsExt;
 const MODEL: &str = "opencode/example-free";
 
 fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
-    let program = dir.join("opencode");
+    let program = dir.join("fixture-opencode");
     fs::write(&program, include_str!("opencode_stub.py")).unwrap();
     fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
     let instance = json!({"id":"work","kind":"opencode","name":"OpenCode","enabled":true,
-        "free_hosted_models":true,"program":program,"config_dir":dir.join("normal"),"env":{"EXTRA":"ordinary"}});
+        "free_hosted_models":true,"program":"fixture-opencode","config_dir":dir.join("normal"),"env":{"EXTRA":"ordinary","PATH":dir}});
     let (lever, mut peer, parent) = review_parent_with_instances(dir, vec![instance]);
     let catalog = call(&mut peer, json!({"op":"models","instance":"work","cwd":"/tmp"}));
     assert_eq!(catalog["models"][0]["id"], MODEL, "{catalog}");
@@ -187,12 +187,12 @@ fn opencode_review_stops_the_check_and_the_active_prompt() {
 
 #[test]
 fn opencode_review_ends_on_a_helper_or_edit() {
-    for case in ["helper", "edit"] {
+    for case in ["helper", "edit", "orphan", "nested", "masked", "masked-update"] {
         let dir = TempDir::new();
         let (_lever, mut peer, parent) = setup(&dir.0);
         fs::write(dir.0.join("case"), case).unwrap();
         let receipt = launch(&mut peer, &parent, "helper");
-        assert_eq!(review_ended(&mut peer, &receipt)["state"], "failed");
+        assert_eq!(review_ended(&mut peer, &receipt)["state"], "failed", "{case}");
         let pid = fs::read_to_string(dir.0.join("pid")).unwrap().parse().unwrap();
         wait_until("review exit", || !alive(pid));
     }

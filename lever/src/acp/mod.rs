@@ -514,7 +514,7 @@ impl AcpHarness {
         Ok(harness)
     }
 
-    fn review_notification(&self, value: &Value, events: &mut Vec<HarnessEvent>) -> bool {
+    fn review_notification(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) -> bool {
         let params = &value["params"];
         let u = &params["update"];
         if value["method"] == "session/update" && u["sessionUpdate"] == "available_commands_update" {
@@ -528,10 +528,11 @@ impl AcpHarness {
                 .is_some_and(|id| self.session_to_thread.contains_key(id))
             && match u["sessionUpdate"].as_str() {
                 Some("agent_message_chunk" | "agent_thought_chunk" | "usage_update" | "session_info_update") => true,
-                Some("tool_call") => u["kind"] == "read" && u["name"] == "read",
-                Some("tool_call_update") => {
-                    (u["kind"].is_null() || u["kind"] == "read") && (u["name"].is_null() || u["name"] == "read")
-                }
+                Some("tool_call" | "tool_call_update") => self
+                    .session_modes
+                    .review
+                    .as_mut()
+                    .is_some_and(|review| review.accept_read(self.dialect.as_ref(), u)),
                 _ => false,
             };
         if !allowed {

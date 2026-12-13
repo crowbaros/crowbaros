@@ -134,6 +134,18 @@ for line in sys.stdin:
         assert not params["prompt"][0]["text"].lstrip().startswith("/")
         note(json.dumps(params["prompt"]))
         prompt = req["id"]
+        read = {"sessionUpdate": "tool_call", "kind": "read", "name": "read", "title": "read",
+                "toolCallId": "file", "status": "pending"}
+        if case == "nested":
+            read["_meta"] = {"opencode": {"toolName": "task"}}
+        if case == "masked":
+            read["_meta"] = {"opencode/toolName": "task"}
+        send(method="session/update", params={"sessionId": sid, "update": read})
+        update = {"sessionUpdate": "tool_call_update", "toolCallId": "other" if case == "orphan" else "file",
+                  "status": "completed"}
+        if case == "masked-update":
+            update["_meta"] = {"toolName": "subagent"}
+        send(method="session/update", params={"sessionId": sid, "update": update})
         if case == "helper":
             send(method="opencode/session/child_update", params={"rootSessionId": sid, "childSessionId": "helper"})
         if case == "edit":

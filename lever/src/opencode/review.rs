@@ -142,6 +142,10 @@ pub(super) fn spawn(
     {
         return Err(refused());
     }
+    let program = crate::probe::resolve_executable(&config.program, &config.env)
+        .filter(|path| path.is_absolute())
+        .and_then(|path| path.into_os_string().into_string().ok())
+        .ok_or_else(refused)?;
     let home = discoverer::data_dir(&[])
         .filter(|p| p.is_absolute())
         .ok_or_else(refused)?
@@ -157,6 +161,7 @@ pub(super) fn spawn(
     }
     let review = Review {
         config: HarnessConfig {
+            program,
             env: Vec::new(),
             ..config.clone()
         },

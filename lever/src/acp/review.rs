@@ -1,7 +1,8 @@
-use super::{AcpTransport, PendingRpc};
+use super::{AcpDialect, AcpTransport, PendingRpc};
 use crate::harness::{HarnessEvent, ReviewSession};
 use agent_client_protocol_schema::v1::{AGENT_METHOD_NAMES, ResumeSessionRequest, SessionId};
 use serde_json::Value;
+use std::collections::HashSet;
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::sync::mpsc;
@@ -22,6 +23,7 @@ pub(crate) struct AcpReview {
     mode: &'static str,
     prepare: Option<Prepare>,
     check: Option<Check>,
+    reads: HashSet<String>,
 }
 
 pub(super) fn failed(thread: &str, turn: u64) -> HarnessEvent {
@@ -50,7 +52,28 @@ impl AcpReview {
             mode,
             prepare: Some(prepare),
             check: None,
+            reads: HashSet::new(),
         })
+    }
+
+    pub(super) fn accept_read(&mut self, dialect: &dyn AcpDialect, update: &Value) -> bool {
+        let Some(id) = update["toolCallId"].as_str().filter(|id| !id.is_empty()) else {
+            return false;
+        };
+        if !dialect.review_read(update) {
+            return false;
+        }
+        let allowed = if update["sessionUpdate"] == "tool_call" {
+            update["kind"] == "read" && update["name"] == "read" && self.reads.insert(id.to_owned())
+        } else {
+            self.reads.contains(id)
+                && (update["kind"].is_null() || update["kind"] == "read")
+                && (update["name"].is_null() || update["name"] == "read")
+        };
+        if matches!(update["status"].as_str(), Some("completed" | "failed")) {
+            self.reads.remove(id);
+        }
+        allowed
     }
 
     pub(super) fn supported(&self, init: &Value) -> bool {
