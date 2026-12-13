@@ -856,11 +856,15 @@ of the following after reviewing the later edits.
 | Undo the theme change and keep the later Studio Mode setting | `crowbar theme undo 34 --overlap keep --expected-revision 36` |
 | Undo both changes from revision 34 | `crowbar theme undo 34 --overlap replace --expected-revision 36` |
 
-Both choices preserve the motion preference. When Undo combines a built-in
+Both choices preserve the motion preference. A new save after review
+invalidates either command. Read history again before deciding.
+
+If you change the theme and keep the same picture, you can still undo
+an earlier wallpaper change on its own. When Undo combines a built-in
 theme and wallpaper from different edits, `wallpaper next` advances from
-the picture on display. A new save after review invalidates either
-command. Read history again before deciding. To restore an entire
-retained appearance, use a command such as
+the picture on display.
+
+To restore an entire retained appearance, use a command such as
 `crowbar appearance restore 28 --expected-revision 36` while 28 is
 retained and 36 is still current. Restore verifies the original pixels
 even if their catalog entry has gone away. Missing or damaged pixels

@@ -330,6 +330,47 @@ fn missing_or_damaged_old_pictures_block_their_restore_and_undo_without_blocking
 }
 
 #[test]
+fn a_theme_edit_keeping_the_same_picture_does_not_overlap_a_wallpaper_change() {
+    let root = tempfile::tempdir().unwrap();
+    let catalog = store(&root);
+    let mut writer = catalog.lock_appearance().unwrap();
+    let picture = |i| Origin::Bundled.encode(1, 1, [i; 16], &[i; 4]).unwrap();
+    let (active, prefs) = catalog
+        .prepare_selection("nord", Some("signal-feather.png"), None, Some("01".repeat(16)))
+        .unwrap();
+    writer
+        .commit(&prefs, Some(active), WallpaperEdit::Replace(&picture(1)))
+        .unwrap();
+    writer.commit_background("quiet-signal.png", &picture(2)).unwrap();
+    let mut light = writer.current().preferences();
+    light.theme = crowbar_theme::preferences::Theme::Light;
+    writer.commit_builtin(&light, WallpaperEdit::Keep).unwrap();
+    assert_eq!(
+        catalog.appearance_history().unwrap()[0].fields,
+        [AppearanceField::Theme]
+    );
+
+    let plan = writer.prepare_undo(2).unwrap();
+    assert!(plan.conflicts().is_empty());
+    assert_eq!(plan.fields(), [AppearanceField::Wallpaper]);
+    writer.apply_history(plan).unwrap();
+    assert_eq!(writer.current().theme_id(), "nullkeel-light");
+    assert_eq!(writer.current().wallpaper_bytes(&catalog).unwrap(), Some(picture(1)));
+    assert_eq!(writer.current().identity(&catalog).selected_background(), None);
+
+    let plan = writer.prepare_undo(1).unwrap();
+    assert_eq!(plan.conflicts(), [AppearanceField::Theme]);
+    assert_eq!(plan.fields(), [AppearanceField::Wallpaper]);
+    writer.apply_history(plan).unwrap();
+    assert_eq!(writer.current().theme_id(), "nullkeel-light");
+    assert_eq!(
+        writer.current().identity(&catalog).selected_background(),
+        Some("signal-feather.png")
+    );
+    assert!(writer.current().wallpaper_bytes(&catalog).unwrap().is_none());
+}
+
+#[test]
 fn undoing_a_theme_keeps_a_later_picture_without_attributing_it_to_a_different_design() {
     let root = tempfile::tempdir().unwrap();
     let first = store(&root);

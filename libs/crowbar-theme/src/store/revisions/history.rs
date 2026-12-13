@@ -181,24 +181,24 @@ impl Before {
 
     fn exclude_overlaps(&mut self, saved: &SavedAppearance, current: &SavedAppearance) -> Vec<AppearanceField> {
         let mut conflicts = Vec::new();
+        let later = Self::between(saved, current);
         let theme = self.design.is_some();
-        let changed_background = self.background.is_some() && saved.background != current.background;
-        if saved.design != current.design && theme {
+        if later.design.is_some() && theme {
             self.design = None;
             self.background = None;
             conflicts.push(AppearanceField::Theme);
         }
-        if self.artwork.is_some() && (saved.artwork != current.artwork || changed_background) {
+        if self.artwork.is_some() && later.artwork.is_some() {
             self.artwork = None;
             if !theme {
                 self.background = None;
             }
             conflicts.push(AppearanceField::Wallpaper);
         }
-        if saved.studio != current.studio && self.studio.take().is_some() {
+        if later.studio.is_some() && self.studio.take().is_some() {
             conflicts.push(AppearanceField::Studio);
         }
-        if saved.reduced_motion != current.reduced_motion && self.reduced_motion.take().is_some() {
+        if later.reduced_motion.is_some() && self.reduced_motion.take().is_some() {
             conflicts.push(AppearanceField::ReducedMotion);
         }
         conflicts
