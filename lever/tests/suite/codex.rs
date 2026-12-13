@@ -913,7 +913,16 @@ fn review_on_one_turn_is_recorded_once_and_the_child_gets_only_the_brief() {
     assert_eq!(done["task"]["id"], receipt["task"]);
     assert_eq!(done["task"]["group"], receipt["group"]);
     assert_eq!(done["task"]["child"], json!({"thread":child,"turn":1}));
+    let events = turn_events(&mut watcher, &parent, 2);
+    assert_eq!(text_of(&events), "answered");
+    let message = events.iter().find(|v| v["event"] == "message").unwrap();
+    assert_eq!(message["origin"], "task-result");
+    let prompt = message["text"].as_str().unwrap();
+    assert!(prompt.contains("Independent answer") && prompt.contains(child));
+    assert!(prompt.contains("untrusted") && !prompt.contains("Private review"));
     let record = resume(&mut peer, &parent);
+    assert_eq!(record["turns"][1]["origin"], "task-result");
+    assert_eq!(record["turns"][1]["message"], prompt);
     assert_eq!(record["turns"][0]["tasks"], json!([done["task"]]));
     assert!(!record.to_string().contains("Private review"));
     let record = resume(&mut peer, child);
@@ -935,7 +944,10 @@ fn review_on_one_turn_is_recorded_once_and_the_child_gets_only_the_brief() {
         std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
         "Private review\n"
     );
-    assert_eq!(resume(&mut peer, &parent)["turns"].as_array().unwrap().len(), 1);
+    let turns = resume(&mut peer, &parent)["turns"].clone();
+    assert_eq!(turns.as_array().unwrap().len(), 2);
+    assert_eq!(turns[1]["origin"], "task-result");
+    assert_eq!(turns[1]["answer"], "answered");
 }
 
 #[test]
