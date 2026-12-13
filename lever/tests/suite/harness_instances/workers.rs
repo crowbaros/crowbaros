@@ -655,7 +655,7 @@ fn antigravity_keeps_a_report_written_between_launch_and_lookup() {
     assert_eq!(lever.wait().code(), Some(0));
 }
 
-fn check_swarm_bridge(dir: &TempDir) {
+fn check_swarm_bridge(dir: &TempDir, live: bool) {
     let frames = rpc_sent(&dir.0.join("stub.log"));
     let server = frames
         .iter()
@@ -676,6 +676,19 @@ fn check_swarm_bridge(dir: &TempDir) {
     assert!(!env.iter().any(|v| v["name"] == "CROWBAR_MCP_META_SESSION_KEY"));
     let list = ask_lever(&mut bridge, json!({"op":"mcp-list-tools","auth":auth}));
     let tools = list["tools"].as_array().unwrap();
+    let waits = ask_lever(
+        &mut bridge,
+        json!({
+            "op":"mcp-call", "auth":auth, "session":token, "tool":"list_waits", "arguments":{}
+        }),
+    );
+    assert_eq!(waits["ok"], live);
+    if live {
+        assert_eq!(
+            serde_json::from_str::<Value>(waits["text"].as_str().unwrap()).unwrap(),
+            json!({"waits":[]})
+        );
+    }
     for (tool, args) in [
         ("review_targets", json!({})),
         (
@@ -729,7 +742,7 @@ fn antigravity_keeps_delegation_closed_for_the_coordinator_and_new_and_returning
     let (mut lever, mut peer, thread) = start(&dir, &setup);
     let question = read_until(&mut peer, |v| v["event"] == "request");
     assert!(question["subagent"].is_string());
-    check_swarm_bridge(&dir);
+    check_swarm_bridge(&dir, true);
     let report = json!({"agent":"oak","seq":1,"text":"Oak checked."});
     write_atomic(&board, format!("{report}\n").as_bytes());
     let answered = ask_lever(
@@ -752,7 +765,7 @@ fn antigravity_keeps_delegation_closed_for_the_coordinator_and_new_and_returning
     assert_eq!(request["turn"], turn);
     assert_eq!(request["title"], "Worker from an earlier turn · Print a word");
     assert!(request["subagent"].is_null());
-    check_swarm_bridge(&dir);
+    check_swarm_bridge(&dir, true);
     assert_eq!(
         ask_lever(&mut peer, json!({"op":"stop","thread":thread}))["reply"],
         "ok"
@@ -766,9 +779,10 @@ fn antigravity_keeps_delegation_closed_for_the_coordinator_and_new_and_returning
         json!({"op":"answer","thread":thread,"request":request["request"],"answer":"once"}),
     );
     assert_eq!(late["code"], "no-request");
-    check_swarm_bridge(&dir);
+    check_swarm_bridge(&dir, false);
     let saved = resume(&mut peer, &thread);
     assert_eq!(saved["turns"][0], first);
+    assert!(saved["turns"][1]["subagents"].as_array().is_none_or(Vec::is_empty));
     let requests = saved["turns"][1]["requests"].as_array().unwrap();
     assert_eq!(requests.len(), 1);
     assert_eq!(requests[0]["request"], request["request"]);

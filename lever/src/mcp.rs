@@ -1308,28 +1308,32 @@ mod tests {
             .iter()
             .find(|(name, _)| name == ENV_MCP_META_SESSION_KEY)
             .map(|(_, value)| value.as_str());
-        let input = [
+        let metadata = [
             json!({"antigravity.google/conversation_id":"main","antigravity.google/root_conversation_id":"main"}),
             json!({"antigravity.google/conversation_id":"worker","antigravity.google/root_conversation_id":"main"}),
             json!({"antigravity.google/root_conversation_id":"main","sessionId":"main","session_id":"worker"}),
-        ]
-        .into_iter()
-        .map(|meta| {
-            json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"delegate","_meta":meta}}).to_string()
-                + "\n"
-        })
-        .collect::<String>();
-        let mut seen = Vec::new();
-        serve_stdio_with_tools(input.as_bytes(), Vec::new(), key, Vec::new, |_, _, evidence| {
-            seen.push(evidence.map(str::to_owned));
-            ToolCallOutcome {
-                ok: false,
-                text: String::new(),
-                image: None,
-            }
-        })
-        .unwrap();
-        assert_eq!(seen, [None, None, None]);
+        ];
+        for tool in ["review_targets", "delegate", "task_result", "cancel_task"] {
+            let input = metadata
+                .iter()
+                .map(|meta| {
+                    json!({"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":tool,"_meta":meta}})
+                        .to_string()
+                        + "\n"
+                })
+                .collect::<String>();
+            let mut seen = Vec::new();
+            serve_stdio_with_tools(input.as_bytes(), Vec::new(), key, Vec::new, |_, _, evidence| {
+                seen.push(evidence.map(str::to_owned));
+                ToolCallOutcome {
+                    ok: false,
+                    text: String::new(),
+                    image: None,
+                }
+            })
+            .unwrap();
+            assert_eq!(seen, [None, None, None], "{tool}");
+        }
     }
 
     #[test]
