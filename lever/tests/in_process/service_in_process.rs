@@ -15790,3 +15790,182 @@ fn a_model_a_new_thread_gave_way_from_is_still_the_persons_pick() {
         );
     }
 }
+
+fn assigned_turn(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
+    let mut caps = full_capabilities();
+    caps.supports_steering = false;
+    let (mut svc, handle, mut log, db_path) = build_service(dir, caps, None);
+    let thread = svc
+        .handle_request(1, true, false, &json!({"op":"send","text":"Private brief"}), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    drive_init_and_session(&mut svc, &handle, &mut log, &thread, "s-review", "ask-first");
+    let db = rusqlite::Connection::open(db_path).unwrap();
+    db.execute_batch(
+        "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('parent','Plan','/tmp',1,1);
+         INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
+           VALUES ('parent',1,'Question','done',1,2);
+         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+           VALUES ('group','parent',1,'key','hash',3);",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
+           VALUES ('check','group',0,'fake','example','/tmp','read-only','working',3,?1,1)",
+        [&thread],
+    )
+    .unwrap();
+    (svc, handle, log, db, thread)
+}
+
+fn task_in_parent(svc: &mut Service, log: &mut Log) -> serde_json::Value {
+    let reply = svc
+        .handle_request(2, true, false, &json!({"op":"tasks","thread":"parent"}), log)
+        .reply
+        .unwrap();
+    assert_eq!(reply["tasks"].as_array().unwrap().len(), 1);
+    reply["tasks"][0].clone()
+}
+
+fn task_events(svc: &mut Service, log: &mut Log) -> Vec<serde_json::Value> {
+    svc.on_wake(log)
+        .broadcasts
+        .into_iter()
+        .filter(|b| b.message["event"] == "task")
+        .map(|b| {
+            assert_eq!(b.thread_id, "parent");
+            assert_eq!(b.message["thread"], "parent");
+            assert!(!b.message.to_string().contains("Private"));
+            b.message["task"].clone()
+        })
+        .collect()
+}
+
+#[test]
+fn task_outcomes_reach_the_parent_once_without_the_childs_text() {
+    for (outcome, state) in [
+        (TurnOutcome::Done, "done"),
+        (TurnOutcome::Failed("Private failure".into()), "failed"),
+        (TurnOutcome::Stopped, "stopped"),
+    ] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, _db, thread) = assigned_turn(&dir);
+        handle.push_events([
+            HarnessEvent::TextChunk {
+                thread_id: thread.clone(),
+                text: "Private answer".into(),
+            },
+            HarnessEvent::PromptFinished {
+                thread_id: thread.clone(),
+                turn: 1,
+                outcome,
+            },
+        ]);
+        svc.on_harness_readable(&mut log);
+        let events = task_events(&mut svc, &mut log);
+        let saved = task_in_parent(&mut svc, &mut log);
+        assert_eq!(saved["state"], state, "{saved}");
+        assert_eq!(saved["child"], json!({"thread":thread,"turn":1}));
+        assert!(saved["ended"].is_number());
+        assert_eq!(events, [saved.clone()]);
+        assert!(task_events(&mut svc, &mut log).is_empty());
+        if state == "failed" {
+            let sent = svc
+                .handle_request(
+                    1,
+                    true,
+                    false,
+                    &json!({"op":"send","thread":thread,"text":"Follow up"}),
+                    &mut log,
+                )
+                .reply
+                .unwrap();
+            assert_eq!(sent["turn"], 2, "{sent}");
+            finish_turn(&mut svc, &handle, &mut log, &thread, 2);
+            assert!(task_events(&mut svc, &mut log).is_empty());
+            assert_eq!(task_in_parent(&mut svc, &mut log), saved);
+        }
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
+fn task_completion_waits_for_both_saved_endings_before_draining_the_queue() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, thread) = assigned_turn(&dir);
+    let queued = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","thread":thread,"text":"Follow up"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let _ = handle.take_calls();
+    db.execute_batch(
+        "CREATE TRIGGER deny_turn BEFORE UPDATE OF state ON turns BEGIN SELECT RAISE(ABORT, 'full'); END;
+                      CREATE TRIGGER deny_task BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT, 'full'); END;",
+    )
+    .unwrap();
+    finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+    for trigger in ["deny_turn", "deny_task"] {
+        assert!(task_events(&mut svc, &mut log).is_empty());
+        assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "working");
+        assert!(
+            !handle
+                .take_calls()
+                .iter()
+                .any(|c| matches!(c, RecordedCall::SendPrompt { turn: 2, .. }))
+        );
+        assert!((1..=250).contains(&svc.poll_timeout_ms()));
+        db.execute_batch(&format!("DROP TRIGGER {trigger};")).unwrap();
+    }
+    let events = task_events(&mut svc, &mut log);
+    let saved = task_in_parent(&mut svc, &mut log);
+    assert_eq!(saved["state"], "done");
+    assert_eq!(events, [saved]);
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { turn: 2, .. }))
+    );
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn task_completion_waits_for_a_native_helper_and_its_saved_ending() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, thread) = assigned_turn(&dir);
+    let row = |state: &str| HarnessEvent::SubagentUpdated {
+        thread_id: thread.clone(),
+        harness_subagent_id: "worker".into(),
+        title: Some("Checker".into()),
+        state: Some(state.into()),
+        error: None,
+        from_launcher: state == "working",
+    };
+    handle.push_event(row("working"));
+    svc.on_harness_readable(&mut log);
+    finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "working");
+    db.execute_batch("CREATE TRIGGER deny_helper BEFORE UPDATE ON subagents BEGIN SELECT RAISE(ABORT, 'full'); END;")
+        .unwrap();
+    handle.push_event(row("done"));
+    svc.on_harness_readable(&mut log);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    db.execute_batch("DROP TRIGGER deny_helper;").unwrap();
+    let events = task_events(&mut svc, &mut log);
+    let saved = task_in_parent(&mut svc, &mut log);
+    assert_eq!(saved["state"], "done");
+    assert_eq!(events, [saved]);
+    svc.shutdown(&mut log).unwrap();
+}
