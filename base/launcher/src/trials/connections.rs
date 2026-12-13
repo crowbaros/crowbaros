@@ -32,31 +32,80 @@ fn pair() -> (UnixStream, UnixStream) {
     (client, server)
 }
 
+fn servers(home: &Path) -> (Arc<PersonServer>, Arc<ShellServer>) {
+    let account = Account {
+        name: "alex".into(),
+        uid: crate::sys::uid(),
+        gid: 0,
+        dir: home.into(),
+        shell: "/bin/sh".into(),
+    };
+    let writes = Arc::new(WriteLocks::default());
+    let shell = Arc::new(ShellServer {
+        person: account.clone(),
+        shell_uid: account.uid,
+        backlight_root: home.into(),
+        picker_busy: AtomicBool::new(false),
+        appearance_watch: InFlight::new(1),
+        writes: Arc::clone(&writes),
+        in_flight: InFlight::new(16),
+    });
+    let person = Arc::new(PersonServer {
+        person: account,
+        writes,
+        in_flight: InFlight::new(16),
+    });
+    (person, shell)
+}
+
+#[test]
+#[ignore = "peer for the saved appearance journey"]
+fn appearance_journey_launcher() {
+    use std::{io::Write, os::unix::net::UnixListener};
+    let (home, mut driver) = crowbar_theme::saved_appearance_fixtures::journey_account().unwrap();
+    let (person, shell) = servers(&home);
+    let clients = UnixListener::bind("person").unwrap();
+    let desktop = UnixListener::bind("shell").unwrap();
+    crate::person_state::recover_applications(&person.person);
+    std::thread::spawn(move || {
+        let slots = person.in_flight.clone();
+        crate::serve_bounded(&clients, &slots, "test-person", move |connection| {
+            person.serve_person_connection(connection, &mut crate::tests::FakeRunner::new());
+        });
+    });
+    writeln!(driver, "ready").unwrap();
+    let slots = shell.in_flight.clone();
+    crate::serve_bounded(&desktop, &slots, "test-shell", move |connection| {
+        shell.serve_shell_connection(
+            connection,
+            Path::new("/no-picker"),
+            &mut crate::tests::FakeRunner::new(),
+        );
+    });
+}
+
+#[test]
+#[ignore = "peer for the saved appearance journey"]
+fn appearance_journey_editor() {
+    use std::io::{Read, Write};
+    let (_, mut driver) = crowbar_theme::saved_appearance_fixtures::journey_account().unwrap();
+    let owner = appearance::connected_trial(
+        &AppearancePaths::for_user().unwrap(),
+        &appearance::ThemePreviewArgs {
+            id: "nullkeel-light".into(),
+            background: None,
+        },
+    )
+    .unwrap();
+    writeln!(driver, "ready").unwrap();
+    driver.read_exact(&mut [0]).unwrap();
+    drop(owner);
+}
+
 impl Desktop {
     fn new() -> Self {
         let home = Home::new();
-        let account = Account {
-            name: "alex".into(),
-            uid: crate::sys::uid(),
-            gid: 0,
-            dir: home.path().into(),
-            shell: "/bin/sh".into(),
-        };
-        let writes = Arc::new(WriteLocks::default());
-        let shell = Arc::new(ShellServer {
-            person: account.clone(),
-            shell_uid: account.uid,
-            backlight_root: home.path().into(),
-            picker_busy: AtomicBool::new(false),
-            appearance_watch: InFlight::new(1),
-            writes: Arc::clone(&writes),
-            in_flight: InFlight::new(16),
-        });
-        let person = Arc::new(PersonServer {
-            person: account,
-            writes,
-            in_flight: InFlight::new(16),
-        });
+        let (person, shell) = servers(home.path());
         let mut paths = Vec::new();
         for (name, red) in [("east.png", 35), ("west.png", 170)] {
             let path = home.path().join(name);

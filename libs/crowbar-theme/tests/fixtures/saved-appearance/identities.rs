@@ -228,3 +228,21 @@ pub fn expect_selection(store: &ThemeStore, id: &str, background: Option<&str>) 
     lock.project_app_files().check_writes()?;
     Ok(active)
 }
+
+/// Join the private account and synchronization socket created by journey.py.
+pub fn journey_account() -> io::Result<(std::path::PathBuf, std::os::unix::net::UnixStream)> {
+    let root = std::env::current_dir()?;
+    let home = root.join("home");
+    let store = ThemeStore::for_user().map_err(io::Error::other)?;
+    if std::env::var_os("HOME").as_deref() != Some(home.as_os_str())
+        || store.config_dir() != home.join(".config/crowbaros")
+        || store.uses_account_config()
+    {
+        return Err(io::Error::other("Run the appearance journey in its temporary account."));
+    }
+    let socket = std::os::unix::net::UnixStream::connect(root.join("driver"))?;
+    let timeout = Some(std::time::Duration::from_secs(60));
+    socket.set_read_timeout(timeout)?;
+    socket.set_write_timeout(timeout)?;
+    Ok((home, socket))
+}

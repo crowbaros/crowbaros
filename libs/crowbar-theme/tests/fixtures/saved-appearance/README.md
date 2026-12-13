@@ -40,3 +40,50 @@ in `selected_background`.
 independent accounts while excluding paths and random picture revisions.
 `normalize_revision` checks the returned revision against the saved
 header before replacing it with a fixed value for comparison.
+
+## One account through the desktop
+
+Run the [foundation journey](../../../../../docs/appearance/roadmap.md#1-foundation)
+from the repository root on a Linux development host with the
+[interface build dependencies](../../../../../.github/workflows/ci.yml).
+Use a normal user account and Python 3 with assertions enabled.
+
+```sh
+python3 third_party/gpui/packaging/prepare-gpui.py
+python3 libs/crowbar-theme/tests/fixtures/saved-appearance/journey.py
+```
+
+[The driver](journey.py) gets the programs and test executables from
+Cargo's JSON output. It starts the participants in a private directory
+with a temporary home and sockets. Five test functions marked
+`appearance_journey_*` need this driver. Ordinary Settings tests also
+exercise the selection, failed save, motion, Studio Mode and stale draft
+without the driver.
+
+1. Theme Studio extracts Harbor from a generated image and saves it
+   with a second image. A file size limit on one command interrupts the
+   first save during staging. History stays empty. The launcher and shell
+   read the defaults.
+2. Studio Settings selects the second picture by keyboard. A writer
+   holding the lock prevents Save. The draft survives. After retry,
+   the person changes only reduced motion and turns Studio Mode on and
+   off. At each revision, compare Settings, the shell's transferred
+   pixels, the frame command sent to a test peer, a newly opened Viewer,
+   the terminal query and the generated Foot and Ghostty colors.
+3. Preview Light and cancel. Repeat with a connected editor killed
+   during Preview. Check the desktop revision, saved history, file
+   contents, permissions and modification times.
+4. Refuse a missing design. Apply Nord from the command line while
+   Settings has a different draft. Saving the stale draft must fail.
+   Discover the actions with `crowbar describe` and use the Agent's
+   `--json --input -` convention to read Nord and undo its revision.
+5. Remove a managed palette to simulate incomplete application updates.
+   Restart the launcher and shell peers. Check the repaired palette,
+   Harbor's second picture and the motion choice. Stop both peers and
+   run recovery from the terminal.
+
+The check uses GPUI test windows, the launcher's request handlers and
+a synthetic Agent thread hint. A live conversation, a real Fulcrum
+frame, physical shortcuts, screen lock, terminal rendering and visual
+continuity across outputs still need separate observation. Run the
+[graphical lab](../../../../../lab/void/README.md) only when requested.

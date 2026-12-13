@@ -840,3 +840,58 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     cx.run_until_parked();
     assert_eq!(model.read_with(cx, |m, _| m.preferences.clone()), dark.preferences);
 }
+
+#[test]
+#[ignore = "peer for the saved appearance journey"]
+fn appearance_journey_shell() {
+    use crate::compositor::{
+        Adapter, Compositor,
+        test_support::{exchange_versions, framed, read_frame},
+    };
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let (_, mut driver) = crowbar_theme::saved_appearance_fixtures::journey_account().unwrap();
+    let (ours, mut peer) = UnixStream::pair().unwrap();
+    let (frames, delivered) = mpsc::channel();
+    std::thread::spawn(move || {
+        exchange_versions(&mut peer);
+        loop {
+            let message = read_frame(&mut peer);
+            frames
+                .send(serde_json::from_str::<serde_json::Value>(&message).unwrap())
+                .unwrap();
+            peer.write_all(&framed(r#"{"reply":"ok"}"#)).unwrap();
+        }
+    });
+    let compositor = Compositor::new(ours, None).unwrap();
+    let launcher = LauncherClient::with_socket(std::env::current_dir().unwrap().join("shell"));
+    let watcher = watch(launcher, move |colors| compositor.set_theme(colors))
+        .unwrap()
+        .unwrap();
+    watcher.locks.set(false);
+    let mut last = None;
+    while let Ok(update) = watcher.updates.recv_blocking() {
+        let state = update.saved;
+        let active = state.catalog.active;
+        if last.as_ref() != Some(&active.colors) {
+            let colors = &active.colors;
+            assert_eq!(
+                delivered.recv_timeout(TIMEOUT).unwrap(),
+                json!({
+                    "op": "set_theme", "focused": crowbar_theme::hex(colors.focus),
+                    "unfocused": crowbar_theme::hex(colors.line), "background": crowbar_theme::hex(colors.canvas)
+                })
+            );
+            last = Some(colors.clone());
+        }
+        assert_eq!(state.wallpaper.as_ref(), update.image.as_ref().map(|image| &image.info));
+        let pixels = update
+            .image
+            .map(|image| format!("{:x}", Sha256::digest(image.image.as_bytes(0).unwrap())));
+        let report = json!({
+            "revision": state.revision, "trial": state.trial_sequence.is_some(),
+            "motion": state.preferences.reduced_motion, "active": active, "pixels": pixels,
+        });
+        writeln!(driver, "{report}").unwrap();
+    }
+}

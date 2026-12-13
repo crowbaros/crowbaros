@@ -66,8 +66,9 @@ in a terminal. You get Nullkeel Dark with Signal Feather. Reduced motion,
 personal designs and history stay with the account. Appearance rules
 are paused.
 
-The [first acceptance journey](roadmap.md#1-foundation)
-ties these changes together. The rest of these pages describe the target.
+The [headless foundation check](../../libs/crowbar-theme/tests/fixtures/saved-appearance/README.md#one-account-through-the-desktop)
+follows the [first acceptance journey](roadmap.md#1-foundation) from
+Theme Studio through a desktop restart. The rest of these pages describe the target.
 Proposed commands, manifest fields and shortcuts need implementation before use.
 
 ## Boundaries
