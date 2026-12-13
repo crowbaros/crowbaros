@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceRevision, AppearanceState, Theme, Wallpaper, appearance};
+use super::{AppearanceRevision, AppearanceState, Palette, Theme, Wallpaper, appearance};
 use crowbar_theme::Theme as Design;
 
 #[derive(Clone)]
@@ -33,6 +33,14 @@ pub(super) fn ordered(mut catalog: Vec<Design>) -> Vec<Design> {
 }
 
 impl AppearanceState {
+    pub(super) fn swatch_palette(&self, theme: &Design) -> Palette {
+        if self.displayed().studio {
+            Palette::studio_neutral()
+        } else {
+            Palette::from_theme(theme)
+        }
+    }
+
     pub(super) fn latest_revision(&self) -> Option<&AppearanceRevision> {
         self.external.as_ref().or(self.revision.as_ref())
     }
@@ -56,15 +64,19 @@ impl AppearanceState {
             return draft.background.as_deref();
         }
         let design = self.chosen_design()?;
-        if preset(design).is_some() && (self.targets_theme() || self.selection.wallpaper) {
-            return Wallpaper::ALL
-                .into_iter()
-                .find(|wallpaper| self.wallpaper_selected(*wallpaper))
-                .map(Wallpaper::background_filename);
-        }
-        self.latest_revision()?
-            .selected_background()
-            .filter(|name| design.backgrounds.iter().any(|bg| bg == name))
+        let latest = self.latest_revision()?;
+        let name =
+            if preset(design).is_some() && (self.selection.wallpaper || latest.choice().wallpaper_info().is_none()) {
+                Wallpaper::ALL
+                    .into_iter()
+                    .find(|wallpaper| self.wallpaper_selected(*wallpaper))?
+                    .background_filename()
+            } else if latest.choice().matches_theme(design) {
+                latest.selected_background()?
+            } else {
+                return None;
+            };
+        design.backgrounds.iter().any(|bg| bg == name).then_some(name)
     }
 
     pub(super) fn choose_design(&mut self, index: usize) -> bool {

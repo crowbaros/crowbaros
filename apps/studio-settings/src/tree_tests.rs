@@ -664,6 +664,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn equally_named_designs_distinguish_the_saved_choice_and_the_preview(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let mut design = crowbar_theme::builtin::nullkeel_dark();
+        design.colors = crowbar_theme::builtin::nord().colors;
+        let folder = store.user_themes_dir().join(&design.id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("theme.json"), serde_json::to_vec(&design).unwrap()).unwrap();
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        let builtin = "Nullkeel Dark (Built-in · nullkeel-dark)";
+        let personal = "Nullkeel Dark (Personal · nullkeel-dark)";
+        focused_radio(cx, &format!("Theme: {builtin}"));
+        click_control(cx, Role::RadioButton, &format!("Theme: {personal}"));
+        focused_radio(cx, &format!("Theme: {personal}"));
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Status, &format!("Active theme: {builtin}"))
+                .is_some()
+        );
+        click_control(cx, Role::Button, "Save changes");
+        assert!(store.display_appearance().unwrap().personal_theme());
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Status, &format!("Active theme: {personal}"))
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
     fn opening_and_reloading_studio_mode_return_before_catalog_resolution(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);

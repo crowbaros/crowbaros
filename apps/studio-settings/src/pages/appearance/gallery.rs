@@ -160,6 +160,36 @@ impl Gallery {
     }
 }
 
+fn origin(design: &Design) -> &'static str {
+    if !design.builtin {
+        "Personal"
+    } else if design.root_dir.is_some() {
+        "Installed"
+    } else {
+        "Built-in"
+    }
+}
+
+impl AppearanceState {
+    fn design_name(&self, design: &Design) -> String {
+        if self
+            .catalog
+            .iter()
+            .any(|entry| entry.name == design.name && entry != design)
+        {
+            format!("{} ({} · {})", design.name, origin(design), design.id)
+        } else {
+            design.name.clone()
+        }
+    }
+
+    fn saved_name(&self) -> String {
+        self.latest_revision()
+            .and_then(|rev| self.catalog.iter().find(|entry| rev.choice().matches_theme(entry)))
+            .map_or_else(|| self.live_theme.name.clone(), |entry| self.design_name(entry))
+    }
+}
+
 impl AppearancePage {
     pub(crate) fn prepare_gallery(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
         let gallery = &mut self.gallery;
@@ -397,17 +427,13 @@ impl AppearancePage {
     fn design_card(&self, index: usize, p: Palette, window: &Window, cx: &Context<Settings>) -> Stateful<Div> {
         let theme = &self.state.catalog[index];
         let selected = self.gallery.themes.selected == Some(index);
-        let origin = if theme.builtin { "Installed" } else { "Personal" };
-        let colors = Palette::from_theme(theme);
-        let name = if self
-            .state
-            .catalog
-            .iter()
-            .any(|entry| entry.name == theme.name && entry != theme)
-        {
-            format!("{} ({origin} · {})", theme.name, theme.id)
+        let origin = origin(theme);
+        let colors = self.state.swatch_palette(theme);
+        let name = self.state.design_name(theme);
+        let subtitle = if name != theme.name {
+            format!("{origin} · {}", theme.id)
         } else {
-            theme.name.clone()
+            format!("{origin} · {}", super::Theme::from(theme.appearance).label())
         };
         self.radio(Row::Theme, index, p, window, cx)
             .aria_label(format!("Theme: {name}"))
@@ -453,9 +479,9 @@ impl AppearancePage {
                             .text_size(px(11.))
                             .text_color(rgb(if selected { p.focus } else { p.muted }))
                             .child(if selected {
-                                "Selected".to_owned()
+                                format!("Selected · {origin}")
                             } else {
-                                format!("{origin} · {}", super::Theme::from(theme.appearance).label())
+                                subtitle
                             }),
                     ),
             )
@@ -553,12 +579,13 @@ impl AppearancePage {
 
     pub(super) fn gallery(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let state = &self.state;
-        let active = &state.live_theme.name;
-        let chosen = state.chosen_design().map_or(active, |theme| &theme.name);
+        let active = state.saved_name();
         let title = if state.read == super::ReadState::Loading {
-            "Appearance"
+            "Appearance".to_owned()
         } else {
-            chosen.as_str()
+            state
+                .chosen_design()
+                .map_or_else(|| active.clone(), |theme| state.design_name(theme))
         };
         let status = if state.load_error {
             "Saved appearance unavailable".to_owned()
@@ -597,7 +624,7 @@ impl AppearancePage {
                             .truncate()
                             .text_size(px(24.))
                             .font_weight(FontWeight::BOLD)
-                            .child(title.to_owned()),
+                            .child(title),
                     )
                     .child(
                         div()

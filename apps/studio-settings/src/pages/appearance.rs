@@ -176,10 +176,8 @@ impl AppearanceState {
     }
 
     pub(crate) fn active_palette(&self) -> Palette {
-        if let Some(draft) = &self.catalog_draft
-            && !self.displayed().studio
-        {
-            return Palette::from_theme(&draft.theme);
+        if let Some(draft) = &self.catalog_draft {
+            return self.swatch_palette(&draft.theme);
         }
         self.live_theme
             .resolve(self.previewing.then_some(&self.displayed()), self.targets_theme())
@@ -912,6 +910,39 @@ mod tests {
     }
 
     #[test]
+    fn selecting_another_preset_does_not_claim_the_previous_designs_held_pixels() {
+        let fx = TempAppearance::new("held-pixels");
+        appearance::apply_theme(&fx.paths, "nullkeel-dark", Some("nightwatch.png")).unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        assert_eq!(state.selected_picture(), None);
+        save_and_reload(&mut state);
+        assert_eq!(state.selected_picture(), None);
+        assert!(state.choose_picture(2, None));
+        assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+        save_and_reload(&mut state);
+        assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+    }
+
+    #[test]
+    fn the_explicit_builtin_wallpaper_stays_selected_after_saving_beside_an_override() {
+        let fx = TempAppearance::new("override-wallpaper");
+        let store = fx.paths.theme_store();
+        let personal = Theme::Light.builtin();
+        let folder = store.user_themes_dir().join(&personal.id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("theme.json"), serde_json::to_vec(&personal).unwrap()).unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        assert!(state.choose_picture(3, None));
+        assert_eq!(state.selected_picture(), Some("quiet-signal.png"));
+        save_and_reload(&mut state);
+        assert!(!state.latest_revision().unwrap().choice().personal_theme());
+        assert_eq!(state.selected_picture(), Some("quiet-signal.png"));
+    }
+
+    #[test]
     fn a_builtin_catalog_picture_is_selected_only_while_its_pixels_match() {
         let fx = TempAppearance::new("catalog-highlight");
         appearance::apply_theme(&fx.paths, "nullkeel-dark", Some("nightwatch.png")).unwrap();
@@ -1362,6 +1393,14 @@ mod tests {
         assert!(state.toggle_reduced_motion());
         assert_eq!(state.selected_picture(), Some("harbor-west.png"));
         assert_eq!(state.active_palette(), Palette::studio_neutral());
+        for design in &state.catalog {
+            assert_eq!(
+                state.swatch_palette(design),
+                Palette::studio_neutral(),
+                "{}",
+                design.name
+            );
+        }
         assert_eq!(state.chosen_design().unwrap().name, "Harbor");
         assert_eq!(state.live_theme.name, "Nullkeel Dark");
         assert!(!store.appearance_directory().exists());
@@ -1380,6 +1419,7 @@ mod tests {
         let pixels = store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap();
         assert!(state.toggle_studio());
         assert_eq!(state.active_palette(), Palette::from_theme(&harbor));
+        assert_eq!(state.swatch_palette(&harbor), Palette::from_theme(&harbor));
         save_and_reload(&mut state);
         assert_eq!(
             store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap(),
