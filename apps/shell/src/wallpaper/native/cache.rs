@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::Target;
+use crowbar_theme::procedural::RENDER_VERSION;
 use rustix::fs::{AtFlags, FileType, Mode, OFlags, openat, renameat, statat, unlinkat};
 use sha2::{Digest, Sha256};
 use std::{
@@ -14,7 +15,7 @@ use std::{
 #[cfg(test)]
 mod tests;
 
-const VERSION: &[u8] = b"crowbar-original-rgba-v1";
+const FORMAT: &[u8] = b"crowbar-original-rgba-v1";
 const SLOTS: [&str; 4] = ["0.rgba", "1.rgba", "2.rgba", "3.rgba"];
 const TEMP: &str = "drawing.tmp";
 const CHUNK: usize = 256 * 1024;
@@ -32,9 +33,10 @@ pub(super) fn location() -> Option<PathBuf> {
         .map(|base| base.join("crowbaros-shell/originals"))
 }
 
-fn key(target: &Target) -> [u8; 32] {
+fn key(target: &Target, renderer: u32) -> [u8; 32] {
     Sha256::new()
-        .chain_update(VERSION)
+        .chain_update(FORMAT)
+        .chain_update(renderer.to_le_bytes())
         .chain_update([0])
         .chain_update(target.family.as_bytes())
         .chain_update([0])
@@ -55,7 +57,7 @@ pub(super) fn pixels(
     if cancelled() {
         return None;
     }
-    let id = key(target);
+    let id = key(target, RENDER_VERSION);
     let cache = root.and_then(Cache::open);
     if let Some(bytes) = cache.as_ref().and_then(|c| c.load(&id, target.bytes(), cancelled)) {
         return (!cancelled()).then_some(bytes);
@@ -130,26 +132,31 @@ impl Cache {
         (expected == <[u8; 32]>::from(hash.finalize()) && file.read(&mut [0]).ok()? == 0).then_some(bytes)
     }
 
-    fn save(&self, id: &[u8; 32], bytes: &[u8], cancelled: &dyn Fn() -> bool) {
-        if self.0.try_lock().is_err() {
-            return;
-        }
+    fn slot(&self, id: &[u8; 32]) -> &'static str {
+        let mut empty = None;
         let mut oldest = None;
         let mut slot = SLOTS[0];
         for name in SLOTS {
             let Some((key, _, modified)) = self.entry(name) else {
-                slot = name;
-                break;
+                empty.get_or_insert(name);
+                continue;
             };
             if &key == id {
-                slot = name;
-                break;
+                return name;
             }
             if oldest.is_none_or(|time| modified < time) {
                 slot = name;
                 oldest = Some(modified);
             }
         }
+        empty.unwrap_or(slot)
+    }
+
+    fn save(&self, id: &[u8; 32], bytes: &[u8], cancelled: &dyn Fn() -> bool) {
+        if self.0.try_lock().is_err() {
+            return;
+        }
+        let slot = self.slot(id);
         let _ = unlinkat(&self.0, TEMP, AtFlags::empty());
         if self.write(slot, id, bytes, cancelled).is_err() {
             let _ = unlinkat(&self.0, TEMP, AtFlags::empty());

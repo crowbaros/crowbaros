@@ -437,6 +437,15 @@ bounded pixels for the same revision. It keeps personal paths out of both
 replies. The [reader fixtures](../libs/crowbar-theme/tests/fixtures/saved-appearance/README.md)
 hold the action library, theme store, launcher and shell to that contract.
 
+For [original wallpapers](appearance/architecture.md#wallpaper-on-each-display)
+the launcher reports the family supplying the active catalog entry.
+On a bundled pixel transfer it decodes only the matching installed system
+artwork to verify the picture. The shell requires both answers to agree
+before it draws or reuses a native frame. The built-in painters belong to
+`crowbar-theme`. The shell owns the bounded worker and cache. Its
+[GPUI wallpaper layers](../third_party/gpui/patches/README.md#layer-pixels)
+keep the display's physical pixels and Wayland's logical destination.
+
 ## The crates and their layers
 
 CrowbarOS organizes its Rust crates into two Cargo workspaces:

@@ -83,6 +83,8 @@ If dimensions and bytes agree, the optional `original` field names the
 theme, family and file. Missing or overridden originals still get the
 bounded picture. The shell can [draw that study locally](../../apps/shell/README.md#native-wallpapers)
 without a decoder or personal path. Header polling skips this comparison.
+The `themes` reply also reports `original_family` from the current catalog
+without decoding artwork. A same-ID override clears that field.
 
 `launcher_entries` gives the shell the person's launcher entries and the
 icons launcher entries name.

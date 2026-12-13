@@ -18,6 +18,9 @@ mod tests;
 
 const ASPECT: f32 = 16.0 / 9.0;
 
+/// Bump when a painter changes the pixels of an existing study at any size.
+pub const RENDER_VERSION: u32 = 1;
+
 /// Maximum width or height of one render, in physical pixels.
 pub const MAX_EDGE: u32 = 16_384;
 /// Maximum pixel count of one render, including the visible crop only.

@@ -58,6 +58,35 @@ fn a_second_session_reuses_exact_pixels_only_for_the_same_art_and_geometry() {
 }
 
 #[test]
+fn a_frame_from_an_older_renderer_is_a_cache_miss() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = &tmp.path().join("cache");
+    let target = study();
+    let old = key(&target, RENDER_VERSION - 1);
+    Cache::open(dir)
+        .unwrap()
+        .save(&old, &vec![3; target.bytes()], &|| false);
+    assert!(warm(dir, &target).is_none());
+    let expected = paint(dir, &target, 12);
+    assert_eq!(warm(dir, &target), Some(expected));
+}
+
+#[test]
+fn repairing_a_bad_checksum_reuses_the_matching_slot_when_an_earlier_one_is_empty() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = &tmp.path().join("cache");
+    let target = study();
+    paint(dir, &target, 5);
+    fs::rename(dir.join(SLOTS[0]), dir.join(SLOTS[1])).unwrap();
+    let mut bad = fs::read(dir.join(SLOTS[1])).unwrap();
+    *bad.last_mut().unwrap() ^= 1;
+    fs::write(dir.join(SLOTS[1]), bad).unwrap();
+    let expected = paint(dir, &target, 7);
+    assert_eq!(warm(dir, &target), Some(expected));
+    assert_eq!(fs::read_dir(dir).unwrap().count(), 1);
+}
+
+#[test]
 fn damaged_entries_are_misses_and_replaced_without_ever_decoding_a_file() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = &tmp.path().join("cache");
@@ -143,7 +172,7 @@ fn a_busy_writer_and_a_cancelled_write_leave_the_previous_frame_available() {
     fs::write(dir.join(TEMP), b"interrupted").unwrap();
     let cache = Cache::open(dir).unwrap();
     let chunks = std::cell::Cell::new(0);
-    cache.save(&key(&next), &vec![7; next.bytes()], &|| {
+    cache.save(&key(&next, RENDER_VERSION), &vec![7; next.bytes()], &|| {
         chunks.set(chunks.get() + 1);
         chunks.get() > 1
     });

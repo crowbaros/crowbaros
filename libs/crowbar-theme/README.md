@@ -154,6 +154,10 @@ pixels. The limits are `procedural::MAX_EDGE` and `procedural::MAX_PIXELS`.
 They admit 3840 × 2160, 5120 × 2880, 5120 × 1440 and 7680 × 4320.
 The limits on saved wallpaper and decoded personal images stay separate.
 
+Increment [`procedural::RENDER_VERSION`](src/procedural/mod.rs) when the
+pixels of any existing study change. The shell includes this version in
+its cache key. A new family gets distinct keys through its own ID.
+
 Budget **384 MiB per active render** at the maximum size, including up
 to 128 MiB of returned bytes. This allows ten bytes per visible pixel
 for the output and working images together, plus 64 MiB for noise

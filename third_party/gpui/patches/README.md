@@ -241,6 +241,8 @@ and the scale. The window bounds and Wayland viewport destination keep
 their configured logical dimensions, including at fractional scale.
 
 The request needs layer shell, viewporter, fractional scaling, a version
-6 or newer surface and a size within the GPU's texture limit. Passing
+6 or newer surface and a size within the GPU's texture limit. On older
+surfaces or without fractional scaling, GPUI can set an integer buffer
+scale that requires the dimensions to be multiples of that scale. Passing
 `None` restores normal sizing. A false result tells the shell to keep the
 ordinary picture. Other windows retain their default sizing.

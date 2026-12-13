@@ -783,7 +783,7 @@ not established yet.
 Choose an original in the theme switcher with Studio Mode off. The
 launcher supplies the ordinary bounded picture and, for a verified
 system original, its theme ID, family and filename. The shell waits for
-the same theme, filename and revision in the active selection. A
+the same family, theme, filename and revision in the active selection. A
 [built-in painter](../../libs/crowbar-theme/README.md#procedural-wallpaper)
 then draws the centered crop at the display's physical dimensions.
 Personal pictures, local overrides, unmarked pixels and artwork with no
@@ -808,11 +808,11 @@ The [cache](src/wallpaper/native/cache.rs) lives in the shell account's
 `$XDG_CACHE_HOME/crowbaros-shell/originals` or
 `$HOME/.cache/crowbaros-shell/originals`. Its four slots each hold up to
 128 MiB plus a 32-byte key and a 32-byte checksum. A writer uses at most
-one more slot's worth of temporary space and replaces the oldest entry
-when full. The key covers the renderer version, family, filename and both
-physical dimensions. Bump `VERSION` when an existing painter's pixels
-change. Unreadable or corrupt entries are misses. A busy or unwritable
-cache still allows an uncached render.
+one more slot's worth of temporary space and replaces the earliest
+written entry when full. The key covers the cache format,
+`crowbar_theme::procedural::RENDER_VERSION`, family, filename and both
+physical dimensions. Unreadable or corrupt entries are misses. A busy
+or unwritable cache still allows an uncached render.
 
 Run `cargo test --locked --all-features -p crowbaros-shell wallpaper`
 for the worker, cache and wallpaper transfers. The GPUI tests under

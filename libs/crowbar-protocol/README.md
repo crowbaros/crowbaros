@@ -55,7 +55,8 @@ links none of what is here (`xtask` checks it,
   the theme library's types as parameters, since this crate names no other
   workspace crate but `crowbar-ipc`. An optional `OriginalArtwork` in
   `WallpaperData` names the theme ID, family and file of a verified system
-  picture. Readers can ignore it and use the same bounded pixels.
+  picture. The optional `Themes.original_family` identifies its current
+  catalog source. Readers can ignore both and use the same bounded pixels.
   Where the service passes a saved file's
   JSON through (`SavedPreferences`, `SavedDrawerPlace`, `SavedDockPins`), the
   reply holds it as a `serde_json::Value`. A reply type reads as leniently as

@@ -43,8 +43,10 @@ the target size alone. Reconnecting it creates a new layer.
 The launcher identifies an original only when the active theme resolves to
 the system collection and the bundled revision, selected file, dimensions
 and normalized pixels agree. It sends the theme ID, family and filename
-with the bounded picture. A personal override with the same name still
-gets the ordinary picture path. Theme packages contain data only.
+with the bounded picture. The catalog separately reports the family
+supplying the active artwork. A personal override removes that family
+even when the picture revision stays the same. Theme packages contain
+data only.
 
 The shell shows those pixels immediately. Its [worker](../../apps/shell/src/wallpaper/native.rs)
 draws [supported originals](../../libs/crowbar-theme/src/procedural/mod.rs)
