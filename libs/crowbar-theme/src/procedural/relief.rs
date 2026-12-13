@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::Frame;
+use super::{Frame, field::filled};
 
 #[derive(Clone, Copy, Default)]
 pub(super) struct Surface<M> {
@@ -13,9 +13,9 @@ pub(super) fn shade<M: Copy + Default>(
     mut sample: impl FnMut(usize, &mut [Surface<M>]) -> Option<()>,
     mut light: impl FnMut(usize, usize, M, f32, f32),
 ) -> Option<()> {
-    let mut above = vec![Surface::default(); frame.width];
-    let mut line = vec![Surface::default(); frame.width];
-    let mut below = vec![Surface::default(); frame.width];
+    let mut above = filled(frame.width, Surface::default())?;
+    let mut line = filled(frame.width, Surface::default())?;
+    let mut below = filled(frame.width, Surface::default())?;
     sample(0, &mut line)?;
     for row in 0..frame.height {
         frame.check()?;

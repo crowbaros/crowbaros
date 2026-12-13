@@ -63,7 +63,8 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
     let clouds = Noise::<250, 25>::new(frame, &mut rng)?;
     let fog = Noise::<280, 69>::new(frame, &mut rng)?;
     let wisps = Noise::<110, 22>::new(frame, &mut rng)?;
-    let mut ridges = Vec::with_capacity(RIDGES.len());
+    let mut ridges = Vec::new();
+    ridges.try_reserve_exact(RIDGES.len()).ok()?;
     for (peaks, ink) in RIDGES {
         ridges.push(Ridge {
             heights: profile(frame, &mut rng, peaks)?,

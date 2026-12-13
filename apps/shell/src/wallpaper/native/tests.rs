@@ -168,21 +168,27 @@ fn a_native_frame_above_the_photo_limit_reaches_gpui_without_resizing() {
         directory: Some(temp.path().join("test")),
         ..Default::default()
     };
-    let art = ember("lava-glass.webp");
+    let art = OriginalArtwork {
+        family: "graphite".into(),
+        file: "fold.webp".into(),
+        theme_id: "graphite".into(),
+    };
     let size = pixels(3440, 1440);
     state.sync(Some(&art), [size]);
     let job = state.start().unwrap();
     let bytes = job.target.bytes();
     assert!(bytes > crowbar_theme::wallpaper::MAX_FILE_BYTES);
-    cache::pixels(job.directory.as_deref(), &job.target, &|| false, || {
-        Some(vec![117; bytes])
-    })
-    .unwrap();
     let frame = job.draw().unwrap();
     assert_eq!(frame.size(0), size);
     let data = frame.as_bytes(0).unwrap();
     assert_eq!(data.len(), bytes);
-    assert!(data.iter().all(|&byte| byte == 117));
+    let cached = cache::pixels(job.directory.as_deref(), &job.target, &|| false, || None).unwrap();
+    assert_eq!(cached.len(), bytes);
+    assert!(
+        data.chunks_exact(4)
+            .zip(cached.chunks_exact(4))
+            .all(|(bgra, rgba)| { bgra == [rgba[2], rgba[1], rgba[0], 255] })
+    );
     assert_eq!(state.finish(Some(frame)), Some(size));
     assert!(state.image(pixels(1440, 3440)).is_none());
 }
