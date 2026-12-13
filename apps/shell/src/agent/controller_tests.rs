@@ -8280,6 +8280,52 @@ fn reconnect_keeps_the_partial_review_answer_separate_from_the_thread_draft() {
 }
 
 #[test]
+fn a_delayed_review_history_restores_only_the_still_waiting_answer() {
+    for waiting in [true, false] {
+        let mut ctrl = connected_controller();
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Another point".into()));
+        ctrl.handle_event(waiting_review("child"));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Half an answer".into()));
+        ctrl.handle_event(AgentEvent::Disconnected);
+        ctrl.handle_event(AgentEvent::Connected {
+            status: status(true, true),
+            resumed: None,
+            preserved_thread: Some("child".into()),
+            resume_error: Some("History timed out".into()),
+        });
+        assert!(ctrl.pending_question().is_none());
+        assert_eq!(ctrl.current_draft(), "Another point");
+        ctrl.handle_intent(AgentIntent::DraftChanged("Another point to check".into()));
+        ctrl.handle_event(AgentEvent::Status(status(true, true)));
+        let AgentEvent::Resumed(mut record) = waiting_review("child") else {
+            unreachable!()
+        };
+        if !waiting {
+            record.turns[0].requests[0].state = RequestState::Withdrawn;
+        }
+        ctrl.handle_event(AgentEvent::Recovered(record));
+        if waiting {
+            assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Half an answer");
+            assert_eq!(ctrl.current_draft(), "Half an answer");
+            let mut request = ctrl.state().turns()[0].requests[0].clone();
+            request.state = RequestState::Answered;
+            ctrl.handle_event(AgentEvent::Request {
+                thread: "child".into(),
+                turn: 1,
+                request,
+            });
+        }
+        assert!(ctrl.pending_question().is_none());
+        assert_eq!(ctrl.current_draft(), "Another point to check");
+        assert_eq!(ctrl.draft_for("child"), Some("Another point to check"));
+        ctrl.handle_event(waiting_review("child"));
+        assert_eq!(ctrl.pending_question().unwrap().custom_answer, "");
+    }
+}
+
+#[test]
 fn review_questions_with_the_same_id_keep_their_own_answers_and_drafts() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);

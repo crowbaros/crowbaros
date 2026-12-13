@@ -40,7 +40,10 @@ impl AgentController {
     }
 
     pub(super) fn sync_pending_question(&mut self, effects: &mut Vec<AgentEffect>) {
-        self.asks.forget_what_is_settled(&self.state);
+        let recovering = self.state.recovering_work();
+        if !recovering {
+            self.asks.forget_what_is_settled(&self.state);
+        }
         if let Some((req_id, q_count, q_ids)) = active_structured_question(&self.state).map(|(req, _)| {
             let ids: Vec<String> = req.questions.iter().map(|q| q.id.clone()).collect();
             (req.id.clone(), req.questions.len(), ids)
@@ -58,7 +61,7 @@ impl AgentController {
                 self.asks.sync_composer_placeholder(&self.state, has_quotes, effects);
                 return;
             }
-            let prev = self.asks.take_pending_question(&mut self.composer.drafts, false);
+            let prev = self.asks.take_pending_question(&mut self.composer.drafts, recovering);
             let had_pending = prev.is_some();
             let restored = prev.flatten();
             let key = draft_key(&self.state);
@@ -96,7 +99,7 @@ impl AgentController {
             return;
         }
 
-        if let Some(stashed_opt) = self.asks.take_pending_question(&mut self.composer.drafts, false) {
+        if let Some(stashed_opt) = self.asks.take_pending_question(&mut self.composer.drafts, recovering) {
             if !self.state.list_view() {
                 let key = draft_key(&self.state);
                 let restored = match stashed_opt {
