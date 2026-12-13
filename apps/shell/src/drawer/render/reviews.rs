@@ -190,6 +190,54 @@ impl AgentSurface {
             }))
     }
 
+    pub(super) fn earlier_review_links(
+        &self,
+        controller: &AgentRenderSnapshot,
+        before: u64,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Vec<Stateful<Div>> {
+        let state = &controller.state;
+        let mut links = Vec::new();
+        for child in state.threads().iter().filter(|c| !c.archived) {
+            let Some(parent) = &child.parent else { continue };
+            if Some(parent.thread.as_str()) != state.thread()
+                || parent.turn >= before
+                || state.earlier_tasks().iter().any(|t| t.id == parent.task)
+            {
+                continue;
+            }
+            let (status, colour) = if child.waiting {
+                ("Waiting for you", p.warning())
+            } else if child.working {
+                ("Working", p.focus)
+            } else if child.unread && child.state == ThreadState::Failed {
+                ("Failed", p.danger())
+            } else if controller.draft_threads.contains(&child.thread) {
+                ("Draft", p.muted)
+            } else {
+                continue;
+            };
+            let title = rows::row_title_or_untitled(&child.title);
+            let note = format!("{status} · From turn {}", parent.turn);
+            let label = format!("{title} · {note}");
+            let body = div()
+                .pl(px(12.))
+                .py(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(4.))
+                .child(div().text_size(px(style::UI)).text_ellipsis().child(title))
+                .child(div().text_size(px(style::SMALL)).text_color(rgb(colour)).child(note));
+            links.push(
+                self.task_link(format!("task:{}", parent.task), &child.thread, state, body, p, cx)
+                    .rounded(px(style::RADIUS_M))
+                    .aria_label(label),
+            );
+        }
+        links
+    }
+
     pub(super) fn review_group(
         &self,
         controller: &AgentRenderSnapshot,
@@ -325,6 +373,13 @@ impl AgentSurface {
             identity.push_str(effort);
         }
         let child = linked(task, state.threads());
+        if let Some(access) = child
+            .and_then(|c| c.mode.as_deref())
+            .and_then(crowbar_protocol::lever::access_label)
+        {
+            identity.push_str(" · ");
+            identity.push_str(access);
+        }
         let activity = Activity::of(task, child, state.connected());
         let status = task_status(task, child.is_some_and(|c| c.waiting), state.connected());
         let mut info = vec![

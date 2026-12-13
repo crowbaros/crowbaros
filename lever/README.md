@@ -1609,7 +1609,9 @@ Each page holds up to 16 groups, newest group first. Pass the reply's
 `before` in the next request for older groups. The terminal follows the
 pages. Within a group, tasks appear in the order requested, starting at
 position zero. Each names the parent turn, requested harness instance,
-Model and optional effort. A refusal can have an `error` and no child.
+Model and optional effort. A named review has a `purpose` and a named
+group has a `group_purpose` on each task. Both are optional. A refusal
+can have an `error` and no child.
 A deleted child leaves its task with no link. Open the assigned turn for
 the brief and full answer. Reading that thread's tasks gives the link back in
 `parent`, with the parent `thread`, `turn`, `group` and `task`. Ordinary
@@ -1731,12 +1733,19 @@ check. The caller cannot name a different parent or choose a turn.
    instance, Model and effort exactly as listed.
 2. Give `delegate` one to three assignments at once. Each reviewer gets
    a fresh session, including when two choices use the same harness and
-   Model. Keep the key and the ordered assignments for retries on this turn.
+   Model. A group and each assignment can have a short `purpose` that
+   names the work. These labels appear in task history, the drawer and
+   the terminal. An assignment label also names the child thread. Keep
+   private details in the brief. Use one line of up to 96 characters with
+   no surrounding spaces or control characters. Keep the same key, labels
+   and ordered assignments for retries on this turn.
 
    ```json
-   {"key":"inspect","assignments":[
-     {"instance":"work","model":"work/one","effort":"high","brief":"Check the recovery path."},
-     {"instance":"work","model":"work/one","effort":"medium","brief":"Check the tests."}
+   {"key":"inspect","purpose":"Reviewing the change","assignments":[
+     {"instance":"work","model":"work/one","effort":"high",
+      "purpose":"Checking recovery","brief":"Check the recovery path."},
+     {"instance":"work","model":"work/one","effort":"medium",
+      "purpose":"Checking tests","brief":"Check the tests."}
    ]}
    ```
 

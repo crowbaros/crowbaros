@@ -525,15 +525,25 @@ historical behavior evidence, not a current Fedora workflow.
   reported, its turn shows a quiet line, `The Agent went on after a subagent
   reported`, in place of a message, and a message sent meanwhile takes that
   turn over.
-- A [task](../../lever/README.md#tasks) appears on the turn that gave it
-  work. Its row shows the harness, Model and status. Open the row to read
-  the child thread. The child links back to the parent and names the turn
-  that asked. Both threads still appear in the list. A group still at work
-  on an older turn stays visible above the loaded turns. A refusal or a
-  deleted child leaves a row with no thread to open. When Lever returns
-  a review, a line such as `Review results for turn 1` introduces the
-  parent's answer. The review prompt stays out of the person's message
-  bubbles and cannot be sent again from the drawer.
+- A group of [reviews](../../lever/README.md#tasks) appears on the turn
+  that asked. Its heading (`reviews:<group>`) names the work and shows
+  progress and elapsed time. Working groups open by default. A successful
+  group folds unless the person has opened it. A question, failure, Stop,
+  refusal or missing child keeps the details visible.
+  Open a row (`task:<id>`) to read the child thread. Each row shows the
+  work, status, assigned turn, harness and Model. A refusal or deleted
+  child has no thread to open. The child links back to the parent and
+  names the turn that asked.
+- The thread list shows the parent where its most recent child activity
+  would appear. It counts working reviews, questions and child drafts on
+  that row. Search includes the children. A child whose parent is missing
+  or archived still has its own row. Groups working on an earlier page
+  stay above the loaded turns. An older child's follow-up can still ask
+  for attention there. **Show earlier turns** brings the group back to
+  the turn that asked.
+- When Lever returns a review, a line such as `Review results for turn 1`
+  introduces the parent's answer. The review prompt stays out of the
+  person's message bubbles and cannot be sent again from the drawer.
   **Stop** is available on the parent while an attached child works or
   waits for an answer, even between parent turns. It stops the parent and
   its attached work. Open a child and use **Stop** there to stop just that

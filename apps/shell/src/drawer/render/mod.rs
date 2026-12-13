@@ -387,7 +387,7 @@ impl Render for AgentSurface {
                         .aria_label(format!("Back to {title} · Turn {}", parent.turn)),
                 );
             }
-            if state.earlier_before().is_some() {
+            if let Some(before) = state.earlier_before() {
                 body = body.child(self.button(
                     "earlier-turns",
                     "Show earlier turns",
@@ -396,6 +396,7 @@ impl Render for AgentSurface {
                     p,
                     cx,
                 ));
+                body = body.children(self.earlier_review_links(&controller, before, p, cx));
             }
             for group in state.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
                 body = body.child(self.review_group(&controller, group, &turn_view, cx));

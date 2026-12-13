@@ -88,8 +88,9 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   harness offers, marking the default. `--model M` sets a thread's Model (alone
   with `--resume ID`, or alongside a message).
 - **[Tasks](../README.md#tasks).** `crowbar-agent tasks THREAD` lists the
-  assignments given by a thread and shows who gave it work. The terminal
-  shows a `[task]` line on standard error with the parent turn number for
+  assignments given by a thread and shows who gave it work. When the
+  parent names a group or a review, the label precedes its ID. The
+  terminal shows a `[task]` line on standard error with the parent turn number for
   each assignment and when its status changes. Use `--resume ID` on the
   child to see the parent link and read the child's answer. Use
   `--stop CHILD` to stop just that thread or `--stop PARENT` to stop the

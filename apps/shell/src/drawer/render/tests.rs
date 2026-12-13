@@ -2015,3 +2015,63 @@ fn review_group_controls_expand_collapse_and_open_the_selected_child(cx: &mut gp
     click(win, "task:test");
     assert!(model.read_with(win, |m, _| m.agent.state().thread() == Some("child")));
 }
+
+#[gpui::test]
+fn review_group_pages_keep_an_older_childs_follow_up_question_reachable(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"resumed","thread":"parent","more":true,
+            "turns":[{"turn":5,"message":"Later","state":"done"}]}))
+            .unwrap(),
+        );
+        m.agent.handle_event(
+            parse_agent_event(&json!({"event":"threads","threads":[
+                {"thread":"parent","title":"Review the work"},
+                {"thread":"child","turns":2,"title":"Check the tests","working":true,"waiting":true,
+                 "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}}
+            ]}))
+            .unwrap(),
+        );
+    });
+    let surface_model = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(440.), px(800.)));
+    win.run_until_parked();
+    let place = |win: &mut gpui::VisualTestContext| {
+        view.read_with(win, |view, _| {
+            view.frame
+                .borrow()
+                .controls
+                .iter()
+                .filter(|(name, _, _)| name == "task:test")
+                .map(|(_, bounds, _)| *bounds)
+                .collect::<Vec<_>>()
+        })
+    };
+    assert_eq!(place(win).len(), 1);
+    model.update(win, |m, _| {
+        m.agent.handle_event(
+            parse_agent_event(&json!({"reply":"turns","thread":"parent","turns":[
+                {"turn":1,"message":"Review","tasks":[{"id":"test","group":"check","turn":1,"position":0,
+                "state":"done","instance":"work","model":"example","started":1,"ended":5,
+                "child":{"thread":"child","turn":1}}]},
+                {"turn":2,"message":"Two"},{"turn":3,"message":"Three"},{"turn":4,"message":"Four"}
+            ]}))
+            .unwrap(),
+        );
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    let buttons = place(win);
+    assert_eq!(buttons.len(), 1);
+    let tree = win.activate_a11y().unwrap();
+    assert!(
+        tree.nodes.iter().any(|(_, node)| node.role() == gpui::Role::Button
+            && node.label().is_some_and(|v| v.contains("Waiting for you")))
+    );
+}
