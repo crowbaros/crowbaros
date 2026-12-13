@@ -5,6 +5,7 @@ mod bloom;
 mod color;
 mod ember;
 mod field;
+mod graphite;
 mod patch;
 mod random;
 mod relief;
@@ -24,6 +25,7 @@ type Painter = fn(&Frame<'_>) -> Option<Vec<u8>>;
 fn painter(family: &str, file: &str) -> Option<Painter> {
     match family {
         "ember" => ember::painter(file),
+        "graphite" => graphite::painter(file),
         _ => None,
     }
 }

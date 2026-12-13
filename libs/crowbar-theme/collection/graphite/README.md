@@ -34,6 +34,23 @@ The five images total **1,193,774 bytes**. The complete local bundle is
 and renderer stay outside the installable payload. The
 [installed entries](../../README.md#installed-originals) share the art.
 
+## Native rendering
+
+The optional [Rust painters](../../src/procedural/graphite/) draw all five
+studies at the physical display size. Use the family ID `graphite` for both
+variants with the [procedural renderer](../../README.md#procedural-wallpaper).
+The family ID distinguishes Graphite's `fold.webp` from Afterglow's.
+The bundled WebPs remain available as fallbacks.
+
+The painters use the seeds above and center a cover crop of the 3200 × 1800
+scene. Concrete seams, ridge profiles and dial markings keep their positions.
+Grain and Lathe's fine tool marks follow the display pixels. Quarry samples
+the ridges again for their reflections. A 32:9 crop trims the top of the
+sun. Rounding and WebP compression can change individual color values.
+
+Run the [painter tests](../../tests/procedural_graphite.rs) with
+`cargo test --locked -p crowbar-theme --features procedural --test procedural_graphite`.
+
 ## Reproduction and review
 
 From the repository root, regenerate the five files offline with

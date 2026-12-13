@@ -127,8 +127,9 @@ version and cannot be flattened directly.
 ## Procedural wallpaper
 
 Enable `procedural` for `crowbar_theme::procedural`. The feature is off by
-default and adds no dependencies. It draws the five [Ember studies](collection/ember/README.md)
-without reading an image, opening a file or running code from a theme.
+default and adds no dependencies. The [family lookup](src/procedural/mod.rs)
+lists the supported originals. Each family draws its five studies without
+reading an image, opening a file or running code from a theme.
 
 1. Establish that the selected pixels belong to the bundled artwork.
    `supports("ember", "open-vein.webp")` checks only whether the exact family
@@ -159,7 +160,7 @@ indices, looks up neighboring heights on demand and blurs one color
 channel at a time. Relief needs three rows. Sparks and the blue flame
 use local masks clipped to the display.
 
-The [painters](src/procedural/ember/) use the equations and seeds
+The [Ember painters](src/procedural/ember/) use the equations and seeds
 9101–9105 from the [artwork source](collection/ember/source/ember.py).
 PCG64 and ziggurat sampling reproduce the authored noise, plate positions,
 sparks and basalt geometry. Each physical pixel samples the centered
