@@ -302,6 +302,48 @@ fn applying_a_trial_publishes_the_transferred_pixels_once_and_rejects_replay() {
 }
 
 #[test]
+fn switcher_arrows_replace_a_connected_preview_and_only_enter_can_commit_it_once() {
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let mut native = d.person(PersonRequest::WatchThemeTrial {});
+    assert!(next(&mut native)["active"].is_null());
+    let show = |file| appearance::ConnectedTrial::start_on(d.shell_socket(), &selection(Some(file))).unwrap();
+    let east = show("east.png");
+    assert_eq!(next(&mut native)["active"]["background"], "east.png");
+    let west = show("west.png");
+    assert_eq!(next(&mut native)["active"]["background"], "west.png");
+    assert!(east.info().sequence < west.info().sequence);
+    assert!(east.apply_on(d.shell_socket()).is_err());
+    drop(east);
+    let visible = d.snapshot();
+    assert_eq!(visible["trial_sequence"], west.info().sequence);
+    assert!(!d.home.store().appearance_directory().exists());
+    let saved = west.apply_on(d.shell_socket()).unwrap();
+    assert_eq!(saved.appearance.revision, 1);
+    assert_eq!(saved.appearance.selected_background.as_deref(), Some("west.png"));
+    assert!(next(&mut native)["active"].is_null());
+    assert!(west.apply_on(d.shell_socket()).is_err());
+    assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
+    let dismissed = show("east.png");
+    assert_eq!(next(&mut native)["active"]["background"], "east.png");
+    let latest = appearance::set(
+        &d.paths(),
+        &AppearanceSetArgs {
+            reduced_motion: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    drop(dismissed);
+    assert!(next(&mut native)["active"].is_null());
+    let restored = d.snapshot();
+    assert_eq!(restored["revision"], latest.revision);
+    assert_eq!(restored["active"]["background"], "west.png");
+    assert_eq!(restored["preferences"]["reduced_motion"], false);
+    assert_eq!(d.home.store().appearance_history().unwrap().len(), 2);
+}
+
+#[test]
 fn the_switcher_cannot_preview_a_replacement_for_a_pinned_picture() {
     let d = Desktop::new();
     let _watch = d.watch();

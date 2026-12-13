@@ -23,6 +23,28 @@ pub struct ConnectedTrial {
 }
 
 impl ConnectedTrial {
+    /// Stage a switcher preview on an authenticated launcher connection.
+    pub fn start_on(socket: UnixStream, args: &ThemePreviewArgs) -> Result<Self, ActionError> {
+        check_choice(&args.id, args.background.as_deref())?;
+        stage_on(socket, args, true)
+    }
+
+    /// Apply this exact preview through a second connection to the same launcher.
+    pub fn apply_on(&self, socket: UnixStream) -> Result<ThemeApplied, ActionError> {
+        apply_on(
+            socket,
+            &ThemeApplyArgs {
+                id: self.info.theme_id.clone(),
+                background: if self.info.keeps_photo {
+                    None
+                } else {
+                    self.info.background.clone()
+                },
+                trial_id: Some(self.info.trial_id.clone()),
+            },
+        )
+    }
+
     /// The receipt needed to keep or cancel this exact choice.
     pub fn info(&self) -> &TrialInfo {
         &self.info
@@ -99,7 +121,10 @@ fn valid(info: &TrialInfo) -> bool {
 
 fn preview(paths: &AppearancePaths, args: &ThemePreviewArgs, connected: bool) -> Result<ConnectedTrial, ActionError> {
     check_choice(&args.id, args.background.as_deref())?;
-    let mut socket = connect(paths)?.ok_or_else(unavailable)?;
+    stage_on(connect(paths)?.ok_or_else(unavailable)?, args, connected)
+}
+
+fn stage_on(mut socket: UnixStream, args: &ThemePreviewArgs, connected: bool) -> Result<ConnectedTrial, ActionError> {
     let info: TrialInfo = request(
         &mut socket,
         TrialCommand::Preview {
@@ -161,7 +186,7 @@ pub fn apply_named_theme(paths: &AppearancePaths, args: &ThemeApplyArgs) -> Resu
     if let Some(id) = &args.trial_id {
         check_id(id)?;
     }
-    let Some(mut socket) = connect(paths)? else {
+    let Some(socket) = connect(paths)? else {
         if args.trial_id.is_some() {
             return Err(unavailable());
         }
@@ -172,6 +197,10 @@ pub fn apply_named_theme(paths: &AppearancePaths, args: &ThemeApplyArgs) -> Resu
             applications: saved.applications.ok_or_else(invalid_reply)?,
         });
     };
+    apply_on(socket, args)
+}
+
+fn apply_on(mut socket: UnixStream, args: &ThemeApplyArgs) -> Result<ThemeApplied, ActionError> {
     let receipt: ThemeApplied = request(
         &mut socket,
         TrialCommand::Apply {
