@@ -32,8 +32,11 @@ pub fn list_themes(paths: &AppearancePaths, args: &ThemeListArgs) -> Result<Them
     let mut bytes = 0;
     let mut next_offset = None;
     let catalog = theme_catalog(paths);
+    let hints = super::ThemeHints::read(paths);
     for (index, theme) in catalog.into_iter().enumerate().skip(args.offset) {
         let entry = ThemeEntry {
+            favorite: hints.favorite(&theme),
+            recent_rank: hints.recent_rank(&theme),
             id: theme.id,
             name: theme.name,
             theme: theme.appearance.into(),

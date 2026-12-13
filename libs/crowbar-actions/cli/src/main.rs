@@ -201,6 +201,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         | ActionId::AppearanceSync
         | ActionId::AppearanceReset
         | ActionId::ThemeList
+        | ActionId::ThemeFavorite
         | ActionId::ThemeApply
         | ActionId::ThemePreview
         | ActionId::ThemeCancel

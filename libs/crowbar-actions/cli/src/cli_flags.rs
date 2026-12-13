@@ -70,6 +70,13 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             parse_history_flags(id, flags)
         }
         ActionId::ThemeValidate => parse_theme_validate_flags(flags),
+        ActionId::ThemeFavorite => match flags {
+            [id] if !id.starts_with('-') => Ok(json!({"id": id})),
+            [id, remove] if remove == "--remove" => Ok(json!({"id": id, "remove": true})),
+            _ => Err(ActionError::invalid_input(
+                "Usage: crowbar theme favorite <id> [--remove]",
+            )),
+        },
         ActionId::ThemeList => {
             let usage = || ActionError::invalid_input("Usage: crowbar theme list [--offset <number>]");
             let offset = match flags {

@@ -106,6 +106,11 @@ fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands(
         .remove("trial")
         .unwrap();
     assert_eq!(list.output_schema["properties"]["active"], committed);
+    let favorite = action("theme", "favorite");
+    assert!(favorite.mutates && !favorite.needs_root);
+    assert_eq!(favorite.input_schema["required"], json!(["id"]));
+    assert_eq!(favorite.input_schema["properties"]["remove"]["type"], "boolean");
+    assert_eq!(favorite.output_schema["properties"]["favorite"]["type"], "boolean");
     let preview = action("theme", "preview");
     let cancel = action("theme", "cancel");
     for command in [preview, cancel] {

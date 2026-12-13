@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Shared actions for theme, wallpaper, Studio Mode and reduced motion.
 
+mod favorites;
 mod ghostty;
 mod history;
 mod pictures;
@@ -20,6 +21,7 @@ pub use crowbar_protocol::launcher::{TRIAL_INVITATION_ENV, TrialCanceled, TrialI
 pub use crowbar_theme::preferences::{AppearanceIdentity, WallpaperSource};
 pub use crowbar_theme::store::{ChangeSource, HistoryEntry, HistoryValues};
 pub use crowbar_theme::wallpaper::Origin as WallpaperOrigin;
+pub use favorites::{FavoriteResult, ThemeFavoriteArgs, ThemeHints, favorite_theme};
 pub(crate) use history::HISTORY_PAGE_SIZE;
 pub use history::{
     AppearanceHistoryArgs, AppearancePinArgs, AppearanceRestoreArgs, HistoryPage, HistoryResult, HistoryStatus,

@@ -10,6 +10,55 @@ const EXAMPLES: &str = concat!(
 );
 
 #[test]
+fn favorites_and_recent_themes_survive_restart_without_changing_the_active_appearance() {
+    let home = TempHome::new("theme-favorites");
+    let run = |args: &[&str], input| {
+        let result = home.run(args, input);
+        assert!(result.status.success(), "{args:?}");
+        serde_json::from_slice::<Value>(&result.stdout).unwrap()
+    };
+    let favorite = run(&["theme", "favorite", "nord", "--json"], None);
+    assert_eq!(favorite, json!({"id":"nord","personal_theme":false,"favorite":true}));
+    let entry = |id: &str| {
+        let page = run(&["theme", "list", "--json"], None);
+        page["themes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == id)
+            .unwrap()
+            .clone()
+    };
+    let nord = entry("nord");
+    assert_eq!(nord["favorite"], true);
+    assert_eq!(nord["recent_rank"], Value::Null);
+    let paths = home.appearance_paths();
+    assert!(!paths.theme_store().appearance_directory().exists());
+    for id in ["nord", "nullkeel-light", "nullkeel-light"] {
+        run(&["theme", "apply", id, "--json"], None);
+    }
+    assert_eq!(entry("nullkeel-light")["recent_rank"], 1);
+    assert_eq!(entry("nord")["recent_rank"], 2);
+    let saved = run(&["appearance", "get", "--json"], None);
+    let off = run(
+        &["theme", "favorite", "--json", "--input", "-"],
+        Some(r#"{"id":"nord","remove":true}"#),
+    );
+    assert_eq!(off["favorite"], false);
+    assert_eq!(entry("nord")["favorite"], false);
+    assert_eq!(run(&["appearance", "get", "--json"], None), saved);
+    for args in [
+        vec!["theme", "favorite", "unknown"],
+        vec!["theme", "favorite", "../nord"],
+        vec!["theme", "favorite", "nord", "--force"],
+        vec!["theme", "favorite", "--input", r#"{"id":"nord","remove":null}"#],
+        vec!["theme", "favorite", "--input", r#"{"id":"nord","path":"other"}"#],
+    ] {
+        assert!(!home.run(&args, None).status.success());
+    }
+}
+
+#[test]
 fn a_local_picture_survives_theme_switches_until_follow_restores_the_previous_selection() {
     let home = TempHome::new("wallpaper-pin");
     let paths = home.appearance_paths();

@@ -37,6 +37,10 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar appearance sync [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::ThemeFavorite => format!(
+            "Usage: crowbar theme favorite <id> [--remove] [--json]\n       crowbar theme favorite --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::ThemeList => format!(
             "Usage: crowbar theme list [--offset <number>] [--json]\n       crowbar theme list --input <json|-> [--json]\n\n{}\n",
             desc.description

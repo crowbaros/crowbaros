@@ -156,6 +156,8 @@ pub struct ThemeEntry {
     pub name: String,
     pub theme: Theme,
     pub personal_theme: bool,
+    pub favorite: Option<bool>,
+    pub recent_rank: Option<usize>,
     pub backgrounds: Vec<String>,
 }
 
