@@ -27,6 +27,10 @@ impl Rgb {
         rgb(pixel[0], pixel[1], pixel[2])
     }
 
+    pub(super) fn tint(self, red: f32, green: f32, blue: f32) -> Self {
+        Self(self.0 * red, self.1 * green, self.2 * blue)
+    }
+
     pub(super) fn mix(self, other: Self, t: f32) -> Self {
         Self(
             self.0 + (other.0 - self.0) * t,

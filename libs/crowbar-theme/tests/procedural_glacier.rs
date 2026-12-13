@@ -80,3 +80,21 @@ fn drift_keeps_the_floe_facets_and_their_rippled_reflection_in_portrait() {
         ],
     );
 }
+
+#[test]
+fn soundings_keeps_the_peak_waterline_and_submerged_faces_in_portrait() {
+    check_landmarks(
+        "soundings.webp",
+        16,
+        1440,
+        &[
+            (1280, 72, [10, 28, 54]),
+            (1280, 385, [230, 251, 253]),
+            (1280, 576, [122, 217, 230]),
+            (1280, 648, [170, 235, 243]),
+            (1280, 720, [22, 162, 202]),
+            (1280, 936, [5, 73, 123]),
+            (1280, 1296, [4, 15, 32]),
+        ],
+    );
+}

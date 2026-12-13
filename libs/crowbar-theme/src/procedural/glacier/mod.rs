@@ -4,6 +4,8 @@ mod drift;
 mod facets;
 mod frostline;
 mod pressure;
+mod soundings;
+mod terrain;
 
 use super::{
     Frame, Painter,
@@ -17,6 +19,7 @@ const HEIGHT: f32 = 1440.0;
 
 pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
+        "soundings.webp" => Some(soundings::paint),
         "pressure.webp" => Some(pressure::paint),
         "drift.webp" => Some(drift::paint),
         "frostline.webp" => Some(frostline::paint),
@@ -33,7 +36,11 @@ fn y(frame: &Frame<'_>, row: usize) -> f32 {
 }
 
 fn noise<'a>(study: &mut Study<'a>, cols: usize, rows: usize, octaves: usize) -> Option<Field<'a>> {
-    study.field((0..octaves).map(|i| (cols << i, rows << i, 0.54_f64.powi(i as i32) as f32)))
+    study.field(layers(cols, rows, octaves))
+}
+
+fn layers(cols: usize, rows: usize, octaves: usize) -> impl Iterator<Item = (usize, usize, f32)> {
+    (0..octaves).map(move |i| (cols << i, rows << i, 0.54_f64.powi(i as i32) as f32))
 }
 
 fn hex(color: u32) -> Rgb {
