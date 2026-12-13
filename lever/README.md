@@ -515,8 +515,8 @@ code of its own for this: the tool and its description come from
 
 Base ships a [CrowbarOS guide](../base/desktop/skills/crowbaros/SKILL.md)
 and a [council skill](../base/desktop/skills/council/SKILL.md). Say
-“Run the council” in an eligible OpenCode or Codex thread. Name three
-reviewers in the request or in standing instructions. The skill asks
+“Run the council” in an eligible OpenCode, Codex or Claude Code thread.
+Name three reviewers in the request or in standing instructions. The skill asks
 for missing choices and checks the [review targets](#review-targets)
 for the current project. Codex and Claude Code can take these reviews.
 Lever can run separate sessions of the same Model. A missing reviewer
@@ -527,7 +527,7 @@ the same change to review independently. Open the group in the drawer
 to inspect an answer, ask a follow-up or stop a reviewer. The parent
 gets one report and cites the child turns in its answer. The
 [council check](../docs/development/lever-council-2026-12-13.md)
-records what ran with each parent harness. The
+records what ran with OpenCode and Codex parents. The
 [Lever plan](../docs/development/lever-plan.md) distinguishes these
 reviews from planned work such as reusable teams and project copies.
 
@@ -1793,14 +1793,30 @@ it a title without a Model call and leaves the person's last pick alone.
 
 #### Reviews through the Crowbar bridge
 
-A main OpenCode or Codex session can ask for a review while it works.
-Lever offers four tools on eligible parent threads. Neither a native
-subagent nor a reviewer can use them. The bridge requires the
-[adapter’s own caller ID](../docs/development/lever-review-harnesses-2026-12-12.md#who-made-the-call)
-on each call, `ai.opencode/sessionID` for OpenCode or `threadId` for Codex.
-The authenticated harness, session and active turn must agree with the
-thread record. Lever checks them again after a confirmation or folder
-check. The caller cannot name a different parent or choose a turn.
+A main OpenCode, Codex or Claude Code session can ask for a review
+while it works. Lever offers four tools on eligible parent threads.
+Neither a native subagent nor a reviewer can use them. The authenticated
+harness, session and active turn must agree with the thread record.
+Lever checks them again after a confirmation or folder check. The
+caller cannot name a different parent or choose a turn.
+
+OpenCode and Codex identify the caller on each call with
+[`ai.opencode/sessionID` and `threadId`](../docs/development/lever-review-harnesses-2026-12-12.md#who-made-the-call)
+respectively. [Claude Code 2.1.345 or later](../docs/development/lever-claude-caller-2026-12-13.md)
+must also identify the prompt and show that the main session issued
+this exact call. In the [steer and permission checks](../docs/development/lever-claude-steer-2026-12-13.md),
+Claude Code reported its version before it requested the tool list.
+On [resume](../docs/development/lever-claude-resume-2026-12-13.md),
+a list request can arrive earlier. The bridge waits for initialization
+while Lever continues to answer the person.
+
+An accepted steer keeps the same prompt ID. A later turn needs a fresh
+one. Lever stores a digest of each prompt ID with the turn, including
+one reported while Stop is in progress. After a forced Stop, the
+replacement process can resume the session without accepting an earlier
+prompt. If the recorded references or call IDs cannot be read, review
+tools stay unavailable. Lever retires calls on conflicting evidence,
+withdrawal or refusal. Ordinary tools and native tasks keep working.
 
 1. Call `review_targets` with `{}` or an `instance` to get
    [the choices for this project](#review-targets). Use an available

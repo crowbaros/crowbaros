@@ -16,8 +16,23 @@ impl ClaudeHarness {
             "control_request" => self.handle_control_request(&value, events),
             "control_cancel_request" => self.handle_control_cancel(&value, events),
             "stream_event" => self.handle_stream_event(&value, events),
-            "assistant" => self.handle_assistant_message(&value, events),
-            "user" => self.handle_user_message(&value, events),
+            "assistant" => {
+                if let Some(thread) = &self.options.thread_id {
+                    self.caller
+                        .observe(&value, self.thread_tool_ids.entry(thread.clone()).or_default());
+                }
+                self.handle_assistant_message(&value, events);
+            }
+            "user" => {
+                for block in value["message"]["content"].as_array().into_iter().flatten() {
+                    if block["type"] == "tool_result"
+                        && let Some(id) = block["tool_use_id"].as_str()
+                    {
+                        self.caller.finish(id);
+                    }
+                }
+                self.handle_user_message(&value, events);
+            }
             "system" => self.handle_system_message(&value, events),
             "command_lifecycle" => self.handle_command_lifecycle(&value, events),
             "result" => self.handle_result_message(&value, events),
@@ -126,6 +141,7 @@ impl ClaudeHarness {
                 turn,
                 session_id,
                 afresh,
+                requested_hooks,
             } => {
                 if !ok {
                     if is_missing_session_text(err_msg) && self.perform_missing_resume_retry(events) {
@@ -162,6 +178,8 @@ impl ClaudeHarness {
                 self.pending_session = None;
                 self.resuming_existing = false;
                 self.session_initialized = true;
+                self.caller
+                    .initialize(&session_id, requested_hooks, body["claude_code_version"].as_str());
                 let (_, who) = body.get("account").map_or((false, None), parse_account_auth);
                 if who.is_some() {
                     self.signed_in_as = who;
@@ -357,6 +375,34 @@ impl ClaudeHarness {
             self.send_json(&error_control_response(request_id, "Missing request payload."));
             return;
         };
+        if req["subtype"] == "hook_callback" && self.options.review.is_none() {
+            if self.active_turn.is_none() || self.stop_requested {
+                self.caller.end();
+            }
+            let (response, reference) = self.caller.callback(req);
+            if let Some(reference) = reference
+                && let Some((turn, thread_id)) = &self.active_turn
+            {
+                events.push(HarnessEvent::TurnBound {
+                    thread_id: thread_id.clone(),
+                    turn: *turn,
+                    reference,
+                });
+            }
+            self.send_json(&json!({"type":"control_response","response":{
+                "subtype":"success","request_id":request_id,"response":response
+            }}));
+            return;
+        }
+        if req["subtype"] == "can_use_tool" && self.options.review.is_none() && !self.caller.permits(req) {
+            self.send_json(&deny_control_response(
+                request_id,
+                caller::DENIED,
+                false,
+                req["tool_use_id"].as_str(),
+            ));
+            return;
+        }
         let Some(can_use) = parse_can_use_tool(request_id, req) else {
             self.send_json(&error_control_response(
                 request_id,
@@ -498,6 +544,7 @@ impl ClaudeHarness {
                     answers.push(("always".to_string(), "Always allow".to_string()));
                 }
                 answers.push(("no".to_string(), "Refuse".to_string()));
+                self.caller.wait_for_permission(&call_id, handle);
                 self.permissions.insert(
                     handle,
                     PendingPermission::Tool {
@@ -537,7 +584,12 @@ impl ClaudeHarness {
             (rid == cancel_id).then_some(*h)
         });
         if let Some(handle) = handle {
-            self.permissions.remove(&handle);
+            if let Some(PendingPermission::Tool {
+                tool_use_id: Some(id), ..
+            }) = self.permissions.remove(&handle)
+            {
+                self.caller.finish(&id);
+            }
             events.push(HarnessEvent::PermissionWithdrawn { handle });
         }
     }
@@ -674,11 +726,6 @@ impl ClaudeHarness {
                     if call_id.is_empty() || name.is_empty() {
                         continue;
                     }
-                    self.thread_tool_ids
-                        .entry(thread_id.clone())
-                        .or_default()
-                        .insert(call_id.clone());
-
                     if matches!(name, "AskUserQuestion" | "ExitPlanMode" | "EnterPlanMode") {
                         continue;
                     }
@@ -1015,6 +1062,9 @@ impl ClaudeHarness {
 
     fn handle_command_lifecycle(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
         let Some(cmd_uuid) = value.get("command_uuid").and_then(Value::as_str) else {
+            if value["state"] == "started" {
+                self.caller.end();
+            }
             return;
         };
         let Some(state) = value.get("state").and_then(Value::as_str) else {
@@ -1022,7 +1072,10 @@ impl ClaudeHarness {
         };
         match state {
             "started" => {
-                if let Some(pos) = self.pending_steers.iter().position(|s| s.uuid == cmd_uuid) {
+                let pending = self.pending_steers.iter().position(|s| s.uuid == cmd_uuid);
+                self.caller
+                    .started(cmd_uuid, value["session_id"].as_str(), pending.is_some());
+                if let Some(pos) = pending {
                     let steer = self.pending_steers.remove(pos);
                     events.push(HarnessEvent::SteerAnswered {
                         steer: steer.steer_id,
@@ -1087,6 +1140,9 @@ impl ClaudeHarness {
     }
 
     fn handle_result_message(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
+        if self.active_turn.is_some() && value["origin"]["kind"] == "task-notification" {
+            return;
+        }
         let errors: Vec<String> = value
             .get("errors")
             .and_then(Value::as_array)
@@ -1109,6 +1165,7 @@ impl ClaudeHarness {
             self.send_cancel_for_pending_steers();
             return;
         };
+        self.caller.end();
         let was_stopped = std::mem::take(&mut self.stop_requested);
         self.main_stream_saw_text = false;
 
@@ -1159,6 +1216,7 @@ impl ClaudeHarness {
     }
 
     pub(super) fn reset_thread_ephemeral(&mut self) {
+        self.caller.close();
         self.active_turn = None;
         self.deferred_turn_finish = None;
         self.stop_requested = false;

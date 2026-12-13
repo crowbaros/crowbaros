@@ -86,6 +86,10 @@ pub(crate) fn write_private_mcp_config_in(
         for (k, v) in &spec.env {
             env_obj.insert(k.clone(), Value::String(v.clone()));
         }
+        if spec.name == mcp::MCP_SERVER_NAME {
+            let (name, key) = mcp::review_meta_key("claudecode/toolUseId");
+            env_obj.insert(name, Value::String(key));
+        }
         servers_map.insert(
             spec.name.clone(),
             json!({

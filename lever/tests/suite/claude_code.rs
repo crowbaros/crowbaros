@@ -1887,22 +1887,33 @@ fn call(peer: &mut UnixStream, request: Value) -> Value {
 }
 
 fn review_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
+    scripted_parent(dir, json!([]))
+}
+
+fn scripted_parent(dir: &Path, rules: Value) -> (RunningLever, UnixStream, String) {
+    parent_with_script(dir, json!({"version":"2.1.345","rules":rules}))
+}
+
+fn configured_parent(dir: &Path, config: Value) -> (RunningLever, UnixStream) {
     let cfg = dir.join("account");
     write_stub_account(&cfg, "person@example.org");
-    let script = common::write_script(dir, &json!({"version":"2.1.345"}));
+    let script = common::write_script(dir, &config);
     let mut instance = claude_instance_json("claude-code", "Claude Code", &script, None, Some(&cfg));
     instance["args"] = json!([]);
     instance["env"] = json!({"STUB_CLAUDE_SCRIPT":script, "STUB_CLAUDE_LOG":dir.join("log")});
     let settings = write_claude_settings(dir, json!([instance]));
-    let lever = RunningLever::start_raw(
-        dir,
-        my_uid(),
-        my_uid(),
-        &["--settings".into(), settings.display().to_string()],
-        &[],
-    );
+    let mut args = vec!["--settings".into(), settings.display().to_string()];
+    if config["ignore_interrupt"] == true {
+        args.extend(["--stop-timeout-ms".into(), "300".into()]);
+    }
+    let lever = RunningLever::start_raw(dir, my_uid(), my_uid(), &args, &[]);
     let mut peer = handshake(&lever.person);
     wait_for_instance_state(&mut peer, "claude-code", "signed-in");
+    (lever, peer)
+}
+
+fn parent_with_script(dir: &Path, config: Value) -> (RunningLever, UnixStream, String) {
+    let (lever, mut peer) = configured_parent(dir, config);
     let cwd = dir.join("work");
     std::fs::create_dir(&cwd).unwrap();
     let sent = call(
@@ -2219,4 +2230,255 @@ fn claude_review_resumes_after_temporary_replacement_with_opencode_during_verifi
     let events = turn_events(&mut peer, child, 3);
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
     assert_eq!(text_of(&events), "Stub reply (prior=1): Follow up");
+}
+
+fn delegation(id: &str) -> Value {
+    json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"delegate","arguments":{
+        "key":"read","assignments":[{"instance":"claude-code","model":"sonnet","effort":"high","brief":"Check the fixture"}]
+    }})
+}
+
+#[test]
+fn claude_parent_alone_can_submit_and_cancel_on_its_own_turn() {
+    let dir = TempDir::new();
+    let cancel = |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"cancel_task","arguments":{"task":"receipt"}});
+    let rules = json!([
+        {"contains":"Choose a reviewer","steps":[
+            {"step":"text","text":"Waiting"},
+            {"step":"await_steer","timeout_ms":5000},
+            {"step":"call_mcp","id":"choices","server":"crowbar","tool":"review_targets","arguments":{},"ask":true},
+            {"step":"subagent","task_id":"native","tool_use_id":"launch","description":"Check","prompt":"Help","steps":[
+                {"step":"call_mcp","id":"worker-ask","server":"crowbar","tool":"review_targets","arguments":{},"ask":true},
+                delegation("worker"),{"step":"text","text":"Native reply"}
+            ]},
+            delegation("main"),
+            {"step":"subagent","task_id":"other","tool_use_id":"launch2","description":"Check","prompt":"Help","steps":[cancel("worker-stop")]},
+            {"step":"call_mcp","id":"read","server":"crowbar","tool":"task_result","arguments":{"task":"receipt"}},
+            cancel("main-stop"),
+            {"step":"text","text":"Parent reply"}
+        ]},
+        {"contains":"Check the fixture","steps":[{"step":"sleep_ms","ms":10000}]}
+    ]);
+    let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let mut steerer = handshake(&lever.person);
+    let (_, n) = send_to(&mut peer, Some(&parent), None, "Choose a reviewer", &dir.0.join("work"));
+    read_until(&mut peer, |v| v["event"] == "text");
+    let steer = call(
+        &mut steerer,
+        json!({"op":"send","thread":parent,"text":"Review the fixture"}),
+    );
+    assert_eq!(steer["reply"], "steered", "{steer}");
+    let events = turn_events(&mut peer, &parent, n);
+    assert!(
+        events.iter().any(|e| e.to_string().contains("Native reply")),
+        "{events:?}"
+    );
+    let calls: Vec<_> = read_log_entries(&dir.0.join("log"))
+        .into_iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["allowed"], v["ok"]]))
+        .collect();
+    assert_eq!(
+        json!(calls),
+        json!([
+            ["choices", true, true],
+            ["worker-ask", false, false],
+            ["worker", true, false],
+            ["main", true, true],
+            ["worker-stop", true, false],
+            ["read", true, true],
+            ["main-stop", true, true]
+        ])
+    );
+    assert_eq!(turn_events(&mut peer, &parent, n + 1).last().unwrap()["event"], "done");
+    let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}));
+    assert_eq!(tasks["tasks"].as_array().unwrap().len(), 1);
+    assert_eq!(tasks["tasks"][0]["state"], "stopped", "{tasks}");
+}
+
+#[test]
+fn claude_parent_stop_retires_confirmation_and_rejects_a_repeated_call_id() {
+    let dir = TempDir::new();
+    let rules = json!([{"contains":"Try a review","steps":[delegation("attempt")]}]);
+    let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let mut person = handshake(&lever.person);
+    let saved = call(
+        &mut person,
+        json!({"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating"}}),
+    );
+    assert_eq!(saved["reply"], "ok", "{saved}");
+    let send = |p: &mut UnixStream| send_to(p, Some(&parent), None, "Try a review", &dir.0.join("work")).1;
+    let n = send(&mut peer);
+    let event = read_until(&mut peer, |v| {
+        matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+    });
+    assert_eq!(event["state"], "waiting", "{event}");
+    assert_eq!(call(&mut person, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    let late = call(
+        &mut person,
+        json!({"op":"answer","thread":parent,"request":event["request"],"answer":"once"}),
+    );
+    assert_eq!(late["reply"], "error", "{late}");
+    turn_events(&mut peer, &parent, n);
+    let next = send(&mut peer);
+    let end = read_until(&mut peer, |v| {
+        v["turn"] == next && matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+    });
+    assert_eq!(end["event"], "done", "{end}");
+    let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
+    assert_eq!(tasks["tasks"], json!([]));
+}
+
+#[test]
+fn claude_parent_refusal_retires_the_call_before_a_tool_result() {
+    for (answer, allowed) in [("no", false), ("once", true)] {
+        let dir = TempDir::new();
+        let mut give = delegation("ask");
+        give["ask"] = json!(true);
+        give["ignore_denial"] = json!(true);
+        let rules = json!([{"contains":"Request a review","steps":[give]}]);
+        let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+        let mut person = handshake(&lever.person);
+        let (_, n) = send_to(&mut peer, Some(&parent), None, "Request a review", &dir.0.join("work"));
+        let ask = read_until(&mut peer, |v| {
+            matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+        });
+        assert_eq!(ask["title"], "crowbar_delegate", "{ask}");
+        let reply = call(
+            &mut person,
+            json!({"op":"answer","thread":parent,"request":ask["request"],"answer":answer}),
+        );
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        turn_events(&mut peer, &parent, n);
+        let entries = read_log_entries(&dir.0.join("log"));
+        let result = entries
+            .iter()
+            .find(|v| v["event"] == "mcp" && v["id"] == "ask")
+            .unwrap();
+        assert_eq!(result["ok"], allowed);
+        let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
+        assert_eq!(tasks["tasks"].as_array().unwrap().len(), usize::from(allowed));
+    }
+}
+
+#[test]
+fn claude_parent_cannot_use_an_ordinary_permission_to_authorize_a_review() {
+    let dir = TempDir::new();
+    let mut give = delegation("collision");
+    give["ask"] = json!(true);
+    give["ask_as"] = json!("Bash");
+    give["ignore_denial"] = json!(true);
+    let rules = json!([{"contains":"Attempt a review","steps":[give]}]);
+    let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let mut person = handshake(&lever.person);
+    let (_, n) = send_to(&mut peer, Some(&parent), None, "Attempt a review", &dir.0.join("work"));
+    let event = read_until(&mut peer, |v| {
+        matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+    });
+    if event["event"] == "request" {
+        let answer = call(
+            &mut person,
+            json!({"op":"answer","thread":parent,"request":event["request"],"answer":"once"}),
+        );
+        assert_eq!(answer["reply"], "ok", "{answer}");
+        turn_events(&mut peer, &parent, n);
+    }
+    let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
+    assert_eq!(tasks["tasks"], json!([]));
+    assert_eq!(event["event"], "done", "{event}");
+}
+
+#[test]
+fn claude_parent_rejects_the_stopped_prompt_after_a_forced_restart() {
+    check_stopped_prompt(None);
+}
+
+#[test]
+fn claude_parent_rejects_a_prompt_reported_between_stop_and_forced_restart() {
+    check_stopped_prompt(Some(2));
+}
+
+fn check_stopped_prompt(hold_submit_on_turn: Option<u64>) {
+    let dir = TempDir::new();
+    let targets =
+        |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"review_targets","arguments":{}});
+    let (lever, mut peer, parent) = parent_with_script(
+        &dir.0,
+        json!({
+            "version":"2.1.345","ignore_interrupt":true,
+            "prompt_ids":["setup","stopped","stopped","fresh"],
+            "hold_submit_on_turn":hold_submit_on_turn,
+            "rules":[
+                {"contains":"Hold open","steps":[{"step":"text","text":"Waiting"},{"step":"sleep_ms","ms":30000}]},
+                {"contains":"Replay","steps":[targets("replay")]},
+                {"contains":"Fresh","steps":[targets("fresh")]}
+            ]
+        }),
+    );
+    let send = |stream: &mut UnixStream, text: &str| send_to(stream, Some(&parent), None, text, &dir.0.join("work")).1;
+    let turn = send(&mut peer, "Hold open");
+    assert_eq!(turn, 2);
+    if hold_submit_on_turn.is_some() {
+        common::wait_until("command started before its prompt callback", || {
+            read_log_entries(&dir.0.join("log"))
+                .iter()
+                .any(|v| v["event"] == "holding_submit")
+        });
+    } else {
+        read_until(&mut peer, |v| v["event"] == "text");
+    }
+    let mut person = handshake(&lever.person);
+    assert_eq!(call(&mut person, json!({"op":"stop","thread":parent}))["reply"], "ok");
+    assert_eq!(
+        turn_events(&mut peer, &parent, turn).last().unwrap()["event"],
+        "stopped"
+    );
+    for text in ["Replay", "Fresh"] {
+        let turn = send(&mut peer, text);
+        assert_eq!(turn_events(&mut peer, &parent, turn).last().unwrap()["event"], "done");
+    }
+    let log = read_log_entries(&dir.0.join("log"));
+    assert!(log.iter().any(|v| v["event"] == "spawn" && v["resumed"] == true));
+    let calls: Vec<_> = log
+        .iter()
+        .filter(|v| v["event"] == "mcp")
+        .map(|v| json!([v["id"], v["ok"]]))
+        .collect();
+    assert_eq!(json!(calls), json!([["replay", false], ["fresh", true]]));
+}
+
+#[test]
+fn claude_parent_listing_before_initialization_waits_for_the_cli_version() {
+    for (version, available) in [("2.1.344", false), ("2.1.345", true)] {
+        let dir = TempDir::new();
+        let (_lever, mut peer) = configured_parent(&dir.0, json!({"version":version}));
+        let hold = dir.0.join("account/hold-init");
+        std::fs::write(&hold, "").unwrap();
+        let (parent, turn) = send_to(&mut peer, None, Some("claude-code"), "Initialize", &dir.0);
+        let mut path = None;
+        common::wait_until("main session configuration", || {
+            path = read_log_entries(&dir.0.join("log"))
+                .into_iter()
+                .find(|v| v["event"] == "spawn" && v["no_session_persistence"] == false)
+                .and_then(|v| v["mcp_config_path"].as_str().map(str::to_owned));
+            path.is_some()
+        });
+        let config: Value = serde_json::from_slice(&std::fs::read(path.unwrap()).unwrap()).unwrap();
+        let env = &config["mcpServers"]["crowbar"]["env"];
+        let socket = Path::new(env["CROWBAR_MCP_SOCKET"].as_str().unwrap());
+        let mut bridge = handshake(socket);
+        let request = json!({"op":"mcp-list-tools","auth":env["CROWBAR_MCP_AUTH"]});
+        write_frame(&mut bridge, &request).unwrap();
+        bridge.set_read_timeout(Some(Duration::from_millis(100))).unwrap();
+        assert!(read_frame(&mut bridge).is_err());
+        assert_eq!(call(&mut peer, json!({"op":"instances"}))["reply"], "instances");
+        std::fs::remove_file(&hold).unwrap();
+        bridge.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        let response = read_frame(&mut bridge).unwrap();
+        let tools = response["tools"].as_array().unwrap();
+        for name in ["review_targets", "delegate", "cancel_task", "task_result"] {
+            assert_eq!(tools.iter().any(|t| t["name"] == name), available, "{version} {name}");
+        }
+        assert_eq!(turn_events(&mut peer, &parent, turn).last().unwrap()["event"], "done");
+    }
 }

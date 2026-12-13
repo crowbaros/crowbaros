@@ -1,6 +1,7 @@
 //! Direct adapter driving Claude Code over its bidirectional `stream-json`
 //! NDJSON stdio protocol behind Lever's [`Harness`] port.
 
+mod caller;
 mod events;
 pub(crate) mod format;
 pub(crate) mod probe;
@@ -120,7 +121,7 @@ fn claude_continuation_key(instance: &HarnessInstanceConfig, home_dir: &Path) ->
 
 /// Description of the Claude Code harness kind.
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
-    identifies_review_caller: false,
+    identifies_review_caller: true,
     review_efforts: &["low", "medium", "high", "xhigh", "max"],
     default_accent: HarnessKind::ClaudeCode.default_accent(),
     builtin_id: Some(BUILTIN_INSTANCE_ID),
@@ -166,6 +167,7 @@ enum PendingControl {
         turn: u64,
         session_id: String,
         afresh: bool,
+        requested_hooks: bool,
     },
     SetModel {
         thread_id: String,
@@ -251,6 +253,7 @@ pub(crate) struct ClaudeHarness {
     pending_controls: HashMap<String, PendingControl>,
     pending_session: Option<PendingSessionSpawn>,
     review: Option<review::Review>,
+    caller: caller::ParentCalls,
     resuming_existing: bool,
     retried_fresh: bool,
     session_initialized: bool,
@@ -344,6 +347,7 @@ impl ClaudeHarness {
             pending_controls: HashMap::new(),
             pending_session: None,
             review: None,
+            caller: caller::ParentCalls::default(),
             resuming_existing: false,
             retried_fresh: false,
             session_initialized: false,
@@ -467,6 +471,7 @@ impl Harness for ClaudeHarness {
         }
         let retried_during_messages = !retried_before && self.retried_fresh;
         if eof && !retried_during_messages {
+            self.caller.close();
             for steer in std::mem::take(&mut self.pending_steers) {
                 events.push(HarnessEvent::SteerAnswered {
                     steer: steer.steer_id,
@@ -511,6 +516,7 @@ impl Harness for ClaudeHarness {
         if !exited {
             return false;
         }
+        self.caller.close();
         if !self.is_probe_slot && self.can_retry_missing_resume() {
             let mut events = Vec::new();
             // Drain final stdout lines before deciding whether to retry a missing resume.
@@ -586,6 +592,32 @@ impl Harness for ClaudeHarness {
 
     fn thread_for_session(&self, session_id: &str) -> Option<&str> {
         self.session_to_thread.get(session_id).map(String::as_str)
+    }
+
+    fn review_calls_ready(&self) -> std::task::Poll<bool> {
+        if self.pending_session.is_some()
+            && self.pending_controls.values().any(|control| {
+                matches!(
+                    control,
+                    PendingControl::InitializeThread {
+                        requested_hooks: true,
+                        ..
+                    }
+                )
+            })
+        {
+            std::task::Poll::Pending
+        } else {
+            std::task::Poll::Ready(self.caller.ready())
+        }
+    }
+
+    fn claim_review_call(&mut self, evidence: &str, tool: &str, arguments: &Value, has_token: bool) -> bool {
+        has_token && self.caller.claim(evidence, tool, arguments)
+    }
+
+    fn review_call_current(&self, session: &str, evidence: &str) -> bool {
+        self.active_turn.is_some() && !self.stop_requested && self.caller.current(session, evidence)
     }
 
     fn is_subagent_session(&self, session_id: &str) -> bool {
@@ -705,6 +737,7 @@ impl Harness for ClaudeHarness {
 
     fn forget_session(&mut self, thread_id: &str) {
         self.detach_session(thread_id, None);
+        self.caller = caller::ParentCalls::default();
         self.thread_tool_ids.remove(thread_id);
         self.thread_subagent_ids.remove(thread_id);
         self.tracked_plan_files.clear();
@@ -723,6 +756,7 @@ impl Harness for ClaudeHarness {
         self.main_stream_saw_text = false;
         self.active_turn = Some((turn, thread_id.to_string()));
         let msg_uuid = new_uuid_v4();
+        self.caller.begin(&msg_uuid);
         let line = user_message_line(
             session_id,
             &msg_uuid,
@@ -786,6 +820,7 @@ impl Harness for ClaudeHarness {
             self.pending_controls.insert(req_id, PendingControl::StopTask);
         } else {
             self.stop_requested = true;
+            self.caller.end();
             let req_id = transport.next_request_id();
             transport.send_json(&interrupt_request(&req_id));
             self.pending_controls.insert(req_id, PendingControl::Interrupt);
@@ -812,6 +847,13 @@ impl Harness for ClaudeHarness {
         let Some(perm) = self.permissions.remove(&handle) else {
             return false;
         };
+        if let PendingPermission::Tool {
+            tool_use_id: Some(id), ..
+        } = &perm
+        {
+            self.caller
+                .answer_permission(id, handle, matches!(answer, Some("once" | "always")));
+        }
         let line = match (perm, answer) {
             (
                 PendingPermission::Tool {
@@ -1064,6 +1106,14 @@ impl Harness for ClaudeHarness {
 
     fn list_sessions(&mut self) -> bool {
         false
+    }
+
+    fn needs_turn_references(&self) -> bool {
+        !self.options.unsaved && self.options.review.is_none()
+    }
+
+    fn remember_turn_references(&mut self, references: Option<Vec<String>>) {
+        self.caller.restore(references);
     }
 
     fn remember_tool_ids(&mut self, thread_id: &str, ids: Vec<String>) {

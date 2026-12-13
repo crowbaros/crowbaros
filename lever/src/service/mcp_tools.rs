@@ -6,7 +6,8 @@ mod reviews;
 use super::decode::McpCall;
 use super::shares::PendingInputOp;
 use super::wire::{
-    Broadcast, RequestOutcome, ThreadChange, default_cwd, error_outcome, mcp_result, store_failed, thread_updated,
+    Broadcast, PeerReply, RequestOutcome, ThreadChange, default_cwd, error_outcome, mcp_result, store_failed,
+    thread_updated,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum;
@@ -32,6 +33,7 @@ struct Confirmation {
 }
 
 pub(super) struct McpTools {
+    waiting_lists: HashMap<u64, String>,
     confirmations: HashMap<u64, Confirmation>,
     disconnected: Vec<u64>,
     /// Path to this `crowbar-lever` executable resolved once at startup so
@@ -52,6 +54,7 @@ impl McpTools {
         Self {
             self_exe,
             tool_socket,
+            waiting_lists: HashMap::new(),
             confirmations: HashMap::new(),
             disconnected: Vec::new(),
             harness_auth: BTreeMap::new(),
@@ -60,6 +63,7 @@ impl McpTools {
     }
 
     pub(super) fn disconnect(&mut self, peer: u64) {
+        self.waiting_lists.remove(&peer);
         if self.confirmations.remove(&peer).is_some() {
             self.disconnected.push(peer);
         }
@@ -172,16 +176,31 @@ impl Service {
         self.review_parent_slot(thread)
             .and_then(|instance| self.instance_config(instance))
             .is_some_and(|config| config.enabled && crate::factory::describe(config.kind).identifies_review_caller)
+            && self
+                .thread_harness(thread)
+                .is_some_and(|h| h.review_calls_ready() == std::task::Poll::Ready(true))
             && matches!(self.recorded().task_for_child(thread), Ok(None))
     }
 
     /// Handles `op: "mcp-list-tools"` from `crowbar-lever mcp-bridge` over
     /// Lever's private tool Unix socket, returning all dynamic OS action tools
     /// discovered from `crowbar describe`.
-    pub(super) fn handle_mcp_list_tools(&mut self, auth: &str) -> RequestOutcome {
-        let Some(owner) = self.mcp.authenticate(auth) else {
+    pub(super) fn handle_mcp_list_tools(&mut self, peer_id: u64, auth: String) -> RequestOutcome {
+        let Some(owner) = self.mcp.authenticate(&auth) else {
             return error_outcome(ErrorCode::Unauthorized, "MCP bridge authentication failed.");
         };
+        if let HarnessKey::Thread(thread) = &owner
+            && self
+                .thread_harness(thread)
+                .is_some_and(|h| h.review_calls_ready().is_pending())
+        {
+            self.mcp.waiting_lists.insert(peer_id, auth);
+            return RequestOutcome {
+                reply: None,
+                subscribe: None,
+                broadcasts: Vec::new(),
+            };
+        }
         self.refresh_actions();
         let mut tools = self.actions.mcp_tool_definitions();
         if let HarnessKey::Thread(thread) = owner
@@ -193,6 +212,21 @@ impl Service {
             reply: Some(WireReply::McpTools { tools }.into()),
             subscribe: None,
             broadcasts: Vec::new(),
+        }
+    }
+
+    pub(super) fn finish_tool_lists(&mut self, replies: &mut Vec<PeerReply>) {
+        if self.mcp.waiting_lists.is_empty() {
+            return;
+        }
+        for (peer_id, auth) in std::mem::take(&mut self.mcp.waiting_lists) {
+            if let Some(message) = self.handle_mcp_list_tools(peer_id, auth).reply {
+                replies.push(PeerReply {
+                    peer_id,
+                    message,
+                    subscribe: None,
+                });
+            }
         }
     }
 
@@ -384,7 +418,17 @@ impl Service {
             return mcp_error("Missing tool name.");
         }
 
-        let (thread_id, caller_session_id, is_subagent) = if let Some(sid) = meta_session {
+        let review = if mcp::is_review_tool(tool) {
+            match self.review_call(&owner_tid, &call, confirmed) {
+                Ok(review) => Some(review),
+                Err(err) => return review_reply(err),
+            }
+        } else {
+            None
+        };
+        let (thread_id, caller_session_id, is_subagent) = if let Some((caller, _)) = &review {
+            (owner_tid, Some(caller.session.clone()), false)
+        } else if let Some(sid) = meta_session {
             let Some(harness) = self.thread_harness(&owner_tid) else {
                 return mcp_error("No active harness session for this tool call.");
             };
@@ -421,17 +465,6 @@ impl Service {
             return mcp_error("Only the main thread can be made into a project, not a subagent.");
         }
 
-        let review = if mcp::is_review_tool(tool) {
-            if is_subagent {
-                return review_reply(stale_review_caller());
-            }
-            match self.review_call(&thread_id, &call, confirmed) {
-                Ok(review) => Some(review),
-                Err(err) => return review_reply(err),
-            }
-        } else {
-            None
-        };
         let caller_session = caller_session_id.as_deref();
         let Some(harness) = self.thread_harness(&thread_id) else {
             return mcp_error("No active harness session for this tool call.");

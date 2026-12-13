@@ -35,8 +35,8 @@ Read the matching guide beside this file when needed:
 ## Independent reviews
 
 Use the Crowbar tools in the active parent thread. They work in eligible
-OpenCode and Codex sessions. A reviewer or native helper cannot give
-work to another thread. For “Run the council”, use the person's council
+OpenCode, Codex and Claude Code sessions. A reviewer or native helper
+cannot give work to another thread. For “Run the council”, use the person's council
 skill if present, otherwise the shipped `council` skill.
 
 1. Call `review_targets` with `{}` or `{"instance":"work"}` for this

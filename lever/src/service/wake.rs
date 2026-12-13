@@ -218,6 +218,7 @@ impl Service {
         effects.broadcasts.extend(self.finish_tasks(log));
         effects.broadcasts.extend(self.drain_queues(log));
         effects.broadcasts.extend(self.run_machine_turns(log));
+        self.finish_tool_lists(&mut effects.replies);
         self.take_fulcrum_input_on_wake();
         effects.extend(self.process_waits());
         effects.broadcasts.extend(self.activity_changed());

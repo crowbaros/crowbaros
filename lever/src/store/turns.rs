@@ -353,6 +353,16 @@ impl Store {
         })
     }
 
+    pub(crate) fn turn_references(&self, thread: &str) -> Result<Vec<String>, String> {
+        let mut stmt = self
+            .conn
+            .prepare("SELECT continuation_ref FROM turns WHERE thread_id=?1 AND continuation_ref IS NOT NULL")
+            .map_err(|e| format!("Could not prepare turn references: {e}"))?;
+        stmt.query_map([thread], |row| row.get(0))
+            .and_then(Iterator::collect)
+            .map_err(|e| format!("Could not read turn references: {e}"))
+    }
+
     /// The harness's tool call IDs of a thread's recorded acts (including its
     /// subagents' acts).
     pub fn harness_call_ids(&self, thread_id: &str) -> Result<Vec<String>, String> {

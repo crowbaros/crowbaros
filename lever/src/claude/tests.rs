@@ -500,6 +500,7 @@ fn initialize_error_and_version_floor_clear_pending_state_without_retry() {
                     turn: 1,
                     session_id: new_uuid_v4(),
                     afresh: false,
+                    requested_hooks: false,
                 },
             );
         } else {
@@ -1223,7 +1224,7 @@ fn user_message_line_embeds_pdf_documents_and_falls_back_for_other_or_oversized(
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-fn claude_thread_config() -> crate::harness::HarnessConfig {
+pub(super) fn claude_thread_config() -> crate::harness::HarnessConfig {
     crate::harness::HarnessConfig {
         id: "claude-code".into(),
         name: "Claude Code".into(),
@@ -1290,4 +1291,65 @@ fn claude_review_refuses_extra_arguments_before_starting_the_cli() {
     assert!(
         matches!(harness.pending_events.back(), Some(HarnessEvent::SessionFailed {message, ..}) if message.contains("extra arguments"))
     );
+}
+
+#[test]
+fn review_discovery_only_waits_while_a_session_is_opening() {
+    use super::{ClaudeHarness, PendingControl, PendingSessionSpawn};
+    use crate::harness::{Harness, HarnessLaunchOptions};
+    use std::task::Poll;
+    let options = HarnessLaunchOptions {
+        thread_id: Some("parent".into()),
+        ..Default::default()
+    };
+    let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    harness.pending_session = Some(PendingSessionSpawn {
+        thread_id: "parent".into(),
+        turn: 1,
+        cwd: "/tmp".into(),
+        mcp_servers: Vec::new(),
+    });
+    harness.pending_controls.insert(
+        "start".into(),
+        PendingControl::InitializeThread {
+            thread_id: "parent".into(),
+            turn: 1,
+            session_id: "session".into(),
+            afresh: false,
+            requested_hooks: true,
+        },
+    );
+    assert_eq!(harness.review_calls_ready(), Poll::Pending);
+    harness.pending_session = None;
+    assert_eq!(harness.review_calls_ready(), Poll::Ready(false));
+}
+
+#[test]
+fn a_resumed_native_task_notification_does_not_finish_the_queued_parent_command() {
+    use super::ClaudeHarness;
+    use crate::harness::{HarnessEvent, HarnessLaunchOptions};
+    let options = HarnessLaunchOptions {
+        thread_id: Some("parent".into()),
+        ..Default::default()
+    };
+    let mut harness = ClaudeHarness::spawn_with_options(&claude_thread_config(), options).unwrap();
+    harness.active_turn = Some((2, "parent".into()));
+    harness.caller.begin("next");
+    let mut events = Vec::new();
+    harness.handle_message(
+        json!({"type":"result","subtype":"success","num_turns":0,
+        "origin":{"kind":"task-notification"},"result":"","is_error":false}),
+        &mut events,
+    );
+    assert!(events.is_empty());
+    assert!(harness.active_turn.is_some());
+    harness.handle_message(
+        json!({"type":"result","subtype":"success","num_turns":1,
+        "user_message_uuid":"next","result":"Done","is_error":false}),
+        &mut events,
+    );
+    assert!(matches!(
+        events.as_slice(),
+        [HarnessEvent::PromptFinished { turn: 2, .. }]
+    ));
 }

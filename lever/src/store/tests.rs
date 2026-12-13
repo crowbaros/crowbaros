@@ -1224,6 +1224,15 @@ fn begin_thread(store: &Store, id: &str, title: &str) -> u64 {
 }
 
 #[test]
+fn a_turn_reference_requires_a_recorded_turn() {
+    let store = store_in_temp("turn-reference");
+    let turn = begin_thread(&store, "parent", "Parent");
+    assert!(store.bind_turn_reference("parent", turn + 1, "missing").is_err());
+    store.bind_turn_reference("parent", turn, "recorded").unwrap();
+    assert_eq!(store.turn_references("parent").unwrap(), ["recorded"]);
+}
+
+#[test]
 fn effective_access_survives_restart_and_a_new_choice_replaces_the_ceiling() {
     let dir = std::env::temp_dir().join(format!("crowbar-lever-access-{}", crate::sys::random_hex(8)));
     std::fs::create_dir_all(&dir).unwrap();
