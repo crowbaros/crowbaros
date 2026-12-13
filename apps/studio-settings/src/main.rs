@@ -39,6 +39,7 @@ actions!(
         Reload,
         Quit,
         CancelClose,
+        AppearanceHistory,
         SearchThemes,
         InspectTheme,
         ResetTheme,
@@ -196,6 +197,12 @@ impl Settings {
                 None
             }
         }
+    }
+
+    fn editing_appearance(&self) -> bool {
+        self.page == PageId::Appearance
+            && !self.close_guard.confirming_close
+            && !self.pages.appearance.browsing_history()
     }
 
     fn select_page(&mut self, next: PageId, window: &mut Window, cx: &mut Context<Self>) {
@@ -416,33 +423,39 @@ impl Render for Settings {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::reload))
             .on_action(cx.listener(Self::quit))
+            .on_action(cx.listener(|this, _: &AppearanceHistory, window, cx| {
+                if this.page == PageId::Appearance && !this.close_guard.confirming_close && !this.pages.any_save_busy()
+                {
+                    this.pages.appearance.toggle_history(window, cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &SearchThemes, window, cx| {
-                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                if this.editing_appearance() {
                     this.pages.appearance.focus_search(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &InspectTheme, window, cx| {
-                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                if this.editing_appearance() {
                     this.pages.appearance.inspect(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ResetTheme, _, cx| {
-                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                if this.editing_appearance() {
                     this.pages.appearance.reset_theme(cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &PinWallpaper, window, cx| {
-                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                if this.editing_appearance() {
                     this.pages.appearance.change_picture(false, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &FollowThemeWallpaper, window, cx| {
-                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                if this.editing_appearance() {
                     this.pages.appearance.change_picture(true, window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &OpenStudio, _, cx| {
-                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                if this.editing_appearance() {
                     this.pages.appearance.open_studio(cx);
                 }
             }))
@@ -550,6 +563,7 @@ fn bind_settings_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", Next, Some("StudioSettings")),
         KeyBinding::new("shift-tab", Previous, Some("StudioSettings")),
+        KeyBinding::new("ctrl-h", AppearanceHistory, Some("StudioSettings")),
         KeyBinding::new("ctrl-f", SearchThemes, Some("StudioSettings")),
         KeyBinding::new("ctrl-i", InspectTheme, Some("StudioSettings")),
         KeyBinding::new("alt-r", ResetTheme, Some("StudioSettings")),

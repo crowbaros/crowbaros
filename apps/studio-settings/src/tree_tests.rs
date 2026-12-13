@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 //! Window-tree audit and tree-driven click tests for Studio Settings (#542).
 
+mod history;
+
 pub(crate) fn add_harbor(paths: &crowbar_actions::appearance::AppearancePaths) -> crowbar_theme::Theme {
     let temp = tempfile::tempdir().unwrap();
     let pictures = [("harbor-east.png", 75), ("harbor-west.png", 191)].map(|(name, red)| {
@@ -297,7 +299,7 @@ mod tests {
         fn spawn_watcher(&self, _tx: Sender<SoundSnapshot>) {}
     }
 
-    fn fake_backends(root: &tempfile::TempDir) -> (AppearancePaths, Backends) {
+    pub(super) fn fake_backends(root: &tempfile::TempDir) -> (AppearancePaths, Backends) {
         let config_dir = root.path().join("config");
         let apps_dir = root.path().join("applications");
         fs::create_dir_all(&config_dir).unwrap();
@@ -370,7 +372,7 @@ mod tests {
         (paths, backends)
     }
 
-    fn click_control(cx: &mut VisualTestContext, role: Role, name: &str) {
+    pub(super) fn click_control(cx: &mut VisualTestContext, role: Role, name: &str) {
         let report = assert_window_tree(cx);
         let control = report
             .find(role, name)
@@ -383,7 +385,7 @@ mod tests {
         cx.run_until_parked();
     }
 
-    fn keypress(cx: &mut VisualTestContext, key: &str) {
+    pub(super) fn keypress(cx: &mut VisualTestContext, key: &str) {
         cx.simulate_keystrokes(key);
         cx.update(|window, cx| {
             let keystroke = gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();

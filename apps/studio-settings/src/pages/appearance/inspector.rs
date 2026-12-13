@@ -12,6 +12,7 @@ pub(super) struct Inspector {
     details: FocusHandle,
     reset: FocusHandle,
     studio: FocusHandle,
+    history: FocusHandle,
     expanded: bool,
     opening: bool,
     notice: Option<&'static str>,
@@ -23,8 +24,12 @@ impl Inspector {
         self.notice = None;
     }
 
+    pub(super) fn history_handle(&self) -> &FocusHandle {
+        &self.history
+    }
+
     pub(super) fn focused(&self, window: &Window) -> bool {
-        [&self.details, &self.reset, &self.studio]
+        [&self.details, &self.reset, &self.studio, &self.history]
             .iter()
             .any(|focus| focus.is_focused(window))
     }
@@ -34,6 +39,7 @@ impl Inspector {
             details: tab_focus(cx),
             reset: tab_focus(cx),
             studio: tab_focus(cx),
+            history: tab_focus(cx),
             expanded: false,
             opening: false,
             notice: None,
@@ -282,6 +288,27 @@ impl AppearancePage {
                 .h(px(32.))
                 .text_size(px(12.))
                 .aria_description("Open Theme Studio in another window. Ctrl Shift E"),
+            )
+            .child(
+                page_action_button(
+                    action(
+                        "appearance-history",
+                        &inspector.history,
+                        "History",
+                        !self.state.in_flight(),
+                    ),
+                    window,
+                    cx,
+                    |this, window, cx| {
+                        if !this.close_guard.confirming_close && !this.pages.any_save_busy() {
+                            this.pages.appearance.toggle_history(window, cx);
+                        }
+                    },
+                )
+                .px_2()
+                .h(px(32.))
+                .text_size(px(12.))
+                .aria_description("Compare and restore saved appearances. Ctrl H"),
             )
     }
 

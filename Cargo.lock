@@ -1792,6 +1792,7 @@ name = "crowbaros-studio-settings"
 version = "0.1.3"
 dependencies = [
  "async-channel",
+ "chrono",
  "crowbar-actions",
  "crowbar-fs",
  "crowbar-ipc",

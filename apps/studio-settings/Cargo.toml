@@ -9,6 +9,7 @@ description = "CrowbarOS Studio Settings — appearance and reduced motion"
 
 [dependencies]
 async-channel = { workspace = true }
+chrono = { workspace = true }
 gpui = { workspace = true }
 gpui_platform = { workspace = true }
 crowbar-actions = { path = "../../libs/crowbar-actions" }

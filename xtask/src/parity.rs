@@ -199,6 +199,17 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 ],
             ),
             (
+                "apps/studio-settings/src/pages/appearance/history/records.rs",
+                &[
+                    "crowbar_actions::appearance::history",
+                    "crowbar_actions::appearance::history_scene",
+                    "crowbar_actions::appearance::pin",
+                    "crowbar_actions::appearance::remove_history",
+                    "crowbar_actions::appearance::restore",
+                    "crowbar_actions::appearance::undo",
+                ],
+            ),
+            (
                 "apps/studio-settings/src/main.rs",
                 &["crowbar_actions::watch::AppearanceWatcher::spawn_with_catalog"],
             ),
@@ -1439,6 +1450,13 @@ mod tests {
             "fn list(paths: &AppearancePaths) { let _ = appearance::theme_catalog(paths); }\n",
             "fn apply(paths: &AppearancePaths) { let _ = appearance::save_catalog_checked(paths, &NoAnimations); }\n",
         );
+        let history = "apps/studio-settings/src/pages/appearance/history/records.rs";
+        let history_calls = concat!(
+            "use crowbar_actions::appearance;\n",
+            "fn browse() { appearance::history(); appearance::history_scene(); }\n",
+            "fn edit() { appearance::pin(); appearance::remove_history(); appearance::restore(); appearance::undo(); }\n",
+        );
+        fake.write(history, history_calls);
         fake.write(page, delegating);
         fake.write(
             "apps/studio-settings/src/main.rs",
@@ -1450,6 +1468,14 @@ mod tests {
         fake.write(&format!("{LAUNCHER_SOURCE}/app.rs"), "pub fn run() {}\n");
         let rule = rule_for("AppearanceSet");
         assert_eq!(fake.check(rule), Vec::<String>::new());
+        for call in ["history", "history_scene", "pin", "remove_history", "restore", "undo"] {
+            let token = format!("appearance::{call}()");
+            fake.write(history, &history_calls.replace(&token, "local_change()"));
+            let violations = fake.check(rule);
+            assert_eq!(violations.len(), 1, "{call}: {violations:?}");
+            assert!(violations[0].contains(&format!("crowbar_actions::appearance::{call}")));
+        }
+        fake.write(history, history_calls);
 
         fake.write(
             page,

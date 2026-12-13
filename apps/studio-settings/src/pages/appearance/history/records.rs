@@ -1,0 +1,227 @@
+// SPDX-License-Identifier: MIT
+
+use crowbar_actions::{
+    ActionError,
+    appearance::{
+        self, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceRemoveArgs, AppearanceRestoreArgs,
+        ChangeSource, HistoryEntry, HistoryResult, HistoryScene, HistoryStatus, ThemeUndoArgs,
+    },
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct Position {
+    before: Vec<u64>,
+    index: usize,
+}
+
+impl Default for Position {
+    fn default() -> Self {
+        Self {
+            before: Vec::new(),
+            index: 1,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::pages::appearance) enum Step {
+    Older,
+    Newer,
+    First,
+    Last,
+    NextPage,
+    PreviousPage,
+}
+
+#[derive(Clone)]
+pub(super) struct Card {
+    pub entry: HistoryEntry,
+    pub scene: HistoryScene,
+}
+
+impl Card {
+    fn read(paths: &AppearancePaths, entry: HistoryEntry) -> Result<Self, ActionError> {
+        let scene = appearance::history_scene(paths, entry.revision)?;
+        Ok(Self { entry, scene })
+    }
+}
+
+pub(super) struct Comparison {
+    pub position: Position,
+    pub current: Card,
+    pub selected: Card,
+    count: usize,
+    next: Option<u64>,
+}
+
+impl Comparison {
+    pub(super) fn read(
+        paths: &AppearancePaths,
+        mut position: Position,
+        cache: Option<Card>,
+    ) -> Result<Option<Self>, ActionError> {
+        let latest = appearance::history(paths, &AppearanceHistoryArgs::default())?;
+        let Some(head) = latest.entries.first() else {
+            return Ok(None);
+        };
+        let current = match cache {
+            Some(card) if card.entry == *head => card,
+            _ => Card::read(paths, head.clone())?,
+        };
+        let mut page = loop {
+            let Some(&cursor) = position.before.last() else {
+                break latest;
+            };
+            let page = appearance::history(paths, &AppearanceHistoryArgs { before: Some(cursor) })?;
+            if !page.entries.is_empty() {
+                break page;
+            }
+            position.before.pop();
+            position.index = usize::MAX;
+        };
+        let count = page.entries.len();
+        position.index = position.index.min(count - 1);
+        let selected = page.entries.swap_remove(position.index);
+        let selected = if selected.revision == current.entry.revision {
+            current.clone()
+        } else {
+            Card::read(paths, selected)?
+        };
+        Ok(Some(Self {
+            position,
+            current,
+            selected,
+            count,
+            next: page.next_before,
+        }))
+    }
+
+    pub(super) fn step(&self, from: &Position, step: Step) -> Option<Position> {
+        if from.before != self.position.before {
+            return None;
+        }
+        let mut to = from.clone();
+        match step {
+            Step::First => to.index = 0,
+            Step::Last => to.index = self.count - 1,
+            Step::Older if to.index + 1 < self.count => to.index += 1,
+            Step::Newer if to.index > 0 => to.index -= 1,
+            Step::Older | Step::NextPage => {
+                to.before.push(self.next?);
+                to.index = 0;
+            }
+            Step::Newer | Step::PreviousPage => {
+                to.before.pop()?;
+                to.index = usize::MAX;
+            }
+        }
+        (from != &to).then_some(to)
+    }
+
+    pub(super) fn action(&self, change: Change) -> Option<Reviewed> {
+        let head = &self.current.entry;
+        let entry = &self.selected.entry;
+        let prior = entry.revision != head.revision;
+        let available = match change {
+            Change::Pin => !entry.pinned,
+            Change::Unpin => entry.pinned,
+            Change::Remove => prior && !entry.pinned,
+            Change::Restore => prior && self.selected.scene.picture_available,
+            Change::Undo => head.source == ChangeSource::Restore,
+        };
+        available.then_some(Reviewed {
+            change,
+            revision: entry.revision,
+            current: head.revision,
+        })
+    }
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(in crate::pages::appearance) enum Change {
+    Pin,
+    Unpin,
+    Remove,
+    Restore,
+    Undo,
+}
+
+#[derive(Clone, Copy)]
+pub(in crate::pages::appearance) struct Reviewed {
+    pub change: Change,
+    revision: u64,
+    current: u64,
+}
+
+impl Reviewed {
+    pub(super) fn prompt(self) -> String {
+        let n = self.revision;
+        match self.change {
+            Change::Pin => format!("Pin revision {n}?"),
+            Change::Unpin => format!("Unpin revision {n}? Entries outside the last 30 will disappear."),
+            Change::Remove => format!("Remove revision {n} from history?"),
+            Change::Restore => format!("Restore revision {n} as a new appearance?"),
+            Change::Undo => format!("Undo the restore at revision {}?", self.current),
+        }
+    }
+
+    pub(in crate::pages::appearance) fn run(self, paths: &AppearancePaths) -> Result<String, ActionError> {
+        let revision = self.revision;
+        let expected_revision = Some(self.current);
+        match self.change {
+            Change::Pin | Change::Unpin => {
+                let saved = appearance::pin(
+                    paths,
+                    &AppearancePinArgs {
+                        revision,
+                        remove: self.change == Change::Unpin,
+                    },
+                )?;
+                let action = if saved.pinned { "Pinned" } else { "Unpinned" };
+                Ok(format!("{action} revision {revision}."))
+            }
+            Change::Remove => {
+                appearance::remove_history(
+                    paths,
+                    &AppearanceRemoveArgs {
+                        revision,
+                        expected_revision,
+                    },
+                )?;
+                Ok(format!("Removed revision {revision}."))
+            }
+            Change::Restore => appearance::restore(
+                paths,
+                &AppearanceRestoreArgs {
+                    revision,
+                    expected_revision,
+                },
+            )
+            .map(outcome),
+            Change::Undo => appearance::undo(
+                paths,
+                &ThemeUndoArgs {
+                    revision: expected_revision,
+                    expected_revision,
+                    overlap: None,
+                },
+            )
+            .map(outcome),
+        }
+    }
+}
+
+fn outcome(result: HistoryResult) -> String {
+    match result.status {
+        HistoryStatus::Unchanged => "This appearance is already current.".into(),
+        HistoryStatus::NeedsDecision => "Review the latest appearance before undoing.".into(),
+        HistoryStatus::Applied => {
+            let mut message = format!("Saved revision {}.", result.appearance.revision);
+            for warning in result.warnings {
+                message.push(' ');
+                message.push_str(&warning);
+            }
+            message
+        }
+    }
+}
