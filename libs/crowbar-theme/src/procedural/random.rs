@@ -112,10 +112,6 @@ impl Random {
         bits as u32
     }
 
-    pub(super) fn uniform(&mut self) -> f64 {
-        (self.word() >> 11) as f64 / (1_u64 << 53) as f64
-    }
-
     pub(super) fn integer(&mut self, low: i32, high: i32) -> i32 {
         let range = high.saturating_sub(low);
         if range <= 1 {
@@ -130,6 +126,10 @@ impl Random {
             }
         }
         low
+    }
+
+    pub(super) fn uniform(&mut self) -> f64 {
+        (self.word() >> 11) as f64 / (1_u64 << 53) as f64
     }
 
     fn fraction(&mut self) -> f32 {
