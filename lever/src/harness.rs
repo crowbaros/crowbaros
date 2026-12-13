@@ -6,7 +6,9 @@
 //! names, or internal IDs cross this boundary into Lever's service or store.
 
 use crate::mcp::McpServerSpec;
-use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState, TurnOrigin};
+use crowbar_protocol::lever::{
+    AccessMode, HarnessInstanceConfig, HarnessKind, InstanceState, Review, TurnOrigin, WriteScope,
+};
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::os::fd::{OwnedFd, RawFd};
@@ -77,6 +79,15 @@ impl std::fmt::Debug for HarnessConfig {
             .finish()
     }
 }
+
+pub(crate) const REVIEW_ACCESS: AccessMode = AccessMode {
+    writes: WriteScope::ReadOnly,
+    review: Review::Never,
+    automatic: false,
+    network: false,
+    exclude_tmp: false,
+    exclude_tmpdir: false,
+};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ReviewSession {

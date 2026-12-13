@@ -346,7 +346,7 @@ fn review_targets_compare_the_effective_access_in_the_parents_folder() {
     let query = json!({"op":"review-targets","thread":tid,"instance":"fixture"});
     let reply = call(&mut peer, query.clone());
     assert_eq!(reply["parent_mode"], "unrestricted");
-    assert_eq!(reply["targets"][0]["status"], "unverified", "{reply}");
+    assert_eq!(reply["targets"][0]["status"], "available", "{reply}");
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     for (mode, cwd) in [
         ("unrestricted", "/elsewhere"),
@@ -986,4 +986,148 @@ fn review_requires_the_person_and_an_exact_available_target_on_an_existing_turn(
     let history = call(&mut peer, json!({"op":"tasks","thread":parent}));
     assert_eq!(history["tasks"], json!([]));
     assert!(!dir.0.join("review-opened").exists());
+}
+
+fn review_ended(watcher: &mut UnixStream, receipt: &Value) -> Value {
+    read_until(watcher, |event| {
+        event["event"] == "task" && event["task"]["id"] == receipt["task"] && event["task"]["ended"].is_number()
+    })["task"]
+        .clone()
+}
+
+#[test]
+fn review_checks_the_live_session_and_tools_before_sending_any_brief() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    for marker in [
+        "extra-root",
+        "extra-network",
+        "other-folder",
+        "other-reviewer",
+        "writable",
+        "different-model",
+        "different-effort",
+        "different-session",
+        "helpers-enabled",
+        "required-approval",
+        "has-hook",
+        "active-tool",
+        "missing-server",
+        "unknown-tools",
+        "changed-catalog",
+    ] {
+        let path = dir.0.join(marker);
+        std::fs::write(&path, "").unwrap();
+        let request = review(&parent, marker, "Withheld brief");
+        let receipt = call(&mut peer, request.clone());
+        assert_eq!(receipt["reply"], "review-accepted", "{marker} {receipt}");
+        let task = review_ended(&mut watcher, &receipt);
+        assert_eq!(task["state"], "failed", "{marker} {task}");
+        assert_eq!(call(&mut peer, request), receipt);
+        assert!(!dir.0.join("reviews").exists(), "{marker}");
+        assert!(!task.to_string().contains("Withheld brief"));
+        std::fs::remove_file(path).unwrap();
+    }
+}
+
+#[test]
+fn review_checks_the_limit_stop_and_project_again_when_the_session_is_ready() {
+    for action in ["disable", "restrict", "stop", "archive"] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let mut watcher = handshake(&lever.person);
+        resume(&mut watcher, &parent);
+        let hold = dir.0.join("hold-review");
+        std::fs::write(&hold, "").unwrap();
+        let request = review(&parent, "one", "Withheld brief");
+        let receipt = call(&mut peer, request.clone());
+        assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+        drop(peer);
+        crate::common::wait_until("checking the review", || dir.0.join("checking-review").exists());
+        let mut peer = handshake(&lever.person);
+        assert_eq!(call(&mut peer, request), receipt);
+        let other = call(&mut peer, review(&parent, "two", "Second review"));
+        assert_eq!(other["code"], "refused", "{other}");
+        let nested = call(&mut peer, review(receipt["child"].as_str().unwrap(), "nested", "No"));
+        assert_eq!(nested["code"], "refused", "{nested}");
+        let change = call(&mut peer, json!({"op":"set-mode","thread":parent,"mode":"read-only"}));
+        assert_eq!(change["code"], "refused", "{change}");
+        let op = match action {
+            "disable" => json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["fixture"]}}),
+            "restrict" => {
+                json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":"/tmp","allowed":[]}]})
+            }
+            "archive" => json!({"op":"archive","thread":parent,"archived":true}),
+            _ => json!({"op":"stop","thread":parent}),
+        };
+        let changed = call(&mut peer, op);
+        assert_ne!(changed["reply"], "error", "{changed}");
+        std::fs::remove_file(hold).unwrap();
+        let task = review_ended(&mut watcher, &receipt);
+        assert_eq!(
+            task["state"],
+            if matches!(action, "archive" | "stop") {
+                "stopped"
+            } else {
+                "failed"
+            },
+            "{action} {task}"
+        );
+        assert!(!dir.0.join("reviews").exists(), "{action}");
+    }
+}
+
+#[test]
+fn review_followups_keep_the_ceiling_and_the_assigned_result_after_restart() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let setting = call(
+        &mut peer,
+        json!({"op":"set-delegation","expected":{},"delegation":{"when":"only-when-i-ask"}}),
+    );
+    assert_eq!(setting["reply"], "ok", "{setting}");
+    let receipt = call(&mut peer, review(&parent, "one", "Private review"));
+    let child = receipt["child"].as_str().unwrap();
+    let task = review_ended(&mut watcher, &receipt);
+    assert_eq!(task["state"], "done", "{task}");
+    for op in [
+        json!({"op":"make-project","thread":child,"path":"/var"}),
+        json!({"op":"set-model","thread":child,"model":"other"}),
+        json!({"op":"set-effort","thread":child,"effort":"low"}),
+        json!({"op":"set-mode","thread":child,"mode":"unrestricted"}),
+        json!({"op":"regenerate-title","thread":child}),
+        json!({"op":"send","thread":child,"text":"Switch","instance":"other"}),
+        json!({"op":"send","thread":child,"text":"Switch","mode":"unrestricted"}),
+        json!({"op":"send","thread":child,"text":"Switch","model":"other"}),
+    ] {
+        let reply = call(&mut peer, op.clone());
+        assert_eq!(reply["code"], "refused", "{op} {reply}");
+    }
+    let mut surface = handshake(&lever.surface);
+    let follow = call(&mut surface, json!({"op":"send","thread":child,"text":"/compact"}));
+    assert_eq!(follow["reply"], "sent", "{follow}");
+    assert_eq!(text_of(&turn_events(&mut surface, child, 2)), "answered");
+    lever.kill_and_wait();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    call(&mut peer, json!({"op":"instances"}));
+    let more = call(&mut peer, json!({"op":"send","thread":child,"text":"run"}));
+    assert_eq!(more["reply"], "sent", "{more}");
+    let events = turn_events(&mut peer, child, 3);
+    assert_eq!(text_of(&events), "decline", "{events:?}");
+    assert!(!events.iter().any(|e| e["event"] == "request"));
+    std::fs::write(dir.0.join("different-effort"), "").unwrap();
+    let last = call(&mut peer, json!({"op":"send","thread":child,"text":"Never sent"}));
+    assert_eq!(last["reply"], "sent", "{last}");
+    let events = turn_events(&mut peer, child, 4);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Private review\n/compact\nrun\n"
+    );
+    assert_eq!(resume(&mut peer, &parent)["turns"][0]["tasks"], json!([task]));
 }

@@ -7,10 +7,10 @@ use crate::ended::Ended;
 use crate::render::{mode_name, refused, task_line, task_origin};
 use crowbar_protocol::lever::{
     ClientRequest, ErrorCode, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstancesSnapshot, NewThreadStart, Reply, ThreadState,
+    InstancesSnapshot, NewThreadStart, Reply, ReviewRequest, ThreadState,
 };
 use std::collections::BTreeMap;
-use std::io::Result;
+use std::io::{Read, Result};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 fn build_set_model_request(thread: &str, instance: Option<&str>, model: &str) -> ClientRequest {
@@ -397,6 +397,32 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
         }
         before = Some(cursor);
     }
+}
+
+pub(crate) fn review(lever: &mut Connection, mut request: ReviewRequest) -> Result<Ended> {
+    if request.key.is_empty() {
+        let mut bytes = [0; 16];
+        std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
+        request.key = format!("{:032x}", u128::from_be_bytes(bytes));
+    }
+    eprintln!("To retry this review, use --key {}", plain(&request.key));
+    let reply = lever.request(&ClientRequest::Review(request))?;
+    let Reply::ReviewAccepted(receipt) = reply else {
+        refused(&reply);
+        return Ok(Ended::Failed);
+    };
+    println!(
+        "{} · turn {} · {} · {}",
+        plain(&receipt.thread),
+        receipt.turn,
+        plain(&receipt.group),
+        plain(&receipt.task)
+    );
+    match receipt.child {
+        Some(child) => println!("Open the review with crowbar-agent --resume {}", plain(&child)),
+        None => println!("The review thread has been deleted."),
+    }
+    Ok(Ended::Done)
 }
 
 pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&str>) -> Result<Ended> {

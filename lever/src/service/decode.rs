@@ -470,7 +470,9 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 || review.brief.len() > 64 * 1024
                 || review.brief.contains('\0')
             {
-                return refused("Choose a turn, key, harness, Model and effort and a nonempty brief of at most 64 KiB.");
+                return refused(
+                    "Choose a turn, key, harness, Model and effort and a nonempty brief of at most 64 KiB.",
+                );
             }
             ClientRequest::Review(review)
         }

@@ -201,6 +201,15 @@ impl Service {
                 "Only the person can choose delegation settings.",
             );
         }
+        if let ClientRequest::MakeProject { thread, .. }
+        | ClientRequest::SetMode { thread, .. }
+        | ClientRequest::SetModel { thread, .. }
+        | ClientRequest::SetEffort { thread, .. }
+        | ClientRequest::RegenerateTitle { thread } = &request
+            && let Err(outcome) = self.check_review_change(thread)
+        {
+            return outcome;
+        }
         match request {
             ClientRequest::Answer {
                 thread,
@@ -322,7 +331,9 @@ impl Service {
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
             ClientRequest::StopAll => self.handle_stop_all(log),
             ClientRequest::Review(_) if from_thread => error_outcome(
-                ErrorCode::Unauthorized, "Only the person can give a review from the terminal."),
+                ErrorCode::Unauthorized,
+                "Only the person can give a review from the terminal.",
+            ),
             ClientRequest::Review(review) => self.handle_review(peer_id, review),
             ClientRequest::ReviewTargets { thread, instance } => self.handle_review_targets(peer_id, thread, instance),
             ClientRequest::Models {

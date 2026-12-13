@@ -76,6 +76,8 @@ for line in sys.stdin:
                               "supportedReasoningEfforts": [{"reasoningEffort": "high"}],
                               "serviceTiers": [{"id": "priority"}],
                               "defaultReasoningEffort": "high"}]}
+            if review and (home / "changed-catalog").exists():
+                result["data"][0]["supportedReasoningEfforts"] = []
             if (home / "no-limits").exists():
                 result["data"].append({"id": "basic", "displayName": "Basic"})
     elif method == "skills/list":
@@ -107,9 +109,25 @@ for line in sys.stdin:
             result["config"].update({"agents": {"enabled": False},
                 "features": {a[9:-6]:False for a in sys.argv if a.startswith("features.") and a.endswith("=false")},
                 "web_search": "disabled", "mcp_servers": {"example": {"enabled": True}}, "plugins": {}})
+            if (home / "helpers-enabled").exists():
+                result["config"]["agents"]["enabled"] = True
+            if (home / "has-hook").exists():
+                result["config"]["notify"] = ["example"]
+    elif method == "configRequirements/read" and review and (home / "required-approval").exists():
+        result = {"requirements":{"allowedApprovalPolicies":["on-request"]}}
     elif method == "mcpServerStatus/list":
         assert review and params["threadId"] == sid
         result = {"data": [{"name":"example", "runtimeStatus":"disabled", "tools":{}, "resources":[], "resourceTemplates":[]}], "nextCursor":None}
+        if (home / "active-tool").exists():
+            result["data"][0]["runtimeStatus"] = "ready"
+        if (home / "missing-server").exists():
+            result["data"] = []
+        if (home / "unknown-tools").exists():
+            result["nextCursor"] = "another"
+        if (home / "hold-review").exists():
+            (home / "checking-review").touch()
+            while (home / "hold-review").exists():
+                time.sleep(.01)
     elif method == "thread/turns/list":
         (home / "history-read").touch()
         assert cli and params["threadId"] == sid and params["sortDirection"] == "asc"
@@ -174,6 +192,12 @@ for line in sys.stdin:
                   "activePermissionProfile": None, "model": "fixture", "reasoningEffort": "high",
                   "approvalPolicy": params["approvalPolicy"], "approvalsReviewer": "user",
                   "sandbox": sandbox}
+        if review and (home / "different-model").exists():
+            result["model"] = "other"
+        if review and (home / "different-effort").exists():
+            result["reasoningEffort"] = "low"
+        if review and (home / "different-session").exists():
+            result["thread"]["parentThreadId"] = "another"
         if (home / "extra-root").exists():
             result["runtimeWorkspaceRoots"].append("/elsewhere")
         if (home / "extra-network").exists():
@@ -295,6 +319,8 @@ for line in sys.stdin:
         done("", "interrupted")
     elif method == "turn/steer":
         assert params["expectedTurnId"] == str(turn)
+        if review:
+            assert len(params["input"]) == 1 and params["input"][0]["type"] == "text"
         steer = params["input"][-1]["text"]
         if steer == "disconnect":
             sys.exit()

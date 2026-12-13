@@ -1,5 +1,5 @@
 use crate::commands::{AddHarnessArgs, SetHarnessArgs};
-use crowbar_protocol::lever::{HarnessKind, NewThreadStart};
+use crowbar_protocol::lever::{HarnessKind, NewThreadStart, ReviewRequest};
 use std::collections::BTreeMap;
 
 pub(crate) const USAGE: &str = "\
@@ -38,6 +38,8 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent tasks THREAD             show delegated work for a thread
        crowbar-agent reviewers THREAD [--harness ID]
                                               check review choices for a thread
+       crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] BRIEF
+                                              give one read-only review
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
        crowbar-agent commands [--harness ID | --resume ID]  list commands and skills
        crowbar-agent waits                    list what the threads wait on
@@ -133,6 +135,7 @@ pub(crate) enum Command {
     Tasks {
         thread: String,
     },
+    Review(ReviewRequest),
     Reviewers {
         thread: String,
         instance: Option<String>,
@@ -352,6 +355,43 @@ fn parse_default_start(args: &[String]) -> Result<Command, String> {
     })
 }
 
+fn parse_review(args: &[String]) -> Result<Command, String> {
+    let usage = "Use review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] BRIEF.";
+    let [thread, turn, options @ .., brief] = args else {
+        return Err(usage.into());
+    };
+    let Some(turn) = turn.parse::<u64>().ok().filter(|n| (1..=i64::MAX as u64).contains(n)) else {
+        return Err(usage.into());
+    };
+    let valid = |text: &str| !text.trim().is_empty() && !text.starts_with('-') && !text.contains(char::is_control);
+    if !valid(thread) || brief.trim().is_empty() || brief.starts_with("--") || brief.len() > 64 * 1024 {
+        return Err(usage.into());
+    }
+    let mut values = BTreeMap::new();
+    let mut rest = options;
+    while let [name, value, tail @ ..] = rest {
+        if !matches!(name.as_str(), "--harness" | "--model" | "--effort" | "--key")
+            || !valid(value)
+            || values.insert(name.as_str(), value.clone()).is_some()
+        {
+            return Err(usage.into());
+        }
+        rest = tail;
+    }
+    if !rest.is_empty() {
+        return Err(usage.into());
+    }
+    Ok(Command::Review(ReviewRequest {
+        thread: thread.clone(),
+        turn,
+        instance: values.remove("--harness").ok_or(usage)?,
+        model: values.remove("--model").ok_or(usage)?,
+        effort: values.remove("--effort").ok_or(usage)?,
+        key: values.remove("--key").unwrap_or_default(),
+        brief: brief.clone(),
+    }))
+}
+
 /// Parses CLI arguments after argv[0]; subcommands apply only as the first word (quote or use `--` for message text).
 pub(crate) fn command(args: &[String]) -> Result<Command, String> {
     if let Some(first) = args.first().map(String::as_str) {
@@ -390,6 +430,9 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 }
                 _ => Err("Use tasks THREAD.".into()),
             };
+        }
+        if first == "review" {
+            return parse_review(&args[1..]);
         }
         if first == "reviewers" {
             let valid = |s: &str| !s.trim().is_empty() && !s.starts_with('-');
@@ -1284,6 +1327,47 @@ mod tests {
             &["tasks"][..],
             &["tasks", " "][..],
             &["tasks", "thread", "other"][..],
+            &["review"][..],
+            &[
+                "review",
+                "parent",
+                "0",
+                "--harness",
+                "h",
+                "--model",
+                "m",
+                "--effort",
+                "e",
+                "Check.",
+            ][..],
+            &["review", "parent", "1", "--harness", "h", "--model", "m", "Check."][..],
+            &[
+                "review",
+                "parent",
+                "1",
+                "--harness",
+                "h",
+                "--model",
+                "m",
+                "--effort",
+                "e",
+                "--key",
+                "Check.",
+            ][..],
+            &[
+                "review",
+                "parent",
+                "1",
+                "--harness",
+                "h",
+                "--model",
+                "m",
+                "--effort",
+                "e",
+                "--effort",
+                "e",
+                "Check.",
+            ][..],
             &["reviewers", "--harness"][..],
             &["reviewers", "thread", "--harness", " "][..],
             &["reviewers", "thread", "extra"][..],

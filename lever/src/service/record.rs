@@ -10,7 +10,7 @@ use super::wire::{
     Broadcast, PeerReply, act_event, request_event, store_failed, subagent_act_event, subagent_text_event, text_event,
     thread_moved, unix_now,
 };
-use crate::harness::{ReviewSession,SessionHistory};
+use crate::harness::{ReviewSession, SessionHistory};
 use crate::log::{Event, Log};
 use crate::store::{
     ActPatch, CommitThreadMove, NewQueuedTurn, NewRequest, NewThread, NewThreadMove, PendingMoveUpdate, QueuedRecord,
@@ -18,7 +18,8 @@ use crate::store::{
     ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{
-    Event as WireEvent, NoteWire, QueuedState, RequestState, SubagentState, ReviewReceipt,ReviewRequest,TaskHistory,TaskSummary,TurnState,
+    Event as WireEvent, NoteWire, QueuedState, RequestState, ReviewReceipt, ReviewRequest, SubagentState, TaskHistory,
+    TaskSummary, TurnState,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -349,7 +350,7 @@ impl<'a> Recorded<'a> {
         self.store.active_tasks(thread)
     }
 
-    pub(super) fn task_for_child(&self, thread: &str) -> Result<Option<(String,TaskSummary)>, String> {
+    pub(super) fn task_for_child(&self, thread: &str) -> Result<Option<(String, TaskSummary)>, String> {
         self.store.task_for_child(thread)
     }
 
@@ -502,11 +503,17 @@ impl<'a> Recorder<'a> {
         self.journal.take_stops()
     }
 
-    pub(super) fn begin_review(&mut self, request: &ReviewRequest, child: &str, thread: NewThread<'_>, now: i64) -> Result<(ReviewReceipt,Broadcast), String> {
+    pub(super) fn begin_review(
+        &mut self,
+        request: &ReviewRequest,
+        child: &str,
+        thread: NewThread<'_>,
+        now: i64,
+    ) -> Result<(ReviewReceipt, Broadcast), String> {
         let assignment = self.store.begin_review(request, child, thread, now)?;
-        self.turns.remember_parent(child,Some(&assignment));
+        self.turns.remember_parent(child, Some(&assignment));
         let (parent, task) = assignment;
-        let receipt=ReviewReceipt {
+        let receipt = ReviewReceipt {
             thread: parent.clone(),
             turn: task.turn,
             key: request.key.clone(),
@@ -514,7 +521,7 @@ impl<'a> Recorder<'a> {
             task: task.id.clone(),
             child: Some(child.into()),
         };
-        Ok((receipt,task_event(parent, task)))
+        Ok((receipt, task_event(parent, task)))
     }
 
     pub(super) fn stop_new_waits(&mut self, thread: Option<&str>) -> Result<(), String> {

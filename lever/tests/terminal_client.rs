@@ -872,6 +872,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_status = find_reply("status");
     let reply_models = find_reply("models");
     let reply_tasks = find_reply("tasks");
+    let receipt = find_reply("review-accepted");
     let reply_targets = find_reply("review-targets");
     let reply_free_models = find_reply("free-models");
     let reply_model_set = find_reply("model-set");
@@ -915,7 +916,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..30 {
+        for turn_case in 0..31 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1040,6 +1041,14 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     write_framed(&mut stream, &reply_sent);
                     write_framed(&mut stream, &ev_text);
                     write_framed(&mut stream, &ev_closed);
+                }
+                (30, "review") => {
+                    assert_eq!(
+                        req,
+                        json!({"op":"review","thread":"t-01a2b3c4d5e6","turn":1,"key":"check-a",
+                        "instance":"work","model":"work/one","effort":"high","brief":"Check the test."})
+                    );
+                    write_framed(&mut stream, &receipt);
                 }
                 (29, "tasks") => {
                     assert_eq!(req, json!({"op":"tasks","thread":"t-01a2b3c4d5e6"}));
@@ -1244,6 +1253,29 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     ] {
         assert!(tasks.out.contains(part), "{tasks:?}");
     }
+    let review = lab.run(
+        &[
+            "review",
+            "t-01a2b3c4d5e6",
+            "1",
+            "--harness",
+            "work",
+            "--model",
+            "work/one",
+            "--effort",
+            "high",
+            "--key",
+            "check-a",
+            "Check the test.",
+        ],
+        "",
+    );
+    assert_eq!(review.status, 0, "{review:?}");
+    assert!(review.err.contains("--key check-a"), "{review:?}");
+    for word in ["group-a", "task-a", "turn 1", "t-abcdef012345"] {
+        assert!(review.out.contains(word), "{review:?}");
+    }
+    assert!(!review.out.contains("Check the test."));
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }
@@ -1365,6 +1397,26 @@ fn check_reviewers(free: bool) {
     ] {
         assert!(result.out.contains(part), "{result:?}");
     }
+    let unavailable = lab.run(
+        &[
+            "review",
+            &thread,
+            "1",
+            "--harness",
+            "opencode",
+            "--model",
+            "work/one",
+            "--effort",
+            "high",
+            "Check the test.",
+        ],
+        "",
+    );
+    assert_eq!(unavailable.status, 1, "{unavailable:?}");
+    assert!(
+        unavailable.err.contains("--key ") && unavailable.err.contains("unverified"),
+        "{unavailable:?}"
+    );
     assert_eq!(only_thread(&lab), thread);
     assert_eq!(lab.rpc_messages(), before);
     assert_eq!(lab.run(&["reviewers"], "").status, 2);

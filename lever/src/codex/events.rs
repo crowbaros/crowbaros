@@ -99,6 +99,7 @@ impl Codex {
                 return Err("Close this session in the other Codex client, then send again. If the Codex daemon still holds it, wait for it to release the session.".into());
             }
             if matches!(task, Pending::Open)
+                && self.protocol.review.is_none()
                 && self.protocol.loading.is_some()
                 && (msg.to_ascii_lowercase().contains("thread not found") || msg.contains("no rollout found"))
             {
@@ -124,6 +125,9 @@ impl Codex {
                     self.protocol.work = None;
                     self.protocol.report_efforts(&model);
                 } else {
+                    if let Some(review) = &self.protocol.review {
+                        review.check_models(&self.protocol.models)?;
+                    }
                     self.config();
                 }
             }
@@ -152,6 +156,9 @@ impl Codex {
             Pending::Config => {
                 self.observe("config/read", &result);
                 let p = &mut self.protocol;
+                if let Some(review) = &mut p.review {
+                    review.configure(&result["config"])?;
+                }
                 let access = Access::read(&result)?.for_cwd(&p.cwd);
                 self.call(
                     "configRequirements/read",
@@ -174,7 +181,7 @@ impl Codex {
                     .iter()
                     .any(|row| row["id"].as_str() == p.loading.as_deref() && row["parentThreadId"].is_null());
                 if !found {
-                    if matches!(p.work, Some(Work::Open { .. })) && rows.is_empty() {
+                    if p.review.is_none() && matches!(p.work, Some(Work::Open { .. })) && rows.is_empty() {
                         p.offer_recovery();
                         return Ok(());
                     }
@@ -207,7 +214,27 @@ impl Codex {
                 let text = self.protocol.extras.applied(change);
                 self.finish_control(text);
             }
-            Pending::Open => self.ready(&result)?,
+            Pending::Open => {
+                if let Some(review) = &self.protocol.review {
+                    review.verify(&result)?;
+                    let sid = required(&result["thread"], "id")?;
+                    self.call(
+                        "mcpServerStatus/list",
+                        json!({"threadId":sid}),
+                        Pending::ReviewTools(Box::new(result)),
+                    );
+                } else {
+                    self.ready(&result)?;
+                }
+            }
+            Pending::ReviewTools(opened) => {
+                self.protocol
+                    .review
+                    .as_ref()
+                    .ok_or("The review ended.")?
+                    .check_tools(&result)?;
+                self.ready(&opened)?;
+            }
             Pending::Turn(_) => self.bind_turn(required(&result["turn"], "id")?),
             Pending::Compact(_)
             | Pending::Extra(_)
@@ -267,6 +294,10 @@ impl Codex {
             if let (Some(parent), Some(id)) = (parent, t["id"].as_str())
                 && (p.session.as_deref() == Some(parent) || p.children.contains_key(parent))
             {
+                if p.review.is_some() {
+                    self.stop_for_access("Codex started a helper during a review.");
+                    return;
+                }
                 p.child(id, parent, t["agentNickname"].as_str(), Some("working"));
             }
             return;
@@ -277,6 +308,13 @@ impl Codex {
             return;
         }
         if method == "thread/settings/updated" {
+            if let Some(review) = &p.review {
+                let settings = &params["threadSettings"];
+                if !review.matches(settings["model"].as_str(), settings["reasoningEffort"].as_str()) {
+                    self.stop_for_access("Codex changed the review's Model or effort.");
+                    return;
+                }
+            }
             if let Some(access) = p.access.as_mut() {
                 match access.settings(&params["threadSettings"], child) {
                     Err(message) => {
@@ -557,12 +595,15 @@ impl Codex {
 
     fn observe(&mut self, method: &str, result: &Value) {
         let p = &mut self.protocol;
+        if p.review.is_some() {
+            return;
+        }
         let thread = (!p.thread.is_empty()).then_some(p.thread.as_str());
         p.events.extend(p.extras.observe(method, result, thread));
     }
 
     fn extras(&mut self) {
-        if self.unsaved {
+        if self.unsaved || self.protocol.review.is_some() {
             return;
         }
         let p = &mut self.protocol;
@@ -580,6 +621,7 @@ impl Codex {
             Some(Work::Probe(_)) => {
                 if let Some(Work::Probe(cwd)) = p.work.take() {
                     p.access = Some(access);
+                    p.report_model_efforts();
                     p.events.push(Event::ModelsProbed {
                         cwd,
                         result: Ok(p.catalog()),
@@ -587,8 +629,8 @@ impl Codex {
                 }
             }
             Some(Work::Open { .. } | Work::Send { .. }) => {
-                let selected = if self.unsaved {
-                    access.for_title(&p.cwd)?
+                let selected = if self.unsaved || p.review.is_some() {
+                    access.unattended(&p.cwd)?
                 } else {
                     access.select(&p.requested, &p.cwd)?
                 };
@@ -623,7 +665,12 @@ impl Codex {
         };
         let access = p.access.as_ref().ok_or("No access policy for this session.")?;
         access.apply_thread(&mut params);
-        if self.unsaved {
+        if let Some(review) = &p.review {
+            if !servers.is_empty() {
+                return Err("A review cannot use the Crowbar bridge.".into());
+            }
+            review.apply(&mut params, p.loading.is_none());
+        } else if self.unsaved {
             params["config"] = json!({"mcp_servers":{},"features.hooks":false});
         } else {
             for server in servers {
@@ -686,6 +733,7 @@ impl Codex {
         p.session = Some(sid.into());
         p.loading = None;
         let afresh = matches!(p.work.take(), Some(Work::Open { recovered: true, .. }));
+        p.report_model_efforts();
         p.events.push(Event::SessionReady {
             thread_id: p.thread.clone(),
             session_id: sid.into(),
@@ -707,7 +755,7 @@ impl Codex {
         p.finish(TurnOutcome::Done);
     }
 
-    fn submit(&mut self) -> Result<(), String> {
+    pub(super) fn submit(&mut self) -> Result<(), String> {
         let p = &mut self.protocol;
         let Some(Work::Send { message, input }) = p.work.take() else {
             return Ok(());
@@ -721,7 +769,13 @@ impl Codex {
             "effort":p.effort.as_ref().map(|e|&e.current).filter(|s|!s.is_empty())});
         let access = p.access.as_ref().ok_or("No access policy for this turn.")?;
         access.apply_turn(&mut params);
-        if !self.unsaved {
+        if let Some(review) = &p.review {
+            if access.id() != crate::harness::REVIEW_ACCESS.id()
+                || !review.matches(p.model.as_deref(), params["effort"].as_str())
+            {
+                return Err("The review session changed before sending.".into());
+            }
+        } else if !self.unsaved {
             p.events.push(Event::AccessChanged {
                 thread_id: p.thread.clone(),
                 mode: access.id(),

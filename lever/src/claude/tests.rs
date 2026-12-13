@@ -920,7 +920,7 @@ fn cancel_async_message_distinguishes_confirmed_cancel_stop_and_unconfirmed() {
                 wayland_display: None,
                 free_hosted_models: false,
                 review: None,
-            unsaved: false,
+                unsaved: false,
             },
         )
         .unwrap();

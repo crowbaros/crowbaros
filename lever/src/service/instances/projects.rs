@@ -141,23 +141,23 @@ impl Service {
     }
 
     pub(in super::super) fn review_settings_current(&self, revision: u64) -> bool {
-        let settings=&self.instances.settings;
-        settings.project_revision()==revision && settings.error().is_none() && settings.backing_file_unchanged()
+        let settings = &self.instances.settings;
+        settings.project_revision() == revision && settings.error().is_none() && settings.backing_file_unchanged()
     }
 
     pub(in super::super) fn cancel_reviews(&mut self, thread: Option<&str>, turn: Option<u64>) {
         let mut replies = Vec::new();
         for pending in &mut self.instances.projects {
-            if let Some((Some(peer), ProjectCheck::Assign {request,..}))=&pending.request
+            if let Some((Some(peer), ProjectCheck::Assign { request, .. })) = &pending.request
                 && thread.is_none_or(|id| id == request.thread)
                 && turn.is_none_or(|n| n == request.turn)
             {
                 replies.push(PeerReply {
-                    peer_id:*peer,
-                    message:error_reply(ErrorCode::Refused,"The review was stopped before it began."),
-                    subscribe:None,
+                    peer_id: *peer,
+                    message: error_reply(ErrorCode::Refused, "The review was stopped before it began."),
+                    subscribe: None,
                 });
-                pending.request=None;
+                pending.request = None;
             }
         }
         self.reply_later_all(replies);
@@ -166,9 +166,10 @@ impl Service {
     pub(in super::super) fn start_project_check(&mut self, peer: Option<u64>, check: ProjectCheck) -> RequestOutcome {
         let pending = &mut self.instances.projects;
         if pending.len() >= 8
-            || peer.is_some() && pending
-                .iter()
-                .any(|p| p.request.as_ref().is_some_and(|(id, _)| *id == peer))
+            || peer.is_some()
+                && pending
+                    .iter()
+                    .any(|p| p.request.as_ref().is_some_and(|(id, _)| *id == peer))
         {
             return error_outcome(
                 ErrorCode::Refused,
@@ -181,7 +182,7 @@ impl Service {
         };
         let (tx, result) = mpsc::channel();
         let (cwd, folders) = check.folders();
-        let require_real=matches!(check,ProjectCheck::Assign{..}|ProjectCheck::Prompt{..});
+        let require_real = matches!(check, ProjectCheck::Assign { .. } | ProjectCheck::Prompt { .. });
         if std::thread::Builder::new()
             .spawn(move || {
                 let _ = tx.send(resolve(cwd, folders, require_real));

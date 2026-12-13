@@ -31,6 +31,8 @@ pub(super) struct AmbientContext {
 
 pub(super) enum TurnDispatch {
     WaitingForInit,
+    ReviewReady,
+    WaitingForReview,
     WaitingForSession,
     WaitingForModel,
     WaitingForEffort,
@@ -1328,6 +1330,8 @@ impl Service {
                 ended
             }
             TurnDispatch::WaitingForInit
+            | TurnDispatch::ReviewReady
+            | TurnDispatch::WaitingForReview
             | TurnDispatch::WaitingForSession
             | TurnDispatch::WaitingForModel
             | TurnDispatch::WaitingForSubagentAnswer => {
@@ -1453,7 +1457,11 @@ impl Service {
                 self.continue_turn(thread_id, log)
             }
         } else {
-            let mcp_servers = self.mcp_servers_for_thread(thread_id);
+            let mcp_servers = if self.review_slot(thread_id).is_some() {
+                Vec::new()
+            } else {
+                self.mcp_servers_for_thread(thread_id)
+            };
             let (turn, cwd, existing_session_id) = {
                 let Some(active) = self.turns.working_turn(thread_id) else {
                     return Vec::new();
@@ -1502,6 +1510,18 @@ impl Service {
     /// thread's mode, when the harness has modes and it is in another, and
     /// then the prompt is sent.
     pub(super) fn continue_turn(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        if self.review_slot(thread_id).is_some() {
+            if let Some(active) = self.turns.working_turn_mut(thread_id)
+                && matches!(
+                    active.dispatch,
+                    TurnDispatch::WaitingForSession | TurnDispatch::WaitingForInit
+                )
+            {
+                self.catalog.forget_pending_effort(thread_id);
+                active.dispatch = TurnDispatch::ReviewReady;
+            }
+            return Vec::new();
+        }
         let holds_prompt = self.holds_prompt_during_subagent_request(thread_id);
         let has_subagent_wait = self.turns.has_waiting_subagent_request(thread_id);
         let in_batch = self.in_harness_batch;

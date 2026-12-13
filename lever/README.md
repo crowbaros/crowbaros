@@ -1612,7 +1612,7 @@ Model and optional effort. A refusal can have an `error` and no child.
 A deleted child leaves its task with no link. The brief and answer stay
 in the child's turn. Reading that thread's tasks gives the link back in
 `parent`, with the parent `thread`, `turn`, `group` and `task`. Ordinary
-threads have no `parent`. There is no command to give a task yet.
+threads have no `parent`. Use [`review`](#review) to give one task.
 
 A task takes its outcome from the assigned child turn. Lever waits for
 the child's requests, native subagents and any turn the harness began
@@ -1644,6 +1644,31 @@ task ID. Here the child has been deleted, so the link is absent.
 ```json
 {"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
 ```
+
+#### `review`
+
+Only the person socket accepts this request, and only from the person.
+A direct request counts as asking for this review for all three delegation
+preferences. Harness and project limits still apply. Give one task to a
+fresh thread on this machine. Choose an existing parent turn and the
+exact harness instance, Model and effort. The brief is at most 64 KiB.
+
+```json
+{"op":"review","thread":"t-01a2b3c4d5e6","turn":1,"key":"check-a","instance":"work","model":"work/one","effort":"high","brief":"Check the test."}
+```
+
+```json
+{"reply":"review-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"check-a","group":"group-a","task":"task-a","child":"t-abcdef012345"}
+```
+
+The receipt confirms that Lever saved the assignment and the child's
+first turn together. Follow [tasks](#tasks) to see how the review ends.
+Repeat the same request with the same key on that turn to get the same
+receipt, even after a restart. If the child has been deleted the receipt
+omits `child`. Reusing the key for another choice or brief gives
+`invalid-request`. A parent can have one active review. A reviewer
+cannot give another review. These results stay in the record and never
+wake the parent.
 
 #### `review-targets`
 

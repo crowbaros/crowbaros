@@ -64,7 +64,7 @@ impl Service {
             self.flush_pending_session_reset(thread);
             let mut broadcasts = Vec::new();
             if archived {
-                self.cancel_reviews(Some(thread),None);
+                self.cancel_reviews(Some(thread), None);
                 broadcasts.extend(self.stop_attached(&children, log));
                 self.turns.stop_pending_steers(thread);
                 broadcasts.extend(self.drop_stopped_queue(thread, log));

@@ -294,13 +294,13 @@ impl Access {
         }
     }
 
-    pub(super) fn for_title(&self, cwd: &str) -> Result<Self, String> {
-        let mut title = self.select("choose:read-only", cwd)?;
-        title.selected.review = Review::Never;
-        if !self.requirements.permits(title.selected) {
-            return Err("Codex policy does not allow unattended titles.".into());
+    pub(super) fn unattended(&self, cwd: &str) -> Result<Self, String> {
+        let mut access = self.clone().for_cwd(cwd);
+        access.selected = crate::harness::REVIEW_ACCESS;
+        if !Path::new(cwd).is_absolute() || !self.requirements.permits(access.selected) {
+            return Err("Codex policy does not allow unattended read-only work.".into());
         }
-        Ok(title)
+        Ok(access)
     }
 
     fn apply_scope(&self, params: &mut Value) {

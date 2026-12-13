@@ -99,7 +99,9 @@ impl HarnessFactory for ProductionHarnessFactory {
     ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
         let spec = describe(config.kind);
         if options.review.is_some() && !spec.supports_reviews {
-            return Err(HarnessSpawnError::Harness("This harness cannot verify a read-only review.".into()));
+            return Err(HarnessSpawnError::Harness(
+                "This harness cannot verify a read-only review.".into(),
+            ));
         }
         (spec.spawn)(config, options)
     }

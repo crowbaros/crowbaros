@@ -11,49 +11,80 @@ fn request_hash(request: &ReviewRequest) -> String {
         hash.update((field.len() as u64).to_le_bytes());
         hash.update(field);
     }
-    format!("{:x}",hash.finalize())
+    format!("{:x}", hash.finalize())
 }
 
 impl Store {
     pub(crate) fn prior_review(&self, request: &ReviewRequest) -> Result<Option<(ReviewReceipt, bool)>, String> {
-        self.conn.query_row(
-            "SELECT g.id,t.id,t.child_thread,g.request_hash FROM task_groups g JOIN tasks t ON t.group_id=g.id
+        self.conn
+            .query_row(
+                "SELECT g.id,t.id,t.child_thread,g.request_hash FROM task_groups g JOIN tasks t ON t.group_id=g.id
              WHERE g.parent_thread=?1 AND g.parent_turn=?2 AND g.caller_key=?3 AND t.position=0",
-            params![request.thread, request.turn as i64, request.key],
-            |row| Ok((ReviewReceipt {
-                thread: request.thread.clone(),
-                turn: request.turn,
-                key: request.key.clone(),
-                group: row.get(0)?,
-                task: row.get(1)?,
-                child: row.get(2)?,
-            }, row.get::<_, String>(3)? == request_hash(request)))
-        ).optional().map_err(|e|format!("could not read the review receipt: {e}"))
+                params![request.thread, request.turn as i64, request.key],
+                |row| {
+                    Ok((
+                        ReviewReceipt {
+                            thread: request.thread.clone(),
+                            turn: request.turn,
+                            key: request.key.clone(),
+                            group: row.get(0)?,
+                            task: row.get(1)?,
+                            child: row.get(2)?,
+                        },
+                        row.get::<_, String>(3)? == request_hash(request),
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("could not read the review receipt: {e}"))
     }
 
     pub(crate) fn active_tasks(&self, thread: &str) -> Result<bool, String> {
-        self.conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM task_groups g JOIN tasks t ON t.group_id=g.id
-             WHERE g.parent_thread=?1 AND t.ended_at IS NULL)", [thread], |row| row.get(0)
-        ).map_err(|e| format!("could not check the parent's tasks: {e}"))
+        self.conn
+            .query_row(
+                "SELECT EXISTS (SELECT 1 FROM task_groups g JOIN tasks t ON t.group_id=g.id
+             WHERE g.parent_thread=?1 AND t.ended_at IS NULL)",
+                [thread],
+                |row| row.get(0),
+            )
+            .map_err(|e| format!("could not check the parent's tasks: {e}"))
     }
 
     pub(crate) fn review_session(&self, thread: &str, instance: &str) -> Result<Option<ReviewSession>, String> {
-        self.conn.query_row(
-            "SELECT instance,model,effort,cwd,access FROM tasks WHERE child_thread=?1", [thread],
-            |row| Ok((row.get::<_, String>(0)?, ReviewSession {
-                model: row.get(1)?, effort: row.get(2)?, cwd: row.get(3)?,
-            }, row.get::<_, String>(4)?))
-        ).optional().map_err(|e| format!("could not check the review assignment: {e}"))?
-        .map(|(id, session, access)| {
-            if id != instance || access != "read-only+never" {
-                return Err("The harness or access does not match the review.".into());
-            }
-            Ok(session)
-        }).transpose()
+        self.conn
+            .query_row(
+                "SELECT instance,model,effort,cwd,access FROM tasks WHERE child_thread=?1",
+                [thread],
+                |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        ReviewSession {
+                            model: row.get(1)?,
+                            effort: row.get(2)?,
+                            cwd: row.get(3)?,
+                        },
+                        row.get::<_, String>(4)?,
+                    ))
+                },
+            )
+            .optional()
+            .map_err(|e| format!("could not check the review assignment: {e}"))?
+            .map(|(id, session, access)| {
+                if id != instance || access != crate::harness::REVIEW_ACCESS.id() {
+                    return Err("The harness or access does not match the review.".into());
+                }
+                Ok(session)
+            })
+            .transpose()
     }
 
-    pub(crate) fn begin_review(&self, request: &ReviewRequest, child: &str, thread: NewThread<'_>, now: i64) -> Result<(String,TaskSummary), String> {
+    pub(crate) fn begin_review(
+        &self,
+        request: &ReviewRequest,
+        child: &str,
+        thread: NewThread<'_>,
+        now: i64,
+    ) -> Result<(String, TaskSummary), String> {
         let group = format!("g-{}", sys::random_hex(12));
         let task = format!("task-{}", sys::random_hex(12));
         self.all_or_none("record the review", || {
