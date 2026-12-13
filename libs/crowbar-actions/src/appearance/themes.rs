@@ -166,15 +166,6 @@ impl PreparedTheme {
         id: Option<&str>,
         background: Option<&str>,
     ) -> Result<Self, AppearanceError> {
-        Self::resolve(paths, id, background, false)
-    }
-
-    fn resolve(
-        paths: &AppearancePaths,
-        id: Option<&str>,
-        background: Option<&str>,
-        keep_photo: bool,
-    ) -> Result<Self, AppearanceError> {
         if id.is_some_and(|id| crowbar_theme::validate_slug(id).is_err()) {
             return Err(ActionError::invalid_input("Theme not found.").into());
         }
@@ -196,13 +187,13 @@ impl PreparedTheme {
             )
             .into());
         }
-        if keep_photo
-            && background.is_none()
-            && expected
-                .choice()
-                .wallpaper_info()
-                .is_some_and(|info| info.origin != WallpaperOrigin::Bundled)
-        {
+        if background.is_none() && expected.choice().wallpaper_pinned() {
+            if id.is_none() {
+                return Err(ActionError::conflict(
+                    "Your picture is pinned. Choose Follow theme wallpaper before cycling backgrounds.",
+                )
+                .into());
+            }
             return Ok(Self {
                 selection: Selection::KeepPhoto,
                 expected,

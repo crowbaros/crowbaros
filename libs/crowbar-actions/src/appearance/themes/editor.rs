@@ -2,7 +2,7 @@
 
 use super::{
     AppearanceError, AppearanceField, AppearancePaths, AppearanceRevision, PreparedTheme, SaveResult, Selection, Theme,
-    WallpaperOrigin, finish, images, revision,
+    finish, images, revision,
 };
 use crate::{
     ActionError,
@@ -116,11 +116,7 @@ pub fn save_catalog_checked(
     if !preset && store.get_theme(&edit.theme.id).as_ref() != Some(edit.theme) {
         return Err(ActionError::conflict("This theme changed. Review the catalog and choose it again.").into());
     }
-    let keep_picture = edit.background.is_none()
-        && expected
-            .choice()
-            .wallpaper_info()
-            .is_some_and(|info| info.origin != WallpaperOrigin::Bundled);
+    let keep_picture = edit.background.is_none() && expected.choice().wallpaper_pinned();
     let prepared = if keep_picture {
         PreparedTheme {
             selection: Selection::Theme,

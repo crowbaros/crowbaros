@@ -2,6 +2,7 @@
 
 mod files;
 mod history;
+mod remembered;
 mod retention;
 
 use super::{MAX_JSON_BYTES, ThemeStore};
@@ -60,6 +61,7 @@ pub struct SavedAppearance {
     generation: u64,
     design: Design,
     background: CatalogBackground,
+    remembered: Vec<remembered::Background>,
     artwork: Artwork,
     studio: bool,
     reduced_motion: bool,
@@ -155,6 +157,7 @@ impl SavedAppearance {
                 appearance: active.appearance,
                 colors: active.colors,
             },
+            remembered: Vec::new(),
             background: CatalogBackground {
                 filename: active.background,
                 revision: active.background_revision,
@@ -253,10 +256,10 @@ impl SavedAppearance {
         self.background.filename.as_deref()
     }
 
-    /// The saved background if this is still the same design and it still lists that file.
-    pub fn background_for(&self, theme: &crate::Theme) -> Option<&str> {
-        let name = self.background()?;
-        (self.matches_theme(theme) && theme.backgrounds.iter().any(|entry| entry == name)).then_some(name)
+    /// Personal and unidentified pixels stay pinned until an explicit wallpaper choice.
+    pub fn wallpaper_pinned(&self) -> bool {
+        self.wallpaper_info()
+            .is_some_and(|info| info.origin != wallpaper::Origin::Bundled)
     }
 
     /// The palette applications display while the saved design may be masked by Studio Mode.
@@ -325,6 +328,7 @@ impl SavedAppearance {
         }
         self.design.validate()?;
         self.background.validate()?;
+        self.validate_backgrounds()?;
         self.artwork.validate()?;
         self.before.validate()
     }
@@ -717,6 +721,7 @@ impl AppearanceLock {
         } else {
             self.current.last_reset
         };
+        next.remember_backgrounds(&self.current)?;
         next.source = source;
         next.from_agent = self.from_agent;
         next.unix_seconds = SystemTime::now()

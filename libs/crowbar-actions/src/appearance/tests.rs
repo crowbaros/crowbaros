@@ -530,6 +530,63 @@ const ONE_ORANGE_PIXEL_PNG: [u8; 70] = [
     0, 0, 73, 69, 78, 68, 174, 66, 96, 130,
 ];
 
+#[test]
+fn a_pinned_picture_follows_theme_switches_and_refuses_automatic_cycles() {
+    let fx = Fixture::new("pinned-switch");
+    save_own_themes(&fx);
+    apply_theme_result(&fx.paths, "fixture", Some("second.png")).unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[61, 75, 37, 255]).unwrap();
+    let pixels = wallpaper_bytes(&fx.paths).unwrap();
+    for id in ["plain", "fixture"] {
+        let saved = apply_theme_result(&fx.paths, id, None).unwrap();
+        assert_eq!(saved.appearance.theme_id, id);
+        assert_eq!(saved.appearance.wallpaper_origin, WallpaperKind::Personal);
+        assert_eq!(saved.appearance.selected_background, None);
+        assert_eq!(wallpaper_bytes(&fx.paths).as_ref(), Some(&pixels));
+    }
+    let before = get(&fx.paths).unwrap();
+    assert_eq!(before.background.as_deref(), Some("second.png"));
+    let error = cycle_background_result(&fx.paths).unwrap_err();
+    assert_eq!(error.kind(), ErrorKind::Conflict);
+    assert_eq!(get(&fx.paths).unwrap(), before);
+    assert_eq!(wallpaper_bytes(&fx.paths).as_ref(), Some(&pixels));
+}
+
+#[test]
+fn a_cycle_while_a_personal_picture_is_pinned_cannot_publish_a_change() {
+    let fx = Fixture::new("pinned-cycle");
+    save_own_themes(&fx);
+    apply_theme_result(&fx.paths, "fixture", Some("second.png")).unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[33, 98, 56, 255]).unwrap();
+    let initial = revision(&fx);
+    assert!(cycle_background_result(&fx.paths).is_err());
+    assert_eq!(revision(&fx), initial);
+}
+
+#[test]
+fn revisiting_a_design_uses_its_own_background_after_history_rolls_over() {
+    let fx = Fixture::new("per-theme");
+    save_own_themes(&fx);
+    let saved = apply_theme_result(&fx.paths, "fixture", Some("second.png")).unwrap();
+    let orange = wallpaper_pixels(&fx).unwrap();
+    apply_theme_result(&fx.paths, "plain", None).unwrap();
+    for i in 0..33 {
+        set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                studio: Some(i % 2 == 0),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+    }
+    let shown = ThemeTrial::stage(&fx.paths, "fixture", None).unwrap();
+    assert_eq!(shown.active(false).background, saved.appearance.background);
+    let back = apply_theme_result(&fx.paths, "fixture", None).unwrap();
+    assert_eq!(back.appearance.selected_background.as_deref(), Some("second.png"));
+    assert_eq!(wallpaper_pixels(&fx), Some(orange));
+}
+
 fn save_own_themes(fx: &Fixture) {
     let backgrounds: Vec<PathBuf> = [("first.png", ONE_BLUE_PIXEL_PNG), ("second.png", ONE_ORANGE_PIXEL_PNG)]
         .into_iter()

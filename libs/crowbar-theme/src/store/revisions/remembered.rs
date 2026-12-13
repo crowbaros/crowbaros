@@ -1,0 +1,80 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Design, SavedAppearance, files, invalid, valid_id};
+use crate::{Theme, validate_filename};
+use serde::{Deserialize, Serialize};
+use std::{collections::BTreeSet, io};
+
+const LIMIT: usize = 128;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Background {
+    design: String,
+    filename: String,
+}
+
+impl Design {
+    fn key(&self) -> io::Result<String> {
+        Ok(files::digest(&serde_json::to_vec(self)?))
+    }
+}
+
+impl SavedAppearance {
+    /// The last background chosen for this design, if it still lists that file.
+    pub fn background_for(&self, theme: &Theme) -> Option<&str> {
+        let name = if self.matches_theme(theme) {
+            self.background()?
+        } else {
+            let key = Design {
+                theme_id: theme.id.clone(),
+                personal_theme: !theme.builtin,
+                theme_name: theme.name.clone(),
+                appearance: theme.appearance,
+                colors: theme.colors.clone(),
+            }
+            .key()
+            .ok()?;
+            self.remembered
+                .iter()
+                .find(|item| item.design == key)?
+                .filename
+                .as_str()
+        };
+        theme.backgrounds.iter().any(|entry| entry == name).then_some(name)
+    }
+
+    pub(super) fn remember_backgrounds(&mut self, previous: &Self) -> io::Result<()> {
+        self.remembered.clone_from(&previous.remembered);
+        if self.same_design(previous) {
+            return Ok(());
+        }
+        let selected = self.design.key()?;
+        self.remembered.retain(|item| item.design != selected);
+        if let Some(filename) = previous.background() {
+            self.remembered.insert(
+                0,
+                Background {
+                    design: previous.design.key()?,
+                    filename: filename.to_owned(),
+                },
+            );
+            self.remembered.truncate(LIMIT);
+        }
+        Ok(())
+    }
+
+    pub(super) fn validate_backgrounds(&self) -> io::Result<()> {
+        let mut keys = BTreeSet::from([self.design.key()?]);
+        if self.remembered.len() > LIMIT
+            || self.remembered.iter().any(|item| {
+                !valid_id(&item.design)
+                    || !keys.insert(item.design.clone())
+                    || validate_filename(&item.filename).is_err()
+            })
+        {
+            return Err(invalid("Invalid saved theme backgrounds."));
+        }
+        Ok(())
+    }
+}
