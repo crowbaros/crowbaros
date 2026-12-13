@@ -40,6 +40,24 @@ For example, at 150% a 2560-pixel output spans 1707 logical units. Scaling
 that rounded width back would give 2561 pixels. Moving a display leaves
 the target size alone. Reconnecting it creates a new layer.
 
+The launcher identifies an original only when the active theme resolves to
+the system collection and the bundled revision, selected file, dimensions
+and normalized pixels agree. It sends the theme ID, family and filename
+with the bounded picture. A personal override with the same name still
+gets the ordinary picture path. Theme packages contain data only.
+
+The shell shows those pixels immediately. Its [worker](../../apps/shell/src/wallpaper/native.rs)
+draws [supported originals](../../libs/crowbar-theme/src/procedural/mod.rs)
+at the oriented physical size. Equal sizes share a frame. Each full-output
+layer can request an [exact backing size](../../third_party/gpui/patches/README.md#layer-pixels)
+and keep its logical Wayland destination. Native pixels stay in the shell
+account and never cross the launcher's photo transfer.
+
+The shell cancels obsolete work and checks the selection and dimensions
+again before showing a result. Studio Mode hides both pictures. The
+[resource limits and cache](../../apps/shell/README.md#native-wallpapers)
+bound the cost of extra displays and failed draws.
+
 ## Ownership
 
 | Owner | Responsibility in the target design |
