@@ -79,12 +79,14 @@ fn frostline_traces_ice_and_frost_over_beveled_slate_shelves() {
 fn drift_keeps_the_floe_facets_and_their_rippled_reflection_in_portrait() {
     check_landmarks(
         "drift.webp",
-        16,
+        640,
         1440,
         &[
             (1280, 144, [242, 248, 252]),
             (1280, 700, [235, 249, 253]),
             (1280, 720, [183, 235, 245]),
+            (1522, 739, [168, 223, 236]),
+            (1589, 749, [159, 214, 231]),
             (1280, 800, [102, 205, 223]),
             (1280, 840, [168, 219, 232]),
             (1280, 890, [238, 255, 255]),
@@ -97,11 +99,13 @@ fn drift_keeps_the_floe_facets_and_their_rippled_reflection_in_portrait() {
 fn soundings_keeps_the_peak_waterline_and_submerged_faces_in_portrait() {
     check_landmarks(
         "soundings.webp",
-        16,
+        912,
         1440,
         &[
             (1280, 72, [10, 28, 54]),
+            (1474, 301, [17, 110, 160]),
             (1280, 385, [230, 251, 253]),
+            (836, 541, [194, 228, 237]),
             (1280, 576, [122, 217, 230]),
             (1280, 648, [170, 235, 243]),
             (1280, 720, [22, 162, 202]),

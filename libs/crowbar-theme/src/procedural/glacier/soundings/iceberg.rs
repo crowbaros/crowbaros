@@ -124,7 +124,8 @@ impl<'a> Iceberg<'a> {
             let distance = water[col].distance;
             let shift = if distance > 0.0 { 65.0 } else { -50.0 };
             let ix = ((col + self.left) as f32 + dx * scale) as usize;
-            let iy = ((row + self.top) as f32 + (dy + shift * (-distance.abs() / 84.0).exp()) * scale) as usize;
+            let displaced = (row + self.top) as f32 + dy * scale;
+            let iy = (displaced + shift * (-distance.abs() / 84.0).exp() * scale) as usize;
             let value = self.facets.at(
                 ix.min(frame.width + self.left * 2 - 1),
                 iy.min(frame.height + self.top * 2 - 1),
