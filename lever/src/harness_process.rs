@@ -45,18 +45,15 @@ fn read_stderr(mut stderr: impl AsRawFd + Read, said: &Mutex<Said>) {
             revents: 0,
         }];
         let _ = sys::poll(&mut pfd, STDERR_POLL_MS);
-        loop {
-            let mut tail = said.lock().unwrap_or_else(PoisonError::into_inner);
-            if tail.stop {
-                return;
-            }
-            match stderr.read(&mut buf) {
-                Ok(0) => return,
-                Ok(n) => tail.push(&buf[..n]),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(_) => return,
-            }
+        let mut tail = said.lock().unwrap_or_else(PoisonError::into_inner);
+        if tail.stop {
+            return;
+        }
+        match stderr.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => tail.push(&buf[..n]),
+            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => {}
+            Err(_) => return,
         }
     }
 }
