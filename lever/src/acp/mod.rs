@@ -33,7 +33,7 @@ pub(crate) use dialect::{
     WorkerBatch, WorkerLinks,
 };
 pub(crate) use discovery::AcpSessionDiscoverer;
-pub(crate) use review::AcpReview;
+pub(crate) use review::{AcpReview, ReviewProbe};
 
 #[cfg(test)]
 pub(crate) mod testing {
@@ -178,6 +178,11 @@ pub(super) enum PendingRpc {
         session_id: String,
     },
     Initialize,
+    CheckReview {
+        thread_id: String,
+        turn: u64,
+        step: review::Step,
+    },
     ResumeReview {
         thread_id: String,
         turn: u64,
@@ -520,6 +525,13 @@ impl AcpHarness {
         if value["method"] == "session/update" && u["sessionUpdate"] == "available_commands_update" {
             return false;
         }
+        if self.session_to_thread.is_empty()
+            && value["method"] == "session/update"
+            && let Some(review) = self.session_modes.review.as_mut()
+            && review.check_update(params)
+        {
+            return false;
+        }
         let allowed = value["method"] == "session/update"
             && self.dialect.extract_child_meta(u).is_none()
             && self.dialect.extract_child_meta(params).is_none()
@@ -545,7 +557,8 @@ impl AcpHarness {
                             "The harness reported unexpected activity during a read-only review.".into(),
                         ),
                     }),
-                    PendingRpc::ResumeReview { thread_id, turn, .. } => events.push(review::failed(thread_id, *turn)),
+                    PendingRpc::CheckReview { thread_id, turn, .. }
+                    | PendingRpc::ResumeReview { thread_id, turn, .. } => events.push(review::failed(thread_id, *turn)),
                     _ => {}
                 }
             }
@@ -664,8 +677,19 @@ impl AcpHarness {
         // A notification that carries `"id": null` is still a notification.
         let has_id = value.get("id").is_some_and(|id| !id.is_null());
 
-        if self.session_modes.review.is_some() && has_method && !has_id && !self.review_notification(&value, events) {
-            return;
+        if self.session_modes.review.is_some() {
+            if self
+                .pending
+                .values()
+                .any(|p| matches!(p, PendingRpc::Prompt {worker_calls, ..} if worker_calls.stopping))
+            {
+                events.push(HarnessEvent::Exited);
+                return;
+            }
+            if has_method && (!has_id || self.session_to_thread.is_empty()) && !self.review_notification(&value, events)
+            {
+                return;
+            }
         }
         if has_method && has_id {
             if let Ok(id) = serde_json::from_value::<RequestId>(value["id"].clone()) {
@@ -741,13 +765,16 @@ impl Harness for AcpHarness {
 
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
         let mut events = std::mem::take(&mut self.session_modes.failures);
-        if self
-            .session_modes
-            .review
-            .as_mut()
-            .is_some_and(|r| !r.poll(&mut self.transport, &mut self.pending, &mut events))
-            || !self.poll_workers(&mut events)
-        {
+        if let Some(review) = self.session_modes.review.as_mut() {
+            match review.poll(&mut self.transport, &mut self.pending, &mut events) {
+                std::task::Poll::Pending => return events,
+                std::task::Poll::Ready(Some(check)) => {
+                    self.review_resumed(check.thread, check.turn, check.session, check.selections, &mut events);
+                }
+                std::task::Poll::Ready(None) => {}
+            }
+        }
+        if !self.poll_workers(&mut events) {
             return events;
         }
         if !self.drain_messages(&mut events) {
@@ -959,7 +986,16 @@ impl Harness for AcpHarness {
         mcp_servers: &[McpServerSpec],
     ) {
         if let Some(review) = self.session_modes.review.as_mut() {
-            if !mcp_servers.is_empty() || !review.begin(thread_id, turn, cwd, existing_session_id) {
+            if !mcp_servers.is_empty()
+                || !review.begin(
+                    thread_id,
+                    turn,
+                    cwd,
+                    existing_session_id,
+                    &mut self.transport,
+                    &mut self.pending,
+                )
+            {
                 self.session_modes.failures.push(review::failed(thread_id, turn));
             }
             return;

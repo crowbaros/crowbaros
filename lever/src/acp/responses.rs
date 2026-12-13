@@ -115,6 +115,15 @@ impl AcpHarness {
                 });
             }
             PendingRpc::Initialize => self.on_initialize_result(result, events),
+            PendingRpc::CheckReview { thread_id, turn, step } => {
+                if !self.session_modes.review.as_mut().is_some_and(|review| {
+                    review
+                        .advance(turn, step, result, &mut self.transport, &mut self.pending)
+                        .is_some()
+                }) {
+                    events.push(super::review::failed(&thread_id, turn));
+                }
+            }
             PendingRpc::ResumeReview {
                 thread_id,
                 turn,
@@ -189,7 +198,9 @@ impl AcpHarness {
                     result: Err(message),
                 });
             }
-            PendingRpc::ResumeReview { thread_id, turn, .. } => events.push(super::review::failed(&thread_id, turn)),
+            PendingRpc::CheckReview { thread_id, turn, .. } | PendingRpc::ResumeReview { thread_id, turn, .. } => {
+                events.push(super::review::failed(&thread_id, turn));
+            }
             PendingRpc::Initialize => events.push(HarnessEvent::InitializeFailed {
                 message: self.redact_for_thread(None, &raw_msg),
             }),
@@ -314,7 +325,7 @@ impl AcpHarness {
         }
     }
 
-    fn review_resumed(
+    pub(super) fn review_resumed(
         &mut self,
         thread_id: String,
         turn: u64,

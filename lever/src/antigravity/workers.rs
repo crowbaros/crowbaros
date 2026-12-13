@@ -12,7 +12,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 const LIMIT: usize = 32;
 const FILE_BYTES: u64 = 128 * 1024;
 
-fn uuid(id: &str) -> bool {
+pub(super) fn uuid(id: &str) -> bool {
     id.len() == 36
         && id.bytes().enumerate().all(|(i, b)| {
             if matches!(i, 8 | 13 | 18 | 23) {

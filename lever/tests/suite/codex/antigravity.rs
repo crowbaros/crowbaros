@@ -115,7 +115,7 @@ fn antigravity_cannot_receive_a_review_followup_when_it_replaces_a_verified_inst
         failure["message"]
             .as_str()
             .unwrap()
-            .contains("cannot verify a read-only review"),
+            .contains("no longer matches the review store"),
         "{events:?}"
     );
     assert_eq!(session_starts(&log), before);
@@ -169,5 +169,175 @@ fn a_late_bridge_confirmation_expires_when_parent_settings_change_or_antigravity
         );
         assert!(!dir.0.join("review-opened").exists());
         assert_eq!(session_starts(&dir.0.join("stub.log")), 0);
+    }
+}
+
+const ID: &str = "builtin-antigravity";
+const NEON: &str = "gemini-4-neon";
+
+fn checked_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
+    use std::os::unix::fs::PermissionsExt;
+
+    let program = dir.join("fixture-agy");
+    std::fs::write(&program, include_str!("antigravity_review_stub.py")).unwrap();
+    std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
+    let instance = json!({"id":ID,"kind":"antigravity","name":"Antigravity","enabled":true,
+        "program":program,"args":["acp","--disable-telemetry","--sandbox"]});
+    let cwd = dir.join("example folder");
+    std::fs::create_dir(&cwd).unwrap();
+    let (lever, mut peer, parent) = review_parent_in(dir, vec![instance], &cwd);
+    let catalog = call(&mut peer, json!({"op":"models","instance":ID,"cwd":cwd}));
+    assert_eq!(catalog["models"][0]["id"], NEON, "{catalog}");
+    let efforts = call(&mut peer, json!({"op":"efforts","instance":ID,"model":NEON,"cwd":cwd}));
+    assert_eq!(efforts["reply"], "efforts", "{efforts}");
+    crate::common::wait_until("Antigravity version", || {
+        call(&mut peer, json!({"op":"instances"}))["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == ID && i["version"] == "1.5.30")
+    });
+    let targets = call(&mut peer, json!({"op":"review-targets","thread":parent,"instance":ID}));
+    assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
+    assert_eq!(
+        targets["targets"][0]["models"],
+        json!([{"id":NEON,"efforts":["high"]}]),
+        "{targets}"
+    );
+    (lever, peer, parent)
+}
+
+fn launch(peer: &mut UnixStream, parent: &str, dir: &Path, case: &str) -> Value {
+    std::fs::write(dir.join("case"), case).unwrap();
+    let receipt = call(
+        peer,
+        json!({"op":"review","thread":parent,"turn":1,"key":case,"instance":ID,
+        "model":NEON,"effort":"high","brief":"Review fixture"}),
+    );
+    assert_eq!(receipt["reply"], "review-accepted", "{case} {receipt}");
+    receipt
+}
+
+fn calls(dir: &Path) -> String {
+    std::fs::read_to_string(dir.join("calls")).unwrap_or_default()
+}
+
+#[test]
+fn antigravity_checks_the_effective_session_before_every_prompt() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = checked_parent(&dir.0);
+    let receipt = launch(&mut peer, &parent, &dir.0, "ok");
+    let task = review_ended(&mut peer, &receipt);
+    assert_eq!(task["state"], "done", "{task} {}", calls(&dir.0));
+    let child = receipt["child"].as_str().unwrap();
+    let record = resume(&mut peer, child);
+    assert_eq!(record["mode"], "read-only+never");
+    assert_eq!(record["turns"][0]["requests"], json!([]));
+    assert_eq!(record["turns"][0]["answer"], "Reviewed");
+    assert!(!record.to_string().contains("Review check"));
+    for (turn, case) in [(2, "ok"), (3, "allow"), (4, "session"), (5, "absent"), (6, "stale")] {
+        std::fs::write(dir.0.join("case"), case).unwrap();
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","thread":child,"text":format!("/review Follow up {turn}")}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let events = turn_events(&mut peer, child, turn);
+        assert_eq!(
+            events.last().unwrap()["event"],
+            if turn == 2 { "done" } else { "failed" },
+            "{case} {events:?}"
+        );
+    }
+    let log = calls(&dir.0);
+    for (item, count) in [
+        ("session/new", 1),
+        ("session/resume", 5),
+        ("Check the session", 5),
+        ("denied", 2),
+        ("Review fixture", 1),
+        ("Follow up 2", 1),
+        ("Follow up", 1),
+        ("Private parent", 0),
+    ] {
+        assert_eq!(log.matches(item).count(), count, "{item} {log}");
+    }
+}
+
+#[test]
+fn antigravity_withholds_the_brief_on_missing_or_conflicting_evidence() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = checked_parent(&dir.0);
+    for case in [
+        "version",
+        "wrong-model",
+        "wrong-thought_level",
+        "wrong-mode",
+        "reply",
+        "absent",
+        "corrupt",
+        "stale",
+        "index",
+        "other",
+        "workspace",
+        "model",
+        "effort",
+        "run_command",
+        "invoke_subagent",
+        "swarm",
+        "call_mcp_tool",
+        "allow",
+        "missing-deny",
+        "hook",
+        "parent",
+        "early",
+        "access",
+    ] {
+        let receipt = launch(&mut peer, &parent, &dir.0, case);
+        let task = review_ended(&mut peer, &receipt);
+        assert_eq!(task["state"], "failed", "{case} {task}");
+        assert!(!calls(&dir.0).contains("Review fixture"), "{case}");
+    }
+    let log = calls(&dir.0);
+    std::fs::create_dir(dir.0.join("example folder/.agents")).unwrap();
+    let receipt = launch(&mut peer, &parent, &dir.0, "customizations");
+    assert_eq!(review_ended(&mut peer, &receipt)["state"], "failed");
+    assert_eq!(calls(&dir.0), log);
+}
+
+#[test]
+fn antigravity_ends_the_review_on_a_worker_write_or_external_tool() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = checked_parent(&dir.0);
+    for case in ["worker", "write", "mcp"] {
+        let receipt = launch(&mut peer, &parent, &dir.0, case);
+        let task = review_ended(&mut peer, &receipt);
+        assert_eq!(task["state"], "failed", "{case} {task}");
+    }
+    assert_eq!(calls(&dir.0).matches("Review fixture").count(), 3);
+}
+
+#[test]
+fn antigravity_stops_checks_and_prompts_without_accepting_a_late_answer() {
+    for case in ["hold", "wait"] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent) = checked_parent(&dir.0);
+        let mut watcher = handshake(&lever.person);
+        resume(&mut watcher, &parent);
+        let receipt = launch(&mut peer, &parent, &dir.0, case);
+        crate::common::wait_until("Antigravity review", || {
+            calls(&dir.0).contains(if case == "hold" { "Check the session" } else { "denied" })
+        });
+        let child = receipt["child"].as_str().unwrap();
+        assert_eq!(call(&mut peer, json!({"op":"stop","thread":child}))["reply"], "ok");
+        assert_eq!(review_ended(&mut watcher, &receipt)["state"], "stopped");
+        let pid = std::fs::read_to_string(dir.0.join("pid")).unwrap().parse().unwrap();
+        crate::common::wait_until("review exit", || !crate::common::alive(pid));
+        assert_eq!(calls(&dir.0).contains("Review fixture"), case == "wait");
+        assert!(!resume(&mut peer, child).to_string().contains("Late answer"));
+        let reply = call(&mut peer, json!({"op":"delete","thread":child}));
+        assert_eq!(reply["reply"], "deleted", "{reply}");
+        assert!(reply["warning"].is_null(), "{reply}");
+        assert!(!dir.0.join("state/review-homes").join(child).exists());
     }
 }

@@ -883,14 +883,23 @@ pub(super) fn review_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
 }
 
 pub(super) fn review_parent_with_instances(dir: &Path, instances: Vec<Value>) -> (RunningLever, UnixStream, String) {
+    review_parent_in(dir, instances, Path::new("/tmp"))
+}
+
+fn review_parent_in(dir: &Path, instances: Vec<Value>, cwd: &Path) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("full"), "").unwrap();
     std::fs::write(dir.join("workspace"), "example").unwrap();
     let lever = start_with_instances(dir, instances);
     let mut peer = handshake(&lever.person);
-    let (tid, turn) = send(&mut peer, None, "Private parent question");
-    assert_eq!(text_of(&turn_events(&mut peer, &tid, turn)), "answered");
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","cwd":cwd,"instance":"fixture","text":"Private parent question"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let tid = sent["thread"].as_str().unwrap().to_owned();
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, 1)), "answered");
     call(&mut peer, json!({"op":"instances"}));
-    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":cwd}));
     (lever, peer, tid)
 }
 

@@ -1,10 +1,12 @@
 mod questions;
+pub(crate) mod review;
 mod workers;
 
 use crate::acp::{self, AcpDialect, AcpHarness};
 use crate::discovery::{SessionDiscoverer, watch_specs_from_paths};
 use crate::harness::{
-    HarnessConfig, HarnessKindSpec, HarnessLaunchOptions, canonicalize_best_effort, instance_home_dir,
+    Harness, HarnessConfig, HarnessKindSpec, HarnessLaunchOptions, HarnessSpawnError, canonicalize_best_effort,
+    instance_home_dir,
 };
 use crate::keyring::Keyring;
 use agent_client_protocol_schema::v1::{
@@ -60,9 +62,23 @@ fn session_folder(config: &HarnessConfig, home: &Path) -> PathBuf {
         .map_or_else(|| home.join(".gemini"), |pair| PathBuf::from(&pair[1]))
 }
 
+fn spawn_antigravity(
+    config: &HarnessConfig,
+    mut options: HarnessLaunchOptions,
+) -> Result<Box<dyn Harness>, HarnessSpawnError> {
+    if let Some(target) = options.review.take() {
+        return review::spawn(config, options, target);
+    }
+    Ok(Box::new(AcpHarness::spawn_with_dialect(
+        config,
+        options,
+        Box::<AntigravityDialect>::default(),
+    )?))
+}
+
 pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     identifies_review_caller: false,
-    review_efforts: &[],
+    review_efforts: &["high"],
     default_accent: KIND.default_accent(),
     builtin_id: Some(ANTIGRAVITY_INSTANCE_ID),
     allow_builtin_suffix: true,
@@ -70,13 +86,7 @@ pub(crate) const HARNESS_SPEC: HarnessKindSpec = HarnessKindSpec {
     isolates_added_config_dir: KIND.isolates_added_config_dir(),
     version_args: |instance| instance.enabled.then_some(&[]),
     version_probe_scrub_inherited_env: ANTIGRAVITY_INHERITED_ENV,
-    spawn: |config, options| {
-        Ok(Box::new(AcpHarness::spawn_with_dialect(
-            config,
-            options,
-            Box::<AntigravityDialect>::default(),
-        )?))
-    },
+    spawn: spawn_antigravity,
     continuation_key,
     known_modes: crowbar_protocol::lever::ANTIGRAVITY_MODES,
     ..acp::HARNESS_SPEC
@@ -130,6 +140,13 @@ fn named(action: &str, value: &Value) -> String {
 }
 
 impl AcpDialect for AntigravityDialect {
+    fn review_read(&self, update: &Value) -> bool {
+        native_metadata(update)
+            && update["toolCallId"].as_str().is_some_and(|id| !id.contains(':'))
+            && update["kind"] == "read"
+            && update["name"] == "read_file"
+    }
+
     fn prepare_spawn_env(
         &self,
         config: &HarnessConfig,

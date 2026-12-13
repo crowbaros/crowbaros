@@ -718,8 +718,8 @@ impl Service {
                 .ok_or("This review harness is no longer configured.")?;
             let private = session_continuation_key
                 .as_deref()
-                .is_some_and(crate::factory::private_review_store);
-            if private != crate::factory::private_review_store(&current) {
+                .filter(|k| crate::factory::private_review_store(k));
+            if private != Some(current.as_str()).filter(|k| crate::factory::private_review_store(k)) {
                 return Err("The configured harness no longer matches the review store. Restore the original harness to continue.".into());
             }
             Some(session_continuation_key.clone().unwrap_or(current))

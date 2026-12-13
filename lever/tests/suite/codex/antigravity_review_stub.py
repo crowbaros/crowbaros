@@ -1,0 +1,188 @@
+#!/usr/bin/python3
+import json
+import os
+from pathlib import Path
+import sqlite3
+import sys
+import uuid
+
+root = Path(__file__).parent
+gemini = Path.home() / ".gemini"
+config = gemini / "config"
+agent = "crowbar-review"
+definition = config / "agents" / agent / "agent.md"
+model = "gemini-4-neon"
+case = (root / "case").read_text() if (root / "case").exists() else ""
+review = "--agent" in sys.argv
+
+
+def note(value):
+    with (root / "calls").open("a") as f:
+        print(value, file=f)
+
+
+def send(**frame):
+    print(json.dumps({"jsonrpc": "2.0", **frame}), flush=True)
+
+
+def update(event, **body):
+    send(method="session/update", params={"sessionId": sid, "update": {"sessionUpdate": event, **body}})
+
+
+def options():
+    def select(name, values):
+        current = values[-1] if review and case == "wrong-" + name else values[0]
+        return {"type": "select", "id": name, "name": name, "category": name, "currentValue": current,
+                "options": [{"value": v, "name": v} for v in values]}
+    return [select("model", [model, "other"]), select("thought_level", ["high", "low"]),
+            select("mode", ["default", "plan"])]
+
+
+def varint(value):
+    result = bytearray()
+    while value > 127:
+        result.append(128 | (value & 127))
+        value >>= 7
+    result.append(value)
+    return bytes(result)
+
+
+def field(number, value):
+    if isinstance(value, int):
+        return varint(number << 3) + varint(value)
+    if isinstance(value, str):
+        value = value.encode()
+    return varint(number << 3 | 2) + varint(len(value)) + value
+
+
+def record(marker):
+    cwd = Path.cwd()
+    workspace = cwd.as_uri()
+    rules = json.loads((gemini / "antigravity-cli/settings.json").read_text())["permissions"]["deny"]
+    assert rules == ["write_file(*)", "command(*)", "mcp(*)", "read_url(*)", "execute_url(*)", "download_url(*)"]
+    assert "tools:\n  - read_file\n---" in definition.read_text()
+    assert json.loads((config / "hooks.json").read_text())["check"]["PreInvocation"][0]["command"] == "/usr/bin/cat check.json"
+    if case == "missing-deny":
+        rules.remove("command(*)")
+    permissions = b"".join(field(2, r) for r in rules)
+    if case == "allow":
+        permissions += field(1, "write_file(*)")
+    bounds = field(1, f"read_file({cwd})") + field(3, "write_file(/)")
+    policy = field(1, field(1, 1)) + field(2, permissions) + field(3, bounds) + field(5, 1) + field(6, 1)
+    tools = field(3, field(1, "read_file") + field(2, 1))
+    if case in ("run_command", "swarm", "invoke_subagent", "call_mcp_tool"):
+        tools += field(3, field(1, case) + field(2, 1))
+    chosen = "other-high" if case == "model" else model + ("-low" if case == "effort" else "-high")
+    settings = field(28, chosen) + field(46, tools) + field(13, field(42, policy)) + field(57, field(8, definition.as_uri()))
+    effective = field(1, settings) + field(12, workspace)
+    if case == "workspace":
+        effective += field(12, "file:///extra")
+    sources = field(1, field(1, 4) + field(2, agent) + field(3, str(definition)))
+    sources += field(1, field(1, 6) + field(3, str(config / "hooks.json")))
+    if case == "hook":
+        sources += field(1, field(1, 6) + field(3, str(cwd / ".agents/hooks.json")))
+    trajectory = field(6, "other" if case == "other" else sid) + field(1, field(1, workspace)) + field(7, workspace)
+    trajectory += field(4, field(1, agent)) + field(10, field(5, "off"))
+    step = field(5, field(20, field(4, sid))) + field(24, field(3, field(1, "expired" if case == "stale" else marker)))
+    dbs = gemini / "antigravity-cli/conversations"
+    dbs.mkdir(exist_ok=True)
+    db = sqlite3.connect(dbs / (sid + ".db"))
+    db.executescript("""
+        CREATE TABLE IF NOT EXISTS trajectory_metadata_blob (id TEXT PRIMARY KEY, data BLOB);
+        CREATE TABLE IF NOT EXISTS executor_metadata (idx INTEGER PRIMARY KEY, data BLOB);
+        CREATE TABLE IF NOT EXISTS steps (idx INTEGER PRIMARY KEY, step_type INTEGER, status INTEGER, step_payload BLOB);
+        CREATE TABLE IF NOT EXISTS parent_references (id TEXT);
+    """)
+    idx = db.execute("SELECT COUNT(*)+1 FROM steps").fetchone()[0]
+    execution = field(1, 9) + field(3, idx + (case == "index")) + field(10, effective) + field(18, sources)
+    db.execute("INSERT OR REPLACE INTO trajectory_metadata_blob VALUES ('main',?)", (trajectory,))
+    db.execute("INSERT INTO executor_metadata VALUES (?,?)", (idx, execution + (b"\x80" if case == "corrupt" else b"")))
+    db.execute("INSERT INTO steps VALUES (?,17,3,?)", (idx, step))
+    if case == "parent":
+        db.execute("INSERT INTO parent_references VALUES ('parent')")
+    db.commit()
+    db.close()
+
+
+if "--version" in sys.argv:
+    print("1.5.30")
+    sys.exit()
+
+if review:
+    assert sys.argv[1:] == ["acp", "--disable-telemetry", "--sandbox", "--include-default-customizations=false",
+                            "--agent", agent, "--gemini-dir", str(gemini)]
+    (root / "pid").write_text(str(os.getpid()))
+
+for line in sys.stdin:
+    req = json.loads(line)
+    method = req.get("method")
+    params = req.get("params", {})
+    if method == "initialize":
+        version = "1.5.31" if review and case == "version" else "1.5.30"
+        result = {"protocolVersion": 1, "agentInfo": {"name": "Antigravity ACP Server", "version": version},
+                  "agentCapabilities": {"sessionCapabilities": {"resume": {}}}}
+    elif method in ("session/new", "session/resume"):
+        sid = params.get("sessionId", str(uuid.uuid4()))
+        if review:
+            assert params["cwd"] == os.getcwd() and not params.get("mcpServers") and not params.get("additionalDirectories")
+            if method == "session/resume":
+                assert (gemini / "antigravity-cli/conversations" / (sid + ".db")).is_file()
+                if case == "session":
+                    sid = str(uuid.uuid4())
+            note(method)
+        result = {"sessionId": sid, "configOptions": options()}
+    elif method == "session/set_config_option":
+        if review:
+            assert params["value"] == {"model": model, "thought_level": "high", "mode": "default"}[params["configId"]]
+            assert params["sessionId"] == sid
+        result = {"configOptions": options()}
+    elif method == "session/prompt":
+        assert review and params["sessionId"] == sid
+        prompt = req["id"]
+        text = params["prompt"][0]["text"]
+        note(text)
+        check = json.loads((config / "check.json").read_text())
+        if check:
+            assert check["terminationBehavior"] == "terminate"
+            marker = check["injectSteps"][0]["errorMessage"]["userMessage"]
+            if case == "hold":
+                continue
+            if case != "absent":
+                record(marker)
+            if case == "access":
+                send(id=3, method="session/request_permission", params={"sessionId": sid})
+            if case == "early":
+                update("tool_call", toolCallId="call_5", kind="read", name="read_file")
+            update("agent_message_chunk", content={"type": "text", "text": "\n⚠ " + marker + "\n" if case != "reply" else "other"})
+            result = {"stopReason": "end_turn"}
+        else:
+            assert not text.lstrip().startswith("/")
+            read = {"kind": "read", "name": "read_file", "toolCallId": "call_1"}
+            if case == "worker":
+                read["toolCallId"] = sid + ":call_1"
+            if case == "mcp":
+                read["_meta"] = {"is_mcp_tool_call": True}
+            if case == "write":
+                read.update(kind="edit", name="write_file")
+            update("tool_call", **read, title="Read", status="in_progress")
+            update("tool_call_update", **read, status="completed")
+            send(id=50, method="session/request_permission", params={"sessionId": sid,
+                 "toolCall": {"toolCallId": "edit", "title": "Edit", "kind": "edit"},
+                 "options": [{"optionId": "always", "kind": "allow_always", "name": "Always"}]})
+            continue
+    elif method is None:
+        assert req["id"] == 50 and req["result"] == {"outcome": {"outcome": "cancelled"}}
+        note("denied")
+        if case == "wait":
+            continue
+        update("agent_message_chunk", content={"type": "text", "text": "Reviewed"})
+        send(id=prompt, result={"stopReason": "end_turn"})
+        continue
+    elif method == "session/cancel":
+        note("cancel")
+        update("agent_message_chunk", content={"type": "text", "text": "Late answer"})
+        send(id=prompt, result={"stopReason": "end_turn"})
+        continue
+    else:
+        result = {}
+    send(id=req["id"], result=result)
