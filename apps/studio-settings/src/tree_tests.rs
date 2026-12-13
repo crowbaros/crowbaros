@@ -490,6 +490,125 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_keyboard_reaches_all_installed_choices_and_their_backgrounds_under_studio_mode(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance::{self, AppearanceSetArgs, Wallpaper};
+        let dir = tempfile::tempdir().unwrap();
+        let (initial, backends) = fake_backends(&dir);
+        let system = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../libs/crowbar-theme");
+        let paths = AppearancePaths::in_dir(initial.config_dir().to_owned(), system);
+        appearance::set(
+            &paths,
+            &AppearanceSetArgs {
+                studio: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let store = paths.theme_store();
+        let mut designs = store.list_themes();
+        assert_eq!(designs.len(), 44);
+        let paper = designs.iter().position(|d| d.id == "warm-paper").unwrap();
+        designs[2..=paper].rotate_right(1);
+        let initial = store.appearance_history().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        for design in designs {
+            let theme = format!("Theme: {}", design.name);
+            focused_radio(cx, &theme);
+            cx.simulate_keystrokes("down home");
+            for (i, name) in design.backgrounds.iter().enumerate() {
+                if i > 0 {
+                    cx.simulate_keystrokes("right");
+                }
+                let label = Wallpaper::ALL
+                    .into_iter()
+                    .find(|w| w.background_filename() == name)
+                    .map_or(name.as_str(), |w| w.label());
+                focused_radio(cx, &format!("Wallpaper: {label}"));
+            }
+            cx.simulate_keystrokes("up");
+            focused_radio(cx, &theme);
+            cx.simulate_keystrokes("right");
+        }
+        focused_radio(cx, "Theme: Nullkeel Dark");
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(store.appearance_history().unwrap(), initial);
+    }
+
+    #[gpui::test]
+    fn the_last_personal_choice_and_sixteenth_wallpaper_are_reachable_beyond_the_first_catalog_page(
+        cx: &mut TestAppContext,
+    ) {
+        use crowbar_actions::appearance::{self, AppearanceSetArgs};
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        for i in 0..130 {
+            let mut theme = crowbar_theme::builtin::nord();
+            theme.id = format!("custom-{i:03}");
+            theme.name = format!("Custom {i:03}");
+            theme.backgrounds.clear();
+            let root = store.user_themes_dir().join(&theme.id);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+        }
+        let pictures = (1..=16)
+            .map(|i| {
+                let file = dir.path().join(format!("evening-{i:02}.png"));
+                image::RgbaImage::from_pixel(3, 2, image::Rgba([i, 40, 75, 255]))
+                    .save(&file)
+                    .unwrap();
+                file
+            })
+            .collect::<Vec<_>>();
+        let evening = store
+            .save_custom_theme(
+                "Evening",
+                crowbar_theme::builtin::nord().colors,
+                crowbar_theme::Appearance::Dark,
+                &pictures,
+            )
+            .unwrap();
+        assert_eq!(store.list_themes().len(), 141);
+        appearance::set(
+            &paths,
+            &AppearanceSetArgs {
+                studio: Some(true),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let before = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("left");
+        focused_radio(cx, "Theme: Evening");
+        cx.simulate_keystrokes("down end");
+        focused_radio(cx, "Wallpaper: evening-16.png");
+        cx.simulate_keystrokes("right");
+        focused_radio(cx, "Wallpaper: evening-01.png");
+        cx.simulate_keystrokes("left");
+        focused_radio(cx, "Wallpaper: evening-16.png");
+        assert_eq!(store.display_appearance().unwrap(), before);
+        cx.simulate_keystrokes("ctrl-s");
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(saved.revision(), before.revision() + 1);
+        assert!(saved.matches_theme(&evening));
+        assert_eq!(saved.identity(&store).selected_background(), Some("evening-16.png"));
+        focused_radio(cx, "Wallpaper: evening-16.png");
+        cx.simulate_keystrokes("up left");
+        focused_radio(cx, "Theme: Custom 129");
+        cx.simulate_keystrokes("down");
+        focused_radio(cx, "Theme: Custom 129");
+        cx.simulate_keystrokes("ctrl-z");
+        focused_radio(cx, "Theme: Evening");
+    }
+
+    #[gpui::test]
     fn opening_and_reloading_studio_mode_return_before_catalog_resolution(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
