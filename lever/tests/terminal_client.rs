@@ -281,9 +281,10 @@ fn collect(stream: impl Read + Send + 'static) -> (Arc<Mutex<String>>, JoinHandl
 }
 
 fn answer_hint(stderr: &str) -> Option<&str> {
-    stderr
+    let (complete, _) = stderr.rsplit_once('\n')?;
+    complete
         .lines()
-        .find(|line| line.contains("Answer with: crowbar-agent --resume "))
+        .find(|line| line.trim_start().starts_with("Answer with: crowbar-agent --resume "))
 }
 
 #[test]
@@ -334,7 +335,19 @@ impl Running {
         let err = self.err.lock().unwrap();
         let hint = answer_hint(&err).unwrap();
         let words: Vec<_> = hint.split_whitespace().collect();
-        let (thread, request) = (words[4], words[6]);
+        let [
+            "Answer",
+            "with:",
+            "crowbar-agent",
+            "--resume",
+            thread,
+            "--answer",
+            request,
+            _,
+        ] = words[..]
+        else {
+            panic!("unexpected answer hint: {hint}");
+        };
         assert!(thread.starts_with("t-") && request.starts_with("r-"), "{hint}");
         (thread.to_owned(), request.to_owned())
     }
