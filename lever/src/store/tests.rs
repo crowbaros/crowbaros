@@ -2927,3 +2927,59 @@ fn cancelling_after_the_target_reports_access_does_not_transfer_its_confirmation
         .unwrap();
     assert_eq!(store.access_config("parent").unwrap(), None);
 }
+
+#[test]
+fn a_saved_review_cancellation_keeps_the_queue_unless_the_person_also_stops_the_thread() {
+    let store = store_in_temp("cancel-assignment");
+    let path = store.path().to_owned();
+    for id in ["parent", "one", "two", "three"] {
+        begin_thread(&store, id, "Read");
+    }
+    store
+        .conn
+        .execute_batch(
+            "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+           VALUES ('group','parent',1,'key','hash','collecting',10);
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
+           VALUES ('first','group',0,'one','example','/tmp','read-only','working',10,'one',1),
+                  ('second','group',1,'two','example','/tmp','read-only','working',10,'two',1),
+                  ('third','group',2,'three','example','/tmp','read-only','working',10,'three',1);
+         INSERT INTO queued(id,thread_id,turn_number,text,state,created_at)
+           SELECT id,child_thread,child_turn,'A later question','queued',11 FROM tasks;",
+        )
+        .unwrap();
+    for id in ["one", "two", "three"] {
+        if id == "two" {
+            store.stop_tasks(Some(id), None, None).unwrap();
+        }
+        store
+            .cancel_task(&crowbar_protocol::lever::TaskChild {
+                thread: id.into(),
+                turn: 1,
+            })
+            .unwrap();
+        if id == "three" {
+            store.stop_tasks(Some(id), None, None).unwrap();
+        }
+    }
+    store.close().unwrap();
+    for now in [30, 40] {
+        let store = Store::open(&path, now).unwrap();
+        let tasks = store.task_history("parent", None).unwrap().tasks;
+        assert_eq!(tasks.len(), 3);
+        assert!(
+            tasks
+                .iter()
+                .all(|t| t.state.as_str() == "stopped" && t.ended == Some(30))
+        );
+        for (id, state) in [("one", "queued"), ("two", "dropped"), ("three", "dropped")] {
+            let actual: String = store
+                .conn
+                .query_row("SELECT state FROM queued WHERE thread_id=?1", [id], |r| r.get(0))
+                .unwrap();
+            assert_eq!(actual, state, "{id}");
+        }
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}

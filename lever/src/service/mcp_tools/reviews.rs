@@ -3,7 +3,7 @@ use super::super::wire::ReplyFrame;
 use super::{HarnessKey, McpCall, RequestOutcome, Service, error_outcome, mcp, mcp_result};
 use crate::log::Log;
 use crate::store::ReviewResult;
-use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewRequest};
+use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewRequest, TaskChild};
 use serde::Serialize;
 
 pub(in super::super) struct ReviewCaller {
@@ -92,7 +92,7 @@ pub(super) enum ReviewTool {
     Targets(Option<String>),
     Give(ReviewRequest),
     Result(ReviewResult),
-    Stop(String),
+    Stop(TaskChild),
 }
 
 fn bad_request(message: &str) -> RequestOutcome {
@@ -194,7 +194,7 @@ impl Service {
                         .child
                         .filter(|_| result.task.ended.is_none())
                         .ok_or_else(|| bad_request("This review has already ended."))?;
-                    ReviewTool::Stop(child.thread)
+                    ReviewTool::Stop(child)
                 }
             }
         };
@@ -221,7 +221,7 @@ impl Service {
                 self.handle_review_targets(peer, thread.to_string(), instance, Some(caller))
             }
             ReviewTool::Give(request) => self.handle_review(peer, request, Some(caller)),
-            ReviewTool::Stop(child) => self.handle_stop(&child, None, log),
+            ReviewTool::Stop(child) => self.cancel_review(child, log),
             ReviewTool::Result(result) => {
                 return RequestOutcome {
                     reply: Some(tool_json(&result)),

@@ -18,8 +18,8 @@ use crate::store::{
     ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{
-    Event as WireEvent, NoteWire, QueuedState, RequestState, ReviewReceipt, ReviewRequest, SubagentState, TaskHistory,
-    TaskSummary, TurnOrigin, TurnState,
+    Event as WireEvent, NoteWire, QueuedState, RequestState, ReviewReceipt, ReviewRequest, SubagentState, TaskChild,
+    TaskHistory, TaskSummary, TurnOrigin, TurnState,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -540,6 +540,10 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn stop_new_waits(&mut self, thread: Option<&str>) -> Result<(), String> {
         self.store.set_waits_stopped(thread, true)
+    }
+
+    pub(super) fn cancel_task(&mut self, child: &TaskChild) -> Result<(), String> {
+        self.store.cancel_task(child)
     }
 
     pub(super) fn stop_tasks(

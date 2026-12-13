@@ -1234,7 +1234,7 @@ fn review_stops_on_its_assigned_turn_while_the_parent_keeps_working() {
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     assert!(
         db.query_row(
-            "SELECT stop_requested FROM tasks WHERE id=?1",
+            "SELECT stop_scope='thread' FROM tasks WHERE id=?1",
             [receipt["task"].as_str().unwrap()],
             |r| r.get::<_, bool>(0)
         )
@@ -1262,7 +1262,7 @@ fn review_stops_if_the_parents_harness_tightens_access_while_they_work() {
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     let stopped: bool = db
         .query_row(
-            "SELECT stop_requested FROM tasks WHERE id=?1",
+            "SELECT stop_scope='thread' FROM tasks WHERE id=?1",
             [receipt["task"].as_str().unwrap()],
             |r| r.get(0),
         )
@@ -1466,7 +1466,9 @@ fn bridge_assignment(key: &str, brief: &str) -> Value {
 
 fn send_calls(dir: &Path, peer: &mut UnixStream, thread: &str, calls: Value) -> u64 {
     std::fs::write(dir.join("tool-calls"), calls.to_string()).unwrap();
-    send(peer, Some(thread), "Use the review tools").1
+    let sent = call(peer, json!({"op":"send","thread":thread,"text":"Use the review tools"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    sent["turn"].as_u64().unwrap()
 }
 
 fn tool_results(peer: &mut UnixStream, thread: &str, n: u64) -> Value {
@@ -1618,4 +1620,50 @@ fn bridge_cancellation_stops_only_the_named_assignment() {
     assert_eq!(text_of(&events), "answered");
     let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}));
     assert_eq!(tasks["tasks"][0]["state"], "stopped", "{tasks}");
+}
+
+#[test]
+fn bridge_cancellation_keeps_the_persons_queued_child_followup() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let hold = dir.0.join("hold-review");
+    std::fs::write(&hold, "").unwrap();
+    let receipt = call(&mut peer, review(&parent, "work", "Stop this one"));
+    let child = receipt["child"].as_str().unwrap();
+    crate::common::wait_until("the review check", || dir.0.join("checking-review").exists());
+    let mut person = handshake(&lever.person);
+    let queued = call(
+        &mut person,
+        json!({"op":"send","thread":child,"text":"Keep this question"}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([{"name":"cancel_task","arguments":{"task":receipt["task"]}}]),
+    );
+    let stopped = tool_results(&mut peer, &parent, n);
+    assert_eq!(stopped["replies"][0]["reply"], "ok", "{stopped}");
+    std::fs::remove_file(hold).unwrap();
+    turn_events(&mut peer, &parent, n + 1);
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let state: String = db
+        .query_row("SELECT state FROM queued WHERE thread_id=?1", [child], |r| r.get(0))
+        .unwrap();
+    assert_eq!(state, "queued");
+    assert_eq!(
+        call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"][0]["state"],
+        "stopped"
+    );
+    let cancel = json!({"name":"cancel_task","arguments":{"task":receipt["task"]}});
+    let again = send_calls(&dir.0, &mut peer, &parent, json!([cancel]));
+    let reply = tool_results(&mut peer, &parent, again);
+    assert!(reply["replies"][0]["error"].is_string(), "{reply}");
+    assert_eq!(
+        db.query_row("SELECT state FROM queued WHERE thread_id=?1", [child], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "queued"
+    );
 }

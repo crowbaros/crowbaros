@@ -1,6 +1,7 @@
 //! Fast in-process `Service` integration tests exercising Lever's core logic
 //! directly against `FakeHarness` and real SQLite (`Store`) in milliseconds.
 
+mod bridge_reviews;
 mod review_returns;
 
 use crate::common;
@@ -54,6 +55,15 @@ fn build_service(
     caps: HarnessCapabilities,
     discoverer: Option<Box<dyn SessionDiscoverer>>,
 ) -> (Service, FakeHarnessHandle, Log, PathBuf) {
+    build_with_config(dir, caps, discoverer, fake_config())
+}
+
+fn build_with_config(
+    dir: &TempDir,
+    caps: HarnessCapabilities,
+    discoverer: Option<Box<dyn SessionDiscoverer>>,
+    config: HarnessConfig,
+) -> (Service, FakeHarnessHandle, Log, PathBuf) {
     let db_path = dir.0.join("lever.db");
     let log_path = dir.0.join("lever.log");
     let tool_sock = dir.0.join("tool.sock");
@@ -62,7 +72,7 @@ fn build_service(
     let handle = FakeHarnessHandle::new(caps);
     let svc = Service::new(
         store,
-        Some(fake_config()),
+        Some(config),
         Box::new(handle.factory()),
         discoverer,
         None,
