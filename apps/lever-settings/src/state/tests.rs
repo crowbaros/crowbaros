@@ -1678,6 +1678,12 @@ fn delegation_settings_keep_the_two_choices_independent_and_follow_live_changes(
     assert!(!state.allow_delegation("removed", true, &backend));
     let saved = backend.instances().unwrap().delegation;
     assert!(saved.disabled.is_empty());
+    let mut broken = backend.instances().unwrap();
+    broken.settings_error = Some("Invalid settings".into());
+    state.apply_snapshot(broken);
+    assert!(!state.set_delegation_when(DelegationWhen::WheneverUseful, &backend));
+    assert!(!state.allow_delegation("opencode", false, &backend));
+    assert_eq!(state.snapshot().delegation, saved);
     state.apply_disconnected("Stopped".into());
     assert!(!state.set_delegation_when(DelegationWhen::WheneverUseful, &backend));
     assert_eq!(state.snapshot().delegation, saved);
