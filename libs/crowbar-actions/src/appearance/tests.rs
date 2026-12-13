@@ -1275,7 +1275,8 @@ fn named_actions_list_without_writing_and_apply_the_named_background_under_studi
     let entries = catalog["themes"].as_array().unwrap();
     assert!(entries.contains(&json!({
         "id": "fixture", "name": "Fixture", "theme": "dark",
-        "personal_theme": true, "backgrounds": ["first.png", "second.png"]
+        "personal_theme": true, "favorite": false, "recent_rank": null,
+        "backgrounds": ["first.png", "second.png"]
     })));
     assert_eq!(catalog["next_offset"], json!(null));
     run("appearance", "set", json!({"studio": true, "reduced_motion": false}));
