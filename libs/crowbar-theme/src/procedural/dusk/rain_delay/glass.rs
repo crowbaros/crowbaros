@@ -48,49 +48,17 @@ impl Glass {
                 if i % 32 == 0 {
                     frame.check()?;
                 }
-                let x = f64::from(rng.integer(0, 2560));
-                let y = f64::from(rng.integer(0, 1440));
-                let r = low + (high - low) * rng.uniform();
-                let length = 0.77 + 0.67 * rng.uniform();
-                let skew = -0.27 + 0.54 * rng.uniform();
-                let reach = (2.0 * r).floor();
-                let columns = span(&cols, x - reach, x + reach + 1.0);
-                if !columns.is_empty() {
-                    for row in span(&rows, y - reach, y + reach + 1.0) {
-                        if row % 16 == 0 {
-                            frame.check()?;
-                        }
-                        let v = (rows[row] - y) / (r * length);
-                        let offset = (3.0 * v + y).sin();
-                        for col in columns.clone() {
-                            let u = (cols[col] - x) / r + skew * v;
-                            let edge = (u * (1.0 - v * 0.16)).powi(2) + v * v;
-                            let d = edge + 0.079 * (u * 4.0 + 2.0 * v + x).sin() * offset;
-                            let drop = ((1.0 - d).max(0.0) * r * 0.52) as f32;
-                            let surface = &mut glass.heights[row * pane.width + col];
-                            *surface = surface.max(drop);
-                        }
-                    }
-                }
-                if r > 11.0 && rng.uniform() < 0.28 {
-                    let trace = (6.0 + 17.0 * rng.uniform()) * r;
-                    for step in (1..=trace as i32).rev().step_by(3) {
-                        frame.check()?;
-                        let offset = f64::from(step);
-                        if offset > y {
-                            continue;
-                        }
-                        let center = x + 0.055 * offset + 5.0 * (offset / r + x).sin() + 2.0 * (offset / 8.0).sin();
-                        let width = (1.0 - offset / trace) * r * 0.20 + 0.65;
-                        let columns = span(&cols, (center - 0.6 * r).trunc(), (center + 0.6 * r).trunc() + 1.0);
-                        for row in span(&rows, y - offset, y - offset + 3.0) {
-                            for col in columns.clone() {
-                                let runoff = (1.0 - ((cols[col] - center) / width).powi(2)).max(0.0) * width * 0.24;
-                                let surface = &mut glass.heights[row * pane.width + col];
-                                *surface = surface.max(runoff as f32);
-                            }
-                        }
-                    }
+                let drop = Droplet {
+                    x: f64::from(rng.integer(0, WIDTH as i32)),
+                    y: f64::from(rng.integer(0, HEIGHT as i32)),
+                    radius: low + (high - low) * rng.uniform(),
+                    length: 0.77 + 0.67 * rng.uniform(),
+                    skew: -0.27 + 0.54 * rng.uniform(),
+                };
+                drop.draw(&pane, &cols, &rows, &mut glass.heights)?;
+                if drop.radius > 11.0 && rng.uniform() < 0.28 {
+                    let trace = (6.0 + 17.0 * rng.uniform()) * drop.radius;
+                    drop.runoff(&pane, &cols, &rows, &mut glass.heights, trace)?;
                 }
             }
         }
@@ -136,5 +104,73 @@ impl Glass {
             gradient(col, frame.width, 1, self.full_width),
             gradient(row, frame.height, self.width, self.full_height),
         ))
+    }
+}
+
+struct Droplet {
+    x: f64,
+    y: f64,
+    radius: f64,
+    length: f64,
+    skew: f64,
+}
+
+impl Droplet {
+    fn draw(&self, pane: &Frame<'_>, cols: &[f64], rows: &[f64], heights: &mut [f32]) -> Option<()> {
+        let Self {
+            x,
+            y,
+            radius: r,
+            length,
+            skew,
+        } = *self;
+        let reach = (2.0 * r).floor();
+        let columns = span(cols, x - reach, x + reach + 1.0);
+        if columns.is_empty() {
+            return Some(());
+        }
+        for row in span(rows, y - reach, y + reach + 1.0) {
+            if row % 16 == 0 {
+                pane.check()?;
+            }
+            let v = (rows[row] - y) / (r * length);
+            let offset = (3.0 * v + y).sin();
+            for col in columns.clone() {
+                let u = (cols[col] - x) / r + skew * v;
+                let edge = (u * (1.0 - v * 0.16)).powi(2) + v * v;
+                let d = edge + 0.079 * (u * 4.0 + 2.0 * v + x).sin() * offset;
+                let drop = ((1.0 - d).max(0.0) * r * 0.52) as f32;
+                let surface = &mut heights[row * pane.width + col];
+                *surface = surface.max(drop);
+            }
+        }
+        Some(())
+    }
+
+    fn runoff(&self, pane: &Frame<'_>, cols: &[f64], rows: &[f64], heights: &mut [f32], trace: f64) -> Option<()> {
+        let Self { x, y, radius: r, .. } = *self;
+        for step in (1..=trace as i32).rev().step_by(3) {
+            pane.check()?;
+            let offset = f64::from(step);
+            if offset > y {
+                continue;
+            }
+            for row in span(rows, y - offset, y - offset + 3.0) {
+                let offset = if pane.full_height > HEIGHT {
+                    (y + 1.0 - rows[row]).clamp(0.0, trace)
+                } else {
+                    offset
+                };
+                let center = x + 0.055 * offset + 5.0 * (offset / r + x).sin() + 2.0 * (offset / 8.0).sin();
+                let width = (1.0 - offset / trace) * r * 0.20 + 0.65;
+                let columns = span(cols, (center - 0.6 * r).trunc(), (center + 0.6 * r).trunc() + 1.0);
+                for col in columns {
+                    let runoff = (1.0 - ((cols[col] - center) / width).powi(2)).max(0.0) * width * 0.24;
+                    let surface = &mut heights[row * pane.width + col];
+                    *surface = surface.max(runoff as f32);
+                }
+            }
+        }
+        Some(())
     }
 }

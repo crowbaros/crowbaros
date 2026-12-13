@@ -267,3 +267,17 @@ fn cancellation_before_allocation_during_painting_and_at_the_last_row_discards_e
         }
     }
 }
+
+#[test]
+fn a_rain_trail_curves_smoothly_between_physical_rows_above_the_authoring_resolution() {
+    let pixels = draw("rain-delay.webp", 3840, 48);
+    let trail = |row: usize| &pixels.as_chunks::<4>().0[row * 3840 + 1035..row * 3840 + 1050];
+    for row in 10..35 {
+        let change: u32 = trail(row)
+            .iter()
+            .zip(trail(row + 1))
+            .map(|(a, b)| u32::from(a[1].abs_diff(b[1])))
+            .sum();
+        assert!(change < 150, "the streak stepped at row {row} by {change} levels");
+    }
+}
