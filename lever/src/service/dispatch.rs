@@ -340,8 +340,10 @@ impl Service {
                 ErrorCode::Unauthorized,
                 "Only the person can give a review from the terminal.",
             ),
-            ClientRequest::Review(review) => self.handle_review(peer_id, review),
-            ClientRequest::ReviewTargets { thread, instance } => self.handle_review_targets(peer_id, thread, instance),
+            ClientRequest::Review(review) => self.handle_review(peer_id, review, None),
+            ClientRequest::ReviewTargets { thread, instance } => {
+                self.handle_review_targets(peer_id, thread, instance, None)
+            }
             ClientRequest::Models {
                 instance,
                 cwd,

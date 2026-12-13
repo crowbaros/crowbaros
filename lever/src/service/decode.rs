@@ -301,6 +301,26 @@ fn listed_thread(value: &Value) -> Decoded<String> {
 
 const INSTANCE_OR_NULL: &str = "Expected instance to be a non-empty string or null.";
 
+pub(super) fn validate_review(review: &crowbar_protocol::lever::ReviewRequest) -> Result<(), RequestOutcome> {
+    let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
+    if !(1..=i64::MAX as u64).contains(&review.turn)
+        || !valid(&review.thread, 128)
+        || !valid(&review.key, 128)
+        || !valid(&review.instance, 128)
+        || !valid(&review.model, 512)
+        || !valid(&review.effort, 64)
+        || review.brief.trim().is_empty()
+        || review.brief.len() > 64 * 1024
+        || review.brief.contains('\0')
+    {
+        return Err(error_outcome(
+            ErrorCode::InvalidRequest,
+            "Choose a turn, key, harness, Model and effort and a nonempty brief of at most 64 KiB.",
+        ));
+    }
+    Ok(())
+}
+
 /// The request `value` is, when it is the one `op` names. `op` is the frame's
 /// own `op` field, and one Lever takes.
 pub(super) fn request(op: &str, value: &Value) -> Result<ClientRequest, RequestOutcome> {
@@ -459,21 +479,7 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             let Ok(ClientRequest::Review(review)) = serde_json::from_value(value.clone()) else {
                 return refused("Specify a parent thread and turn, key, harness, Model, effort and review brief.");
             };
-            let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
-            if !(1..=i64::MAX as u64).contains(&review.turn)
-                || !valid(&review.thread, 128)
-                || !valid(&review.key, 128)
-                || !valid(&review.instance, 128)
-                || !valid(&review.model, 512)
-                || !valid(&review.effort, 64)
-                || review.brief.trim().is_empty()
-                || review.brief.len() > 64 * 1024
-                || review.brief.contains('\0')
-            {
-                return refused(
-                    "Choose a turn, key, harness, Model and effort and a nonempty brief of at most 64 KiB.",
-                );
-            }
+            validate_review(&review).map_err(Box::new)?;
             ClientRequest::Review(review)
         }
         "review-targets" => ClientRequest::ReviewTargets {

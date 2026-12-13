@@ -120,9 +120,22 @@ impl Service {
         effects.replies.extend(self.pending_actions.drain_replies());
         for (peer_id, check, resolved) in self.checked_projects() {
             use super::instances::ProjectCheck;
+            use super::mcp_tools::{review_reply, stale_review_caller};
             let outcome = match check {
-                ProjectCheck::Assign { request, folders } => {
-                    self.launch_review(&request, &folders, resolved.as_deref(), log)
+                ProjectCheck::Assign {
+                    request,
+                    folders,
+                    caller,
+                } => {
+                    if let Some(caller) = caller {
+                        review_reply(if caller.valid(self, &request.thread) {
+                            self.launch_review(&request, &folders, resolved.as_deref(), log)
+                        } else {
+                            stale_review_caller()
+                        })
+                    } else {
+                        self.launch_review(&request, &folders, resolved.as_deref(), log)
+                    }
                 }
                 ProjectCheck::Steer {
                     client,
@@ -145,7 +158,20 @@ impl Service {
                     instance,
                     cwd,
                     rules,
-                } => self.checked_review_targets(&thread, instance.as_deref(), &cwd, &rules, resolved.as_deref()),
+                    caller,
+                } => {
+                    let check =
+                        || self.checked_review_targets(&thread, instance.as_deref(), &cwd, &rules, resolved.as_deref());
+                    if let Some(caller) = caller {
+                        review_reply(if caller.valid(self, &thread) {
+                            check()
+                        } else {
+                            stale_review_caller()
+                        })
+                    } else {
+                        check()
+                    }
+                }
                 ProjectCheck::Save {
                     revision,
                     expected,

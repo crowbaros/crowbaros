@@ -342,6 +342,10 @@ impl<'a> Recorded<'a> {
         self.turns.session_reset_pending(thread_id)
     }
 
+    pub(super) fn task_result(&self, parent: &str, task: &str) -> Result<Option<ReviewResult>, String> {
+        self.store.task_result(parent, task)
+    }
+
     pub(super) fn review_results(&self, target: &ReviewReturn) -> Result<Vec<ReviewResult>, String> {
         self.store.review_results(target)
     }
