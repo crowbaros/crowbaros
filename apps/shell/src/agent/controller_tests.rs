@@ -8245,6 +8245,41 @@ fn waiting_review(thread: &str) -> AgentEvent {
 }
 
 #[test]
+fn reconnect_keeps_the_partial_review_answer_separate_from_the_thread_draft() {
+    for draft in [Some("Next question for the reviewer"), None] {
+        let mut ctrl = connected_controller();
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+        if let Some(text) = draft {
+            ctrl.handle_intent(AgentIntent::DraftChanged(text.into()));
+        }
+        ctrl.handle_event(waiting_review("child"));
+        ctrl.handle_intent(AgentIntent::DraftChanged("Partial answer".into()));
+        ctrl.handle_event(AgentEvent::Disconnected);
+        let AgentEvent::Resumed(record) = waiting_review("child") else {
+            unreachable!()
+        };
+        let mut request = record.turns[0].requests[0].clone();
+        ctrl.handle_event(AgentEvent::Connected {
+            status: status(true, true),
+            resumed: Some(Box::new(record)),
+            preserved_thread: None,
+            resume_error: None,
+        });
+        assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Partial answer");
+        request.state = RequestState::Answered;
+        ctrl.handle_event(AgentEvent::Request {
+            thread: "child".into(),
+            turn: 1,
+            request,
+        });
+        assert!(ctrl.pending_question().is_none());
+        assert_eq!(ctrl.current_draft(), draft.unwrap_or_default());
+        assert_eq!(ctrl.draft_for("child"), draft);
+    }
+}
+
+#[test]
 fn review_questions_with_the_same_id_keep_their_own_answers_and_drafts() {
     let mut ctrl = connected_controller();
     ctrl.handle_intent(AgentIntent::DrawerOpened);

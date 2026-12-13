@@ -176,7 +176,6 @@ impl AgentController {
         self.shares.share_request_resolved(resolved_share_request, &mut effects);
 
         if is_disconnected {
-            self.asks.take_pending_question(&mut self.composer.drafts, true);
             self.composer.submitted = None;
             self.composer.submitted_quotes = None;
             self.composer.submitted_images = None;
