@@ -174,6 +174,7 @@ impl Reviewed {
                     paths,
                     &AppearancePinArgs {
                         revision,
+                        expected_revision,
                         remove: self.change == Change::Unpin,
                     },
                 )?;

@@ -94,7 +94,7 @@ pub(super) fn pin(id: ActionId) -> ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "Pin a saved appearance or remove its pin.".into(),
-        description: "Keep a revision beyond the last 30 changes without changing the desktop. Removing its pin can release an older revision and its unused pictures.".into(),
+        description: "Keep a revision beyond the last 30 changes without changing the desktop. Removing its pin can release an older revision and its unused pictures. Supply the current revision as expected_revision to reject a stale request.".into(),
         mutates: true,
         needs_root: false,
         input_schema: json!({
@@ -103,6 +103,7 @@ pub(super) fn pin(id: ActionId) -> ActionDescriptor {
             "required": ["revision"],
             "properties": {
                 "revision": revision(),
+                "expected_revision": revision(),
                 "remove": { "type": "boolean", "description": "Use true to unpin. Omit to pin." }
             }
         }),

@@ -325,6 +325,10 @@ fn history_actions_describe_local_choices_and_guarded_decisions() {
     let remove = descriptor_for(ActionId::AppearanceRemove);
     assert_eq!(remove.input_schema, restore.input_schema);
     assert_eq!(
+        pin.input_schema["properties"]["expected_revision"],
+        restore.input_schema["properties"]["expected_revision"]
+    );
+    assert_eq!(
         remove.output_schema["required"],
         json!(["removed_revision", "revision"])
     );

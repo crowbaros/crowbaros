@@ -29,6 +29,12 @@ pub struct HistoryPage {
 #[serde(deny_unknown_fields)]
 pub struct AppearancePinArgs {
     pub revision: u64,
+    #[serde(
+        default,
+        deserialize_with = "crate::settings_store::deserialize_some",
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub expected_revision: Option<u64>,
     #[serde(default)]
     pub remove: bool,
 }
@@ -177,7 +183,7 @@ pub fn history_scene(paths: &AppearancePaths, revision: u64) -> Result<HistorySc
 /// Retain a revision past the recent window or release an existing pin.
 pub fn pin(paths: &AppearancePaths, args: &AppearancePinArgs) -> Result<PinResult, ActionError> {
     valid_revision(args.revision)?;
-    let mut lock = revision::lock(paths)?;
+    let mut lock = writer(paths, args.expected_revision)?;
     lock.set_pinned(args.revision, !args.remove).map_err(error)?;
     Ok(PinResult {
         revision: args.revision,

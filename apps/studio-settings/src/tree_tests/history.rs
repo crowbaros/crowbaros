@@ -379,3 +379,34 @@ fn stale_removal_keeps_the_reviewed_entry_and_a_damaged_history_can_be_reloaded(
             .is_none()
     );
 }
+
+#[gpui::test]
+fn unpin_requires_the_reviewed_head_when_a_save_pushes_the_entry_out_of_retention(cx: &mut TestAppContext) {
+    use crowbar_theme::store::WallpaperEdit;
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let store = paths.theme_store();
+    let advance = || {
+        let mut lock = store.lock_appearance().unwrap();
+        let mut prefs = lock.current().preferences();
+        prefs.reduced_motion = !prefs.reduced_motion;
+        lock.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    };
+    store.lock_appearance().unwrap().set_pinned(2, true).unwrap();
+    for _ in 0..28 {
+        advance();
+    }
+    let cx = open(paths, backends, cx);
+    keypress(cx, "end");
+    status(cx, "Selected · 2 · Harbor");
+    keypress(cx, "p");
+    advance();
+    let before = fs::read(store.active_path()).unwrap();
+    keypress(cx, "enter");
+    assert!(store.history_choice(2).is_ok());
+    assert_eq!(fs::read(store.active_path()).unwrap(), before);
+    status(cx, "The appearance changed. Review revision 32 before choosing again.");
+    keypress(cx, "pagedown");
+    status(cx, "Selected · 2 · Harbor");
+    assert!(assert_window_tree(cx).find(Role::Button, "Unpin").is_some());
+}

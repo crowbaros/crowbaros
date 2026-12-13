@@ -2833,6 +2833,7 @@ fn local_history_pages_cover_pins_beyond_the_recent_window_without_repeating_ent
                 paths,
                 &AppearancePinArgs {
                     revision: index,
+                    expected_revision: Some(index),
                     remove: false,
                 },
             )
@@ -2857,6 +2858,7 @@ fn local_history_pages_cover_pins_beyond_the_recent_window_without_repeating_ent
         paths,
         &AppearancePinArgs {
             revision: 2,
+            expected_revision: None,
             remove: true,
         },
     )
@@ -2904,6 +2906,7 @@ fn history_subscribers_receive_restore_and_undo_once_and_skip_pins_and_overlap_r
         paths,
         &AppearancePinArgs {
             revision: 1,
+            expected_revision: None,
             remove: false,
         },
     )

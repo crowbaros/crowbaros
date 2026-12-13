@@ -489,9 +489,13 @@ fn parse_history_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionEr
         let (key, argument) = match (id, flag) {
             (ActionId::AppearanceHistory, "--before") => ("before", revision(value()?)?),
             (ActionId::AppearancePin, "--remove") if inline.is_none() => ("remove", Value::Bool(true)),
-            (ActionId::AppearanceRemove | ActionId::AppearanceRestore | ActionId::ThemeUndo, "--expected-revision") => {
-                ("expected_revision", revision(value()?)?)
-            }
+            (
+                ActionId::AppearancePin
+                | ActionId::AppearanceRemove
+                | ActionId::AppearanceRestore
+                | ActionId::ThemeUndo,
+                "--expected-revision",
+            ) => ("expected_revision", revision(value()?)?),
             (ActionId::ThemeUndo, "--overlap") => ("overlap", Value::from(value()?)),
             (
                 ActionId::AppearancePin

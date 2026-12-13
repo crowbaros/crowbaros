@@ -79,7 +79,7 @@ pub(crate) fn action_help(id: ActionId) -> String {
             desc.description
         ),
         ActionId::AppearancePin => format!(
-            "Usage: crowbar appearance pin REV [--remove] [--json]\n\
+            "Usage: crowbar appearance pin REV [--remove] [--expected-revision N] [--json]\n\
              \x20      crowbar appearance pin --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),

@@ -978,12 +978,14 @@ the next page, stopping when the cursor is null.
 crowbar appearance history --json
 crowbar appearance history --before 37
 crowbar appearance pin 28
-crowbar appearance pin 28 --remove
+crowbar appearance pin 28 --remove --expected-revision 36
 ```
 
 Pin a revision to keep it beyond the latest 30 changes. Removing an
 older pin can release the choice and its images immediately. Neither
-operation changes the active revision. If history reports an unreadable
+operation changes the active revision. For either operation, pass the
+current revision as `--expected-revision` (or `expected_revision` in JSON)
+to refuse a change after another save. If history reports an unreadable
 older pin, restore its record from a backup or remove the pin by the
 reported revision number. Removing that pin works even if the record
 is gone. Only the page containing that older pin fails. You can still
