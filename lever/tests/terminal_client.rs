@@ -280,6 +280,23 @@ fn collect(stream: impl Read + Send + 'static) -> (Arc<Mutex<String>>, JoinHandl
     (collected, reader)
 }
 
+fn answer_hint(stderr: &str) -> Option<&str> {
+    stderr
+        .lines()
+        .find(|line| line.contains("Answer with: crowbar-agent --resume "))
+}
+
+#[test]
+fn an_answer_hint_waits_for_the_whole_line() {
+    let hint = "  Answer with: crowbar-agent --resume t-example --answer r-example <once|no>";
+    let before = "[request] Run: echo hi\n";
+    for end in 0..=hint.len() {
+        assert_eq!(answer_hint(&format!("{before}{}", &hint[..end])), None);
+    }
+    let output = format!("{before}{hint}\n[request] answered: once");
+    assert_eq!(answer_hint(&output), Some(hint));
+}
+
 impl Running {
     fn start(mut command: Command) -> Running {
         let mut child = command.spawn().expect("crowbar-agent runs");
@@ -308,6 +325,18 @@ impl Running {
         wait_for(&format!("{text:?} on stderr"), || {
             self.err.lock().unwrap().contains(text)
         });
+    }
+
+    fn answer_ids(&self) -> (String, String) {
+        wait_for("the answer hint on stderr", || {
+            answer_hint(&self.err.lock().unwrap()).is_some()
+        });
+        let err = self.err.lock().unwrap();
+        let hint = answer_hint(&err).unwrap();
+        let words: Vec<_> = hint.split_whitespace().collect();
+        let (thread, request) = (words[4], words[6]);
+        assert!(thread.starts_with("t-") && request.starts_with("r-"), "{hint}");
+        (thread.to_owned(), request.to_owned())
     }
 
     fn ended(&mut self) -> i32 {
@@ -1551,18 +1580,7 @@ fn a_request_shows_its_command_and_is_answered_from_another_terminal() {
     let lab = Lab::with_script(script);
     let mut waiting = Running::start(lab.agent(&["please run it"]));
     waiting.wait_for_err("[request] Run: echo hi && id -un");
-    waiting.wait_for_err("Answer with: crowbar-agent --resume ");
-    let hint = waiting
-        .err
-        .lock()
-        .unwrap()
-        .lines()
-        .find(|line| line.contains("Answer with:"))
-        .unwrap()
-        .to_string();
-    let words: Vec<&str> = hint.split_whitespace().collect();
-    let (thread, request) = (words[4].to_string(), words[6].to_string());
-    assert!(thread.starts_with("t-") && request.starts_with("r-"), "{hint}");
+    let (thread, request) = waiting.answer_ids();
 
     let listed = lab.run(&["--list"], "");
     assert!(listed.out.contains("(waiting for you)"), "{listed:?}");
@@ -2483,18 +2501,7 @@ fn subagents_show_in_list_resume_and_live_and_their_requests_are_answered() {
     let mut running = Running::start(lab.agent(&["check config"]));
     running.wait_for_err("[subagent] Inspect config (working)");
     running.wait_for_err("[request (Inspect config)] Read: /tmp/.env");
-    running.wait_for_err("Answer with: crowbar-agent --resume ");
-
-    let hint = running
-        .err
-        .lock()
-        .unwrap()
-        .lines()
-        .find(|line| line.contains("Answer with:"))
-        .unwrap()
-        .to_string();
-    let words: Vec<&str> = hint.split_whitespace().collect();
-    let (thread, request) = (words[4].to_string(), words[6].to_string());
+    let (thread, request) = running.answer_ids();
 
     let listed = lab.run(&["--list"], "");
     assert_eq!(listed.status, 0, "{listed:?}");
