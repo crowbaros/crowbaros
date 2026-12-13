@@ -21,7 +21,7 @@ struct Water {
 impl Water {
     fn shade(self, x: f32, y: f32, sky: Rgb, ice: Option<Rgb>) -> Rgb {
         let depth = self.distance.max(0.0);
-        let submersion = clamp((self.distance + self.ripples) / 2.0);
+        let submersion = clamp(self.distance.midpoint(self.ripples));
         if submersion <= 0.0 {
             return ice.unwrap_or(sky);
         }

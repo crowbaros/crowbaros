@@ -98,3 +98,21 @@ fn soundings_keeps_the_peak_waterline_and_submerged_faces_in_portrait() {
         ],
     );
 }
+
+#[test]
+fn first_light_keeps_the_sun_mountain_shading_and_fjord_glitter() {
+    check_landmarks(
+        "first-light.webp",
+        384,
+        1440,
+        &[
+            (1280, 72, [126, 169, 197]),
+            (1100, 502, [255, 253, 242]),
+            (1450, 546, [150, 174, 197]),
+            (1459, 739, [195, 214, 226]),
+            (1100, 966, [219, 217, 202]),
+            (1300, 1032, [231, 232, 213]),
+            (1089, 1402, [90, 132, 144]),
+        ],
+    );
+}

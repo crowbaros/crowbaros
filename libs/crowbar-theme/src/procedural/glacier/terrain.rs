@@ -28,7 +28,7 @@ pub(super) fn ridge<const N: usize>(
         if col % 1024 == 0 {
             frame.check()?;
         }
-        *height = profile(&points, f64::from(x(frame, col))) as f32;
+        *height = profile(&points, f64::from(x(frame, col)));
     }
     let mut knots = filled(1070, 0.0)?;
     for count in [24, 55, 121, 262, 532, 1070] {
@@ -43,11 +43,15 @@ pub(super) fn ridge<const N: usize>(
             }
             let t = f64::from(x(frame, col).max(0.0)) * factor;
             let i = (t as usize).min(count - 2);
-            *height = (f64::from(*height) + knots[i] + (knots[i + 1] - knots[i]) * (t - i as f64)) as f32;
+            *height += knots[i] + (knots[i + 1] - knots[i]) * (t - i as f64);
         }
         roughness *= 0.60;
     }
-    Some(heights)
+    let mut peaks = filled(frame.width, 0.0)?;
+    for (peak, height) in peaks.iter_mut().zip(heights) {
+        *peak = height as f32;
+    }
+    Some(peaks)
 }
 
 pub(super) fn full_columns<'a>(frame: &Frame<'a>) -> Frame<'a> {

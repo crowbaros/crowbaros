@@ -31,6 +31,15 @@ impl Rgb {
         Self(self.0 * red, self.1 * green, self.2 * blue)
     }
 
+    pub(super) fn rgb16(self) -> [u16; 3] {
+        [self.0, self.1, self.2].map(|c| (c * 257.0 + 0.5) as u16)
+    }
+
+    pub(super) fn read16(pixel: [u16; 3]) -> Self {
+        let [r, g, b] = pixel.map(|c| f32::from(c) / 257.0);
+        Self(r, g, b)
+    }
+
     pub(super) fn mix(self, other: Self, t: f32) -> Self {
         Self(
             self.0 + (other.0 - self.0) * t,

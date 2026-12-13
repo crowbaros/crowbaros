@@ -2,6 +2,7 @@
 
 mod drift;
 mod facets;
+mod first_light;
 mod frostline;
 mod pressure;
 mod soundings;
@@ -20,6 +21,7 @@ const HEIGHT: f32 = 1440.0;
 pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
         "soundings.webp" => Some(soundings::paint),
+        "first-light.webp" => Some(first_light::paint),
         "pressure.webp" => Some(pressure::paint),
         "drift.webp" => Some(drift::paint),
         "frostline.webp" => Some(frostline::paint),
