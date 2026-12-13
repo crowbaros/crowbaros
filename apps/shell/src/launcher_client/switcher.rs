@@ -42,8 +42,9 @@ impl PendingPreview {
         choice: ThemePreviewArgs,
         review: TrialReview,
     ) -> impl FnOnce() -> Result<ConnectedTrial> + Send + 'static + use<> {
-        let state = self.0.clone();
+        let state = Arc::downgrade(&self.0);
         move || {
+            let state = state.upgrade().context("Canceled preview")?;
             let socket = client.connect_switcher()?;
             {
                 let mut connection = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
@@ -152,5 +153,53 @@ impl LauncherClient {
             return self.done(&Request::CustomizeTheme { trial_id });
         }
         self.launch_desktop_sync(STUDIO_SETTINGS_DESKTOP)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::{io::Read, os::unix::net::UnixListener, time::Duration};
+
+    #[test]
+    fn dismissal_before_or_during_staging_retires_the_connection_without_a_reply() {
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("launcher");
+        let service = UnixListener::bind(&path).unwrap();
+        let start = |pending: &PendingPreview| {
+            pending.start(
+                LauncherClient::with_socket(path.clone()),
+                ThemePreviewArgs {
+                    id: "nord".into(),
+                    background: None,
+                },
+                TrialReview {
+                    base_revision: 0,
+                    design: [1; 32],
+                    digest: None,
+                    wallpaper_only: false,
+                },
+            )
+        };
+        let pending = PendingPreview::default();
+        let work = start(&pending);
+        drop(pending);
+        assert!(work().is_err());
+        service.set_nonblocking(true).unwrap();
+        assert_eq!(service.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
+        service.set_nonblocking(false).unwrap();
+
+        let pending = PendingPreview::default();
+        let work = std::thread::spawn(start(&pending));
+        let (mut socket, _) = service.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        let line =
+            crowbar_ipc::line::read_request_line(&mut socket, crowbar_protocol::launcher::MAX_SHELL_REQUEST_BYTES)
+                .unwrap();
+        let request: serde_json::Value = serde_json::from_slice(&line).unwrap();
+        assert_eq!(request["command"]["action"], "browse");
+        drop(pending);
+        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        assert!(work.join().unwrap().is_err());
     }
 }

@@ -217,6 +217,9 @@ impl Trials {
             .display_appearance()
             .map_err(|_| ActionError::corrupt_state("Cannot read the saved appearance revision."))?;
         let ticket = self.with(|s, now| {
+            if disconnected(stream) {
+                return Err(stale());
+            }
             s.observe_reset(saved.last_reset());
             s.reserve(client, connected, now, token)
         })?;
@@ -436,6 +439,33 @@ impl Trials {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_already_dismissed_request_cannot_displace_a_newer_pending_preview() {
+        let home = crate::tests::Home::new();
+        let paths = AppearancePaths::from(&home.store());
+        let service = Trials::default();
+        service.set_locked(false);
+        let newest = service.with(|s, now| {
+            s.reserve(&Client::Shell, true, now, super::super::trial_id().unwrap())
+                .unwrap()
+        });
+        let (peer, socket) = UnixStream::pair().unwrap();
+        drop(peer);
+        let reply = service.command(
+            &paths,
+            &Client::Shell,
+            &socket,
+            TrialCommand::Preview {
+                id: "nord".into(),
+                background: None,
+                connected: true,
+            },
+        );
+        assert!(reply.is_err());
+        assert!(service.with(|s, _| s.preparing(&newest)));
+        assert!(service.current().is_none());
+    }
 
     #[test]
     fn status_and_cancel_observe_recovery_before_the_watch_notification() {

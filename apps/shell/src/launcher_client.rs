@@ -916,6 +916,61 @@ mod tests {
     }
 
     #[test]
+    fn a_switcher_rejects_another_design_bad_sizes_and_invalid_catalog_hints() {
+        let key = switcher::PictureKey {
+            id: "nord".into(),
+            background: "coast.png".into(),
+            design: [1; 32],
+        };
+        let tile = json!({
+            "ok":true,"background":"coast.png","design":key.design,"digest":([2u8;32].to_vec()),
+            "width":1,"height":1,"rgba":"AQID/w=="
+        });
+        let valid = json!({
+            "id":"nord","design":key.design,"favorite":true,"recent_rank":1,
+            "personal_theme":false,"background":"coast.png"
+        });
+        let bad_pictures = [
+            ("width", json!(385)),
+            ("height", json!(217)),
+            ("width", json!(0)),
+            ("rgba", json!("AAAA")),
+            ("background", json!("other.png")),
+            ("design", json!([7u8; 32].to_vec())),
+        ];
+        let mut replies = Vec::new();
+        for (field, value) in &bad_pictures {
+            let mut broken = tile.clone();
+            broken[*field] = value.clone();
+            replies.push(line(broken));
+        }
+        replies.push(line(tile));
+        let invalid = [
+            ("id", json!("..")),
+            ("background", json!("../coast.png")),
+            ("recent_rank", json!(31)),
+        ];
+        for (field, value) in &invalid {
+            let mut bad = valid.clone();
+            bad[*field] = value.clone();
+            replies.push(line(json!({"ok":true,"revision":2,"choices":[bad]})));
+        }
+        replies.push(line(json!({"ok":true,"revision":2,"choices":[valid,valid]})));
+        replies.push(line(json!({"ok":true,"revision":2,"choices":[valid]})));
+        let (client, asked) = answering(replies);
+        for (field, _) in bad_pictures {
+            assert!(client.theme_thumbnail(&key).is_err(), "{field}");
+        }
+        assert_eq!(client.theme_thumbnail(&key).unwrap().digest, [2; 32]);
+        for (field, _) in invalid {
+            assert!(client.browse_themes().is_err(), "{field}");
+        }
+        assert!(client.browse_themes().is_err());
+        assert_eq!(client.browse_themes().unwrap().choices[0].id, "nord");
+        assert_eq!(asked.join().unwrap().len(), 12);
+    }
+
+    #[test]
     fn quick_status_takes_what_a_reply_says_and_treats_the_rest_as_absent() {
         let audio = |volume: u32, sink_name: &str| AudioQuickState {
             available: true,
