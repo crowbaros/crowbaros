@@ -1,6 +1,7 @@
 //! Incoming NDJSON stream-json message handling for [`ClaudeHarness`].
 
 use super::*;
+use crate::harness::REVIEW_ACCESS;
 
 impl ClaudeHarness {
     pub(super) fn handle_message(&mut self, value: Value, events: &mut Vec<HarnessEvent>) {
@@ -22,6 +23,50 @@ impl ClaudeHarness {
             "result" => self.handle_result_message(&value, events),
             _ => {}
         }
+    }
+
+    fn handle_review(&mut self, msg: &Value, events: &mut Vec<HarnessEvent>) -> bool {
+        let (Some(review), Some(transport)) = (&mut self.review, &mut self.transport) else {
+            return true;
+        };
+        match review.check(msg, transport) {
+            Ok(review::Progress::Forward) => return false,
+            Ok(review::Progress::Checking) => {}
+            Ok(review::Progress::Verified {
+                session_id,
+                effort,
+                catalog,
+            }) => {
+                if let Some(spawn) = self.pending_session.take() {
+                    self.session_initialized = true;
+                    self.resuming_existing = false;
+                    self.session_current_effort.insert(session_id.clone(), effort);
+                    self.session_ready(spawn.thread_id, session_id, false, catalog, REVIEW_ACCESS.id(), events);
+                }
+            }
+            Err(message) => {
+                if let Some(spawn) = self.pending_session.take() {
+                    events.push(HarnessEvent::SessionFailed {
+                        thread_id: spawn.thread_id,
+                        turn: spawn.turn,
+                        message: message.into(),
+                        no_models: false,
+                    });
+                } else if let Some((turn, thread_id)) = self.active_turn.take() {
+                    events.push(HarnessEvent::PromptFinished {
+                        thread_id,
+                        turn,
+                        outcome: TurnOutcome::Failed(message.into()),
+                    });
+                }
+                self.session_modes.clear();
+                if let Some(transport) = self.transport.take() {
+                    self.depart(transport);
+                }
+                events.push(HarnessEvent::Exited);
+            }
+        }
+        true
     }
 
     fn handle_control_response(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {

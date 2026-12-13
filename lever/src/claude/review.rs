@@ -1,7 +1,5 @@
-use super::{
-    ClaudeHarness, ClaudeTransport, HarnessEvent, TurnOutcome, new_uuid_v4, parse_initialize_catalog, user_message_line,
-};
-use crate::harness::{REVIEW_ACCESS, ReviewSession};
+use super::{ClaudeTransport, new_uuid_v4, parse_initialize_catalog, user_message_line};
+use crate::harness::ReviewSession;
 use serde_json::{Value, json};
 
 pub(crate) fn supports_review(version: Option<&str>) -> bool {
@@ -35,6 +33,16 @@ enum Step {
     Result,
     Settings,
     Ready,
+}
+
+pub(super) enum Progress {
+    Checking,
+    Verified {
+        session_id: String,
+        effort: String,
+        catalog: super::format::ParsedCatalog,
+    },
+    Forward,
 }
 
 pub(super) struct Review {
@@ -152,7 +160,7 @@ impl Review {
             })
     }
 
-    fn check(&mut self, msg: &Value, transport: &mut ClaudeTransport) -> Result<(), &'static str> {
+    pub(super) fn check(&mut self, msg: &Value, transport: &mut ClaudeTransport) -> Result<Progress, &'static str> {
         if !msg["parent_tool_use_id"].is_null()
             || msg["type"] == "system"
                 && (msg["subtype"]
@@ -169,10 +177,9 @@ impl Review {
             if matches!(self.step, Step::Tools) {
                 self.step = Step::Result;
             }
-            return Ok(());
         }
         if matches!(self.step, Step::Ready) {
-            return Ok(());
+            return Ok(Progress::Forward);
         }
         if msg["type"] == "stream_event"
             || msg["type"] == "assistant" && !(matches!(self.step, Step::Result)
@@ -193,13 +200,13 @@ impl Review {
                 return Err("Claude Code did not complete the local tool check.");
             }
             self.ask(transport, Step::Settings, "get_settings");
-            return Ok(());
+            return Ok(Progress::Checking);
         }
         if msg["type"] == "control_request" {
             return Err("Claude Code requested access during the review check.");
         }
         if msg["type"] != "control_response" {
-            return Ok(());
+            return Ok(Progress::Checking);
         }
         let response = &msg["response"];
         if response["request_id"] != self.request || response["subtype"] != "success" {
@@ -244,56 +251,19 @@ impl Review {
                 {
                     return Err("Claude Code did not confirm the review's Model, effort and settings.");
                 }
+                let catalog = self
+                    .catalog
+                    .take()
+                    .ok_or("Claude Code did not supply a Model catalog.")?;
                 self.step = Step::Ready;
+                return Ok(Progress::Verified {
+                    session_id: self.id.clone(),
+                    effort: self.session.effort.clone(),
+                    catalog,
+                });
             }
             _ => return Err("Unexpected reply during the Claude Code review check."),
         }
-        Ok(())
-    }
-}
-
-impl ClaudeHarness {
-    pub(super) fn handle_review(&mut self, msg: &Value, events: &mut Vec<HarnessEvent>) -> bool {
-        let (Some(review), Some(transport)) = (&mut self.review, &mut self.transport) else {
-            return true;
-        };
-        let ready = matches!(review.step, Step::Ready);
-        if let Err(message) = review.check(msg, transport) {
-            if let Some(spawn) = self.pending_session.take() {
-                events.push(HarnessEvent::SessionFailed {
-                    thread_id: spawn.thread_id,
-                    turn: spawn.turn,
-                    message: message.into(),
-                    no_models: false,
-                });
-            } else if let Some((turn, thread_id)) = self.active_turn.take() {
-                events.push(HarnessEvent::PromptFinished {
-                    thread_id,
-                    turn,
-                    outcome: TurnOutcome::Failed(message.into()),
-                });
-            }
-            self.session_modes.clear();
-            if let Some(transport) = self.transport.take() {
-                self.depart(transport);
-            }
-            events.push(HarnessEvent::Exited);
-            return true;
-        }
-        if ready {
-            return false;
-        }
-        if matches!(review.step, Step::Ready)
-            && let Some(spawn) = self.pending_session.take()
-            && let Some(catalog) = review.catalog.take()
-        {
-            let session_id = review.id.clone();
-            self.session_initialized = true;
-            self.resuming_existing = false;
-            self.session_current_effort
-                .insert(session_id.clone(), review.session.effort.clone());
-            self.session_ready(spawn.thread_id, session_id, false, catalog, REVIEW_ACCESS.id(), events);
-        }
-        true
+        Ok(Progress::Checking)
     }
 }
