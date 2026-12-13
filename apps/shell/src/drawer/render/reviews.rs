@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::{TaskState, TaskSummary, ThreadState, ThreadSummary};
+use crowbar_protocol::lever::{TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Activity {
@@ -69,6 +69,18 @@ pub(super) struct ReviewGroup {
 }
 
 impl ReviewGroup {
+    pub(super) fn describe_parent(&mut self, task: &TaskSummary, parent: &agent::AgentState) {
+        if task.kind == TaskKind::Research && task.state.is_active() && parent.connected() {
+            self.progress.push_str(if parent.waiting() {
+                " · Parent waiting for you"
+            } else if parent.working() {
+                " · Parent working"
+            } else {
+                " · Parent waiting for research"
+            });
+        }
+    }
+
     pub(super) fn new(
         tasks: &[TaskSummary],
         threads: &[ThreadSummary],
@@ -82,7 +94,7 @@ impl ReviewGroup {
                 first
                     .purpose
                     .clone()
-                    .unwrap_or_else(|| format!("Review for turn {}", first.turn))
+                    .unwrap_or_else(|| format!("{} for turn {}", first.kind.label(), first.turn))
             } else {
                 format!("Reviews for turn {}", first.turn)
             }
@@ -294,6 +306,7 @@ impl AgentSurface {
     pub(super) fn review_group(
         &self,
         controller: &AgentRenderSnapshot,
+        parent: &agent::AgentState,
         tasks: &[TaskSummary],
         p: Palette,
         now: i64,
@@ -310,7 +323,8 @@ impl AgentSurface {
                 }))
             .then_some(true)
         });
-        let summary = ReviewGroup::new(tasks, state.threads(), state.connected(), choice, now);
+        let mut summary = ReviewGroup::new(tasks, state.threads(), state.connected(), choice, now);
+        summary.describe_parent(&tasks[0], parent);
         let tone = summary.tone.colour(p);
         let colour = if summary.tone == Activity::Waiting {
             p.warning()
@@ -465,10 +479,13 @@ impl AgentSurface {
                 info.insert(0, label.into());
             }
         }
-        let title = task
-            .purpose
-            .clone()
-            .unwrap_or_else(|| format!("Review {}", task.position + 1));
+        let title = task.purpose.clone().unwrap_or_else(|| {
+            if task.kind.is_review() {
+                format!("Review {}", task.position + 1)
+            } else {
+                task.kind.label().to_owned()
+            }
+        });
         let info = info.join(" · ");
         let label = format!("{title} · {info} · {identity}");
         let body = div()

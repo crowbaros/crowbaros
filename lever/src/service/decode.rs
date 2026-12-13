@@ -173,6 +173,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
         | ClientRequest::Review(_)
+        | ClientRequest::Research(_)
         | ClientRequest::ReviewTargets { .. }
         | ClientRequest::Models { .. }
         | ClientRequest::SetModel { .. }
@@ -312,6 +313,21 @@ const INSTANCE_OR_NULL: &str = "Expected instance to be a non-empty string or nu
 
 pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), RequestOutcome> {
     let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
+    if let Some(research) = &review.research
+        && (review.assignments.len() != 1
+            || research.context.as_ref().is_some_and(|context| {
+                context.trim().is_empty()
+                    || context.contains('\0')
+                    || context.len() > 64 * 1024
+                    || review.assignments[0].brief.len() > 64 * 1024
+                    || review.prompt(&review.assignments[0]).len() > 64 * 1024
+            }))
+    {
+        return Err(error_outcome(
+            ErrorCode::InvalidRequest,
+            "Give one research assignment. Keep its brief and any selected text within 64 KiB including formatting.",
+        ));
+    }
     let max = crowbar_protocol::lever::MAX_REVIEW_PURPOSE_CHARS;
     for purpose in review
         .purpose
@@ -504,6 +520,15 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::ListDirs {
                 path: path.map(str::to_string),
             }
+        }
+        "research" => {
+            let Ok(ClientRequest::Research(task)) = serde_json::from_value(value.clone()) else {
+                return refused(
+                    "Specify the parent thread and turn, key, harness, Model, effort, research brief and optional context text.",
+                );
+            };
+            validate_review(&task.clone().into()).map_err(Box::new)?;
+            ClientRequest::Research(task)
         }
         "review" => {
             let Ok(ClientRequest::Review(review)) = serde_json::from_value(value.clone()) else {
@@ -1128,6 +1153,16 @@ mod tests {
                 model: "chosen".into(),
                 effort: "high".into(),
                 brief: "Read the change.".into(),
+            }),
+            ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
+                thread: thread(),
+                turn: 3,
+                key: "check".into(),
+                instance: "work".into(),
+                model: "chosen".into(),
+                effort: "high".into(),
+                brief: "Read the change.".into(),
+                context: Some("Example context".into()),
             }),
             ClientRequest::ReviewTargets {
                 thread: thread(),

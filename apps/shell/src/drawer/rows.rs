@@ -363,6 +363,7 @@ pub(crate) fn draft_row(
 
 #[derive(Default)]
 pub(crate) struct ReviewActivity {
+    has_other_tasks: bool,
     updated: i64,
     waiting: usize,
     working: usize,
@@ -380,6 +381,7 @@ pub(crate) fn review_activity<'a>(
         let entry = activity
             .entry(parent.thread.as_str())
             .or_insert_with(ReviewActivity::default);
+        entry.has_other_tasks |= !parent.kind.is_review();
         entry.updated = entry.updated.max(child.updated);
         if child.waiting {
             entry.waiting += 1;
@@ -407,16 +409,17 @@ impl ThreadRow {
         } else if a.updated > updated && matches!(self.stand, Stand::Ago(_)) {
             self.stand = Stand::Ago(super::style::ago(now, a.updated));
         }
+        let noun = if a.has_other_tasks { "task" } else { "review" };
         let mut notes = Vec::new();
         for (count, label) in [(a.waiting, "waiting"), (a.working, "working"), (a.failed, "failed")] {
             if count > 0 {
-                let noun = if count == 1 { "review" } else { "reviews" };
-                notes.push(format!("{count} {noun} {label}"));
+                let plural = if count == 1 { "" } else { "s" };
+                notes.push(format!("{count} {noun}{plural} {label}"));
             }
         }
         if a.drafts > 0 {
-            let noun = if a.drafts == 1 { "draft" } else { "drafts" };
-            notes.push(format!("{} review {noun}", a.drafts));
+            let draft = if a.drafts == 1 { "draft" } else { "drafts" };
+            notes.push(format!("{} {noun} {draft}", a.drafts));
         }
         notes.extend(self.notes);
         self.notes = (!notes.is_empty()).then(|| notes.join("  ·  "));
@@ -669,6 +672,7 @@ mod tests {
             let mut child = thread("Review", "");
             child.thread = id.to_owned();
             child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
+                kind: Default::default(),
                 thread: parent.thread.clone(),
                 turn: 2,
                 group: "check".into(),
@@ -712,6 +716,12 @@ mod tests {
                 .stand,
             Stand::Failed
         );
+        let mut mixed = entries;
+        mixed[0].parent.as_mut().unwrap().kind = crowbar_protocol::lever::TaskKind::Research;
+        let activity = review_activity(&mixed, &drafts);
+        let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
+        assert!(view.name().contains("1 task working"));
+        assert!(view.name().contains("1 task draft"));
         let mut done = child("four", "done");
         done.updated = NOW - 120;
         let entries = [done];

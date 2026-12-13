@@ -2,6 +2,7 @@
 //! status, models, efforts, commands, modes, projects, answers, unqueue, stop,
 //! and thread lifecycle (archive/delete).
 
+use crate::cli::Assignment;
 use crate::connection::{Connection, plain};
 use crate::ended::Ended;
 use crate::render::{mode_name, refused, task_line, task_origin};
@@ -381,6 +382,16 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
                 println!("No tasks for this thread.");
             }
         }
+        if let Some(working) = page.parent_working {
+            println!(
+                "{}",
+                if working {
+                    "Parent working"
+                } else {
+                    "Parent waiting for research"
+                }
+            );
+        }
         let mut group = None;
         for task in &page.tasks {
             if group != Some(&task.group) {
@@ -402,20 +413,41 @@ pub(crate) fn tasks(lever: &mut Connection, thread: &str) -> Result<Ended> {
     }
 }
 
-pub(crate) fn review(lever: &mut Connection, mut request: ReviewRequest) -> Result<Ended> {
+pub(crate) fn assign(lever: &mut Connection, mut request: ReviewRequest, task: &Assignment) -> Result<Ended> {
     if request.key.is_empty() {
         let mut bytes = [0; 16];
         std::fs::File::open("/dev/urandom")?.read_exact(&mut bytes)?;
         request.key = format!("{:032x}", u128::from_be_bytes(bytes));
     }
-    eprintln!("To retry this review, use --key {}", plain(&request.key));
-    let reply = lever.request(&ClientRequest::Review(request))?;
-    let Reply::ReviewAccepted(receipt) = reply else {
-        refused(&reply);
-        return Ok(Ended::Failed);
+    let noun = match task {
+        Assignment::Review => "review",
+        Assignment::Research { .. } => "research task",
+    };
+    eprintln!("To retry this {noun}, use --key {}", plain(&request.key));
+    let request = match task {
+        Assignment::Review => ClientRequest::Review(request),
+        Assignment::Research { context } => ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
+            thread: request.thread,
+            turn: request.turn,
+            key: request.key,
+            instance: request.instance,
+            model: request.model,
+            effort: request.effort,
+            brief: request.brief,
+            context: context.clone(),
+        }),
+    };
+    let reply = lever.request(&request)?;
+    let receipt = match (task, reply) {
+        (Assignment::Review, Reply::ReviewAccepted(receipt))
+        | (Assignment::Research { .. }, Reply::ResearchAccepted(receipt)) => receipt,
+        (_, reply) => {
+            refused(&reply);
+            return Ok(Ended::Failed);
+        }
     };
     let ReviewMembers::One(member) = receipt.members else {
-        eprintln!("Expected a receipt for one review.");
+        eprintln!("Expected a receipt for one {noun}.");
         return Ok(Ended::Failed);
     };
     println!(
@@ -426,8 +458,8 @@ pub(crate) fn review(lever: &mut Connection, mut request: ReviewRequest) -> Resu
         plain(&member.task)
     );
     match member.child {
-        Some(child) => println!("Open the review with crowbar-agent --resume {}", plain(&child)),
-        None => println!("The review thread has been deleted."),
+        Some(child) => println!("Open the {noun} with crowbar-agent --resume {}", plain(&child)),
+        None => println!("The {noun} thread has been deleted."),
     }
     Ok(Ended::Done)
 }

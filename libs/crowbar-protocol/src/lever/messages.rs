@@ -33,6 +33,20 @@ pub struct ReviewRequest {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ResearchRequest {
+    pub thread: String,
+    pub turn: u64,
+    pub key: String,
+    pub instance: String,
+    pub model: String,
+    pub effort: String,
+    pub brief: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ReviewReceipt {
     pub thread: String,
     pub turn: u64,
@@ -203,6 +217,7 @@ pub enum ClientRequest {
         path: Option<String>,
     },
     Review(ReviewRequest),
+    Research(ResearchRequest),
     ReviewTargets {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -385,6 +400,7 @@ pub enum Reply {
     Turns(TurnsWire),
     Tasks(TaskHistory),
     ReviewAccepted(ReviewReceipt),
+    ResearchAccepted(ReviewReceipt),
     Text(TextSliceWire),
     Sent {
         thread: String,

@@ -67,6 +67,7 @@ struct Submission {
     key: String,
     purpose: Option<String>,
     assignments: Vec<ReviewAssignment>,
+    research: Option<crate::store::Research>,
 }
 
 #[derive(serde::Deserialize)]
@@ -159,10 +160,14 @@ impl Service {
                 ReviewTool::Targets(instance)
             }
             mcp::TOOL_DELEGATE => {
+                if args.get("research").is_some_and(serde_json::Value::is_null) {
+                    return Err(bad_request("Use a research object or omit it for independent reviews."));
+                }
                 let Submission {
                     key,
                     purpose,
                     assignments,
+                    research,
                 } = serde_json::from_value(args).map_err(|_| {
                     bad_request(
                         "Give a key and one to three assignments, each with an instance, Model, effort and brief.",
@@ -174,6 +179,7 @@ impl Service {
                     key,
                     purpose,
                     assignments,
+                    research,
                 };
                 super::super::decode::validate_review(&request)?;
                 self.admit_review(&request)?;
@@ -193,7 +199,7 @@ impl Service {
                         .task
                         .child
                         .filter(|_| result.task.ended.is_none())
-                        .ok_or_else(|| bad_request("This review has already ended."))?;
+                        .ok_or_else(|| bad_request("This task has already ended."))?;
                     ReviewTool::Stop(child)
                 }
             }

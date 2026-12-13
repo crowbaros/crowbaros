@@ -258,6 +258,29 @@ wire_word! {
     }
 }
 
+wire_word! {
+    #[derive(Default)]
+    TaskKind {
+        #[default]
+        Review => "review",
+        Research => "research",
+    }
+}
+
+impl TaskKind {
+    pub fn is_review(&self) -> bool {
+        *self == Self::Review
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Review => "Review",
+            Self::Research => "Research",
+            Self::Other(_) => "Task",
+        }
+    }
+}
+
 impl TaskState {
     pub fn is_active(&self) -> bool {
         matches!(self, Self::Starting | Self::Working)

@@ -63,7 +63,7 @@ impl AgentSurface {
             .text_size(px(style::BODY))
             .line_height(px(style::BODY_LINE));
         for group in parent.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-            body = body.child(self.review_group(controller, group, p, now, cx));
+            body = body.child(self.review_group(controller, parent, group, p, now, cx));
         }
         for turn in parent.turns() {
             let mut record = div().w_full().flex().flex_col().gap(px(12.));
@@ -104,7 +104,7 @@ impl AgentSurface {
                 record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(tone)).child(label));
             }
             for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
-                record = record.child(self.review_group(controller, group, p, now, cx));
+                record = record.child(self.review_group(controller, parent, group, p, now, cx));
             }
             for part in turn.answer_parts() {
                 record = record.child(match part {

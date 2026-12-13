@@ -939,7 +939,9 @@ impl ReviewStatus {
             Self::CatalogUnknown => "Models for this folder have not been checked",
             Self::NoModelSelection => "the harness cannot list Models",
             Self::NoModels => "no visible Models offered for this folder",
-            Self::IncompatibleAccess => "Lever cannot verify this review fits the parent’s access",
+            Self::IncompatibleAccess => {
+                "Lever cannot verify this task fits the parent’s access. Choose a compatible mode on the parent and confirm it in this folder before trying again."
+            }
             Self::Unverified => "read-only access for the reviewer and its helpers is unverified",
         }
     }

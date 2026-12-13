@@ -2127,7 +2127,7 @@ impl Service {
             let ReviewPlan::Launch { child, name, .. } = plan else {
                 continue;
             };
-            let mut message = match SendRequest::to_thread(child, &choice.brief) {
+            let mut message = match SendRequest::to_thread(child, &request.prompt(choice)) {
                 Ok(message) => message,
                 Err(outcome) => return outcome,
             };
@@ -2182,7 +2182,7 @@ impl Service {
             broadcasts.extend(self.launch_recorded_turn(recorded, log).broadcasts);
         }
         RequestOutcome {
-            reply: Some(WireReply::ReviewAccepted(receipt).into()),
+            reply: Some(request.accepted(receipt).into()),
             subscribe: None,
             broadcasts,
         }

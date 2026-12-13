@@ -98,7 +98,7 @@ fn place_in_kept(answer: &str, kept: &str, at: u64) -> u64 {
 }
 
 const TASK_COLUMNS: &str = "g.id,g.parent_turn,t.id,t.position,t.state,t.instance,t.model,t.effort,
-                    t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512),g.purpose,t.purpose";
+                    t.child_thread,t.child_turn,t.created_at,t.ended_at,substr(t.error,1,512),g.purpose,t.purpose,g.kind";
 
 fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let child = match r.get::<_, Option<String>>(9)? {
@@ -109,6 +109,7 @@ fn task_summary(r: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
         None => None,
     };
     Ok(TaskSummary {
+        kind: r.get::<_, String>(16)?.into(),
         group: r.get(1)?,
         turn: r.get::<_, i64>(2)? as u64,
         id: r.get(3)?,
@@ -130,7 +131,7 @@ impl Store {
     pub(crate) fn task_parent(&self, thread: &str) -> Result<Option<TaskParent>, String> {
         self.conn
             .query_row(
-                "SELECT g.parent_thread, g.parent_turn, g.id, t.id
+                "SELECT g.parent_thread, g.parent_turn, g.id, t.id, g.kind
              FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE t.child_thread=?1",
                 [thread],
                 |r| {
@@ -139,6 +140,7 @@ impl Store {
                         turn: r.get::<_, i64>(1)? as u64,
                         group: r.get(2)?,
                         task: r.get(3)?,
+                        kind: r.get::<_, String>(4)?.into(),
                     })
                 },
             )
@@ -287,7 +289,7 @@ impl Store {
             .conn
             .prepare(&format!(
                 "SELECT g.seq,{TASK_COLUMNS}
-             FROM (SELECT seq,id,parent_turn,purpose FROM task_groups
+             FROM (SELECT seq,id,parent_turn,purpose,kind FROM task_groups
                    WHERE parent_thread=?1 AND seq < ?2
                      AND EXISTS (SELECT 1 FROM tasks WHERE group_id=task_groups.id)
                    ORDER BY seq DESC LIMIT ?3) g
@@ -306,6 +308,7 @@ impl Store {
             thread: thread.into(),
             parent,
             tasks: vec![],
+            parent_working: None,
             before: None,
         };
         let mut groups = 0;
@@ -2117,7 +2120,7 @@ impl Store {
                         EXISTS (SELECT 1 FROM subagents WHERE thread_id = t.id AND state = 'working'), \
                         (SELECT COUNT(*) FROM subagents WHERE thread_id = t.id), \
                         t.harness_instance, t.harness_name, t.unread, \
-                        g.parent_thread, g.parent_turn, g.id, task.id \
+                        g.parent_thread, g.parent_turn, g.id, task.id, g.kind \
                  FROM threads t \
                  LEFT JOIN tasks task ON task.child_thread=t.id \
                  LEFT JOIN task_groups g ON g.id=task.group_id \
@@ -2143,6 +2146,7 @@ impl Store {
                                 turn: r.get::<_, i64>(18)? as u64,
                                 group: r.get(19)?,
                                 task: r.get(20)?,
+                                kind: r.get::<_, String>(21)?.into(),
                             })
                         })
                         .transpose()?,

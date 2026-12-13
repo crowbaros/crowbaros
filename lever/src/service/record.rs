@@ -385,7 +385,17 @@ impl<'a> Recorded<'a> {
         if self.meta(thread)?.is_none() {
             return Ok(None);
         }
-        self.store.task_history(thread, before).map(Some)
+        let mut page = self.store.task_history(thread, before)?;
+        if page
+            .tasks
+            .iter()
+            .any(|task| task.kind == crowbar_protocol::lever::TaskKind::Research && task.state.is_active())
+            && !self.stop_stands(thread)
+            && !self.stop_pending(Some(thread))
+        {
+            page.parent_working = Some(self.turns.has_live_session_work(thread));
+        }
+        Ok(Some(page))
     }
 
     /// What the store holds about a thread apart from its turns.

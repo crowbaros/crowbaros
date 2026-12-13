@@ -37,9 +37,12 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent models [--harness ID]    list the Models a harness offers
        crowbar-agent tasks THREAD             show delegated work for a thread
        crowbar-agent reviewers THREAD [--harness ID]
-                                              check review choices for a thread
+                                              check read-only review and research choices
        crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] BRIEF
                                               give one read-only review
+       crowbar-agent research THREAD TURN --harness ID --model MODEL --effort LEVEL
+                     [--key KEY] [--context TEXT] BRIEF
+                                              give one read-only research task
        crowbar-agent efforts [--harness ID] M list the effort levels of Model M
        crowbar-agent commands [--harness ID | --resume ID]  list commands and skills
        crowbar-agent waits                    list what the threads wait on
@@ -56,6 +59,12 @@ Use the mode ID shown by `crowbar-agent modes` for the selected harness.
 A command of the harness's is sent as a request that begins
 with / and its name. Ctrl-C stops the turn the Agent is working on. Ctrl-D
 leaves.";
+
+#[derive(Debug, PartialEq)]
+pub(crate) enum Assignment {
+    Review,
+    Research { context: Option<String> },
+}
 
 #[derive(Debug, PartialEq)]
 pub(crate) enum Command {
@@ -135,7 +144,7 @@ pub(crate) enum Command {
     Tasks {
         thread: String,
     },
-    Review(ReviewRequest),
+    Assign(ReviewRequest, Assignment),
     Reviewers {
         thread: String,
         instance: Option<String>,
@@ -355,8 +364,12 @@ fn parse_default_start(args: &[String]) -> Result<Command, String> {
     })
 }
 
-fn parse_review(args: &[String]) -> Result<Command, String> {
-    let usage = "Use review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] BRIEF.";
+fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> {
+    let usage = if research {
+        "Use research THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] [--context TEXT] BRIEF."
+    } else {
+        "Use review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] BRIEF."
+    };
     let [thread, turn, options @ .., brief] = args else {
         return Err(usage.into());
     };
@@ -370,10 +383,12 @@ fn parse_review(args: &[String]) -> Result<Command, String> {
     let mut values = BTreeMap::new();
     let mut rest = options;
     while let [name, value, tail @ ..] = rest {
-        if !matches!(name.as_str(), "--harness" | "--model" | "--effort" | "--key")
-            || !valid(value)
-            || values.insert(name.as_str(), value.clone()).is_some()
-        {
+        let allowed = match name.as_str() {
+            "--harness" | "--model" | "--effort" | "--key" => valid(value),
+            "--context" if research => !value.trim().is_empty() && !value.starts_with("--") && value.len() <= 64 * 1024,
+            _ => false,
+        };
+        if !allowed || values.insert(name.as_str(), value.clone()).is_some() {
             return Err(usage.into());
         }
         rest = tail;
@@ -381,15 +396,25 @@ fn parse_review(args: &[String]) -> Result<Command, String> {
     if !rest.is_empty() {
         return Err(usage.into());
     }
-    Ok(Command::Review(ReviewRequest {
-        thread: thread.clone(),
-        turn,
-        instance: values.remove("--harness").ok_or(usage)?,
-        model: values.remove("--model").ok_or(usage)?,
-        effort: values.remove("--effort").ok_or(usage)?,
-        key: values.remove("--key").unwrap_or_default(),
-        brief: brief.clone(),
-    }))
+    let task = if research {
+        Assignment::Research {
+            context: values.remove("--context"),
+        }
+    } else {
+        Assignment::Review
+    };
+    Ok(Command::Assign(
+        ReviewRequest {
+            thread: thread.clone(),
+            turn,
+            instance: values.remove("--harness").ok_or(usage)?,
+            model: values.remove("--model").ok_or(usage)?,
+            effort: values.remove("--effort").ok_or(usage)?,
+            key: values.remove("--key").unwrap_or_default(),
+            brief: brief.clone(),
+        },
+        task,
+    ))
 }
 
 /// Parses CLI arguments after argv[0]; subcommands apply only as the first word (quote or use `--` for message text).
@@ -431,8 +456,8 @@ pub(crate) fn command(args: &[String]) -> Result<Command, String> {
                 _ => Err("Use tasks THREAD.".into()),
             };
         }
-        if first == "review" {
-            return parse_review(&args[1..]);
+        if matches!(first, "review" | "research") {
+            return parse_assignment(&args[1..], first == "research");
         }
         if first == "reviewers" {
             let valid = |s: &str| !s.trim().is_empty() && !s.starts_with('-');

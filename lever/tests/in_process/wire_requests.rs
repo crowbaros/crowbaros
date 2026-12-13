@@ -81,6 +81,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::RemoveInstanceSecret { .. }
         | ClientRequest::SetNewThread { .. }
         | ClientRequest::Review(_)
+        | ClientRequest::Research(_)
         | ClientRequest::SetProjectDelegation { .. }
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
@@ -202,6 +203,16 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
             model: "chosen".into(),
             effort: "high".into(),
             brief: "Check.".into(),
+        }),
+        ClientRequest::Research(crowbar_protocol::lever::ResearchRequest {
+            thread: thread(),
+            turn: 1,
+            key: "key".into(),
+            instance: "work".into(),
+            model: "chosen".into(),
+            effort: "high".into(),
+            brief: "Check.".into(),
+            context: Some("Example context".into()),
         }),
         ClientRequest::ReviewTargets {
             thread: thread(),

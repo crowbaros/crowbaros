@@ -10,6 +10,12 @@ use std::collections::HashSet;
 
 fn request_hash(request: &ReviewGroup) -> String {
     let mut hash = Sha256::new();
+    if let Some(research) = &request.research {
+        hash.update(b"research");
+        let context = research.context.as_deref().unwrap_or_default();
+        hash.update((context.len() as u64).to_le_bytes());
+        hash.update(context);
+    }
     let named = request.purpose.is_some() || request.assignments.iter().any(|a| a.purpose.is_some());
     if named {
         hash.update(b"review purposes");
@@ -153,8 +159,8 @@ impl Store {
             self.conn
                 .execute(
                     "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,
-                                           created_at,purpose)
-                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7
+                                           created_at,purpose,kind)
+                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6,?7,?8
                  FROM threads WHERE id=?2 AND archived=0",
                     params![
                         group,
@@ -163,7 +169,8 @@ impl Store {
                         request.key,
                         request_hash(request),
                         now,
-                        request.purpose
+                        request.purpose,
+                        request.kind().as_str(),
                     ],
                 )
                 .map_err(|e| format!("could not save the review group: {e}"))?;
@@ -176,7 +183,10 @@ impl Store {
                         name,
                         continuation_key,
                     } => {
-                        let title = choice.purpose.clone().unwrap_or_else(|| format!("Review with {name}"));
+                        let title = choice
+                            .purpose
+                            .clone()
+                            .unwrap_or_else(|| format!("{} with {name}", request.kind().label()));
                         let thread = NewThread {
                             title: &title,
                             cwd,
@@ -190,7 +200,7 @@ impl Store {
                         }
                         self.set_thread_model(child, &choice.model, now)?;
                         self.set_thread_effort(child, Some(&choice.effort), now)?;
-                        let turn = self.create_turn(child, &choice.brief, None, None, now)?;
+                        let turn = self.create_turn(child, &request.prompt(choice), None, None, now)?;
                         ("working", Some(child), Some(turn as i64), None, None)
                     }
                     ReviewPlan::Refused(reason) => ("refused", None, None, Some(now), Some(*reason)),
