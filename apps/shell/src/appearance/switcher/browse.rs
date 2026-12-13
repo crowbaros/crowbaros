@@ -31,7 +31,7 @@ pub(super) struct Browser {
     pub revision: u64,
     pub themes: Vec<Theme>,
     pub saved_id: String,
-    pub saved_name: String,
+    pub saved_name: Option<String>,
     pub active: Option<usize>,
     saved_picture: Option<String>,
     pub pin: Option<Info>,
@@ -48,7 +48,9 @@ impl Browser {
         let catalog = model.themes.as_ref();
         let themes = catalog.map_or_default(|c| c.themes.clone());
         let saved_id = catalog.map_or_default(|c| c.active.theme_id.clone());
-        let saved_name = catalog.map_or_default(|c| c.active.theme_name.clone());
+        let saved_name = catalog
+            .filter(|_| model.trial_sequence.is_none())
+            .map(|c| c.active.theme_name.clone());
         let saved_picture = catalog.and_then(|c| c.active.background.clone());
         let active = catalog
             .filter(|c| c.active_in_catalog && model.trial_sequence.is_none())
@@ -139,6 +141,10 @@ impl Browser {
         self.filter = filter;
         self.query = query;
         self.wallpapers = false;
+        self.reselect(preferred);
+    }
+
+    pub(super) fn reselect(&mut self, preferred: Option<&Choice>) {
         let results = self.results();
         self.cursor = preferred
             .cloned()

@@ -59,10 +59,9 @@ impl ThemeSwitcher {
         }
         if let Some(live) = self.displayed(cx) {
             self.operate(Operation::Keep(live.owner.clone()), w, cx);
-        } else if self.live.is_some() {
-            self.message = Some("Wait for the desktop preview before keeping it.".into());
-            cx.notify();
-        } else if let Some(choice) = self.browser.cursor.clone() {
+        } else if self.live.is_none()
+            && let Some(choice) = self.browser.cursor.clone()
+        {
             if self.browser.is_saved(&choice) {
                 self.close(w, cx);
             } else {
@@ -73,7 +72,13 @@ impl ThemeSwitcher {
 
     fn select(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
         if self.live.as_ref().is_some_and(|v| v.choice == choice)
-            || self.live.is_none() && self.browser.is_saved(&choice) && self.browser.cursor.as_ref() == Some(&choice)
+            || self.live.is_none()
+                && self.browser.is_saved(&choice)
+                && self
+                    .browser
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|cursor| self.browser.is_saved(cursor))
         {
             self.keep(w, cx);
         } else {

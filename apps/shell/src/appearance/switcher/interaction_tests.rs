@@ -434,7 +434,8 @@ fn centered_gallery_names_both_rows_and_an_outside_click_relinquishes_the_keyboa
     ui.observe(1);
     let report = crowbar_ui::assert_window_tree(&mut ui.window);
     assert!(!report.find(Role::Button, "Keep").unwrap().disabled);
-    ui.window.simulate_mouse_down(point(px(5.), px(5.)), gpui::MouseButton::Left, Modifiers::none());
+    ui.window
+        .simulate_mouse_down(point(px(5.), px(5.)), gpui::MouseButton::Left, Modifiers::none());
     ui.window.run_until_parked();
     assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
     ui.assert_disconnected();
@@ -470,4 +471,75 @@ fn comparing_the_author_art_does_not_replace_a_pinned_picture_or_the_trial(cx: &
     assert_eq!(ui.trials().len(), 1);
     ui.keys("escape");
     ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn a_switcher_opened_during_another_preview_recovers_the_saved_wallpaper_row(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    let saved = ui.model.read_with(cx, |m, _| m.themes.clone());
+    cx.update(|cx| {
+        toggle(ui.model.clone(), cx);
+        ui.model.update(cx, |m, _| {
+            m.trial_sequence = Some(71);
+            m.themes.as_mut().unwrap().active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
+        });
+        super::open_backgrounds(ui.model.clone(), cx);
+    });
+    cx.run_until_parked();
+    let handle = ui.model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+    ui.window = VisualTestContext::from_window(*handle, cx);
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(report.find(gpui::Role::RadioGroup, "Wallpapers").is_none());
+    assert!(!report.controls.iter().any(|c| c.name.ends_with("· Saved")));
+    ui.window.update(|_, cx| {
+        ui.model.update(cx, |m, _| {
+            m.trial_sequence = None;
+            m.themes = saved;
+        });
+        cx.refresh_windows();
+    });
+    ui.window.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert!(report.find(gpui::Role::RadioGroup, "Wallpapers").is_some());
+    assert_eq!(
+        tree.focus,
+        report
+            .find(gpui::Role::RadioButton, "Wallpaper: Signal Feather")
+            .unwrap()
+            .id
+    );
+    ui.keys("right");
+    assert_eq!(ui.trials()[0]["review"]["wallpaper_only"], true);
+    assert_eq!(ui.trials()[0]["id"], "nullkeel-dark");
+    assert_eq!(ui.trials()[0]["background"], "nightwatch.png");
+}
+
+#[gpui::test]
+fn expiring_a_wallpaper_preview_restores_keyboard_focus_and_cannot_keep_the_old_choice(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    let saved = ui.model.read_with(cx, |m, _| m.themes.clone());
+    ui.keys("right");
+    ui.observe(1);
+    ui.keys("down right");
+    ui.observe(2);
+    ui.window.update(|_, cx| {
+        ui.model.update(cx, |m, _| {
+            m.trial_sequence = None;
+            m.themes = saved;
+        });
+        cx.refresh_windows();
+    });
+    ui.window.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert!(report.find(gpui::Role::Button, "Keep").unwrap().disabled);
+    let wallpaper = report
+        .find(gpui::Role::RadioButton, "Wallpaper: Signal Feather")
+        .unwrap();
+    assert_eq!(tree.focus, wallpaper.id);
+    ui.keys("enter");
+    ui.assert_disconnected();
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+    assert_eq!(ui.trials().len(), 2);
 }

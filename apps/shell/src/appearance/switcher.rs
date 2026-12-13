@@ -180,6 +180,7 @@ impl ThemeSwitcher {
         let model = self.model.read(cx);
         if !self.busy
             && (model.appearance_revision != self.browser.revision
+                || model.trial_sequence.is_none() && self.browser.saved_name.is_none() && model.themes.is_some()
                 || model
                     .themes
                     .as_ref()
@@ -198,6 +199,10 @@ impl ThemeSwitcher {
                 live.seen = true;
             } else if live.seen && self.pending.is_none() && !self.busy {
                 self.live = None;
+                self.browser.reselect(None);
+                if !self.input.focus_handle(cx).is_focused(w) {
+                    self.focus_cursor(w, cx);
+                }
                 self.message = Some("Preview ended. Choose a theme to try it again.".into());
             }
         }

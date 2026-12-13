@@ -376,7 +376,10 @@ impl Render for ThemeSwitcher {
         let title = if let Some(live) = self.displayed(cx) {
             format!("Previewing {}", self.browser.themes[live.choice.index].name)
         } else {
-            format!("Saved · {}", self.browser.saved_name)
+            self.browser
+                .saved_name
+                .as_ref()
+                .map_or_else(|| "Browsing themes".to_owned(), |name| format!("Saved · {name}"))
         };
         let mut filters = row().flex_wrap();
         for (filter, title) in [
