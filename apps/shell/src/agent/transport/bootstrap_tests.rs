@@ -53,6 +53,37 @@ const WITH_A_THREAD: Asked = Asked {
 };
 const WITH_THE_LIST: Asked = Asked { list: true, ..FIRST };
 
+type Step = (&'static str, Vec<Vec<u8>>);
+
+fn serve_requests(mut peer: UnixStream, script: Vec<Step>, closes: bool) -> Vec<String> {
+    let mut ops = Vec::new();
+    for (op, frames) in script {
+        let request: serde_json::Value = crowbar_ipc::frames::read_frame(&mut peer, MAX_FRAME).unwrap();
+        assert_eq!(request["op"], op);
+        if frames.iter().any(|frame| peer.write_all(frame).is_err()) {
+            break;
+        }
+    }
+    if closes {
+        return ops;
+    }
+    while let Ok(request) = crowbar_ipc::frames::read_frame::<serde_json::Value>(&mut peer, MAX_FRAME) {
+        ops.push(request["op"].as_str().unwrap_or_default().to_string());
+    }
+    let _ = peer.read(&mut [0u8; 1]);
+    ops
+}
+
+#[test]
+fn a_failed_reply_still_leaves_the_watch_request_to_read() {
+    let (mut shell, peer) = UnixStream::pair().unwrap();
+    shell.write_all(&framed(r#"{"op":"resume"}"#)).unwrap();
+    shell.write_all(&framed(r#"{"op":"watch"}"#)).unwrap();
+    drop(shell);
+    let script = vec![("resume", vec![framed(AN_EVENT), framed(OK)])];
+    assert_eq!(serve_requests(peer, script, false), ["watch"]);
+}
+
 fn bootstrap(asked: Asked, script: &[(&'static str, &[&'static str])]) -> String {
     static SEQ: AtomicUsize = AtomicUsize::new(0);
     let dir = PathBuf::from("/tmp").join(format!(
@@ -64,7 +95,7 @@ fn bootstrap(asked: Asked, script: &[(&'static str, &[&'static str])]) -> String
     std::fs::create_dir_all(&dir).unwrap();
     let sock = dir.join("surface");
     let listener = UnixListener::bind(&sock).unwrap();
-    let script: Vec<(&'static str, Vec<Vec<u8>>)> = script
+    let script = script
         .iter()
         .map(|(op, frames)| (*op, frames.iter().map(|frame| framed(frame)).collect()))
         .collect();
@@ -75,22 +106,7 @@ fn bootstrap(asked: Asked, script: &[(&'static str, &[&'static str])]) -> String
         assert_eq!(hello, serde_json::json!({ "version": 1 }));
         peer.write_all(&encode_frame(&serde_json::json!({ "version": 1 })))
             .unwrap();
-        let mut ops = Vec::new();
-        for (op, frames) in script {
-            let request: serde_json::Value = crowbar_ipc::frames::read_frame(&mut peer, MAX_FRAME).unwrap();
-            assert_eq!(request["op"], op);
-            if frames.iter().any(|frame| peer.write_all(frame).is_err()) {
-                return ops;
-            }
-        }
-        if closes {
-            return ops;
-        }
-        while let Ok(request) = crowbar_ipc::frames::read_frame::<serde_json::Value>(&mut peer, MAX_FRAME) {
-            ops.push(request["op"].as_str().unwrap_or_default().to_string());
-        }
-        let _ = peer.read(&mut [0u8; 1]);
-        ops
+        serve_requests(peer, script, closes)
     });
     let result = connect_and_bootstrap(
         &sock,
