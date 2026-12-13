@@ -84,3 +84,19 @@ fn lightwell_keeps_the_piers_opening_and_stair_in_the_cast_shadow() {
         ],
     );
 }
+
+#[test]
+fn quarry_reflects_the_sun_and_the_cut_in_the_rippled_lake() {
+    check_study(
+        "quarry.webp",
+        &[
+            (24, 25, [168, 171, 172]),
+            (141, 47, [255, 254, 249]),
+            (125, 99, [38, 43, 47]),
+            (220, 108, [26, 30, 34]),
+            (239, 134, [86, 92, 96]),
+            (138, 155, [135, 140, 143]),
+            (264, 164, [50, 55, 59]),
+        ],
+    );
+}
