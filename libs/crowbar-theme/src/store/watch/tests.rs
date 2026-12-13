@@ -223,11 +223,12 @@ fn a_visible_entry_gets_a_watch_before_unused_catalog_folders() {
     for i in 0..CATALOG_LIMIT + 2 {
         fs::create_dir_all(catalog.join(format!("fixture-{i:03}"))).unwrap();
     }
-    let last = catalog.read_dir().unwrap().last().unwrap().unwrap();
     let mut theme = builtin::nord();
-    theme.id = last.file_name().into_string().unwrap();
+    theme.id = "zz-visible".into();
     theme.name = "A visible design".into();
-    let path = last.path().join("theme.json");
+    let visible = catalog.join(&theme.id);
+    fs::create_dir(&visible).unwrap();
+    let path = visible.join("theme.json");
     fs::write(&path, serde_json::to_vec(&theme).unwrap()).unwrap();
     assert!(
         store

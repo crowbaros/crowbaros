@@ -228,8 +228,9 @@ the version stated first. On Lever's sockets alone, a message longer than
 message. `crowbar_ipc::frames` holds the framing for the root
 workspace, and Fulcrum holds its own in
 [`compositor/src/frames.rs`](../compositor/src/frames.rs). The launcher's
-sockets and the unlock helper's take one line of JSON and answer with one
-(`crowbar_ipc::line`).
+sockets and the unlock helper's take one line of JSON
+(`crowbar_ipc::line`). The shell's [appearance subscription](../base/launcher/README.md#what-it-serves-the-shell)
+receives a stream of bounded JSON lines. Every other request gets one reply.
 
 ## The trust model
 
