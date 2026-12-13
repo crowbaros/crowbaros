@@ -846,15 +846,19 @@ class Desktop(BuildFixture):
         self.assertIn('git', rootfs.CFG['packages'])
         for pkg in ('github-cli', 'curl', 'jq', 'fd', 'unzip', 'zip', 'zstd', 'patch', 'rsync', 'tree', 'python3'):
             self.assertIn(pkg, rootfs.CFG['packages'])
-        self.assertTrue(rootfs.CFG['opencode_version'].startswith('2.'))
+        version = rootfs.CFG['opencode_version']
         self.assertEqual(len(rootfs.CFG['opencode_sha256']), 64)
-        self.assertIn(f"v{rootfs.CFG['opencode_version']}", rootfs.CFG['opencode_url'])
+        self.assertTrue(rootfs.CFG['opencode_url'].endswith(f'/v{version}/opencode-linux-x64.tar.gz'))
         image_sh = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('install -D -m 755 "$OPENCODE" "$R/usr/local/bin/opencode"', image_sh)
         self.assertIn('install -D -m 644 "$OPENCODE_LICENSE" "$R/usr/share/licenses/opencode/LICENSE"', image_sh)
-        self.assertIn(f"/v{rootfs.CFG['opencode_version']}/LICENSE", rootfs.CFG['opencode_license_url'])
+        self.assertTrue(rootfs.CFG['opencode_license_url'].endswith(f'/v{version}/LICENSE'))
         self.assertEqual(len(rootfs.CFG['opencode_license_sha256']), 64)
         self.assertIn('install -D -m 755 "$STUB_MODEL" "$R/usr/local/lib/crowbar-lab/stub-model.py"', image_sh)
+
+    def test_bundled_opencode_matches_the_version_lever_verifies_for_reviews(self):
+        review = (rootfs.ROOT / 'lever/src/opencode/review.rs').read_text()
+        self.assertEqual(re.findall(r'const VERSION: &str = "([^"]+)";', review), [rootfs.CFG['opencode_version']])
 
     def test_base_ships_gitconfig_for_gh_and_crowbaros_skill(self):
         gitconfig = (rootfs.HERE / 'system/gitconfig').read_text()

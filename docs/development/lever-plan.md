@@ -27,7 +27,7 @@ child cannot replace that result. Related assignments form a task group.
 | Harness | Can its main session request a review? | Can it take a verified review? |
 | --- | --- | --- |
 | Codex | Yes | Yes, with [verified limits](lever-codex-review-2026-12-13.md) |
-| OpenCode | Yes | Only [2.4.5 with verified free Models and read-only permissions](lever-opencode-review-2026-12-13.md). Base ships 2.4.1. |
+| OpenCode | Yes | Only [2.4.5 with verified free Models and read-only permissions](lever-opencode-review-2026-12-13.md). [Base bundles this version](../../base/config.json). |
 | Claude Code | Pending [L04] | Yes, with [verified tools and settings](lever-claude-review-2026-12-13.md) |
 | Antigravity | Pending [L05] | No. [The CLI leaves worker access unverified](lever-antigravity-review-2026-12-13.md) |
 | Generic ACP | Requires evidence for the particular server | Requires evidence for the particular server |
