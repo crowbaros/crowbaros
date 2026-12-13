@@ -523,8 +523,7 @@ fn locking_releases_the_outgoing_picture_even_if_unlocked_immediately(cx: &mut T
     cx.update(|cx| crate::apply_appearance(&model, picture(2, crate::theme::Theme::Light), cx));
     assert_eq!(draw(layer, cx), 1);
     cx.update(|cx| {
-        lock::set_lock_screen(&model, true, cx);
-        lock::set_lock_screen(&model, false, cx);
+        crate::handle_events(&model, vec![crate::Event::Lock(true), crate::Event::Lock(false)], cx);
     });
     assert!(!displayed(layer, &old, cx));
     assert!(draw(layer, cx) <= 1);
@@ -757,4 +756,27 @@ fn unavailable_art_ends_a_fade_even_when_the_fallback_picture_is_already_current
     assert!(!displayed(layer, &old, cx));
     draw(layer, cx);
     assert_eq!(draw(layer, cx), 0);
+}
+
+#[gpui::test]
+fn the_last_picture_is_released_on_a_disconnected_or_locked_snapshot(cx: &mut TestAppContext) {
+    use crate::{Event, compositor::Snapshot, handle_events};
+    for snapshot in [
+        Snapshot::default(),
+        Snapshot {
+            connected: true,
+            locked: true,
+            ..Snapshot::default()
+        },
+    ] {
+        let (model, layer) = moving_desktop(cx);
+        cx.update(|cx| crate::apply_appearance(&model, picture(2, crate::theme::Theme::Light), cx));
+        assert_eq!(draw(layer, cx), 1);
+        cx.update(|cx| {
+            handle_events(&model, vec![Event::Snapshot(snapshot)], cx);
+        });
+        assert!(model.read_with(cx, |m, _| m.motion.fading.is_none()));
+        cx.update(|cx| handle_events(&model, vec![Event::Lock(false)], cx));
+        layer.update(cx, |_, w, _| w.remove_window()).unwrap();
+    }
 }

@@ -64,6 +64,15 @@ fn sync_drawer_palette(model: &Entity<Model>, cx: &mut App) {
     }
 }
 
+fn sync_appearance_lock(model: &Entity<Model>, locked: bool, cx: &mut App) {
+    if let Some(locks) = cx.try_global::<theme_catalog::LockReporter>() {
+        locks.set(locked);
+    }
+    if locked {
+        chrome::finish_transition(model, cx);
+    }
+}
+
 /// Handles the shell's events. True if the windows must be drawn again: a
 /// snapshot that is the same as the last draws nothing.
 fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> bool {
@@ -122,9 +131,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Osd { kind, percent, muted } => quick_settings::show_osd(model, kind, percent, muted, cx),
             Event::Quit => cx.quit(),
             Event::Snapshot(s) => {
-                if let Some(locks) = cx.try_global::<theme_catalog::LockReporter>() {
-                    locks.set(!s.connected || s.locked);
-                }
+                sync_appearance_lock(model, !s.connected || s.locked, cx);
                 if drawer::reconcile_drawer_window(model, cx) {
                     refresh = true;
                 }
@@ -161,9 +168,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 }
             }
             Event::Lock(locked) => {
-                if let Some(locks) = cx.try_global::<theme_catalog::LockReporter>() {
-                    locks.set(locked);
-                }
+                sync_appearance_lock(model, locked, cx);
                 if drawer::reconcile_drawer_window(model, cx) {
                     refresh = true;
                 }
