@@ -152,6 +152,29 @@ fn lanczos(line: &[Pixel], stride: usize) -> Pixel {
     sum.map(|v| (v >> 22).clamp(0, 255) as u8)
 }
 
+fn extend_edges(frame: &Frame<'_>, band: &Frame<'_>, layer: &mut [Pixel], rows: std::ops::Range<usize>) {
+    let side = 6_usize.saturating_sub((frame.full_width - frame.width as f32).round() as usize);
+    let inset = (frame.full_height - frame.height as f32).round() as usize;
+    let top = 6_usize.saturating_sub(inset + 2 * rows.start);
+    let bottom = 6_usize.saturating_sub(inset + 2 * (frame.height - rows.end));
+    let width = band.width;
+    if side > 0 {
+        for line in layer.chunks_exact_mut(width) {
+            let left = line[side];
+            let right = line[width - side - 1];
+            line[..side].fill(left);
+            line[width - side..].fill(right);
+        }
+    }
+    for i in 0..top {
+        layer.copy_within(top * width..(top + 1) * width, i * width);
+    }
+    let end = (band.height - bottom) * width;
+    for i in 0..bottom {
+        layer.copy_within(end - width..end, end + i * width);
+    }
+}
+
 pub(super) fn detail(
     frame: &Frame<'_>,
     pixels: &mut [Pixel],
@@ -189,6 +212,7 @@ pub(super) fn detail(
             left: f64::from(frame.full_width) - frame.width as f64 - 6.0,
             top: 2.0 * (f64::from(top) + start as f64) - 6.0,
         })?;
+        extend_edges(frame, &band, layer, start..start + rows);
         for row in 0..band.height {
             frame.check()?;
             for col in 0..frame.width {

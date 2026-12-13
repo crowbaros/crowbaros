@@ -281,3 +281,13 @@ fn a_rain_trail_curves_smoothly_between_physical_rows_above_the_authoring_resolu
         assert!(change < 150, "the streak stepped at row {row} by {change} levels");
     }
 }
+
+#[test]
+fn the_rooftop_keeps_its_ink_at_the_left_and_bottom_of_the_scene() {
+    let pixels = draw("rooftop-choir.webp", 640, 360);
+    let ink = |index: usize| u32::from(pixels[index * 4]);
+    let bottom = (4..158).map(|x| ink(359 * 640 + x)).sum::<u32>() / 154;
+    let left = (337..357).map(|y| ink(y * 640)).sum::<u32>() / 20;
+    assert!(bottom.abs_diff(78) <= 1, "bottom edge was {bottom}");
+    assert!(left.abs_diff(78) <= 1, "left edge was {left}");
+}
