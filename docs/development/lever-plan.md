@@ -28,7 +28,7 @@ child cannot replace that result. Related assignments form a task group.
 | --- | --- | --- |
 | Codex | Yes | Yes, with [verified limits](lever-codex-review-2026-12-13.md) |
 | OpenCode | Yes | Only [2.4.5 with verified free Models and read-only permissions](lever-opencode-review-2026-12-13.md). [Base bundles this version](../../base/config.json). |
-| Claude Code | Pending [L04] | Yes, with [verified tools and settings](lever-claude-review-2026-12-13.md) |
+| Claude Code | Yes, with [proof of each main session call](lever-claude-caller-2026-12-13.md) | Yes, with [verified tools and settings](lever-claude-review-2026-12-13.md) |
 | Antigravity | Pending [L05] | No. [The CLI leaves worker access unverified](lever-antigravity-review-2026-12-13.md) |
 | Generic ACP | Requires evidence for the particular server | Requires evidence for the particular server |
 
@@ -61,8 +61,8 @@ can pass one check without passing the other. The person can also
    `--sandbox` leave those checks incomplete.
 2. Once Antigravity qualifies, use a Codex or OpenCode parent for
    [the live council][L06]. Verify Claude Opus, Gemini Neon through the
-   official Antigravity CLI and GPT 6.3 Astra through Codex. An additional
-   parent adapter is independent work.
+   official Antigravity CLI and GPT 6.3 Astra through Codex. Other parent
+   adapters can qualify independently.
 3. In parallel, [check the drawer][L11] when a graphical run is requested.
    The [socket trials](lever-council-2026-12-13.md#what-the-checks-established)
    opened drawer connections. They did not draw windows or test the
