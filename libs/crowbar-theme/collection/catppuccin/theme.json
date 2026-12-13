@@ -1,0 +1,126 @@
+{
+  "schema_version": 2,
+  "id": "catppuccin",
+  "name": "Catppuccin",
+  "version": "1.0.0",
+  "author": "Catppuccin Org",
+  "license": "MIT",
+  "credits": "@catppuccin/palette v1.8.0 · CrowbarOS roles · Include notices/",
+  "default_variant": "mocha",
+  "variants": {
+    "latte": {
+      "appearance": "light",
+      "wallpapers": ["first-pour", "last-pour"],
+      "default_wallpaper": "first-pour",
+      "colors": {
+        "canvas": "#eff1f5",
+        "surface": "#f7f8fa",
+        "surface_elevated": "#ffffff",
+        "text": "#4c4f69",
+        "muted": "#565972",
+        "line": "#7c7f93",
+        "accent": "#1d61e9",
+        "on_accent": "#ffffff",
+        "focus": "#441d78",
+        "danger": "#b50d31",
+        "warning": "#7d5010",
+        "success": "#29661c",
+        "ansi": [
+          "#5c5f77", "#d20f39", "#2d721f", "#8f5b13",
+          "#1b5cdd", "#964c82", "#127277", "#484a50",
+          "#64677c", "#ad2030", "#2a6423", "#775017",
+          "#304cb0", "#7c416a", "#1c646a", "#353639"
+        ]
+      }
+    },
+    "frappe": {
+      "appearance": "dark",
+      "wallpapers": ["last-pour", "first-pour"],
+      "default_wallpaper": "last-pour",
+      "colors": {
+        "canvas": "#303446",
+        "surface": "#232634",
+        "surface_elevated": "#292c3c",
+        "text": "#c6d0f5",
+        "muted": "#b5bfe2",
+        "line": "#777e99",
+        "accent": "#8caaee",
+        "on_accent": "#232634",
+        "focus": "#f4dcd7",
+        "danger": "#f0b2b3",
+        "warning": "#e5c890",
+        "success": "#a6d189",
+        "ansi": [
+          "#949cbb", "#e78284", "#a6d189", "#e5c890",
+          "#8caaee", "#f4b8e4", "#81c8be", "#a5adce",
+          "#9da5c5", "#eb8d8e", "#8ec772", "#d9ba73",
+          "#7b9ef0", "#f2a4db", "#5abfb5", "#b5bfe2"
+        ]
+      }
+    },
+    "macchiato": {
+      "appearance": "dark",
+      "wallpapers": ["last-pour", "first-pour"],
+      "default_wallpaper": "last-pour",
+      "colors": {
+        "canvas": "#24273a",
+        "surface": "#181926",
+        "surface_elevated": "#1e2030",
+        "text": "#cad3f5",
+        "muted": "#b8c0e0",
+        "line": "#6e738d",
+        "accent": "#8aadf4",
+        "on_accent": "#181926",
+        "focus": "#f4dbd6",
+        "danger": "#f098a5",
+        "warning": "#eed49f",
+        "success": "#a6da95",
+        "ansi": [
+          "#939ab7", "#ed8796", "#a6da95", "#eed49f",
+          "#8aadf4", "#f5bde6", "#8bd5ca", "#a5adcb",
+          "#9ca4c1", "#ec7486", "#8ccf7f", "#e1c682",
+          "#78a1f6", "#f2a9dd", "#63cbc0", "#b8c0e0"
+        ]
+      }
+    },
+    "mocha": {
+      "appearance": "dark",
+      "wallpapers": ["last-pour", "first-pour"],
+      "default_wallpaper": "last-pour",
+      "colors": {
+        "canvas": "#1e1e2e",
+        "surface": "#11111b",
+        "surface_elevated": "#181825",
+        "text": "#cdd6f4",
+        "muted": "#bac2de",
+        "line": "#6c7086",
+        "accent": "#89b4fa",
+        "on_accent": "#11111b",
+        "focus": "#f5e0dc",
+        "danger": "#f38ba8",
+        "warning": "#f9e2af",
+        "success": "#a6e3a1",
+        "ansi": [
+          "#9399b2", "#f38ba8", "#a6e3a1", "#f9e2af",
+          "#89b4fa", "#f5c2e7", "#94e2d5", "#a6adc8",
+          "#9da3bd", "#f37799", "#89d88b", "#ebd391",
+          "#74a8fc", "#f2aede", "#6bd7ca", "#bac2de"
+        ]
+      }
+    }
+  },
+  "wallpapers": {
+    "first-pour": {
+      "file": "first-pour.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "First Pour · Original café study by CrowbarOS contributors. Include notices/CrowbarOS.txt."
+    },
+    "last-pour": {
+      "file": "last-pour.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Last Pour · Original café study by CrowbarOS contributors. Include notices/CrowbarOS.txt."
+    }
+  }
+}
