@@ -1339,3 +1339,60 @@ fn review_discovery_explains_why_a_reviewer_cannot_give_work() {
     assert_eq!(response["code"], "refused", "{response}");
     assert!(response["message"].as_str().unwrap().contains("cannot delegate"));
 }
+
+#[test]
+fn review_queued_during_a_failed_start_verifies_a_fresh_session() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let hold = dir.0.join("hold-review");
+    let tool = dir.0.join("active-tool");
+    std::fs::write(&hold, "").unwrap();
+    std::fs::write(&tool, "").unwrap();
+    let receipt = call(&mut peer, review(&parent, "one", "Withheld brief"));
+    let child = receipt["child"].as_str().unwrap();
+    crate::common::wait_until("checking the review", || dir.0.join("checking-review").exists());
+    resume(&mut peer, child);
+    let follow = call(&mut peer, json!({"op":"send","thread":child,"text":"Try again"}));
+    assert_eq!(follow["reply"], "queued", "{follow}");
+    std::fs::remove_file(tool).unwrap();
+    std::fs::remove_file(hold).unwrap();
+    assert_eq!(review_ended(&mut watcher, &receipt)["state"], "failed");
+    assert_eq!(text_of(&turn_events(&mut peer, child, 2)), "answered");
+    assert_eq!(std::fs::read_to_string(dir.0.join("reviews")).unwrap(), "Try again\n");
+    let next = call(&mut peer, review(&parent, "two", "Check the next change"));
+    assert_eq!(next["reply"], "review-accepted", "{next}");
+    assert_eq!(review_ended(&mut watcher, &next)["state"], "done");
+}
+
+#[test]
+fn review_requires_codex_to_confirm_the_parents_inline_access_choice() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("workspace"), "example").unwrap();
+    let mut lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (parent, n) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    assert_eq!(resume(&mut peer, &parent)["mode"], "read-only");
+    lever.kill_and_wait();
+    std::fs::write(dir.0.join("busy"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    call(&mut peer, json!({"op":"instances"}));
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    let send = json!({"op":"send","thread":parent,"text":"Check this","mode":"unrestricted"});
+    assert_eq!(call(&mut peer, send.clone())["reply"], "sent");
+    let events = turn_events(&mut peer, &parent, 2);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    let query = json!({"op":"review-targets","thread":parent,"instance":"fixture"});
+    let choices = call(&mut peer, query.clone());
+    assert_eq!(choices["targets"][0]["status"], "incompatible-access", "{choices}");
+    let refusal = call(&mut peer, review(&parent, "one", "Withheld"));
+    assert_eq!(refusal["code"], "refused", "{refusal}");
+    assert!(!dir.0.join("review-opened").exists());
+    std::fs::remove_file(dir.0.join("busy")).unwrap();
+    assert_eq!(call(&mut peer, send)["reply"], "sent");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, 3)), "answered");
+    assert_eq!(call(&mut peer, query)["targets"][0]["status"], "available");
+}
