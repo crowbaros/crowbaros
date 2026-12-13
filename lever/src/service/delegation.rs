@@ -17,6 +17,27 @@ fn refused(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::Refused, message)
 }
 
+pub(super) fn check_review_change(
+    record: super::record::Recorded<'_>,
+    thread: &str,
+    changes_scope: bool,
+) -> Result<(), (ErrorCode, String)> {
+    let storage = |err| (ErrorCode::StorageError, err);
+    if record.task_for_child(thread).map_err(storage)?.is_some() {
+        return Err((
+            ErrorCode::Refused,
+            "A review keeps its original folder, harness, Model, effort and read-only access.".into(),
+        ));
+    }
+    if changes_scope && record.active_tasks(thread).map_err(storage)? {
+        return Err((
+            ErrorCode::Refused,
+            "Finish the active review before changing this thread’s folder or access.".into(),
+        ));
+    }
+    Ok(())
+}
+
 impl Service {
     pub(super) fn handle_review(&mut self, peer: u64, request: ReviewRequest) -> RequestOutcome {
         let parent = match self.admit_review(&request) {
@@ -146,20 +167,6 @@ impl Service {
         }
         let parent = self.review_parent(&thread)?;
         self.check_review_choice(&thread, &parent, instance, session, folders, resolved)?;
-        Ok(())
-    }
-
-    pub(super) fn check_review_change(&self, thread: &str) -> Result<(), RequestOutcome> {
-        if self.recorded().task_for_child(thread).map_err(storage)?.is_some() {
-            return Err(refused(
-                "A review keeps its original folder, harness, Model, effort and read-only access.",
-            ));
-        }
-        if self.recorded().active_tasks(thread).map_err(storage)? {
-            return Err(refused(
-                "Finish the active review before changing this thread’s folder or access.",
-            ));
-        }
         Ok(())
     }
 

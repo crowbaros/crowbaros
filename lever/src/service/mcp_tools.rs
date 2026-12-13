@@ -858,6 +858,7 @@ impl Service {
                 "Project folder resolves to a path that is not valid UTF-8.".to_string(),
             ));
         };
+        super::delegation::check_review_change(self.recorded(), thread_id, true)?;
         let created = project::ensure_project_dir(target).map_err(|e| (e.code(), e.message().to_string()))?;
         if target_str == meta.cwd {
             return Ok((target_str, created, Vec::new()));

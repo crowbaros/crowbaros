@@ -720,9 +720,9 @@ impl Service {
                 || request.mode.is_some()
                 || request.cwd.is_some()
                 || child && (request.model.is_some() || request.effort.is_some()))
-                && let Err(outcome) = self.check_review_change(thread)
+                && let Err((code, message)) = super::delegation::check_review_change(self.recorded(), thread, true)
             {
-                return outcome;
+                return error_outcome(code, &message);
             }
         }
         let mut outcome = self.send_message(SendOrigin::Client(client), request, attached, pre_thread_id, log);
