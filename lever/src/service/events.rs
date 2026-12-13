@@ -457,10 +457,7 @@ impl Service {
             self.note_catalog_efforts(&thread_key, inst_id, &cat);
             self.apply_model_catalog(inst_id, &dir, cat, false, log, &mut effects);
         }
-        let session_key = self
-            .thread_harness(thread_id)
-            .and_then(crate::harness::Harness::session_continuation_key)
-            .map(str::to_string);
+        let session_key = self.session_store_key(&thread_key).map(str::to_string);
         let scope_instance = instance_id.as_deref().unwrap_or(crate::settings::OPENCODE_INSTANCE_ID);
         if self.session_owned_or_loading_elsewhere(scope_instance, thread_id, session_id) {
             if let Some(harness) = self.thread_harness_mut(thread_id) {

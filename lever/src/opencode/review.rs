@@ -128,8 +128,9 @@ pub(super) fn spawn(
 ) -> Result<Box<dyn Harness>, HarnessSpawnError> {
     let refused = || HarnessSpawnError::Harness("OpenCode cannot verify this read-only review.".into());
     let thread = options.thread_id.ok_or_else(refused)?;
-    let store = options.session_continuation_key.ok_or_else(refused)?;
-    if !supported_launch(&config.program, &config.args, options.free_hosted_models)
+
+    if options.session_continuation_key.is_none()
+        || !supported_launch(&config.program, &config.args, options.free_hosted_models)
         || !free_model(&target.model)
         || options.mcp_server.is_some()
     {
@@ -173,7 +174,7 @@ pub(super) fn spawn(
         config,
         cmd,
         options.cgroup_dir.as_deref(),
-        Box::new(OpenCodeAcpDialect::for_review(store)),
+        Box::<OpenCodeAcpDialect>::default(),
         home,
         Some(check),
     )?))

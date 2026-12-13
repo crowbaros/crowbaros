@@ -882,7 +882,7 @@ pub(super) fn review_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
     review_parent_with_instances(dir, Vec::new())
 }
 
-fn review_parent_with_instances(dir: &Path, instances: Vec<Value>) -> (RunningLever, UnixStream, String) {
+pub(super) fn review_parent_with_instances(dir: &Path, instances: Vec<Value>) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("full"), "").unwrap();
     std::fs::write(dir.join("workspace"), "example").unwrap();
     let lever = start_with_instances(dir, instances);

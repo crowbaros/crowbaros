@@ -19,6 +19,7 @@ const MAX_PROBE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct ManagedHarness {
     review: Option<ReviewSession>,
+    review_store: Option<String>,
     instance_id: String,
     harness: Box<dyn Harness>,
     generation: u64,
@@ -462,6 +463,11 @@ impl Service {
         Some((&slot.instance_id, slot.review.as_ref()?, slot.env_stale))
     }
 
+    pub(super) fn session_store_key(&self, key: &HarnessKey) -> Option<&str> {
+        let slot = self.harnesses.slots.get(key)?;
+        slot.harness.session_continuation_key().or(slot.review_store.as_deref())
+    }
+
     pub(super) fn thread_harness(&self, thread_id: &str) -> Option<&dyn Harness> {
         self.harnesses.harness(&HarnessKey::Thread(thread_id.to_string()))
     }
@@ -706,20 +712,24 @@ impl Service {
             .flatten()
             .filter(|meta| self.resolve_session_instance(meta).as_deref() == Some(instance_id))
             .and_then(|meta| meta.session_continuation_key);
-        let private_review = review.is_some()
-            && session_continuation_key
+        let review_store = if review.is_some() {
+            let current = self
+                .continuation_key_for_instance(instance_id)
+                .ok_or("This review harness is no longer configured.")?;
+            let private = session_continuation_key
                 .as_deref()
                 .is_some_and(crate::factory::private_review_store);
-        if review.is_some()
-            && private_review
-                != self
-                    .continuation_key_for_instance(instance_id)
-                    .as_deref()
-                    .is_some_and(crate::factory::private_review_store)
+            if private != crate::factory::private_review_store(&current) {
+                return Err("The configured harness no longer matches the review store. Restore the original harness to continue.".into());
+            }
+            Some(session_continuation_key.clone().unwrap_or(current))
+        } else {
+            None
+        };
+        let pre_resolved = if review_store
+            .as_deref()
+            .is_some_and(crate::factory::private_review_store)
         {
-            return Err("The configured harness no longer matches the review store.".into());
-        }
-        let pre_resolved = if private_review {
             let instance = self
                 .instance_config(instance_id)
                 .ok_or("This review harness is no longer configured.")?;
@@ -840,6 +850,7 @@ impl Service {
             key,
             ManagedHarness {
                 review,
+                review_store,
                 instance_id: instance_id.to_string(),
                 harness,
                 generation,

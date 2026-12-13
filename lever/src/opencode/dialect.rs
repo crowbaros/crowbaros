@@ -39,7 +39,6 @@ const OPENCODE_MODES: [(&str, &str); 3] = [
 /// launcher normalization, transport retry detection, and MCP session meta key.
 #[derive(Default)]
 pub(crate) struct OpenCodeAcpDialect {
-    review_store: Option<String>,
     /// True when the harness's `initialize` response named itself `opencode`,
     /// gating OpenCode's legacy `task` subagent launcher heuristic and
     /// spawn-time MCP configuration.
@@ -50,13 +49,6 @@ pub(crate) struct OpenCodeAcpDialect {
 }
 
 impl OpenCodeAcpDialect {
-    pub(super) fn for_review(store: String) -> Self {
-        Self {
-            review_store: Some(store),
-            ..Self::default()
-        }
-    }
-
     fn extract_child_error(error: Option<&Value>) -> Option<String> {
         let val = error?;
         match val {
@@ -73,10 +65,6 @@ impl OpenCodeAcpDialect {
 }
 
 impl AcpDialect for OpenCodeAcpDialect {
-    fn session_store_key(&self) -> Option<&str> {
-        self.review_store.as_deref()
-    }
-
     fn review_read(&self, update: &Value) -> bool {
         let meta = &update["_meta"];
         [

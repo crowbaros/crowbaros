@@ -2157,3 +2157,66 @@ fn claude_review_cannot_restart_a_missing_session_for_a_followup() {
     assert!(!entries.iter().any(|v| v["text"] == "Withhold this"));
     assert_eq!(entries.iter().filter(|v| v["text"] == "/cost").count(), 1);
 }
+
+#[test]
+fn claude_review_resumes_after_temporary_replacement_with_opencode_during_verification() {
+    let dir = TempDir::new();
+    let cfg = dir.0.join("account");
+    write_stub_account(&cfg, "person@example.org");
+    let script = common::write_script(&dir.0, &json!({"version":"2.1.345"}));
+    let log = dir.0.join("log");
+    let mut instance = claude_instance_json("work", "Claude Code", &script, None, Some(&cfg));
+    instance["args"] = json!([]);
+    instance["env"] = json!({"STUB_CLAUDE_SCRIPT":script, "STUB_CLAUDE_LOG":log});
+    let (lever, mut peer, parent) = crate::codex::review_parent_with_instances(&dir.0, vec![instance]);
+    wait_for_instance_state(&mut peer, "work", "signed-in");
+    call(&mut peer, json!({"op":"models","instance":"work","cwd":"/tmp"}));
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    let receipt = call(
+        &mut peer,
+        json!({"op":"review","thread":parent,"turn":1,"key":"swap","instance":"work","model":"sonnet","effort":"high","brief":"Review fixture"}),
+    );
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    let child = receipt["child"].as_str().unwrap();
+    let task = read_until(&mut watcher, |v| v["event"] == "task" && v["task"]["ended"].is_number());
+    assert_eq!(task["task"]["state"], "done", "{task}");
+    let hold = cfg.join("hold");
+    std::fs::write(&hold, "").unwrap();
+    resume(&mut watcher, child);
+    let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Withhold this"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    common::wait_until("local tool check", || {
+        read_log_entries(&log).iter().filter(|v| v["text"] == "/cost").count() == 2
+    });
+    let path = dir.0.join("settings.json");
+    let original = std::fs::read(&path).unwrap();
+    let mut changed: Value = serde_json::from_slice(&original).unwrap();
+    let work = changed["instances"]
+        .as_array_mut()
+        .unwrap()
+        .iter_mut()
+        .find(|i| i["id"] == "work")
+        .unwrap();
+    *work = json!({"id":"work","kind":"opencode","name":"Replacement","enabled":true,"program":"/bin/false","config_dir":dir.0.join("other")});
+    std::fs::write(&path, changed.to_string()).unwrap();
+    common::wait_until("OpenCode replacement", || {
+        call(&mut peer, json!({"op":"instances"}))["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == "work" && i["name"] == "Replacement")
+    });
+    std::fs::remove_file(hold).unwrap();
+    let stopped = turn_events(&mut watcher, child, 2);
+    assert_eq!(stopped.last().unwrap()["event"], "failed", "{stopped:?}");
+    assert!(!read_log_entries(&log).iter().any(|v| v["text"] == "Withhold this"));
+    std::fs::write(&path, original).unwrap();
+    wait_for_instance_state(&mut peer, "work", "signed-in");
+    call(&mut peer, json!({"op":"models","instance":"work","cwd":"/tmp"}));
+    let sent = call(&mut peer, json!({"op":"send","thread":child,"text":"Follow up"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(&mut peer, child, 3);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    assert_eq!(text_of(&events), "Stub reply (prior=1): Follow up");
+}
