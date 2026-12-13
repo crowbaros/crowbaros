@@ -514,7 +514,7 @@ and a [council skill](../base/desktop/skills/council/SKILL.md). Say
 “Run the council” in an eligible OpenCode or Codex thread. Name three
 reviewers in the request or in standing instructions. The skill asks
 for missing choices and checks the [review targets](#review-targets)
-for the current project. Only Codex sessions can take these reviews.
+for the current project. Codex and Claude Code can take these reviews.
 Lever can run separate sessions of the same Model. A missing reviewer
 needs the person's decision.
 
@@ -1747,9 +1747,12 @@ folder path without symbolic links. Before sending the brief Lever checks
 the project limits and live session again. If the checks fail, the task
 shows the failure and the harness gets no brief. Open the child for the
 answer or to follow up with text. Lever checks the live session and
-project limits before steering, too. If Codex cannot verify the requested
-access or needs more than one page to list its tool servers, Lever
-withholds the message. The child keeps its folder, harness, Model, effort
+project limits before steering, too. A Claude Code reviewer queues
+follow-ups and repeats the checks on resume. It needs Claude Code 2.1.345
+or later with no extra instance arguments. Only Read, Glob and Grep are
+available. If Codex cannot verify the requested access or needs more
+than one page to list its tool servers, Lever withholds the message.
+The child keeps its folder, harness, Model, effort
 and access even after a failed check. It receives
 no Crowbar tools, parent messages, desktop context or shares. Lever gives
 it a title without a Model call and leaves the person's last pick alone.
@@ -1867,8 +1870,10 @@ where the session confirmed it. Choosing a mode or cancelling a failed
 move cannot transfer another instance's confirmation. For a harness
 with named modes alone, only Full access passes this comparison.
 An `available` entry offers only Models and efforts the adapter can check
-for a review. The [Codex checks](../docs/development/lever-codex-review-2026-12-13.md)
-cover one such adapter. Other [harnesses](../docs/development/lever-review-harnesses-2026-12-12.md)
+for a review. See the checks for
+[Codex](../docs/development/lever-codex-review-2026-12-13.md) and
+[Claude Code](../docs/development/lever-claude-review-2026-12-13.md).
+Other [harnesses](../docs/development/lever-review-harnesses-2026-12-12.md)
 remain `unverified` even with a Full access parent. A catalog entry alone
 cannot start a review. Lever verifies the session on each launch.
 
