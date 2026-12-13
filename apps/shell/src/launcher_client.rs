@@ -1390,6 +1390,30 @@ mod tests {
     }
 
     #[test]
+    fn the_switcher_can_pick_ember_from_the_complete_original_catalog() {
+        let system = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../libs/crowbar-theme");
+        let store = crowbar_theme::ThemeStore::new(system.join("empty-account"), system);
+        let mut active = store.load_active();
+        active.background_path = None;
+        let listing = Reply::Accepted(ThemeCatalog {
+            active,
+            themes: store.list_themes(),
+            shipped_backgrounds: Vec::new(),
+        })
+        .to_value();
+        let (client, asked) = answering(vec![line(listing), line(json!({"ok": true}))]);
+        let catalog = client.themes().unwrap();
+        let ember = catalog.themes.iter().find(|theme| theme.name == "Ember").unwrap();
+        assert_eq!(ember.backgrounds.first().unwrap(), "open-vein.webp");
+        assert_eq!(ember.colors.accent, 0xff632b);
+        assert!(catalog.themes.iter().all(|theme| theme.root_dir.is_none()));
+        client.apply_theme(&ember.id, None).unwrap();
+        let requests = asked.join().unwrap();
+        assert_eq!(requests[0].0, json!({"op":"themes"}));
+        assert_eq!(requests[1].0, json!({"op":"apply_theme","id":"ember"}));
+    }
+
+    #[test]
     fn the_shell_reads_the_catalog_id_and_wallpaper_origin_through_the_launcher() {
         use crowbar_theme::wallpaper;
 

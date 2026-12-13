@@ -22,7 +22,7 @@ Frost colors in a meteor above the valley. No source images are needed.
 
 Each wallpaper is a 2560 × 1440 WebP. These are file bytes for the local
 bundle, counted once across variants. They exclude this note and the
-authoring source. Base installation and its size impact remain unmeasured.
+authoring source. The [installed entries](../../README.md#installed-originals) share the art.
 
 | File | Study | Seed | Bytes |
 | --- | --- | ---: | ---: |

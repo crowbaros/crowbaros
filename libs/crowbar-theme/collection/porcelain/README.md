@@ -25,8 +25,8 @@ The [manifest](theme.json) credits the family and each work separately.
 
 The five images total **1,332,896 bytes**. With the 2,977-byte manifest, the
 offline payload is **1,335,873 bytes**. This counts file contents before
-packaging. The renderer and this guide stay with the source. The family is
-unregistered and has no measured Base image cost.
+packaging. The renderer and this guide stay with the source. The
+[installed entries](../../README.md#installed-originals) share the art.
 
 Copyright (c) 2026 CrowbarOS contributors. Both palettes, the renderer and
 all five images are original work under the [MIT license](../../../../LICENSE).

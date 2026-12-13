@@ -787,6 +787,13 @@ theme… . Escape or a click outside dismisses it; Tab and Enter operate its
 controls. Theme metadata and bounded wallpaper pixels come from Base’s
 launcher as the person, without granting the shell access to their home.
 
+Scroll to **Ember** for the dark palette and Open Vein, or **Ember
+Daylight** for Ash Isle. The choice takes effect without a separate Save.
+Choose **Next background** to cycle through all five studies. If Studio
+Mode is on, turn it off in Studio Settings to see the colors and picture.
+See [the installed originals](../../libs/crowbar-theme/README.md#installed-originals)
+for the other families and their starting backgrounds.
+
 ## Screenshots
 
 Press **Print**, **Super+Ctrl+Alt+C**, or **Super+Shift+S**, or choose

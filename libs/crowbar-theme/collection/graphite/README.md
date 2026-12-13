@@ -31,8 +31,8 @@ All five images are static 3200 × 1800 sRGB WebP files. All five images are dra
 
 The five images total **1,193,774 bytes**. The complete local bundle is
 **1,196,507 bytes** counting the manifest and referenced files. The README
-and renderer stay outside the installable payload. Catalog registration and
-the size impact on a built Base image remain unmeasured here.
+and renderer stay outside the installable payload. The
+[installed entries](../../README.md#installed-originals) share the art.
 
 ## Reproduction and review
 

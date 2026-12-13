@@ -718,6 +718,64 @@ fn checked_motion_save_keeps_the_installed_theme_and_its_second_background() {
 }
 
 #[test]
+fn selecting_ember_publishes_the_palette_and_the_pixels_the_switcher_marks() {
+    let fx = Fixture::new("ember");
+    let collection = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../crowbar-theme");
+    let paths = AppearancePaths::in_dir(fx.paths.config_dir().to_owned(), collection.clone());
+    let store = paths.theme_store();
+    let ember = store.list_themes().into_iter().find(|t| t.name == "Ember").unwrap();
+    assert_eq!(ember.id, "ember");
+    assert!(ember.builtin);
+    let active = apply_theme(&paths, &ember.id, None).unwrap();
+    assert_eq!(active.colors.accent, 0xff632b);
+    assert_eq!(active.colors.canvas, 0x08080a);
+    assert_eq!(active, paths.theme_store().load_active());
+    assert_eq!(active.background.as_deref(), Some("open-vein.webp"));
+    let data = fs::read(paths.custom_wallpaper_path()).unwrap();
+    let (info, pixels) = crowbar_theme::wallpaper::decode(&data).unwrap();
+    assert_eq!(info.origin, WallpaperOrigin::Bundled);
+    let source = crowbar_theme::images::load(&collection.join("collection/ember/wallpapers/open-vein.webp")).unwrap();
+    assert_eq!(pixels, source.as_raw());
+    assert_eq!(
+        load_identity(&paths).unwrap().selected_background(),
+        Some("open-vein.webp")
+    );
+    let next = cycle_background(&paths).unwrap();
+    assert_eq!(next.background.as_deref(), Some("caldera.webp"));
+    assert_ne!(next.background_revision, active.background_revision);
+    assert_eq!(next.colors, active.colors);
+    let daylight = apply_theme(&paths, "ember-daylight", None).unwrap();
+    assert_eq!(daylight.colors.accent, 0xb73408);
+    assert_eq!(daylight.background.as_deref(), Some("ash-isle.webp"));
+    for studio in [true, false] {
+        set(
+            &paths,
+            &AppearanceSetArgs {
+                studio: Some(studio),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let shown = store.load_active();
+        assert_eq!(shown.studio, studio);
+        assert_eq!(shown.theme_id, "ember-daylight");
+        assert_eq!(shown.background_revision, daylight.background_revision);
+        assert_eq!(
+            load_identity(&paths).unwrap().selected_background(),
+            Some("ash-isle.webp")
+        );
+        assert_eq!(
+            shown.colors,
+            if studio {
+                crowbar_theme::ThemeColors::studio_neutral()
+            } else {
+                daylight.colors.clone()
+            }
+        );
+    }
+}
+
+#[test]
 fn apply_theme_takes_a_theme_of_the_persons_own_and_a_background_they_chose() {
     let fx = Fixture::new("apply-own");
     save_own_themes(&fx);

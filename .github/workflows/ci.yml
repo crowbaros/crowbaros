@@ -69,6 +69,7 @@ jobs:
           python3 -m py_compile base/*.py base/host/*.py lab/void/*.py lab/void/scenarios/*.py .github/workflows/*.py third_party/gpui/packaging/*.py
           sh -n base/host/build.sh
           sh -n base/host/image.sh
+          sh -n base/host/install-originals.sh
           sh -n base/host/rootfs.sh
           sh -n base/host/root-fits.sh
           sh -n base/checks/opencode_stub_check.sh

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{SYSTEM_THEMES_DIR, ThemeStore, atomic_write, contained, read_bounded};
+use super::{SYSTEM_THEMES_DIR, ThemeStore, atomic_write, collection, contained, read_bounded};
 use crate::{Theme, is_builtin_id, preferences::Wallpaper, slugify, validate_filename, validate_slug};
 use std::{
     fs,
@@ -33,7 +33,7 @@ impl ThemeStore {
     /// Resolve a background filename for `theme` to an existing file on disk, if available.
     ///
     /// Search order:
-    /// 1. `theme.root_dir/backgrounds/<bg>`
+    /// 1. `theme.root_dir/backgrounds/<bg>` or the installed family's shared `wallpapers/<bg>`
     /// 2. `<system_dir>/<theme.id>/backgrounds/<bg>`
     /// 3. `/usr/share/crowbaros/themes/<theme.id>/backgrounds/<bg>`
     /// 4. In a checkout, the embedded theme’s bundle under Base
@@ -52,6 +52,10 @@ impl ThemeStore {
         }
 
         if let Some(root) = &theme.root_dir {
+            if theme.builtin && root.parent() == Some(&self.system_dir.join(collection::DIRECTORY)) {
+                let file = theme.backgrounds.iter().find(|name| *name == filename)?;
+                return collection::picture(root, file);
+            }
             let candidate = root.join("backgrounds").join(filename);
             if candidate.is_file() && contained(&candidate, root) {
                 return Some(candidate);
