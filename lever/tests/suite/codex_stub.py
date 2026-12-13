@@ -30,6 +30,42 @@ def emit(method, **params):
     send(method=method, params={"threadId": sid, **params})
 
 
+def call_tools(bridge):
+    calls = json.loads((home / "tool-calls").read_text())
+    proc = subprocess.Popen([bridge["command"], *bridge["args"]], env={**os.environ, **bridge["env"]},
+                            stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
+
+    def rpc(method, params):
+        print(json.dumps({"jsonrpc": "2.0", "id": 1, "method": method, "params": params}), file=proc.stdin, flush=True)
+        return json.loads(proc.stdout.readline())["result"]
+
+    try:
+        rpc("initialize", {})
+        listed = [tool["name"] for tool in rpc("tools/list", {})["tools"]]
+        replies = []
+        task = None
+        for call in calls:
+            caller = call.pop("caller", "main")
+            call["_meta"] = {"sessionId": sid}
+            if caller != "absent":
+                call["_meta"]["threadId"] = sid if caller == "main" else caller
+            if call.get("arguments", {}).get("task") == "receipt":
+                call["arguments"]["task"] = task
+            reply = rpc("tools/call", call)
+            text = reply["content"][0]["text"]
+            if reply.get("isError", False):
+                replies.append({"error": text})
+            else:
+                result = json.loads(text)
+                if "task" in result and isinstance(result["task"], str):
+                    task = result["task"]
+                replies.append(result)
+        return json.dumps({"tools": listed, "replies": replies})
+    finally:
+        proc.stdin.close()
+        proc.wait(timeout=3)
+
+
 def done(text, status="completed"):
     if text:
         emit("item/agentMessage/delta", turnId=str(turn), itemId="a", delta=text)
@@ -242,7 +278,9 @@ for line in sys.stdin:
         send(id=i, result={"turn": {"id": str(turn)}})
         emit("turn/started", turn={"id": str(turn)})
         emit("unknown/future", secret="never-persist")
-        if text == "Private review":
+        if text == "Use the review tools":
+            done(call_tools(bridge))
+        elif text == "Private review":
             done("Independent answer")
         elif text == "Use $check":
             assert params["input"][-1] == {"type": "skill", "name": "check", "path": "/fixture/SKILL.md"}
