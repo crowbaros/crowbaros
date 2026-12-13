@@ -142,6 +142,49 @@ impl Store {
             .map_err(|e| format!("could not read the task's parent: {e}"))
     }
 
+    pub(crate) fn attached_children(&self, parent: &str, turn: Option<u64>) -> Result<Vec<String>, String> {
+        let failed = |e| format!("could not read attached children: {e}");
+        let mut statement = self
+            .conn
+            .prepare(
+                "SELECT t.child_thread FROM task_groups g JOIN tasks t ON t.group_id=g.id
+             WHERE g.parent_thread=?1 AND t.child_thread IS NOT NULL
+               AND (?2 IS NULL OR (g.parent_turn=?2 AND t.ended_at IS NULL))
+             ORDER BY g.seq,t.position",
+            )
+            .map_err(failed)?;
+        statement
+            .query_map(params![parent, turn.map(|n| n as i64)], |r| r.get(0))
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    pub(crate) fn stop_tasks(&self, thread: Option<&str>, turn: Option<u64>) -> Result<(), String> {
+        self.all_or_none("save the task Stop", || self.mark_tasks_stopped(thread, turn))
+    }
+
+    fn mark_tasks_stopped(&self, thread: Option<&str>, turn: Option<u64>) -> Result<(), String> {
+        let turn = turn.map(|n| n as i64);
+        self.conn
+            .execute(
+                "UPDATE tasks SET stop_requested=1 WHERE ended_at IS NULL AND
+               (?1 IS NULL OR (child_thread=?1 AND (?2 IS NULL OR child_turn<=?2))
+                OR group_id IN (SELECT id FROM task_groups WHERE parent_thread=?1 AND (?2 IS NULL OR parent_turn=?2)))",
+                params![thread, turn],
+            )
+            .map_err(|e| format!("could not record the task Stop: {e}"))?;
+        self.conn
+            .execute(
+                "UPDATE task_groups SET delivery='suppressed'
+             WHERE delivery IN ('collecting','ready','held') AND (?1 IS NULL OR parent_thread=?1)
+               AND (?2 IS NULL OR parent_turn=?2)",
+                params![thread, turn],
+            )
+            .map_err(|e| format!("could not suppress the return: {e}"))?;
+        Ok(())
+    }
+
     pub(crate) fn is_assigned_turn(&self, thread: &str, turn: u64) -> Result<bool, String> {
         self.conn
             .query_row(
@@ -162,7 +205,7 @@ impl Store {
             let count = self
                 .conn
                 .execute(
-                    "UPDATE tasks AS t SET state=c.state,ended_at=?3
+                    "UPDATE tasks AS t SET state=CASE WHEN t.stop_requested=1 THEN 'stopped' ELSE c.state END,ended_at=?3
                  FROM turns c
                  WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.ended_at IS NULL
                    AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
@@ -2087,13 +2130,23 @@ impl Store {
     }
 
     pub fn archive_thread(&self, thread: &str, archived: bool) -> Result<(), String> {
-        self.conn
-            .execute(
-                "UPDATE threads SET archived = ?2 WHERE id = ?1",
-                params![thread, archived],
-            )
-            .map_err(|e| format!("could not archive thread: {e}"))?;
-        Ok(())
+        self.all_or_none("archive thread", || {
+            if archived {
+                self.mark_tasks_stopped(Some(thread), None)?;
+                self.conn.execute(
+                    "UPDATE threads SET waits_stopped=1 WHERE id IN
+                     (SELECT t.child_thread FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE g.parent_thread=?1)",
+                    [thread],
+                ).map_err(|e| format!("could not stop the children's waits: {e}"))?;
+            }
+            self.conn
+                .execute(
+                    "UPDATE threads SET archived = ?2 WHERE id = ?1",
+                    params![thread, archived],
+                )
+                .map_err(|e| format!("could not archive thread: {e}"))?;
+            Ok(())
+        })
     }
 
     /// Returns `true` if `thread` is archived or no longer exists.

@@ -23,7 +23,7 @@ usage: crowbar-agent                          talk with the Agent, a line at a t
        crowbar-agent --resume ID --unqueue Q  take back message Q that waits in a thread
        crowbar-agent --resume ID (--project N [--place DIR] | --path DIR)
                                               make a thread a project in ~/Projects/N or DIR
-       crowbar-agent --stop ID                stop the working turn of a thread
+       crowbar-agent --stop ID                stop a thread and its attached work
        crowbar-agent harnesses                list harness instances and their state
        crowbar-agent harnesses check [ID]     re-check harness instance state
        crowbar-agent harnesses add ID KIND PROGRAM [--name N] [--accent #RRGGBB]

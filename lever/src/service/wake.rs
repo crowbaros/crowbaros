@@ -109,6 +109,7 @@ impl Service {
         self.take_fulcrum_input_on_wake();
         self.give_up_unanswered_live_list(log);
         self.trigger_due_discovery(log);
+        effects.broadcasts.extend(self.retry_stops(log));
         self.record().save_endings();
         self.sweep_expired_captures();
         let expired_shares = self.expire_waiting_shares();
@@ -181,6 +182,7 @@ impl Service {
     }
 
     pub fn shutdown(mut self, log: &mut Log) -> Result<(), String> {
+        self.retry_stops(log);
         self.stop_capture_worker();
         self.close_fulcrum();
         self.stop_harness_slots("on Lever stop", log);

@@ -143,9 +143,13 @@ impl Service {
     }
 
     /// A Stop holds the waits of the thread it stops, or of every thread.
-    pub(super) fn hold_waits_for_stop(&mut self, thread_id: Option<&str>, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn hold_waits_for_stop(
+        &mut self,
+        thread_id: Option<&str>,
+        log: &mut Log,
+    ) -> Result<Vec<Broadcast>, String> {
         self.load_later_waits(log);
-        self.later.hold_for_stop(&self.store, thread_id, log)
+        self.later.hold_for_stop(&self.store, thread_id)
     }
 
     fn watch_later_wait(&mut self, record: &WaitRecord) {

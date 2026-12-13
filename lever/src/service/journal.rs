@@ -36,6 +36,30 @@ struct RequestEnd {
     answer: Option<String>,
 }
 
+#[derive(PartialEq, Eq)]
+pub(super) enum PendingStop {
+    Queue(String),
+    Waits(Option<String>),
+    NewWaits(Option<String>),
+    Tasks {
+        thread: Option<String>,
+        turn: Option<u64>,
+        children: Vec<String>,
+    },
+}
+
+impl PendingStop {
+    fn covers(&self, id: &str) -> bool {
+        match self {
+            Self::Queue(thread) => thread == id,
+            Self::Waits(thread) | Self::NewWaits(thread) => thread.as_deref().is_none_or(|t| t == id),
+            Self::Tasks { thread, children, .. } => {
+                thread.as_deref().is_none_or(|t| t == id) || children.iter().any(|c| c == id)
+            }
+        }
+    }
+}
+
 #[derive(Default)]
 pub(super) struct WriteBehindJournal {
     /// Ends the database did not take, tried again on each wake.
@@ -46,6 +70,7 @@ pub(super) struct WriteBehindJournal {
     unsaved_request_ends: Vec<RequestEnd>,
     task_endings: BTreeMap<String, u64>,
     retry_tasks: bool,
+    stops: Vec<PendingStop>,
 }
 
 impl WriteBehindJournal {
@@ -53,12 +78,33 @@ impl WriteBehindJournal {
         (!self.unsaved_endings.is_empty()
             || !self.unsaved_subagent_endings.is_empty()
             || !self.unsaved_request_ends.is_empty()
+            || !self.stops.is_empty()
             || self.retry_tasks)
             .then_some(UNSAVED_RETRY)
     }
 
+    pub(super) fn retry_stop(&mut self, stop: PendingStop) {
+        if !self.stops.contains(&stop) {
+            self.stops.push(stop);
+        }
+    }
+
+    pub(super) fn take_stops(&mut self) -> Vec<PendingStop> {
+        std::mem::take(&mut self.stops)
+    }
+
+    pub(super) fn stop_pending(&self, thread: Option<&str>) -> bool {
+        self.stops.iter().any(|s| thread.is_none_or(|t| s.covers(t)))
+    }
+
+    pub(super) fn work_stop_pending(&self, thread: &str) -> bool {
+        self.stops
+            .iter()
+            .any(|s| !matches!(s, PendingStop::NewWaits(_)) && s.covers(thread))
+    }
+
     pub(super) fn task_pending(&self, thread: &str) -> bool {
-        self.task_endings.contains_key(thread)
+        self.task_endings.contains_key(thread) || self.stop_pending(Some(thread))
     }
 
     pub(super) fn keep_task_ending(&mut self, thread: String, turn: u64, retry: bool) {
@@ -72,7 +118,9 @@ impl WriteBehindJournal {
     }
 
     pub(super) fn task_waits_for_writes(&self, thread: &str) -> bool {
-        self.has_unsaved_for_thread(thread) || self.unsaved_request_ends.iter().any(|e| e.thread_id == thread)
+        self.stop_pending(Some(thread))
+            || self.has_unsaved_for_thread(thread)
+            || self.unsaved_request_ends.iter().any(|e| e.thread_id == thread)
     }
 
     pub(super) fn has_unsaved_turn_ending(&self, thread_id: &str) -> bool {

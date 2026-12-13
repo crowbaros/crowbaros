@@ -39,20 +39,34 @@ impl Service {
         if self.turns.deleting(thread) {
             return error_outcome(ErrorCode::Working, "This thread is being deleted.");
         }
-        if let ThreadEnd::Archive { archived } = end {
-            let archived = match archived {
-                None => true,
-                Some(Value::Bool(b)) => *b,
-                _ => return error_outcome(ErrorCode::InvalidRequest, "Expected archived to be a boolean."),
-            };
+        let archive = match end {
+            ThreadEnd::Archive { archived: None } => Some(true),
+            ThreadEnd::Archive {
+                archived: Some(Value::Bool(b)),
+            } => Some(*b),
+            ThreadEnd::Archive { .. } => {
+                return error_outcome(ErrorCode::InvalidRequest, "Expected archived to be a boolean.");
+            }
+            ThreadEnd::Delete => None,
+        };
+        let children = if archive == Some(false) {
+            Vec::new()
+        } else {
+            match self.recorded().attached_children(thread, None) {
+                Ok(children) => children,
+                Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+            }
+        };
+        if let Some(archived) = archive {
             if let Err(e) = self.record().archive(thread, archived) {
                 return error_outcome(ErrorCode::StorageError, &e);
             }
             self.flush_pending_session_reset(thread);
             let mut broadcasts = Vec::new();
             if archived {
+                broadcasts.extend(self.stop_attached(&children, log));
                 self.turns.stop_pending_steers(thread);
-                broadcasts.extend(self.drop_queued(thread, None, log));
+                broadcasts.extend(self.drop_stopped_queue(thread, log));
                 broadcasts.extend(self.end_title_runs_for(thread, log));
                 broadcasts.extend(self.withdraw_waiting_shares(|w| w.thread_id == thread, "This thread was archived."));
                 self.cancel_terminal_reads(|r| r.thread_id == thread, "This thread was archived.", true);
@@ -77,20 +91,37 @@ impl Service {
                 }
                 .into(),
             });
+            let reply = if archived
+                && (self.recorded().stop_pending(Some(thread))
+                    || children.iter().any(|id| self.recorded().stop_pending(Some(id))))
+            {
+                error_reply(
+                    ErrorCode::StorageError,
+                    "The thread is archived. Lever is still trying to save the Stop for outstanding work.",
+                )
+            } else {
+                WireReply::Archived {
+                    thread: thread.into(),
+                    archived,
+                }
+                .into()
+            };
             return RequestOutcome {
-                reply: Some(
-                    WireReply::Archived {
-                        thread: thread.to_string(),
-                        archived,
-                    }
-                    .into(),
-                ),
+                reply: Some(reply),
                 subscribe: None,
                 broadcasts,
             };
         }
+        if !children.is_empty() {
+            return error_outcome(ErrorCode::Working, "Delete the attached child threads first.");
+        }
+        let active_child = match self.recorded().is_active_child(thread) {
+            Ok(active) => active,
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+        };
         self.record().save_endings();
-        if self.thread_busy(thread)
+        if active_child
+            || self.thread_busy(thread)
             || self.turns.has_working_subagent(thread)
             || self.turns.has_waiting_request(thread)
             || self.terminal_reads.has_work_for_thread(thread)

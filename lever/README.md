@@ -1620,6 +1620,12 @@ while they worked. It saves their endings and the outcome before telling
 the parent. If a write fails, Lever retries it. A new message waits in
 the child's queue until the outcome is saved. A later turn cannot replace it.
 
+A [Stop](#stop) saved while the task is active makes its outcome
+`stopped`, even if the assigned turn finished before its last subagent.
+Lever keeps that Stop through a restart and drops any message that still
+waits behind the assignment. Stopping a follow-up leaves the saved outcome
+alone.
+
 When Lever starts, it recovers a saved ending for an unfinished task.
 If the assigned turn has no ending, its child is gone or related work
 was still in progress, the task is `interrupted`. Lever holds any unsent
@@ -1932,10 +1938,20 @@ Archive hides the thread from ordinary lists, replies `archived`, and when
 archiving (`archived: true`), ends that thread's harness and every process in
 its control group (interrupting any turn still running and withdrawing any
 waiting request). It keeps all turns in SQLite so the record remains readable
-with `resume`; `archive` with `archived: false` restores its visibility.
+with `resume`. Archiving a parent also stops attached work and suppresses
+outstanding returns. It saves the hold on the children's waits with the
+archive so a restart cannot wake them. Its children remain readable in
+their own threads.
+If Lever saves the archive but cannot yet drop a queue or hold a wait,
+it broadcasts `archived`, replies `storage-error` and retries the failed write.
+Use `archive` with `archived: false` to restore visibility. This starts no work.
 
-Delete refuses a working thread or pending Model change with `working`: stop
-it and wait first. Otherwise Lever asks the thread's harness (or a short-lived
+Delete gives `working` while a thread works, a task on it is active or a
+Model change is pending. Stop it and wait first. A parent with an attached
+child also gives `working`. Delete its children first. Each deleted child
+leaves its task and outcome in the parent, with no child link.
+
+For a thread that can be deleted, Lever asks its harness (or a short-lived
 harness process if the thread's harness already stopped) for `session/delete`
 when it advertises that capability, then ends the thread's harness and every
 process in its control group, removes the thread and its turns, acts, and
@@ -2333,6 +2349,17 @@ history is read. A thread with no turn working is answered `ok` too.
 A Stop holds the thread's waits until the person's next message to it, and
 keeps them (see [the harness](#the-harness)).
 
+Omit `turn` to stop the whole thread. A parent Stop then reaches all its
+attached children, including their follow-ups, even while the parent is
+idle. It also suppresses any outstanding return to that parent. To stop
+just one child, use its thread ID. The other children can finish.
+
+With the current `turn`, Stop reaches active tasks assigned on that turn.
+A delayed Stop for an older turn can still withdraw its requests and stop
+its native subagents. It leaves newer turns, queued messages and steers alone.
+If Lever cannot read which turn is latest, it reports `storage-error`
+and asks only the work it can match to the requested turn to stop.
+
 Request:
 
 ```json
@@ -2345,13 +2372,18 @@ Reply:
 {"reply":"ok"}
 ```
 
-Errors: `no-thread`, `invalid-request`.
+An unknown thread gives `no-thread` and an invalid request gives
+`invalid-request`. If Lever cannot save the task Stop, drop the queue or hold
+waits, it reports `storage-error`. Lever still asks live work to stop using
+the links it knows, retries the failed writes and refuses new messages on
+affected threads until it saves the Stop.
 
 For global stop (from the mark's Stop control or `Super+Escape`),
 `{"op":"stop-all"}` interrupts every thread currently working, waiting on a
 request or Share card, queued to drain, or with pending steers across the
 service, without revoking any active Fulcrum Shares or Allowances, holds every
-thread's waits, working or not, and replies `{"reply":"ok","stopped":[...]}`.
+thread's waits, suppresses outstanding task returns and replies
+`{"reply":"ok","stopped":[...]}` when it saves the Stop.
 
 #### `answer`
 
@@ -2782,7 +2814,7 @@ Lever stores its state in `--state` (mode `0700`, owned by the person):
 - `lever.sqlite` (mode `0600`, SQLite WAL mode with `synchronous = NORMAL`,
   plus `0600` sidecar `-wal`/`-shm` files): Lever's database holding `threads`
   (each with its Model, effort, and mode), `turns`, `task_groups` and `tasks`
-  (linking parent and child turns), `acts`, `requests`,
+  (linking parent and child turns and recording a requested Stop), `acts`, `requests`,
   `notes` (with `raw_json` keeping the JSON of each update shown as a note),
   `subagents`, `subagent_messages`, and `subagent_acts`, the `waits` that
   outlast their turn (each with its hold, its next time, and when it last

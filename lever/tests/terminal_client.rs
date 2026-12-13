@@ -532,6 +532,42 @@ fn a_thread_goes_a_line_at_a_time_and_is_listed_and_resumed() {
 }
 
 #[test]
+fn stop_from_the_terminal_reaches_an_idle_parents_child() {
+    let lab = Lab::with_script(json!({
+        "turns": [{"steps":[{"kind":"text","text":"Private answer"}],"stall":true}]
+    }));
+    let mut review = Running::start(lab.agent(&["Private brief"]));
+    review.wait_for_out("Private answer");
+    let child = only_thread(&lab);
+    let mut db = rusqlite::Connection::open(lab.state().join("lever.sqlite")).unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute_batch(
+        "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES ('parent','Plan','/tmp',1,2);
+         INSERT INTO turns (thread_id,turn_number,message,state,created_at,ended_at)
+           VALUES ('parent',1,'Question','done',1,2);
+         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at)
+           VALUES ('group','parent',1,'key','hash',3);",
+    )
+    .unwrap();
+    tx.execute(
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
+           VALUES ('check','group',0,'opencode','example','/tmp','read-only','working',3,?1,1)",
+        [&child],
+    )
+    .unwrap();
+    tx.commit().unwrap();
+    let stopped = lab.run(&["--stop", "parent"], "");
+    assert_eq!(stopped.status, 0, "{stopped:?}");
+    review.wait_for_err("Stopped.");
+    assert_eq!(review.ended(), 130);
+    wait_for("the saved Stop on the parent", || {
+        let tasks = lab.run(&["tasks", "parent"], "");
+        assert!(!tasks.out.contains("Private"));
+        tasks.out.contains(&child) && tasks.out.contains("stopped")
+    });
+}
+
+#[test]
 fn stop_flag_and_ctrl_c_stop_working_turns_and_a_departing_client_does_not() {
     let lab = Lab::with_script(json!({
         "turns": [

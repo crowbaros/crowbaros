@@ -3,9 +3,12 @@
 //! is dropped, and what works for it is asked to stop.
 
 use super::Service;
-use super::wire::{Broadcast, RequestOutcome, error_outcome, ok_reply};
+use super::journal::PendingStop;
+use super::wire::{Broadcast, RequestOutcome, error_outcome, error_reply, ok_reply, store_failed};
 use crate::log::Log;
 use crowbar_protocol::lever::{ErrorCode, StoppedAll};
+
+const STOP_UNSAVED: &str = "Lever asked the work to stop but could not save the Stop. It will try again.";
 
 impl Service {
     pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
@@ -14,10 +17,23 @@ impl Service {
         for tid in &threads {
             broadcasts.extend(self.stop_thread(tid, None, log));
         }
-        // The global Stop holds every thread's waits, working or not.
-        broadcasts.extend(self.hold_waits_for_stop(None, log));
+        broadcasts.extend(self.save_stop(PendingStop::NewWaits(None), log));
+        broadcasts.extend(self.save_stop(PendingStop::Waits(None), log));
+        broadcasts.extend(self.save_stop(
+            PendingStop::Tasks {
+                thread: None,
+                turn: None,
+                children: Vec::new(),
+            },
+            log,
+        ));
+        let reply = if !self.recorded().stop_pending(None) {
+            StoppedAll { stopped: threads }.into()
+        } else {
+            error_reply(ErrorCode::StorageError, STOP_UNSAVED)
+        };
         RequestOutcome {
-            reply: Some(StoppedAll { stopped: threads }.into()),
+            reply: Some(reply),
             subscribe: None,
             broadcasts,
         }
@@ -29,28 +45,124 @@ impl Service {
         requested_turn: Option<u64>,
         log: &mut Log,
     ) -> RequestOutcome {
-        // Skip SQLite lookup when the thread has live work so Stop succeeds even on DB error.
-        if !self.has_work_to_stop(thread_id) {
+        let mut current = self.recorded().working_turn_number(thread_id);
+        let mut unreadable = false;
+        let known = self.recorded().known_children(thread_id, requested_turn);
+        if current.is_none() && (requested_turn.is_some() || (!self.has_work_to_stop(thread_id) && known.is_empty())) {
             match self.recorded().meta(thread_id) {
                 Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
-                Err(err) => return error_outcome(ErrorCode::StorageError, &err),
-                Ok(Some(_)) => {}
+                Ok(Some(meta)) => current = meta.latest_turn,
+                Err(err) if requested_turn.is_none() => return error_outcome(ErrorCode::StorageError, &err),
+                Err(err) => {
+                    store_failed(log, &err);
+                    unreadable = true;
+                }
             }
         }
-
-        let broadcasts = self.stop_thread(thread_id, requested_turn, log);
+        let scoped = requested_turn.is_some() && requested_turn != current;
+        let mut broadcasts = if scoped {
+            let mut events = self.withdraw_stopped_work(thread_id, requested_turn, false, log);
+            events.extend(self.stop_turn(thread_id, requested_turn, false, log));
+            if !unreadable {
+                return RequestOutcome {
+                    reply: Some(ok_reply()),
+                    subscribe: None,
+                    broadcasts: events,
+                };
+            }
+            events
+        } else {
+            Vec::new()
+        };
+        let (children, read) = match self.recorded().attached_children(thread_id, requested_turn) {
+            Ok(children) => (children, true),
+            Err(err) => {
+                store_failed(log, &err);
+                (known, false)
+            }
+        };
+        broadcasts.extend(self.stop_attached(&children, log));
+        if !scoped {
+            broadcasts.extend(self.stop_thread(thread_id, requested_turn, log));
+        }
+        let children_saved = !children.iter().any(|id| self.recorded().stop_pending(Some(id)));
+        if !scoped || !children.is_empty() {
+            broadcasts.extend(self.save_stop(
+                PendingStop::Tasks {
+                    thread: Some(thread_id.into()),
+                    turn: requested_turn,
+                    children,
+                },
+                log,
+            ));
+        }
+        let reply = if !children_saved || self.recorded().work_stop_pending(thread_id) {
+            error_reply(ErrorCode::StorageError, STOP_UNSAVED)
+        } else if unreadable {
+            error_reply(
+                ErrorCode::StorageError,
+                "Lever could not check the latest turn. It only asked work on the requested turn to stop.",
+            )
+        } else if !read {
+            error_reply(
+                ErrorCode::StorageError,
+                "Lever asked the work it knows about to stop but could not check all attached threads.",
+            )
+        } else {
+            ok_reply()
+        };
         RequestOutcome {
-            reply: Some(ok_reply()),
+            reply: Some(reply),
             subscribe: None,
             broadcasts,
         }
     }
 
-    fn stop_thread(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
-        let mut broadcasts = self.withdraw_stopped_work(thread_id, requested_turn, log);
-        broadcasts.extend(self.drop_queued(thread_id, None, log));
-        broadcasts.extend(self.hold_waits_for_stop(Some(thread_id), log));
-        broadcasts.extend(self.stop_turn(thread_id, requested_turn, log));
+    pub(super) fn stop_attached(&mut self, children: &[String], log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = Vec::new();
+        for child in children {
+            broadcasts.extend(self.stop_thread(child, None, log));
+        }
         broadcasts
+    }
+
+    fn stop_thread(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+        let mut broadcasts = self.withdraw_stopped_work(thread_id, requested_turn, true, log);
+        broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
+        broadcasts.extend(self.drop_stopped_queue(thread_id, log));
+        broadcasts.extend(self.save_stop(PendingStop::NewWaits(Some(thread_id.into())), log));
+        broadcasts.extend(self.save_stop(PendingStop::Waits(Some(thread_id.into())), log));
+        broadcasts
+    }
+
+    pub(super) fn drop_stopped_queue(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        self.save_stop(PendingStop::Queue(thread_id.into()), log)
+    }
+
+    pub(super) fn retry_stops(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut events = Vec::new();
+        for stop in self.record().take_stops() {
+            events.extend(self.save_stop(stop, log));
+        }
+        events
+    }
+
+    fn save_stop(&mut self, stop: PendingStop, log: &mut Log) -> Vec<Broadcast> {
+        let result = match &stop {
+            PendingStop::Queue(thread) => self.drop_queued(thread),
+            PendingStop::Waits(thread) => self.hold_waits_for_stop(thread.as_deref(), log),
+            PendingStop::NewWaits(thread) => self.record().stop_new_waits(thread.as_deref()).map(|()| Vec::new()),
+            PendingStop::Tasks { thread, turn, .. } => {
+                self.record().stop_tasks(thread.as_deref(), *turn).map(|()| Vec::new())
+            }
+        };
+        match result {
+            Ok(events) => events,
+            Err(err) => {
+                store_failed(log, &err);
+                self.record().retry_stop(stop);
+                Vec::new()
+            }
+        }
     }
 }

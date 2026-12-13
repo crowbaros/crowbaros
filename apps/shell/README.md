@@ -531,6 +531,10 @@ historical behavior evidence, not a current Fedora workflow.
   that asked. Both threads still appear in the list. A group still at work
   on an older turn stays visible above the loaded turns. A refusal or a
   deleted child leaves a row with no thread to open.
+  **Stop** is available on the parent while an attached child works or
+  waits for an answer, even between parent turns. It stops the parent and
+  its attached work. Open a child and use **Stop** there to stop just that
+  child. The parent composer stays available while only the child works.
 - The mark covers every thread, from Lever's `activity` and Fulcrum's
   `shares_changed` and `asks`: `Waiting` while any request waits, or while
   Fulcrum holds a thread's ask to act as root (it draws that ask over the

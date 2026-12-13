@@ -636,37 +636,32 @@ impl Service {
 
     /// Drops what waits behind a thread's turn, or all it has waiting, and
     /// tells who watches the thread.
-    pub(super) fn drop_queued(&mut self, thread_id: &str, turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn drop_queued(&mut self, thread_id: &str) -> Result<Vec<Broadcast>, String> {
         self.turns.drain_done(thread_id);
         let mut dropped_images = false;
-        let dropped = self.record().queued_dropped(thread_id, turn);
-        let broadcasts = match dropped {
-            Ok(dropped) => dropped
-                .into_iter()
-                .map(|(turn, q)| {
-                    if self
-                        .turns
-                        .shares_mut()
-                        .take_queued_share(&q.id)
-                        .is_some_and(|share| !share.images.is_empty())
-                    {
-                        dropped_images = true;
-                    }
-                    Broadcast {
-                        thread_id: thread_id.to_string(),
-                        message: queued_event(thread_id, turn, &q),
-                    }
-                })
-                .collect(),
-            Err(err) => {
-                store_failed(log, &err);
-                Vec::new()
-            }
-        };
+        let broadcasts = self
+            .record()
+            .queued_dropped(thread_id, None)?
+            .into_iter()
+            .map(|(turn, q)| {
+                if self
+                    .turns
+                    .shares_mut()
+                    .take_queued_share(&q.id)
+                    .is_some_and(|share| !share.images.is_empty())
+                {
+                    dropped_images = true;
+                }
+                Broadcast {
+                    thread_id: thread_id.to_string(),
+                    message: queued_event(thread_id, turn, &q),
+                }
+            })
+            .collect();
         if dropped_images {
             self.drop_thread_capture_sessions(thread_id);
         }
-        broadcasts
+        Ok(broadcasts)
     }
 
     /// `unqueue`: the person takes back a message that waits.

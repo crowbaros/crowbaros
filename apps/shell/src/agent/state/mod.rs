@@ -447,20 +447,35 @@ impl AgentState {
             || self.subagent_working()
     }
 
-    pub(crate) fn elapsed_time_running(&self) -> bool {
-        self.working()
-            || self
-                .thread_instance
-                .earlier_tasks
-                .iter()
-                .chain(self.turns.iter().flat_map(|turn| &turn.tasks))
-                .any(|task| task.state.is_active())
+    fn active_task(&self) -> bool {
+        self.thread_instance
+            .earlier_tasks
+            .iter()
+            .chain(self.turns.iter().flat_map(|turn| &turn.tasks))
+            .any(|task| task.state.is_active())
     }
 
-    /// Stop is offered while the thread works, or while a request of its
-    /// waits: Stop withdraws it.
+    pub(crate) fn elapsed_time_running(&self) -> bool {
+        self.working() || self.active_task()
+    }
+
+    fn attached_work(&self) -> bool {
+        self.active_task()
+            || self.threads.iter().any(|child| {
+                (child.working || child.waiting)
+                    && child
+                        .parent
+                        .as_ref()
+                        .is_some_and(|parent| Some(parent.thread.as_str()) == self.thread())
+            })
+    }
+
+    pub(crate) fn turn_to_stop(&self) -> Option<u64> {
+        self.current_turn().filter(|_| !self.attached_work())
+    }
+
     pub(crate) fn can_stop(&self) -> bool {
-        self.connected && (self.working() || self.waiting())
+        self.connected && (self.working() || self.waiting() || self.attached_work())
     }
 
     /// The drawer must ask where Models come from before sending anything:

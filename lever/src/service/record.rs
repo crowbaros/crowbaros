@@ -3,7 +3,7 @@
 //! so that each thing recorded is written the same way wherever it happens.
 
 use super::HarnessKey;
-use super::journal::WriteBehindJournal;
+use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::OwnAct;
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
@@ -46,6 +46,29 @@ fn task_event(thread: String, task: TaskSummary) -> Broadcast {
 }
 
 impl<'a> Recorded<'a> {
+    pub(super) fn attached_children(&self, thread: &str, turn: Option<u64>) -> Result<Vec<String>, String> {
+        self.store.attached_children(thread, turn)
+    }
+
+    pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
+        self.turns.known_children(thread, turn)
+    }
+
+    pub(super) fn is_active_child(&self, thread: &str) -> Result<bool, String> {
+        Ok(self
+            .store
+            .task_for_child(thread)?
+            .is_some_and(|(_, t)| t.state.is_active()))
+    }
+
+    pub(super) fn stop_pending(&self, thread: Option<&str>) -> bool {
+        self.journal.stop_pending(thread)
+    }
+
+    pub(super) fn work_stop_pending(&self, thread: &str) -> bool {
+        self.journal.work_stop_pending(thread)
+    }
+
     pub(super) fn task_pending(&self, thread: &str) -> bool {
         self.journal.task_pending(thread)
     }
@@ -455,6 +478,22 @@ impl<'a> Recorder<'a> {
         self.journal.flush(self.store);
     }
 
+    pub(super) fn retry_stop(&mut self, stop: PendingStop) {
+        self.journal.retry_stop(stop);
+    }
+
+    pub(super) fn take_stops(&mut self) -> Vec<PendingStop> {
+        self.journal.take_stops()
+    }
+
+    pub(super) fn stop_new_waits(&mut self, thread: Option<&str>) -> Result<(), String> {
+        self.store.set_waits_stopped(thread, true)
+    }
+
+    pub(super) fn stop_tasks(&mut self, thread: Option<&str>, turn: Option<u64>) -> Result<(), String> {
+        self.store.stop_tasks(thread, turn)
+    }
+
     pub(super) fn finish_tasks(&mut self, buffered: impl Fn(&str) -> bool, log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
         for (thread, turn) in self.journal.take_task_endings() {
@@ -466,7 +505,10 @@ impl<'a> Recorder<'a> {
                 continue;
             }
             match self.store.finish_task(&thread, turn, unix_now()) {
-                Ok(Some((parent, task))) => events.push(task_event(parent, task)),
+                Ok(Some(assignment)) => {
+                    self.turns.remember_parent(&thread, Some(&assignment));
+                    events.push(task_event(assignment.0, assignment.1));
+                }
                 Ok(None) => {}
                 Err(err) => {
                     store_failed(log, &err);
@@ -489,11 +531,17 @@ impl<'a> Recorder<'a> {
         attachments: crate::store::TurnAttachments<'_>,
         now: i64,
     ) -> Result<u64, String> {
+        if new_thread.is_none() {
+            self.turns
+                .remember_parent(thread_id, self.store.task_for_child(thread_id)?.as_ref());
+        }
         self.store
             .begin_turn_with_attachments(thread_id, new_thread, message, mode, attachments, now)
     }
 
     pub(super) fn wait_turn_begun(&mut self, wait: &WaitRecord, message: &str, now: i64) -> Result<u64, String> {
+        self.turns
+            .remember_parent(&wait.thread_id, self.store.task_for_child(&wait.thread_id)?.as_ref());
         self.store.begin_wait_turn(wait, message, now)
     }
 
@@ -679,6 +727,7 @@ impl<'a> Recorder<'a> {
     pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Option<Broadcast>, String> {
         let assignment = self.store.task_for_child(thread_id)?;
         self.store.delete_thread(thread_id, unix_now())?;
+        self.turns.remember_parent(thread_id, None);
         self.turns.forget_subagent_thread(thread_id);
         self.turns.lift_held_stop(thread_id);
         self.turns.drain_done(thread_id);
