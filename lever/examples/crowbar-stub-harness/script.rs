@@ -160,6 +160,8 @@ pub(super) struct Script {
     pub(super) initialize_error: Option<ScriptError>,
     #[serde(default)]
     pub(super) new_session_error: Option<ScriptError>,
+    #[serde(default)]
+    pub(super) new_session_error_until: Option<std::path::PathBuf>,
     /// Waits this long before it answers `session/new`.
     #[serde(default)]
     pub(super) new_session_delay_ms: u64,

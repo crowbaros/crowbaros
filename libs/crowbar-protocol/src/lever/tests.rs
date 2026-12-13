@@ -670,6 +670,22 @@ fn pairs(env: &[(&str, &str)]) -> Vec<(String, String)> {
 }
 
 #[test]
+fn only_a_complete_sign_in_hint_can_name_an_instance() {
+    for id in ["work", "Test_harness-2", "401", "econnrefused", &"a".repeat(64)] {
+        let hint = instance_sign_in_hint(id).unwrap();
+        assert!(is_instance_sign_in_hint(&hint));
+        assert!(!is_instance_sign_in_hint(&format!("{hint} more")));
+        assert!(!is_instance_sign_in_hint(&format!("more {hint}")));
+    }
+    for id in ["", "-work", "two words", "work\nmore", "work`", &"a".repeat(65)] {
+        assert_eq!(instance_sign_in_hint(id), None);
+        let hint =
+            format!("Authentication required. Sign in with `crowbar-agent login --harness {id}`, then try again.");
+        assert!(!is_instance_sign_in_hint(&hint));
+    }
+}
+
+#[test]
 fn model_setup_only_names_commands_the_selected_instance_can_use() {
     let mut work = instance_for_env(HarnessKind::OpenCode, None, &[]);
     let hint = model_setup_hint(Some(&work));

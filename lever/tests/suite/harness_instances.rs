@@ -1891,7 +1891,13 @@ fn antigravity_names_the_instance_to_sign_in_to_when_opening_a_session() {
     let dir = TempDir::new();
     let script = write_script(
         &dir.0,
-        &json!({ "new_session_error": { "code": -32000, "message": "Authentication required" } }),
+        &json!({
+            "new_session_error": {"code": -32000, "message": "Authentication required"},
+            "new_session_error_until": dir.0.join("signed-in"),
+            "modes": true,
+            "mode_values": ["default"],
+            "turns": [{"steps": [{"kind": "text", "text": "Ready."}]}]
+        }),
     );
     let mut lever = start_antigravity_stub(&dir, &script);
     let mut peer = handshake(&lever.person);
@@ -1916,6 +1922,16 @@ fn antigravity_names_the_instance_to_sign_in_to_when_opening_a_session() {
     let work = find_instance(&status, "work");
     assert_eq!(work["state"], "ready");
     assert!(work["signed_in_as"].is_null());
+
+    std::fs::write(dir.0.join("signed-in"), "").unwrap();
+    let (same, turn) = send(&mut peer, Some(thread), "Try again");
+    assert_eq!(same, thread);
+    assert_eq!(turn, 2);
+    assert_eq!(text_of(&turn_events(&mut peer, thread, turn)), "Ready.");
+    let record = resume(&mut peer, thread);
+    assert_eq!(record["turns"][0]["error"], expected);
+    assert_eq!(record["turns"][1]["state"], "done");
+    assert_eq!(stub_prompts(&dir.0.join("stub.log")), ["Try again"]);
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }

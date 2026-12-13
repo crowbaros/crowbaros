@@ -118,6 +118,9 @@ pub(crate) fn calm_turn_error(raw: &str) -> String {
     } else {
         trimmed
     };
+    if crowbar_protocol::lever::is_instance_sign_in_hint(stripped) {
+        return stripped.to_string();
+    }
     let lower = stripped.to_ascii_lowercase();
     if is_network_error(&lower) {
         return "Could not reach the Model right now. Check your connection and try again.".into();

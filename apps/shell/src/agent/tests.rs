@@ -817,6 +817,47 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
 }
 
 #[test]
+fn a_failed_turn_keeps_its_own_sign_in_command_live_and_after_a_move() {
+    use serde_json::json;
+
+    let message = "Authentication required. Sign in with `crowbar-agent login --harness work-2`, then try again.";
+    let turn = json!({"turn":1,"message":"Review this","state":"working"});
+    let mut resumed = json!({"reply":"resumed","thread":"t-1","instance":"work-2","working":true,"turns":[turn]});
+    let mut state = AgentState::new(true);
+    state.apply(parse_agent_event(&resumed).unwrap(), true);
+    let failed = json!({"event":"failed","thread":"t-1","turn":1,"message":message});
+    state.apply(parse_agent_event(&failed).unwrap(), true);
+    assert_eq!(state.turns()[0].state, TurnState::Failed(message.into()));
+
+    resumed["instance"] = json!("another");
+    resumed["working"] = json!(false);
+    resumed["turns"][0]["state"] = json!("failed");
+    resumed["turns"][0]["error"] = json!(message);
+    let mut reopened = AgentState::new(true);
+    reopened.apply(parse_agent_event(&resumed).unwrap(), true);
+    assert_eq!(reopened.turns()[0].state, TurnState::Failed(message.into()));
+}
+
+#[test]
+fn a_sign_in_command_cannot_carry_other_diagnostics_into_the_drawer() {
+    let auth = calm_turn_error("Authentication required");
+    for id in ["", "-work", "work extra", "work\nextra", "work`", "work;extra"] {
+        let text =
+            format!("Authentication required. Sign in with `crowbar-agent login --harness {id}`, then try again.");
+        assert_eq!(calm_turn_error(&text), auth);
+    }
+    let text = "Authentication required. Sign in with `crowbar-agent login --harness work`, then try again.";
+    assert_eq!(calm_turn_error(&format!("{text} Private detail.")), auth);
+    assert_eq!(calm_turn_error(&format!("Internal error: {text}")), text);
+    let named = text.replace("work", "ECONNREFUSED");
+    assert_eq!(calm_turn_error(&named), named);
+    assert_eq!(
+        calm_turn_error(&format!("Connection refused. {text}")),
+        calm_turn_error("Connection refused")
+    );
+}
+
+#[test]
 fn draft_after_send_clears_exact_strips_typed_ahead_and_keeps_edits() {
     assert_eq!(draft_after_send("hello", "hello"), Some(String::new()));
     assert_eq!(

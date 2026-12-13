@@ -12,7 +12,7 @@ use agent_client_protocol_schema::v1::{
 };
 use crowbar_protocol::lever::{
     ANTIGRAVITY_INHERITED_ENV, ANTIGRAVITY_INSTANCE_ID, DEFAULT_ANTIGRAVITY_PROGRAM, HarnessInstanceConfig,
-    HarnessKind, expand_tilde_from,
+    HarnessKind, expand_tilde_from, instance_sign_in_hint,
 };
 use serde_json::Value;
 use sha2::{Digest, Sha256};
@@ -173,11 +173,9 @@ impl AcpDialect for AntigravityDialect {
     fn new_session_error_message(&self, error: AcpError) -> String {
         if error.code == ErrorCode::AuthRequired
             && error.message == "Authentication required"
-            && let Some(id) = self.instance_id.as_deref()
+            && let Some(hint) = self.instance_id.as_deref().and_then(instance_sign_in_hint)
         {
-            return format!(
-                "Authentication required. Sign in with `crowbar-agent login --harness {id}`, then try again."
-            );
+            return hint;
         }
         error.message
     }
