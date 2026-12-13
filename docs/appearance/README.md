@@ -22,6 +22,7 @@ who only wants a new wallpaper can stop there.
 | What an author can distribute and how a palette resolves | [Theme specification](theme-spec.md) |
 | Who owns a change, how clients agree and how to recover | [Architecture and action contracts](architecture.md) |
 | What ships, how it looks and how to review it | [Art direction and quality](design.md) |
+| Palette sources, wallpaper choices, notices and review gaps | [Collection review](collection.md) |
 | What to deliver first and how to tell each milestone is done | [Roadmap](roadmap.md) |
 | What can proceed independently and what each change must prove | [Proposed issues](issues.md) |
 

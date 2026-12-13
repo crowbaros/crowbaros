@@ -40,8 +40,8 @@ asset size, provenance and redistribution terms before inclusion.
 
 Community families are Catppuccin, Tokyo Night, Nord, Gruvbox, Rosé Pine,
 Dracula, One Dark and Solarized. Preserve canonical values, variant names
-and credit. Retain existing IDs such as `catppuccin-mocha` and `gruvbox-dark`
-when grouping variants. Any inferred CrowbarOS roles must be identifiable.
+and credit. Offer one entry per variant with an unambiguous catalog ID.
+Any inferred CrowbarOS roles must be identifiable.
 Give light variants their own surface hierarchy, shadows, focus colors,
 wallpaper and syntax tests. Keep standalone variants usable.
 

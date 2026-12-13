@@ -40,9 +40,9 @@ the same ID takes precedence. A personal entry wins over both.
 [store](src/store/collection.rs) share the [list of originals](collection/originals.txt).
 Each folder in `/usr/share/crowbaros/themes/collection` contains its
 credited manifest and one copy of the art. The seven manifests and 35
-WebPs total 9,103,587 bytes. With the MIT notice in
+WebPs total 9,103,430 bytes. With the MIT notice in
 `/usr/share/licenses/crowbaros/themes.LICENSE` the installed files total
-9,104,666 bytes, before filesystem overhead or compression.
+9,104,509 bytes, before filesystem overhead or compression.
 
 Discovery reads inline palettes and local wallpaper names for those
 system families only. It starts each cycle at the variant's default,

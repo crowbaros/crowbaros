@@ -1,6 +1,6 @@
 # Porcelain
 
-Porcelain 1.0.0 is a standalone [v2 family](../../../../docs/appearance/theme-spec.md).
+Porcelain 1.0.1 is a standalone [v2 family](../../../../docs/appearance/theme-spec.md).
 Daylight is the default and opens on **Sunlit Clay**. A cobalt focus ring
 stands apart from teal actions on warm white surfaces.
 Dark opens on **Inlay**. It pairs blue-black surfaces with ivory text, a pale
@@ -8,6 +8,9 @@ blue focus ring and celadon actions. Both variants reserve leaf green for
 success messages. Each variant has 16 terminal inks.
 Dark lifts both black slots to gray. Daylight uses warm, dark neutrals for
 both white slots.
+
+Daylight uses danger `#9c343b`
+for legible [selected rows and controls](../../../../docs/appearance/collection.md#readability).
 
 ## Artwork and rights
 
@@ -23,8 +26,8 @@ The [manifest](theme.json) credits the family and each work separately.
 | [Steep](wallpapers/steep.webp) | Minimal · A window reflected in tea, seen from above | 75687 | 193,492 |
 | [Inlay](wallpapers/inlay.webp) | Branded · A single line of CrowbarOS Ice (`#49d7e8`) circles a fluted lamp | 25937 | 187,188 |
 
-The five images total **1,332,896 bytes**. With the 2,977-byte manifest, the
-offline payload is **1,335,873 bytes**. This counts file contents before
+The five images total **1,332,896 bytes**. With the 2,942-byte manifest, the
+offline payload is **1,335,838 bytes**. This counts file contents before
 packaging. The renderer and this guide stay with the source. The
 [installed entries](../../README.md#installed-originals) share the art.
 
@@ -87,7 +90,7 @@ group, rounded down to three decimal places.
 
 | Variant | Text | Control edges | Focus on surfaces | Focus on selections | ANSI | Status |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| Daylight | 4.696:1 | 3.173:1 | 10.278:1 | 7.984:1 | 5.022:1 | 5.675:1 |
+| Daylight | 4.696:1 | 3.173:1 | 10.278:1 | 7.984:1 | 5.022:1 | 5.805:1 |
 | Dark | 4.708:1 | 3.143:1 | 10.067:1 | 7.068:1 | 5.548:1 | 7.489:1 |
 
 Static layouts used the 17 shared scenes and the bundled fonts. The dashed

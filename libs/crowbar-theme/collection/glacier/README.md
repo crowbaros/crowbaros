@@ -1,6 +1,6 @@
 # Glacier
 
-Glacier is a standalone [version 2 family](theme.json). Dark opens with
+Glacier 1.0.1 is a standalone [version 2 family](theme.json). Dark opens with
 **Soundings**, an iceberg seen from both sides of the waterline. Daylight
 opens with **First Light**, a low sun reflected in a fjord. Both variants
 offer all five wallpapers. For a solid background, use the variant's
@@ -16,6 +16,9 @@ Each palette uses opaque sRGB colors. In the shared notification study,
 reduced effects use the elevated surface. When blur is unavailable, the
 opaque midpoint is `#112236` in Dark and `#fafdff` in Daylight. Both
 fallbacks give the same result over black and white content.
+
+Daylight uses warning `#874d00` and danger `#a5313f`
+for legible [selected rows and controls](../../../../docs/appearance/collection.md#readability).
 
 ## Art and rights
 
@@ -37,8 +40,8 @@ catch the light on the shelves. It uses no logo or brand master.
 | [Drift](wallpapers/drift.webp) | Minimal · a small angular floe on pale ripples | 640 | 118,442 |
 | [Frostline](wallpapers/frostline.webp) | Branded · a single bright contour across slate shelves | 946 | 409,852 |
 
-The art totals **1,704,608 bytes**. With the 3,055-byte manifest, the offline
-family totals **1,707,663 bytes**. This counts file contents only. The
+The art totals **1,704,608 bytes**. With the 3,015-byte manifest, the offline
+family totals **1,707,623 bytes**. This counts file contents only. The
 authoring script, documentation and tests are separate. The
 [installed entries](../../README.md#installed-originals) share the art.
 
@@ -93,7 +96,7 @@ or export restrictions. These are the lowest measured ratios in each group.
 | Muted text on a selected row | 6.132:1 | 5.478:1 |
 | Focus outline on a selected row | 7.941:1 | 7.996:1 |
 | Control edges and indicators | 3.162:1 | 3.194:1 |
-| Status text | 7.168:1 | 5.439:1 |
+| Status text | 7.168:1 | 5.811:1 |
 | All 16 ANSI colors on the terminal | 5.304:1 | 4.783:1 |
 
 Static studies covered all 17 review scenes in both variants, all five

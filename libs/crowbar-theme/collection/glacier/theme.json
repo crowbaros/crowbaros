@@ -2,10 +2,10 @@
   "schema_version": 2,
   "id": "glacier",
   "name": "Glacier",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "author": "CrowbarOS contributors",
   "license": "MIT",
-  "credits": "Original Glacier palettes and artwork, copyright 2026 CrowbarOS contributors.",
+  "credits": "Original Glacier palettes and artwork",
   "default_variant": "dark",
   "variants": {
     "dark": {
@@ -45,8 +45,8 @@
         "accent": "#005f95",
         "on_accent": "#f4fcff",
         "focus": "#013774",
-        "danger": "#af3443",
-        "warning": "#8d5000",
+        "danger": "#a5313f",
+        "warning": "#874d00",
         "success": "#006a50",
         "ansi": [
           "#1d3449", "#a8344b", "#126046", "#865100",

@@ -22,7 +22,7 @@ fn glacier_resolves_offline_with_a_distinct_starting_image_in_each_tone() {
     assert_eq!(report.schema_version, 2);
     assert_eq!(report.id, "glacier");
     assert_eq!(family.name, "Glacier");
-    assert_eq!(report.version.as_deref(), Some("1.0.0"));
+    assert_eq!(report.version.as_deref(), Some("1.0.1"));
     assert_eq!(report.default_variant, "dark");
     assert_eq!(report.variants, ["dark", "daylight"]);
     assert!(report.extends.is_none());
