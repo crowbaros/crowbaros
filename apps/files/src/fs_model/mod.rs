@@ -25,8 +25,8 @@ pub(crate) use paths::{
     breadcrumbs, display_path, expand_path, home_dir, miller_ancestors, normalize_path, picker_path, rename_stem_end,
 };
 pub(crate) use preview::{
-    ImageFingerprint, ImageProbeOutcome, ImageSizes, THUMBNAIL_BUDGET_PIXELS, fits_preview, images_to_release,
-    probe_image_with_fingerprint, read_text_preview, thumbnail_choices,
+    ImageFingerprint, ImageProbeOutcome, ImageSizes, THUMBNAIL_BUDGET_PIXELS, fits_preview, image_fingerprint,
+    images_to_release, probe_image_with_fingerprint, read_text_preview, thumbnail_choices,
 };
 pub(crate) use trash::{move_to_trash, move_to_trash_in, read_trash, restore_from_trash, restore_from_trash_in};
 

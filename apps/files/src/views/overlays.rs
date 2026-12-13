@@ -713,6 +713,8 @@ fn render_help(p: UiPalette, cx: &mut Context<FilesApp>) -> Stateful<Div> {
         ("Ctrl+P", "Pin or unpin folder"),
         ("Ctrl+H", "Show or hide dotfiles"),
         ("Ctrl+I", "Toggle inspector pane"),
+        ("Ctrl+Shift+W", "Pin selected picture as wallpaper"),
+        ("Ctrl+Alt+W", "Follow theme wallpaper"),
         ("Ctrl+Alt+N / Tab", "Split pane / Switch pane"),
         ("Alt+Enter", "Context menu"),
         ("Ctrl+Shift+T / Ctrl+Q", "Open terminal / Quit"),

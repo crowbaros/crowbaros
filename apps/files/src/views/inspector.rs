@@ -5,7 +5,7 @@ use crate::{FilesApp, assets::icon, fs_model};
 use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_LABEL, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{Context, Div, FontWeight, ObjectFit, div, img, prelude::*, px, rgb};
 
-pub(crate) fn render_inspector(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
+pub(crate) fn render_inspector(app: &FilesApp, window: &gpui::Window, p: UiPalette, cx: &mut Context<FilesApp>) -> Div {
     let ctrl = &app.controller;
     let selected = ctrl.pane().selected_entry().cloned();
     let in_trash = ctrl.pane().location.is_trash();
@@ -147,6 +147,47 @@ pub(crate) fn render_inspector(app: &FilesApp, p: UiPalette, cx: &mut Context<Fi
     if app.picker.is_some() {
         return panel.child(preview_stage).child(details);
     }
+    if !in_trash && entry.is_previewable_image() {
+        let action = |id: &'static str, label: &'static str, follow| {
+            let job = ctrl.wallpaper_job(app.wallpaper, follow, false);
+            crowbar_ui::button(
+                id,
+                None,
+                label,
+                p,
+                window,
+                crowbar_ui::ButtonVariant::Secondary,
+                job.is_some(),
+            )
+            .h(px(32.))
+            .w_full()
+            .when_some(job, |button, shown| {
+                button.on_click(cx.listener(move |this, _, _, cx| {
+                    let current = this
+                        .controller
+                        .wallpaper_job(this.wallpaper, follow, this.picker.is_some());
+                    if current.as_ref() == Some(&shown) {
+                        this.change_wallpaper(follow, cx);
+                    }
+                }))
+            })
+        };
+        details = details.child(
+            div()
+                .mt(px(8.))
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .text_size(px(TEXT_SUPPORTING))
+                .text_color(rgb(p.muted))
+                .child(crowbar_ui::wallpaper_label(app.wallpaper))
+                .child(action("pin-wallpaper", "Pin as wallpaper", false))
+                .when(
+                    app.wallpaper.is_some_and(crowbar_theme::wallpaper::Status::pinned),
+                    |d| d.child(action("follow-wallpaper", "Follow theme wallpaper", true)),
+                ),
+        );
+    }
     let cta_label = if in_trash {
         "Restore"
     } else if entry.is_dir {
@@ -156,28 +197,38 @@ pub(crate) fn render_inspector(app: &FilesApp, p: UiPalette, cx: &mut Context<Fi
     };
     let entry_cta = entry.clone();
 
-    panel = panel.child(preview_stage).child(details).child(
-        div().p(px(16.)).flex_shrink_0().child(
+    panel = panel
+        .child(preview_stage)
+        .child(
             div()
-                .id("inspector-cta")
-                .h(px(36.))
-                .px(px(14.))
-                .rounded(px(4.))
-                .bg(rgb(p.accent))
-                .text_color(rgb(p.on_accent))
-                .flex()
-                .items_center()
-                .justify_between()
-                .cursor_pointer()
-                .hover(|s| s.opacity(0.88))
-                .text_size(px(TEXT_LABEL))
-                .font_weight(FontWeight::SEMIBOLD)
-                .child(cta_label)
-                .child(icon("open-external", p.on_accent, 14.))
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    this.open_entry(entry_cta.clone(), w, cx);
-                })),
-        ),
-    );
+                .id("inspector-details")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .child(details),
+        )
+        .child(
+            div().p(px(16.)).flex_shrink_0().child(
+                div()
+                    .id("inspector-cta")
+                    .h(px(36.))
+                    .px(px(14.))
+                    .rounded(px(4.))
+                    .bg(rgb(p.accent))
+                    .text_color(rgb(p.on_accent))
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.88))
+                    .text_size(px(TEXT_LABEL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(cta_label)
+                    .child(icon("open-external", p.on_accent, 14.))
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        this.open_entry(entry_cta.clone(), w, cx);
+                    })),
+            ),
+        );
     panel
 }

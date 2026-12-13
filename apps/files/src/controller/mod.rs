@@ -8,6 +8,7 @@
 mod jobs;
 #[cfg(test)]
 mod tests;
+mod wallpaper;
 
 pub(crate) use jobs::*;
 

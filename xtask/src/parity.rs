@@ -542,16 +542,26 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
-        surface: "Viewer wallpaper",
-        actions: &[],
-        required_calls: &[(
-            "apps/viewer/src/wallpaper.rs",
-            &[
-                "crowbar_actions::appearance::load_wallpaper_for_edit",
-                "crowbar_actions::appearance::set_personal_wallpaper",
-                "crowbar_actions::appearance::follow_theme_wallpaper",
-            ],
-        )],
+        surface: "Personal wallpaper",
+        actions: &["WallpaperPin", "WallpaperFollow"],
+        required_calls: &[
+            (
+                "apps/files/src/controller/wallpaper.rs",
+                &[
+                    "crowbar_actions::appearance::load_wallpaper_for_edit",
+                    "crowbar_actions::appearance::set_personal_wallpaper",
+                    "crowbar_actions::appearance::follow_theme_wallpaper",
+                ],
+            ),
+            (
+                "apps/viewer/src/wallpaper.rs",
+                &[
+                    "crowbar_actions::appearance::load_wallpaper_for_edit",
+                    "crowbar_actions::appearance::set_personal_wallpaper",
+                    "crowbar_actions::appearance::follow_theme_wallpaper",
+                ],
+            ),
+        ],
         forbidden_writes: &[],
         forbidden_files: &[],
         only_options: &[],

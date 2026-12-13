@@ -319,6 +319,10 @@ impl ImageProbeCache {
         }
     }
 
+    pub(crate) fn verified_fingerprint(&self, path: &Path) -> Option<ImageFingerprint> {
+        self.is_verified(path).then(|| self.sizes.fingerprint(path)).flatten()
+    }
+
     /// Whether `path` has been stat-verified in the current wanted/generation epoch.
     pub(crate) fn is_verified(&self, path: &Path) -> bool {
         self.verified.contains(path)

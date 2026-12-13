@@ -2,10 +2,10 @@
 
 use crate::{
     CancelArchive, CancelOverlay, ChooseTar, ChooseZip, CompressItem, CopyItem, CutItem, DeletePermanent,
-    DuplicateItem, ExtendDown, ExtendUp, ExtractItem, FocusPath, FocusSearch, GoBack, GoForward, GoUp, MoveDown,
-    MoveLeft, MoveRight, MoveUp, NewFolder, OpenContextMenu, OpenSelected, OpenTerminal, PasteItem, QuickPreview, Quit,
-    Refresh, RenameItem, SelectFirst, SelectLast, SwitchPane, ToggleHelp, ToggleHidden, ToggleInspector, TogglePin,
-    ToggleSplit, TrashItem, ViewColumns, ViewGrid, ViewList,
+    DuplicateItem, ExtendDown, ExtendUp, ExtractItem, FocusPath, FocusSearch, FollowThemeWallpaper, GoBack, GoForward,
+    GoUp, MoveDown, MoveLeft, MoveRight, MoveUp, NewFolder, OpenContextMenu, OpenSelected, OpenTerminal, PasteItem,
+    PinWallpaper, QuickPreview, Quit, Refresh, RenameItem, SelectFirst, SelectLast, SwitchPane, ToggleHelp,
+    ToggleHidden, ToggleInspector, TogglePin, ToggleSplit, TrashItem, ViewColumns, ViewGrid, ViewList,
     cache::PaneLoadQueue,
     controller::{
         self, FilesController, OpenEntryAction, PaneLoadJob, PaneLoadResult, PromptSubmitAction, QuickPreviewJob,
@@ -46,6 +46,7 @@ pub(crate) struct FilesApp {
     focus: FocusHandle,
     pub(crate) window_controls_focus: WindowControlFocus,
     active_theme: ActiveTheme,
+    pub(crate) wallpaper: Option<crowbar_theme::wallpaper::Status>,
     pub(crate) controller: FilesController,
     pub(crate) pane_scrolls: Vec<ScrollHandle>,
     pub(crate) prompt_input: Entity<TextInput>,
@@ -85,6 +86,10 @@ impl FilesApp {
             cx.notify();
         });
 
+        let wallpaper = crowbar_ui::watch_user_wallpaper(cx, |this, source, cx| {
+            this.wallpaper = source;
+            cx.notify();
+        });
         let palette = UiPalette::from_active(&active_theme);
         let prompt_input = cx.new(|cx| {
             let mut input = TextInput::new("", 4096, cx)
@@ -111,6 +116,7 @@ impl FilesApp {
             focus,
             window_controls_focus: WindowControlFocus::new(cx),
             active_theme,
+            wallpaper,
             controller,
             pane_scrolls: vec![ScrollHandle::new()],
             prompt_input,
@@ -772,6 +778,54 @@ impl FilesApp {
         cx.notify();
     }
 
+    pub(crate) fn change_wallpaper(&mut self, follow: bool, cx: &mut Context<Self>) {
+        let Some(job) = self
+            .controller
+            .wallpaper_job(self.wallpaper, follow, self.picker.is_some())
+        else {
+            if self.picker.is_none() && self.controller.active_operation.is_none() && !follow {
+                if !self.controller.saved.show_inspector
+                    && !self.controller.pane().location.is_trash()
+                    && self
+                        .controller
+                        .pane()
+                        .single_selection()
+                        .is_some_and(Entry::is_previewable_image)
+                {
+                    self.toggle_inspector(cx);
+                    self.controller.status = Some("Check the preview, then choose Pin as wallpaper.".into());
+                } else {
+                    self.controller.error =
+                        Some("Choose one still picture outside Trash and wait for its preview.".into());
+                }
+                cx.notify();
+            }
+            return;
+        };
+        self.controller.clear_notices();
+        self.controller.active_operation = Some(if follow {
+            "Following theme wallpaper…"
+        } else {
+            "Pinning picture…"
+        });
+        self.run_bg(
+            move || job.run(),
+            |this, result, cx| {
+                this.controller.active_operation = None;
+                match result {
+                    Ok(Ok(message)) => this.controller.status = Some(message.into()),
+                    Ok(Err(message)) => this.controller.error = Some(message),
+                    Err(_) => this.controller.error = Some("Could not change the wallpaper.".into()),
+                }
+                if !this.maybe_finish_deferred_quit(cx) {
+                    cx.notify();
+                }
+            },
+            cx,
+        );
+        cx.notify();
+    }
+
     pub(crate) fn toggle_inspector(&mut self, cx: &mut Context<Self>) {
         let snapshot = self.controller.toggle_inspector();
         self.enqueue_save(snapshot, cx);
@@ -1294,6 +1348,8 @@ impl FilesApp {
             }))
             .on_action(cx.listener(Self::on_new_folder))
             .on_action(cx.listener(|this, _: &TogglePin, _, cx| this.toggle_pin_current(None, cx)))
+            .on_action(cx.listener(|this, _: &PinWallpaper, _, cx| this.change_wallpaper(false, cx)))
+            .on_action(cx.listener(|this, _: &FollowThemeWallpaper, _, cx| this.change_wallpaper(true, cx)))
             .on_action(cx.listener(|this, _: &ToggleHidden, _, cx| this.toggle_hidden(cx)))
             .on_action(cx.listener(|this, _: &ToggleInspector, _, cx| this.toggle_inspector(cx)))
             .on_action(cx.listener(|this, _: &ToggleSplit, _, cx| this.toggle_split(cx)))

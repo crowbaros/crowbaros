@@ -207,6 +207,11 @@ impl Pane {
         self.selected.and_then(|i| self.entries.get(i))
     }
 
+    pub(crate) fn single_selection(&self) -> Option<&Entry> {
+        let entry = self.selected_entry()?;
+        (self.marked.is_empty() || (self.marked.len() == 1 && self.marked.contains(&entry.path))).then_some(entry)
+    }
+
     pub(crate) fn selected_entries(&self) -> Vec<&Entry> {
         self.entries
             .iter()

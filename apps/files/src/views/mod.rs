@@ -43,7 +43,7 @@ impl Render for FilesApp {
                             .when_some(footer_notice, gpui::ParentElement::child),
                     )
                     .when(self.controller.saved.show_inspector, |d| {
-                        d.child(inspector::render_inspector(self, p, cx))
+                        d.child(inspector::render_inspector(self, window, p, cx))
                     }),
             )
             .when_some(self.picker.as_ref(), |d, spec| {

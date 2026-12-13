@@ -1684,6 +1684,7 @@ name = "crowbaros-files"
 version = "0.1.0"
 dependencies = [
  "chrono",
+ "crowbar-actions",
  "crowbar-fs",
  "crowbar-protocol",
  "crowbar-theme",
