@@ -118,10 +118,10 @@ explicitly still selects its embedded palette.
 A personal picture or an image with an unverified origin stays pinned
 over the theme's own background. The active record keeps its selected
 filename alongside the pinned pixels. [Follow theme wallpaper](../crowbar-actions/README.md#personal-pictures)
-uses that name to restore the theme's picture. A personal bundle must
-supply each picture it lists, even when a shipped picture has the same
-filename. For a built-in wallpaper, Follow checks the asset the shell
-draws. A missing or damaged picture leaves the pin intact. Saving a pin
+uses that name to restore the theme's picture. For Follow, a personal
+bundle must supply its own picture, even when a shipped picture has the
+same filename. An explicit selection can use the v1 mapping to shipped
+artwork. For a built-in wallpaper, Follow checks the asset the shell draws. A missing or damaged picture leaves the pin intact. Saving a pin
 requires no reference to the original photo's path.
 
 The [remembered backgrounds](src/store/revisions/remembered.rs) in each

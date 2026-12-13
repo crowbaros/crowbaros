@@ -32,7 +32,7 @@ impl ThemeStore {
 
     /// Resolve a background filename for `theme` to an existing file on disk, if available.
     ///
-    /// Personal bundles use only their own files. Installed designs and embedded presets search in order:
+    /// Search order:
     /// 1. `theme.root_dir/backgrounds/<bg>` or the installed family's shared `wallpapers/<bg>`
     /// 2. `<system_dir>/<theme.id>/backgrounds/<bg>`
     /// 3. `/usr/share/crowbaros/themes/<theme.id>/backgrounds/<bg>`
@@ -62,9 +62,6 @@ impl ThemeStore {
             }
         }
 
-        if !theme.builtin {
-            return None;
-        }
         let sys_candidate = self.system_dir.join(&theme.id).join("backgrounds").join(filename);
         if sys_candidate.is_file() {
             return Some(sys_candidate);

@@ -46,9 +46,10 @@ When a design leaves the desktop, the record [remembers](../../libs/crowbar-them
 its background by filename and design digest. It holds the 128 most
 recent other designs independently of history retention. A returning
 design can use that file if it still lists it. Follow theme wallpaper
-checks the pinned picture and saved design before publication. A personal
-bundle must supply the picture it lists. A built-in wallpaper must
-decode from the same asset the shell draws. Missing or damaged artwork
+checks the pinned picture and saved design before publication. Follow
+requires the personal bundle's own file. Explicit choices can still use
+the v1 mapping to built-in assets. A built-in wallpaper must decode
+from the same asset the shell draws. Missing or damaged artwork
 leaves the pin in place.
 
 ## Wallpaper on each display

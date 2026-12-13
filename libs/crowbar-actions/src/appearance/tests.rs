@@ -646,6 +646,29 @@ fn follow_preserves_the_pin_until_the_shell_asset_can_be_decoded() {
 }
 
 #[test]
+fn direct_v1_choices_can_use_shipped_art_but_follow_requires_a_verified_personal_file() {
+    let fx = Fixture::new("v1-shipped-art");
+    let mut design = Theme::Dark.builtin();
+    design.id = "harbor".into();
+    design.name = "Harbor".into();
+    design.backgrounds = vec!["nightwatch.png".into()];
+    let folder = fx.paths.theme_store().user_themes_dir().join(&design.id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("theme.json"), serde_json::to_vec(&design).unwrap()).unwrap();
+    let saved = apply_theme_result(&fx.paths, &design.id, None).unwrap();
+    assert!(saved.appearance.personal_theme);
+    assert_eq!(saved.appearance.selected_background.as_deref(), Some("nightwatch.png"));
+    let pixels = wallpaper_pixels(&fx).unwrap();
+    set_personal_wallpaper(&fx.paths, &saved.revision, 1, 1, &[45; 4]).unwrap();
+    let pinned = revision(&fx);
+    assert!(follow_theme_wallpaper(&fx.paths, &pinned).is_err());
+    assert_eq!(revision(&fx), pinned);
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [45; 4]);
+    set_background(&fx.paths, "nightwatch.png").unwrap();
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), pixels);
+}
+
+#[test]
 fn follow_never_substitutes_a_shipped_file_for_missing_personal_artwork() {
     let fx = Fixture::new("personal-filename-collision");
     let source = fx.root.join("nightwatch.png");

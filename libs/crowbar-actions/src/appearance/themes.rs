@@ -136,7 +136,21 @@ pub fn follow_theme_wallpaper(
         return follow_builtin();
     };
     let name = name.to_owned();
-    PreparedTheme::prepare(&store, expected.clone(), theme, Some(&name), Selection::Wallpaper)?.commit(paths)
+    let prepared = PreparedTheme::prepare(&store, expected.clone(), theme, Some(&name), Selection::Wallpaper)?;
+    if !prepared.theme.builtin
+        && !prepared
+            .theme
+            .root_dir
+            .as_ref()
+            .zip(prepared.background.as_ref())
+            .is_some_and(|(root, picture)| picture.source.starts_with(root))
+    {
+        return Err(ActionError::invalid_input(
+            "The personal theme's own picture is missing. Restore it or choose a wallpaper explicitly.",
+        )
+        .into());
+    }
+    prepared.commit(paths)
 }
 
 /// Advance to the next background and report the exact revision committed by this write.
