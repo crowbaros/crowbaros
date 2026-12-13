@@ -214,18 +214,23 @@ impl ThemeSwitcher {
         };
         let name = theme.name.clone();
         let id = theme.id.clone();
-        let selected = self.browser.index() == Some(index);
+        let preview = self.displayed(cx).is_some_and(|live| live.choice.index == index);
+        let selected = preview || m.trial_sequence.is_none() && self.browser.active == Some(index);
         let source = if hint.is_some_and(|h| h.personal_theme) {
             "Personal"
         } else {
             "Installed"
         };
-        let status = if self.live.as_ref().is_some_and(|live| live.choice.index == index) {
+        let status = if preview {
             "Preview"
         } else if Some(index) == self.browser.active {
             "Saved"
-        } else if selected {
-            "Selected"
+        } else if self
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.choice.index == index)
+        {
+            "Loading…"
         } else {
             source
         };
@@ -250,7 +255,13 @@ impl ThemeSwitcher {
 
     fn picture_card(&mut self, index: usize, name: String, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let m = self.model.read(cx);
-        let selected = self.browser.background(index) == Some(&name);
+        let selected = if let Some(live) = self.displayed(cx) {
+            live.choice.index == index && live.owner.info().background.as_ref() == Some(&name)
+        } else {
+            m.trial_sequence.is_none()
+                && self.browser.active == Some(index)
+                && self.browser.saved_picture.as_ref() == Some(&name)
+        };
         let title = Wallpaper::ALL
             .iter()
             .find(|p| p.background_filename() == name)

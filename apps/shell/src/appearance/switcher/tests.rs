@@ -52,6 +52,8 @@ fn background_shortcut_focuses_the_saved_picture_or_the_pinned_choice(cx: &mut T
         current.saved.catalog.active_in_catalog = true;
         current.saved.catalog.themes = vec![crowbar_theme::builtin::nullkeel_dark()];
         current.saved.catalog.active.background = Some("nightwatch.png".into());
+        current.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
+        current.saved.catalog.shipped_backgrounds = vec!["nightwatch.png".into()];
         current.saved.wallpaper = pin.map(|origin| crowbar_theme::wallpaper::Info {
             revision: "ab".repeat(16),
             width: 3,
@@ -135,5 +137,42 @@ fn recovery_switcher_only_offers_backgrounds_for_a_verified_design(cx: &mut Test
                 .unwrap();
         });
         cx.update(|cx| toggle(model.clone(), cx));
+    }
+}
+
+#[gpui::test]
+fn neither_focus_nor_a_matching_filename_marks_an_unverified_selection(cx: &mut TestAppContext) {
+    for (verified, pixels) in [(false, false), (true, false), (true, true)] {
+        let model = test_model(LauncherClient::default(), cx);
+        let mut current = theme_catalog::fallback(false, None);
+        current.saved.catalog.active_in_catalog = verified;
+        current.saved.catalog.themes = vec![crowbar_theme::builtin::nullkeel_dark()];
+        current.saved.catalog.active.background = Some("signal-feather.png".into());
+        current.saved.catalog.shipped_backgrounds.clear();
+        if pixels {
+            current.saved.catalog.active.background_revision = Some("cc".repeat(16));
+            current.saved.wallpaper = Some(crowbar_theme::wallpaper::Info {
+                revision: "ab".repeat(16),
+                width: 1,
+                height: 1,
+                origin: crowbar_theme::wallpaper::Origin::Bundled,
+            });
+        }
+        cx.update(|cx| {
+            crate::apply_appearance(&model, current, cx);
+            toggle(model.clone(), cx);
+        });
+        cx.run_until_parked();
+        let handle = model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+        let mut window = gpui::VisualTestContext::from_window(*handle, cx);
+        let report = crowbar_ui::assert_window_tree(&mut window);
+        let selected = report
+            .controls
+            .iter()
+            .filter(|c| c.role == gpui::Role::RadioButton && c.toggled == Some(gpui::Toggled::True))
+            .collect::<Vec<_>>();
+        assert_eq!(selected.len(), usize::from(verified), "{selected:?}");
+        assert!(selected.iter().all(|c| c.name.starts_with("Theme:")));
+        cx.update(|cx| toggle(model, cx));
     }
 }

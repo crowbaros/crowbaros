@@ -51,7 +51,13 @@ impl Browser {
         let saved_name = catalog
             .filter(|_| model.trial_sequence.is_none())
             .map(|c| c.active.theme_name.clone());
-        let saved_picture = catalog.and_then(|c| c.active.background.clone());
+        let saved_picture = catalog.and_then(|c| {
+            model
+                .preferences
+                .identity(&c.active, model.wallpaper_info.as_ref(), &c.shipped_backgrounds)
+                .selected_background()
+                .map(str::to_owned)
+        });
         let active = catalog
             .filter(|c| c.active_in_catalog && model.trial_sequence.is_none())
             .and_then(|_| themes.iter().position(|t| t.id == saved_id));
