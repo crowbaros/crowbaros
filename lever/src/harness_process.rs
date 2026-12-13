@@ -423,18 +423,25 @@ mod tests {
         struct ObservedPipe<'a> {
             pipe: UnixStream,
             said: &'a Mutex<Said>,
+            polled: std::cell::Cell<bool>,
         }
 
         impl AsRawFd for ObservedPipe<'_> {
             fn as_raw_fd(&self) -> RawFd {
+                assert!(self.said.try_lock().is_ok());
+                self.polled.set(true);
                 self.pipe.as_raw_fd()
             }
         }
 
         impl Read for ObservedPipe<'_> {
             fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-                let n = self.pipe.read(buf)?;
+                let n = self.pipe.read(&mut buf[..4])?;
                 if n > 0 {
+                    assert!(
+                        self.polled.replace(false),
+                        "the reader must poll unlocked between chunks"
+                    );
                     assert!(
                         matches!(self.said.try_lock(), Err(std::sync::TryLockError::WouldBlock)),
                         "the collector can miss bytes already taken from the pipe"
@@ -452,7 +459,12 @@ mod tests {
         };
         writer.write_all(b"last message").unwrap();
         drop(writer);
-        read_stderr(ObservedPipe { pipe, said: &tail.said }, &tail.said);
+        let reader = ObservedPipe {
+            pipe,
+            said: &tail.said,
+            polled: std::cell::Cell::new(false),
+        };
+        read_stderr(reader, &tail.said);
         let saved = tail.collect().unwrap();
         assert_eq!(saved.bytes, 12);
         assert_eq!(saved.tail, "last message");
