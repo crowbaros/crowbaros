@@ -143,6 +143,7 @@
   "esp_mib": 64,
   "root_gib": 10,
   "disk_gib": 12,
+  "persistent_disk_gib": 32,
   "memory_mib": 4096,
   "vcpus": 4,
   "ssh_port": 22240,

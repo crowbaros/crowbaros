@@ -8,7 +8,8 @@ scripts, RPM recipes, and session hooks are no longer active entry points.
 
 | Environment | Current capability | State directory |
 | --- | --- | --- |
-| [Base](../../base/README.md) | The one Void build path and disk image, with the desktop on it; `base/void_base.py boot --window` shows it | `.lab/base/` |
+| [Clean Base VM](../../base/README.md#choose-a-clean-or-persistent-vm) | `base/void_base.py boot --clean --window` starts fresh from the latest build. Plain `boot` is clean too. | `.lab/base/` |
+| [Persistent Base VM](../../base/README.md#choose-a-clean-or-persistent-vm) | `base/void_base.py boot --persistent --window` keeps the same disk and firmware across shutdowns and rebuilds. | `.local/vms/base/` |
 | [Compositor check](../../lab/void/README.md#the-compositor-check) | A copy of Base's image per run, booted under UEFI; Fulcrum on a TTY with protocol, socket, input, idle, and hotplug checks | `.lab/void-compositor-checks/<run>/` |
 | [Desktop check](../../lab/void/README.md#the-desktop-check) | A copy of Base's image per run, booted under UEFI; all Base boot checks plus launch/focus/workspaces, Save/Undo, restart/reboot, and identity checks | `.lab/void-desktop-checks/<run>/` |
 
@@ -16,12 +17,16 @@ The [desktop acceptance record](void-desktop-smoke-2026-11-15.md) covers the
 integrated desktop services and saved appearance as they were on that date.
 Today three accounts run the desktop, and every app runs as the person.
 
-From the repository root, inspect Base's commands or an already-running Base
-guest without rebuilding its disk:
+Use a [personal build](../../base/README.md#the-persons-account) for the first
+persistent boot if you plan to sign in to harnesses. The lab password is public.
+From the repository root, inspect a running Base guest, reach Lever as the
+person, and shut down before switching modes.
 
 ```sh
 base/void_base.py --help
 base/void_base.py ssh cat /etc/os-release
+base/void_base.py ssh --person crowbar-agent harnesses
+base/void_base.py stop
 ```
 
 To run the desktop check (including all Base boot checks) or the compositor
@@ -36,8 +41,8 @@ Both build Base's image with `base/void_base.py build --lab-account`, which
 keeps its Void roots and Cargo target in `.lab/base/` as a cache. Each run
 then boots its own grown copy of the image under UEFI, with its own firmware
 variables, SSH port, and Unix VNC and QMP sockets, retains logs and
-screenshots, and powers off its guest. Neither touches Base's own disk
-(`.lab/base/disk.raw`) or previous runs. Do not run checks or builds
+screenshots, and powers off its guest. Neither touches Base's clean or
+persistent guest disks or previous runs. Do not run checks or builds
 concurrently: they share Base's build directory, `.lab/base/`, and both checks
 overwrite `.lab/base/base.raw` with the lab account, so run
 `base/void_base.py build` again before writing `.lab/base/base.raw` to a real
