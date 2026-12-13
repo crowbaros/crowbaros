@@ -6,7 +6,7 @@ use super::Service;
 use super::journal::PendingStop;
 use super::wire::{Broadcast, RequestOutcome, error_outcome, error_reply, ok_reply, store_failed};
 use crate::log::Log;
-use crowbar_protocol::lever::{ErrorCode, StoppedAll};
+use crowbar_protocol::lever::{ErrorCode, StoppedAll, TaskChild};
 
 const STOP_UNSAVED: &str = "Lever asked the work to stop but could not save the Stop. It will try again.";
 
@@ -33,6 +33,22 @@ impl Service {
             StoppedAll { stopped: threads }.into()
         } else {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
+        };
+        RequestOutcome {
+            reply: Some(reply),
+            subscribe: None,
+            broadcasts,
+        }
+    }
+
+    pub(super) fn cancel_review(&mut self, child: TaskChild, log: &mut Log) -> RequestOutcome {
+        let mut broadcasts = self.save_stop(PendingStop::Review(child.clone()), log);
+        broadcasts.extend(self.withdraw_stopped_work(&child.thread, Some(child.turn), false, log));
+        broadcasts.extend(self.stop_turn(&child.thread, Some(child.turn), false, log));
+        let reply = if self.recorded().work_stop_pending(&child.thread) {
+            error_reply(ErrorCode::StorageError, STOP_UNSAVED)
+        } else {
+            ok_reply()
         };
         RequestOutcome {
             reply: Some(reply),
@@ -164,6 +180,7 @@ impl Service {
 
     fn save_stop(&mut self, stop: PendingStop, log: &mut Log) -> Vec<Broadcast> {
         let result = match &stop {
+            PendingStop::Review(child) => self.record().cancel_task(child).map(|()| Vec::new()),
             PendingStop::Queue(thread) => self.drop_queued(thread),
             PendingStop::Waits(thread) => self.hold_waits_for_stop(thread.as_deref(), log),
             PendingStop::NewWaits(thread) => self.record().stop_new_waits(thread.as_deref()).map(|()| Vec::new()),

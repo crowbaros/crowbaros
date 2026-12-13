@@ -1,4 +1,4 @@
-use super::super::decode::SendRequest;
+use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
 use crowbar_protocol::lever::{ErrorCode, ProjectDelegation, ReviewRequest};
@@ -16,6 +16,7 @@ pub(in super::super) struct ReviewFolders {
 
 pub(in super::super) enum ProjectCheck {
     Assign {
+        caller: Option<Box<ReviewCaller>>,
         request: Box<ReviewRequest>,
         folders: ReviewFolders,
     },
@@ -31,6 +32,7 @@ pub(in super::super) enum ProjectCheck {
         folders: ReviewFolders,
     },
     Review {
+        caller: Option<Box<ReviewCaller>>,
         thread: String,
         instance: Option<String>,
         cwd: String,

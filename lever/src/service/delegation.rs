@@ -1,4 +1,5 @@
 use super::Service;
+use super::decode::ReviewCaller;
 use super::instances::{ProjectCheck, ReviewFolders};
 use super::wire::{RequestOutcome, error_outcome};
 use crate::factory;
@@ -47,7 +48,12 @@ pub(super) fn check_review_change(
 }
 
 impl Service {
-    pub(super) fn handle_review(&mut self, peer: u64, request: ReviewRequest) -> RequestOutcome {
+    pub(super) fn handle_review(
+        &mut self,
+        peer: u64,
+        request: ReviewRequest,
+        caller: Option<Box<ReviewCaller>>,
+    ) -> RequestOutcome {
         let parent = match self.admit_review(&request) {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
@@ -55,6 +61,7 @@ impl Service {
         self.check_project_folders(
             peer,
             ProjectCheck::Assign {
+                caller,
                 folders: self.review_folders(parent.cwd),
                 request: Box::new(request),
             },
@@ -224,6 +231,7 @@ impl Service {
         peer: u64,
         thread: String,
         instance: Option<String>,
+        caller: Option<Box<ReviewCaller>>,
     ) -> RequestOutcome {
         let parent = match self.review_parent(&thread) {
             Ok(parent) => parent,
@@ -238,7 +246,8 @@ impl Service {
         }
         self.check_project_folders(
             peer,
-            super::instances::ProjectCheck::Review {
+            ProjectCheck::Review {
+                caller,
                 thread,
                 instance,
                 cwd: parent.cwd,

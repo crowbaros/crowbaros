@@ -138,6 +138,14 @@ impl Store {
     }
 
     pub(crate) fn review_results(&self, target: &ReviewReturn) -> Result<Vec<ReviewResult>, String> {
+        self.results_for(&target.parent, Some(&target.group), None)
+    }
+
+    pub(crate) fn task_result(&self, parent: &str, task: &str) -> Result<Option<ReviewResult>, String> {
+        self.results_for(parent, None, Some(task)).map(|mut rows| rows.pop())
+    }
+
+    fn results_for(&self, parent: &str, group: Option<&str>, task: Option<&str>) -> Result<Vec<ReviewResult>, String> {
         const LIMIT: usize = 4096;
         let failed = |e| format!("could not read the review results: {e}");
         let mut statement = self
@@ -147,12 +155,13 @@ impl Store {
                     CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?3) END
              FROM task_groups g JOIN tasks t ON t.group_id=g.id
              LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
-             WHERE g.id=?1 AND g.parent_thread=?2 AND g.delivery='ready'
+             WHERE g.parent_thread=?2 AND ((g.id=?1 AND g.delivery='ready')
+                OR (t.id=?4 AND t.cwd=(SELECT cwd FROM threads WHERE id=?2)))
              ORDER BY t.position"
             ))
             .map_err(failed)?;
         statement
-            .query_map(params![target.group, target.parent, LIMIT as i64 + 1], |row| {
+            .query_map(params![group, parent, LIMIT as i64 + 1, task], |row| {
                 let bytes = row.get::<_, Option<Vec<u8>>>(14)?;
                 let truncated = bytes.as_ref().is_some_and(|b| b.len() > LIMIT);
                 let answer = bytes.map(|bytes| {

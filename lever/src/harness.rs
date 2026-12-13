@@ -919,6 +919,7 @@ pub(crate) fn instance_config_dir(
 
 /// Static description of one harness kind, owned by its adapter module.
 pub struct HarnessKindSpec {
+    pub identifies_review_caller: bool,
     pub review_efforts: &'static [&'static str],
     /// Default accent colour (`#RRGGBB`) for instances of this kind.
     pub default_accent: &'static str,

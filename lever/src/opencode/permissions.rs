@@ -189,8 +189,14 @@ fn ask_first_permission_for_with_actions(
     permission.insert("edit".to_string(), rules_for(documents, agent_name, "edit"));
     let every_tool = prefixed_tool_name("*");
     permission.insert(every_tool.clone(), rules_for(documents, agent_name, &every_tool));
-    let make_project = prefixed_tool_name(crate::mcp::TOOL_MAKE_PROJECT);
-    permission.insert(make_project.clone(), rules_for(documents, agent_name, &make_project));
+    for tool in [
+        crate::mcp::TOOL_MAKE_PROJECT,
+        crate::mcp::TOOL_DELEGATE,
+        crate::mcp::TOOL_CANCEL_TASK,
+    ] {
+        let key = prefixed_tool_name(tool);
+        permission.insert(key.clone(), rules_for(documents, agent_name, &key));
+    }
     // Durable waits let the Agent schedule future work, so the thread mode gates them.
     let set_wait = prefixed_tool_name(crate::mcp::TOOL_SET_WAIT);
     permission.insert(set_wait.clone(), rules_for(documents, agent_name, &set_wait));

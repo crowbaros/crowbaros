@@ -451,6 +451,11 @@ impl HarnessSlots {
 }
 
 impl Service {
+    pub(super) fn review_parent_slot(&self, thread: &str) -> Option<&str> {
+        let slot = self.harnesses.slots.get(&HarnessKey::Thread(thread.into()))?;
+        (slot.review.is_none() && !slot.env_stale && slot.kill_wanted.is_none()).then_some(slot.instance_id.as_str())
+    }
+
     pub(super) fn review_slot(&self, thread: &str) -> Option<(&str, &ReviewSession, bool)> {
         let slot = self.harnesses.slots.get(&HarnessKey::Thread(thread.into()))?;
         Some((&slot.instance_id, slot.review.as_ref()?, slot.env_stale))

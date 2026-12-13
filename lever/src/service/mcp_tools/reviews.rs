@@ -1,0 +1,228 @@
+use super::super::decode::ReviewCaller;
+use super::super::turns::TurnDispatch;
+use super::super::wire::ReplyFrame;
+use super::{HarnessKey, McpCall, RequestOutcome, Service, error_outcome, mcp, mcp_result};
+use crate::log::Log;
+use crate::store::ReviewResult;
+use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewRequest, TaskChild};
+use serde::Serialize;
+
+impl ReviewCaller {
+    pub(in super::super) fn valid(&self, service: &Service, thread: &str) -> bool {
+        let Some(HarnessKey::Thread(owner)) = service.mcp.authenticate(&self.auth) else {
+            return false;
+        };
+        if owner != thread || !service.offers_review_tools(thread) {
+            return false;
+        }
+        let Some(harness) = service.thread_harness(thread) else {
+            return false;
+        };
+        if (harness.bridge_requires_confirmation().is_some() || !self.token.is_empty())
+            && service.mcp.thread_for_session_token(&self.token) != Some(thread)
+        {
+            return false;
+        }
+        let Some(active) = service.turns.working_turn(thread) else {
+            return false;
+        };
+        let TurnDispatch::PromptInFlight { session_id } = &active.dispatch else {
+            return false;
+        };
+        let slot = service.slot_instance_id(&HarnessKey::Thread(thread.to_string()));
+        let record = service.recorded();
+        let Ok(Some(parent)) = record.meta(thread) else {
+            return false;
+        };
+        self.turn == active.turn
+            && !active.unsaved
+            && active.stop_asked.is_none()
+            && !record.stop_pending(Some(thread))
+            && !record.being_deleted(thread)
+            && !record.stop_stands(thread)
+            && !parent.has_pending_move()
+            && matches!(record.archived(thread), Ok(false))
+            && parent.working_turn == Some(self.turn)
+            && parent.harness_instance == slot
+            && parent.session_instance == slot
+            && parent.cwd == active.cwd
+            && parent.harness_session_id.as_ref() == Some(&self.session)
+            && session_id == &self.session
+            && !harness.is_subagent_session(session_id)
+            && harness.session_for_thread(thread) == Some(session_id.as_str())
+            && harness.thread_for_session(session_id) == Some(thread)
+    }
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Discovery {
+    instance: Option<String>,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Submission {
+    key: String,
+    assignments: [Assignment; 1],
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Assignment {
+    instance: String,
+    model: String,
+    effort: String,
+    brief: String,
+}
+
+#[derive(serde::Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Task {
+    task: String,
+}
+
+pub(super) enum ReviewTool {
+    Targets(Option<String>),
+    Give(ReviewRequest),
+    Result(ReviewResult),
+    Stop(TaskChild),
+}
+
+fn bad_request(message: &str) -> RequestOutcome {
+    error_outcome(ErrorCode::InvalidRequest, message)
+}
+
+pub(in super::super) fn stale_review_caller() -> RequestOutcome {
+    error_outcome(
+        ErrorCode::Unauthorized,
+        "A review tool needs the live main session and its current turn.",
+    )
+}
+
+fn tool_json(value: &impl Serialize) -> ReplyFrame {
+    match serde_json::to_string(value) {
+        Ok(text) => mcp_result(true, text, None),
+        Err(_) => mcp_result(false, "Could not encode the review reply.".into(), None),
+    }
+}
+
+pub(in super::super) fn review_reply(mut outcome: RequestOutcome) -> RequestOutcome {
+    outcome.reply = outcome.reply.map(|reply| {
+        if let Some(reason) = reply.refusal_message() {
+            return mcp_result(false, reason.into(), None);
+        }
+        match reply.as_reply() {
+            Some(value) => tool_json(value),
+            None => mcp_result(false, "Could not read the review reply.".into(), None),
+        }
+    });
+    outcome.subscribe = None;
+    outcome
+}
+
+impl Service {
+    pub(super) fn review_call(
+        &self,
+        thread: &str,
+        call: &McpCall<'_>,
+        confirmed: Option<u64>,
+    ) -> Result<(Box<ReviewCaller>, ReviewTool), RequestOutcome> {
+        let Some(session) = call.meta_session else {
+            return Err(stale_review_caller());
+        };
+        let Some(turn) = self.recorded().working_turn_number(thread) else {
+            return Err(stale_review_caller());
+        };
+        let caller = Box::new(ReviewCaller {
+            turn,
+            session: session.into(),
+            auth: call.auth.into(),
+            token: call.session.into(),
+        });
+        if confirmed.is_some_and(|number| number != turn) || !caller.valid(self, thread) {
+            return Err(stale_review_caller());
+        }
+        let args = call.arguments.clone();
+        let tool = match call.tool {
+            mcp::TOOL_REVIEW_TARGETS => {
+                let Discovery { instance } = serde_json::from_value(args)
+                    .map_err(|_| bad_request("Give only the optional harness instance."))?;
+                if instance.as_ref().is_some_and(|id| id.trim().is_empty()) {
+                    return Err(bad_request("Choose a harness instance or omit it."));
+                }
+                ReviewTool::Targets(instance)
+            }
+            mcp::TOOL_DELEGATE => {
+                let Submission {
+                    key,
+                    assignments: [assignment],
+                } = serde_json::from_value(args).map_err(|_| {
+                    bad_request("Give a key and one assignment with an instance, Model, effort and brief.")
+                })?;
+                let request = ReviewRequest {
+                    thread: thread.into(),
+                    turn,
+                    key,
+                    instance: assignment.instance,
+                    model: assignment.model,
+                    effort: assignment.effort,
+                    brief: assignment.brief,
+                };
+                super::super::decode::validate_review(&request)?;
+                self.admit_review(&request)?;
+                ReviewTool::Give(request)
+            }
+            _ => {
+                let Task { task } = serde_json::from_value(args).map_err(|_| bad_request("Give only a task ID."))?;
+                let result = self
+                    .recorded()
+                    .task_result(thread, &task)
+                    .map_err(|_| error_outcome(ErrorCode::StorageError, "Could not look up this task."))?
+                    .ok_or_else(|| bad_request("There is no such task in this thread and folder."))?;
+                if call.tool == mcp::TOOL_TASK_RESULT {
+                    ReviewTool::Result(result)
+                } else {
+                    let child = result
+                        .task
+                        .child
+                        .filter(|_| result.task.ended.is_none())
+                        .ok_or_else(|| bad_request("This review has already ended."))?;
+                    ReviewTool::Stop(child)
+                }
+            }
+        };
+        Ok((caller, tool))
+    }
+
+    pub(super) fn ask_for_review(&self, tool: &ReviewTool) -> bool {
+        matches!(tool, ReviewTool::Give(_))
+            && !self
+                .delegation_settings()
+                .is_some_and(|s| s.when == DelegationWhen::WheneverUseful)
+    }
+
+    pub(super) fn run_review_tool(
+        &mut self,
+        peer: u64,
+        thread: &str,
+        caller: Box<ReviewCaller>,
+        tool: ReviewTool,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        review_reply(match tool {
+            ReviewTool::Targets(instance) => {
+                self.handle_review_targets(peer, thread.to_string(), instance, Some(caller))
+            }
+            ReviewTool::Give(request) => self.handle_review(peer, request, Some(caller)),
+            ReviewTool::Stop(child) => self.cancel_review(child, log),
+            ReviewTool::Result(result) => {
+                return RequestOutcome {
+                    reply: Some(tool_json(&result)),
+                    subscribe: None,
+                    broadcasts: Vec::new(),
+                };
+            }
+        })
+    }
+}

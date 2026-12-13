@@ -50,6 +50,9 @@ impl Service {
         let handle = match waiting.target {
             super::turns::RequestTarget::Harness(handle) => handle,
             super::turns::RequestTarget::Bridge(peer) => {
+                if self.request_from_thread() {
+                    return error_outcome(ErrorCode::Unauthorized, "Only the person can confirm a bridge action.");
+                }
                 if responses.is_some() || !matches!(answer, "once" | "no") {
                     return error_outcome(ErrorCode::InvalidAnswer, "Choose Allow once or Decline.");
                 }

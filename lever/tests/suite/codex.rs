@@ -1234,7 +1234,7 @@ fn review_stops_on_its_assigned_turn_while_the_parent_keeps_working() {
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     assert!(
         db.query_row(
-            "SELECT stop_requested FROM tasks WHERE id=?1",
+            "SELECT stop_scope='thread' FROM tasks WHERE id=?1",
             [receipt["task"].as_str().unwrap()],
             |r| r.get::<_, bool>(0)
         )
@@ -1262,7 +1262,7 @@ fn review_stops_if_the_parents_harness_tightens_access_while_they_work() {
     let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     let stopped: bool = db
         .query_row(
-            "SELECT stop_requested FROM tasks WHERE id=?1",
+            "SELECT stop_scope='thread' FROM tasks WHERE id=?1",
             [receipt["task"].as_str().unwrap()],
             |r| r.get(0),
         )
@@ -1456,4 +1456,215 @@ fn review_cannot_borrow_access_from_a_failed_move_to_another_codex_instance() {
     let (_, n) = send(&mut peer, Some(&parent), "Confirm the original choice");
     assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
     assert_eq!(call(&mut peer, query)["targets"][0]["status"], "available");
+}
+
+fn bridge_assignment(key: &str, brief: &str) -> Value {
+    json!({"name":"delegate","arguments":{"key":key,"assignments":[{
+        "instance":"fixture","model":"fixture","effort":"high","brief":brief
+    }]}})
+}
+
+fn send_calls(dir: &Path, peer: &mut UnixStream, thread: &str, calls: Value) -> u64 {
+    std::fs::write(dir.join("tool-calls"), calls.to_string()).unwrap();
+    let sent = call(peer, json!({"op":"send","thread":thread,"text":"Use the review tools"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    sent["turn"].as_u64().unwrap()
+}
+
+fn tool_results(peer: &mut UnixStream, thread: &str, n: u64) -> Value {
+    let events = turn_events(peer, thread, n);
+    assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
+    serde_json::from_str(&text_of(&events)).unwrap()
+}
+
+#[test]
+fn bridge_reviews_require_a_live_main_session_and_return_one_receipt() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let request = bridge_assignment("check", "Private review");
+    let mut missing = request.clone();
+    missing["caller"] = json!("absent");
+    let mut helper = request.clone();
+    helper["caller"] = json!("worker");
+    let mut forged = request.clone();
+    forged["arguments"]["thread"] = json!("another");
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([
+            {"name":"review_targets","arguments":{"instance":"fixture"}},
+            missing,helper,forged,request,request,bridge_assignment("check","Other brief")
+        ]),
+    );
+    let result = tool_results(&mut peer, &parent, n);
+    for tool in ["review_targets", "delegate", "task_result", "cancel_task"] {
+        assert!(result["tools"].as_array().unwrap().contains(&json!(tool)), "{tool}");
+    }
+    let replies = &result["replies"];
+    assert_eq!(replies[0]["targets"][0]["status"], "available", "{replies}");
+    for index in [1, 2, 3, 6] {
+        assert!(replies[index]["error"].is_string(), "{replies}");
+    }
+    let receipt = &replies[4];
+    assert_eq!(receipt["thread"], parent);
+    assert_eq!(receipt["turn"], n);
+    assert_eq!(receipt, &replies[5]);
+    let task = receipt["task"].as_str().unwrap();
+    let events = turn_events(&mut peer, &parent, n + 1);
+    assert_eq!(text_of(&events), "answered");
+    let read = json!({"name":"task_result","arguments":{"task":task}});
+    let m = send_calls(&dir.0, &mut peer, &parent, json!([read]));
+    let result = tool_results(&mut peer, &parent, m);
+    assert_eq!(result["replies"][0]["answer"], "Independent answer", "{result}");
+    assert!(!result.to_string().contains("Private review"));
+    let (other, first) = send(&mut peer, None, "hello");
+    turn_events(&mut peer, &other, first);
+    let z = send_calls(
+        &dir.0,
+        &mut peer,
+        &other,
+        json!([read,{"name":"cancel_task","arguments":{"task":task}}]),
+    );
+    let denied = tool_results(&mut peer, &other, z);
+    for entry in denied["replies"].as_array().unwrap() {
+        assert!(entry["error"].is_string(), "{entry}");
+    }
+    assert!(!denied.to_string().contains("Independent answer"));
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("reviews")).unwrap(),
+        "Private review\n"
+    );
+}
+
+#[test]
+fn bridge_reviews_wait_for_the_person_and_a_late_answer_cannot_launch_a_review() {
+    for (when, action) in [
+        ("ask-before-delegating", "once"),
+        ("only-when-i-ask", "no"),
+        ("only-when-i-ask", "stop"),
+        ("ask-before-delegating", "disable"),
+    ] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent) = review_parent(&dir.0);
+        let mut person = handshake(&lever.person);
+        let setting = json!({"when":when});
+        let saved = call(
+            &mut person,
+            json!({"op":"set-delegation","expected":{},"delegation":setting}),
+        );
+        assert_eq!(saved["reply"], "ok", "{saved}");
+        let n = send_calls(
+            &dir.0,
+            &mut peer,
+            &parent,
+            json!([bridge_assignment("first", "Private review")]),
+        );
+        let event = read_until(&mut peer, |v| {
+            matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+        });
+        assert_eq!(event["state"], "waiting", "{event}");
+        assert!(event.to_string().contains("Private review"));
+        assert!(!dir.0.join("review-opened").exists());
+        if action == "disable" {
+            let updated = call(
+                &mut person,
+                json!({"op":"set-delegation","expected":setting,"delegation":{"when":when,"disabled":["fixture"]}}),
+            );
+            assert_eq!(updated["reply"], "ok", "{updated}");
+        }
+        if action == "stop" {
+            let stopped = call(&mut person, json!({"op":"stop","thread":parent}));
+            assert_eq!(stopped["reply"], "ok", "{stopped}");
+        }
+        let choice = if action == "no" { "no" } else { "once" };
+        let answer = call(
+            &mut person,
+            json!({"op":"answer","thread":parent,"request":event["request"],"answer":choice}),
+        );
+        if action == "stop" {
+            assert_eq!(answer["reply"], "error", "{answer}");
+            turn_events(&mut peer, &parent, n);
+        } else {
+            assert_eq!(answer["reply"], "ok", "{answer}");
+            let replies = tool_results(&mut peer, &parent, n);
+            if action == "once" {
+                assert!(replies["replies"][0]["task"].is_string(), "{replies}");
+                assert_eq!(text_of(&turn_events(&mut peer, &parent, n + 1)), "answered");
+                continue;
+            }
+            assert!(replies["replies"][0]["error"].is_string(), "{replies}");
+        }
+        assert!(!dir.0.join("review-opened").exists());
+        let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
+        assert!(tasks["tasks"].as_array().unwrap().is_empty(), "{tasks}");
+    }
+}
+
+#[test]
+fn bridge_cancellation_stops_only_the_named_assignment() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let n = send_calls(
+        &dir.0,
+        &mut peer,
+        &parent,
+        json!([
+            bridge_assignment("stop","wait"),
+            {"name":"cancel_task","arguments":{"task":"receipt"}}
+        ]),
+    );
+    let result = tool_results(&mut peer, &parent, n);
+    assert!(result["replies"][1]["error"].is_null(), "{result}");
+    let events = turn_events(&mut peer, &parent, n + 1);
+    assert_eq!(text_of(&events), "answered");
+    let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}));
+    assert_eq!(tasks["tasks"][0]["state"], "stopped", "{tasks}");
+}
+
+#[test]
+fn bridge_cancellation_keeps_the_persons_queued_child_followup() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let hold = dir.0.join("hold-review");
+    std::fs::write(&hold, "").unwrap();
+    let receipt = call(&mut peer, review(&parent, "work", "Stop this one"));
+    let child = receipt["child"].as_str().unwrap();
+    crate::common::wait_until("the review check", || dir.0.join("checking-review").exists());
+    let mut person = handshake(&lever.person);
+    let queued = call(
+        &mut person,
+        json!({"op":"send","thread":child,"text":"Keep this question"}),
+    );
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    let (other, first) = send(&mut person, None, "Another parent");
+    turn_events(&mut person, &other, first);
+    let cancel = json!({"name":"cancel_task","arguments":{"task":receipt["task"]}});
+    let attempt = send_calls(&dir.0, &mut person, &other, json!([cancel]));
+    let denied = tool_results(&mut person, &other, attempt);
+    assert!(denied["replies"][0]["error"].is_string(), "{denied}");
+    assert_eq!(resume(&mut person, child)["turns"][0]["state"], "working");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([cancel]));
+    let stopped = tool_results(&mut peer, &parent, n);
+    assert_eq!(stopped["replies"][0]["reply"], "ok", "{stopped}");
+    std::fs::remove_file(hold).unwrap();
+    turn_events(&mut peer, &parent, n + 1);
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let state: String = db
+        .query_row("SELECT state FROM queued WHERE thread_id=?1", [child], |r| r.get(0))
+        .unwrap();
+    assert_eq!(state, "queued");
+    assert_eq!(
+        call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"][0]["state"],
+        "stopped"
+    );
+    let again = send_calls(&dir.0, &mut peer, &parent, json!([cancel]));
+    let reply = tool_results(&mut peer, &parent, again);
+    assert!(reply["replies"][0]["error"].is_string(), "{reply}");
+    assert_eq!(
+        db.query_row("SELECT state FROM queued WHERE thread_id=?1", [child], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "queued"
+    );
 }

@@ -21,6 +21,10 @@ pub const TOOL_PREFIX: &str = concat!(server_name!(), "_");
 /// `mcp__crowbar__zoom`.
 pub const MCP_TOOL_PREFIX: &str = concat!("mcp__", server_name!(), "__");
 
+pub const TOOL_REVIEW_TARGETS: &str = "review_targets";
+pub const TOOL_DELEGATE: &str = "delegate";
+pub const TOOL_TASK_RESULT: &str = "task_result";
+pub const TOOL_CANCEL_TASK: &str = "cancel_task";
 /// The MCP tool that makes the calling thread a project.
 pub const TOOL_MAKE_PROJECT: &str = "make_project";
 /// The read-only MCP tool that returns Fulcrum's full desktop state snapshot.
@@ -121,6 +125,10 @@ mod tests {
     #[test]
     fn a_built_in_tool_keeps_the_name_harnesses_were_given() {
         let names = [
+            (TOOL_REVIEW_TARGETS, "review_targets"),
+            (TOOL_DELEGATE, "delegate"),
+            (TOOL_TASK_RESULT, "task_result"),
+            (TOOL_CANCEL_TASK, "cancel_task"),
             (TOOL_MAKE_PROJECT, "make_project"),
             (TOOL_DESKTOP_CONTEXT, "desktop_context"),
             (TOOL_READ_CLIPBOARD, "read_clipboard"),

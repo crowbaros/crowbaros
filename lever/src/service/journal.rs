@@ -5,7 +5,7 @@
 
 use super::wire::unix_now;
 use crate::store::{ReviewReturn, Store, SubagentRecord, ThreadRecord, ThreadSummary};
-use crowbar_protocol::lever::{RequestState, SubagentState, ThreadState, TurnState};
+use crowbar_protocol::lever::{RequestState, SubagentState, TaskChild, ThreadState, TurnState};
 use std::collections::BTreeMap;
 use std::time::{Duration, Instant};
 
@@ -39,6 +39,7 @@ struct RequestEnd {
 #[derive(PartialEq, Eq)]
 pub(super) enum PendingStop {
     Queue(String),
+    Review(TaskChild),
     Waits(Option<String>),
     NewWaits(Option<String>),
     Tasks {
@@ -53,6 +54,7 @@ impl PendingStop {
     fn covers(&self, id: &str) -> bool {
         match self {
             Self::Queue(thread) => thread == id,
+            Self::Review(child) => child.thread == id,
             Self::Waits(thread) | Self::NewWaits(thread) => thread.as_deref().is_none_or(|t| t == id),
             Self::Tasks { thread, children, .. } => {
                 thread.as_deref().is_none_or(|t| t == id) || children.iter().any(|c| c == id)

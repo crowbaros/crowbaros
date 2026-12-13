@@ -162,6 +162,13 @@ impl Store {
             .map_err(failed)
     }
 
+    pub(crate) fn cancel_task(&self, child: &TaskChild) -> Result<(), String> {
+        self.conn.execute(
+            "UPDATE tasks SET stop_scope='task' WHERE child_thread=?1 AND child_turn=?2 AND ended_at IS NULL AND stop_scope IS NULL",
+            params![child.thread,child.turn as i64],
+        ).map(|_| ()).map_err(|e|format!("could not cancel the assignment: {e}"))
+    }
+
     pub(crate) fn stop_tasks(
         &self,
         thread: Option<&str>,
@@ -182,7 +189,7 @@ impl Store {
         let turn = turn.map(|n| n as i64);
         self.conn
             .execute(
-                "UPDATE tasks SET stop_requested=1 WHERE ended_at IS NULL AND
+                "UPDATE tasks SET stop_scope='thread' WHERE ended_at IS NULL AND
                (?1 IS NULL OR (child_thread=?1 AND (?2 IS NULL OR child_turn<=?2))
                 OR group_id IN (SELECT id FROM task_groups WHERE parent_thread=?1 AND (?2 IS NULL OR parent_turn=?2)))",
                 params![thread, turn],
@@ -214,7 +221,7 @@ impl Store {
             let count = self
                 .conn
                 .execute(
-                    "UPDATE tasks AS t SET state=CASE WHEN t.stop_requested=1 THEN 'stopped' ELSE c.state END,ended_at=?3
+                    "UPDATE tasks AS t SET state=CASE WHEN t.stop_scope IS NOT NULL THEN 'stopped' ELSE c.state END,ended_at=?3
                  FROM turns c
                  WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.ended_at IS NULL
                    AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
