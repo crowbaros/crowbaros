@@ -531,14 +531,17 @@ impl Service {
         }
     }
 
-    pub(super) fn ready_for_machine_turn(&self, thread_id: &str) -> bool {
+    fn ready_for_machine_turn(&self, thread_id: &str) -> bool {
+        self.free_for_machine_turn(thread_id) && self.is_thread_instance_runnable(thread_id)
+    }
+
+    pub(super) fn free_for_machine_turn(&self, thread_id: &str) -> bool {
         !self.later.stopped.contains(thread_id)
             && !self.recorded().stop_stands(thread_id)
             && !self.thread_busy(thread_id)
             && !self.recorded().holds_work(thread_id)
             && !self.loading_history(thread_id)
             && !self.captures.has_work_for_thread(thread_id)
-            && self.is_thread_instance_runnable(thread_id)
     }
 
     pub(super) fn prepare_later_turn(

@@ -117,6 +117,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         ended: None,
         from_harness: false,
         from_wait: false,
+        from_task: false,
         steered: Vec::new(),
         queued: Vec::new(),
     };
@@ -225,6 +226,7 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         ended: None,
         from_harness: false,
         from_wait: false,
+        from_task: false,
         steered: Vec::new(),
         queued: Vec::new(),
     };
@@ -234,12 +236,18 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         ..failed.clone()
     };
     assert!(!offers_send_again(&from_wait, true, true, ""));
+    let from_task = Turn {
+        from_task: true,
+        ..failed.clone()
+    };
+    assert!(!offers_send_again(&from_task, true, true, ""));
     assert!(!offers_send_again(&failed, false, true, ""));
     assert!(!offers_send_again(&failed, true, false, ""));
     assert!(!offers_send_again(&failed, true, true, "something else"));
     let harness = Turn {
         from_harness: true,
         from_wait: false,
+        from_task: false,
         ..failed.clone()
     };
     assert!(!offers_send_again(&harness, true, true, ""));
@@ -575,6 +583,7 @@ fn turn_contexts_include_steer_deltas_in_delivery_order() {
         ended: Some(20),
         from_harness: false,
         from_wait: false,
+        from_task: false,
         steered: vec![crate::agent::types::Steer {
             text: "look at ws 2".into(),
             at: 4,
@@ -827,6 +836,7 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         ended: None,
         from_harness: false,
         from_wait: false,
+        from_task: false,
         steered: Vec::new(),
         queued: Vec::new(),
     });

@@ -4,10 +4,10 @@
 //! or `waiting` state.
 
 use super::wire::unix_now;
-use crate::store::{Store, SubagentRecord, ThreadRecord, ThreadSummary};
+use crate::store::{ReviewReturn, Store, SubagentRecord, ThreadRecord, ThreadSummary};
 use crowbar_protocol::lever::{RequestState, SubagentState, ThreadState, TurnState};
 use std::collections::BTreeMap;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long Lever waits before it tries again to save how a turn ended.
 pub(super) const UNSAVED_RETRY: Duration = Duration::from_millis(250);
@@ -44,6 +44,7 @@ pub(super) enum PendingStop {
     Tasks {
         thread: Option<String>,
         turn: Option<u64>,
+        returns_from: Option<u64>,
         children: Vec<String>,
     },
 }
@@ -70,6 +71,7 @@ pub(super) struct WriteBehindJournal {
     unsaved_request_ends: Vec<RequestEnd>,
     task_endings: BTreeMap<String, u64>,
     retry_tasks: bool,
+    returns: Vec<(ReviewReturn, Option<Instant>)>,
     stops: Vec<PendingStop>,
 }
 
@@ -81,6 +83,32 @@ impl WriteBehindJournal {
             || !self.stops.is_empty()
             || self.retry_tasks)
             .then_some(UNSAVED_RETRY)
+            .into_iter()
+            .chain(
+                self.returns
+                    .iter()
+                    .filter_map(|(_, at)| at.map(|t| t.saturating_duration_since(Instant::now()))),
+            )
+            .min()
+    }
+
+    pub(super) fn keep_return(&mut self, target: ReviewReturn, retry: bool) {
+        self.returns
+            .push((target, retry.then(|| Instant::now() + UNSAVED_RETRY)));
+    }
+
+    pub(super) fn take_returns(&mut self) -> Vec<ReviewReturn> {
+        let now = Instant::now();
+        self.returns
+            .extract_if(.., |(_, at)| at.is_none_or(|t| t <= now))
+            .map(|(target, _)| target)
+            .collect()
+    }
+
+    pub(super) fn forget_returns(&mut self, thread: Option<&str>, turn: Option<u64>) {
+        self.returns.retain(|(target, _)| {
+            thread.is_some_and(|id| target.parent != id) || turn.is_some_and(|n| target.turn != n)
+        });
     }
 
     pub(super) fn retry_stop(&mut self, stop: PendingStop) {

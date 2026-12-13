@@ -225,6 +225,7 @@ pub(super) fn turn(number: u64, message: &str, answer: &str, state: TurnState, a
         ended: (!working).then_some(now - ago.1),
         from_harness: false,
         from_wait: false,
+        from_task: false,
         steered: Vec::new(),
         queued: Vec::new(),
     }

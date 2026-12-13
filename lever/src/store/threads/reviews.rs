@@ -1,4 +1,4 @@
-use super::{NewThread, Store};
+use super::{NewThread, ReviewResult, ReviewReturn, Store, TASK_COLUMNS, TurnOrigin, task_summary};
 use crate::harness::ReviewSession;
 use crate::sys;
 use crowbar_protocol::lever::{ReviewReceipt, ReviewRequest, TaskSummary};
@@ -96,7 +96,8 @@ impl Store {
             }
             self.conn.execute(
                 "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
-                 VALUES (?1,?2,?3,?4,?5,'manual',?6)",
+                 SELECT ?1,?2,?3,?4,?5,CASE WHEN waits_stopped THEN 'suppressed' ELSE 'collecting' END,?6
+                 FROM threads WHERE id=?2 AND archived=0",
                 params![group, request.thread, request.turn as i64, request.key, request_hash(request), now],
             ).map_err(|e| format!("could not save the review group: {e}"))?;
             self.create_thread(child, &thread, now)?;
@@ -111,6 +112,93 @@ impl Store {
                 ],
             ).map_err(|e| format!("could not save the review task: {e}"))?;
             self.task_for_child(child)?.ok_or_else(|| "The review has no child.".into())
+        })
+    }
+
+    pub(super) fn finish_review_group(&self, parent: &str, task: &TaskSummary) -> Result<Option<ReviewReturn>, String> {
+        self.conn
+            .query_row(
+                "UPDATE task_groups SET delivery='ready'
+                 WHERE id=?1 AND delivery='collecting'
+                   AND NOT EXISTS (SELECT 1 FROM tasks WHERE group_id=?1 AND ended_at IS NULL)
+                 RETURNING (SELECT harness_instance FROM threads WHERE id=?2), (SELECT cwd FROM tasks WHERE id=?3)",
+                params![task.group, parent, task.id],
+                |row| {
+                    Ok(ReviewReturn {
+                        parent: parent.into(),
+                        turn: task.turn,
+                        group: task.group.clone(),
+                        instance: row.get(0)?,
+                        cwd: row.get(1)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(|e| format!("could not mark the review ready: {e}"))
+    }
+
+    pub(crate) fn review_results(&self, target: &ReviewReturn) -> Result<Vec<ReviewResult>, String> {
+        const LIMIT: usize = 4096;
+        let failed = |e| format!("could not read the review results: {e}");
+        let mut statement = self
+            .conn
+            .prepare(&format!(
+                "SELECT g.parent_thread,{TASK_COLUMNS},
+                    CASE WHEN t.state='done' AND c.state='done' THEN substr(CAST(c.answer AS BLOB),1,?3) END
+             FROM task_groups g JOIN tasks t ON t.group_id=g.id
+             LEFT JOIN turns c ON c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+             WHERE g.id=?1 AND g.parent_thread=?2 AND g.delivery='ready'
+             ORDER BY t.position"
+            ))
+            .map_err(failed)?;
+        statement
+            .query_map(params![target.group, target.parent, LIMIT as i64 + 1], |row| {
+                let bytes = row.get::<_, Option<Vec<u8>>>(14)?;
+                let truncated = bytes.as_ref().is_some_and(|b| b.len() > LIMIT);
+                let answer = bytes.map(|bytes| {
+                    let text = String::from_utf8_lossy(&bytes);
+                    text[..text.floor_char_boundary(LIMIT)].to_owned()
+                });
+                let mut task = task_summary(row)?;
+                task.error = None;
+                Ok(ReviewResult {
+                    task,
+                    answer,
+                    truncated,
+                })
+            })
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
+    pub(crate) fn hold_review(&self, target: &ReviewReturn) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE task_groups SET delivery='held' WHERE id=?1 AND parent_thread=?2 AND delivery='ready'",
+                params![target.group, target.parent],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not hold the review: {e}"))
+    }
+
+    pub(crate) fn begin_result_turn(&self, target: &ReviewReturn, message: &str, now: i64) -> Result<u64, String> {
+        self.all_or_none("return the review", || {
+            let turn = self.create_turn(&target.parent, message, None, Some(TurnOrigin::TaskResult), now)?;
+            let claimed = self.conn.execute(
+                "UPDATE task_groups SET delivery='delivered',return_turn=?3
+                 WHERE id=?1 AND parent_thread=?2 AND delivery='ready' AND return_turn IS NULL
+                   AND EXISTS (SELECT 1 FROM threads p WHERE p.id=?2 AND p.archived=0 AND p.waits_stopped=0
+                       AND p.harness_instance IS ?4 AND NOT EXISTS (
+                         SELECT 1 FROM tasks t WHERE t.group_id=?1 AND (t.cwd<>p.cwd OR t.ended_at IS NULL)))
+                   AND NOT EXISTS (SELECT 1 FROM queued WHERE thread_id=?2 AND state IN ('queued','steering','confirming'))
+                   AND NOT EXISTS (SELECT 1 FROM turns WHERE thread_id=?2 AND state='working' AND turn_number<>?3)",
+                params![target.group, target.parent, turn as i64, target.instance],
+            ).map_err(|e| format!("could not claim the review: {e}"))?;
+            if claimed != 1 {
+                return Err("The review is no longer ready to return.".into());
+            }
+            Ok(turn)
         })
     }
 }

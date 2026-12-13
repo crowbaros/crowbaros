@@ -4,7 +4,7 @@ use super::super::types::{
     Turn, TurnState, calm_turn_error, unix_now,
 };
 use super::AgentState;
-use crowbar_protocol::lever::InstanceState;
+use crowbar_protocol::lever::{InstanceState, TurnOrigin};
 
 impl AgentState {
     pub(crate) fn sign_in_launched(&self) -> bool {
@@ -276,15 +276,17 @@ impl AgentState {
                 turn,
                 text,
                 context,
-                from_harness,
-                from_wait,
+                origin,
                 images,
                 documents,
             } => {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
-                if !from_harness && !from_wait {
+                let from_harness = origin == Some(TurnOrigin::Harness);
+                let from_wait = origin == Some(TurnOrigin::Wait);
+                let from_task = origin == Some(TurnOrigin::TaskResult);
+                if origin.is_none() {
                     self.sending = false;
                 }
                 self.active_turn = Some(turn);
@@ -292,6 +294,7 @@ impl AgentState {
                     existing.message = text;
                     existing.context = context;
                     existing.from_wait = from_wait;
+                    existing.from_task = from_task;
                     if !images.is_empty() {
                         existing.images = images;
                     }
@@ -324,6 +327,7 @@ impl AgentState {
                         ended: None,
                         from_harness,
                         from_wait,
+                        from_task,
                         steered: Vec::new(),
                         queued: Vec::new(),
                     });

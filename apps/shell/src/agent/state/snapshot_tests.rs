@@ -228,6 +228,7 @@ fn full_turn() -> Turn {
         ended: Some(1_700_000_030),
         from_harness: true,
         from_wait: true,
+        from_task: false,
         steered: vec![
             Steer {
                 text: "Also the tests.".into(),
@@ -307,6 +308,7 @@ fn bare_turn(turn: u64, state: TurnState) -> Turn {
         ended: None,
         from_harness: false,
         from_wait: false,
+        from_task: false,
         steered: Vec::new(),
         queued: Vec::new(),
     }

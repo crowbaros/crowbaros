@@ -335,8 +335,7 @@ pub(super) fn agent_event_of_event(event: WireEvent) -> Option<AgentEvent> {
             turn,
             text,
             context,
-            from_harness: origin == Some(TurnOrigin::Harness),
-            from_wait: origin == Some(TurnOrigin::Wait),
+            origin,
             images,
             documents,
         }),
@@ -575,6 +574,7 @@ fn turn_from_wire(mut t: TurnWire) -> Turn {
         ended: t.ended,
         from_harness: t.origin == Some(TurnOrigin::Harness),
         from_wait: t.origin == Some(TurnOrigin::Wait),
+        from_task: t.origin == Some(TurnOrigin::TaskResult),
         steered: t.steered.into_iter().map(|s| steer_from_wire(s, answer_len)).collect(),
         queued: t.queued.into_iter().map(queued_from_wire).collect(),
     }

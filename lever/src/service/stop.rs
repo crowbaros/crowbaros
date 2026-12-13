@@ -24,6 +24,7 @@ impl Service {
             PendingStop::Tasks {
                 thread: None,
                 turn: None,
+                returns_from: None,
                 children: Vec::new(),
             },
             log,
@@ -46,7 +47,6 @@ impl Service {
         requested_turn: Option<u64>,
         log: &mut Log,
     ) -> RequestOutcome {
-        self.cancel_reviews(Some(thread_id), requested_turn);
         let mut current = self.recorded().working_turn_number(thread_id);
         let mut unreadable = false;
         let known = self.recorded().known_children(thread_id, requested_turn);
@@ -54,7 +54,10 @@ impl Service {
             match self.recorded().meta(thread_id) {
                 Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
                 Ok(Some(meta)) => current = meta.latest_turn,
-                Err(err) if requested_turn.is_none() => return error_outcome(ErrorCode::StorageError, &err),
+                Err(err) if requested_turn.is_none() => {
+                    self.cancel_reviews(Some(thread_id), None);
+                    return error_outcome(ErrorCode::StorageError, &err);
+                }
                 Err(err) => {
                     store_failed(log, &err);
                     unreadable = true;
@@ -62,6 +65,8 @@ impl Service {
             }
         }
         let scoped = requested_turn.is_some() && requested_turn != current;
+        let returns_from = requested_turn.filter(|_| scoped);
+        self.cancel_reviews(Some(thread_id), returns_from);
         let mut broadcasts = if scoped {
             let mut events = self.withdraw_stopped_work(thread_id, requested_turn, false, log);
             events.extend(self.stop_turn(thread_id, requested_turn, false, log));
@@ -81,16 +86,15 @@ impl Service {
             broadcasts.extend(self.stop_thread(thread_id, requested_turn, log));
         }
         let children_saved = !children.iter().any(|id| self.recorded().stop_pending(Some(id)));
-        if !scoped || !read || !children.is_empty() {
-            broadcasts.extend(self.save_stop(
-                PendingStop::Tasks {
-                    thread: Some(thread_id.into()),
-                    turn: requested_turn,
-                    children,
-                },
-                log,
-            ));
-        }
+        broadcasts.extend(self.save_stop(
+            PendingStop::Tasks {
+                thread: Some(thread_id.into()),
+                turn: requested_turn,
+                returns_from,
+                children,
+            },
+            log,
+        ));
         let reply = if !children_saved || self.recorded().work_stop_pending(thread_id) {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
         } else if unreadable {
@@ -163,9 +167,15 @@ impl Service {
             PendingStop::Queue(thread) => self.drop_queued(thread),
             PendingStop::Waits(thread) => self.hold_waits_for_stop(thread.as_deref(), log),
             PendingStop::NewWaits(thread) => self.record().stop_new_waits(thread.as_deref()).map(|()| Vec::new()),
-            PendingStop::Tasks { thread, turn, .. } => {
-                self.record().stop_tasks(thread.as_deref(), *turn).map(|()| Vec::new())
-            }
+            PendingStop::Tasks {
+                thread,
+                turn,
+                returns_from,
+                ..
+            } => self
+                .record()
+                .stop_tasks(thread.as_deref(), *turn, *returns_from)
+                .map(|()| Vec::new()),
         };
         match result {
             Ok(events) => events,

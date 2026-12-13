@@ -1347,8 +1347,20 @@ fn every_error_code_keeps_its_word_and_an_unknown_one_is_carried_through() {
 
 #[test]
 fn every_origin_keeps_its_word_and_an_unknown_one_is_carried_through() {
-    words_keep_their_wire_form(TurnOrigin::KNOWN, &["harness", "wait"]);
-    for origin in ["harness", "wait", "a-word-of-a-later-build"] {
+    words_keep_their_wire_form(TurnOrigin::KNOWN, &["harness", "wait", "task-result"]);
+    assert_eq!(
+        task_result_heading("Review results for turn 23.\nData"),
+        "Review results for turn 23"
+    );
+    for invalid in [
+        "Review results for turn .",
+        "Review results for turn 1\x1b.",
+        "Incomplete",
+        "",
+    ] {
+        assert_eq!(task_result_heading(invalid), "Review results");
+    }
+    for origin in ["harness", "wait", "task-result", "a-word-of-a-later-build"] {
         frame_is_written_as_it_was_read::<Event>(&format!(
             r#"{{"event":"message","thread":"t-1","turn":2,"text":"","origin":"{origin}"}}"#
         ));

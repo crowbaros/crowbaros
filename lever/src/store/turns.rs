@@ -168,19 +168,18 @@ impl Store {
         Ok(changed > 0)
     }
 
-    /// A thread's newest turn: its number, its state, and whether the
-    /// harness began it.
-    pub fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, bool)>, String> {
+    /// The number, state and origin of the thread's newest turn.
+    pub fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, Option<TurnOrigin>)>, String> {
         self.conn
             .query_row(
-                "SELECT turn_number, state, origin = 'harness' FROM turns WHERE thread_id = ?1 \
+                "SELECT turn_number, state, origin FROM turns WHERE thread_id = ?1 \
                  ORDER BY turn_number DESC LIMIT 1",
                 params![thread_id],
                 |r| {
                     Ok((
                         r.get::<_, i64>(0)? as u64,
                         TurnState::from(r.get::<_, String>(1)?),
-                        r.get::<_, Option<bool>>(2)?.unwrap_or(false),
+                        r.get::<_, Option<String>>(2)?.map(TurnOrigin::from),
                     ))
                 },
             )

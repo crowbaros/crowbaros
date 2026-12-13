@@ -629,7 +629,9 @@ fn watch(
             ..
         } = &event
         {
-            if (only_requests || origin.as_ref() == Some(&TurnOrigin::Harness)) && (turn.is_none() || ended.is_some()) {
+            if (only_requests || matches!(origin, Some(TurnOrigin::Harness | TurnOrigin::TaskResult)))
+                && (turn.is_none() || ended.is_some())
+            {
                 answer.end()?;
                 answer.write(&format!("\n{}\n", message_line(origin.as_ref(), text)))?;
                 turn = Some(*msg_turn);

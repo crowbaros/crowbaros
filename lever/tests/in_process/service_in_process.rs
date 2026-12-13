@@ -1,6 +1,8 @@
 //! Fast in-process `Service` integration tests exercising Lever's core logic
 //! directly against `FakeHarness` and real SQLite (`Store`) in milliseconds.
 
+mod review_returns;
+
 use crate::common;
 
 use common::TempDir;

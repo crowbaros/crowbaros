@@ -136,6 +136,7 @@ wire_word! {
         Harness => "harness",
         /// A wait the thread set came.
         Wait => "wait",
+        TaskResult => "task-result",
     }
 }
 
