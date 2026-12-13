@@ -41,6 +41,7 @@ PATCHES = [
     "gpui-pre-0.3.15-a11y-scroll-clip.patch",
     "gpui-pre-0.3.15-pointer-leave.patch",
     "gpui-pre-0.3.15-layer-shell-map.patch",
+    "gpui-pre-0.3.15-display-size.patch",
 ]
 MARKER = ".crowbaros-generated"
 

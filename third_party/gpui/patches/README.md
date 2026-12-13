@@ -213,3 +213,19 @@ compositor processes the remap, and matches `wl_callback::Done` by callback ID
 so a stale pre-unmap frame callback cannot clobber the post-remap callback.
 `TestWindow` tracks `layer_mapped` so shell tests can assert the mapped state
 directly.
+
+### display-size
+
+`PlatformDisplay::physical_size` gives the current mode in device pixels
+when the platform reports it. Wayland supplies the size in `wl_output.mode`
+and the transform in `wl_output.geometry`. Quarter turns, including flipped
+ones, exchange width and height. This keeps the exact extent even when
+`wl_output.scale` rounds up or a fractional scale rounds a layer's logical
+size. A change to the extent reaches `App::observe_displays` even if the
+logical bounds stay the same.
+
+GPUI's test windows honor `WindowOptions::display_id`. The
+[shell tests](../../../apps/shell/src/chrome/background/tests.rs) vary
+bounds and mode independently with
+`TestAppContext::simulate_display_geometry_change` and count requests to
+draw with `TestAppContext::frame_wake_count`.

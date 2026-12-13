@@ -75,9 +75,10 @@ does not have the keyboard, as the bar and dock do not, at about 30 frames a
 second; the shell's layers and the Agent's surface turn that cap off, so they
 draw as they did on GPUI 0.2.2.
 
-With no display, the shell waits for one before it makes its layers. When the
-last display goes away, the compositor closes the shell's layers and GPUI
-stops, so the shell exits cleanly; its service starts it again, and it waits.
+With no display, the shell waits for one before it makes its layers. When
+the display with the bar goes away, Fulcrum closes the bar, dock and any
+lock screen on it. The shell exits even if a wallpaper remains elsewhere.
+Its service starts it again on the remaining displays or waits for one.
 `compositor/tests/shell_outputs.rs` runs the real shell through that on a GPU
 (#271).
 The [desktop check](../../lab/void/README.md#the-desktop-check) builds Base's
@@ -215,6 +216,12 @@ historical behavior evidence, not a current Fedora workflow.
   thread's to use.
 - A still desktop draws nothing: the bar, dock, lock screen, and wallpaper
   commit only when what they show changes.
+- Each connected display has its own full-size wallpaper layer. All show the
+  same artwork or Studio Mode canvas. The [shell](src/chrome/background.rs)
+  targets each layer by GPUI display ID and follows display events. Moving
+  a display keeps its layer. A mode change updates the layer's size in device
+  pixels, while Fulcrum configures its logical size. A disconnected display
+  leaves no layer behind.
 - Viewer can save a custom wallpaper in the person's appearance directory.
   The shell polls its revision through the launcher and fetches bounded,
   already-decoded pixels only when it changes. Studio Mode keeps its neutral

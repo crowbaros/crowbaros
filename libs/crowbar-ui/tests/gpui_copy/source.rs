@@ -372,3 +372,38 @@ fn a_layer_window_can_unmap_and_remap_without_recreating_its_surface() {
     assert!(set_mapped.contains("KeyboardInteractivity::None"));
     assert!(set_mapped.contains("state.surface.commit();"));
 }
+
+#[test]
+fn wayland_targets_the_layer_at_the_output_named_by_its_display_id() {
+    let display = source("gpui_linux/src/linux/wayland/display.rs");
+    assert!(display.contains("DisplayId::new(self.id.protocol_id() as u64)"));
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let open = between(&client, "pub(crate) fn open_window(", "pub(crate) fn set_cursor_style(");
+    assert!(open.contains("let target_output = params.display_id.and_then("));
+    assert!(open.contains("id.protocol_id() as u64 == target_protocol_id"));
+    assert!(between(open, "WaylandWindow::new(", ")?;").contains("target_output,"));
+    let window = source("gpui_linux/src/linux/wayland/window.rs");
+    assert!(between(&window, "layer_shell.get_layer_surface(", ");").contains("target_output.as_ref()"));
+}
+
+#[test]
+fn wayland_displays_keep_the_oriented_current_mode_in_device_pixels() {
+    let client = source("gpui_linux/src/linux/wayland/client.rs");
+    let geometry = between(&client, "wl_output::Event::Geometry", "wl_output::Event::Mode");
+    assert_eq!(geometry.matches("Transform::").count(), 4);
+    for transform in ["_90", "_270", "Flipped90", "Flipped270"] {
+        assert!(geometry.contains(&format!("Transform::{transform}")), "{transform}");
+    }
+    let complete = between(&client, "fn complete(&self) -> Option<Output>", "\n    }\n");
+    assert!(complete.contains("if self.swap_axes"));
+    assert!(complete.contains("size(mode.height, mode.width)"));
+    let mode = between(&client, "wl_output::Event::Mode", "wl_output::Event::Done");
+    assert!(mode.contains("flags.contains(wl_output::Mode::Current)"));
+    assert!(mode.contains("size(DevicePixels(width), DevicePixels(height))"));
+    let displays = between(&client, "pub(crate) fn displays(", "pub(crate) fn primary_display(");
+    assert!(displays.contains("physical_size: output.bounds.size,"));
+    let window = source("gpui_linux/src/linux/wayland/window.rs");
+    assert!(window.contains("physical_size: display.bounds.size,"));
+    let display = source("gpui_linux/src/linux/wayland/display.rs");
+    assert!(display.contains("Some(self.physical_size)"));
+}

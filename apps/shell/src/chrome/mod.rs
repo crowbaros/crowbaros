@@ -5,9 +5,9 @@ mod background;
 mod bar;
 mod dock;
 
-pub(crate) use background::Background;
 #[cfg(test)]
 pub(crate) use background::background_asset;
+pub(crate) use background::open_backgrounds;
 pub(crate) use bar::Bar;
 #[cfg(test)]
 pub(crate) use bar::{WorkspaceOccupancy, bar_workspaces, workspace_occupancy};

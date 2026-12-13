@@ -1,0 +1,267 @@
+diff --git a/gpui/src/platform.rs b/gpui/src/platform.rs
+--- a/gpui/src/platform.rs
++++ b/gpui/src/platform.rs
+@@ -147,6 +147,8 @@
+         const BOUNDS = 1 << 0;
+         /// [`PlatformDisplay::refresh_interval`] changed.
+         const REFRESH_INTERVAL = 1 << 1;
++        /// [`PlatformDisplay::physical_size`] changed.
++        const PHYSICAL_SIZE = 1 << 2;
+     }
+ }
+
+@@ -706,6 +708,11 @@
+
+     /// Get the bounds for this display
+     fn bounds(&self) -> Bounds<Pixels>;
++
++    /// The current mode in device pixels, oriented as seen on the desktop, when known.
++    fn physical_size(&self) -> Option<Size<DevicePixels>> {
++        None
++    }
+
+     /// The time between the display's refreshes. Variable refresh rate
+     /// displays report their maximum rate. `None` when the platform doesn't
+diff --git a/gpui/src/app.rs b/gpui/src/app.rs
+--- a/gpui/src/app.rs
++++ b/gpui/src/app.rs
+@@ -408,6 +408,7 @@
+ #[derive(Clone, Copy, PartialEq)]
+ struct DisplayState {
+     bounds: Bounds<Pixels>,
++    physical_size: Option<crate::Size<crate::DevicePixels>>,
+     refresh_interval: Option<Duration>,
+ }
+
+@@ -415,6 +416,10 @@
+     fn changes_from(&self, previous: &DisplayState) -> DisplayChanges {
+         let mut changes = DisplayChanges::empty();
+         changes.set(DisplayChanges::BOUNDS, self.bounds != previous.bounds);
++        changes.set(
++            DisplayChanges::PHYSICAL_SIZE,
++            self.physical_size != previous.physical_size,
++        );
+         changes.set(
+             DisplayChanges::REFRESH_INTERVAL,
+             self.refresh_interval != previous.refresh_interval,
+@@ -430,6 +435,7 @@
+         .map(|display| {
+             let state = DisplayState {
+                 bounds: display.bounds(),
++                physical_size: display.physical_size(),
+                 refresh_interval: display.refresh_interval(),
+             };
+             (display.id(), state)
+diff --git a/gpui_linux/src/linux/wayland/client.rs b/gpui_linux/src/linux/wayland/client.rs
+--- a/gpui_linux/src/linux/wayland/client.rs
++++ b/gpui_linux/src/linux/wayland/client.rs
+@@ -326,13 +326,19 @@
+     scale: Option<i32>,
+     position: Option<Point<DevicePixels>>,
+     size: Option<Size<DevicePixels>>,
++    swap_axes: bool,
+     subpixel: Option<wl_output::Subpixel>,
+     refresh_interval: Option<Duration>,
+ }
+
+ impl InProgressOutput {
+     fn complete(&self) -> Option<Output> {
+-        if let Some((position, size)) = self.position.zip(self.size) {
++        if let Some((position, mode)) = self.position.zip(self.size) {
++            let size = if self.swap_axes {
++                size(mode.height, mode.width)
++            } else {
++                mode
++            };
+             let scale = self.scale.unwrap_or(1);
+             Some(Output {
+                 name: self.name.clone(),
+@@ -1280,6 +1286,7 @@
+                     id: id.clone(),
+                     name: output.name.clone(),
+                     bounds: output.bounds.to_pixels(output.scale as f32),
++                    physical_size: output.bounds.size,
+                     refresh_interval: output.refresh_interval,
+                 }) as Rc<dyn PlatformDisplay>
+             })
+@@ -1799,7 +1806,20 @@
+             wl_output::Event::Scale { factor } => {
+                 in_progress_output.scale = Some(factor);
+             }
+-            wl_output::Event::Geometry { x, y, subpixel, .. } => {
++            wl_output::Event::Geometry {
++                x,
++                y,
++                subpixel,
++                transform,
++                ..
++            } => {
++                use wl_output::Transform;
++                in_progress_output.swap_axes = matches!(
++                    transform,
++                    WEnum::Value(
++                        Transform::_90 | Transform::_270 | Transform::Flipped90 | Transform::Flipped270
++                    )
++                );
+                 in_progress_output.position = Some(point(DevicePixels(x), DevicePixels(y)));
+                 if let WEnum::Value(subpixel) = subpixel {
+                     in_progress_output.subpixel = Some(subpixel);
+diff --git a/gpui_linux/src/linux/wayland/display.rs b/gpui_linux/src/linux/wayland/display.rs
+--- a/gpui_linux/src/linux/wayland/display.rs
++++ b/gpui_linux/src/linux/wayland/display.rs
+@@ -8,7 +8,7 @@
+ use uuid::Uuid;
+ use wayland_backend::client::ObjectId;
+
+-use gpui::{Bounds, DisplayId, Pixels, PlatformDisplay, refresh_interval_from_hz};
++use gpui::{Bounds, DevicePixels, DisplayId, Pixels, PlatformDisplay, Size, refresh_interval_from_hz};
+
+ #[derive(Debug, Clone)]
+ pub(crate) struct WaylandDisplay {
+@@ -16,6 +16,7 @@
+     pub id: ObjectId,
+     pub name: Option<String>,
+     pub bounds: Bounds<Pixels>,
++    pub physical_size: Size<DevicePixels>,
+     pub refresh_interval: Option<Duration>,
+ }
+
+@@ -40,6 +41,10 @@
+
+     fn bounds(&self) -> Bounds<Pixels> {
+         self.bounds
++    }
++
++    fn physical_size(&self) -> Option<Size<DevicePixels>> {
++        Some(self.physical_size)
+     }
+
+     fn refresh_interval(&self) -> Option<Duration> {
+diff --git a/gpui_linux/src/linux/wayland/window.rs b/gpui_linux/src/linux/wayland/window.rs
+--- a/gpui_linux/src/linux/wayland/window.rs
++++ b/gpui_linux/src/linux/wayland/window.rs
+@@ -1944,6 +1944,7 @@
+             id,
+             name: display.name.clone(),
+             bounds: display.bounds.to_pixels(state.scale),
++            physical_size: display.bounds.size,
+             refresh_interval: display.refresh_interval,
+         }))
+     }
+diff --git a/gpui/src/platform/test/display.rs b/gpui/src/platform/test/display.rs
+--- a/gpui/src/platform/test/display.rs
++++ b/gpui/src/platform/test/display.rs
+@@ -1,4 +1,4 @@
+-use crate::{Bounds, DisplayId, Pixels, PlatformDisplay, Point, px};
++use crate::{Bounds, DevicePixels, DisplayId, Pixels, PlatformDisplay, Point, Size, px};
+ use anyhow::{Ok, Result};
+ use std::time::Duration;
+
+@@ -6,7 +6,8 @@
+ pub(crate) struct TestDisplay {
+     id: DisplayId,
+     uuid: uuid::Uuid,
+-    bounds: Bounds<Pixels>,
++    pub(crate) bounds: Bounds<Pixels>,
++    pub(crate) physical_size: Option<Size<DevicePixels>>,
+     pub(crate) refresh_interval: Option<Duration>,
+ }
+
+@@ -16,10 +17,12 @@
+     }
+
+     pub fn with_id(id: DisplayId) -> Self {
++        let bounds = Bounds::from_corners(Point::default(), Point::new(px(1920.), px(1080.)));
+         TestDisplay {
+             id,
+             uuid: uuid::Uuid::new_v4(),
+-            bounds: Bounds::from_corners(Point::default(), Point::new(px(1920.), px(1080.))),
++            bounds,
++            physical_size: Some(bounds.size.to_device_pixels(2.0)),
+             refresh_interval: Some(Duration::from_secs(1) / 60),
+         }
+     }
+@@ -38,6 +41,10 @@
+         self.bounds
+     }
+
++    fn physical_size(&self) -> Option<Size<DevicePixels>> {
++        self.physical_size
++    }
++
+     fn refresh_interval(&self) -> Option<Duration> {
+         self.refresh_interval
+     }
+diff --git a/gpui/src/platform/test/platform.rs b/gpui/src/platform/test/platform.rs
+--- a/gpui/src/platform/test/platform.rs
++++ b/gpui/src/platform/test/platform.rs
+@@ -176,6 +176,22 @@
+         self.displays
+             .borrow_mut()
+             .retain(|display| display.id() != display_id);
++        self.report_displays_changed();
++    }
++
++    #[cfg(any(test, feature = "test-support"))]
++    pub(crate) fn simulate_display_geometry_change(
++        &self,
++        display_id: DisplayId,
++        bounds: crate::Bounds<crate::Pixels>,
++        physical_size: Option<crate::Size<DevicePixels>>,
++    ) {
++        for display in self.displays.borrow_mut().iter_mut() {
++            if display.id() == display_id {
++                display.bounds = bounds;
++                display.physical_size = physical_size;
++            }
++        }
+         self.report_displays_changed();
+     }
+
+@@ -608,14 +624,12 @@
+             Some(factory) => factory()?,
+             None => None,
+         };
+-        let window = TestWindow::new(
+-            handle,
+-            params,
+-            self.weak.clone(),
+-            self.primary_display()
+-                .unwrap_or_else(|| Rc::new(TestDisplay::new())),
+-            renderer,
+-        );
++        let display = params
++            .display_id
++            .and_then(|id| self.displays().into_iter().find(|d| d.id() == id))
++            .or_else(|| self.primary_display())
++            .unwrap_or_else(|| Rc::new(TestDisplay::new()));
++        let window = TestWindow::new(handle, params, self.weak.clone(), display, renderer);
+         Ok(Box::new(window))
+     }
+
+diff --git a/gpui/src/app/test_context.rs b/gpui/src/app/test_context.rs
+--- a/gpui/src/app/test_context.rs
++++ b/gpui/src/app/test_context.rs
+@@ -519,6 +519,22 @@
+     /// Simulates disconnecting a display.
+     pub fn simulate_display_removed(&self, display_id: DisplayId) {
+         self.test_platform.simulate_display_removed(display_id);
++    }
++
++    /// Simulates a change to the bounds or physical size of a connected display.
++    pub fn simulate_display_geometry_change(
++        &self,
++        display_id: DisplayId,
++        bounds: Bounds<Pixels>,
++        physical_size: Option<Size<crate::DevicePixels>>,
++    ) {
++        self.test_platform
++            .simulate_display_geometry_change(display_id, bounds, physical_size);
++    }
++
++    /// Counts requests to wake the window's frame loop.
++    pub fn frame_wake_count(&self, window: AnyWindowHandle) -> usize {
++        self.test_window(window).frame_wake_count()
+     }
+
+     /// Simulates a connected display changing its refresh interval.
