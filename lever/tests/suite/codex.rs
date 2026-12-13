@@ -1396,3 +1396,52 @@ fn review_requires_codex_to_confirm_the_parents_inline_access_choice() {
     assert_eq!(text_of(&turn_events(&mut peer, &parent, 3)), "answered");
     assert_eq!(call(&mut peer, query)["targets"][0]["status"], "available");
 }
+
+#[test]
+fn review_cannot_borrow_access_from_a_failed_move_to_another_codex_instance() {
+    let dir = TempDir::new();
+    let other = TempDir::new();
+    std::fs::write(dir.0.join("workspace"), "example").unwrap();
+    std::fs::write(other.0.join("extra-root"), "").unwrap();
+    let lever = start_with_instances(&dir.0, vec![codex_instance("other", "Other", &other.0)]);
+    let mut peer = handshake(&lever.person);
+    let (parent, n) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    call(&mut peer, json!({"op":"instances"}));
+    for instance in ["fixture", "other"] {
+        call(&mut peer, json!({"op":"models","instance":instance,"cwd":"/tmp"}));
+    }
+    let choice = call(
+        &mut peer,
+        json!({"op":"set-mode","thread":parent,"mode":"unrestricted"}),
+    );
+    assert_eq!(choice["reply"], "mode-set", "{choice}");
+    let query = json!({"op":"review-targets","thread":parent,"instance":"fixture"});
+    assert_eq!(
+        call(&mut peer, query.clone())["targets"][0]["status"],
+        "incompatible-access"
+    );
+    let moved = call(
+        &mut peer,
+        json!({"op":"send","thread":parent,"instance":"other","mode":"read-only","model":"fixture","text":"Try another instance"}),
+    );
+    assert_eq!(moved["reply"], "sent", "{moved}");
+    let events = turn_events(&mut peer, &parent, 2);
+    assert_eq!(events.last().unwrap()["event"], "failed", "{events:?}");
+    let back = call(
+        &mut peer,
+        json!({"op":"set-model","thread":parent,"instance":"fixture","model":"fixture"}),
+    );
+    assert_eq!(back["reply"], "model-set", "{back}");
+    let record = resume(&mut peer, &parent);
+    assert_eq!(record["mode"], "unrestricted", "{record}");
+    assert!(record["pending_move"].is_null());
+    let choices = call(&mut peer, query.clone());
+    assert_eq!(choices["targets"][0]["status"], "incompatible-access", "{choices}");
+    let refusal = call(&mut peer, review(&parent, "one", "Withheld"));
+    assert_eq!(refusal["code"], "refused", "{refusal}");
+    assert!(!dir.0.join("review-opened").exists());
+    let (_, n) = send(&mut peer, Some(&parent), "Confirm the original choice");
+    assert_eq!(text_of(&turn_events(&mut peer, &parent, n)), "answered");
+    assert_eq!(call(&mut peer, query)["targets"][0]["status"], "available");
+}

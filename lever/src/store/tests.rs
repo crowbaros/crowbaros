@@ -2879,3 +2879,42 @@ fn switching_instances_before_a_session_opens_drops_the_previous_access_confirma
         .unwrap();
     assert_eq!(store.access_config("parent").unwrap(), None);
 }
+
+#[test]
+fn cancelling_after_the_target_reports_access_does_not_transfer_its_confirmation() {
+    let store = store_in_temp("move-confirmation");
+    let turn = parent_with_confirmed_access(&store);
+    store.set_harness_session_id("parent", "first").unwrap();
+    store.finish_turn("parent", turn, &TurnState::Done, None, 11).unwrap();
+    store
+        .set_pending_move_target(
+            "parent",
+            &PendingMoveUpdate {
+                target_instance: "other",
+                target_harness_name: "Other",
+                target_model: None,
+                target_mode: "read-only+never",
+                target_effort: None,
+                mode_tightened: false,
+                pre_move_harness_name: Some("Codex"),
+                pre_move_kind: Some(crowbar_protocol::lever::HarnessKind::Codex),
+                pre_move_accent: None,
+                pre_move_model: None,
+                pre_move_mode: Some("read-only"),
+                pre_move_effort: None,
+            },
+            12,
+        )
+        .unwrap();
+    let next = store.begin_turn("parent", None, "Check", None, None, 13).unwrap();
+    store
+        .set_effective_access("parent", Some(next), "read-only+never", "unrestricted", "/tmp")
+        .unwrap();
+    store
+        .finish_turn("parent", next, &TurnState::Interrupted, None, 14)
+        .unwrap();
+    store
+        .cancel_pending_move("parent", "Codex", None, None, None, 15)
+        .unwrap();
+    assert_eq!(store.access_config("parent").unwrap(), None);
+}
