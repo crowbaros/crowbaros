@@ -116,8 +116,12 @@ pub fn run_json_streaming_in(
             "Unknown action '{thing} {act}'. Run 'crowbar describe' to list available actions."
         )));
     };
+    let requires_object = matches!(
+        id,
+        ActionId::ThemeList | ActionId::ThemeApply | ActionId::WallpaperSet | ActionId::WallpaperNext
+    );
     let args = match args {
-        Value::Null => Value::Object(serde_json::Map::new()),
+        Value::Null if !requires_object => Value::Object(serde_json::Map::new()),
         Value::Object(_) => args,
         _ => {
             return Err(ActionError::invalid_input("Action arguments must be a JSON object."));

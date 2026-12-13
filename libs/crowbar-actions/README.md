@@ -744,7 +744,9 @@ meaning.
 
 `appearance set` accepts the three built-in theme and wallpaper choices.
 Use the catalog ID and an exact filename from `theme list` to select any
-installed or personal design.
+installed or personal design. With `--input`, the four catalog commands
+require a JSON object. Use `{}` for an empty argument list. Use JSON to
+select a background whose filename starts with a hyphen.
 
 ```sh
 crowbar theme list --json
@@ -764,8 +766,8 @@ ends the list.
 `theme apply ID [BACKGROUND]` keeps the current background for the same
 theme when possible and otherwise uses its first. A theme with no
 backgrounds clears the separate picture. `wallpaper set BACKGROUND`
-accepts `{"background":"short-day.webp"}` for the installed Nord family. `wallpaper next`
-accepts `{}` and wraps from the last background to the first. Both
+accepts `{"background":"short-day.webp"}` for the installed Nord family.
+`wallpaper next` wraps from the last background to the first. Both
 wallpaper commands check the saved design against the catalog and
 report a conflict if its origin, name, tone or palette has changed.
 Unknown IDs, paths and names outside the chosen theme are refused

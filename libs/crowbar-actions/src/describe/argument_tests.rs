@@ -187,7 +187,11 @@ fn shortest_match(pattern: &str, at: &str) -> String {
         .strip_prefix('^')
         .unwrap_or_else(|| panic!("{at}: this test writes a string only for a pattern anchored at the start"));
     let body = anchored.strip_suffix('$').unwrap_or(anchored);
-    let mut chars = body.chars().peekable();
+    let required = body
+        .strip_suffix(")?")
+        .and_then(|group| group.rsplit_once('('))
+        .map_or(body, |(prefix, _)| prefix);
+    let mut chars = required.chars().peekable();
     let mut text = String::new();
     while let Some(c) = chars.next() {
         let one = if c == '[' {
@@ -615,6 +619,7 @@ fn the_string_written_for_a_pattern_is_its_shortest_match() {
     for (pattern, shortest) in [
         ("^/", "/"),
         ("^[a-z0-9_-]+$", "a"),
+        ("^[a-z0-9]([a-z0-9-]*[a-z0-9])?$", "a"),
         ("^[A-Za-z0-9][A-Za-z0-9._+~-]*$", "A"),
         ("^0x[0-9a-f]{1,16}$", "0x0"),
         ("^ab{2}[x-z]{3,}c*$", "abbxxx"),

@@ -109,6 +109,7 @@ fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands(
     let apply = action("theme", "apply");
     assert_eq!(apply.input_schema["required"], json!(["id"]));
     assert_eq!(apply.input_schema["properties"]["id"], fields["id"]);
+    assert_eq!(fields["id"]["pattern"], "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$");
     assert_eq!(
         apply.input_schema["properties"]["background"],
         fields["backgrounds"]["items"]

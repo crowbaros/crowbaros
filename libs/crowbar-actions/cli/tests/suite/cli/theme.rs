@@ -116,6 +116,8 @@ fn named_choices_round_trip_between_the_command_and_the_library_under_studio_mod
         &["wallpaper", "set", "quiet-signal.png", "--json"],
         &["wallpaper", "set", "--json"],
         &["wallpaper", "next", "extra", "--json"],
+        &["wallpaper", "next", "--input", "null", "--json"],
+        &["theme", "list", "--input", "null", "--json"],
     ] {
         let out = home.run(args, None);
         assert_eq!(out.status.code(), Some(2), "{args:?} {out:?}");
