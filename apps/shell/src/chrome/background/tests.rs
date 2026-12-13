@@ -693,7 +693,9 @@ fn native_artwork_releases_the_previous_frame_before_resuming_at_output_size(cx:
         original
             .as_bytes(0)
             .unwrap()
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .all(|pixel| pixel[3] == u8::MAX)
     );
     assert_eq!(draw(layer, cx), 0);
