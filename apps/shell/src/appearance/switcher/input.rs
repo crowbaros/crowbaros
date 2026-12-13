@@ -1,0 +1,242 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Choice, Filter, Operation, SwitcherControl as Control, ThemeSwitcher};
+use crate::model::Popover;
+use gpui::{Context, Focusable, KeyDownEvent, Window};
+
+enum Step {
+    First,
+    Last,
+    Next,
+    Previous,
+}
+
+impl Step {
+    fn index(self, current: usize, count: usize) -> Option<usize> {
+        if count == 0 {
+            return None;
+        }
+        Some(match self {
+            Self::First => 0,
+            Self::Last => count - 1,
+            Self::Next => (current + 1) % count,
+            Self::Previous => (current + count - 1) % count,
+        })
+    }
+}
+
+impl ThemeSwitcher {
+    fn step(&mut self, step: Step, w: &mut Window, cx: &mut Context<Self>) {
+        let Some(index) = self.browser.index() else { return };
+        let choice = if self.browser.wallpapers && !self.backgrounds().is_empty() {
+            let names = self.backgrounds();
+            let current = names
+                .iter()
+                .position(|name| Some(name.as_str()) == self.browser.background(index))
+                .unwrap_or(0);
+            let Some(next) = step.index(current, names.len()) else {
+                return;
+            };
+            Choice {
+                index,
+                background: Some(names[next].clone()),
+            }
+        } else {
+            self.browser.wallpapers = false;
+            let results = self.browser.results();
+            let current = results.iter().position(|&i| i == index).unwrap_or(0);
+            let Some(next) = step.index(current, results.len()) else {
+                return;
+            };
+            Choice::theme(results[next])
+        };
+        self.try_choice(choice, w, cx);
+    }
+
+    fn keep(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        if self.pending.is_some() {
+            return;
+        }
+        if let Some(live) = self.displayed(cx) {
+            self.operate(Operation::Keep(live.owner.clone()), w, cx);
+        } else if self.live.is_none()
+            && let Some(choice) = self.browser.cursor.clone()
+        {
+            if self.browser.is_saved(&choice) {
+                self.close(w, cx);
+            } else {
+                self.try_choice(choice, w, cx);
+            }
+        }
+    }
+
+    fn select(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
+        if self.live.as_ref().is_some_and(|v| v.matches(&choice))
+            || self.live.is_none()
+                && self.browser.is_saved(&choice)
+                && self
+                    .browser
+                    .cursor
+                    .as_ref()
+                    .is_some_and(|cursor| self.browser.is_saved(cursor))
+        {
+            self.keep(w, cx);
+        } else {
+            self.try_choice(choice, w, cx);
+        }
+    }
+
+    pub(super) fn activate(&mut self, control: Control, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.initial_focus = false;
+        match control {
+            Control::Theme(id) => {
+                self.browser.wallpapers = false;
+                if let Some(index) = self.browser.themes.iter().position(|theme| theme.id == id) {
+                    let choice = self
+                        .browser
+                        .cursor
+                        .clone()
+                        .filter(|c| c.index == index)
+                        .unwrap_or_else(|| Choice::theme(index));
+                    self.select(choice, w, cx);
+                }
+            }
+            Control::Background(name) => {
+                self.browser.wallpapers = true;
+                if self.backgrounds().contains(&name)
+                    && let Some(index) = self.browser.index()
+                {
+                    self.select(
+                        Choice {
+                            index,
+                            background: Some(name),
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            }
+            Control::PreviousTheme | Control::NextTheme | Control::NextBackground | Control::PreviousBackground => {
+                self.browser.wallpapers = matches!(control, Control::NextBackground | Control::PreviousBackground);
+                let next = matches!(control, Control::NextTheme | Control::NextBackground);
+                self.step(if next { Step::Next } else { Step::Previous }, w, cx);
+            }
+            Control::Filter(filter) => self.filter(filter, w, cx),
+            Control::Clear => {
+                self.input.update(cx, crowbar_ui::TextInput::clear);
+                self.filter(Filter::All, w, cx);
+            }
+            Control::Defaults => {
+                self.browser.defaults = !self.browser.defaults;
+                cx.notify();
+            }
+            Control::Favorite => {
+                if let Some(hint) = self.browser.index().and_then(|i| self.browser.hint(i))
+                    && let Some(favorite) = hint.favorite
+                {
+                    self.operate(Operation::Favorite(hint.clone(), !favorite), w, cx);
+                }
+            }
+            Control::Follow => {
+                if let Some(info) = &self.browser.pin
+                    && self.can_follow()
+                {
+                    self.operate(
+                        Operation::Follow {
+                            id: self.browser.saved_id.clone(),
+                            revision: self.browser.revision,
+                            picture: info.revision.clone(),
+                        },
+                        w,
+                        cx,
+                    );
+                }
+            }
+            Control::Keep => self.keep(w, cx),
+            Control::CreateTheme => self.operate(Operation::Create, w, cx),
+            Control::Cancel => self.close(w, cx),
+            Control::Customize => {
+                let id = self.displayed(cx).map(|live| live.owner.info().trial_id.clone());
+                if self.pending.is_none() && (self.live.is_none() || id.is_some()) {
+                    self.operate(Operation::Customize(id), w, cx);
+                }
+            }
+        }
+    }
+
+    pub(super) fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let k = &event.keystroke;
+        let mods = k.modifiers;
+        if mods.platform || mods.alt || mods.function || self.input.read(cx).is_composing() {
+            return;
+        }
+        let initial = std::mem::take(&mut self.initial_focus);
+        let input = self.input.focus_handle(cx);
+        let typing = input.is_focused(w);
+        if mods.control {
+            if event.is_held || mods.shift {
+                return;
+            }
+            match k.key.as_str() {
+                "f" => w.focus(&input, cx),
+                "1" => self.activate(Control::Filter(Filter::All), w, cx),
+                "2" => self.activate(Control::Filter(Filter::Favorites), w, cx),
+                "3" => self.activate(Control::Filter(Filter::Recent), w, cx),
+                "d" => self.activate(Control::Favorite, w, cx),
+                "e" => self.activate(Control::Customize, w, cx),
+                "l" => self.activate(Control::Clear, w, cx),
+                _ => return,
+            }
+        } else {
+            match k.key.as_str() {
+                "escape" => self.close(w, cx),
+                _ if self.busy => return,
+                "tab" if initial && mods.shift && self.cursor_focused(w) => {
+                    w.focus(&self.controls.handle(Control::CreateTheme, cx), cx);
+                }
+                "tab" if mods.shift => w.focus_prev(cx),
+                "tab" => w.focus_next(cx),
+                "up" | "down" if !mods.shift => {
+                    self.browser.wallpapers =
+                        k.key == "down" && !typing && (self.browser.pin.is_none() || self.can_follow());
+                    self.focus_cursor(w, cx);
+                    cx.notify();
+                }
+                "left" | "right" | "home" | "end" if typing || mods.shift => return,
+                "left" => self.step(Step::Previous, w, cx),
+                "right" => self.step(Step::Next, w, cx),
+                "home" => self.step(Step::First, w, cx),
+                "end" => self.step(Step::Last, w, cx),
+                "enter" if !event.is_held && typing => {
+                    if let Some(choice) = self.browser.cursor.clone() {
+                        self.focus_cursor(w, cx);
+                        self.select(choice, w, cx);
+                    }
+                }
+                _ if !typing && k.key != "space" => {
+                    let Some(text) = k
+                        .key_char
+                        .as_deref()
+                        .or_else(|| (k.key.chars().count() == 1).then_some(&k.key))
+                    else {
+                        return;
+                    };
+                    if text.chars().any(char::is_control) {
+                        return;
+                    }
+                    w.focus(&input, cx);
+                    self.input.update(cx, |input, cx| {
+                        let mut value = input.text().to_owned();
+                        value.push_str(text);
+                        input.set_text(value, cx);
+                    });
+                }
+                _ => return,
+            }
+        }
+        cx.stop_propagation();
+    }
+}

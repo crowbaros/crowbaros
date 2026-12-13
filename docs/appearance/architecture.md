@@ -249,8 +249,24 @@ settings and external app files untouched.
 checks ownership and the current preview, then rechecks the catalog,
 the picture and the fields that would change under the writer lock.
 It commits the staged choice once. A stale ID fails even if the same
-theme has been previewed again. The planned switcher binds Enter to
-Apply and Escape to dismissal.
+theme has been previewed again.
+
+The [Quick Theme Switcher](../../apps/shell/README.md#quick-theme-switcher)
+browses with a connected shell trial. A separate guide supplies private
+favorites, recent ranks and remembered backgrounds. The launcher checks
+the design fingerprint, saved revision and any reviewed thumbnail digest
+before displaying a choice. The shell waits for the matching trial
+sequence before enabling Keep. Enter commits that receipt. Escape or
+dismissal closes the connection. A wallpaper of the verified saved
+design can be previewed and kept without applying its palette again.
+
+**Customize** asks the launcher to open the system Studio Settings entry
+with a [single-use invitation](../../base/launcher/README.md#desktop-previews).
+Only the invited editor can take the staged choice. The launcher retires
+the shell receipt and gives the editor a new receipt under the same
+deadline. Settings checks the base revision, design and artwork before
+adopting a local draft. Editing releases the live preview. A draft can
+outlast the preview and still has to pass the normal Save checks.
 
 **Project.** After publication, verify the active revision and write
 [managed files](../../libs/crowbar-theme/README.md#application-settings)
@@ -319,8 +335,10 @@ and history remain available.
 
 The [appearance commands](../../libs/crowbar-actions/README.md#themes-and-backgrounds)
 read and edit built-in preferences with `appearance get` and `appearance set`.
-`theme list` pages through the catalog, `theme validate` checks a local
-bundle and `theme apply ID [BACKGROUND]` chooses a catalog design.
+`theme list` pages through the catalog with favorites and recent ranks.
+`theme favorite ID [--remove]` changes the private list without recording
+a desktop change. `theme validate` checks a local bundle and
+`theme apply ID [BACKGROUND]` chooses a catalog design.
 `theme preview ID [BACKGROUND]` tries a choice, `theme cancel TRIAL_ID`
 drops it and `theme apply ID --trial TRIAL_ID` keeps that exact selection.
 `appearance get` includes the caller's trial when one is active.

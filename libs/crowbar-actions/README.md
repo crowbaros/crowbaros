@@ -28,6 +28,8 @@ conventions:
      - [`appearance reset`](#recover-a-readable-desktop) (`mutates: true`, `needs_root: false`)
      - [`theme list`](#themes-and-backgrounds) (`mutates: false`,
        `needs_root: false`) reads the catalog and the saved selection.
+     - [`theme favorite`](#themes-and-backgrounds) (`mutates: true`,
+       `needs_root: false`) adds or removes a catalog favorite.
      - [`theme preview` and `theme cancel`](#desktop-previews)
        (`mutates: true`, `needs_root: false`) start and end a desktop trial.
      - `theme apply`, `wallpaper set` and `wallpaper next`
@@ -786,6 +788,8 @@ select a background whose filename starts with a hyphen.
 
 ```sh
 crowbar theme list --json
+crowbar theme favorite nord
+crowbar theme favorite nord --remove
 crowbar theme apply nord long-night.webp
 crowbar wallpaper set short-day.webp
 crowbar wallpaper next
@@ -799,6 +803,16 @@ an integer, pass it to `crowbar theme list --offset NUMBER`. For example,
 an offset of 128 in JSON is `{"offset":128}`. A null offset in the answer
 ends the list. Offsets refer to the current catalog. If an entry is
 added, renamed or removed while paging, start again at the first page.
+
+Each design includes `favorite` and `recent_rank`. The most recently
+saved design ranks 1. Ranks count distinct designs in the last 30
+history entries. A null rank means no recent entry was found. A null
+favorite means the list could not be read.
+
+`theme favorite ID` stars a choice. Use `--remove` to unstar it. The
+Agent sends `{"id":"nord"}` or `{"id":"nord","remove":true}`. The reply
+contains `id`, `personal_theme` and `favorite`. These changes leave the
+saved appearance and its history alone.
 
 Without a matching preview, `theme apply ID` keeps a pinned picture.
 Otherwise it recalls the last listed background for that design or
@@ -879,6 +893,13 @@ returns the saved choice and omits `trial`. The other fields and
   chosen background. A different ID or an explicitly different background
   selects a fresh choice. Without a trial ID and with no launcher running,
   Apply can still select a theme locally.
+
+The shell calls `ConnectedTrial::browse_on` with the saved revision,
+the design fingerprint and any reviewed image digest. A wallpaper-only
+trial must match the saved design. `ConnectedTrial::apply_on` uses a
+second connection to keep the choice while its owner remains connected.
+`accept_trial` verifies the design and picture when Studio Settings
+takes over a switcher preview.
 
 Call `preview_theme`, `current_trial`, `cancel_trial` and `apply_named_theme`
 from Rust. An editor can hold the handle from `connected_trial` for up

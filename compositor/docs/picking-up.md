@@ -2,6 +2,11 @@
 
 Where the buildout paused, how to run everything, what trips people up, and how to start each next piece. [The plan](PLAN.md) has where each milestone stands. This page is how to get moving again. Keep it current when the work pauses.
 
+Super+Shift+T, Super+Shift+B and Super+Shift+A ask the shell to open
+themes, wallpapers and Appearance on the [control channel](../README.md).
+They are inactive while locked or during a protected ask. Super+W keeps
+its close gesture with or without Shift.
+
 The shell applies frame and background colors through `set_theme`.
 Geometry and lock colors remain fixed. Super+Ctrl+Shift+R restores
 Fulcrum's default colors immediately and asks the shell to recover

@@ -71,6 +71,7 @@ impl Settings {
         window.set_window_title("Studio Settings");
         let (tx, rx) = async_channel::bounded(1);
         let watch_settings = backends.watch_settings;
+        let invitation = backends.trial_invitation.clone();
         let open_paths = paths.clone();
         let open = cx.background_executor().spawn(async move {
             let handle = watch_settings
@@ -82,7 +83,10 @@ impl Settings {
                     })
                 })
                 .transpose();
-            let state = pages::appearance::AppearanceState::load(open_paths);
+            let mut state = pages::appearance::AppearanceState::load(open_paths);
+            if let Some(key) = invitation {
+                state.accept_preview(&key);
+            }
             (handle, state)
         });
         cx.spawn(async move |this, cx| {

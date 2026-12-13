@@ -4,7 +4,7 @@ use super::{Client, Session, Ticket, stale};
 use crate::{InFlight, WriteLocks, person_state, sys::Account};
 use crowbar_actions::{
     ActionError,
-    appearance::{self, AppearanceError, AppearancePaths, ThemeTrial},
+    appearance::{self, AppearanceError, AppearancePaths, ThemePreviewArgs, ThemeTrial},
 };
 use crowbar_ipc::{
     cgroup::{self, CgroupCaller, DEFAULT_LEVER_CGROUP_PATH},
@@ -12,7 +12,9 @@ use crowbar_ipc::{
     peer_cred,
     process::peer_invocation,
 };
-use crowbar_protocol::launcher::{Reply, TrialApplied, TrialCanceled, TrialCommand, TrialPalette, TrialStatus};
+use crowbar_protocol::launcher::{
+    Reply, TrialApplied, TrialCanceled, TrialCommand, TrialPalette, TrialReview, TrialStatus,
+};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use serde_json::Value;
@@ -122,7 +124,7 @@ fn disconnected(stream: &UnixStream) -> bool {
 }
 
 impl Trials {
-    fn with<R>(&self, f: impl FnOnce(&mut Session, Instant) -> R) -> R {
+    pub(super) fn with<R>(&self, f: impl FnOnce(&mut Session, Instant) -> R) -> R {
         let mut state = WriteLocks::lock(&self.state);
         let now = Instant::now();
         let before = state.session.visible().map(|v| v.ticket.sequence);
@@ -202,16 +204,22 @@ impl Trials {
         stream: &UnixStream,
         paths: &AppearancePaths,
         client: &Client,
-        id: &str,
-        background: Option<&str>,
+        args: ThemePreviewArgs,
         connected: bool,
+        review: Option<TrialReview>,
     ) -> Result<(Value, Option<Ticket>), ActionError> {
+        if review.is_some() && *client != Client::Shell {
+            return Err(stale());
+        }
         let token = super::trial_id()?;
         let saved = paths
             .theme_store()
             .display_appearance()
             .map_err(|_| ActionError::corrupt_state("Cannot read the saved appearance revision."))?;
         let ticket = self.with(|s, now| {
+            if disconnected(stream) {
+                return Err(stale());
+            }
             s.observe_reset(saved.last_reset());
             s.reserve(client, connected, now, token)
         })?;
@@ -219,7 +227,29 @@ impl Trials {
         if !self.with(|s, _| s.preparing(&ticket)) {
             return Err(stale());
         }
-        let result = ThemeTrial::stage(paths, id, background).map_err(safe_error);
+        let result = match review {
+            Some(tile) if tile.wallpaper_only => args
+                .background
+                .as_deref()
+                .ok_or_else(stale)
+                .and_then(|name| ThemeTrial::stage_background(paths, &args.id, name).map_err(safe_error)),
+            _ => ThemeTrial::stage(paths, &args.id, args.background.as_deref()).map_err(safe_error),
+        }
+        .and_then(|choice| {
+            if let Some(tile) = review
+                && (tile.base_revision != choice.base_revision()
+                    || tile.design != appearance::catalog_fingerprint(choice.design())?
+                    || tile.digest.is_some() && tile.digest != choice.background_digest())
+            {
+                return Err(stale());
+            }
+            if *client == Client::Shell && choice.replaces_pin() {
+                return Err(ActionError::conflict(
+                    "Follow the theme wallpaper before previewing a different picture.",
+                ));
+            }
+            Ok(choice)
+        });
         self.with(|s, now| {
             if result.is_err() || disconnected(stream) {
                 s.abort(&ticket);
@@ -293,7 +323,7 @@ impl Trials {
         stream: &UnixStream,
         command: TrialCommand,
     ) -> Result<(Value, Option<Ticket>), ActionError> {
-        if !matches!(command, TrialCommand::Preview { .. })
+        if !matches!(command, TrialCommand::Preview { .. } | TrialCommand::Browse { .. })
             && self.with(|s, _| s.visible().is_some() || s.pending.is_some())
             && let Ok(saved) = paths.theme_store().display_appearance()
         {
@@ -304,7 +334,50 @@ impl Trials {
                 id,
                 background,
                 connected,
-            } => return self.stage(stream, paths, client, &id, background.as_deref(), connected),
+            } => {
+                return self.stage(
+                    stream,
+                    paths,
+                    client,
+                    ThemePreviewArgs { id, background },
+                    connected,
+                    None,
+                );
+            }
+            TrialCommand::Browse { id, background, review } => {
+                return self.stage(
+                    stream,
+                    paths,
+                    client,
+                    ThemePreviewArgs { id, background },
+                    true,
+                    Some(review),
+                );
+            }
+            TrialCommand::Accept {
+                invitation,
+                base_revision,
+            } => {
+                let id = super::trial_id()?;
+                if disconnected(stream) {
+                    return Err(stale());
+                }
+                let (shown, trial) = self.with(|s, now| {
+                    let current = s.visible().ok_or_else(stale)?;
+                    if current.choice.base_revision() != base_revision {
+                        return Err(stale());
+                    }
+                    let taken = s.accept(client, &invitation, now, id)?;
+                    let info = taken.info(now);
+                    Ok((taken, info))
+                })?;
+                let draft = crowbar_protocol::launcher::TrialDraft {
+                    trial,
+                    design: appearance::catalog_fingerprint(shown.choice.design())?,
+                    digest: shown.choice.background_digest(),
+                };
+                return Ok((Reply::Accepted(draft).to_value(), Some(shown.ticket)));
+            }
             TrialCommand::Apply {
                 id,
                 background,
@@ -366,6 +439,33 @@ impl Trials {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_already_dismissed_request_cannot_displace_a_newer_pending_preview() {
+        let home = crate::tests::Home::new();
+        let paths = AppearancePaths::from(&home.store());
+        let service = Trials::default();
+        service.set_locked(false);
+        let newest = service.with(|s, now| {
+            s.reserve(&Client::Shell, true, now, super::super::trial_id().unwrap())
+                .unwrap()
+        });
+        let (peer, socket) = UnixStream::pair().unwrap();
+        drop(peer);
+        let reply = service.command(
+            &paths,
+            &Client::Shell,
+            &socket,
+            TrialCommand::Preview {
+                id: "nord".into(),
+                background: None,
+                connected: true,
+            },
+        );
+        assert!(reply.is_err());
+        assert!(service.with(|s, _| s.preparing(&newest)));
+        assert!(service.current().is_none());
+    }
 
     #[test]
     fn status_and_cancel_observe_recovery_before_the_watch_notification() {

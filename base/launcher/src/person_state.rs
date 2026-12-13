@@ -1,6 +1,9 @@
 //! Person-owned state served to the shell: fixed preference files, bounded
 //! wallpaper transfer, and theme catalog operations.
 
+mod browse;
+pub(super) use browse::{browse_themes, favorite_theme, theme_thumbnail};
+
 use crate::sys::Account;
 use base64::Engine;
 use crowbar_actions::{

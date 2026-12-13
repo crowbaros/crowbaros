@@ -77,6 +77,12 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::Picker(kind) => clipboard_picker::toggle(model.clone(), kind, cx),
             Event::Screenshot => screenshot::start(model, cx),
+            Event::ThemeSwitcher => appearance::toggle_theme_switcher(model.clone(), cx),
+            Event::BackgroundSwitcher => appearance::switcher::open_backgrounds(model.clone(), cx),
+            Event::AppearanceSettings => {
+                close_active_popover(model, cx);
+                model::launch_app(model, "com.crowbaros.StudioSettings.desktop", cx);
+            }
             Event::ResetAppearance => {
                 close_active_popover(model, cx);
                 let current = model.read(cx);
@@ -378,6 +384,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         && !picture_changed
         && current.wallpaper_info == saved.wallpaper
         && current.appearance_revision == saved.revision
+        && current.trial_sequence == saved.trial_sequence
     {
         return false;
     }
@@ -395,6 +402,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         m.preferences = saved.preferences;
         m.themes = Some(saved.catalog);
         m.appearance_revision = saved.revision;
+        m.trial_sequence = saved.trial_sequence;
         m.wallpaper_info = saved.wallpaper;
         if picture_changed {
             log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });
@@ -744,6 +752,23 @@ mod tests {
 
         assert_eq!(model.read_with(cx, |m, _| m.timer.remaining_secs), 8);
         assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
+    }
+
+    #[gpui::test]
+    fn the_switcher_observes_distinct_trials_with_unchanged_pixels(cx: &mut gpui::TestAppContext) {
+        let model = test_model(LauncherClient::default(), cx);
+        let mut update = theme_catalog::fallback(false, None);
+        update.saved.revision = 4;
+        assert!(cx.update(|cx| apply_appearance(&model, update.clone(), cx)));
+        for sequence in [Some(42), Some(43), None] {
+            update.saved.trial_sequence = sequence;
+            assert!(
+                cx.update(|cx| apply_appearance(&model, update.clone(), cx)),
+                "{sequence:?}"
+            );
+            assert_eq!(model.read_with(cx, |m, _| m.trial_sequence), sequence);
+            assert!(!cx.update(|cx| apply_appearance(&model, update.clone(), cx)));
+        }
     }
 
     #[gpui::test]

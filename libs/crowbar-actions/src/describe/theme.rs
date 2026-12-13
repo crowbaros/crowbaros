@@ -18,7 +18,7 @@ pub(super) fn list(id: ActionId) -> ActionDescriptor {
         thing: id.thing().into(),
         act: id.act().into(),
         summary: "List available themes and their backgrounds.".into(),
-        description: "Read the saved appearance and a page of installed and personal themes. Pass next_offset as offset to read another page. A null next_offset ends the list.".into(),
+        description: "Read the saved appearance and a page of installed and personal themes. Favorites are null if unavailable. Recent rank starts at one for the latest distinct design among the last 30 saves. Pass next_offset as offset to read another page. A null next_offset ends the list.".into(),
         mutates: false,
         needs_root: false,
         input_schema: json!({
@@ -34,12 +34,14 @@ pub(super) fn list(id: ActionId) -> ActionDescriptor {
                     "type": "array", "maxItems": THEME_PAGE_LIMIT,
                     "items": {
                         "type": "object", "additionalProperties": false,
-                        "required": ["id", "name", "theme", "personal_theme", "backgrounds"],
+                        "required": ["id", "name", "theme", "personal_theme", "favorite", "recent_rank", "backgrounds"],
                         "properties": {
                             "id": settings::theme_id_schema(),
                             "name": { "type": "string", "maxLength": 128 },
                             "theme": { "type": "string", "enum": settings::theme_slugs() },
                             "personal_theme": { "type": "boolean" },
+                            "favorite": { "type": ["boolean", "null"] },
+                            "recent_rank": { "type": ["integer", "null"], "minimum": 1, "maximum": crate::appearance::HISTORY_PAGE_SIZE },
                             "backgrounds": { "type": "array", "maxItems": 16, "items": background_schema() }
                         }
                     }
@@ -203,6 +205,29 @@ pub(super) fn validate(id: ActionId) -> ActionDescriptor {
                     }
                 },
                 "export_restrictions": { "type": "array", "items": { "type": "string" } }
+            }
+        }),
+    }
+}
+
+pub(super) fn favorite(id: ActionId) -> ActionDescriptor {
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: "Add or remove a favorite theme.".into(),
+        description: "Keep this catalog choice in Favorites. Use remove to unstar it. The desktop and its history stay unchanged.".into(),
+        mutates: true,
+        needs_root: false,
+        input_schema: json!({
+            "type": "object", "additionalProperties": false, "required": ["id"],
+            "properties": {"id": settings::theme_id_schema(), "remove": {"type": "boolean"}}
+        }),
+        output_schema: json!({
+            "type": "object", "additionalProperties": false, "required": ["id", "personal_theme", "favorite"],
+            "properties": {
+                "id": settings::theme_id_schema(),
+                "personal_theme": {"type":"boolean"},
+                "favorite": {"type":"boolean"}
             }
         }),
     }

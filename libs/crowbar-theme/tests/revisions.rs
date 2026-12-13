@@ -655,3 +655,66 @@ fn recovery_never_replaces_an_unverifiable_history_head() {
         assert_eq!(before, (fs::read(active).unwrap(), fs::read(record).unwrap()));
     }
 }
+
+#[test]
+fn favorites_are_private_and_track_origin_without_publishing_an_appearance() {
+    let root = tempfile::tempdir().unwrap();
+    let catalog = store(&root);
+    let nord = catalog.get_theme("nord").unwrap();
+    assert!(catalog.theme_favorites().unwrap().is_empty());
+    assert!(!catalog.config_dir().exists());
+    catalog.set_theme_favorite(&nord, true).unwrap();
+    catalog.set_theme_favorite(&nord, true).unwrap();
+    let reopened = store(&root);
+    let marks = reopened.theme_favorites().unwrap();
+    assert_eq!(marks.len(), 1);
+    assert!(marks[0].matches(&nord));
+    let folder = reopened.user_themes_dir().join("nord");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("theme.json"), serde_json::to_vec(&nord).unwrap()).unwrap();
+    let personal = reopened.get_theme("nord").unwrap();
+    assert!(!marks[0].matches(&personal));
+    assert!(reopened.set_theme_favorite(&nord, false).is_err());
+    reopened.set_theme_favorite(&personal, true).unwrap();
+    assert_eq!(reopened.theme_favorites().unwrap().len(), 2);
+    reopened.set_theme_favorite(&personal, false).unwrap();
+    assert_eq!(reopened.theme_favorites().unwrap(), marks);
+    let path = reopened.config_dir().join("theme-favorites.json");
+    assert_eq!(path.metadata().unwrap().permissions().mode() & 0o777, 0o600);
+    assert!(!fs::read_to_string(&path).unwrap().contains('/'));
+    assert!(!reopened.appearance_directory().exists());
+    assert!(reopened.appearance_history().unwrap().is_empty());
+}
+
+#[test]
+fn unreadable_or_linked_favorites_cannot_overwrite_other_settings() {
+    use std::os::unix::fs::symlink;
+    let root = tempfile::tempdir().unwrap();
+    let catalog = store(&root);
+    let theme = catalog.get_theme("nord").unwrap();
+    let path = catalog.config_dir().join("theme-favorites.json");
+    fs::create_dir_all(catalog.config_dir()).unwrap();
+    for value in [
+        serde_json::json!([{"id":"../other","personal_theme":true}]),
+        serde_json::json!(vec![serde_json::json!({"id":"nord","personal_theme":false}); 2]),
+        serde_json::json!(
+            (0..129)
+                .map(|i| serde_json::json!({"id":format!("choice-{i}"),"personal_theme":false}))
+                .collect::<Vec<_>>()
+        ),
+    ] {
+        let bytes = serde_json::to_vec(&value).unwrap();
+        fs::write(&path, &bytes).unwrap();
+        assert!(catalog.theme_favorites().is_err());
+        assert!(catalog.set_theme_favorite(&theme, true).is_err());
+        assert_eq!(fs::read(&path).unwrap(), bytes);
+    }
+    fs::remove_file(&path).unwrap();
+    let other = root.path().join("other");
+    fs::write(&other, b"[]").unwrap();
+    symlink(&other, &path).unwrap();
+    assert!(catalog.theme_favorites().is_err());
+    assert!(catalog.set_theme_favorite(&theme, true).is_err());
+    assert_eq!(fs::read(&other).unwrap(), b"[]");
+    assert!(path.is_symlink());
+}

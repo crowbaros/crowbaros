@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: MIT
 
+mod favorites;
 mod files;
 mod history;
 mod remembered;
@@ -11,6 +12,7 @@ use crate::{
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper},
     validate_filename, validate_slug, wallpaper,
 };
+pub use favorites::ThemeFavorite;
 use files::invalid;
 use history::Before;
 pub use history::{AppearanceField, ChangeSource, HistoryEntry, HistoryPlan, HistoryValues};

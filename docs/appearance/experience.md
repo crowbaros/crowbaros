@@ -23,11 +23,13 @@ Appearance with the current trial intact.
   limits in the preview. If nothing matches a search, keep the trial and
   offer **Clear search**.
 
-Proposed shortcuts are **Super+Shift+T** for themes, **Super+Shift+B** for
-backgrounds and **Super+Shift+A** for Appearance. Preserve the
-[existing close gesture](../../compositor/src/input/keys.rs) on Super+W
-with any modifiers, including Shift. Test the proposed shortcuts in
-Fulcrum before publishing them.
+Use **Super+Shift+T** for themes, **Super+Shift+B** for wallpapers and
+**Super+Shift+A** for Appearance. These shortcuts are unavailable on the
+lock screen and during a protected ask. **Super+W** closes the focused
+window with or without Shift. In the [switcher](../../apps/shell/README.md#quick-theme-switcher),
+Ctrl+1 shows all themes, Ctrl+2 favorites and Ctrl+3 recent choices.
+Ctrl+D toggles a favorite. Ctrl+L clears the search and filters.
+Ctrl+E takes the displayed preview into Studio Settings.
 
 ## Customize
 

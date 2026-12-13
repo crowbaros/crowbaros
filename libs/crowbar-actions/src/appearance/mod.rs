@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 //! Shared actions for theme, wallpaper, Studio Mode and reduced motion.
 
+mod favorites;
 mod ghostty;
 mod history;
 mod pictures;
@@ -16,10 +17,11 @@ mod types;
 #[cfg(test)]
 mod tests;
 
-pub use crowbar_protocol::launcher::{TrialCanceled, TrialInfo};
+pub use crowbar_protocol::launcher::{TRIAL_INVITATION_ENV, TrialCanceled, TrialInfo};
 pub use crowbar_theme::preferences::{AppearanceIdentity, WallpaperSource};
 pub use crowbar_theme::store::{ChangeSource, HistoryEntry, HistoryValues};
 pub use crowbar_theme::wallpaper::Origin as WallpaperOrigin;
+pub use favorites::{FavoriteResult, ThemeFavoriteArgs, ThemeHints, favorite_theme};
 pub(crate) use history::HISTORY_PAGE_SIZE;
 pub use history::{
     AppearanceHistoryArgs, AppearancePinArgs, AppearanceRestoreArgs, HistoryPage, HistoryResult, HistoryStatus,
@@ -30,7 +32,8 @@ pub use preferences::{save_checked, set, set_with_motion};
 pub use projection::{AppearanceSyncArgs, sync_apps};
 pub use report::{AppReport, AppStatus};
 pub use revision::{
-    AppearanceError, AppearanceField, AppearanceRevision, load_for_edit, load_preferences, load_wallpaper_for_edit,
+    AppearanceError, AppearanceField, AppearanceRevision, catalog_fingerprint, load_for_edit, load_preferences,
+    load_wallpaper_for_edit,
 };
 pub use store::{SaveResult, get, load_active_theme, reset};
 pub(crate) use themes::THEME_PAGE_LIMIT;
@@ -41,7 +44,8 @@ pub use themes::{
     theme_catalog,
 };
 pub use trials::{
-    ConnectedTrial, ThemeApplied, apply_named_theme, cancel_trial, connected_trial, current_trial, preview_theme,
+    ConnectedTrial, EditorTrial, ThemeApplied, accept_trial, apply_named_theme, cancel_trial, connected_trial,
+    current_trial, preview_theme,
 };
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths, AppearancePreferences,

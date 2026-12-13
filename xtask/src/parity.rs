@@ -626,6 +626,40 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Live switcher choices",
+        actions: &[
+            "ThemeFavorite",
+            "ThemeList",
+            "ThemePreview",
+            "ThemeApply",
+            "ThemeCancel",
+        ],
+        required_calls: &[
+            (
+                "base/launcher/src/person_state/browse.rs",
+                &[
+                    "crowbar_actions::appearance::favorite_theme",
+                    "crowbar_actions::appearance::preview_background",
+                ],
+            ),
+            (
+                "base/launcher/src/trials/service.rs",
+                &["crowbar_actions::appearance::ThemeTrial::stage_background"],
+            ),
+            (
+                "apps/shell/src/launcher_client/switcher.rs",
+                &["crowbar_actions::appearance::ConnectedTrial::browse_on"],
+            ),
+            (
+                "apps/studio-settings/src/pages/appearance/catalog.rs",
+                &["crowbar_actions::appearance::accept_trial"],
+            ),
+        ],
+        forbidden_writes: &[],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Desktop appearance recovery",
         actions: &["AppearanceReset"],
         required_calls: &[("base/launcher/src/main.rs", &["crowbar_actions::appearance::reset"])],
@@ -1685,6 +1719,30 @@ mod tests {
             fake.check(rule),
             ["[The shell's theme switcher] required source file missing: base/launcher/src/person_state.rs"]
         );
+    }
+
+    #[test]
+    fn live_switcher_cannot_bypass_favorite_and_trial_actions() {
+        let mut fake = FakeRepo::new();
+        let rule = rule_named("Live switcher choices");
+        for (file, calls) in rule.required_calls {
+            let source = calls
+                .iter()
+                .map(|call| format!("fn run_{}() {{ {call}(); }}\n", call.rsplit("::").next().unwrap()))
+                .collect::<String>();
+            fake.write(file, &source);
+        }
+        assert!(fake.check(rule).is_empty());
+        for (file, calls) in rule.required_calls {
+            for call in *calls {
+                let source = fake.read(file);
+                fake.write(file, &source.replace(call, "local_change"));
+                let violations = fake.check(rule);
+                assert_eq!(violations.len(), 1, "{violations:?}");
+                assert!(violations[0].contains(call));
+                fake.write(file, &source);
+            }
+        }
     }
 
     #[test]

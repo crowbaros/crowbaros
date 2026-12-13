@@ -137,10 +137,15 @@ impl Desktop {
         self.shell_line(serde_json::to_value(request).unwrap())
     }
 
-    fn shell_line(&self, request: Value) -> Stream {
-        let (mut client, server) = pair();
+    fn shell_socket(&self) -> UnixStream {
+        let (client, server) = pair();
         let shell = self.shell.clone();
         std::thread::spawn(move || shell.serve_shell_connection(server, Path::new("/no-picker"), &mut SystemRunner));
+        client
+    }
+
+    fn shell_line(&self, request: Value) -> Stream {
+        let mut client = self.shell_socket();
         write_json_line(&mut client, &request).unwrap();
         BufReader::new(client)
     }
@@ -155,6 +160,22 @@ impl Desktop {
         write_json_line(watch.get_mut(), &TrialLock { locked: false }).unwrap();
         assert_eq!(next(&mut watch)["sequence"], 2);
         watch
+    }
+
+    fn browse(&self, file: &str) -> appearance::ConnectedTrial {
+        let store = self.home.store();
+        let design = store.get_theme("harbor").unwrap();
+        let review = crowbar_protocol::launcher::TrialReview {
+            base_revision: store.display_appearance().unwrap().revision(),
+            design: appearance::catalog_fingerprint(&design).unwrap(),
+            digest: Some(
+                appearance::preview_background(&self.paths(), &design, file)
+                    .unwrap()
+                    .digest,
+            ),
+            wallpaper_only: false,
+        };
+        appearance::ConnectedTrial::browse_on(self.shell_socket(), &selection(Some(file)), review).unwrap()
     }
 
     fn snapshot(&self) -> Value {
@@ -294,6 +315,245 @@ fn applying_a_trial_publishes_the_transferred_pixels_once_and_rejects_replay() {
     assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
     assert_eq!(next(&mut d.shell(Request::WallpaperData { revision })), before);
     assert!(d.home.folder().join("ghostty.conf").is_file());
+}
+
+#[test]
+fn the_switcher_gets_path_free_browsing_hints_and_only_the_reviewed_catalog_art() {
+    use base64::Engine;
+    use serde_json::json;
+
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let ask = |request| next(&mut d.shell_line(request));
+    let browse = || ask(json!({"op":"browse_themes"}));
+    let catalog = browse();
+    assert_eq!(catalog["ok"], true, "{catalog}");
+    assert_eq!(catalog["revision"], 0);
+    assert!(!catalog.to_string().contains(d.home.path().to_str().unwrap()));
+    let harbor = |catalog: &Value| {
+        catalog["choices"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|item| item["id"] == "harbor")
+            .unwrap()
+            .clone()
+    };
+    let mark = harbor(&catalog);
+    assert_eq!(mark["favorite"], false);
+    assert_eq!(mark["personal_theme"], true);
+    assert_eq!(mark["background"], "east.png");
+    assert!(mark["recent_rank"].is_null());
+    let design = &mark["design"];
+    let favorite =
+        |expected: &Value| ask(json!({"op":"favorite_theme","id":"harbor","design":expected,"favorite":true}));
+    let tile = |expected: &Value, file: &str| {
+        ask(json!({
+            "op":"theme_thumbnail","id":"harbor","design":expected,"background":file
+        }))
+    };
+    let wrong = json!([0u8; 32].to_vec());
+    assert_eq!(favorite(&wrong)["ok"], false);
+    assert_eq!(tile(&wrong, "west.png")["ok"], false);
+    for name in ["../west.png", "not-listed.png", "/west.png"] {
+        assert_eq!(tile(design, name)["ok"], false);
+    }
+    let picture = tile(design, "west.png");
+    assert_eq!(picture["ok"], true, "{picture}");
+    assert_eq!(
+        (picture["width"].as_u64(), picture["height"].as_u64()),
+        (Some(2), Some(1))
+    );
+    let rgba = base64::engine::general_purpose::STANDARD
+        .decode(picture["rgba"].as_str().unwrap())
+        .unwrap();
+    assert_eq!(rgba, [170, 30, 60, 255, 170, 30, 60, 255]);
+    assert_eq!(favorite(design)["ok"], true);
+    assert_eq!(harbor(&browse())["favorite"], true);
+    assert!(!d.home.store().appearance_directory().exists());
+    let paths = d.paths();
+    appearance::apply_theme_result(&paths, "harbor", Some("west.png")).unwrap();
+    appearance::apply_theme_result(&paths, "nord", None).unwrap();
+    let later = browse();
+    assert_eq!(later["revision"], 2);
+    assert_eq!(harbor(&later)["recent_rank"], 2);
+    assert_eq!(harbor(&later)["background"], "west.png");
+}
+
+#[test]
+fn a_live_tile_must_match_the_reviewed_design_picture_and_saved_revision() {
+    use serde_json::json;
+
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let paths = d.paths();
+    let harbor = d.home.store().get_theme("harbor").unwrap();
+    let design = appearance::catalog_fingerprint(&harbor).unwrap();
+    let digest = appearance::preview_background(&paths, &harbor, "west.png")
+        .unwrap()
+        .digest;
+    let request = |revision, design: [u8; 32], digest: [u8; 32], only| {
+        json!({"op":"theme_trial", "command":{"action":"browse","id":"harbor","background":"west.png",
+            "review":{"base_revision":revision,"design":design,"digest":digest,"wallpaper_only":only}}})
+    };
+    let mut owner = d.shell_line(request(0, design, digest, false));
+    let receipt = next(&mut owner);
+    assert_eq!(receipt["ok"], true, "{receipt}");
+    let shown = d.snapshot();
+    assert_eq!(shown["trial_sequence"], receipt["sequence"]);
+    assert_eq!(shown["active"]["theme_id"], "harbor");
+    for invalid in [
+        request(1, design, digest, false),
+        request(0, [0; 32], digest, false),
+        request(0, design, [0; 32], false),
+        request(0, design, digest, true),
+    ] {
+        assert_eq!(next(&mut d.shell_line(invalid))["ok"], false);
+        assert_eq!(d.snapshot(), shown);
+    }
+    assert!(!d.home.store().appearance_directory().exists());
+    drop(owner);
+    appearance::apply_theme_result(&paths, "harbor", Some("east.png")).unwrap();
+    let mut change = d.shell_line(request(1, design, digest, true));
+    let photo = next(&mut change);
+    assert_eq!(photo["ok"], true, "{photo}");
+    let applied = next(&mut d.shell(Request::ThemeTrial {
+        command: TrialCommand::Apply {
+            id: "harbor".into(),
+            background: Some("west.png".into()),
+            trial_id: Some(photo["trial_id"].as_str().unwrap().into()),
+        },
+    }));
+    assert_eq!(applied["ok"], true, "{applied}");
+    assert_eq!(applied["appearance"]["revision"], 2);
+    assert_eq!(applied["appearance"]["selected_background"], "west.png");
+    assert_eq!(d.home.store().appearance_history().unwrap().len(), 2);
+}
+
+#[test]
+fn switcher_arrows_replace_a_connected_preview_and_only_enter_can_commit_it_once() {
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let mut native = d.person(PersonRequest::WatchThemeTrial {});
+    assert!(next(&mut native)["active"].is_null());
+    let east = d.browse("east.png");
+    assert_eq!(next(&mut native)["active"]["background"], "east.png");
+    let west = d.browse("west.png");
+    assert_eq!(next(&mut native)["active"]["background"], "west.png");
+    assert!(east.info().sequence < west.info().sequence);
+    assert!(east.apply_on(d.shell_socket()).is_err());
+    drop(east);
+    let visible = d.snapshot();
+    assert_eq!(visible["trial_sequence"], west.info().sequence);
+    assert!(!d.home.store().appearance_directory().exists());
+    let saved = west.apply_on(d.shell_socket()).unwrap();
+    assert_eq!(saved.appearance.revision, 1);
+    assert_eq!(saved.appearance.selected_background.as_deref(), Some("west.png"));
+    assert!(next(&mut native)["active"].is_null());
+    assert!(west.apply_on(d.shell_socket()).is_err());
+    assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
+    let dismissed = d.browse("east.png");
+    assert_eq!(next(&mut native)["active"]["background"], "east.png");
+    let latest = appearance::set(
+        &d.paths(),
+        &AppearanceSetArgs {
+            reduced_motion: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    drop(dismissed);
+    assert!(next(&mut native)["active"].is_null());
+    let restored = d.snapshot();
+    assert_eq!(restored["revision"], latest.revision);
+    assert_eq!(restored["active"]["background"], "west.png");
+    assert_eq!(restored["preferences"]["reduced_motion"], false);
+    assert_eq!(d.home.store().appearance_history().unwrap().len(), 2);
+}
+
+#[test]
+fn customize_hands_the_exact_picture_to_settings_without_publishing_or_flashing_the_saved_theme() {
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let original = d.browse("west.png");
+    let shown = d.snapshot();
+    let id = &original.info().trial_id;
+    let launch = &d.shell.writes.trials;
+    assert!(launch.customize(id, |_| Err("Cannot launch.".into())).is_err());
+    assert_eq!(d.snapshot(), shown);
+    let (paths, worker) = d.endpoint(3);
+    let mut editor = None;
+    launch
+        .customize(id, |invitation| {
+            let command = crate::app::customize_command(&d.shell.person, invitation);
+            assert_eq!(command.get_program(), "/usr/bin/gio");
+            assert_eq!(
+                command.get_args().collect::<Vec<_>>(),
+                ["launch", crowbar_protocol::launcher::STUDIO_SETTINGS_DESKTOP]
+            );
+            assert!(
+                command
+                    .get_envs()
+                    .any(|(name, value)| name == crowbar_protocol::launcher::TRIAL_INVITATION_ENV
+                        && value == Some(invitation.as_ref()))
+            );
+            assert!(appearance::accept_trial(&paths, invitation, 1).is_err());
+            let accepted = appearance::accept_trial(&paths, invitation, 0).unwrap();
+            assert!(appearance::accept_trial(&paths, invitation, 0).is_err());
+            editor = Some(accepted);
+            Ok(())
+        })
+        .unwrap();
+    drop(original);
+    let accepted = editor.unwrap();
+    assert_eq!(accepted.design.id, "harbor");
+    assert_eq!(accepted.owner.info().background.as_deref(), Some("west.png"));
+    assert_eq!(
+        accepted.digest,
+        Some(
+            appearance::preview_background(&paths, &accepted.design, "west.png")
+                .unwrap()
+                .digest
+        )
+    );
+    let transferred = d.snapshot();
+    assert_eq!(transferred["wallpaper"], shown["wallpaper"]);
+    assert_eq!(transferred["active"], shown["active"]);
+    assert_eq!(transferred["revision"], 0);
+    assert_eq!(transferred["trial_sequence"], accepted.owner.info().sequence);
+    assert!(!d.home.store().appearance_directory().exists());
+    let mut native = d.person(PersonRequest::WatchThemeTrial {});
+    assert_eq!(next(&mut native)["active"]["background"], "west.png");
+    drop(accepted);
+    assert!(next(&mut native)["active"].is_null());
+    assert!(!d.home.store().appearance_directory().exists());
+    worker.join().unwrap();
+}
+
+#[test]
+fn the_switcher_cannot_preview_a_replacement_for_a_pinned_picture() {
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let paths = d.paths();
+    let (base, _) = appearance::load_for_edit(&paths).unwrap();
+    appearance::set_personal_wallpaper(&paths, &base, 1, 1, &[37; 4]).unwrap();
+    let pinned = d.snapshot();
+    let mut stale = d.shell(Request::ThemeTrial { command: preview(true) });
+    assert_eq!(next(&mut stale)["ok"], false);
+    assert_eq!(d.snapshot(), pinned);
+    let mut owner = d.shell(Request::ThemeTrial {
+        command: TrialCommand::Preview {
+            id: "harbor".into(),
+            background: None,
+            connected: true,
+        },
+    });
+    let shown = next(&mut owner);
+    assert_eq!(shown["keeps_photo"], true);
+    let visible = d.snapshot();
+    assert_eq!(visible["trial_sequence"], shown["sequence"]);
+    assert_eq!(visible["wallpaper"], pinned["wallpaper"]);
+    assert_eq!(visible["revision"], pinned["revision"]);
 }
 
 #[test]

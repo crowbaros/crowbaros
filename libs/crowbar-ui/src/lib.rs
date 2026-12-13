@@ -9,6 +9,7 @@ pub use crowbar_theme;
 #[cfg(feature = "gpui-component")]
 pub mod component_input;
 pub mod components;
+mod desktop;
 pub mod draft;
 pub mod focus;
 pub mod harness_marks;
@@ -25,6 +26,7 @@ pub use components::{
     button, card, confirm_bar, divider, is_activate_key, prompt_bar, section_header, sidebar, status_footer, titlebar,
     toggle_pill, window_controls,
 };
+pub use desktop::desktop_scene;
 pub use draft::DraftGuard;
 pub use focus::FocusPool;
 pub use text_buffer::{OverflowPolicy, TextBuffer, TextBufferMode};

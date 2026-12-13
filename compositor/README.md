@@ -181,6 +181,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   the thread's windows that has closed, comes to the person's workspace.
   Super tapped alone sends the shell a `launcher` event on its control
   channel.
+- Super+Shift+T opens the Quick Theme Switcher. Super+Shift+B starts
+  on wallpapers. Super+Shift+A opens Appearance in Studio Settings.
+  These shortcuts are inactive while locked or an ask is showing.
+  Super+W closes the focused window with or without Shift.
 - Super+Ctrl+Shift+R returns the frames and background to their default
   colors immediately and sends the shell `reset_appearance` to recover the
   saved appearance. Press the whole chord on a physical keyboard. Either
@@ -590,6 +594,9 @@ Clipboard history adds shell-only messages on the existing control channel:
 | `{"event":"clipboard"}` | Super+V, while unlocked |
 | `{"event":"characters"}` | Super+., while unlocked |
 | `{"event":"terminal"}` | Super+Enter, while unlocked |
+| `{"event":"theme_switcher"}` | Super+Shift+T, while unlocked with no ask showing |
+| `{"event":"background_switcher"}` | Super+Shift+B, while unlocked with no ask showing |
+| `{"event":"appearance_settings"}` | Super+Shift+A, while unlocked with no ask showing |
 | `{"event":"reset_appearance"}` | The person pressed Super+Ctrl+Shift+R while unlocked with no ask showing. Fulcrum has restored its frame and background colors |
 | `{"event":"quote","output":"DP-1","x":120,"y":90,...}` | Super+Q, while unlocked: either `in_agent: true` when the Agent's surface has focus, or the focused client's UTF-8 primary selection (≤ 64 KiB) with window metadata (`window_id`, `app_id`, `title`, `workspace`), falling back to clipboard UTF-8 text or `image/png` (≤ 2 MiB, `from_clipboard: true`), or `empty` / `too_large` |
 

@@ -172,6 +172,7 @@ impl InFlight {
 struct WriteLocks {
     trials: trials::Trials,
     theme: Mutex<()>,
+    thumbnail: Mutex<()>,
     dock_pins: Mutex<()>,
     drawer_place: Mutex<()>,
     audio: Mutex<()>,
@@ -266,6 +267,18 @@ fn dispatch(
                     Ok(Reply::<Done>::Refused(serde_json::json!(refusal)).to_value())
                 }
             }
+        }
+        Request::BrowseThemes {} => person_state::browse_themes(person),
+        Request::ThemeThumbnail { id, design, background } => {
+            let _decode = WriteLocks::lock(&writes.thumbnail);
+            person_state::theme_thumbnail(person, &id, design, &background)
+        }
+        Request::FavoriteTheme { id, design, favorite } => person_state::favorite_theme(person, id, design, favorite),
+        Request::CustomizeTheme { trial_id } => {
+            writes.trials.customize(&trial_id, |invitation| {
+                runner.launch(&mut app::customize_command(person, invitation))
+            })?;
+            Ok(done())
         }
         Request::ThemeTrial { .. } => Err("A theme trial needs a connection".into()),
         Request::WatchAppearance {} => Err("An appearance watch needs a connection".into()),

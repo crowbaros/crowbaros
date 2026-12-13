@@ -462,6 +462,17 @@ colors to Fulcrum through its existing `set_theme` request. Protected asks
 keep their own palette. The portal and generated app settings follow
 only published revisions.
 
+On an unlocked desktop without a protected ask, Fulcrum sends
+`theme_switcher`, `background_switcher` or `appearance_settings` to the
+shell for Super+Shift+T, Super+Shift+B or Super+Shift+A. The
+[Quick Theme Switcher](../apps/shell/README.md#quick-theme-switcher)
+reads bounded thumbnails and catalog details from the launcher. Favorites
+are private to the account and independent of appearance history.
+Enter keeps the displayed connected trial. Customize invites Studio
+Settings to take ownership through the person's launcher socket. The
+launcher keeps the same staged pixels and expiry and retires the shell
+receipt.
+
 Fulcrum owns [Super+Ctrl+Shift+R](../compositor/README.md). The entire
 chord must come from the person on an unlocked desktop with no live ask.
 Fulcrum immediately restores its frame and background colors. The

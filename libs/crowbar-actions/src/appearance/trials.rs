@@ -2,12 +2,13 @@
 
 use super::{
     AppReport, Appearance, AppearancePaths, ThemeApplyArgs, ThemeCancelArgs, ThemePreviewArgs, apply_theme_result,
+    catalog_fingerprint,
 };
 use crate::ActionError;
 use crowbar_ipc::{current_euid, line::line_exchange_stream, peer_uid};
 use crowbar_protocol::launcher::{
     CONNECTED_TRIAL, MAX_REPLY_BYTES, ONE_SHOT_TRIAL, PersonRequest, Reply, TrialApplied, TrialCanceled, TrialCommand,
-    TrialInfo, TrialStatus,
+    TrialDraft, TrialInfo, TrialReview, TrialStatus,
 };
 use crowbar_theme::{validate_filename, validate_slug, wallpaper};
 use serde::de::DeserializeOwned;
@@ -23,10 +24,75 @@ pub struct ConnectedTrial {
 }
 
 impl ConnectedTrial {
+    /// Connect a switcher preview to the catalog tile and saved appearance shown on screen.
+    pub fn browse_on(socket: UnixStream, args: &ThemePreviewArgs, review: TrialReview) -> Result<Self, ActionError> {
+        check_choice(&args.id, args.background.as_deref())?;
+        stage_on(socket, args, true, Some(review))
+    }
+
+    /// Apply this exact preview through a second connection to the same launcher.
+    pub fn apply_on(&self, socket: UnixStream) -> Result<ThemeApplied, ActionError> {
+        apply_on(
+            socket,
+            &ThemeApplyArgs {
+                id: self.info.theme_id.clone(),
+                background: if self.info.keeps_photo {
+                    None
+                } else {
+                    self.info.background.clone()
+                },
+                trial_id: Some(self.info.trial_id.clone()),
+            },
+        )
+    }
+
     /// The receipt needed to keep or cancel this exact choice.
     pub fn info(&self) -> &TrialInfo {
         &self.info
     }
+}
+
+/// A live preview and the original catalog selection for Studio Settings.
+pub struct EditorTrial {
+    pub owner: ConnectedTrial,
+    pub design: crowbar_theme::Theme,
+    pub digest: Option<[u8; 32]>,
+}
+
+/// Accept a single invitation on the editor's connection and verify the reviewed design and artwork.
+pub fn accept_trial(paths: &AppearancePaths, invitation: &str, base_revision: u64) -> Result<EditorTrial, ActionError> {
+    if !valid_id(invitation) {
+        return Err(ActionError::invalid_input("The theme invitation is invalid."));
+    }
+    let mut socket = connect(paths)?.ok_or_else(unavailable)?;
+    let draft: TrialDraft = request(
+        &mut socket,
+        TrialCommand::Accept {
+            invitation: invitation.into(),
+            base_revision,
+        },
+    )?;
+    let info = draft.trial;
+    if !valid(&info) || info.base_revision != base_revision {
+        return Err(invalid_reply());
+    }
+    let changed = || ActionError::conflict("The preview changed. Choose the theme again.");
+    let design = paths.theme_store().get_theme(&info.theme_id).ok_or_else(changed)?;
+    if catalog_fingerprint(&design)? != draft.design {
+        return Err(changed());
+    }
+    let digest = match (&info.background, info.keeps_photo) {
+        (Some(name), false) => Some(super::preview_background(paths, &design, name)?.digest),
+        _ => None,
+    };
+    if draft.digest != digest {
+        return Err(changed());
+    }
+    Ok(EditorTrial {
+        owner: ConnectedTrial { info, _owner: socket },
+        design,
+        digest,
+    })
 }
 
 fn unavailable() -> ActionError {
@@ -99,16 +165,30 @@ fn valid(info: &TrialInfo) -> bool {
 
 fn preview(paths: &AppearancePaths, args: &ThemePreviewArgs, connected: bool) -> Result<ConnectedTrial, ActionError> {
     check_choice(&args.id, args.background.as_deref())?;
-    let mut socket = connect(paths)?.ok_or_else(unavailable)?;
-    let info: TrialInfo = request(
-        &mut socket,
-        TrialCommand::Preview {
+    stage_on(connect(paths)?.ok_or_else(unavailable)?, args, connected, None)
+}
+
+fn stage_on(
+    mut socket: UnixStream,
+    args: &ThemePreviewArgs,
+    connected: bool,
+    review: Option<TrialReview>,
+) -> Result<ConnectedTrial, ActionError> {
+    let command = match review {
+        Some(review) => TrialCommand::Browse {
+            id: args.id.clone(),
+            background: args.background.clone(),
+            review,
+        },
+        None => TrialCommand::Preview {
             id: args.id.clone(),
             background: args.background.clone(),
             connected,
         },
-    )?;
+    };
+    let info: TrialInfo = request(&mut socket, command)?;
     if !valid(&info)
+        || review.is_some_and(|shown| shown.base_revision != info.base_revision)
         || info.theme_id != args.id
         || (!connected && info.expires_in_seconds > ONE_SHOT_TRIAL.as_secs())
         || args
@@ -161,7 +241,7 @@ pub fn apply_named_theme(paths: &AppearancePaths, args: &ThemeApplyArgs) -> Resu
     if let Some(id) = &args.trial_id {
         check_id(id)?;
     }
-    let Some(mut socket) = connect(paths)? else {
+    let Some(socket) = connect(paths)? else {
         if args.trial_id.is_some() {
             return Err(unavailable());
         }
@@ -172,6 +252,10 @@ pub fn apply_named_theme(paths: &AppearancePaths, args: &ThemeApplyArgs) -> Resu
             applications: saved.applications.ok_or_else(invalid_reply)?,
         });
     };
+    apply_on(socket, args)
+}
+
+fn apply_on(mut socket: UnixStream, args: &ThemeApplyArgs) -> Result<ThemeApplied, ActionError> {
     let receipt: ThemeApplied = request(
         &mut socket,
         TrialCommand::Apply {

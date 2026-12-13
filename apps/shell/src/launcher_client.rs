@@ -5,6 +5,8 @@
 //! defines, which the launcher service reads, and reads the replies that
 //! module defines, which the launcher service writes.
 
+pub(crate) mod switcher;
+
 use anyhow::{Context, Result, bail};
 use crowbar_actions::power::PowerAct;
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts, read_buffered_bounded_bytes, write_json_line};
@@ -318,6 +320,7 @@ impl LauncherClient {
         Ok((reply.data.context("Missing wallpaper pixels")?, reply.original))
     }
 
+    #[cfg(test)]
     /// Applies an installed theme (and optional named background).
     pub(crate) fn apply_theme(&self, id: &str, background: Option<&str>) -> Result<Option<String>> {
         self.theme_applied(
@@ -330,6 +333,7 @@ impl LauncherClient {
         .map(|saved| saved.notice)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_background(&self, id: &str, background: &str) -> Result<Option<String>> {
         self.theme_applied(
             &Request::SetBackground {
@@ -346,18 +350,22 @@ impl LauncherClient {
         id: &str,
         appearance_revision: u64,
         wallpaper_revision: &str,
-    ) -> Result<Option<String>> {
-        self.theme_applied(
+    ) -> Result<ThemeApplied> {
+        let saved = self.theme_applied(
             &Request::FollowThemeWallpaper {
                 id: id.to_owned(),
                 appearance_revision,
                 wallpaper_revision: wallpaper_revision.to_owned(),
             },
             Some(id),
-        )
-        .map(|saved| saved.notice)
+        )?;
+        if saved.revision <= appearance_revision {
+            bail!("Unconfirmed wallpaper change");
+        }
+        Ok(saved)
     }
 
+    #[cfg(test)]
     /// Cycles to the next background of the active theme.
     pub(crate) fn cycle_background(&self) -> Result<Option<String>> {
         self.theme_applied(&Request::CycleBackground {}, None)
@@ -908,6 +916,61 @@ mod tests {
 
     fn told<T>(result: Result<T>) -> std::result::Result<T, String> {
         result.map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn a_switcher_rejects_another_design_bad_sizes_and_invalid_catalog_hints() {
+        let key = switcher::PictureKey {
+            id: "nord".into(),
+            background: "coast.png".into(),
+            design: [1; 32],
+        };
+        let tile = json!({
+            "ok":true,"background":"coast.png","design":key.design,"digest":([2u8;32].to_vec()),
+            "width":1,"height":1,"rgba":"AQID/w=="
+        });
+        let valid = json!({
+            "id":"nord","design":key.design,"favorite":true,"recent_rank":1,
+            "personal_theme":false,"background":"coast.png"
+        });
+        let bad_pictures = [
+            ("width", json!(385)),
+            ("height", json!(217)),
+            ("width", json!(0)),
+            ("rgba", json!("AAAA")),
+            ("background", json!("other.png")),
+            ("design", json!([7u8; 32].to_vec())),
+        ];
+        let mut replies = Vec::new();
+        for (field, value) in &bad_pictures {
+            let mut broken = tile.clone();
+            broken[*field] = value.clone();
+            replies.push(line(broken));
+        }
+        replies.push(line(tile));
+        let invalid = [
+            ("id", json!("..")),
+            ("background", json!("../coast.png")),
+            ("recent_rank", json!(31)),
+        ];
+        for (field, value) in &invalid {
+            let mut bad = valid.clone();
+            bad[*field] = value.clone();
+            replies.push(line(json!({"ok":true,"revision":2,"choices":[bad]})));
+        }
+        replies.push(line(json!({"ok":true,"revision":2,"choices":[valid,valid]})));
+        replies.push(line(json!({"ok":true,"revision":2,"choices":[valid]})));
+        let (client, asked) = answering(replies);
+        for (field, _) in bad_pictures {
+            assert!(client.theme_thumbnail(&key).is_err(), "{field}");
+        }
+        assert_eq!(client.theme_thumbnail(&key).unwrap().digest, [2; 32]);
+        for (field, _) in invalid {
+            assert!(client.browse_themes().is_err(), "{field}");
+        }
+        assert!(client.browse_themes().is_err());
+        assert_eq!(client.browse_themes().unwrap().choices[0].id, "nord");
+        assert_eq!(asked.join().unwrap().len(), 12);
     }
 
     #[test]

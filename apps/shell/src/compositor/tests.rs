@@ -930,6 +930,9 @@ fn assert_event_eq(actual: Option<Event>, expected: Option<Event>, context: &str
         (None, None) => true,
         (Some(Event::Toggle), Some(Event::Toggle))
         | (Some(Event::Terminal), Some(Event::Terminal))
+        | (Some(Event::ThemeSwitcher), Some(Event::ThemeSwitcher))
+        | (Some(Event::BackgroundSwitcher), Some(Event::BackgroundSwitcher))
+        | (Some(Event::AppearanceSettings), Some(Event::AppearanceSettings))
         | (Some(Event::ResetAppearance), Some(Event::ResetAppearance))
         | (Some(Event::Screenshot), Some(Event::Screenshot))
         | (Some(Event::ClipboardChanged), Some(Event::ClipboardChanged))
@@ -1088,6 +1091,9 @@ fn every_event_fixture_and_its_extra_field_form_is_read_over_the_channel() {
         ("snapshot.event.json", Event::Snapshot(pinned_desk())),
         ("stop_agent.event.json", Event::StopAgent),
         ("terminal.event.json", Event::Terminal),
+        ("theme_switcher.event.json", Event::ThemeSwitcher),
+        ("background_switcher.event.json", Event::BackgroundSwitcher),
+        ("appearance_settings.event.json", Event::AppearanceSettings),
         ("reset_appearance.event.json", Event::ResetAppearance),
         (
             "summon.event.json",
@@ -1793,4 +1799,14 @@ fn recovery_needs_a_known_compositor_event() {
     assert!(shell_event(&serde_json::json!({"reply":"reset_appearance"})).is_none());
     assert!(shell_event(&serde_json::json!({"event":["reset_appearance"]})).is_none());
     assert!(shell_event(&serde_json::json!({"event":"reset"})).is_none());
+}
+
+#[test]
+fn appearance_shortcuts_require_a_known_compositor_event() {
+    for name in ["theme_switcher", "background_switcher", "appearance_settings"] {
+        assert!(shell_event(&serde_json::json!({"event":name})).is_some(), "{name}");
+        assert!(shell_event(&serde_json::json!({"reply":name})).is_none());
+        assert!(shell_event(&serde_json::json!({"event":[name]})).is_none());
+    }
+    assert!(shell_event(&serde_json::json!({"event":"appearance"})).is_none());
 }

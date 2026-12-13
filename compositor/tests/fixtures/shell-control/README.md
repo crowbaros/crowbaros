@@ -92,6 +92,9 @@ word.
 | `clipboard` | [`clipboard.event.json`](clipboard.event.json) | The person pressed Super+V |
 | `characters` | [`characters.event.json`](characters.event.json) | The person pressed Super+. |
 | `terminal` | [`terminal.event.json`](terminal.event.json) | The person pressed Super+Enter |
+| `theme_switcher` | [`theme_switcher.event.json`](theme_switcher.event.json) | The person pressed Super+Shift+T |
+| `background_switcher` | [`background_switcher.event.json`](background_switcher.event.json) | The person pressed Super+Shift+B |
+| `appearance_settings` | [`appearance_settings.event.json`](appearance_settings.event.json) | The person pressed Super+Shift+A |
 | `reset_appearance` | [`reset_appearance.event.json`](reset_appearance.event.json) | The person pressed Super+Ctrl+Shift+R to restore a readable desktop |
 | `quote` | [`quote.event.json`](quote.event.json) | The person pressed Super+Q to quote the focused selection or clipboard |
 | `clipboard_changed` | [`clipboard_changed.event.json`](clipboard_changed.event.json) | A copy reached the clipboard history |

@@ -13,6 +13,10 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 - **Harness marks** (`src/harness_marks.rs`, `assets/harness-marks/`): each harness's mark and the colour it is drawn in, `for_kind` for the kinds Lever runs, and `HarnessMarkAssets` to serve them. The shell and Lever Settings draw a harness as its mark from here.
 - **Window tree audit** (`src/tree_check/`, #542): `audit_tree` (always available) and, under `test-support`, `capture_window_tree`, `check_window_tree`, and `assert_window_tree` fail any app window that emits no tree, emits no controls, or leaves a control unnamed, and return each control's role, name, state, value, and logical center for tree-driven click tests. Because GPUI only emits AccessKit nodes for elements with `.role(...)`, custom interactive elements must declare a role and app tests should assert their expected controls in the returned `TreeReport`.
 
+The [desktop scene](src/desktop.rs) draws a supplied wallpaper and palette
+behind two sample windows, a bar and a dock. Studio Settings and the
+shell's switcher use the same scene without reading any window content.
+
 ## Following Appearance
 
 Pass `crowbar_ui::with_user_theme` the app's launch callback before handing

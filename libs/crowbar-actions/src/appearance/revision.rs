@@ -9,6 +9,14 @@ use crowbar_theme::{
 };
 use std::{fmt, io};
 
+/// Fingerprint a catalog entry including its origin and excluding its filesystem location.
+pub fn catalog_fingerprint(design: &crowbar_theme::Theme) -> Result<[u8; 32], ActionError> {
+    use sha2::{Digest, Sha256};
+    let data = serde_json::to_vec(&(design.builtin, design))
+        .map_err(|_| ActionError::internal("Cannot identify the selected theme."))?;
+    Ok(Sha256::digest(data).into())
+}
+
 /// Read the committed preferences, or `None` before the first save.
 pub fn load_preferences(paths: &AppearancePaths) -> Result<Option<AppearancePreferences>, ActionError> {
     paths

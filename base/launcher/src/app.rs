@@ -58,6 +58,13 @@ pub(super) fn launch_command(entry: &Path, args: &[String], person: &Account) ->
     command
 }
 
+pub(super) fn customize_command(person: &Account, invitation: &str) -> Command {
+    use crowbar_protocol::launcher::{STUDIO_SETTINGS_DESKTOP, TRIAL_INVITATION_ENV};
+    let mut command = launch_command(Path::new(STUDIO_SETTINGS_DESKTOP), &[], person);
+    command.env(TRIAL_INVITATION_ENV, invitation);
+    command
+}
+
 /// `crowbar-launcher as-app PROGRAM [ARGS]`: the program, as the launcher
 /// starts an app. It changes no account, so only a process that is already
 /// the person's, with user ID `runner`, gets one.

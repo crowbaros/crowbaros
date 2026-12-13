@@ -40,6 +40,7 @@ pub(crate) struct AppearanceState {
     catalog: Vec<crowbar_theme::Theme>,
     results: Option<Vec<usize>>,
     catalog_draft: Option<catalog::Draft>,
+    trial: Option<appearance::ConnectedTrial>,
     pub(crate) previewing: bool,
     pub(crate) load_error: bool,
     pub(crate) error: Option<String>,
@@ -117,6 +118,7 @@ impl AppearanceState {
             catalog: Vec::new(),
             results: None,
             catalog_draft: None,
+            trial: None,
             previewing: false,
             load_error: false,
             error: None,
@@ -145,6 +147,7 @@ impl AppearanceState {
     }
 
     fn adopt(&mut self, revision: AppearanceRevision) {
+        self.trial = None;
         self.draft = revision.preferences().clone();
         self.revision = Some(revision);
         self.external = None;
@@ -329,6 +332,7 @@ impl AppearanceState {
     }
 
     fn mark_changed(&mut self) {
+        self.trial = None;
         self.previewing = self.has_unsaved_edits();
         if !self.previewing
             && let Some(latest) = self.external.take()
@@ -425,6 +429,7 @@ impl AppearanceState {
         }
         self.selection = AppearanceEdits::default();
         self.catalog_draft = None;
+        self.trial = None;
         self.previewing = false;
         self.status = "Preview reset.".into();
         if !self.load_error {

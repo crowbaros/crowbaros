@@ -37,6 +37,7 @@ pub(crate) type SystemInfoCollector = Arc<dyn Fn() -> SystemSummary + Send + Syn
 /// Injected OS ports used across Studio Settings pages.
 pub(crate) struct Backends {
     pub(crate) watch_settings: bool,
+    pub(crate) trial_invitation: Option<String>,
     pub(crate) start_app: AppStarter,
     pub(crate) fulcrum: Arc<dyn FulcrumControl>,
     pub(crate) settings_bridge: Arc<dyn FulcrumBridge>,
@@ -52,6 +53,7 @@ impl Backends {
     pub(crate) fn system() -> Self {
         Self {
             watch_settings: true,
+            trial_invitation: std::env::var(crowbar_actions::appearance::TRIAL_INVITATION_ENV).ok(),
             start_app: Arc::new(|args| crowbar_actions::apps::start(args).map(drop)),
             fulcrum: Arc::new(SocketFulcrumControl::from_env()),
             settings_bridge: Arc::new(SocketFulcrumBridge::from_env()),

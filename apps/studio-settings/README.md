@@ -38,6 +38,14 @@ page shows **Unsaved changes** as soon as you edit. A dashed outline
 marks keyboard focus. **Selected** stays with the chosen card when you
 move focus with Tab.
 
+**Super+Shift+A** opens Appearance. From the shell's
+[Quick Theme Switcher](../shell/README.md#quick-theme-switcher), choose
+**Customize** to bring a live preview here. Settings checks the saved
+revision, design and artwork before accepting the choice as an unsaved
+draft. The preview keeps its original deadline. Further edits stay local
+to Settings. Save publishes the draft and Undo returns to the latest
+saved choice. Closing the editor releases its preview.
+
 Nullkeel Dark, Nullkeel Light and Warm Paper come first. The gallery
 also shows the rest of the [offline collection](../../docs/appearance/collection.md#offline-installation)
 and designs you make in Theme Studio. Search by name, catalog ID, variant,

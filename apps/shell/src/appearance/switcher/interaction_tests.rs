@@ -1,0 +1,1077 @@
+// SPDX-License-Identifier: MIT
+
+use super::{LauncherClient, ThemeSwitcher, toggle};
+use crate::{model::Model, tests::test_model, theme_catalog};
+use crowbar_actions::appearance::{self, catalog_fingerprint};
+use crowbar_ipc::line::{read_request_line, write_json_line};
+use crowbar_protocol::launcher::MAX_SHELL_REQUEST_BYTES;
+use crowbar_theme::builtin::{nord, nullkeel_dark, nullkeel_light};
+use gpui::{Entity, TestAppContext, VisualTestContext};
+use serde_json::{Value, json};
+use std::{
+    io::Read,
+    os::unix::net::{UnixListener, UnixStream},
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Reply {
+    Ready,
+    Warning,
+    Refuse,
+    Unavailable,
+}
+
+struct Switcher {
+    model: Entity<Model>,
+    window: VisualTestContext,
+    requests: Arc<Mutex<Vec<Value>>>,
+    owners: Arc<Mutex<Vec<UnixStream>>>,
+    worker: Option<std::thread::JoinHandle<()>>,
+    home: tempfile::TempDir,
+}
+
+impl Switcher {
+    fn open(pinned: bool, cx: &mut TestAppContext) -> Self {
+        Self::fixture(pinned, Reply::Ready, cx)
+    }
+
+    fn fixture(pinned: bool, scenario: Reply, cx: &mut TestAppContext) -> Self {
+        let home = tempfile::tempdir().unwrap();
+        let path = home.path().join("switcher.sock");
+        let service = UnixListener::bind(&path).unwrap();
+        let requests = Arc::new(Mutex::new(Vec::new()));
+        let owners = Arc::new(Mutex::new(Vec::new()));
+        let received = requests.clone();
+        let connected = owners.clone();
+        let designs = vec![nullkeel_dark(), nullkeel_light(), nord()];
+        let choices = designs
+            .iter()
+            .enumerate()
+            .map(|(index, theme)| {
+                json!({
+                    "id":theme.id, "design":catalog_fingerprint(theme).unwrap(), "background":theme.backgrounds.first(),
+                    "personal_theme":false, "favorite":index == 2, "recent_rank":([2,1,3][index])
+                })
+            })
+            .collect::<Vec<_>>();
+        let paths = appearance::AppearancePaths::in_dir(home.path().join("config"), home.path().join("system"));
+        let mut saved = appearance::get(&paths).unwrap();
+        saved.revision = 4;
+        let worker = std::thread::spawn(move || {
+            let mut sequence = 0u64;
+            let mut revision = 3;
+            let report = appearance::AppReport {
+                revision: 4,
+                foot: if scenario == Reply::Warning {
+                    appearance::AppStatus::WriteFailed
+                } else {
+                    appearance::AppStatus::Unchanged
+                },
+                ..Default::default()
+            };
+            for stream in service.incoming() {
+                let mut stream = stream.unwrap();
+                stream.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+                let Ok(bytes) = read_request_line(&mut stream, MAX_SHELL_REQUEST_BYTES) else {
+                    continue;
+                };
+                let request: Value = serde_json::from_slice(&bytes).unwrap();
+                if request["op"] == "stop" {
+                    break;
+                }
+                received.lock().unwrap().push(request.clone());
+                let command = &request["command"];
+                let reply = match request["op"].as_str().unwrap() {
+                    "browse_themes" if scenario == Reply::Unavailable => json!({"ok":false,"error":"No catalog"}),
+                    "theme_trial" if scenario == Reply::Refuse => json!({"ok":false,"error":"Preview refused"}),
+                    "browse_themes" => json!({"ok":true,"revision":revision,"choices":choices}),
+                    "theme_thumbnail" => json!({
+                        "ok":true,"design":request["design"],"background":request["background"],
+                        "width":1,"height":1,"rgba":"AQID/w==","digest":([17u8;32].to_vec())
+                    }),
+                    "favorite_theme" => {
+                        json!({"ok":true,"id":request["id"],"personal_theme":false,"favorite":request["favorite"]})
+                    }
+                    "follow_theme_wallpaper" => {
+                        revision = 4;
+                        json!({"ok":true,"theme_id":"nullkeel-dark","revision":revision,"notice":report.warning()})
+                    }
+                    "theme_trial" if command["action"] == "browse" => {
+                        sequence += 1;
+                        connected.lock().unwrap().push(stream.try_clone().unwrap());
+                        let background = command["background"].as_str().or_else(|| {
+                            choices
+                                .iter()
+                                .find(|c| c["id"] == command["id"])?
+                                .get("background")?
+                                .as_str()
+                        });
+                        json!({"ok":true, "trial_id":format!("{sequence:032x}"), "sequence":sequence,
+                            "theme_id":command["id"], "base_revision":3,"background":background,
+                            "keeps_photo":pinned,"expires_in_seconds":120})
+                    }
+                    "theme_trial" if command["action"] == "apply" => {
+                        revision = 4;
+                        saved.theme_id = command["id"].as_str().unwrap().into();
+                        saved.selected_background = command["background"].as_str().map(String::from);
+                        json!({"ok":true,"appearance":saved,"applications":report})
+                    }
+                    "launch" | "customize_theme" => json!({"ok":true}),
+                    _ => json!({"ok":false,"error":"Unexpected operation"}),
+                };
+                let _ = write_json_line(&mut stream, &reply);
+            }
+        });
+        let model = test_model(LauncherClient::with_socket(path), cx);
+        let mut current = theme_catalog::fallback(false, None);
+        current.saved.revision = 3;
+        current.saved.catalog.active_in_catalog = true;
+        current.saved.catalog.themes = designs;
+        current.saved.catalog.active.background = Some("signal-feather.png".into());
+        if pinned {
+            current.saved.wallpaper = Some(crowbar_theme::wallpaper::Info {
+                revision: "ab".repeat(16),
+                width: 1,
+                height: 1,
+                origin: crowbar_theme::wallpaper::Origin::Personal,
+            });
+        }
+        cx.update(|cx| {
+            crate::ui::bind_keys(cx);
+            crowbar_ui::bind_text_input_keys(cx);
+            crate::apply_appearance(&model, current, cx);
+            toggle(model.clone(), cx);
+        });
+        cx.run_until_parked();
+        let handle = model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+        let window = VisualTestContext::from_window(*handle, cx);
+        Self {
+            model,
+            window,
+            requests,
+            owners,
+            worker: Some(worker),
+            home,
+        }
+    }
+
+    fn keys(&mut self, keys: &str) {
+        self.window.simulate_keystrokes(keys);
+        self.window.run_until_parked();
+        self.window.executor().advance_clock(Duration::from_millis(100));
+        self.window.run_until_parked();
+    }
+
+    fn calls(&self, op: &str) -> Vec<Value> {
+        self.requests
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|r| r["op"] == op)
+            .cloned()
+            .collect()
+    }
+
+    fn trials(&self) -> Vec<Value> {
+        self.calls("theme_trial")
+            .into_iter()
+            .map(|r| r["command"].clone())
+            .collect()
+    }
+
+    fn observe(&mut self, sequence: u64) {
+        let command = self.trials().last().unwrap().clone();
+        self.window.update(|_, cx| {
+            self.model.update(cx, |m, _| {
+                m.trial_sequence = Some(sequence);
+                let catalog = m.themes.as_mut().unwrap();
+                let theme = catalog.themes.iter().find(|t| t.id == command["id"]).unwrap();
+                catalog.active = crowbar_theme::ActiveTheme::from_theme(
+                    theme.clone(),
+                    false,
+                    command["background"].as_str().map(String::from),
+                );
+            });
+            cx.refresh_windows();
+        });
+        self.window.run_until_parked();
+    }
+
+    fn published(&mut self, revision: u64) {
+        self.window.update(|_, cx| {
+            self.model.update(cx, |model, _| {
+                model.trial_sequence = None;
+                model.appearance_revision = revision;
+                model.wallpaper_info = None;
+            });
+            cx.refresh_windows();
+        });
+        self.window.run_until_parked();
+    }
+
+    fn assert_disconnected(&self) {
+        let mut owners = self.owners.lock().unwrap();
+        assert!(!owners.is_empty());
+        for owner in &mut *owners {
+            assert_eq!(owner.read(&mut [0]).unwrap(), 0);
+        }
+    }
+}
+
+impl Drop for Switcher {
+    fn drop(&mut self) {
+        let mut socket = UnixStream::connect(self.home.path().join("switcher.sock")).unwrap();
+        write_json_line(&mut socket, &json!({"op":"stop"})).unwrap();
+        self.worker.take().unwrap().join().unwrap();
+    }
+}
+
+#[gpui::test]
+fn arrows_try_themes_and_pictures_then_enter_keeps_only_the_displayed_choice(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    assert!(ui.trials().is_empty());
+    ui.keys("right");
+    let first = ui.trials();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0]["id"], "nullkeel-light");
+    assert_eq!(first[0]["action"], "browse");
+    assert_eq!(first[0]["review"]["base_revision"], 3);
+    assert_eq!(
+        first[0]["review"]["design"],
+        json!(catalog_fingerprint(&nullkeel_light()).unwrap())
+    );
+    ui.observe(1);
+    ui.keys("down right");
+    let moved = ui.trials();
+    assert_eq!(moved.len(), 2);
+    assert_eq!(moved[1]["background"], "signal-feather.png");
+    assert_eq!(moved[1]["review"]["wallpaper_only"], false);
+    ui.keys("enter");
+    assert_eq!(ui.trials().len(), 2);
+    ui.observe(2);
+    ui.keys("up enter");
+    let kept = ui.trials();
+    assert_eq!(kept.len(), 3);
+    assert_eq!(
+        kept[2],
+        json!({"action":"apply","trial_id":format!("{:032x}",2),"id":"nullkeel-light","background":"signal-feather.png"})
+    );
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn escape_drops_the_trial_even_when_the_search_has_no_results(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("down right");
+    let first = ui.trials();
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0]["review"]["wallpaper_only"], true);
+    assert_eq!(first[0]["background"], "nightwatch.png");
+    assert_eq!(first[0]["review"]["digest"], json!([17u8; 32].to_vec()));
+    ui.observe(1);
+    ui.keys("z z z enter");
+    assert_eq!(ui.trials(), first);
+    ui.keys("escape");
+    ui.assert_disconnected();
+    assert_eq!(ui.trials(), first);
+}
+
+#[gpui::test]
+fn control_shortcuts_filter_without_writing_and_customize_hands_off_the_owned_trial(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(true, cx);
+    ui.keys("ctrl-2 right");
+    assert_eq!(ui.trials().len(), 1);
+    assert_eq!(ui.trials()[0]["id"], "nord");
+    assert!(ui.trials()[0]["background"].is_null());
+    ui.observe(1);
+    ui.keys("ctrl-d");
+    let stars = ui.calls("favorite_theme");
+    assert_eq!(stars.len(), 1);
+    assert_eq!(stars[0]["id"], "nord");
+    assert_eq!(stars[0]["favorite"], false);
+    ui.keys("ctrl-3 home");
+    assert_eq!(ui.trials().last().unwrap()["id"], "nullkeel-light");
+    ui.observe(2);
+    ui.keys("ctrl-e");
+    assert_eq!(
+        ui.calls("customize_theme"),
+        [json!({"op":"customize_theme","trial_id":format!("{:032x}",2)})]
+    );
+    assert!(ui.calls("follow_theme_wallpaper").is_empty());
+    assert_eq!(ui.trials().len(), 2);
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn the_existing_create_theme_gesture_still_launches_studio_without_starting_a_trial(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("shift-tab enter");
+    assert_eq!(ui.calls("launch").len(), 1);
+    assert_eq!(
+        ui.calls("launch")[0]["desktop"],
+        crate::launcher_client::THEME_STUDIO_DESKTOP
+    );
+    assert!(ui.trials().is_empty());
+}
+
+#[gpui::test]
+fn following_a_pin_names_the_picture_that_was_shown(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(true, cx);
+    ui.keys("down enter");
+    assert_eq!(
+        ui.calls("follow_theme_wallpaper"),
+        [json!({
+            "op":"follow_theme_wallpaper","id":"nullkeel-dark","appearance_revision":3,"wallpaper_revision":"ab".repeat(16)
+        })]
+    );
+    assert!(ui.trials().is_empty());
+}
+
+#[gpui::test]
+fn a_named_wallpaper_button_only_requests_a_background_change(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        let focus = view
+            .read(cx)
+            .controls
+            .get(&super::SwitcherControl::Background("nightwatch.png".into()))
+            .unwrap()
+            .clone();
+        w.focus(&focus, cx);
+    });
+    ui.keys("enter");
+    let preview = ui.trials();
+    assert_eq!(preview.len(), 1);
+    assert_eq!(preview[0]["action"], "browse");
+    assert_eq!(preview[0]["id"], "nullkeel-dark");
+    assert_eq!(preview[0]["background"], "nightwatch.png");
+    assert_eq!(preview[0]["review"]["wallpaper_only"], true);
+    assert!(ui.calls("apply_theme").is_empty());
+}
+
+#[gpui::test]
+fn rapid_moves_only_stage_the_last_tile_and_dismissal_aborts_a_queued_preview(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right right");
+    assert_eq!(ui.trials().len(), 1);
+    assert_eq!(ui.trials()[0]["id"], "nord");
+    ui.observe(1);
+    ui.window.simulate_keystrokes("left");
+    cx.update(|cx| crate::model::close_active_popover(&ui.model, cx));
+    ui.window.executor().advance_clock(Duration::from_secs(1));
+    ui.window.run_until_parked();
+    assert_eq!(ui.trials().len(), 1);
+    ui.assert_disconnected();
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn empty_results_preserve_the_live_choice_and_clear_search_brings_it_back(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.observe(1);
+    ui.keys("z z z");
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        let state = view.read(cx);
+        assert!(state.browser.results().is_empty(), "query {:?}", state.browser.query);
+        assert!(state.controls.get(&super::SwitcherControl::Clear).is_some());
+        assert!(state.displayed(cx).is_some());
+    });
+    ui.keys("enter ctrl-l");
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        let state = view.read(cx);
+        assert_eq!(state.browser.index(), Some(1));
+        assert!(state.browser.query.is_empty());
+        assert!(
+            state
+                .controls
+                .get(&super::SwitcherControl::Theme("nullkeel-light".into()))
+                .unwrap()
+                .is_focused(w)
+        );
+    });
+    assert_eq!(ui.trials().len(), 1);
+    ui.keys("escape");
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn typing_finds_a_theme_and_enter_previews_the_result_before_saving(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("n o r d");
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        let state = view.read(cx);
+        assert_eq!(state.browser.query, "nord");
+        assert_eq!(state.browser.results(), [2]);
+    });
+    assert!(ui.trials().is_empty());
+    ui.keys("enter");
+    assert_eq!(ui.trials().len(), 1);
+    assert_eq!(ui.trials()[0]["id"], "nord");
+    ui.observe(1);
+    ui.keys("enter");
+    assert_eq!(ui.trials()[1]["action"], "apply");
+    assert_eq!(ui.trials().len(), 2);
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn returning_to_the_saved_theme_cancels_without_an_apply_or_history_write(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.observe(1);
+    ui.keys("left");
+    ui.assert_disconnected();
+    ui.keys("enter");
+    assert_eq!(ui.trials().len(), 1);
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn centered_gallery_names_both_rows_and_an_outside_click_relinquishes_the_keyboard(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, Role, point, px, size};
+
+    let mut ui = Switcher::open(false, cx);
+    for (width, height, visible) in [(800., 640., 3), (640., 560., 2), (1440., 900., 3)] {
+        ui.window.simulate_resize(size(px(width), px(height)));
+        ui.window.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let panel = report
+            .find(Role::Dialog, "Quick Theme Switcher")
+            .unwrap()
+            .bounds
+            .unwrap();
+        let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
+        assert!((panel.x0 + panel.x1 - f64::from(width) * scale).abs() < 2., "{panel:?}");
+        assert!(
+            (panel.y0 + panel.y1 - f64::from(height) * scale).abs() < 2.,
+            "{panel:?}"
+        );
+        assert!(report.find(Role::RadioGroup, "Themes").is_some());
+        assert!(report.find(Role::RadioGroup, "Wallpapers").is_some());
+        let mut count = 0;
+        for item in report.controls.iter().filter(|c| c.role == Role::RadioButton) {
+            let bounds = item.bounds.unwrap();
+            assert!(bounds.x0 >= panel.x0 && bounds.x1 <= panel.x1, "{item:?} in {panel:?}");
+            assert!(bounds.y0 >= panel.y0 && bounds.y1 <= panel.y1, "{item:?} in {panel:?}");
+            assert!(!item.hidden);
+            if item.name.contains("Nullkeel Dark") {
+                assert_eq!(tree.focus, item.id);
+            }
+            count += 1;
+        }
+        assert_eq!(count, 2 * visible);
+        assert!(report.find(Role::Button, "Keep").unwrap().disabled);
+    }
+    ui.keys("right");
+    ui.observe(1);
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(!report.find(Role::Button, "Keep").unwrap().disabled);
+    ui.window
+        .simulate_mouse_down(point(px(5.), px(5.)), gpui::MouseButton::Left, Modifiers::none());
+    ui.window.run_until_parked();
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+    ui.assert_disconnected();
+    assert_eq!(ui.trials().len(), 1);
+}
+
+#[gpui::test]
+fn comparing_the_author_art_does_not_replace_a_pinned_picture_or_the_trial(cx: &mut TestAppContext) {
+    use gpui::{Modifiers, Role, px, size};
+    let mut ui = Switcher::open(true, cx);
+    ui.window.simulate_resize(size(px(800.), px(640.)));
+    ui.keys("right");
+    ui.observe(1);
+    assert!(ui.calls("theme_thumbnail").is_empty());
+    for title in ["See theme defaults", "Show my choices"] {
+        let report = crowbar_ui::assert_window_tree(&mut ui.window);
+        assert!(report.find(Role::Button, "Follow theme wallpaper").unwrap().disabled);
+        assert!(report.find(Role::RadioGroup, "Wallpapers").is_none());
+        let scale = ui.window.update(|w, _| w.scale_factor());
+        let at = report.find(Role::Button, title).unwrap().center_logical(scale).unwrap();
+        ui.window.simulate_click(at, Modifiers::none());
+        ui.window.run_until_parked();
+        ui.window.update(|w, cx| {
+            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+            let state = view.read(cx);
+            assert_eq!(state.browser.defaults, title == "See theme defaults");
+            assert!(state.browser.pin.is_some());
+            assert!(state.displayed(cx).is_some());
+        });
+    }
+    assert_eq!(ui.calls("theme_thumbnail").len(), 3);
+    assert!(ui.calls("follow_theme_wallpaper").is_empty());
+    assert_eq!(ui.trials().len(), 1);
+    ui.keys("escape");
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn a_switcher_opened_during_another_preview_recovers_the_saved_wallpaper_row(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    let saved = ui.model.read_with(cx, |m, _| m.themes.clone());
+    cx.update(|cx| {
+        toggle(ui.model.clone(), cx);
+        ui.model.update(cx, |m, _| {
+            m.trial_sequence = Some(71);
+            m.themes.as_mut().unwrap().active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
+        });
+        super::open_backgrounds(ui.model.clone(), cx);
+    });
+    cx.run_until_parked();
+    let handle = ui.model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+    ui.window = VisualTestContext::from_window(*handle, cx);
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(report.find(gpui::Role::RadioGroup, "Wallpapers").is_none());
+    assert!(!report.controls.iter().any(|c| c.name.ends_with("· Saved")));
+    ui.window.update(|_, cx| {
+        ui.model.update(cx, |m, _| {
+            m.trial_sequence = None;
+            m.themes = saved;
+        });
+        cx.refresh_windows();
+    });
+    ui.window.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert!(report.find(gpui::Role::RadioGroup, "Wallpapers").is_some());
+    assert_eq!(
+        tree.focus,
+        report
+            .find(gpui::Role::RadioButton, "Wallpaper: Signal Feather")
+            .unwrap()
+            .id
+    );
+    ui.keys("right");
+    assert_eq!(ui.trials()[0]["review"]["wallpaper_only"], true);
+    assert_eq!(ui.trials()[0]["id"], "nullkeel-dark");
+    assert_eq!(ui.trials()[0]["background"], "nightwatch.png");
+}
+
+#[gpui::test]
+fn expiring_a_wallpaper_preview_restores_keyboard_focus_and_cannot_keep_the_old_choice(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    let saved = ui.model.read_with(cx, |m, _| m.themes.clone());
+    ui.keys("right");
+    ui.observe(1);
+    ui.keys("down right");
+    ui.observe(2);
+    ui.window.update(|_, cx| {
+        ui.model.update(cx, |m, _| {
+            m.trial_sequence = None;
+            m.themes = saved;
+        });
+        cx.refresh_windows();
+    });
+    ui.window.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert!(report.find(gpui::Role::Button, "Keep").unwrap().disabled);
+    let wallpaper = report
+        .find(gpui::Role::RadioButton, "Wallpaper: Signal Feather")
+        .unwrap();
+    assert_eq!(tree.focus, wallpaper.id);
+    ui.keys("enter");
+    ui.assert_disconnected();
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+    assert_eq!(ui.trials().len(), 2);
+}
+
+#[gpui::test]
+fn choosing_favorites_while_the_catalog_loads_keeps_the_row_navigable(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    let handle = cx.update(|cx| {
+        toggle(ui.model.clone(), cx);
+        toggle(ui.model.clone(), cx);
+        let handle = ui.model.read(cx).popover::<ThemeSwitcher>().unwrap();
+        handle
+            .update(cx, |view, w, cx| {
+                view.activate(super::SwitcherControl::Filter(super::Filter::Favorites), w, cx);
+            })
+            .unwrap();
+        handle
+    });
+    cx.run_until_parked();
+    ui.window = VisualTestContext::from_window(*handle, cx);
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(report.controls.iter().any(|item| item.name.contains("Nord")));
+    ui.keys("right");
+    assert_eq!(ui.trials().len(), 1);
+    assert_eq!(ui.trials()[0]["id"], "nord");
+}
+
+#[gpui::test]
+fn the_saved_choice_uses_its_committed_pixels_until_the_person_compares_author_art(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    let handle = cx.update(|cx| {
+        toggle(ui.model.clone(), cx);
+        ui.requests.lock().unwrap().clear();
+        ui.model.update(cx, |m, _| {
+            let picture = crate::wallpaper::CustomWallpaper {
+                info: crowbar_theme::wallpaper::Info {
+                    revision: "ab".repeat(16),
+                    width: 1,
+                    height: 1,
+                    origin: crowbar_theme::wallpaper::Origin::Bundled,
+                },
+                original: None,
+                rgba: vec![38, 56, 12, 255],
+            }
+            .into_render_image()
+            .unwrap();
+            m.themes.as_mut().unwrap().active.background_revision = Some(picture.info.revision.clone());
+            m.wallpaper_info = Some(picture.info.clone());
+            m.wallpaper = Some(picture);
+        });
+        toggle(ui.model.clone(), cx);
+        ui.model.read(cx).popover::<ThemeSwitcher>().unwrap()
+    });
+    cx.run_until_parked();
+    ui.window = VisualTestContext::from_window(*handle, cx);
+    ui.window.simulate_resize(gpui::size(gpui::px(800.), gpui::px(640.)));
+    ui.window.run_until_parked();
+    let authored = |request: &Value| request["id"] == "nullkeel-dark" && request["background"] == "signal-feather.png";
+    assert!(!ui.calls("theme_thumbnail").iter().any(authored));
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    let scale = ui.window.update(|w, _| w.scale_factor());
+    let at = report
+        .find(gpui::Role::Button, "See theme defaults")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    ui.window.simulate_click(at, gpui::Modifiers::none());
+    ui.window.run_until_parked();
+    assert!(ui.calls("theme_thumbnail").iter().any(authored));
+    assert!(ui.trials().is_empty());
+}
+
+#[gpui::test]
+fn an_unapplied_copy_of_the_same_design_retires_the_saved_wallpaper_controls(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("down");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut ui.window)
+            .find(gpui::Role::RadioGroup, "Wallpapers")
+            .is_some()
+    );
+    ui.window.update(|_, cx| {
+        ui.model
+            .update(cx, |m, _| m.themes.as_mut().unwrap().active_in_catalog = false);
+        cx.refresh_windows();
+    });
+    ui.window.run_until_parked();
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(report.find(gpui::Role::RadioGroup, "Wallpapers").is_none());
+    assert!(!report.controls.iter().any(|c| c.name.ends_with("· Saved")));
+    ui.keys("escape");
+    assert!(ui.trials().is_empty());
+}
+
+#[gpui::test]
+fn enter_on_the_resolved_wallpaper_keeps_the_displayed_theme_once(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.observe(1);
+    ui.keys("down enter");
+    let commands = ui.trials();
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[0]["action"], "browse");
+    assert!(commands[0]["background"].is_null());
+    assert_eq!(commands[1]["action"], "apply");
+    assert_eq!(commands[1]["trial_id"], format!("{:032x}", 1));
+    assert_eq!(commands[1]["background"], nullkeel_light().backgrounds[0]);
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn an_unseen_receipt_cannot_leave_the_switcher_waiting_after_disconnect(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.owners.lock().unwrap().clear();
+    ui.window.executor().advance_clock(Duration::from_secs(11));
+    ui.window.run_until_parked();
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        assert!(view.read(cx).live.is_none());
+        assert_eq!(view.read(cx).browser.index(), Some(0));
+    });
+    ui.keys("right");
+    assert_eq!(ui.trials().len(), 2);
+    ui.observe(2);
+    ui.keys("enter");
+    assert_eq!(ui.trials()[2]["action"], "apply");
+}
+
+#[gpui::test]
+fn a_newer_preview_retires_a_receipt_that_was_never_displayed(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.observe(2);
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        assert!(view.read(cx).live.is_none());
+    });
+    ui.assert_disconnected();
+    assert_eq!(ui.trials().len(), 1);
+}
+
+#[gpui::test]
+fn keep_and_follow_preserve_the_app_warning_when_the_saved_revision_arrives(cx: &mut TestAppContext) {
+    use gpui::Role;
+    let warning = "Foot settings could not be written. Run crowbar appearance sync to retry.";
+    for pinned in [false, true] {
+        let mut ui = Switcher::fixture(pinned, Reply::Warning, cx);
+        if pinned {
+            ui.keys("down enter");
+            assert_eq!(ui.calls("follow_theme_wallpaper").len(), 1);
+        } else {
+            ui.keys("right");
+            ui.observe(1);
+            ui.keys("enter");
+            assert_eq!(ui.trials()[1]["action"], "apply");
+        }
+        assert!(
+            crowbar_ui::assert_window_tree(&mut ui.window)
+                .find(Role::Status, warning)
+                .is_some()
+        );
+        ui.published(4);
+        assert!(
+            crowbar_ui::assert_window_tree(&mut ui.window)
+                .find(Role::Status, warning)
+                .is_some()
+        );
+        ui.published(5);
+        assert!(
+            crowbar_ui::assert_window_tree(&mut ui.window)
+                .find(Role::Status, warning)
+                .is_none()
+        );
+        ui.keys("escape");
+    }
+}
+
+#[gpui::test]
+fn editing_matching_and_empty_search_results_keeps_the_caret_in_search(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("ctrl-f");
+    for (query, expected) in [("nord", "norx"), ("zzzz", "zzzx")] {
+        ui.keys("ctrl-a");
+        ui.window.simulate_input(query);
+        ui.keys("home right end left shift-right");
+        ui.window.simulate_input("x");
+        ui.window.run_until_parked();
+        ui.window.update(|w, cx| {
+            use gpui::Focusable;
+            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+            let state = view.read(cx);
+            assert!(state.input.focus_handle(cx).is_focused(w));
+            assert_eq!(state.browser.query, expected);
+        });
+        assert!(ui.trials().is_empty());
+    }
+}
+
+#[gpui::test]
+fn reverse_tab_reaches_search_after_the_create_theme_shortcut(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    let mut ui = Switcher::open(false, cx);
+    for _ in 0..24 {
+        ui.keys("shift-tab");
+        if ui.window.update(|w, cx| {
+            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+            view.read(cx).input.focus_handle(cx).is_focused(w)
+        }) {
+            assert!(ui.trials().is_empty());
+            return;
+        }
+    }
+    panic!("Reverse Tab did not reach search");
+}
+
+#[gpui::test]
+fn the_display_deadline_follows_the_current_request_and_stops_once_seen(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.window.executor().advance_clock(Duration::from_secs(8));
+    ui.keys("right");
+    ui.window.executor().advance_clock(Duration::from_secs(3));
+    ui.window.run_until_parked();
+    ui.observe(2);
+    ui.window.executor().advance_clock(Duration::from_secs(9));
+    ui.window.run_until_parked();
+    ui.keys("enter");
+    let requests = ui.trials();
+    assert_eq!(requests.len(), 3);
+    assert_eq!(requests[2]["action"], "apply");
+    assert_eq!(requests[2]["trial_id"], format!("{:032x}", 2));
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn a_refused_preview_keeps_the_theme_keyboard_reachable_when_its_wallpaper_row_disappears(cx: &mut TestAppContext) {
+    for reply in [Reply::Refuse, Reply::Unavailable] {
+        let mut ui = Switcher::fixture(false, reply, cx);
+        ui.window.simulate_keystrokes("right down");
+        ui.window.run_until_parked();
+        let focus = |ui: &mut Switcher| {
+            let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+            let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+            report.controls.into_iter().find(|c| c.id == tree.focus).map(|c| c.name)
+        };
+        assert!(focus(&mut ui).is_some_and(|name| name.starts_with("Wallpaper:")));
+        ui.window.executor().advance_clock(Duration::from_millis(100));
+        ui.window.run_until_parked();
+        assert_eq!(ui.trials().len(), usize::from(reply == Reply::Refuse));
+        let report = crowbar_ui::assert_window_tree(&mut ui.window);
+        assert!(report.find(gpui::Role::RadioGroup, "Wallpapers").is_none());
+        assert!(report.find(gpui::Role::Button, "Keep").unwrap().disabled);
+        assert!(
+            report
+                .find(gpui::Role::Status, "Preview this theme to browse its wallpapers.")
+                .is_some()
+        );
+        assert!(focus(&mut ui).is_some_and(|name| name.contains("Nullkeel Light")));
+        ui.keys("escape");
+        assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+    }
+}
+
+#[gpui::test]
+fn a_refused_preview_respects_focus_moved_to_search(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    for reply in [Reply::Refuse, Reply::Unavailable] {
+        let mut ui = Switcher::fixture(false, reply, cx);
+        ui.keys("right down ctrl-f");
+        ui.window.update(|w, cx| {
+            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+            assert!(view.read(cx).input.focus_handle(cx).is_focused(w));
+        });
+        ui.keys("escape");
+        assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+    }
+}
+
+#[gpui::test]
+fn held_space_and_shifted_arrows_do_not_start_search_or_move_a_tile(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    let mut space = gpui::Keystroke::parse("space").unwrap();
+    space.key_char = Some(" ".into());
+    ui.window.simulate_event(gpui::KeyDownEvent {
+        keystroke: space,
+        is_held: true,
+        prefer_character_input: false,
+    });
+    for key in ["shift-left", "shift-right", "shift-down", "down shift-up"] {
+        ui.keys(key);
+        ui.window.update(|w, cx| {
+            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+            let state = view.read(cx);
+            assert_eq!(state.browser.query, "");
+            assert_eq!(state.browser.wallpapers, key == "down shift-up");
+            assert_eq!(state.browser.index(), Some(0));
+        });
+        assert!(ui.trials().is_empty());
+    }
+}
+
+#[gpui::test]
+fn the_display_deadline_accepts_a_matching_desktop_before_the_next_draw(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("right");
+    ui.window.update(|_, cx| {
+        ui.model.update(cx, |m, _| {
+            m.trial_sequence = Some(1);
+            m.themes.as_mut().unwrap().active = crowbar_theme::ActiveTheme::from_theme(nullkeel_light(), false, None);
+        });
+    });
+    ui.window.executor().advance_clock(Duration::from_secs(11));
+    ui.window.run_until_parked();
+    ui.window.update(|_, cx| cx.refresh_windows());
+    ui.window.run_until_parked();
+    ui.keys("enter");
+    let commands = ui.trials();
+    assert_eq!(commands.len(), 2);
+    assert_eq!(commands[1]["action"], "apply");
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn an_empty_gallery_never_focuses_follow_or_strands_escape_with_a_pin(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    for pinned in [true, false] {
+        for move_to_filters in ["tab", "shift-tab"] {
+            let mut ui = Switcher::open(pinned, cx);
+            ui.keys("z z z");
+            ui.keys(move_to_filters);
+            ui.keys("down");
+            ui.window.update(|w, cx| {
+                let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+                let state = view.read(cx);
+                assert!(state.browser.results().is_empty());
+                assert!(state.input.focus_handle(cx).is_focused(w));
+            });
+            ui.keys("escape");
+            assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+            assert!(ui.trials().is_empty());
+            assert!(ui.calls("follow_theme_wallpaper").is_empty());
+        }
+    }
+}
+
+#[gpui::test]
+fn a_narrower_gallery_keeps_focus_on_a_visible_choice(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+    for keys in ["tab tab", "down tab tab"] {
+        let mut ui = Switcher::open(false, cx);
+        ui.window.simulate_resize(size(px(800.), px(640.)));
+        ui.keys(keys);
+        let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let focused = report.controls.iter().find(|c| c.id == tree.focus).unwrap();
+        assert!(
+            focused.name.contains("Nord") || focused.name.contains("Quiet Signal"),
+            "{focused:?}"
+        );
+        ui.window.simulate_resize(size(px(640.), px(560.)));
+        ui.window.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        assert!(
+            report
+                .controls
+                .iter()
+                .any(|c| c.id == tree.focus && !c.hidden && c.role == gpui::Role::RadioButton)
+        );
+        ui.keys("escape");
+        assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+        assert!(ui.trials().is_empty());
+    }
+}
+
+#[gpui::test]
+fn a_keep_warning_leaves_escape_reachable_before_the_save_notification(cx: &mut TestAppContext) {
+    let mut ui = Switcher::fixture(false, Reply::Warning, cx);
+    ui.keys("right");
+    ui.observe(1);
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        let focus = view
+            .read(cx)
+            .controls
+            .get(&super::SwitcherControl::Keep)
+            .unwrap()
+            .clone();
+        w.focus(&focus, cx);
+    });
+    ui.keys("enter");
+    assert_eq!(ui.trials()[1]["action"], "apply");
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_some()));
+    ui.keys("escape");
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn a_preview_ending_never_turns_cancel_into_releasing_a_pin(cx: &mut TestAppContext) {
+    use gpui::Role;
+    for shown in [true, false] {
+        for on_cancel in [true, false] {
+            let mut ui = Switcher::open(true, cx);
+            let saved = ui.model.read_with(cx, |m, _| m.themes.clone());
+            ui.keys("right");
+            if shown {
+                ui.observe(1);
+            }
+            ui.keys("down");
+            if on_cancel {
+                for _ in 0..12 {
+                    let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+                    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+                    if tree.focus == report.find(Role::Button, "Cancel").unwrap().id {
+                        break;
+                    }
+                    ui.keys("tab");
+                }
+                let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+                assert_eq!(
+                    tree.focus,
+                    crowbar_ui::audit_tree(Some(&tree))
+                        .unwrap()
+                        .find(Role::Button, "Cancel")
+                        .unwrap()
+                        .id
+                );
+            }
+            if shown {
+                ui.window.update(|_, cx| {
+                    ui.model.update(cx, |m, _| {
+                        m.trial_sequence = None;
+                        m.themes = saved;
+                    });
+                    cx.refresh_windows();
+                });
+            } else {
+                ui.window.executor().advance_clock(Duration::from_secs(11));
+            }
+            ui.window.run_until_parked();
+            let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+            let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+            assert!(!report.find(Role::Button, "Follow theme wallpaper").unwrap().disabled);
+            ui.keys("enter");
+            assert!(ui.calls("follow_theme_wallpaper").is_empty());
+            assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+            assert_eq!(ui.trials().len(), 1);
+            if on_cancel {
+                assert_eq!(tree.focus, report.find(Role::Button, "Cancel").unwrap().id);
+            } else {
+                assert!(
+                    report
+                        .controls
+                        .iter()
+                        .any(|item| item.id == tree.focus && item.name.contains("Nullkeel Dark"))
+                );
+            }
+            ui.assert_disconnected();
+        }
+    }
+}
+
+#[gpui::test]
+fn an_external_pin_cannot_replace_wallpaper_focus_with_follow(cx: &mut TestAppContext) {
+    for pinned in [false, true] {
+        let mut ui = Switcher::open(pinned, cx);
+        ui.keys("down");
+        ui.window.update(|_, cx| {
+            ui.model.update(cx, |m, _| {
+                m.appearance_revision += 1;
+                m.wallpaper_info = Some(crowbar_theme::wallpaper::Info {
+                    revision: "cd".repeat(16),
+                    width: 1,
+                    height: 1,
+                    origin: crowbar_theme::wallpaper::Origin::Personal,
+                });
+            });
+            cx.refresh_windows();
+        });
+        ui.window.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        assert!(
+            !report
+                .find(gpui::Role::Button, "Follow theme wallpaper")
+                .unwrap()
+                .disabled
+        );
+        ui.keys("enter");
+        assert!(ui.calls("follow_theme_wallpaper").is_empty());
+        assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+        assert!(ui.trials().is_empty());
+    }
+}

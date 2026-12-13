@@ -1,86 +1,158 @@
 // SPDX-License-Identifier: MIT
-//! Quick Theme Switcher popover: typed LauncherClient actions coordinated
-//! through `ActivePopover` with explicit imports (no `use super::*`).
 
-use crowbar_ui::{FocusPool, bind_activate};
-use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
+mod browse;
+mod input;
+#[cfg(test)]
+mod interaction_tests;
+mod pictures;
+#[cfg(test)]
+mod tests;
+mod view;
 
-use crate::launcher_client::{LauncherClient, THEME_STUDIO_DESKTOP};
-use crate::{
-    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    ui::{BAR_HEIGHT, Close, layer},
+use self::{
+    browse::{Browser, Choice, Filter},
+    pictures::Pictures,
 };
-
-#[derive(Clone)]
-enum SwitcherAction {
-    ApplyTheme(String),
-    SetBackground {
-        id: String,
-        background: String,
-    },
-    Follow {
-        id: String,
-        appearance_revision: u64,
-        wallpaper_revision: String,
-    },
-    CycleBackground,
-    CreateTheme,
-}
-
-struct SwitcherButtonSpec {
-    id: ElementId,
-    control: SwitcherControl,
-    label: String,
-    action: SwitcherAction,
-    selected: bool,
-}
+use crate::{
+    launcher_client::{LauncherClient, THEME_STUDIO_DESKTOP, switcher::PendingPreview},
+    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    ui::layer,
+};
+use crowbar_actions::appearance::{ConnectedTrial, ThemePreviewArgs};
+use crowbar_protocol::launcher::{ThemeApplied, ThemeHint, TrialReview};
+use crowbar_ui::{FocusPool, TextInput, TextInputEvent};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
+use std::{sync::Arc, time::Duration};
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 enum SwitcherControl {
     Theme(String),
     Background(String),
-    Follow,
+    PreviousTheme,
+    NextTheme,
+    PreviousBackground,
     NextBackground,
+    Filter(Filter),
+    Clear,
+    Favorite,
+    Defaults,
+    Follow,
+    Customize,
+    Keep,
+    Cancel,
     CreateTheme,
 }
 
-impl SwitcherAction {
-    fn execute(self, launcher: &LauncherClient) -> Result<Option<String>, String> {
-        match self {
-            SwitcherAction::ApplyTheme(id) => launcher.apply_theme(&id, None).map_err(|e| e.to_string()),
-            SwitcherAction::SetBackground { id, background } => {
-                launcher.set_background(&id, &background).map_err(|e| e.to_string())
-            }
-            SwitcherAction::Follow {
-                id,
-                appearance_revision,
-                wallpaper_revision,
-            } => launcher
-                .follow_theme_wallpaper(&id, appearance_revision, &wallpaper_revision)
-                .map_err(|e| e.to_string()),
-            SwitcherAction::CycleBackground => launcher.cycle_background().map_err(|e| e.to_string()),
-            SwitcherAction::CreateTheme => launcher
-                .launch_desktop_sync(THEME_STUDIO_DESKTOP)
-                .map(|()| None)
-                .map_err(|e| e.to_string()),
-        }
+struct Pending {
+    choice: Choice,
+    connection: PendingPreview,
+    work: Option<Task<()>>,
+}
+
+struct Live {
+    choice: Choice,
+    owner: Arc<ConnectedTrial>,
+    visibility: Visibility,
+}
+
+enum Visibility {
+    Waiting { _timeout: Task<()> },
+    Shown,
+    Ended,
+}
+
+impl Live {
+    fn matches(&self, choice: &Choice) -> bool {
+        self.choice == *choice
+            || self.choice.index == choice.index
+                && choice.background.is_some()
+                && choice.background == self.owner.info().background
     }
 
-    fn closes_on_success(&self) -> bool {
-        matches!(self, SwitcherAction::CreateTheme)
+    fn waiting(choice: Choice, owner: ConnectedTrial, cx: &mut Context<ThemeSwitcher>) -> Self {
+        let sequence = owner.info().sequence;
+        let wait = Duration::from_secs(owner.info().expires_in_seconds.min(10));
+        let timeout = cx.spawn(async move |view, cx| {
+            cx.background_executor().timer(wait).await;
+            let _ = view.update(cx, |this, cx| {
+                let displayed = this.displayed(cx).is_some();
+                if let Some(live) = &mut this.live
+                    && live.owner.info().sequence == sequence
+                    && matches!(live.visibility, Visibility::Waiting { .. })
+                {
+                    live.visibility = if displayed {
+                        Visibility::Shown
+                    } else {
+                        Visibility::Ended
+                    };
+                    cx.notify();
+                }
+            });
+        });
+        Self {
+            choice,
+            owner: Arc::new(owner),
+            visibility: Visibility::Waiting { _timeout: timeout },
+        }
+    }
+}
+
+enum Operation {
+    Favorite(ThemeHint, bool),
+    Follow { id: String, revision: u64, picture: String },
+    Customize(Option<String>),
+    Create,
+    Keep(Arc<ConnectedTrial>),
+}
+
+impl Operation {
+    fn execute(&self, client: &LauncherClient) -> anyhow::Result<Option<ThemeApplied>> {
+        match self {
+            Self::Favorite(hint, favorite) => client.favorite_theme(hint, *favorite)?,
+            Self::Follow { id, revision, picture } => {
+                return client.follow_theme_wallpaper(id, *revision, picture).map(Some);
+            }
+            Self::Customize(id) => client.customize(id.clone())?,
+            Self::Create => client.launch_desktop_sync(THEME_STUDIO_DESKTOP)?,
+            Self::Keep(owner) => return client.keep_preview(owner).map(Some),
+        }
+        Ok(None)
+    }
+
+    fn failure(&self) -> &'static str {
+        match self {
+            Self::Favorite(..) => "Could not update favorites. Try again.",
+            Self::Follow { .. } => "Could not restore the theme wallpaper. Check the picture and try again.",
+            Self::Customize(..) => "Could not open this choice in Appearance. Try again.",
+            Self::Create => "Could not open Theme Studio. Try again.",
+            Self::Keep(..) => "Could not confirm the save. Check the current theme and try again.",
+        }
     }
 }
 
 pub(crate) struct ThemeSwitcher {
     model: Entity<Model>,
-    focus: FocusHandle,
-    busy: bool,
-    message: Option<String>,
+    browser: Browser,
+    input: Entity<TextInput>,
     controls: FocusPool<SwitcherControl>,
+    focus_visible: bool,
+    pictures: Pictures,
+    pending: Option<Pending>,
+    live: Option<Live>,
+    loading: Option<Task<()>>,
+    busy: bool,
+    initial_focus: bool,
+    warning: Option<(u64, String)>,
+    message: Option<String>,
+    _input_events: Subscription,
 }
 
 impl Popover for ThemeSwitcher {
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.pending = None;
+        self.loading = None;
+        self.live = None;
+        self.pictures.clear(w);
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         w.remove_window();
         cx.refresh_windows();
@@ -88,248 +160,296 @@ impl Popover for ThemeSwitcher {
 }
 
 impl ThemeSwitcher {
-    fn run_action(&mut self, action: SwitcherAction, cx: &mut Context<Self>) {
+    fn backgrounds(&self) -> &[String] {
+        let Some(index) = self.browser.index() else { return &[] };
+        if self.browser.pin.is_some()
+            || (self.browser.active != Some(index)
+                && !self.live.as_ref().is_some_and(|v| v.choice.index == index)
+                && !self.pending.as_ref().is_some_and(|v| v.choice.index == index))
+        {
+            return &[];
+        }
+        &self.browser.themes[index].backgrounds
+    }
+
+    fn can_follow(&self) -> bool {
+        self.browser.pin.is_some()
+            && self.browser.index().is_some()
+            && self.live.is_none()
+            && self.pending.is_none()
+            && !self.busy
+    }
+
+    fn cursor_control(&self) -> Option<SwitcherControl> {
+        let index = self.browser.index()?;
+        if self.browser.wallpapers && self.can_follow() {
+            return Some(SwitcherControl::Follow);
+        }
+        if self.browser.wallpapers
+            && !self.backgrounds().is_empty()
+            && let Some(name) = self.browser.background(index)
+        {
+            return Some(SwitcherControl::Background(name.into()));
+        }
+        Some(SwitcherControl::Theme(self.browser.themes[index].id.clone()))
+    }
+
+    fn cursor_focused(&self, w: &Window) -> bool {
+        self.cursor_control()
+            .and_then(|control| self.controls.get(&control))
+            .is_some_and(|handle| handle.is_focused(w))
+    }
+
+    fn focus_cursor(&mut self, w: &mut Window, cx: &mut App) {
+        let handle = match self.cursor_control() {
+            Some(control) => self.controls.handle(control, cx),
+            None => self.input.focus_handle(cx),
+        };
+        w.focus(&handle, cx);
+    }
+
+    fn filter(&mut self, filter: Filter, w: &mut Window, cx: &mut Context<Self>) {
+        self.browser.filter(
+            filter,
+            self.input.read(cx).text().into(),
+            self.live.as_ref().map(|live| &live.choice),
+        );
+        self.focus_cursor(w, cx);
+        cx.notify();
+    }
+
+    fn load_guide(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let client = self.model.read(cx).launcher_client.clone();
+        self.loading = None;
+        if self.browser.themes.is_empty() || !client.is_configured() {
+            return;
+        }
+        let task = cx.background_executor().spawn(async move { client.browse_themes() });
+        self.loading = Some(cx.spawn_in(w, async move |view, cx| {
+            let result = task.await;
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.loading = None;
+                if !result.is_ok_and(|guide| this.browser.install(guide)) {
+                    this.message = Some("Some designs are unavailable. Reopen Themes to refresh them.".into());
+                }
+                if this.browser.cursor.is_none() {
+                    this.browser.reselect(this.live.as_ref().map(|live| &live.choice));
+                    if this.browser.query.is_empty() && this.browser.cursor.is_some() {
+                        this.focus_cursor(w, cx);
+                    }
+                }
+                this.schedule_preview(cx);
+                cx.notify();
+            });
+        }));
+    }
+
+    fn sync(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.read(cx);
+        let displayed = self.displayed(cx).is_some();
+        if !self.busy && self.browser.changed(model) {
+            let focused = self.cursor_focused(w)
+                || self
+                    .controls
+                    .get(&SwitcherControl::Follow)
+                    .is_some_and(|handle| handle.is_focused(w));
+            self.pending = None;
+            self.live = None;
+            self.browser = Browser::new(model, self.browser.wallpapers);
+            if self.browser.pin.is_some() {
+                self.browser.wallpapers = false;
+            }
+            self.pictures.clear(w);
+            self.input.update(cx, TextInput::clear);
+            if self
+                .warning
+                .as_ref()
+                .is_none_or(|(revision, _)| *revision != self.browser.revision)
+            {
+                self.warning = None;
+                self.message = Some("The desktop changed. Review the current choice.".into());
+            }
+            self.load_guide(w, cx);
+            if focused {
+                self.focus_cursor(w, cx);
+            }
+        } else if let Some(live) = &mut self.live {
+            if displayed {
+                live.visibility = Visibility::Shown;
+            } else if self.pending.is_none()
+                && !self.busy
+                && (!matches!(live.visibility, Visibility::Waiting { .. })
+                    || model.trial_sequence.is_some_and(|seq| seq > live.owner.info().sequence))
+            {
+                let focused = self.cursor_focused(w);
+                self.live = None;
+                self.browser.reselect(None);
+                if self.backgrounds().is_empty() {
+                    self.browser.wallpapers = false;
+                }
+                if focused {
+                    self.focus_cursor(w, cx);
+                }
+                self.message = Some("Preview ended. Choose a theme to try it again.".into());
+            }
+        }
+    }
+
+    fn displayed(&self, cx: &App) -> Option<&Live> {
+        let live = self.live.as_ref()?;
+        let receipt = live.owner.info();
+        let m = self.model.read(cx);
+        let catalog = m.themes.as_ref()?;
+        let pixels = m
+            .wallpaper_info
+            .as_ref()
+            .is_none_or(|info| m.wallpaper.as_ref().is_some_and(|w| &w.info == info));
+        (self.pending.is_none()
+            && !matches!(live.visibility, Visibility::Ended)
+            && m.trial_sequence == Some(receipt.sequence)
+            && m.appearance_revision == receipt.base_revision
+            && catalog.active_in_catalog
+            && catalog.active.theme_id == receipt.theme_id
+            && catalog.active.background == receipt.background
+            && (receipt.keeps_photo || m.preferences.studio || pixels))
+            .then_some(live)
+    }
+
+    fn try_choice(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
+        if self.busy {
+            return;
+        }
+        self.browser.cursor = Some(choice.clone());
+        self.focus_cursor(w, cx);
+        cx.notify();
+        if self.pending.as_ref().is_some_and(|pending| pending.choice == choice) {
+            return;
+        }
+        self.pending = None;
+        self.message = None;
+        self.warning = None;
+        if self.live.as_ref().is_some_and(|live| live.matches(&choice)) {
+            return;
+        }
+        if self.browser.is_saved(&choice) && self.browser.active.is_some() {
+            self.live = None;
+            return;
+        }
+        self.pending = Some(Pending {
+            choice,
+            connection: PendingPreview::default(),
+            work: None,
+        });
+        self.schedule_preview(cx);
+    }
+
+    fn schedule_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = &mut self.pending else { return };
+        if self.loading.is_some() || pending.work.is_some() {
+            return;
+        }
+        pending.work = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(Duration::from_millis(45)).await;
+            let Ok(start) = this.update(cx, |this, cx| this.prepare_preview(cx)) else {
+                return;
+            };
+            let Some(start) = start else {
+                let _ = this.update(cx, |this, cx| {
+                    this.pending = None;
+                    this.message = Some("This design is unavailable. Reopen Themes and try again.".into());
+                    cx.notify();
+                });
+                return;
+            };
+            let result = cx.background_executor().spawn(async move { start() }).await;
+            let _ = this.update(cx, |this, cx| {
+                let Some(pending) = this.pending.take() else { return };
+                pending.connection.finish();
+                match result {
+                    Ok(owner) => {
+                        this.live = Some(Live::waiting(pending.choice, owner, cx));
+                        this.message = None;
+                    }
+                    Err(_) => {
+                        this.message = Some("Could not preview this choice. Check the design and its artwork.".into());
+                    }
+                }
+                cx.notify();
+            });
+        }));
+    }
+
+    fn prepare_preview(
+        &self,
+        cx: &App,
+    ) -> Option<impl FnOnce() -> anyhow::Result<ConnectedTrial> + Send + 'static + use<>> {
+        let pending = self.pending.as_ref()?;
+        let choice = &pending.choice;
+        let hint = self.browser.hint(choice.index)?;
+        let args = ThemePreviewArgs {
+            id: hint.id.clone(),
+            background: choice.background.clone(),
+        };
+        let digest = if self.browser.pin.is_some() {
+            None
+        } else {
+            args.background
+                .as_deref()
+                .or(hint.background.as_deref())
+                .and_then(|name| self.browser.key(choice.index, name))
+                .and_then(|key| self.pictures.get(&key))
+                .map(|tile| tile.digest)
+        };
+        let review = TrialReview {
+            base_revision: self.browser.revision,
+            design: hint.design,
+            digest,
+            wallpaper_only: self.browser.active == Some(choice.index) && args.background.is_some(),
+        };
+        let client = self.model.read(cx).launcher_client.clone();
+        Some(pending.connection.start(client, args, review))
+    }
+
+    fn operate(&mut self, action: Operation, w: &mut Window, cx: &mut Context<Self>) {
         if self.busy {
             return;
         }
         self.busy = true;
+        self.warning = None;
         self.message = None;
         cx.notify();
-        let closes = action.closes_on_success();
-        let launcher = self.model.read(cx).launcher_client.clone();
-        let model = self.model.clone();
-        let task = cx.background_executor().spawn(async move { action.execute(&launcher) });
-        cx.spawn(async move |view, cx| {
-            let result = task.await;
-            let launched = closes && result.is_ok();
-            let _ = view.update(cx, |s, cx| {
-                s.busy = false;
-                s.message = result.unwrap_or_else(Some);
+        let client = self.model.read(cx).launcher_client.clone();
+        let work = cx.background_executor().spawn(async move {
+            let result = action.execute(&client);
+            (action, result)
+        });
+        cx.spawn_in(w, async move |view, cx| {
+            let (action, result) = work.await;
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.busy = false;
+                match (action, result) {
+                    (action, Err(_)) => this.message = Some(action.failure().into()),
+                    (Operation::Favorite(hint, favorite), Ok(_)) => {
+                        this.browser.mark(&hint, favorite);
+                        this.filter(this.browser.filter, w, cx);
+                    }
+                    (
+                        _,
+                        Ok(Some(ThemeApplied {
+                            revision,
+                            notice: Some(message),
+                            ..
+                        })),
+                    ) => {
+                        this.live = None;
+                        this.warning = Some((revision, message));
+                    }
+                    (_, Ok(_)) => return this.close(w, cx),
+                }
                 cx.notify();
             });
-            if launched {
-                cx.update(|cx| {
-                    if model.read(cx).popover::<ThemeSwitcher>().is_some() {
-                        close_active_popover(&model, cx);
-                    }
-                });
-            }
         })
         .detach();
-    }
-
-    fn button(&mut self, spec: SwitcherButtonSpec, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
-        let p = self.model.read(cx).palette();
-        let focus = self.controls.handle(spec.control, cx);
-        let focused = focus.is_focused(w);
-        let entity = cx.entity().downgrade();
-        let el = div()
-            .id(spec.id)
-            .track_focus(&focus)
-            .px(px(10.))
-            .py(px(8.))
-            .rounded(px(6.))
-            .border_1()
-            .border_color(rgb(if focused || spec.selected { p.focus } else { p.line }))
-            .when(focused, gpui::Styled::border_dashed)
-            .bg(rgb(if spec.selected { p.surface } else { p.canvas }))
-            .text_color(rgb(p.text))
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(p.surface)))
-            .child(spec.label)
-            .when(self.busy, |d| d.opacity(0.5));
-        let action = spec.action;
-        bind_activate(el, !self.busy, move |_, cx| {
-            let _ = entity.update(cx, |s, cx| s.run_action(action.clone(), cx));
-        })
-    }
-}
-
-impl Render for ThemeSwitcher {
-    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let m = self.model.read(cx);
-        let p = m.palette();
-        let catalog = m.themes.clone();
-        let mut panel = div()
-            .id("theme-panel")
-            .w(px(380.))
-            .max_h(px(760.))
-            .p(px(18.))
-            .rounded(px(12.))
-            .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(p.line))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .text_color(rgb(p.text))
-            .text_size(px(13.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .text_size(px(20.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child("Themes"),
-            );
-        if let Some(catalog) = catalog {
-            let info = m.wallpaper_info.as_ref();
-            let appearance_revision = m.appearance_revision;
-            let pin = info.filter(|picture| picture.origin.pinned()).map(|picture| {
-                (
-                    picture.revision.clone(),
-                    crowbar_ui::wallpaper_label(Some(crowbar_theme::wallpaper::Status {
-                        revision: appearance_revision,
-                        origin: Some(picture.origin),
-                    })),
-                )
-            });
-            let identity = m
-                .preferences
-                .identity(&catalog.active, info, &catalog.shipped_backgrounds);
-            let active = catalog
-                .themes
-                .iter()
-                .find(|theme| catalog.active_in_catalog && theme.id == identity.theme_id);
-            let mut list = div()
-                .id("theme-list")
-                .max_h(px(380.))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(6.));
-            for (i, theme) in catalog.themes.iter().enumerate() {
-                list = list.child(
-                    self.button(
-                        SwitcherButtonSpec {
-                            id: ("theme", i).into(),
-                            control: SwitcherControl::Theme(theme.id.clone()),
-                            label: theme.name.clone(),
-                            action: SwitcherAction::ApplyTheme(theme.id.clone()),
-                            selected: active == Some(theme),
-                        },
-                        w,
-                        cx,
-                    )
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(8.))
-                    .child(
-                        div().flex().gap(px(3.)).children(
-                            [
-                                theme.colors.canvas,
-                                theme.colors.surface,
-                                theme.colors.text,
-                                theme.colors.accent,
-                            ]
-                            .into_iter()
-                            .map(|color| div().size(px(13.)).rounded(px(3.)).bg(rgb(color))),
-                        ),
-                    ),
-                );
-            }
-            panel = panel.child(list);
-            if let Some((wallpaper_revision, source)) = pin {
-                panel = panel
-                    .child(div().text_color(rgb(p.muted)).child(source))
-                    .child(self.button(
-                        SwitcherButtonSpec {
-                            id: "follow-theme-wallpaper".into(),
-                            control: SwitcherControl::Follow,
-                            label: "Follow theme wallpaper".into(),
-                            action: SwitcherAction::Follow {
-                                id: identity.theme_id,
-                                appearance_revision,
-                                wallpaper_revision,
-                            },
-                            selected: false,
-                        },
-                        w,
-                        cx,
-                    ));
-            } else if let Some(active) = active {
-                let mut backgrounds = div()
-                    .id("theme-backgrounds")
-                    .max_h(px(130.))
-                    .overflow_y_scroll()
-                    .flex()
-                    .flex_wrap()
-                    .gap(px(6.));
-                for (i, bg) in active.backgrounds.iter().enumerate() {
-                    backgrounds = backgrounds.child(self.button(
-                        SwitcherButtonSpec {
-                            id: ("bg", i).into(),
-                            control: SwitcherControl::Background(bg.clone()),
-                            label: bg.clone(),
-                            action: SwitcherAction::SetBackground {
-                                id: active.id.clone(),
-                                background: bg.clone(),
-                            },
-                            selected: identity.selected_background() == Some(bg.as_str()),
-                        },
-                        w,
-                        cx,
-                    ));
-                }
-                panel = panel
-                    .child(div().text_color(rgb(p.muted)).child("Backgrounds"))
-                    .child(backgrounds);
-                if !active.backgrounds.is_empty() {
-                    panel = panel.child(self.button(
-                        SwitcherButtonSpec {
-                            id: "next-background".into(),
-                            control: SwitcherControl::NextBackground,
-                            label: "Next background".into(),
-                            action: SwitcherAction::CycleBackground,
-                            selected: false,
-                        },
-                        w,
-                        cx,
-                    ));
-                }
-            }
-        } else {
-            panel = panel.child("Loading installed themes…");
-        }
-        panel = panel.child(self.button(
-            SwitcherButtonSpec {
-                id: "create-theme".into(),
-                control: SwitcherControl::CreateTheme,
-                label: "Create theme…".into(),
-                action: SwitcherAction::CreateTheme,
-                selected: false,
-            },
-            w,
-            cx,
-        ));
-        if let Some(message) = &self.message {
-            panel = panel.child(div().text_color(rgb(p.muted)).child(message.clone()));
-        }
-        div()
-            .id("theme-backdrop")
-            .size_full()
-            .font_family("Manrope")
-            .key_context("ThemeSwitcher")
-            .track_focus(&self.focus)
-            .pt(px(BAR_HEIGHT + 8.))
-            .pr(px(12.))
-            .flex()
-            .justify_end()
-            .items_start()
-            .on_action(cx.listener(|s, _: &Close, w, cx| s.close(w, cx)))
-            .on_key_down(|e, w, cx| {
-                if e.keystroke.key == "tab" {
-                    if e.keystroke.modifiers.shift {
-                        w.focus_prev(cx);
-                    } else {
-                        w.focus_next(cx);
-                    }
-                    cx.stop_propagation();
-                }
-            })
-            .on_mouse_down(MouseButton::Left, cx.listener(|s, _, w, cx| s.close(w, cx)))
-            .child(panel)
     }
 }
 
@@ -338,204 +458,70 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
         close_active_popover(&model, cx);
         return;
     }
+    show(model, false, cx);
+}
+
+pub(crate) fn open_backgrounds(model: Entity<Model>, cx: &mut App) {
+    show(model, true, cx);
+}
+
+fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
     close_active_popover(&model, cx);
     let shared = model.clone();
     match cx.open_window(
         layer(
             "theme-switcher",
             Layer::Overlay,
-            Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            Anchor::all(),
             0.,
             0.,
             Some(-1.),
             KeyboardInteractivity::Exclusive,
         ),
         move |w, cx| {
-            let focus = cx.focus_handle();
-            w.focus(&focus, cx);
-            cx.new(|_| ThemeSwitcher {
-                model: shared,
-                focus,
-                busy: false,
-                message: None,
-                controls: FocusPool::new(),
+            let input = cx.new(|cx| {
+                TextInput::new("Search themes", 128, cx)
+                    .with_aria_label("Search themes")
+                    .with_submit_cancel_keys(false)
+            });
+            cx.new(|cx| {
+                let subscription = cx.subscribe(&input, |this: &mut ThemeSwitcher, input, event, cx| {
+                    if event == &TextInputEvent::Changed {
+                        this.browser.filter(
+                            this.browser.filter,
+                            input.read(cx).text().into(),
+                            this.live.as_ref().map(|live| &live.choice),
+                        );
+                        cx.notify();
+                    }
+                });
+                let browser = Browser::new(shared.read(cx), wallpapers);
+                let mut this = ThemeSwitcher {
+                    model: shared,
+                    browser,
+                    input,
+                    controls: FocusPool::new(),
+                    focus_visible: false,
+                    pictures: Pictures::default(),
+                    pending: None,
+                    live: None,
+                    loading: None,
+                    busy: false,
+                    initial_focus: true,
+                    warning: None,
+                    message: None,
+                    _input_events: subscription,
+                };
+                this.focus_cursor(w, cx);
+                this.load_guide(w, cx);
+                this
             })
         },
     ) {
         Ok(w) => {
-            model.update(cx, |m, _| {
-                m.active_popover = Some(ActivePopover::new(w));
-            });
+            model.update(cx, |m, _| m.active_popover = Some(ActivePopover::new(w)));
             log::info!("SHELL theme-switcher open=true");
         }
         Err(e) => log::error!("Opening theme switcher: {e}"),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{LauncherClient, SwitcherControl, ThemeSwitcher, toggle};
-    use crate::{tests::test_model, theme::ThemeCatalog, theme_catalog};
-    use gpui::TestAppContext;
-
-    fn open_switcher(
-        client: LauncherClient,
-        pin: Option<crowbar_theme::wallpaper::Origin>,
-        cx: &mut TestAppContext,
-    ) -> gpui::VisualTestContext {
-        let model = test_model(client, cx);
-        let design = crowbar_theme::builtin::nullkeel_dark();
-        let saved = crate::theme::Appearance {
-            trial_sequence: None,
-            revision: 3,
-            preferences: Default::default(),
-            catalog: ThemeCatalog {
-                active: crowbar_theme::ActiveTheme::fallback(),
-                active_in_catalog: true,
-                themes: vec![design],
-                shipped_backgrounds: vec![],
-                original_family: None,
-            },
-            wallpaper: pin.map(|origin| crowbar_theme::wallpaper::Info {
-                revision: "ab".repeat(16),
-                width: 3,
-                height: 1,
-                origin,
-            }),
-        };
-        cx.update(|cx| {
-            crate::apply_appearance(&model, theme_catalog::Update { saved, image: None }, cx);
-            toggle(model.clone(), cx);
-        });
-        cx.run_until_parked();
-        let handle = model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
-        gpui::VisualTestContext::from_window(*handle, cx)
-    }
-
-    #[gpui::test]
-    fn pinned_pictures_hide_replacement_controls_even_when_the_pixels_are_unavailable(cx: &mut TestAppContext) {
-        use crowbar_theme::wallpaper::Origin;
-        for origin in [Origin::Personal, Origin::Ambiguous] {
-            let mut window = open_switcher(LauncherClient::default(), Some(origin), cx);
-            window.update(|w, cx| {
-                let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
-                let controls = &view.read(cx).controls;
-                assert!(controls.get(&SwitcherControl::Theme("nullkeel-dark".into())).is_some());
-                assert!(
-                    controls
-                        .get(&SwitcherControl::Background("nightwatch.png".into()))
-                        .is_none()
-                );
-                assert!(controls.get(&SwitcherControl::NextBackground).is_none());
-                assert!(controls.get(&SwitcherControl::Follow).is_some());
-                w.remove_window();
-            });
-        }
-    }
-
-    fn activate_background(
-        pin: Option<crowbar_theme::wallpaper::Origin>,
-        control: SwitcherControl,
-        cx: &mut TestAppContext,
-    ) -> serde_json::Value {
-        use crowbar_ipc::line::{read_request_line, write_json_line};
-        use rustix::event::{PollFd, PollFlags, Timespec, poll};
-        use std::{os::unix::net::UnixListener, time::Duration};
-        let dir = tempfile::tempdir().unwrap();
-        let path = dir.path().join("shell.sock");
-        let listener = UnixListener::bind(&path).unwrap();
-        let mut window = open_switcher(LauncherClient::with_socket(path), pin, cx);
-        window.update(|w, cx| {
-            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
-            let focus = view.read(cx).controls.get(&control).unwrap().clone();
-            w.focus(&focus, cx);
-        });
-        let server = std::thread::spawn(move || {
-            let timeout = Duration::from_secs(3);
-            let limit = Timespec::try_from(timeout).unwrap();
-            assert_ne!(
-                poll(&mut [PollFd::new(&listener, PollFlags::IN)], Some(&limit)).unwrap(),
-                0
-            );
-            let (mut stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(timeout)).unwrap();
-            let bytes = read_request_line(&mut stream, crowbar_protocol::launcher::MAX_SHELL_REQUEST_BYTES).unwrap();
-            write_json_line(
-                &mut stream,
-                &serde_json::json!({"ok":true,"theme_id":"nullkeel-dark","revision":4}),
-            )
-            .unwrap();
-            serde_json::from_slice(&bytes).unwrap()
-        });
-        window.simulate_keystrokes("enter");
-        window.run_until_parked();
-        window.update(|w, cx| {
-            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
-            assert!(!view.read(cx).busy);
-            assert!(view.read(cx).message.is_none());
-            w.remove_window();
-        });
-        server.join().unwrap()
-    }
-
-    #[gpui::test]
-    fn following_a_pin_names_the_picture_that_was_shown(cx: &mut TestAppContext) {
-        assert_eq!(
-            activate_background(
-                Some(crowbar_theme::wallpaper::Origin::Personal),
-                SwitcherControl::Follow,
-                cx
-            ),
-            serde_json::json!({"op":"follow_theme_wallpaper","id":"nullkeel-dark","appearance_revision":3,"wallpaper_revision":"ab".repeat(16)})
-        );
-    }
-
-    #[gpui::test]
-    fn a_named_wallpaper_button_only_requests_a_background_change(cx: &mut TestAppContext) {
-        assert_eq!(
-            activate_background(None, SwitcherControl::Background("nightwatch.png".into()), cx),
-            serde_json::json!({"op":"set_background","id":"nullkeel-dark","background":"nightwatch.png"})
-        );
-    }
-
-    #[gpui::test]
-    fn recovery_switcher_only_offers_backgrounds_for_a_verified_design(cx: &mut TestAppContext) {
-        for (verified, local) in [(true, false), (false, false), (true, true)] {
-            let model = test_model(LauncherClient::default(), cx);
-            let catalog: ThemeCatalog = serde_json::from_value(serde_json::json!({
-                "active": crowbar_theme::ActiveTheme::fallback(),
-                "themes":[crowbar_theme::builtin::nullkeel_dark()],
-                "active_in_catalog": verified
-            }))
-            .unwrap();
-            model.update(cx, |m, _| {
-                m.themes = Some(if local {
-                    theme_catalog::fallback(true, Some(&catalog)).saved.catalog
-                } else {
-                    catalog
-                });
-            });
-            cx.update(|cx| toggle(model.clone(), cx));
-            cx.run_until_parked();
-            let handle = model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
-            cx.update(|cx| {
-                handle
-                    .update(cx, |view, _, _| {
-                        assert!(
-                            view.controls
-                                .get(&SwitcherControl::Theme("nullkeel-dark".into()))
-                                .is_some()
-                        );
-                        for key in [
-                            SwitcherControl::NextBackground,
-                            SwitcherControl::Background("nightwatch.png".into()),
-                        ] {
-                            assert_eq!(view.controls.get(&key).is_some(), verified && !local);
-                        }
-                    })
-                    .unwrap();
-            });
-            cx.update(|cx| toggle(model.clone(), cx));
-        }
     }
 }

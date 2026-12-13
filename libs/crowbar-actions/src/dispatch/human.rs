@@ -115,6 +115,17 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
         ActionId::AppearanceSync => {
             serde_json::from_value::<AppReport>(output.clone()).map_or_else(|_| output.to_string(), AppReport::summary)
         }
+        ActionId::ThemeFavorite => serde_json::from_value::<crate::appearance::FavoriteResult>(output.clone())
+            .map_or_else(
+                |_| output.to_string(),
+                |mark| {
+                    if mark.favorite {
+                        format!("Added {} to favorites.", mark.id)
+                    } else {
+                        format!("Removed {} from favorites.", mark.id)
+                    }
+                },
+            ),
         ActionId::ThemeList => match serde_json::from_value::<ThemeList>(output.clone()) {
             Ok(page) => {
                 let mut lines = vec![format!(
@@ -124,11 +135,19 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 for theme in page.themes {
                     let source = if theme.personal_theme { "personal" } else { "installed" };
                     lines.push(format!(
-                        "{}  {} ({}, {})",
+                        "{}  {} ({}, {}){}{}",
                         theme.id,
                         theme.name.escape_debug(),
                         theme.theme,
-                        source
+                        source,
+                        if theme.favorite == Some(true) {
+                            " · Favorite"
+                        } else {
+                            ""
+                        },
+                        theme
+                            .recent_rank
+                            .map_or_else(String::new, |rank| format!(" · Recent {rank}"))
                     ));
                     for name in theme.backgrounds {
                         lines.push(format!("  {}", name.escape_debug()));

@@ -11,8 +11,9 @@ use human::format_window_list;
 
 use crate::appearance::{
     self, AppearanceGetArgs, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceResetArgs,
-    AppearanceRestoreArgs, AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeListArgs,
-    ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs, WallpaperSetArgs,
+    AppearanceRestoreArgs, AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeFavoriteArgs,
+    ThemeListArgs, ThemePreviewArgs, ThemeUndoArgs, WallpaperFollowArgs, WallpaperNextArgs, WallpaperPinArgs,
+    WallpaperSetArgs,
 };
 use crate::apps::{self, AppsListArgs, AppsStartArgs};
 use crate::describe::ActionId;
@@ -120,6 +121,7 @@ pub fn run_json_streaming_in(
     let requires_object = matches!(
         id,
         ActionId::ThemeList
+            | ActionId::ThemeFavorite
             | ActionId::ThemePreview
             | ActionId::ThemeCancel
             | ActionId::ThemeApply
@@ -164,6 +166,12 @@ pub fn run_json_streaming_in(
             let parsed: AppearanceSetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance set: {e}")))?;
             saved_appearance(appearance::set_with_motion(paths, &parsed, &appearance::NoAnimations)?)?
+        }
+        ActionId::ThemeFavorite => {
+            let parsed: ThemeFavoriteArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme favorite: {e}")))?;
+            let result = appearance::favorite_theme(appearance_paths()?, &parsed, None)?;
+            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::ThemeList => {
             let parsed: ThemeListArgs = serde_json::from_value(args)

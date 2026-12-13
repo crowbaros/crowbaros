@@ -1400,6 +1400,9 @@ fn recovery_does_not_disturb_a_person_or_thread_ask() {
         }
         assert!(shows_act(&wait_for_ask(&compositor), &act));
         compositor.chord(&[125, KEY_CTRL, 42, 19]);
+        for key in [20, 48, 30] {
+            compositor.chord(&[125, 42, key]);
+        }
         assert!(
             control
                 .ask(r#"{"op":"snapshot"}"#)

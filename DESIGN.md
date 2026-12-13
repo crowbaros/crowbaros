@@ -250,7 +250,9 @@ The 24px bar stays quiet and carries no window taskbar; the dock is the primary 
 
 ### Theme choices
 
-A 196 × 116px desktop preview uses the selected wallpaper, two sample windows, a bar and a dock. The samples use the draft palette and contain no personal content. Place the design name, active theme, variant and unsaved state beside the preview. Keep Inspect, Reset theme and Theme Studio together. Inspect expands the sources and locks in place. Search sits beside the Themes heading. An empty result keeps the preview, wallpapers and Clear search available.
+The shell centers the Quick Theme Switcher over the current work. Its two horizontal rows show up to three themes and three wallpapers at a time. A dashed outline follows focus. The Saved and Preview labels identify the saved design and the live trial. Comparing theme defaults changes only the cards.
+
+A 196 × 116px desktop preview shared with the switcher uses the selected wallpaper, two sample windows, a bar and a dock. The samples use the draft palette and contain no personal content. Place the design name, active theme, variant and unsaved state beside the preview. Keep Inspect, Reset theme and Theme Studio together. Inspect expands the sources and locks in place. Search sits beside the Themes heading. An empty result keeps the preview, wallpapers and Clear search available.
 
 A 59px theme card pairs a 40 × 36px schematic in the design's colors with its name and source. Each wallpaper card shows a 57px-high crop and the picture's name. The active and previewed choices remain identifiable by name. Duplicate names include the source and catalog ID in the accessible label and heading.
 

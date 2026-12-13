@@ -461,6 +461,62 @@ fn shell_theme_updates_frames_and_background_atomically() {
     assert!(Control::at(&path).ask(request).contains("error"));
 }
 
+#[test]
+fn appearance_shortcuts_open_once_and_leave_the_close_chord_alone() {
+    let compositor = Compositor::start();
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    let window = app.open_toplevel("work", "test.work", (120, 80), 0xff222222).unwrap();
+    let mut control = Control::connect(&compositor);
+    for (key, event) in [
+        (20, "theme_switcher"),
+        (48, "background_switcher"),
+        (30, "appearance_settings"),
+    ] {
+        for (meta, shift) in [(KEY_LEFTMETA, KEY_LEFTSHIFT), (126, 54)] {
+            compositor.key(meta, true);
+            compositor.key(shift, true);
+            compositor.key(key, true);
+            compositor.key(key, true);
+            compositor.key(key, false);
+            compositor.key(shift, false);
+            compositor.key(meta, false);
+            assert_eq!(control.message(), format!(r#"{{"event":"{event}"}}"#));
+            assert!(
+                control
+                    .ask(r#"{"op":"snapshot"}"#)
+                    .starts_with(r#"{"reply":"snapshot""#)
+            );
+        }
+        for extra in [29, 56] {
+            compositor.chord(&[KEY_LEFTMETA, KEY_LEFTSHIFT, extra, key]);
+        }
+        compositor.chord(&[KEY_LEFTMETA, key]);
+        assert!(
+            control
+                .ask(r#"{"op":"snapshot"}"#)
+                .starts_with(r#"{"reply":"snapshot""#)
+        );
+        assert!(!common::keys_heard(&mut app).contains(&key));
+    }
+    for chord in [&[KEY_LEFTMETA, 17][..], &[KEY_LEFTMETA, KEY_LEFTSHIFT, 17]] {
+        compositor.chord(chord);
+        app.roundtrip().unwrap();
+        assert!(app.take_event(window.toplevel, "close").is_some());
+        assert!(!common::keys_heard(&mut app).contains(&17));
+    }
+    compositor.with(|s| s.lock("test"));
+    assert_eq!(control.message(), r#"{"event":"locked"}"#);
+    for key in [20, 48, 30] {
+        compositor.chord(&[KEY_LEFTMETA, KEY_LEFTSHIFT, key]);
+    }
+    assert!(
+        control
+            .ask(r#"{"op":"snapshot"}"#)
+            .starts_with(r#"{"reply":"snapshot""#)
+    );
+}
+
 const RECOVERY: [u32; 4] = [KEY_LEFTMETA, 29, KEY_LEFTSHIFT, 19];
 
 #[test]
