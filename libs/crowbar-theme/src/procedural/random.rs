@@ -103,7 +103,7 @@ impl Random {
         (high ^ self.state.0 as u64).rotate_right((high >> 58) as u32)
     }
 
-    fn half(&mut self) -> u32 {
+    pub(super) fn half(&mut self) -> u32 {
         if let Some(bits) = self.spare.take() {
             return bits;
         }

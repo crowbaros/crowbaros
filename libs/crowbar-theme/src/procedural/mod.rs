@@ -8,6 +8,7 @@ mod ember;
 mod field;
 mod graphite;
 mod patch;
+mod porcelain;
 mod random;
 mod relief;
 mod shape;
@@ -28,6 +29,7 @@ fn painter(family: &str, file: &str) -> Option<Painter> {
         "afterglow" => afterglow::painter(file),
         "ember" => ember::painter(file),
         "graphite" => graphite::painter(file),
+        "porcelain" => porcelain::painter(file),
         _ => None,
     }
 }

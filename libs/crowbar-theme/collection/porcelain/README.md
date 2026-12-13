@@ -34,6 +34,28 @@ Modification and redistribution are permitted. Include the copyright and
 permission notices with copies or substantial portions. The artwork uses
 no outside images, fonts, logos or other source assets. No rights are pending.
 
+## Native rendering
+
+The optional [procedural feature](../../README.md#procedural-wallpaper)
+draws all five studies at the display's physical size. Both variants use
+the family ID `porcelain` and the exact WebP filename from the table. The
+installed WebPs remain available as fallbacks.
+
+The [Rust painters](../../src/procedural/porcelain/) use the seeds above
+and center a cover crop of the 2560 × 1440 composition. Sunlit Clay keeps
+the light on the vessel profiles as the display size changes. Paper Skiff
+anchors the pines to the same ridge on every display and samples the
+landscape again for each ripple. Grain is drawn per physical pixel.
+A 32:9 crop trims the upper leaves and the foot of the bowl in Sunlit Clay
+and the top of the sun in Paper Skiff.
+
+Rust draws the curves and ovals directly. Edge coverage, floating-point
+rounding and WebP compression can change individual color values. The
+painter needs neither Python nor Cairo.
+
+Run the [painter tests](../../tests/procedural_porcelain.rs) with
+`cargo test --locked -p crowbar-theme --features procedural --test procedural_porcelain`.
+
 ## Reproduce offline
 
 [porcelain.py](source/porcelain.py) draws the forms with NumPy and Cairo,
