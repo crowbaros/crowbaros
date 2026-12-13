@@ -1678,3 +1678,50 @@ fn bridge_cancellation_keeps_the_persons_queued_child_followup() {
         "queued"
     );
 }
+
+#[test]
+fn a_surface_can_follow_the_parent_beside_a_review_and_only_answer_the_asking_child() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let receipt = call(&mut peer, review(&parent, "one", "Which change?"));
+    let child = receipt["child"].as_str().unwrap();
+    crate::common::wait_until("review question", || {
+        resume(&mut peer, child)["turns"][0]["requests"][0]["state"] == "waiting"
+    });
+    let mut surface = handshake(&lever.surface);
+    let child_record = resume(&mut surface, child);
+    let req = &child_record["turns"][0]["requests"][0];
+    assert_eq!(req["questions"][0]["prompt"], "Which change should I check?");
+    let context = json!({"op":"review-parent","thread":child});
+    assert_eq!(call(&mut peer, context.clone())["code"], "unsupported");
+    let beside = call(&mut surface, context.clone());
+    assert_eq!(beside["reply"], "review-parent", "{beside}");
+    assert_eq!(beside["thread"], child);
+    assert_eq!(beside["parent"]["thread"], parent);
+    assert_eq!(beside["parent"]["turns"][0]["tasks"][0]["id"], receipt["task"]);
+    assert!(!beside.to_string().contains("Which change?"));
+    let respond = |thread: &str| {
+        json!({"op":"answer","thread":thread,"request":req["request"],
+        "answer":"reply","responses":{"part":"Recovery"}})
+    };
+    assert_eq!(call(&mut surface, respond(&parent))["code"], "no-request");
+    assert_eq!(call(&mut surface, respond(child))["reply"], "ok");
+    assert_eq!(text_of(&turn_events(&mut surface, child, 1)), "Checked recovery");
+    let returned = turn_events(&mut surface, &parent, 2);
+    assert_eq!(text_of(&returned), "answered");
+    let delivered = resume(&mut peer, &parent)["turns"][1].clone();
+    assert!(delivered["message"].as_str().unwrap().contains("Checked recovery"));
+    assert_eq!(call(&mut surface, respond(child))["code"], "no-request");
+    let sent = call(&mut surface, json!({"op":"send","thread":child,"text":"Another pass"}));
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    assert_eq!(text_of(&turn_events(&mut surface, child, 2)), "answered");
+    drop(surface);
+    let mut surface = handshake(&lever.surface);
+    assert_eq!(call(&mut surface, context.clone())["parent"]["turns"][1], delivered);
+    assert!(call(&mut surface, json!({"op":"review-parent","thread":parent}))["parent"].is_null());
+    assert_eq!(
+        call(&mut peer, json!({"op":"archive","thread":parent}))["reply"],
+        "archived"
+    );
+    assert!(call(&mut surface, context)["parent"].is_null());
+}
