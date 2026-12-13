@@ -54,7 +54,9 @@ neutral preview. The names and selection marks stay visible. Turn it off
 to see the underlying choice again.
 
 **Inspect** shows the variant, source and ID, the wallpaper choice and
-whether you edited either global switch. **Reset theme** tries the
+whether you edited either global switch. From a switch or a wallpaper,
+**Ctrl+I** moves focus to **Hide details** so the next keypress reaches
+a visible control. **Reset theme** tries the
 selected design's first wallpaper. It keeps a locked personal picture,
 Studio Mode and reduced motion, including changes to the switches that
 you have yet to save. Undo can still return you to the saved desktop.

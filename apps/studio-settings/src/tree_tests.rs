@@ -625,9 +625,15 @@ mod tests {
         );
         assert_eq!(store.display_appearance().unwrap(), before);
         cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
         let saved = store.display_appearance().unwrap();
         assert!(saved.matches_theme(&harbor));
         assert_eq!(saved.identity(&store).selected_background(), Some("harbor-west.png"));
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Status, "Theme Studio opened. Your draft stays in Settings.")
+                .is_none()
+        );
     }
 
     #[gpui::test]
@@ -759,6 +765,93 @@ mod tests {
         cx.run_until_parked();
         assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_none());
         assert_eq!(store.display_appearance().unwrap(), saved);
+    }
+
+    #[gpui::test]
+    fn inspecting_from_a_switch_keeps_keyboard_focus_in_view(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down tab tab tab");
+        cx.run_until_parked();
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        assert_eq!(report.find(Role::Switch, "Studio Mode").unwrap().id, tree.focus);
+        cx.simulate_keystrokes("ctrl-i");
+        cx.run_until_parked();
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let focus = report.controls.iter().find(|entry| entry.id == tree.focus).unwrap();
+        let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+        assert!(
+            focus.bounds.is_some_and(|rect| rect.y0 > 0. && rect.y1 < save.y0),
+            "focus {} {:?}, footer {save:?}",
+            focus.name,
+            focus.bounds
+        );
+        assert_eq!(focus.name, "Hide details");
+        keypress(cx, "space");
+        let closed = assert_window_tree(cx);
+        assert!(closed.find(Role::Button, "Inspect").is_some());
+        assert!(closed.find(Role::Status, "Unsaved changes").is_none());
+    }
+
+    #[gpui::test]
+    fn inspecting_from_the_second_gallery_row_keeps_a_visible_control_focused(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab tab tab tab ctrl-i");
+        cx.run_until_parked();
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let focus = report.controls.iter().find(|entry| entry.id == tree.focus).unwrap();
+        let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+        let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+        assert!(
+            focus
+                .bounds
+                .is_some_and(|rect| rect.y0 > 0. && rect.y1 < save.y0 && rect.y1 - rect.y0 > 28. * scale),
+            "focus {} {:?}, footer {save:?}",
+            focus.name,
+            focus.bounds
+        );
+        assert!(report.find(Role::Status, "Unsaved changes").is_none());
+    }
+
+    #[gpui::test]
+    fn escape_in_a_search_leaves_inspection_open_and_enter_uses_the_current_query(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        super::add_harbor(&paths);
+        cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-i ctrl-f");
+        cx.simulate_input("no matching theme");
+        keypress(cx, "escape");
+        let open = assert_window_tree(cx);
+        assert!(open.find(Role::Button, "Hide details").is_some());
+        assert!(
+            open.find(Role::Status, "Wallpaper: Signal Feather · Saved choice")
+                .is_some()
+        );
+        assert!(open.find(Role::Button, "Clear search").is_none());
+        focused_radio(cx, "Theme: Nullkeel Dark");
+        keypress(cx, "escape");
+        assert!(assert_window_tree(cx).find(Role::Button, "Inspect").is_some());
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("harbor");
+        keypress(cx, "enter");
+        focused_radio(cx, "Theme: Harbor");
     }
 
     #[gpui::test]

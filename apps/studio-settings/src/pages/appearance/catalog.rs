@@ -32,6 +32,13 @@ pub(super) fn ordered(mut catalog: Vec<Design>) -> Vec<Design> {
     ordered
 }
 
+pub(super) fn picture_label(name: &str) -> &str {
+    Wallpaper::ALL
+        .into_iter()
+        .find(|w| w.background_filename() == name)
+        .map_or(name, |w| w.label())
+}
+
 pub(super) fn origin(design: &Design) -> &'static str {
     if !design.builtin {
         "Personal"

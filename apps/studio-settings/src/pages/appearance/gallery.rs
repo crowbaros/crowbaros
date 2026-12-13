@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::catalog::origin;
-use super::{AppearancePage, AppearanceState, Palette, Settings, Wallpaper, choice_hover, tab_focus, toggled};
+use super::catalog::{origin, picture_label};
+use super::{AppearancePage, AppearanceState, Palette, Settings, choice_hover, tab_focus, toggled};
 use crate::pages::common::{PageAction, page_action_button};
 use crowbar_ui::{TextInput, TextInputEvent};
 use gpui::{
@@ -128,12 +128,12 @@ impl Gallery {
                 .with_inner_padding(4.)
                 .with_aria_label("Search themes")
         });
-        let subscription = cx.subscribe_in(&search, window, |this: &mut Settings, _, event, window, cx| {
+        let subscription = cx.subscribe_in(&search, window, |this: &mut Settings, input, event, window, cx| {
             let page = &mut this.pages.appearance;
             match event {
                 TextInputEvent::Changed => {
                     page.gallery.themes.reset();
-                    page.state.results = None;
+                    page.state.filter_themes(input.read(cx).text());
                     cx.notify();
                 }
                 TextInputEvent::Submit => {
@@ -154,6 +154,10 @@ impl Gallery {
             themes: Strip::new(Row::Theme, cx),
             wallpapers: Strip::new(Row::Wallpaper, cx),
         }
+    }
+
+    pub(super) fn themes_focused(&self, window: &Window) -> bool {
+        self.themes.focused(window)
     }
 
     pub(super) fn initial_focus(&self) -> &FocusHandle {
@@ -553,10 +557,7 @@ impl AppearancePage {
             .chosen_design()
             .and_then(|d| d.backgrounds.get(index))
             .map_or("", String::as_str);
-        let label = Wallpaper::ALL
-            .into_iter()
-            .find(|w| w.background_filename() == name)
-            .map_or(name, |w| w.label());
+        let label = picture_label(name);
         let tile = self.pictures.tile(index - self.gallery.wallpapers.first);
         let preview = div()
             .w_full()

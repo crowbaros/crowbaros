@@ -199,7 +199,7 @@ The sidecar's tonal ramps are generated swatch illustrations, not additional app
 
 **Interface:** Manrope Regular, Semibold and Bold, bundled as local static fonts. **Technical text:** bundled IBM Plex Mono Regular. The native application loads these fonts directly through GPUI. Browser-side component samples name the same families with generic fallbacks; they illustrate native styling, not a web implementation.
 
-The native hierarchy uses the title role for page headings, section for setting names, label for buttons/navigation/theme names, body for introductory and About copy, and supporting for explanations and status. The small technical role is confined to About's stack line. Appearance uses a 24px bold heading for the current choice. The second line of each theme card uses 11px type, and a selected wallpaper adds a 10px selection label. About also uses a regular-weight section-sized introduction. The source does not author a tracking or line-height scale, so neither is invented here.
+The native hierarchy uses the title role for page headings, section for setting names, label for buttons/navigation/theme names, body for introductory and About copy, and supporting for explanations and status. The small technical role is confined to About's stack line. Appearance uses a 21px bold heading for the current choice. The second line of each theme card uses 11px type, and a selected wallpaper adds a 10px selection label. About also uses a regular-weight section-sized introduction. The source does not author a tracking or line-height scale, so neither is invented here.
 
 **The Human Type Rule.** Use Manrope for the interface and IBM Plex Mono for technical information. Use the supplied outlined logo master when a wordmark is required; typed UI text is not a substitute for that asset.
 
@@ -268,7 +268,7 @@ The footer uses supporting text and a top divider, with 24px horizontal and 16px
 
 Errors appear in a separate band above the footer, using the current text and line colors rather than an invented error palette. The source's write-permission message names the settings directory, asks the user to restore write permission, and directs them to Save changes again. The text column wraps within the available width while Reload saved retains its width; the error band does not shrink into the footer. The draft remains available. Reload saved re-reads storage and discards the current preview; it does not repair permissions.
 
-Unsaved close replaces the footer actions with Keep editing and Discard & close, preserving the surrounding context. The prompt focuses Keep editing; Escape cancels the close confirmation. No modal overlay is introduced. The native slice has no text input, chip/tag system or general-purpose content card; none is synthesized from the concept viewer.
+Unsaved close replaces the footer actions with Keep editing and Discard & close, preserving the surrounding context. The prompt focuses Keep editing; Escape cancels the close confirmation. No modal overlay is introduced. The theme gallery uses the shared text input for search.
 
 ### Identity and artwork
 

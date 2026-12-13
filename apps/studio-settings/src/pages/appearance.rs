@@ -653,7 +653,7 @@ impl AppearancePage {
 
 impl SettingsPage for AppearancePage {
     fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
-        self.dismiss_details(cx) || self.dismiss_search(window, cx)
+        self.dismiss_details(window, cx) || self.dismiss_search(window, cx)
     }
 
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
@@ -693,6 +693,7 @@ impl SettingsPage for AppearancePage {
             return false;
         };
         cx.notify();
+        self.inspector.clear_notice();
         let task = cx.background_executor().spawn(async move { save.run() });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -729,6 +730,7 @@ impl SettingsPage for AppearancePage {
 
     fn undo(&mut self, cx: &mut Context<Settings>) -> bool {
         if self.state.undo() {
+            self.inspector.clear_notice();
             log::info!("STUDIO event=undo");
             cx.notify();
             true
@@ -770,6 +772,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn clear_transient_status(&mut self) {
+        self.inspector.clear_notice();
         self.state.status.clear();
     }
 

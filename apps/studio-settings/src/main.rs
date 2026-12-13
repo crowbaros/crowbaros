@@ -415,9 +415,9 @@ impl Render for Settings {
                     this.pages.appearance.focus_search(window, cx);
                 }
             }))
-            .on_action(cx.listener(|this, _: &InspectTheme, _, cx| {
+            .on_action(cx.listener(|this, _: &InspectTheme, window, cx| {
                 if this.page == PageId::Appearance && !this.close_guard.confirming_close {
-                    this.pages.appearance.inspect(cx);
+                    this.pages.appearance.inspect(window, cx);
                 }
             }))
             .on_action(cx.listener(|this, _: &ResetTheme, _, cx| {

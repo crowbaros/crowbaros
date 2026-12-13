@@ -19,6 +19,10 @@ pub(super) struct Inspector {
 }
 
 impl Inspector {
+    pub(super) fn clear_notice(&mut self) {
+        self.notice = None;
+    }
+
     pub(super) fn focused(&self, window: &Window) -> bool {
         [&self.details, &self.reset, &self.studio]
             .iter()
@@ -67,7 +71,7 @@ fn picture_description(state: &AppearanceState) -> (&str, &'static str) {
         } else {
             "Unsaved choice"
         };
-        return (name, source);
+        return (catalog::picture_label(name), source);
     }
     if !state.selection.wallpaper
         && state.catalog_draft.is_none()
@@ -146,19 +150,22 @@ fn details(state: &AppearanceState, p: Palette) -> Div {
 }
 
 impl AppearancePage {
-    pub(crate) fn inspect(&mut self, cx: &mut Context<Settings>) {
+    pub(crate) fn inspect(&mut self, window: &mut Window, cx: &mut Context<Settings>) {
         self.inspector.expanded = !self.inspector.expanded;
         if self.inspector.expanded {
+            if !self.gallery.themes_focused(window) {
+                window.focus(&self.inspector.details, cx);
+            }
             self.scroll.scroll_to_item(0);
         }
         cx.notify();
     }
 
-    pub(super) fn dismiss_details(&mut self, cx: &mut Context<Settings>) -> bool {
+    pub(super) fn dismiss_details(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
         if !self.inspector.expanded {
             return false;
         }
-        self.inspect(cx);
+        self.inspect(window, cx);
         true
     }
 
@@ -225,7 +232,7 @@ impl AppearancePage {
                     ),
                     window,
                     cx,
-                    |this, _, cx| this.pages.appearance.inspect(cx),
+                    |this, window, cx| this.pages.appearance.inspect(window, cx),
                 )
                 .px_2()
                 .h(px(32.))
