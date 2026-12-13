@@ -142,7 +142,7 @@ pub(super) fn spawn(
     {
         return Err(refused());
     }
-    let program = crate::probe::resolve_executable(&config.program, &config.env)
+    let program = crate::harness::resolve_executable(&config.program, &config.env)
         .filter(|path| path.is_absolute())
         .and_then(|path| path.into_os_string().into_string().ok())
         .ok_or_else(refused)?;

@@ -6,16 +6,16 @@
 //! blocking Lever's `poll(2)` loop or leaving a harness process running.
 
 use crate::factory;
+pub use crate::harness::resolve_executable;
 use crate::keyring::{KEYRING_LOCKED_DETAIL, Keyring, KeyringStatus, LockedKeyring};
 use crate::settings;
 use crate::sys::WakePipe;
 pub use crate::version::parse_semver;
-use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState, expand_tilde};
+use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState};
 use std::collections::HashMap;
 use std::io::{self, Read};
 use std::os::fd::RawFd;
-use std::os::unix::fs::PermissionsExt;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -401,32 +401,6 @@ pub fn min_supported_version(kind: HarnessKind) -> Option<(u64, u64, u64)> {
     factory::describe(kind).min_version
 }
 
-/// Resolves `program` (expanding `~/` or searching `PATH`) and returns its
-/// path if it exists as an executable regular file.
-pub fn resolve_executable(program: &str, env: &[(String, String)]) -> Option<PathBuf> {
-    let expanded = expand_tilde(program);
-    if expanded.components().count() > 1 || expanded.is_absolute() {
-        return is_executable_file(&expanded).then_some(expanded);
-    }
-    let path_var = env
-        .iter()
-        .rev()
-        .find(|(k, _)| k == "PATH")
-        .map(|(_, v)| v.clone())
-        .or_else(|| std::env::var("PATH").ok())?;
-    for dir in std::env::split_paths(&path_var) {
-        let candidate = dir.join(&expanded);
-        if is_executable_file(&candidate) {
-            return Some(candidate);
-        }
-    }
-    None
-}
-
-fn is_executable_file(path: &Path) -> bool {
-    std::fs::metadata(path).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
-}
-
 /// Runs `<program> --version` with a short timeout, scrubbing internal MCP and
 /// parent harness environment variables, and parses a clean version string.
 fn probe_program_version(
@@ -688,6 +662,7 @@ impl ProbeRunner {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::os::unix::fs::PermissionsExt;
 
     #[test]
     fn extracts_and_compares_semver_versions() {
