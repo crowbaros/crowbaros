@@ -245,7 +245,7 @@ impl ThemeSwitcher {
             picture = picture.child("Studio Mode");
         } else if let Some(tile) = key.as_ref().and_then(|k| self.pictures.get(k)) {
             picture = picture.child(img(tile.image.clone()).size_full().object_fit(ObjectFit::Cover));
-        } else if key.is_none() && !self.loading || key.as_ref().is_some_and(|k| self.pictures.failed(k)) {
+        } else if key.is_none() && self.loading.is_none() || key.as_ref().is_some_and(|k| self.pictures.failed(k)) {
             picture = picture.child("Unavailable");
         } else {
             picture = picture.child("Loading…");

@@ -46,7 +46,7 @@ enum SwitcherControl {
 struct Pending {
     choice: Choice,
     connection: PendingPreview,
-    _work: Task<()>,
+    work: Option<Task<()>>,
 }
 
 struct Live {
@@ -94,7 +94,7 @@ pub(crate) struct ThemeSwitcher {
     pictures: Pictures,
     pending: Option<Pending>,
     live: Option<Live>,
-    loading: bool,
+    loading: Option<Task<()>>,
     busy: bool,
     message: Option<String>,
     _input_events: Subscription,
@@ -103,6 +103,7 @@ pub(crate) struct ThemeSwitcher {
 impl Popover for ThemeSwitcher {
     fn close(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         self.pending = None;
+        self.loading = None;
         self.live = None;
         self.pictures.retain(Vec::new(), w);
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
@@ -156,24 +157,30 @@ impl ThemeSwitcher {
         cx.notify();
     }
 
-    fn load_guide(&mut self, cx: &mut Context<Self>) {
+    fn load_guide(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let client = self.model.read(cx).launcher_client.clone();
-        if self.loading || self.browser.themes.is_empty() || !client.is_configured() {
+        self.loading = None;
+        if self.browser.themes.is_empty() || !client.is_configured() {
             return;
         }
-        self.loading = true;
         let task = cx.background_executor().spawn(async move { client.browse_themes() });
-        cx.spawn(async move |view, cx| {
+        self.loading = Some(cx.spawn_in(w, async move |view, cx| {
             let result = task.await;
-            let _ = view.update(cx, |this, cx| {
-                this.loading = false;
+            let _ = view.update_in(cx, |this, w, cx| {
+                this.loading = None;
                 if !result.is_ok_and(|guide| this.browser.install(guide)) {
                     this.message = Some("Some designs are unavailable. Reopen Themes to refresh them.".into());
                 }
+                if this.browser.cursor.is_none() {
+                    this.browser.reselect(this.live.as_ref().map(|live| &live.choice));
+                    if this.browser.query.is_empty() && this.browser.cursor.is_some() {
+                        this.focus_cursor(w, cx);
+                    }
+                }
+                this.schedule_preview(cx);
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn sync(&mut self, w: &mut Window, cx: &mut Context<Self>) {
@@ -192,7 +199,7 @@ impl ThemeSwitcher {
             self.pictures.retain(Vec::new(), w);
             self.input.update(cx, TextInput::clear);
             self.message = Some("The desktop changed. Review the current choice.".into());
-            self.load_guide(cx);
+            self.load_guide(w, cx);
             self.focus_cursor(w, cx);
         } else if let Some(live) = &mut self.live {
             if model.trial_sequence == Some(live.owner.info().sequence) {
@@ -246,8 +253,20 @@ impl ThemeSwitcher {
             self.live = None;
             return;
         }
-        let connection = PendingPreview::default();
-        let work = cx.spawn(async move |this, cx| {
+        self.pending = Some(Pending {
+            choice,
+            connection: PendingPreview::default(),
+            work: None,
+        });
+        self.schedule_preview(cx);
+    }
+
+    fn schedule_preview(&mut self, cx: &mut Context<Self>) {
+        let Some(pending) = &mut self.pending else { return };
+        if self.loading.is_some() || pending.work.is_some() {
+            return;
+        }
+        pending.work = Some(cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_millis(45)).await;
             let Ok(start) = this.update(cx, |this, cx| this.prepare_preview(cx)) else {
                 return;
@@ -280,12 +299,7 @@ impl ThemeSwitcher {
                 }
                 cx.notify();
             });
-        });
-        self.pending = Some(Pending {
-            choice,
-            connection,
-            _work: work,
-        });
+        }));
     }
 
     fn prepare_preview(
@@ -405,13 +419,13 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
                     pictures: Pictures::default(),
                     pending: None,
                     live: None,
-                    loading: false,
+                    loading: None,
                     busy: false,
                     message: None,
                     _input_events: subscription,
                 };
                 this.focus_cursor(w, cx);
-                this.load_guide(cx);
+                this.load_guide(w, cx);
                 this
             })
         },

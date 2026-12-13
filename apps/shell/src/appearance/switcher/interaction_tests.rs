@@ -543,3 +543,26 @@ fn expiring_a_wallpaper_preview_restores_keyboard_focus_and_cannot_keep_the_old_
     assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
     assert_eq!(ui.trials().len(), 2);
 }
+
+#[gpui::test]
+fn choosing_favorites_while_the_catalog_loads_keeps_the_row_navigable(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    let handle = cx.update(|cx| {
+        toggle(ui.model.clone(), cx);
+        toggle(ui.model.clone(), cx);
+        let handle = ui.model.read(cx).popover::<ThemeSwitcher>().unwrap();
+        handle
+            .update(cx, |view, w, cx| {
+                view.activate(super::SwitcherControl::Filter(super::Filter::Favorites), w, cx);
+            })
+            .unwrap();
+        handle
+    });
+    cx.run_until_parked();
+    ui.window = VisualTestContext::from_window(*handle, cx);
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(report.controls.iter().any(|item| item.name.contains("Nord")));
+    ui.keys("right");
+    assert_eq!(ui.trials().len(), 1);
+    assert_eq!(ui.trials()[0]["id"], "nord");
+}
