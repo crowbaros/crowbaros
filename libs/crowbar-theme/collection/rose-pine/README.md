@@ -53,7 +53,7 @@ mean `#ffffff` and `#000000`.
 | `line` | Muted → Subtle 15% | Muted → Subtle 70% | Muted → Subtle 65% |
 | `accent` | Rose | Rose | Rose → black 40% |
 | `on_accent` | Base | Base | Base |
-| `focus` | Iris → white 75% | Iris → white 75% | Iris → black 60% |
+| `focus` | Foot slot 10 | Foot slot 10 | Pine → black 45% |
 | `danger` | Love → white 30% | Love → white 50% | Love → black 30% |
 | `warning` | Gold | Gold | Gold → black 50% |
 | `success` | Foam | Foam | Foam → black 40% |
@@ -61,9 +61,11 @@ mean `#ffffff` and `#000000`.
 Muted on Overlay measures only 2.940:1, 2.254:1 and 2.484:1 respectively.
 The mapping keeps the three authored grounds and makes supporting text
 readable on a selection too. Dawn keeps its cream panels and darker
-Overlay. Its deep Iris outline also works on the meter track. The editor
-uses text for plain code, muted for comments and punctuation, focus for
-keywords, success for strings and warning for numbers.
+Overlay. The editor uses text for plain code, muted for comments and
+punctuation, focus for keywords, success for strings and warning for
+numbers. Foot’s bright Foam and Dawn’s deep Pine separate keywords from
+the violet text. The same colors mark focus and keep the meter at least
+3.19∶1 against its track.
 
 Only Foot inks below 4.5:1 on Base change. Both dark variants use Subtle
 at 0 and Subtle → Text 25% at 8. Slot 4 mixes toward slot 12 by 70% in
@@ -122,17 +124,18 @@ These minima round down to three decimals.
 
 | Contrast | Rosé Pine | Moon | Dawn |
 | --- | ---: | ---: | ---: |
-| Muted label on a selected row | 4.641:1 | 4.688:1 | 4.745:1 |
-| Selection outline against its fill | 8.519:1 | 6.650:1 | 8.050:1 |
+| Muted label on a selected row | 4.637:1 | 4.627:1 | 4.727:1 |
+| Selection outline against its fill | 8.819:1 | 6.801:1 | 7.879:1 |
 | Control boundary | 3.161:1 | 3.161:1 | 3.168:1 |
 | ANSI ink on Base | 4.910:1 | 4.855:1 | 4.885:1 |
 | Adjusted terminal ink on Line | 4.502:1 | 4.528:1 | 4.503:1 |
 
 The native row mixes 36/255 of focus over its ground. The tests keep
 that tint at least 1.25:1 from its own ground and 1.10:1 from every
-unselected ground. Those are local regression checks. The solid outline
-and Selected label identify a selection, while keyboard focus uses a
-dashed outline. All syntax and status inks clear 4.5:1 on all three tints.
+unselected ground. Those are local regression checks. On theme cards a
+solid outline and Selected label identify the selection. Keyboard focus
+uses a dashed outline. All syntax and status inks clear 4.5:1 on all
+three tints.
 
 Static studies included the bar, dock and a Files window. At 1920 × 810
 a left window leaves the flowers and summit visible. A right window

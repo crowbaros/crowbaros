@@ -2,7 +2,7 @@
 #![cfg(feature = "validation")]
 
 use crowbar_theme::{
-    Appearance, contrast_ratio, hex, parse_hex, review,
+    Appearance, contrast_ratio, hex, mix, parse_hex, review, rgb_components,
     validation::{LocalCatalog, ResolvedBundle, resolve_bundle},
 };
 use image::{ImageFormat, ImageReader};
@@ -63,6 +63,34 @@ fn rose_pine_resolves_the_three_authored_variants_offline() {
                 "{label} · ANSI {i}"
             );
         }
+    }
+}
+
+#[test]
+fn keywords_use_the_cool_ink_and_plain_text_keeps_its_violet_cast() {
+    let source: Value = serde_json::from_str(UPSTREAM).unwrap();
+    for (id, variant) in &FAMILY.variants {
+        let c = &variant.colors;
+        let keyword = review::Syntax::Keyword.ink(c).1;
+        let plain = review::Syntax::Plain.ink(c).1;
+        let (red, green, _) = rgb_components(keyword);
+        let (plain_red, plain_green, _) = rgb_components(plain);
+        assert!(
+            green > red && plain_green < plain_red,
+            "{id} · {} and {}",
+            hex(keyword),
+            hex(plain)
+        );
+        let expected = if variant.appearance.is_dark() {
+            parse_hex(source[id]["ansi"][10].as_str().unwrap()).unwrap()
+        } else {
+            mix(
+                parse_hex(source[id]["colors"]["pine"].as_str().unwrap()).unwrap(),
+                0,
+                0.45,
+            )
+        };
+        assert_eq!(keyword, expected, "{id}");
     }
 }
 
