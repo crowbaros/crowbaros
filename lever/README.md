@@ -1752,11 +1752,14 @@ follow-ups and repeats the checks on resume. It needs Claude Code 2.1.345
 or later with no extra instance arguments. Lever trusts the configured
 program and instance environment, including the account directory and
 provider settings. It checks the effective session before sending any
-review text. Only Read, Glob and Grep are
-available. Lever compares the working directory of the Claude Code
-process with the project folder before sending each message. If the
-folder was replaced or the comparison fails, Lever withholds the message.
-Stop during verification ends the process.
+review text. Only Read, Glob and Grep are available.
+
+Pressing Stop while Claude Code opens or resumes the session ends the
+process. Once the session is ready, Lever compares its working directory
+with the project folder. If the folder was replaced or the comparison
+fails, Lever withholds the message. Pressing Stop during this final
+check also withholds the message. The idle process can remain until
+normal cleanup.
 
 If Codex cannot verify the requested access or needs more
 than one page to list its tool servers, Lever withholds the message.
