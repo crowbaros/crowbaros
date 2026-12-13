@@ -90,7 +90,7 @@ def guest_lock():
 
 
 def guest_disks(persistent):
-    if persistent and PERSISTENT.exists():
+    if persistent and os.path.lexists(PERSISTENT):
         for name in (DISK.name, NVRAM.name, KEY.name, "known_hosts"):
             path = PERSISTENT / name
             if not path.is_file() or (name != "known_hosts" and not path.stat().st_size):
@@ -130,6 +130,7 @@ def launch(window, persistent=False):
     vm.close_ssh_controls(SSH_CONTROLS)
     SSH_CONTROLS.mkdir(mode=0o700, exist_ok=True)
     if persistent:
+        WORK.chmod(0o700)
         (WORK / "persistent").touch()
         SERIAL_LOG.touch(mode=0o600)
         print(f"Persistent guest at {PERSISTENT}. Shut down in the guest or use `void_base.py stop`.")
@@ -183,7 +184,12 @@ def ssh(command, timeout=60, user="root"):
 
 
 def desktop_account():
-    result = ssh(f"id -nu {PERSON_UID}")
+    try:
+        result = ssh(f"id -nu {PERSON_UID}")
+    except subprocess.TimeoutExpired:
+        raise SystemExit("Timed out waiting for SSH to look up the desktop account.")
+    if result.returncode and result.stderr:
+        raise SystemExit(f"Could not look up the desktop account over SSH. {result.stderr.strip()}")
     user = result.stdout.strip()
     if result.returncode or user == "root" or not image.ACCOUNT_NAME.fullmatch(user):
         raise SystemExit("Could not find the desktop account in the running guest.")

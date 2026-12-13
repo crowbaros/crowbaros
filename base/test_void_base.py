@@ -4497,6 +4497,20 @@ class BootModes(unittest.TestCase):
         self.assertFalse(hosts.exists())
         self.assertEqual(len(self.commands), 2)
 
+    def test_an_unavailable_saved_directory_is_not_a_new_guest(self):
+        self.saved.parent.mkdir()
+        self.saved.symlink_to('absent', target_is_directory=True)
+        with patch.object(vm, 'prepare_disk') as prepare, self.assertRaisesRegex(SystemExit, 'incomplete'):
+            void_base.launch(window=False, persistent=True)
+        prepare.assert_not_called()
+        self.assertTrue(self.saved.is_symlink())
+
+    def test_the_persistent_guests_control_sockets_are_private_even_after_a_build(self):
+        void_base.WORK.chmod(0o755)
+        void_base.launch(window=False, persistent=True)
+        for path in (void_base.SERIAL_SOCK, void_base.MONITOR_SOCK):
+            self.assertEqual(path.parent.stat().st_mode & 0o777, 0o700)
+
     def test_each_mode_uses_its_own_disk_size_only_when_creating_the_disk(self):
         with patch.dict(void_base.CFG, disk_gib=1, persistent_disk_gib=2):
             void_base.launch(window=False, persistent=True)
@@ -4559,6 +4573,15 @@ class BootModes(unittest.TestCase):
                 with self.assertRaisesRegex(SystemExit, 'desktop account'):
                     void_base.main()
             execute.assert_called_once()
+
+    def test_desktop_account_lookup_reports_ssh_errors_and_timeouts(self):
+        failure = subprocess.CompletedProcess([], 255, stdout='', stderr='Host key verification failed.\n')
+        with patch.object(void_base, 'ssh', return_value=failure), \
+                self.assertRaisesRegex(SystemExit, 'Host key verification failed'):
+            void_base.desktop_account()
+        with patch.object(void_base, 'ssh', side_effect=subprocess.TimeoutExpired('ssh', 60)), \
+                self.assertRaisesRegex(SystemExit, 'Timed out.*SSH'):
+            void_base.desktop_account()
 
 
 class CrowbarActionsChecks(unittest.TestCase):

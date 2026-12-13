@@ -104,7 +104,10 @@ running system stays until the next boot.
   main's others.
 - The root, build root, Cargo target, build image, clean disk, SSH key and boot
   logs live in `.lab/base/`, outside git. The build root and the target are
-  kept, so the next build starts from them.
+  kept, so the next build starts from them. A persistent boot makes this
+  directory private to protect the monitor and serial sockets.
+- The [persistent guest](#choose-a-clean-or-persistent-vm) keeps its disk,
+  firmware variables and SSH files in `.local/vms/base/` outside git.
 - CI's cached Void root: `root save` packs the finished root into one archive,
   inside the user namespace, so every file keeps its owner and group, and
   `root restore` unpacks one in place of the root there. The build checks a
