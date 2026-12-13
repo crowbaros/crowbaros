@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceState, Theme, Wallpaper, appearance};
+use super::{AppearanceState, Theme, Wallpaper};
+use crowbar_actions::appearance;
 use crowbar_theme::Theme as Design;
 
 #[derive(Clone)]

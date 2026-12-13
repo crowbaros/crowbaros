@@ -120,7 +120,7 @@ impl ThemeSwitcher {
             }
             Control::Filter(filter) => self.filter(filter, w, cx),
             Control::Clear => {
-                self.input.update(cx, |input, cx| input.clear(cx));
+                self.input.update(cx, crowbar_ui::TextInput::clear);
                 self.filter(Filter::All, w, cx);
             }
             Control::Defaults => {

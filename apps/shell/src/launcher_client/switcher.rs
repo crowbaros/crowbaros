@@ -46,7 +46,7 @@ impl PendingPreview {
         move || {
             let socket = client.connect_switcher()?;
             {
-                let mut connection = state.lock().unwrap_or_else(|e| e.into_inner());
+                let mut connection = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
                 ensure!(!connection.canceled, "Canceled preview");
                 connection.socket = Some(socket.try_clone()?);
             }
@@ -55,13 +55,17 @@ impl PendingPreview {
     }
 
     pub(crate) fn finish(self) {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).socket.take();
+        self.0
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .socket
+            .take();
     }
 }
 
 impl Drop for PendingPreview {
     fn drop(&mut self) {
-        let mut connection = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut connection = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
         connection.canceled = true;
         if let Some(socket) = connection.socket.take() {
             let _ = socket.shutdown(Shutdown::Both);

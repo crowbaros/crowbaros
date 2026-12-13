@@ -46,9 +46,9 @@ pub(super) struct Browser {
 impl Browser {
     pub(super) fn new(model: &Model, wallpapers: bool) -> Self {
         let catalog = model.themes.as_ref();
-        let themes = catalog.map(|c| c.themes.clone()).unwrap_or_default();
-        let saved_id = catalog.map(|c| c.active.theme_id.clone()).unwrap_or_default();
-        let saved_name = catalog.map(|c| c.active.theme_name.clone()).unwrap_or_default();
+        let themes = catalog.map_or_default(|c| c.themes.clone());
+        let saved_id = catalog.map_or_default(|c| c.active.theme_id.clone());
+        let saved_name = catalog.map_or_default(|c| c.active.theme_name.clone());
         let saved_picture = catalog.and_then(|c| c.active.background.clone());
         let active = catalog
             .filter(|c| c.active_in_catalog && model.trial_sequence.is_none())

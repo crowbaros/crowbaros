@@ -139,10 +139,10 @@ impl ThemeSwitcher {
     }
 
     fn focus_cursor(&mut self, w: &mut Window, cx: &mut App) {
-        let handle = self
-            .cursor_control()
-            .map(|control| self.controls.handle(control, cx))
-            .unwrap_or_else(|| self.input.focus_handle(cx));
+        let handle = match self.cursor_control() {
+            Some(control) => self.controls.handle(control, cx),
+            None => self.input.focus_handle(cx),
+        };
         w.focus(&handle, cx);
     }
 
@@ -189,7 +189,7 @@ impl ThemeSwitcher {
             self.live = None;
             self.browser = Browser::new(model, self.browser.wallpapers);
             self.pictures.retain(Vec::new(), w);
-            self.input.update(cx, |input, cx| input.clear(cx));
+            self.input.update(cx, TextInput::clear);
             self.message = Some("The desktop changed. Review the current choice.".into());
             self.load_guide(cx);
             self.focus_cursor(w, cx);
@@ -270,7 +270,7 @@ impl ThemeSwitcher {
                         this.message = None;
                     }
                     Err(_) => {
-                        this.message = Some("Could not preview this choice. Check the design and its artwork.".into())
+                        this.message = Some("Could not preview this choice. Check the design and its artwork.".into());
                     }
                 }
                 cx.notify();
