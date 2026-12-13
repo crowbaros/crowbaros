@@ -16599,3 +16599,82 @@ fn attached_work_keeps_a_saved_stop_when_lever_exits_before_it_can_drop_the_queu
     assert_eq!(handle.spawns(), 0);
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn attached_work_on_a_newer_turn_survives_a_stale_stop_while_its_record_is_unreadable() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    let saved = task_events(&mut svc, &mut log);
+    let send = json!({"op":"send","thread":child,"text":"Follow up"});
+    assert_eq!(
+        svc.handle_request(1, true, false, &send, &mut log).reply.unwrap()["turn"],
+        2
+    );
+    handle.push_events([
+        HarnessEvent::SubagentUpdated {
+            thread_id: child.clone(),
+            harness_subagent_id: "helper".into(),
+            title: Some("Check".into()),
+            state: Some("working".into()),
+            error: None,
+            from_launcher: true,
+        },
+        HarnessEvent::PermissionRequested {
+            thread_id: child.clone(),
+            harness_subagent_id: Some("helper".into()),
+            subagent_title: None,
+            handle: 77,
+            harness_call_id: "check".into(),
+            kind: Some("command".into()),
+            title: "Run check".into(),
+            detail: None,
+            path: None,
+            answers: vec![("once".into(), "Allow once".into())],
+            questions: Vec::new(),
+        },
+    ]);
+    let messages = svc.on_harness_readable(&mut log);
+    let ask = messages
+        .broadcasts
+        .iter()
+        .find(|b| b.message["state"] == "waiting")
+        .unwrap()
+        .message["request"]
+        .clone();
+    assert_eq!(
+        svc.handle_request(1, true, false, &send, &mut log).reply.unwrap()["reply"],
+        "queued"
+    );
+    finish_turn(&mut svc, &handle, &mut log, &child, 2);
+    handle.take_calls();
+    db.execute_batch("ALTER TABLE threads RENAME TO offline_threads")
+        .unwrap();
+    let stop = svc.handle_request(1, true, false, &json!({"op":"stop","thread":child,"turn":1}), &mut log);
+    assert!(stop.broadcasts.iter().all(|b| b.message["state"] != "dropped"));
+    assert!(task_cancellations(&handle).is_empty());
+    db.execute_batch("ALTER TABLE offline_threads RENAME TO threads")
+        .unwrap();
+    svc.on_wake(&mut log);
+    assert!(
+        !db.query_row("SELECT waits_stopped FROM threads WHERE id=?1", [&child], |r| r
+            .get::<_, bool>(0))
+            .unwrap()
+    );
+    let answer = svc.handle_request(
+        2,
+        true,
+        false,
+        &json!({"op":"answer","thread":child,"request":ask,"answer":"once"}),
+        &mut log,
+    );
+    assert_eq!(answer.reply.unwrap()["reply"], "ok");
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { turn: 3, .. }))
+    );
+    assert_eq!(task_in_parent(&mut svc, &mut log), saved[0]);
+    svc.shutdown(&mut log).unwrap();
+}
