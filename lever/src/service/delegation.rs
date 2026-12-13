@@ -17,6 +17,10 @@ fn refused(message: &str) -> RequestOutcome {
     error_outcome(ErrorCode::Refused, message)
 }
 
+pub(super) fn access_covers_review(mode: &str) -> bool {
+    AccessMode::parse(mode).is_some_and(|mode| REVIEW_ACCESS.within(mode))
+}
+
 pub(super) fn check_review_change(
     record: super::record::Recorded<'_>,
     thread: &str,
@@ -29,7 +33,13 @@ pub(super) fn check_review_change(
             "A review keeps its original folder, harness, Model, effort and read-only access.".into(),
         ));
     }
-    if changes_scope && record.active_tasks(thread).map_err(storage)? {
+    if changes_scope
+        && (record.active_tasks(thread).map_err(storage)?
+            || record
+                .known_children(thread, None)
+                .iter()
+                .any(|child| record.working_turn_number(child).is_some()))
+    {
         return Err((
             ErrorCode::Refused,
             "Finish the active review before changing this thread’s folder or access.".into(),
@@ -276,7 +286,7 @@ impl Service {
     }
 
     fn review_access_fits(&self, thread: &str, parent: &ThreadMeta) -> Result<bool, String> {
-        if parent.has_pending_move() || self.recorded().archived(thread)? {
+        if parent.has_pending_move() || self.session_change_pending(thread) || self.recorded().archived(thread)? {
             return Ok(false);
         }
         let Some(id) = self.resolve_thread_instance(parent) else {
@@ -288,13 +298,11 @@ impl Service {
         if !inst.kind.configured_access() {
             return Ok(parent.mode == "full-access");
         }
-        Ok(
-            AccessMode::parse(&parent.mode).is_some_and(|mode| REVIEW_ACCESS.within(mode))
-                && self
-                    .recorded()
-                    .access_config(thread)?
-                    .is_some_and(|(_, cwd)| cwd == parent.cwd),
-        )
+        Ok(access_covers_review(&parent.mode)
+            && self
+                .recorded()
+                .access_config(thread)?
+                .is_some_and(|(_, cwd)| cwd == parent.cwd))
     }
 
     fn review_target(

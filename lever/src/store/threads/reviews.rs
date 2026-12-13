@@ -94,8 +94,8 @@ impl Store {
             self.conn.execute(
                 "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
                  VALUES (?1,?2,?3,?4,?5,'manual',?6)",
-                params![group,request.thread,request.turn as i64,request.key,request_hash(request),now]
-            ).map_err(|e|format!("could not save the review group: {e}"))?;
+                params![group, request.thread, request.turn as i64, request.key, request_hash(request), now],
+            ).map_err(|e| format!("could not save the review group: {e}"))?;
             self.create_thread(child, &thread, now)?;
             self.set_thread_model(child, &request.model, now)?;
             self.set_thread_effort(child, Some(&request.effort), now)?;
@@ -103,9 +103,11 @@ impl Store {
             self.conn.execute(
                 "INSERT INTO tasks (id,group_id,position,instance,model,effort,cwd,access,state,created_at,child_thread,child_turn)
                  VALUES (?1,?2,0,?3,?4,?5,?6,?7,'working',?8,?9,?10)",
-                params![task, group, request.instance,request.model,request.effort,thread.cwd,thread.mode,now,child,turn as i64]
-            ).map_err(|e|format!("could not save the review task: {e}"))?;
-            self.task_for_child(child)?.ok_or_else(||"The review has no child.".into())
+                params![
+                    task, group, request.instance, request.model, request.effort, thread.cwd, thread.mode, now, child, turn as i64
+                ],
+            ).map_err(|e| format!("could not save the review task: {e}"))?;
+            self.task_for_child(child)?.ok_or_else(|| "The review has no child.".into())
         })
     }
 }

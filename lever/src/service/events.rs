@@ -38,6 +38,9 @@ impl Service {
                 configured,
             } => {
                 let mut effects = Effects::default();
+                effects
+                    .broadcasts
+                    .extend(self.stop_incompatible_reviews(&thread_id, &mode, log));
                 match self.record().effective_access(&thread_id, &mode, &configured) {
                     Ok(true) => effects.broadcasts.push(thread_updated(
                         &thread_id,
@@ -1065,6 +1068,9 @@ impl Service {
             // Ignore mode reports while a Lever-requested mode change is still settling.
             let settling_mode = self.catalog.has_mode_in_flight(thread_id);
             if prompt_sent && !settling_mode {
+                effects
+                    .broadcasts
+                    .extend(self.stop_incompatible_reviews(thread_id, &mode, log));
                 self.record().session_mode(thread_id, &mode, log);
                 effects.broadcasts.push(thread_updated(
                     thread_id,

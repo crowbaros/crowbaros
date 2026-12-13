@@ -120,6 +120,19 @@ impl Service {
         }
     }
 
+    pub(super) fn stop_incompatible_reviews(&mut self, thread: &str, mode: &str, log: &mut Log) -> Vec<Broadcast> {
+        if mode == "full-access" || super::delegation::access_covers_review(mode) {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        for child in self.recorded().known_children(thread, None) {
+            if self.has_work_to_stop(&child) {
+                events.extend(self.handle_stop(&child, None, log).broadcasts);
+            }
+        }
+        events
+    }
+
     pub(super) fn stop_attached(&mut self, children: &[String], log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
         for child in children {
