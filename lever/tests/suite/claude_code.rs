@@ -2353,3 +2353,30 @@ fn claude_parent_refusal_retires_the_call_before_a_tool_result() {
         assert_eq!(tasks["tasks"].as_array().unwrap().len(), usize::from(allowed));
     }
 }
+
+#[test]
+fn claude_parent_cannot_use_an_ordinary_permission_to_authorize_a_review() {
+    let dir = TempDir::new();
+    let mut give = delegation("collision");
+    give["ask"] = json!(true);
+    give["ask_as"] = json!("Bash");
+    give["ignore_denial"] = json!(true);
+    let rules = json!([{"contains":"Attempt a review","steps":[give]}]);
+    let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let mut person = handshake(&lever.person);
+    let (_, n) = send_to(&mut peer, Some(&parent), None, "Attempt a review", &dir.0.join("work"));
+    let event = read_until(&mut peer, |v| {
+        matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+    });
+    if event["event"] == "request" {
+        let answer = call(
+            &mut person,
+            json!({"op":"answer","thread":parent,"request":event["request"],"answer":"once"}),
+        );
+        assert_eq!(answer["reply"], "ok", "{answer}");
+        turn_events(&mut peer, &parent, n);
+    }
+    let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
+    assert_eq!(tasks["tasks"], json!([]));
+    assert_eq!(event["event"], "done", "{event}");
+}

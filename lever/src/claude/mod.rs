@@ -471,7 +471,7 @@ impl Harness for ClaudeHarness {
         }
         let retried_during_messages = !retried_before && self.retried_fresh;
         if eof && !retried_during_messages {
-            self.caller = caller::ParentCalls::default();
+            self.caller.close();
             for steer in std::mem::take(&mut self.pending_steers) {
                 events.push(HarnessEvent::SteerAnswered {
                     steer: steer.steer_id,
@@ -516,7 +516,7 @@ impl Harness for ClaudeHarness {
         if !exited {
             return false;
         }
-        self.caller = caller::ParentCalls::default();
+        self.caller.close();
         if !self.is_probe_slot && self.can_retry_missing_resume() {
             let mut events = Vec::new();
             // Drain final stdout lines before deciding whether to retry a missing resume.

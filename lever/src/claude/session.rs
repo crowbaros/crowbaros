@@ -22,7 +22,7 @@ impl ClaudeHarness {
         afresh: bool,
     ) -> Result<(), HarnessSpawnError> {
         self.session_initialized = false;
-        self.caller = super::caller::ParentCalls::default();
+        self.caller.close();
         self.pending_controls.clear();
         self.permissions.clear();
         self.action_permissions = spawn

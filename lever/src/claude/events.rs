@@ -169,11 +169,8 @@ impl ClaudeHarness {
                 self.pending_session = None;
                 self.resuming_existing = false;
                 self.session_initialized = true;
-                self.caller = caller::ParentCalls::initialized(
-                    &session_id,
-                    requested_hooks,
-                    body["claude_code_version"].as_str(),
-                );
+                self.caller
+                    .initialize(&session_id, requested_hooks, body["claude_code_version"].as_str());
                 let (_, who) = body.get("account").map_or((false, None), parse_account_auth);
                 if who.is_some() {
                     self.signed_in_as = who;
@@ -376,6 +373,15 @@ impl ClaudeHarness {
             }}));
             return;
         }
+        if req["subtype"] == "can_use_tool" && self.options.review.is_none() && !self.caller.permits(req) {
+            self.send_json(&deny_control_response(
+                request_id,
+                caller::DENIED,
+                false,
+                req["tool_use_id"].as_str(),
+            ));
+            return;
+        }
         let Some(can_use) = parse_can_use_tool(request_id, req) else {
             self.send_json(&error_control_response(
                 request_id,
@@ -387,21 +393,6 @@ impl ClaudeHarness {
             self.send_json(&deny_control_response(
                 request_id,
                 "A review is read-only.",
-                false,
-                can_use.tool_use_id.as_deref(),
-            ));
-            return;
-        }
-        if let Some(tool) = crowbar_mcp_tool_name(&can_use.tool_name)
-            && crate::mcp::is_review_tool(tool)
-            && !self.caller.permits(req, tool)
-        {
-            if let Some(id) = can_use.tool_use_id.as_deref() {
-                self.caller.finish(id);
-            }
-            self.send_json(&deny_control_response(
-                request_id,
-                caller::DENIED,
                 false,
                 can_use.tool_use_id.as_deref(),
             ));
@@ -1202,7 +1193,7 @@ impl ClaudeHarness {
     }
 
     pub(super) fn reset_thread_ephemeral(&mut self) {
-        self.caller = caller::ParentCalls::default();
+        self.caller.close();
         self.active_turn = None;
         self.deferred_turn_finish = None;
         self.stop_requested = false;

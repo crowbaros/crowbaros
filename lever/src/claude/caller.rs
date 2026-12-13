@@ -36,6 +36,7 @@ enum Call {
 pub(super) struct ParentCalls {
     session: Option<String>,
     prompt: Prompt,
+    seen_prompts: HashSet<String>,
     calls: HashMap<String, Call>,
 }
 
@@ -54,11 +55,14 @@ fn main_only(value: &Value) -> bool {
 }
 
 impl ParentCalls {
-    pub(super) fn initialized(session: &str, requested_hooks: bool, version: Option<&str>) -> Self {
-        Self {
-            session: (requested_hooks && super::supports_review(version)).then(|| session.into()),
-            ..Self::default()
-        }
+    pub(super) fn initialize(&mut self, session: &str, requested_hooks: bool, version: Option<&str>) {
+        self.end();
+        self.session = (requested_hooks && super::supports_review(version)).then(|| session.into());
+    }
+
+    pub(super) fn close(&mut self) {
+        self.end();
+        self.session = None;
     }
 
     pub(super) fn ready(&self) -> bool {
@@ -112,6 +116,15 @@ impl ParentCalls {
         }
     }
 
+    fn submit_prompt(&mut self, id: &str) {
+        let fresh = self.seen_prompts.insert(id.into());
+        match &self.prompt {
+            Prompt::Started if fresh => self.prompt = Prompt::Active(id.into()),
+            Prompt::Active(current) if current == id => {}
+            _ => self.end(),
+        }
+    }
+
     pub(super) fn callback(&mut self, req: &Value) -> Value {
         let input = &req["input"];
         let main = self.ready()
@@ -124,10 +137,8 @@ impl ParentCalls {
             if main
                 && input["hook_event_name"] == "UserPromptSubmit"
                 && let Some(id) = input["prompt_id"].as_str().filter(|s| !s.trim().is_empty())
-                && (matches!(self.prompt, Prompt::Started)
-                    || matches!(&self.prompt, Prompt::Active(current) if current == id))
             {
-                self.prompt = Prompt::Active(id.into());
+                self.submit_prompt(id);
             } else {
                 self.end();
             }
@@ -158,13 +169,28 @@ impl ParentCalls {
             "permissionDecisionReason":DENIED}})
     }
 
-    pub(super) fn permits(&self, req: &Value, tool: &str) -> bool {
-        let Some(id) = req["tool_use_id"].as_str() else {
-            return false;
-        };
-        main_only(req)
+    pub(super) fn permits(&mut self, req: &Value) -> bool {
+        let tool = req["tool_name"]
+            .as_str()
+            .and_then(crowbar_mcp_tool_name)
+            .filter(|name| mcp::is_review_tool(name));
+        let id = req["tool_use_id"].as_str();
+        let ids = [id, req["toolUseID"].as_str()];
+        if tool.is_none() && !ids.into_iter().flatten().any(|key| self.calls.contains_key(key)) {
+            return true;
+        }
+        if let (Some(id), Some(tool)) = (id, tool)
+            && req.get("toolUseID").is_none()
+            && main_only(req)
             && req.get("parent_tool_use_id").is_none()
             && matches!(self.calls.get(id), Some(Call::Verified(name, input)) if name == tool && *input == req["input"])
+        {
+            return true;
+        }
+        for key in ids.into_iter().flatten() {
+            self.finish(key);
+        }
+        false
     }
 
     pub(super) fn wait_for_permission(&mut self, id: &str, handle: u64) {
@@ -212,7 +238,8 @@ mod tests {
     use super::*;
 
     fn parent() -> ParentCalls {
-        let mut calls = ParentCalls::initialized("owner", true, Some("2.1.345"));
+        let mut calls = ParentCalls::default();
+        calls.initialize("owner", true, Some("2.1.345"));
         calls.begin("command");
         calls.started("command", Some("owner"), false);
         calls.callback(&json!({"callback_id":PROMPT,"input":{
@@ -248,7 +275,11 @@ mod tests {
             (false, Some("2.1.345"), false),
             (true, Some("2.1.345"), true),
         ] {
-            assert_eq!(ParentCalls::initialized("owner", hooks, version).ready(), ready);
+            let mut calls = ParentCalls::default();
+            calls.initialize("owner", hooks, version);
+            assert_eq!(calls.ready(), ready);
+            calls.close();
+            assert!(!calls.ready());
         }
     }
 
@@ -257,11 +288,48 @@ mod tests {
         let mut calls = parent();
         calls.observe(&message(), &mut HashSet::new());
         calls.callback(&hook());
-        let req = json!({"tool_use_id":"one","input":{"task":"item"}});
-        assert!(calls.permits(&req, "cancel_task"));
+        let req = json!({"tool_use_id":"one","tool_name":"mcp__crowbar__cancel_task","input":{"task":"item"}});
+        assert!(calls.permits(&req));
         calls.end();
-        assert!(!calls.permits(&req, "cancel_task"));
+        assert!(!calls.permits(&req));
         assert!(!claim(&mut calls));
+    }
+
+    #[test]
+    fn a_prompt_cannot_be_replayed_after_stop_even_for_a_fresh_tool_id() {
+        for reopen in [false, true] {
+            let mut calls = parent();
+            calls.end();
+            if reopen {
+                calls.close();
+                calls.initialize("owner", true, Some("2.1.345"));
+            }
+            calls.begin("next-command");
+            calls.started("next-command", Some("owner"), false);
+            calls.callback(&json!({"callback_id":PROMPT,"input":{
+                "hook_event_name":"UserPromptSubmit","session_id":"owner","prompt_id":"prompt"
+            }}));
+            calls.observe(&message(), &mut HashSet::new());
+            calls.callback(&hook());
+            assert!(!claim(&mut calls));
+        }
+    }
+
+    #[test]
+    fn conflicting_permissions_retire_the_call_even_if_they_are_malformed() {
+        for req in [
+            json!({"tool_use_id":"one"}),
+            json!({"toolUseID":"one","tool_name":"Read"}),
+            json!({"toolUseID":"one","tool_use_id":"two","tool_name":"Read"}),
+            json!({"tool_use_id":"one","tool_name":"mcp__crowbar__cancel_task","input":{"task":"other"}}),
+            json!({"tool_use_id":"one","tool_name":"mcp__crowbar__task_result","input":{"task":"item"}}),
+        ] {
+            let mut calls = parent();
+            calls.observe(&message(), &mut HashSet::new());
+            calls.callback(&hook());
+            assert!(!calls.permits(&req), "{req}");
+            assert!(!claim(&mut calls));
+        }
     }
 
     #[test]
@@ -329,7 +397,8 @@ mod tests {
     #[test]
     fn a_prompt_from_another_command_cannot_enable_delegation() {
         for (command, session) in [("other", Some("owner")), ("command", None), ("command", Some("other"))] {
-            let mut calls = ParentCalls::initialized("owner", true, Some("2.1.345"));
+            let mut calls = ParentCalls::default();
+            calls.initialize("owner", true, Some("2.1.345"));
             calls.begin("command");
             calls.started(command, session, false);
             calls.callback(&json!({"callback_id":PROMPT,"input":{

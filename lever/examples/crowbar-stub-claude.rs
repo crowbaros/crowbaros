@@ -105,6 +105,8 @@ enum Step {
         #[serde(default)]
         ask: bool,
         #[serde(default)]
+        ask_as: Option<String>,
+        #[serde(default)]
         ignore_denial: bool,
     },
     #[serde(rename = "await_steer")]
@@ -809,6 +811,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 tool,
                 arguments,
                 ask,
+                ask_as,
                 ignore_denial,
             } => {
                 let raw_name = format!("mcp__{server}__{tool}");
@@ -840,7 +843,8 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 }
 
                 let allowed = if *ask {
-                    let Some(resp) = send_can_use_tool(ctx, &raw_name, id, &arguments, &[], None) else {
+                    let permission = ask_as.as_deref().unwrap_or(&raw_name);
+                    let Some(resp) = send_can_use_tool(ctx, permission, id, &arguments, &[], None) else {
                         return;
                     };
                     resp.get("behavior").and_then(Value::as_str) == Some("allow")
