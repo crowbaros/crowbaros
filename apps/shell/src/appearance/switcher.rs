@@ -370,7 +370,7 @@ mod tests {
                             assert_eq!(view.controls.get(&key).is_some(), verified && !local);
                         }
                     })
-                    .unwrap()
+                    .unwrap();
             });
             cx.update(|cx| toggle(model.clone(), cx));
         }
