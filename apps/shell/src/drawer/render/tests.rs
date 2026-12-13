@@ -1922,12 +1922,11 @@ fn review_group_progress_keeps_the_work_first_and_only_folds_success() {
     assert!(follow.open && follow.attention);
     assert_eq!(follow.progress, "1 waiting for you · 2 done");
     assert_eq!(follow.elapsed, "26s");
-    for state in [
-        TaskState::Failed,
-        TaskState::Interrupted,
-        TaskState::Stopped,
-        TaskState::Refused,
-    ] {
+    tasks[1].state = TaskState::Stopped;
+    let stopped = ReviewGroup::new(&tasks, &[], true, None, 70);
+    assert!(stopped.open && !stopped.attention);
+    assert!(!ReviewGroup::new(&tasks, &[], true, Some(false), 70).open);
+    for state in [TaskState::Failed, TaskState::Interrupted, TaskState::Refused] {
         tasks[1].state = state;
         let problem = ReviewGroup::new(&tasks, &[], true, Some(false), 70);
         assert!(problem.open && problem.attention, "{}", problem.progress);
@@ -2016,10 +2015,8 @@ fn review_group_controls_expand_collapse_and_open_the_selected_child(cx: &mut gp
     assert!(model.read_with(win, |m, _| m.agent.state().thread() == Some("child")));
 }
 
-#[gpui::test]
-fn review_group_pages_keep_an_older_childs_follow_up_question_reachable(cx: &mut gpui::TestAppContext) {
+fn earlier_review_drawer(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
     use crate::agent::wire::parse_agent_event;
-    use gpui::{px, size};
     use serde_json::json;
     let model = review_drawer(cx);
     model.update(cx, |m, _| {
@@ -2037,6 +2034,33 @@ fn review_group_pages_keep_an_older_childs_follow_up_question_reachable(cx: &mut
             .unwrap(),
         );
     });
+    model
+}
+
+#[gpui::test]
+fn an_older_review_that_was_waiting_says_it_is_offline(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    let model = earlier_review_drawer(cx);
+    model.update(cx, |m, _| {
+        m.agent.handle_event(crate::agent::AgentEvent::Disconnected);
+    });
+    let (_, win) = cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 440., false, cx));
+    win.simulate_resize(size(px(440.), px(800.)));
+    win.run_until_parked();
+    let tree = win.activate_a11y().unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, node)| node.label().is_some_and(|v| v.contains("Offline · From turn 1")))
+    );
+}
+
+#[gpui::test]
+fn review_group_pages_keep_an_older_childs_follow_up_question_reachable(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+    let model = earlier_review_drawer(cx);
     let surface_model = model.clone();
     let (view, win) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 440., false, cx));

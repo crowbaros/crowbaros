@@ -528,7 +528,8 @@ historical behavior evidence, not a current Fedora workflow.
 - A group of [reviews](../../lever/README.md#tasks) appears on the turn
   that asked. Its heading (`reviews:<group>`) names the work and shows
   progress and elapsed time. Working groups open by default. A successful
-  group folds unless the person has opened it. A question, failure, Stop,
+  group folds unless the person has opened it. A stopped group stays
+  open until the person folds it. A question, failure, interruption,
   refusal or missing child keeps the details visible.
   Open a row (`task:<id>`) to read the child thread. Each row shows the
   work, status, assigned turn, harness and Model. A refusal or deleted

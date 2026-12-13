@@ -363,6 +363,7 @@ pub(crate) fn draft_row(
 
 #[derive(Default)]
 pub(crate) struct ReviewActivity {
+    updated: i64,
     waiting: usize,
     working: usize,
     failed: usize,
@@ -379,6 +380,7 @@ pub(crate) fn review_activity<'a>(
         let entry = activity
             .entry(parent.thread.as_str())
             .or_insert_with(ReviewActivity::default);
+        entry.updated = entry.updated.max(child.updated);
         if child.waiting {
             entry.waiting += 1;
         } else if child.working {
@@ -394,7 +396,7 @@ pub(crate) fn review_activity<'a>(
 }
 
 impl ThreadRow {
-    pub(crate) fn with_reviews(mut self, activity: Option<&ReviewActivity>) -> Self {
+    pub(crate) fn with_reviews(mut self, activity: Option<&ReviewActivity>, updated: i64, now: i64) -> Self {
         let Some(a) = activity else { return self };
         if a.waiting > 0 {
             self.stand = Stand::Waiting;
@@ -402,6 +404,8 @@ impl ThreadRow {
             self.stand = Stand::Working;
         } else if a.failed > 0 && !matches!(self.stand, Stand::Waiting | Stand::Working) {
             self.stand = Stand::Failed;
+        } else if a.updated > updated && matches!(self.stand, Stand::Ago(_)) {
+            self.stand = Stand::Ago(super::style::ago(now, a.updated));
         }
         let mut notes = Vec::new();
         for (count, label) in [(a.waiting, "waiting"), (a.working, "working"), (a.failed, "failed")] {
@@ -683,7 +687,7 @@ mod tests {
         ];
         let drafts = std::collections::HashSet::from(["one".into()]);
         let activity = review_activity(&entries, &drafts);
-        let view = row(&parent).with_reviews(activity.get("t-1"));
+        let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
         assert_eq!(view.stand, Stand::Waiting);
         for label in [
             "1 review waiting",
@@ -695,9 +699,29 @@ mod tests {
             assert!(view.name().contains(label), "{label} missing in {}", view.name());
         }
         let activity = review_activity(&entries[..1], &drafts);
-        assert_eq!(row(&parent).with_reviews(activity.get("t-1")).stand, Stand::Working);
+        assert_eq!(
+            row(&parent)
+                .with_reviews(activity.get("t-1"), parent.updated, NOW)
+                .stand,
+            Stand::Working
+        );
         let activity = review_activity(&entries[2..], &drafts);
-        assert_eq!(row(&parent).with_reviews(activity.get("t-1")).stand, Stand::Failed);
+        assert_eq!(
+            row(&parent)
+                .with_reviews(activity.get("t-1"), parent.updated, NOW)
+                .stand,
+            Stand::Failed
+        );
+        let mut done = child("four", "done");
+        done.updated = NOW - 120;
+        let entries = [done];
+        let activity = review_activity(&entries, &drafts);
+        assert_eq!(
+            row(&parent)
+                .with_reviews(activity.get("t-1"), parent.updated, NOW)
+                .stand,
+            Stand::Ago("2m".into())
+        );
     }
 
     #[test]

@@ -41,7 +41,7 @@ impl Activity {
     }
 
     fn attention(self) -> bool {
-        !matches!(self, Self::Done | Self::Working | Self::Offline)
+        !matches!(self, Self::Done | Self::Working | Self::Offline | Self::Stopped)
     }
 
     fn colour(self, p: Palette) -> u32 {
@@ -95,7 +95,9 @@ impl ReviewGroup {
         let last = tasks.iter().map(|task| task.ended.unwrap_or(now)).max().unwrap_or(now);
         let elapsed = agent::format_elapsed(last.saturating_sub(began));
         let attention = states.iter().any(|s| s.attention())
-            || tasks.iter().any(|t| !t.state.is_active() && t.state != TaskState::Done);
+            || tasks
+                .iter()
+                .any(|t| !t.state.is_active() && !matches!(t.state, TaskState::Done | TaskState::Stopped));
         let open = attention || choice.unwrap_or_else(|| states.iter().any(|s| *s != Activity::Done));
         let mut tone = Activity::Done;
         let mut parts = Vec::new();
@@ -207,7 +209,9 @@ impl AgentSurface {
             {
                 continue;
             }
-            let (status, colour) = if child.waiting {
+            let (status, colour) = if !state.connected() && (child.waiting || child.working) {
+                ("Offline", p.muted)
+            } else if child.waiting {
                 ("Waiting for you", p.warning())
             } else if child.working {
                 ("Working", p.focus)

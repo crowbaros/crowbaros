@@ -323,7 +323,7 @@ pub(super) fn validate_review(review: &crate::store::ReviewGroup) -> Result<(), 
         {
             return Err(error_outcome(
                 ErrorCode::InvalidRequest,
-                "Use a single line of up to 96 characters for the review purpose.",
+                &format!("Use a single line of up to {max} characters for the review purpose."),
             ));
         }
     }

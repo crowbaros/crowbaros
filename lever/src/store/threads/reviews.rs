@@ -10,19 +10,24 @@ use std::collections::HashSet;
 
 fn request_hash(request: &ReviewGroup) -> String {
     let mut hash = Sha256::new();
-    let purpose = request.purpose.as_deref().unwrap_or_default();
-    hash.update((purpose.len() as u64).to_le_bytes());
-    hash.update(purpose);
+    let named = request.purpose.is_some() || request.assignments.iter().any(|a| a.purpose.is_some());
+    if named {
+        hash.update(b"review purposes");
+    }
+    let mut field = |value: &str| {
+        hash.update((value.len() as u64).to_le_bytes());
+        hash.update(value);
+    };
     for choice in &request.assignments {
-        for field in [
-            choice.instance.as_str(),
-            &choice.model,
-            &choice.effort,
-            &choice.brief,
-            choice.purpose.as_deref().unwrap_or_default(),
-        ] {
-            hash.update((field.len() as u64).to_le_bytes());
-            hash.update(field);
+        field(&choice.instance);
+        field(&choice.model);
+        field(&choice.effort);
+        field(&choice.brief);
+    }
+    if named {
+        field(request.purpose.as_deref().unwrap_or_default());
+        for choice in &request.assignments {
+            field(choice.purpose.as_deref().unwrap_or_default());
         }
     }
     format!("{:x}", hash.finalize())

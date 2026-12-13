@@ -3013,6 +3013,13 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     let plans = [launch("one"), ReviewPlan::Refused("Unavailable"), launch("three")];
     let (receipt, tasks) = store.begin_review(&request, "/tmp", &plans, 12).unwrap();
     assert_eq!(tasks.len(), 3);
+    assert_eq!(
+        store
+            .conn
+            .query_row("SELECT request_hash FROM task_groups", [], |r| r.get::<_, String>(0))
+            .unwrap(),
+        "ad980d66a91b28409e50973a286356310b02d571bcf3b26fac4ce4b390a97bbb"
+    );
     store.finish_turn("three", 1, &TurnState::Done, None, 13).unwrap();
     assert!(store.finish_task("three", 1, 13).unwrap().unwrap().ready.is_none());
     store.close().unwrap();

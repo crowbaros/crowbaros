@@ -672,7 +672,7 @@ impl AgentSurface {
                 controller.looked_at.as_deref() == Some(thread.thread.as_str()),
                 now,
             )
-            .with_reviews(reviews.get(thread.thread.as_str()))
+            .with_reviews(reviews.get(thread.thread.as_str()), thread.updated, now)
             .with_draft(has_draft);
             let place = RowPlace {
                 current,
