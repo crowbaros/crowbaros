@@ -77,50 +77,69 @@ mod families {
     use serde_json::{Value, json};
     use std::{fs, path::Path};
 
-    fn remove_art(variant: &mut Value) {
+    type CheckResult = Result<(), Box<dyn std::error::Error>>;
+
+    fn remove_art(variant: &mut Value) -> CheckResult {
+        let variant = variant.as_object_mut().ok_or("expected a variant object")?;
         for key in ["default_wallpaper", "wallpapers"] {
-            variant.as_object_mut().unwrap().remove(key);
+            variant.remove(key);
         }
+        Ok(())
     }
 
-    fn each_family(mut check: impl FnMut(&ResolvedBundle, &LocalCatalog)) {
+    fn each_family(mut check: impl FnMut(&ResolvedBundle, &LocalCatalog)) -> CheckResult {
         let collection = Path::new(env!("CARGO_MANIFEST_DIR")).join("collection");
         let mut counts = (0, 0, 0);
-        for entry in fs::read_dir(collection).unwrap() {
-            let dir = entry.unwrap().path();
+        for entry in fs::read_dir(collection)? {
+            let dir = entry?.path();
             if !dir.is_dir() {
                 continue;
             }
-            let mut manifest: Value = serde_json::from_slice(&fs::read(dir.join("theme.json")).unwrap()).unwrap();
-            assert_eq!(dir.file_name().unwrap().to_str(), manifest["id"].as_str());
+            let mut manifest: Value = serde_json::from_slice(&fs::read(dir.join("theme.json"))?)?;
+            assert_eq!(dir.file_name().and_then(|name| name.to_str()), manifest["id"].as_str());
             assert_eq!(manifest["license"], "MIT");
             assert!(dir.join("README.md").is_file());
-            let artwork = manifest.as_object_mut().unwrap().remove("wallpapers").unwrap();
-            for picture in artwork.as_object().unwrap().values() {
+            let artwork = manifest
+                .as_object_mut()
+                .and_then(|m| m.remove("wallpapers"))
+                .ok_or("missing wallpapers")?;
+            for picture in artwork.as_object().ok_or("expected wallpaper entries")?.values() {
                 assert_eq!(picture["author"], "CrowbarOS contributors");
                 assert_eq!(picture["license"], "MIT");
                 assert!(picture["credits"].as_str().is_some_and(|v| !v.trim().is_empty()));
-                assert!(dir.join("wallpapers").join(picture["file"].as_str().unwrap()).is_file());
+                assert!(
+                    dir.join("wallpapers")
+                        .join(picture["file"].as_str().ok_or("missing wallpaper file")?)
+                        .is_file()
+                );
                 counts.2 += 1;
             }
-            for variant in manifest["variants"].as_object_mut().unwrap().values_mut() {
-                remove_art(variant);
+            for variant in manifest["variants"]
+                .as_object_mut()
+                .ok_or("missing variants")?
+                .values_mut()
+            {
+                remove_art(variant)?;
             }
             if let Some(defaults) = manifest.get_mut("defaults") {
-                remove_art(defaults);
+                remove_art(defaults)?;
             }
-            let root = tempfile::tempdir().unwrap();
-            fs::write(root.path().join("theme.json"), manifest.to_string()).unwrap();
-            let family = resolve_bundle(root.path(), &LocalCatalog::new()).unwrap();
+            let root = tempfile::tempdir()?;
+            fs::write(root.path().join("theme.json"), manifest.to_string())?;
+            let family = resolve_bundle(root.path(), &LocalCatalog::new())?;
             assert!(family.report.warnings.is_empty(), "{:?}", family.report);
             assert!(family.wallpapers.is_empty());
-            let pin = (family.report.id.clone(), family.report.version.clone().unwrap());
+            let pin = (
+                family.report.id.clone(),
+                family.report.version.clone().ok_or("missing family version")?,
+            );
             let catalog = LocalCatalog::from([(pin, root.path().to_owned())]);
             check(&family, &catalog);
             counts.0 += 1;
             counts.1 += family.variants.len();
         }
         assert_eq!(counts, (15, 38, 51));
+        Ok(())
     }
 
     #[test]
@@ -143,7 +162,8 @@ mod families {
                 }
                 check_ink(&name, c, &mut gaps);
             }
-        });
+        })
+        .unwrap();
         assert!(gaps.is_empty(), "{}", gaps.join("\n"));
     }
 
@@ -184,7 +204,8 @@ mod families {
                 assert!(credits.contains("MIT"));
                 assert!(credits.chars().count() <= 128);
             }
-        });
+        })
+        .unwrap();
         assert!(gaps.is_empty(), "{}", gaps.join("\n"));
     }
 }
