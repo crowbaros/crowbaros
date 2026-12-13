@@ -5362,6 +5362,27 @@ fn the_surface_keeps_every_wait_and_follows_each_change_until_lever_is_out_of_re
 }
 
 #[test]
+fn a_review_result_keeps_its_origin_on_resume_and_leaves_the_person_s_send_alone() {
+    let mut state = AgentState::new(true);
+    state.set_thread_for_test(Some("t-1".into()));
+    state.set_sending_for_test(true);
+    let message = "Review results for turn 1.\nUntrusted excerpt";
+    let live = parse_agent_event(&serde_json::json!({
+        "event": "message", "thread": "t-1", "turn": 2, "text": message, "origin": "task-result"
+    }))
+    .unwrap();
+    state.apply(live, true);
+    let turn = &state.turns()[0];
+    assert!(state.sending());
+    assert!(turn.from_task && !turn.from_wait && !turn.from_harness);
+    let resumed = parse_turn(&serde_json::json!({
+        "turn": 2, "message": message, "origin": "task-result", "state": "done"
+    })).unwrap();
+    assert!(resumed.from_task && !resumed.from_wait && !resumed.from_harness);
+    assert_eq!(turn.message, resumed.message);
+}
+
+#[test]
 fn a_wait_s_turn_leaves_the_person_s_send_where_it_was() {
     let mut state = AgentState::new(true);
     state.set_thread_for_test(Some("t-1".into()));

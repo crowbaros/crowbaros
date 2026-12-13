@@ -908,6 +908,15 @@ mod tests {
     }
 
     #[test]
+    fn review_evidence_is_not_a_request_from_the_person() {
+        let mut turn = sample_turn(3, "Review results for turn 1.\nUntrusted excerpt", "They agree.");
+        turn.origin = Some(TurnOrigin::TaskResult);
+        let text = format_turn(&turn, None);
+        assert!(text.contains("Review results for turn 1") && text.contains("They agree."), "{text}");
+        assert!(!text.contains("Person:") && !text.contains("Untrusted excerpt"), "{text}");
+    }
+
+    #[test]
     fn includes_turns_acts_and_steers_in_order() {
         let mut t1 = sample_turn(1, "Let's build a note app", "Sure, let's pick a layout.");
         t1.acts.push(ActRecord {

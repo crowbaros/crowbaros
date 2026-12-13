@@ -234,6 +234,11 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         ..failed.clone()
     };
     assert!(!offers_send_again(&from_wait, true, true, ""));
+    let from_task = Turn {
+        from_task: true,
+        ..failed.clone()
+    };
+    assert!(!offers_send_again(&from_task, true, true, ""));
     assert!(!offers_send_again(&failed, false, true, ""));
     assert!(!offers_send_again(&failed, true, false, ""));
     assert!(!offers_send_again(&failed, true, true, "something else"));
