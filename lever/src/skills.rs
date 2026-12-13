@@ -10,6 +10,7 @@
 //! managed or pruned.
 
 use crate::factory;
+use crate::harness::canonicalize_best_effort;
 use crowbar_protocol::lever::HarnessInstanceConfig;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder};
@@ -72,10 +73,13 @@ impl SkillsSync {
         let shared_dir = self.home_dir.join(".agents").join("skills");
         let targets = self.harness_target_dirs(instances, &shared_dir);
         let mut shared_skills = system_skills.clone();
-        shared_skills.retain(|name, _| {
+        shared_skills.retain(|name, source| {
             !targets.iter().any(|dir| {
                 let entry = dir.join(name);
-                is_user_override(&self.system_skills_dir, &entry) && entry.join(SKILL_MANIFEST).is_file()
+                let manifest = entry.join(SKILL_MANIFEST);
+                is_user_override(&self.system_skills_dir, &entry)
+                    && manifest.is_file()
+                    && canonicalize_best_effort(&manifest) != canonicalize_best_effort(&source.join(SKILL_MANIFEST))
             })
         });
         sync_target_dir(
@@ -102,13 +106,14 @@ impl SkillsSync {
 
     fn harness_target_dirs(&self, instances: &[HarnessInstanceConfig], shared_dir: &Path) -> BTreeSet<PathBuf> {
         let mut targets = BTreeSet::new();
+        let shared = canonicalize_best_effort(shared_dir);
         for inst in instances {
             let Some(skills_dir) =
                 (factory::describe(inst.kind).skills_dir)(inst, &self.home_dir, &self.xdg_config_dir)
             else {
                 continue;
             };
-            if !skills_dir.is_absolute() || skills_dir == shared_dir {
+            if !skills_dir.is_absolute() || canonicalize_best_effort(&skills_dir) == shared {
                 continue;
             }
             let config_present = skills_dir.exists() || skills_dir.parent().is_some_and(Path::exists);
@@ -623,6 +628,44 @@ mod tests {
         for path in [local, other] {
             assert!(fs::symlink_metadata(path).is_err());
         }
+    }
+
+    #[test]
+    fn a_harness_link_to_the_shared_council_keeps_its_target_on_every_sync() {
+        let tmp = TempDir::new().unwrap();
+        let system = tmp.path().join("system");
+        let home = tmp.path().join("home");
+        let council = write_skill(&system, "council");
+        let sync = SkillsSync::new(system, home.clone(), home.join(".config"));
+        let local = home.join(".codex/skills");
+        let shared = home.join(".agents/skills/council");
+        fs::create_dir_all(&local).unwrap();
+        symlink(&shared, local.join("council")).unwrap();
+        for _ in 0..3 {
+            assert!(sync.sync(&[factory::builtin_codex()]).is_empty());
+            assert_eq!(fs::read_link(local.join("council")).unwrap(), shared);
+            assert_eq!(fs::read_link(&shared).unwrap(), council);
+        }
+    }
+
+    #[test]
+    fn another_harness_linked_to_shared_skills_cannot_reinstate_a_duplicate() {
+        let tmp = TempDir::new().unwrap();
+        let system = tmp.path().join("system");
+        let home = tmp.path().join("home");
+        write_skill(&system, "council");
+        write_skill(&system, "crowbaros");
+        let xdg = home.join(".config");
+        let sync = SkillsSync::new(system, home.clone(), xdg.clone());
+        let shared = home.join(".agents/skills");
+        write_skill(&home.join(".codex/skills"), "council");
+        fs::create_dir_all(xdg.join("opencode")).unwrap();
+        symlink(&shared, xdg.join("opencode/skills")).unwrap();
+        assert!(
+            sync.sync(&[factory::builtin_codex(), factory::builtin_opencode()])
+                .is_empty()
+        );
+        assert!(fs::symlink_metadata(shared.join("council")).is_err());
     }
 
     #[test]
