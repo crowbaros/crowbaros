@@ -16722,6 +16722,12 @@ fn attached_work_cannot_wake_after_a_crash_at_the_archive_commit() {
     svc.shutdown(&mut log).unwrap();
     let path = dir.0.join("lever.db");
     let store = Store::open(&path, unix_now()).unwrap();
+    db.execute(
+        "INSERT INTO queued (id,thread_id,turn_number,text,state,created_at)
+         SELECT 'later',child_thread,1,'Follow up','queued',8 FROM tasks WHERE id='check'",
+        [],
+    )
+    .unwrap();
     store.archive_thread("parent", true).unwrap();
     drop(store);
     let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
@@ -16729,12 +16735,49 @@ fn attached_work_cannot_wake_after_a_crash_at_the_archive_commit() {
     notify(&mut svc, &mut log, "Editor");
     let effects = svc.on_wake(&mut log);
     assert!(effects.broadcasts.iter().all(|b| b.message["origin"] != "wait"));
+    assert_eq!(
+        db.query_row("SELECT state FROM queued WHERE id='later'", [], |r| r
+            .get::<_, String>(0))
+            .unwrap(),
+        "dropped"
+    );
     assert_eq!(handle.spawns(), 0);
     assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
     assert!(
         db.query_row("SELECT waits_stopped FROM threads WHERE id=?1", [&child], |r| r
             .get::<_, bool>(0))
             .unwrap()
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn attached_work_waits_to_retry_an_unreadable_queue_without_spinning() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+    let send = json!({"op":"send","thread":child,"text":"Follow up"});
+    assert_eq!(
+        svc.handle_request(1, true, false, &send, &mut log).reply.unwrap()["reply"],
+        "queued"
+    );
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    handle.take_calls();
+    for table in ["queued", "threads"] {
+        db.execute_batch(&format!("ALTER TABLE {table} RENAME TO offline"))
+            .unwrap();
+        svc.on_wake(&mut log);
+        let timeout = svc.poll_timeout_ms();
+        assert!((1..=250).contains(&timeout), "{table}: {timeout}");
+        assert!(task_cancellations(&handle).is_empty());
+        db.execute_batch(&format!("ALTER TABLE offline RENAME TO {table}"))
+            .unwrap();
+    }
+    svc.on_wake(&mut log);
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { turn: 2, .. }))
     );
     svc.shutdown(&mut log).unwrap();
 }
