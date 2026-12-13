@@ -163,6 +163,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         | ClientRequest::Transcript { .. }
         | ClientRequest::MakeProject { .. }
         | ClientRequest::ListDirs { .. }
+        | ClientRequest::Review(_)
         | ClientRequest::ReviewTargets { .. }
         | ClientRequest::Models { .. }
         | ClientRequest::SetModel { .. }
@@ -453,6 +454,25 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
             ClientRequest::ListDirs {
                 path: path.map(str::to_string),
             }
+        }
+        "review" => {
+            let Ok(ClientRequest::Review(review)) = serde_json::from_value(value.clone()) else {
+                return refused("Specify a parent thread and turn, key, harness, Model, effort and review brief.");
+            };
+            let valid = |s: &str, max: usize| !s.trim().is_empty() && s.len() <= max && !s.contains(char::is_control);
+            if !(1..=i64::MAX as u64).contains(&review.turn)
+                || !valid(&review.thread, 128)
+                || !valid(&review.key, 128)
+                || !valid(&review.instance, 128)
+                || !valid(&review.model, 512)
+                || !valid(&review.effort, 64)
+                || review.brief.trim().is_empty()
+                || review.brief.len() > 64 * 1024
+                || review.brief.contains('\0')
+            {
+                return refused("Choose a turn, key, harness, Model and effort and a nonempty brief of at most 64 KiB.");
+            }
+            ClientRequest::Review(review)
         }
         "review-targets" => ClientRequest::ReviewTargets {
             thread: thread(value)?,
@@ -1061,6 +1081,15 @@ mod tests {
             },
             ClientRequest::ListDirs { path: some("/tmp") },
             ClientRequest::ListDirs { path: None },
+            ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
+                thread: thread(),
+                turn: 3,
+                key: "check".into(),
+                instance: "work".into(),
+                model: "chosen".into(),
+                effort: "high".into(),
+                brief: "Read the change.".into(),
+            }),
             ClientRequest::ReviewTargets {
                 thread: thread(),
                 instance: None,

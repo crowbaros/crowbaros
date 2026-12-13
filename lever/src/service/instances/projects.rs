@@ -1,13 +1,28 @@
 use super::super::Service;
-use super::super::wire::{RequestOutcome, error_outcome};
-use crowbar_protocol::lever::{ErrorCode, ProjectDelegation};
+use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
+use crowbar_protocol::lever::{ErrorCode, ProjectDelegation, ReviewRequest};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
 use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
+pub(in super::super) struct ReviewFolders {
+    pub(in super::super) cwd: String,
+    pub(in super::super) revision: u64,
+    pub(in super::super) rules: Vec<ProjectDelegation>,
+}
+
 pub(in super::super) enum ProjectCheck {
+    Assign {
+        request: Box<ReviewRequest>,
+        folders: ReviewFolders,
+    },
+    Prompt {
+        child: String,
+        turn: u64,
+        folders: ReviewFolders,
+    },
     Review {
         thread: String,
         instance: Option<String>,
@@ -24,6 +39,10 @@ pub(in super::super) enum ProjectCheck {
 impl ProjectCheck {
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
+            Self::Assign { folders, .. } | Self::Prompt { folders, .. } => (
+                Some(PathBuf::from(&folders.cwd)),
+                folders.rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
+            ),
             Self::Review { cwd, rules, .. } => (
                 Some(PathBuf::from(cwd)),
                 rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
@@ -73,12 +92,15 @@ fn follow(path: &Path, current: &mut PathBuf, links_left: &mut u8, visit: &mut i
     Some(())
 }
 
-fn resolve(cwd: Option<PathBuf>, folders: Vec<PathBuf>) -> Option<Vec<bool>> {
+fn resolve(cwd: Option<PathBuf>, folders: Vec<PathBuf>, require_real: bool) -> Option<Vec<bool>> {
     let targets = folders.iter().map(|path| directory(path)).collect::<Option<Vec<_>>>()?;
     let Some(cwd) = cwd else {
         return Some(Vec::new());
     };
     let real = directory(&cwd)?;
+    if require_real && real != cwd {
+        return None;
+    }
     let mut matched = vec![false; folders.len()];
     let mut current = PathBuf::new();
     let mut links_left = 40;
@@ -91,7 +113,7 @@ fn resolve(cwd: Option<PathBuf>, folders: Vec<PathBuf>) -> Option<Vec<bool>> {
 }
 
 pub(super) struct PendingProject {
-    request: Option<(u64, ProjectCheck)>,
+    request: Option<(Option<u64>, ProjectCheck)>,
     deadline: Instant,
     wake: UnixStream,
     result: Receiver<Option<Vec<bool>>>,
@@ -99,7 +121,7 @@ pub(super) struct PendingProject {
 
 impl PendingProject {
     pub(super) fn forget(&mut self, peer: u64) {
-        if self.request.as_ref().is_some_and(|(id, _)| *id == peer) {
+        if self.request.as_ref().is_some_and(|(id, _)| *id == Some(peer)) {
             self.request = None;
         }
     }
@@ -107,9 +129,44 @@ impl PendingProject {
 
 impl Service {
     pub(in super::super) fn check_project_folders(&mut self, peer: u64, check: ProjectCheck) -> RequestOutcome {
+        self.start_project_check(Some(peer), check)
+    }
+
+    pub(in super::super) fn review_folders(&self, cwd: String) -> ReviewFolders {
+        ReviewFolders {
+            cwd,
+            revision: self.instances.settings.project_revision(),
+            rules: self.project_delegation().to_vec(),
+        }
+    }
+
+    pub(in super::super) fn review_settings_current(&self, revision: u64) -> bool {
+        let settings=&self.instances.settings;
+        settings.project_revision()==revision && settings.error().is_none() && settings.backing_file_unchanged()
+    }
+
+    pub(in super::super) fn cancel_reviews(&mut self, thread: Option<&str>, turn: Option<u64>) {
+        let mut replies = Vec::new();
+        for pending in &mut self.instances.projects {
+            if let Some((Some(peer), ProjectCheck::Assign {request,..}))=&pending.request
+                && thread.is_none_or(|id| id == request.thread)
+                && turn.is_none_or(|n| n == request.turn)
+            {
+                replies.push(PeerReply {
+                    peer_id:*peer,
+                    message:error_reply(ErrorCode::Refused,"The review was stopped before it began."),
+                    subscribe:None,
+                });
+                pending.request=None;
+            }
+        }
+        self.reply_later_all(replies);
+    }
+
+    pub(in super::super) fn start_project_check(&mut self, peer: Option<u64>, check: ProjectCheck) -> RequestOutcome {
         let pending = &mut self.instances.projects;
         if pending.len() >= 8
-            || pending
+            || peer.is_some() && pending
                 .iter()
                 .any(|p| p.request.as_ref().is_some_and(|(id, _)| *id == peer))
         {
@@ -124,9 +181,10 @@ impl Service {
         };
         let (tx, result) = mpsc::channel();
         let (cwd, folders) = check.folders();
+        let require_real=matches!(check,ProjectCheck::Assign{..}|ProjectCheck::Prompt{..});
         if std::thread::Builder::new()
             .spawn(move || {
-                let _ = tx.send(resolve(cwd, folders));
+                let _ = tx.send(resolve(cwd, folders, require_real));
                 drop(signal);
             })
             .is_err()
@@ -159,7 +217,7 @@ impl Service {
             .min()
     }
 
-    pub(in super::super) fn checked_projects(&mut self) -> Vec<(u64, ProjectCheck, Option<Vec<bool>>)> {
+    pub(in super::super) fn checked_projects(&mut self) -> Vec<(Option<u64>, ProjectCheck, Option<Vec<bool>>)> {
         let mut ready = Vec::new();
         let now = Instant::now();
         self.instances.projects.retain_mut(|job| {

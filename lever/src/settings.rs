@@ -689,7 +689,7 @@ impl SettingsManager {
     }
 
     fn activate(&mut self, next: LeverSettings) {
-        if self.settings.instances != next.instances || self.settings.project_delegation != next.project_delegation {
+        if self.settings.instances != next.instances || self.settings.project_delegation != next.project_delegation || self.settings.delegation != next.delegation {
             self.project_revision = self.project_revision.wrapping_add(1);
         }
         self.revisions.retain(|id, _| {

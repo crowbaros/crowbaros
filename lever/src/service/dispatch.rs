@@ -321,6 +321,9 @@ impl Service {
             ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
             ClientRequest::StopAll => self.handle_stop_all(log),
+            ClientRequest::Review(_) if from_thread => error_outcome(
+                ErrorCode::Unauthorized, "Only the person can give a review from the terminal."),
+            ClientRequest::Review(review) => self.handle_review(peer_id, review),
             ClientRequest::ReviewTargets { thread, instance } => self.handle_review_targets(peer_id, thread, instance),
             ClientRequest::Models {
                 instance,
@@ -439,7 +442,8 @@ impl Service {
 /// requests are taken from neither.
 fn taken_from_a_client(op: &str, is_person: bool) -> bool {
     match op {
-        "set-project-delegation"
+        "review"
+        | "set-project-delegation"
         | "set-delegation"
         | "set-title-model"
         | "add-instance"

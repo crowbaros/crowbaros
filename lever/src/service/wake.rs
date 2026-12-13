@@ -121,6 +121,11 @@ impl Service {
         for (peer_id, check, resolved) in self.checked_projects() {
             use super::instances::ProjectCheck;
             let outcome = match check {
+                ProjectCheck::Assign {request, folders} => self.launch_review(&request,&folders,resolved.as_deref(),log),
+                ProjectCheck::Prompt {child,turn,folders} => {
+                    effects.broadcasts.extend(self.checked_review_prompt(&child,turn,&folders,resolved.as_deref(),log));
+                    continue;
+                }
                 ProjectCheck::Review {
                     thread,
                     instance,
@@ -133,7 +138,7 @@ impl Service {
                     projects,
                 } => self.save_project_delegation(revision, expected, projects, resolved.is_some(), log),
             };
-            if let Some(message) = outcome.reply {
+            if let (Some(peer_id),Some(message)) = (peer_id,outcome.reply) {
                 effects.replies.push(wire::PeerReply {
                     peer_id,
                     message,

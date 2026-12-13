@@ -12,6 +12,7 @@ const STOP_UNSAVED: &str = "Lever asked the work to stop but could not save the 
 
 impl Service {
     pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
+        self.cancel_reviews(None,None);
         let threads = self.threads_to_stop();
         let mut broadcasts = Vec::new();
         for tid in &threads {
@@ -45,6 +46,7 @@ impl Service {
         requested_turn: Option<u64>,
         log: &mut Log,
     ) -> RequestOutcome {
+        self.cancel_reviews(Some(thread_id),requested_turn);
         let mut current = self.recorded().working_turn_number(thread_id);
         let mut unreadable = false;
         let known = self.recorded().known_children(thread_id, requested_turn);

@@ -1,5 +1,7 @@
 //! Thread CRUD, metadata, discovery/history import, project moves, and lifecycle.
 
+mod reviews;
+
 use super::Store;
 use super::records::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
