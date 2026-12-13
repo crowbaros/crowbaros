@@ -84,6 +84,9 @@ pub const MAX_APPEARANCE_REPLY_BYTES: usize = 512 * 1024;
 /// The longest line of [`Request::WatchAppearance`], newline included.
 pub const MAX_APPEARANCE_EVENT_BYTES: usize = 128;
 
+/// The largest palette notification a native app accepts, including the newline.
+pub const MAX_TRIAL_PALETTE_BYTES: usize = 8192;
+
 /// The longest reply to [`Request::LauncherEntries`], newline included. The
 /// launcher service writes no more and the shell reads no more.
 pub const MAX_ENTRIES_REPLY_BYTES: usize = 4 << 20;

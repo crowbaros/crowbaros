@@ -2,6 +2,8 @@
 //! Live GPUI theme palette, filesystem change watcher backed by `crowbar-theme`,
 //! and optional `gpui-component` theme synchronization.
 
+mod trials;
+
 pub use crowbar_theme::ThemeSubscription as ThemeWatcher;
 use crowbar_theme::{ActiveTheme, Theme, ThemeColors, ThemeStore, contrast_ratio, store::WatchHandle};
 
@@ -105,20 +107,37 @@ pub fn load_user_active_theme() -> ActiveTheme {
 struct UserTheme {
     active: ActiveTheme,
     _watch: Option<WatchHandle>,
+    _trials: Option<std::os::unix::net::UnixStream>,
 }
 
 impl gpui::Global for UserTheme {}
 
 impl UserTheme {
     fn prepare(watcher: Result<ThemeWatcher, String>) -> (Self, async_channel::Receiver<ActiveTheme>) {
+        Self::prepare_with_socket(
+            watcher,
+            crowbar_protocol::launcher::socket_for_caller(
+                std::env::var_os(crowbar_protocol::launcher::SOCKET_ENV),
+                std::env::var_os("XDG_RUNTIME_DIR"),
+                crowbar_ipc::peer::current_euid(),
+            ),
+        )
+    }
+
+    fn prepare_with_socket(
+        watcher: Result<ThemeWatcher, String>,
+        socket: std::path::PathBuf,
+    ) -> (Self, async_channel::Receiver<ActiveTheme>) {
         let (tx, rx) = async_channel::bounded(1);
-        let (active, watch) = match watcher {
+        let (active, watch, trials) = match watcher {
             Ok(watcher) => {
                 let initial = watcher.current();
-                let watch = watcher.spawn_with(move |active| tx.force_send(active).is_ok());
-                (initial, watch.map_err(|error| error.to_string()))
+                let shared = trials::Shared::new(watcher.revision(), initial.clone(), tx);
+                let trials = shared.clone().follow(watcher.store().clone(), socket).ok();
+                let watch = watcher.spawn_with_revision(move |(revision, active)| shared.saved(revision, active));
+                (initial, watch.map_err(|error| error.to_string()), trials)
             }
-            Err(error) => (load_user_active_theme(), Err(error)),
+            Err(error) => (load_user_active_theme(), Err(error), None),
         };
         if let Err(error) = &watch {
             eprintln!("Could not watch the saved appearance: {error}");
@@ -127,6 +146,7 @@ impl UserTheme {
             Self {
                 active,
                 _watch: watch.ok(),
+                _trials: trials,
             },
             rx,
         )
@@ -276,6 +296,8 @@ mod tests {
         sync::atomic::{AtomicU64, Ordering},
         time::{SystemTime, UNIX_EPOCH},
     };
+
+    mod trials;
 
     static TEST_DIR_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -455,6 +477,7 @@ mod tests {
         let initial = UserTheme {
             active: ActiveTheme::fallback(),
             _watch: None,
+            _trials: None,
         };
         tx.force_send(light.clone()).unwrap();
         cx.update(|cx| initial.install(rx, cx));

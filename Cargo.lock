@@ -1620,11 +1620,14 @@ name = "crowbar-ui"
 version = "0.1.0"
 dependencies = [
  "async-channel",
+ "crowbar-ipc",
  "crowbar-protocol",
  "crowbar-theme",
  "gpui-component",
  "gpui-pre",
  "image",
+ "rustix",
+ "serde_json",
  "unicode-segmentation",
 ]
 
