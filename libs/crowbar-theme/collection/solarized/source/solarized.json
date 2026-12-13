@@ -1,0 +1,29 @@
+{
+  "release": "v1.0.0beta2",
+  "author": "Ethan Schoonover",
+  "license": "MIT",
+  "palette": "https://github.com/altercation/solarized/blob/62f656a02f93c5190a8753159e34b385588d5ff3/README.md#the-values",
+  "terminal": "https://github.com/solarized/xresources/tree/025ceddbddf55f2eb4ab40b05889148aab9699fc",
+  "variants": {
+    "dark": {"name": "Solarized Dark", "background": "base03", "highlight": "base02", "secondary": "base01", "body": "base0", "emphasis": "base1"},
+    "light": {"name": "Solarized Light", "background": "base3", "highlight": "base2", "secondary": "base1", "body": "base00", "emphasis": "base01"}
+  },
+  "ansi": [
+    {"name": "base02", "srgb": "#073642", "lab": [20, -12, -12]},
+    {"name": "red", "srgb": "#dc322f", "lab": [50, 65, 45]},
+    {"name": "green", "srgb": "#859900", "lab": [60, -20, 65]},
+    {"name": "yellow", "srgb": "#b58900", "lab": [60, 10, 65]},
+    {"name": "blue", "srgb": "#268bd2", "lab": [55, -10, -45]},
+    {"name": "magenta", "srgb": "#d33682", "lab": [50, 65, -5]},
+    {"name": "cyan", "srgb": "#2aa198", "lab": [60, -35, -5]},
+    {"name": "base2", "srgb": "#eee8d5", "lab": [92, 0, 10]},
+    {"name": "base03", "srgb": "#002b36", "lab": [15, -12, -12]},
+    {"name": "orange", "srgb": "#cb4b16", "lab": [50, 50, 55]},
+    {"name": "base01", "srgb": "#586e75", "lab": [45, -7, -7]},
+    {"name": "base00", "srgb": "#657b83", "lab": [50, -7, -7]},
+    {"name": "base0", "srgb": "#839496", "lab": [60, -6, -3]},
+    {"name": "violet", "srgb": "#6c71c4", "lab": [50, 15, -45]},
+    {"name": "base1", "srgb": "#93a1a1", "lab": [65, -5, -2]},
+    {"name": "base3", "srgb": "#fdf6e3", "lab": [97, 0, 10]}
+  ]
+}
