@@ -10,6 +10,33 @@ use std::{
 const SUPPORTED_IMAGE_EXTS: [&str; 8] = ["png", "jpg", "jpeg", "webp", "bmp", "gif", "tif", "tiff"];
 
 impl ThemeStore {
+    /// Match a bundled wallpaper to its installed original, including the published pixel revision.
+    #[cfg(feature = "images")]
+    pub fn original_family(
+        &self,
+        active: &crate::ActiveTheme,
+        info: &crate::wallpaper::Info,
+        rgba: &[u8],
+    ) -> Option<String> {
+        if info.origin != crate::wallpaper::Origin::Bundled
+            || active.background_revision.as_ref() != Some(&info.revision)
+        {
+            return None;
+        }
+        let file = active.background.as_deref()?;
+        let theme = self.get_theme(&active.theme_id)?;
+        let root = theme.root_dir.as_ref()?;
+        if !theme.builtin || root.parent()? != self.system_dir.join(collection::DIRECTORY) {
+            return None;
+        }
+        let path = self.resolve_background_path(&theme, Some(file))?;
+        let image = crate::images::load(&path).ok()?;
+        if image.dimensions() != (info.width, info.height) || image.as_raw() != rgba {
+            return None;
+        }
+        Some(root.file_name()?.to_str()?.to_owned())
+    }
+
     /// Names in this theme that resolve to the shell's own built-in artwork.
     pub fn shipped_backgrounds(&self, theme: &Theme) -> Vec<String> {
         Wallpaper::ALL

@@ -7,7 +7,7 @@ use crowbar_actions::appearance::AppearancePaths;
 use crowbar_fs::{
     PERSON_CONFIG_DIR, ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow, person_config_dir,
 };
-use crowbar_protocol::launcher::{MAX_DOCK_PINS, Reply, Themes, WallpaperData, is_dock_pin_id};
+use crowbar_protocol::launcher::{MAX_DOCK_PINS, OriginalArtwork, Reply, Themes, WallpaperData, is_dock_pin_id};
 use crowbar_protocol::lever::DrawerPlace;
 use crowbar_theme::wallpaper;
 use serde_json::{Value, json};
@@ -165,6 +165,10 @@ pub(super) fn wallpaper_info(home: &Path, uid: u32) -> Result<Option<wallpaper::
 /// Reads the pixels only for the revision the shell observed. An atomic
 /// replacement between the two requests asks the shell to poll again.
 pub(super) fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<Value, String> {
+    wallpaper_data_in(home, uid, revision, Path::new(crowbar_theme::store::SYSTEM_THEMES_DIR))
+}
+
+fn wallpaper_data_in(home: &Path, uid: u32, revision: &str, system: &Path) -> Result<Value, String> {
     if !wallpaper::valid_revision(revision) {
         return Err("Wallpaper revision must be 32 lowercase hexadecimal characters".into());
     }
@@ -177,10 +181,26 @@ pub(super) fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<Va
     file.take((wallpaper::MAX_FILE_BYTES - wallpaper::HEADER_LEN) as u64 + 1)
         .read_to_end(&mut bytes)
         .map_err(|e| e.to_string())?;
-    // Also checks the actual payload length if the file changed during reading.
-    wallpaper::decode(&bytes)?;
+    let (_, rgba) = wallpaper::decode(&bytes)?;
+    let original = if info.origin == wallpaper::Origin::Bundled {
+        let store = crowbar_theme::ThemeStore::new(person_config_dir(home), system.to_owned());
+        let active = store.load_active();
+        store.original_family(&active, &info, rgba).and_then(|family| {
+            Some(OriginalArtwork {
+                family,
+                file: active.background?,
+                theme_id: active.theme_id,
+            })
+        })
+    } else {
+        None
+    };
     let data = base64::engine::general_purpose::STANDARD.encode(bytes);
-    Ok(Reply::Accepted(WallpaperData::of(info, data)).to_value())
+    Ok(Reply::Accepted(WallpaperData {
+        original,
+        ..WallpaperData::of(info, data)
+    })
+    .to_value())
 }
 
 fn appearance_paths(person: &Account) -> AppearancePaths {
@@ -337,6 +357,65 @@ mod tests {
         assert_eq!(home.read(crate::sys::uid()), Ok(None));
         std::fs::write(home.folder().join("appearance.json"), r#"{"theme":"light"}"#).unwrap();
         assert_eq!(home.read(crate::sys::uid()), Ok(Some(json!({"theme": "light"}))));
+    }
+
+    #[test]
+    fn only_the_installed_original_matching_the_published_pixels_gets_a_render_hint() {
+        use crowbar_actions::appearance::apply_theme;
+        use std::fs;
+
+        let home = Home::new();
+        let system = home.path().join("system");
+        let family = system.join("collection/ember");
+        let art = family.join("wallpapers/ash-isle.webp");
+        fs::create_dir_all(art.parent().unwrap()).unwrap();
+        fs::write(
+            family.join("theme.json"),
+            include_bytes!("../../../libs/crowbar-theme/collection/ember/theme.json"),
+        )
+        .unwrap();
+        image::RgbaImage::from_pixel(2, 1, image::Rgba([99, 80, 100, 255]))
+            .save_with_format(&art, image::ImageFormat::Png)
+            .unwrap();
+        let paths = AppearancePaths::in_dir(home.folder(), system.clone());
+        let active = apply_theme(&paths, "ember-daylight", None).unwrap();
+        let uid = crate::sys::uid();
+        let revision = active.background_revision.unwrap();
+        let original =
+            |revision: &str| wallpaper_data_in(home.path(), uid, revision, &system).unwrap()["original"].clone();
+        assert_eq!(
+            original(&revision),
+            json!({"family":"ember", "file":"ash-isle.webp", "theme_id":"ember-daylight"})
+        );
+        let path = paths.custom_wallpaper_path();
+        let mut bytes = fs::read(&path).unwrap();
+        let change = |data| {
+            fs::write(&path, data).unwrap();
+            assert!(original(&wallpaper_info(home.path(), uid).unwrap().unwrap().revision).is_null());
+        };
+        for origin in [wallpaper::Origin::Personal, wallpaper::Origin::Ambiguous] {
+            let mut copy = bytes.clone();
+            copy[..8].copy_from_slice(&origin.encode(1, 1, [1; 16], &[0; 4]).unwrap()[..8]);
+            change(copy);
+        }
+        for index in [wallpaper::HEADER_LEN - 1, wallpaper::HEADER_LEN] {
+            bytes[index] ^= 1;
+            change(bytes.clone());
+            bytes[index] ^= 1;
+        }
+        fs::write(&path, bytes).unwrap();
+        let store = paths.theme_store();
+        let theme = store.get_theme("ember-daylight").unwrap();
+        for root in [store.user_themes_dir(), system.clone()] {
+            let folder = root.join("ember-daylight");
+            fs::create_dir_all(folder.join("backgrounds")).unwrap();
+            fs::copy(&art, folder.join("backgrounds/ash-isle.webp")).unwrap();
+            fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+            assert!(original(&revision).is_null());
+            fs::remove_dir_all(folder).unwrap();
+        }
+        fs::remove_file(art).unwrap();
+        assert!(original(&revision).is_null());
     }
 
     #[test]
