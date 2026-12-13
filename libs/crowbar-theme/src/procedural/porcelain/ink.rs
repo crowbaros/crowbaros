@@ -40,8 +40,13 @@ impl Scanline<'_> {
     fn span(&mut self, left: f64, right: f64) {
         let left = (left - self.start as f64).max(0.0);
         let right = (right - self.start as f64).min(self.areas.len() as f64);
-        for i in left as usize..right.ceil() as usize {
-            self.areas[i] += (right.min(i as f64 + 1.0) - left.max(i as f64)) as f32;
+        if left >= right {
+            return;
+        }
+        let start = left as usize;
+        for (i, area) in self.areas[start..right.ceil() as usize].iter_mut().enumerate() {
+            let x = (start + i) as f64;
+            *area += (right.min(x + 1.0) - left.max(x)) as f32;
         }
     }
 }
@@ -169,9 +174,7 @@ impl<'a> Pen<'a> {
         for &[a, b, end] in curves {
             for i in 1..=steps {
                 let t = i as f64 / steps as f64;
-                let s = 1.0 - t;
-                let cubic = |p, q, r, u| s * s * s * p + 3.0 * s * t * (s * q + t * r) + t * t * t * u;
-                points.push(self.project((cubic(from.0, a.0, b.0, end.0), cubic(from.1, a.1, b.1, end.1))));
+                points.push(self.project(cubic([from, a, b, end], t)));
             }
             from = end;
         }
@@ -234,4 +237,10 @@ pub(super) fn transform(origin: Point, angle: f64, scale: Point) -> impl Fn(Poin
             origin.1 + x * scale.0 * sin + y * scale.1 * cos,
         )
     }
+}
+
+pub(super) fn cubic([a, b, c, d]: [Point; 4], t: f64) -> Point {
+    let s = 1.0 - t;
+    let blend = |p, q, r, u| s * s * s * p + 3.0 * s * t * (s * q + t * r) + t * t * t * u;
+    (blend(a.0, b.0, c.0, d.0), blend(a.1, b.1, c.1, d.1))
 }

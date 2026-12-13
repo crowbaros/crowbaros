@@ -2,6 +2,7 @@
 
 mod ink;
 mod inlay;
+mod paper_skiff;
 mod slip;
 mod steep;
 mod sunlit_clay;
@@ -18,6 +19,7 @@ const HEIGHT: f32 = 1440.0;
 pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
         "sunlit-clay.webp" => Some(sunlit_clay::paint),
+        "paper-skiff.webp" => Some(paper_skiff::paint),
         "slip.webp" => Some(slip::paint),
         "steep.webp" => Some(steep::paint),
         "inlay.webp" => Some(inlay::paint),

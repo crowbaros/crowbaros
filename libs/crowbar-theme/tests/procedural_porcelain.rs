@@ -85,3 +85,19 @@ fn sunlit_clay_places_the_seeded_sprigs_vase_and_bowl_in_window_light() {
         ],
     );
 }
+
+#[test]
+fn paper_skiff_reflects_the_wooded_shore_and_sail_below_the_misty_ridges() {
+    check_study(
+        "paper-skiff.webp",
+        &[
+            (134, 47, [255, 250, 224]),
+            (29, 67, [108, 132, 139]),
+            (156, 79, [178, 178, 170]),
+            (8, 97, [27, 60, 73]),
+            (181, 114, [255, 245, 216]),
+            (266, 136, [158, 168, 164]),
+            (137, 145, [219, 208, 180]),
+        ],
+    );
+}
