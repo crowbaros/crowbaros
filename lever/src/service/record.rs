@@ -497,7 +497,10 @@ impl<'a> Recorder<'a> {
                 continue;
             }
             match self.store.finish_task(&thread, turn, unix_now()) {
-                Ok(Some((parent, task))) => events.push(task_event(parent, task)),
+                Ok(Some(assignment)) => {
+                    self.turns.remember_parent(&thread, Some(&assignment));
+                    events.push(task_event(assignment.0, assignment.1));
+                }
                 Ok(None) => {}
                 Err(err) => {
                     store_failed(log, &err);
@@ -522,7 +525,7 @@ impl<'a> Recorder<'a> {
     ) -> Result<u64, String> {
         if new_thread.is_none() {
             self.turns
-                .remember_parent(thread_id, self.store.task_parent(thread_id)?);
+                .remember_parent(thread_id, self.store.task_for_child(thread_id)?.as_ref());
         }
         self.store
             .begin_turn_with_attachments(thread_id, new_thread, message, mode, attachments, now)
@@ -530,7 +533,7 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn wait_turn_begun(&mut self, wait: &WaitRecord, message: &str, now: i64) -> Result<u64, String> {
         self.turns
-            .remember_parent(&wait.thread_id, self.store.task_parent(&wait.thread_id)?);
+            .remember_parent(&wait.thread_id, self.store.task_for_child(&wait.thread_id)?.as_ref());
         self.store.begin_wait_turn(wait, message, now)
     }
 

@@ -738,9 +738,12 @@ impl Store {
             .into_iter()
             .filter(|(turn, _)| turn_number.is_none_or(|t| *turn == t))
             .collect();
-        for (_, q) in &waiting {
+        if !waiting.is_empty() {
             self.conn
-                .execute("UPDATE queued SET state = 'dropped' WHERE id = ?1", params![q.id])
+                .execute(
+                    "UPDATE queued SET state = 'dropped' WHERE thread_id=?1 AND state='queued' AND (?2 IS NULL OR turn_number=?2)",
+                    params![thread_id,turn_number.map(|n| n as i64)],
+                )
                 .map_err(|e| format!("could not drop the queued message: {e}"))?;
         }
         Ok(waiting

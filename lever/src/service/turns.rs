@@ -13,7 +13,7 @@ use crate::log::Log;
 use crate::store::{NewThreadMove, QueuedRecord, RequestRecord, StreamingPngRedactor, SubagentRecord, ThreadMeta};
 use crowbar_protocol::lever::{
     ActState, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit, ShareRequestState, SubagentState,
-    TurnOrigin, TurnState,
+    TaskSummary, TurnOrigin, TurnState,
 };
 use std::collections::{HashMap, HashSet, VecDeque, hash_map, hash_set};
 use std::time::{Duration, Instant};
@@ -287,7 +287,7 @@ pub(super) struct TurnTracker {
     /// next message: a turn the harness begins on one is stopped as it
     /// begins, as what reports to it was.
     held_stops: HashSet<String>,
-    task_parents: HashMap<String, crowbar_protocol::lever::TaskParent>,
+    task_parents: HashMap<String, (String, Option<u64>)>,
     /// The harness session IDs of the subagents heard of per thread since that
     /// thread's harness last started.
     harness_children: HashMap<String, HashSet<String>>,
@@ -644,9 +644,12 @@ impl TurnTracker {
         self.held_stops.remove(thread_id)
     }
 
-    pub(super) fn remember_parent(&mut self, child: &str, parent: Option<crowbar_protocol::lever::TaskParent>) {
-        if let Some(parent) = parent {
-            self.task_parents.insert(child.to_owned(), parent);
+    pub(super) fn remember_parent(&mut self, child: &str, assignment: Option<&(String, TaskSummary)>) {
+        if let Some((parent, task)) = assignment {
+            self.task_parents.insert(
+                child.to_owned(),
+                (parent.clone(), task.state.is_active().then_some(task.turn)),
+            );
         } else {
             self.task_parents.remove(child);
         }
@@ -655,7 +658,7 @@ impl TurnTracker {
     pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
         self.task_parents
             .iter()
-            .filter(|(_, p)| p.thread == thread && turn.is_none_or(|n| p.turn == n))
+            .filter(|(_, (parent, active))| parent == thread && (turn.is_none() || turn == *active))
             .map(|(child, _)| child.clone())
             .collect()
     }
