@@ -140,6 +140,16 @@ impl Service {
             .collect()
     }
 
+    pub(super) fn instances_for_query(&self, id: Option<&str>) -> Result<&[HarnessInstanceConfig], RequestOutcome> {
+        match id {
+            Some(id) => self
+                .instance_config(id)
+                .map(std::slice::from_ref)
+                .ok_or_else(|| error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'."))),
+            None => Ok(&self.instances.settings().instances),
+        }
+    }
+
     pub(super) fn instance_config(&self, id: &str) -> Option<&HarnessInstanceConfig> {
         self.instances.settings().instance(id)
     }

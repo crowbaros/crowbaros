@@ -14349,6 +14349,96 @@ fn one_model_catalog(id: &str) -> ModelCatalog {
 }
 
 #[test]
+fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_pick() {
+    let dir = TempDir::new();
+    let project = dir.0.to_str().unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let mut ask = |request| svc.handle_request(1, true, false, &request, &mut log).reply.unwrap();
+    let sent = ask(json!({"op":"send", "text":"work", "cwd":project, "mode":"full-access"}));
+    let thread = sent["thread"].as_str().unwrap();
+    let query = json!({"op":"review-targets","thread":thread,"instance":"fake","cwd":common::home_dir()});
+    let pick = ask(json!({"op":"instances"}))["last_pick"].clone();
+    let before = ask(query.clone());
+    assert_eq!(before["reply"], "review-targets", "{before}");
+    assert_eq!(before["targets"][0]["status"], "catalog-unknown");
+    assert_eq!(handle.spawns(), 1);
+    drive_init_and_session(&mut svc, &handle, &mut log, thread, "work", "full-access");
+    finish_turn(&mut svc, &handle, &mut log, thread, 1);
+    let read = json!({"op":"models","cwd":project});
+    assert!(svc.handle_request(2, true, false, &read, &mut log).reply.is_none());
+    handle.push_events([
+        HarnessEvent::Initialized,
+        HarnessEvent::ModelsProbed {
+            cwd: common::home_dir(),
+            result: Ok(one_model_catalog("other")),
+        },
+        HarnessEvent::ModelsProbed {
+            cwd: project.into(),
+            result: Ok(one_model_catalog("local")),
+        },
+    ]);
+    svc.on_harness_readable(&mut log);
+    let first = svc.handle_request(1, true, false, &query, &mut log).reply.unwrap();
+    assert_eq!(first["targets"][0]["models"], json!([{"id":"local"}]));
+    handle.push_event(HarnessEvent::EffortsProbed {
+        model: "local".into(),
+        result: Ok(vec![EffortOption {
+            id: "high".into(),
+            name: "High".into(),
+        }]),
+    });
+    svc.on_harness_readable(&mut log);
+    handle.take_calls();
+    let spawns = handle.spawns();
+    let result = svc.handle_request(1, true, false, &query, &mut log);
+    let reply = result.reply.unwrap();
+    assert_eq!(reply["thread"], thread);
+    assert_eq!(reply["parent_mode"], "full-access");
+    assert_eq!(reply["required_access"], "read-only+never");
+    assert_eq!(
+        reply["targets"],
+        json!([{
+            "instance":"fake","name":"Fake","status":"unverified",
+            "models":[{"id":"local","efforts":["high"]}]
+        }])
+    );
+    assert!(result.broadcasts.is_empty());
+    assert!(result.subscribe.is_none());
+    assert!(handle.take_calls().is_empty());
+    assert_eq!(handle.spawns(), spawns);
+    for (supported, status) in [(true, "no-models"), (false, "no-model-selection")] {
+        handle.push_event(HarnessEvent::ModelsProbed {
+            cwd: project.into(),
+            result: Ok(ModelCatalog {
+                supported,
+                models: vec![],
+                default_model: None,
+                modes: vec![],
+            }),
+        });
+        svc.on_harness_readable(&mut log);
+        let checked = svc.handle_request(1, true, false, &query, &mut log).reply.unwrap();
+        assert_eq!(checked["targets"][0]["status"], status);
+        assert_eq!(checked["targets"][0]["models"], json!([]));
+    }
+    let mut ask = |request| svc.handle_request(1, true, false, &request, &mut log).reply.unwrap();
+    assert_eq!(ask(json!({"op":"instances"}))["last_pick"], pick);
+    assert_eq!(ask(json!({"op":"list"}))["threads"].as_array().unwrap().len(), 1);
+    assert_eq!(
+        ask(json!({"op":"review-targets","thread":"absent"}))["code"],
+        "no-thread"
+    );
+    assert_eq!(
+        ask(json!({"op":"review-targets","thread":thread,"instance":"gone"}))["code"],
+        "no-instance"
+    );
+    assert_eq!(
+        ask(json!({"op":"review-targets","thread":thread,"instance":""}))["code"],
+        "invalid-request"
+    );
+}
+
+#[test]
 fn a_directory_with_its_own_models_is_not_refused_for_the_homes_empty_ones() {
     let dir = TempDir::new();
     let project = dir.0.join("project");

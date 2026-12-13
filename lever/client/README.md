@@ -42,6 +42,7 @@ crowbar-agent harnesses remove ID      # remove a custom harness instance
 crowbar-agent harnesses reset ID       # reset a built-in harness instance
 crowbar-agent modes [--harness ID]     # list access choices for this folder
 crowbar-agent models [--harness ID]    # list the Models a harness offers
+crowbar-agent reviewers THREAD [--harness ID]
 crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
 crowbar-agent commands [--harness ID]  # list the commands and skills an instance offers
 crowbar-agent commands --resume ID     # list this thread’s controls and reported usage
@@ -83,6 +84,10 @@ crowbar-agent status                   # Lever's status, what works, and what wa
 - **Listing and selecting Models.** `crowbar-agent models` lists the Models the
   harness offers, marking the default. `--model M` sets a thread's Model (alone
   with `--resume ID`, or alongside a message).
+- **Reviewers.** `crowbar-agent reviewers THREAD` shows the thread's mode,
+  the access a review requires, and each harness's cached Models, efforts
+  and reason it cannot review. Add `--harness ID` to check one instance.
+  This [query](../README.md#review-targets) starts no work.
 - **Effort.** `crowbar-agent efforts M` lists the effort levels of a Model,
   and says when it has none. `--resume ID --effort E` sets a thread's effort
   from its next turn. A new thread starts at its Model's own effort: the
@@ -203,7 +208,7 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   event). The client then says
   that the thread goes on working, with the `--resume ID` that picks it up,
   and exits with status 75.
-- **`status`, `harnesses`, `default-start`, `modes`, `models`, `efforts`, `commands`,
+- **`status`, `harnesses`, `default-start`, `modes`, `models`, `reviewers`, `efforts`, `commands`,
   `free-models`, `default-mode`, and `login` are commands only as the first
   word.** A request that starts with one goes in quotes with the rest of
   it, or after `--`: `crowbar-agent -- status of my disk`.

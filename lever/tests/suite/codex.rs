@@ -333,6 +333,37 @@ fn explicit_recovery_keeps_previous_answers_and_withdraws_pre_restart_requests()
 }
 
 #[test]
+fn review_targets_compare_the_effective_access_in_the_parents_folder() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("full"), "").unwrap();
+    std::fs::write(dir.0.join("workspace"), "example").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (tid, n) = send(&mut peer, None, "hello");
+    assert_eq!(text_of(&turn_events(&mut peer, &tid, n)), "answered");
+    call(&mut peer, json!({"op":"instances"}));
+    call(&mut peer, json!({"op":"models","instance":"fixture","cwd":"/tmp"}));
+    let query = json!({"op":"review-targets","thread":tid,"instance":"fixture"});
+    let reply = call(&mut peer, query.clone());
+    assert_eq!(reply["parent_mode"], "unrestricted");
+    assert_eq!(reply["targets"][0]["status"], "unverified", "{reply}");
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    for (mode, cwd) in [
+        ("unrestricted", "/elsewhere"),
+        ("configured", "/tmp"),
+        ("read-only", "/tmp"),
+    ] {
+        db.execute(
+            "UPDATE threads SET mode=?1, access_cwd=?2 WHERE id=?3",
+            [mode, cwd, &tid],
+        )
+        .unwrap();
+        let reply = call(&mut peer, query.clone());
+        assert_eq!(reply["targets"][0]["status"], "incompatible-access", "{mode} {cwd}");
+    }
+}
+
+#[test]
 fn access_tightens_live_then_blocks_a_wider_resume_before_opening_the_session() {
     let dir = TempDir::new();
     let full = dir.0.join("full");

@@ -3,7 +3,7 @@
 use super::desktop::{DesktopContext, McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::harness::{
     CommandInfo, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, LastPick, NewThreadStart,
-    Offer, SecretValue, StatusInfo, TitleModel,
+    Offer, ReviewTarget, SecretValue, StatusInfo, TitleModel,
 };
 use super::serde_helpers::{
     default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
@@ -140,6 +140,11 @@ pub enum ClientRequest {
     ListDirs {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
+    },
+    ReviewTargets {
+        thread: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        instance: Option<String>,
     },
     Models {
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -335,6 +340,12 @@ pub enum Reply {
         created: bool,
     },
     Dirs(DirListing),
+    ReviewTargets {
+        thread: String,
+        parent_mode: String,
+        required_access: String,
+        targets: Vec<ReviewTarget>,
+    },
     Models(Offer),
     FreeModels {
         #[serde(default, skip_serializing_if = "Option::is_none")]

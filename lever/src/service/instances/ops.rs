@@ -60,12 +60,9 @@ impl Service {
         is_person: bool,
         target_id: Option<&str>,
     ) -> RequestOutcome {
-        let to_probe: Vec<HarnessInstanceConfig> = match target_id {
-            Some(id) => match self.instance_config(id) {
-                Some(inst) => vec![inst.clone()],
-                None => return error_outcome(ErrorCode::NoInstance, &format!("There is no harness instance '{id}'.")),
-            },
-            None => self.instances.settings.settings().instances.clone(),
+        let to_probe = match self.instances_for_query(target_id) {
+            Ok(instances) => instances.to_vec(),
+            Err(outcome) => return outcome,
         };
         if let Some(runner) = self.instances.probe_runner.as_mut() {
             let generation = runner.request_probe(to_probe);

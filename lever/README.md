@@ -1562,6 +1562,38 @@ Reply:
 - `{"op":"set-last-pick","last_pick":{...}}` persists the person's last picked `{instance, model, effort}` in SQLite, replying `{"reply":"last-pick","last_pick":{...}}`.
 - `{"op":"set-title-model","titles":{"instance":"...","model":"..."}}` sets which harness instance and Model write a thread's title, in `lever.json`, replying `{"reply":"title-model","titles":{...}}` and broadcasting `instances`. A Model is named only with its instance, and `{}` goes back to the thread's own harness. Only the person socket takes it.
 
+#### `review-targets`
+
+Run `crowbar-agent reviewers THREAD [--harness ID]` to check a thread's
+review choices. Both client sockets take the same request. Omit `instance`
+to see all configured harnesses. An unknown or removed instance gives
+`no-instance`. Lever uses the parent thread's recorded folder and mode.
+
+```json
+{"op":"review-targets","thread":"t-01a2b3c4d5e6"}
+```
+
+```json
+{"reply":"review-targets","thread":"t-01a2b3c4d5e6","parent_mode":"full-access","required_access":"read-only+never","targets":[{"instance":"work","name":"Work","status":"unverified","models":[{"id":"work/one","efforts":["low","high"]}]}]}
+```
+
+The query reads the latest instance checks and cached catalogs. It starts
+no process and changes no choice. Use `models` in the project's folder and
+`efforts` for a Model to check what a harness offers. A missing `efforts`
+means Lever has no answer for that instance and Model. An empty list means
+the harness reported no effort selector. Hidden Models and IDs added by
+hand alone are left out. Effort levels belong to the instance and Model.
+A project provider or free hosted Models can give OpenCode choices
+without a global sign-in.
+
+The required access allows reads with no network and no requests for
+more access. The parent must cover that policy in this folder. Lever
+compares a saved access policy only in the folder it covers. For a
+harness with named modes alone, only Full access passes this comparison.
+The [harness checks](../docs/development/lever-review-harnesses-2026-12-12.md)
+leave every adapter unverified for independent reviews, even with a
+Full access parent. No assignment can start from this query.
+
 #### `models`
 
 Lists the Models an instance offers via ACP session configuration options,
