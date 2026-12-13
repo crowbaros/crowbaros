@@ -77,16 +77,18 @@ impl<'a> Mountains<'a> {
         let rock = study.field_at(slopes.bounds, layers(57, 24, 5))?;
         let peaks = ridge(frame, &mut study.rng, points, roughness)?;
         let chutes = study.field_at(slopes.columns, layers(137, 15, 5))?;
-        let ridge = points.map(|(x, y)| {
+        let mut ridge = Vec::new();
+        ridge.try_reserve_exact(N).ok()?;
+        ridge.extend(points.map(|(x, y)| {
             let (x, y) = (f64::from(x), f64::from(y));
             (x - 0.49 * y * ((1130.0 - x) / 291.0).tanh(), y)
-        });
+        }));
         let top = peaks.iter().copied().fold(f32::INFINITY, f32::min) - 0.5;
         Some(Self {
             top,
             base,
             palette,
-            ridge: ridge.to_vec(),
+            ridge,
             peaks,
             drift,
             offsets,

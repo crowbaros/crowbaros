@@ -122,3 +122,10 @@ fn bloom_clamps_to_each_edge_and_can_stop_in_the_vertical_pass() {
     assert!(bloom(&frame, &mut vec![0; 128 * 32], 0.038).is_none());
     assert_eq!(checks.get(), 35);
 }
+
+#[test]
+fn an_unallocatable_relief_row_stops_before_sampling() {
+    let mut frame = Frame::new(1, 1, &|| false).unwrap();
+    frame.width = usize::MAX;
+    assert!(super::relief::shade::<u8>(&frame, |_, _| unreachable!(), |_, _, _, _, _| unreachable!()).is_none());
+}
