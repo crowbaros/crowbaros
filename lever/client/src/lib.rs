@@ -110,6 +110,7 @@ pub fn run() -> ExitCode {
         Command::Modes { instance } => commands::modes(&mut lever, instance.as_deref()),
         Command::Models { instance } => commands::models(&mut lever, instance.as_deref()),
         Command::Tasks { thread } => commands::tasks(&mut lever, thread),
+        Command::Review(request) => commands::review(&mut lever, request.clone()),
         Command::Reviewers { thread, instance } => commands::reviewers(&mut lever, thread, instance.as_deref()),
         Command::Efforts { instance, model } => commands::efforts(&mut lever, instance.as_deref(), model),
         Command::Commands { instance, thread } => {

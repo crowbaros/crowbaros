@@ -5,7 +5,7 @@ use super::{HarnessKey, HarnessPollFd, Service};
 use crate::departing::Ending;
 use crate::harness::{
     Departing, Harness, HarnessConfig, HarnessEvent, HarnessLaunchOptions, HarnessSpawnError, OffProtocol,
-    OffProtocolTail,
+    OffProtocolTail, ReviewSession,
 };
 use crate::log::{Event, Log};
 use std::collections::{BTreeMap, HashSet};
@@ -18,6 +18,7 @@ use std::time::{Duration, Instant};
 const MAX_PROBE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct ManagedHarness {
+    review: Option<ReviewSession>,
     instance_id: String,
     harness: Box<dyn Harness>,
     generation: u64,
@@ -450,6 +451,11 @@ impl HarnessSlots {
 }
 
 impl Service {
+    pub(super) fn review_slot(&self, thread: &str) -> Option<(&str, &ReviewSession, bool)> {
+        let slot = self.harnesses.slots.get(&HarnessKey::Thread(thread.into()))?;
+        Some((&slot.instance_id, slot.review.as_ref()?, slot.env_stale))
+    }
+
     pub(super) fn thread_harness(&self, thread_id: &str) -> Option<&dyn Harness> {
         self.harnesses.harness(&HarnessKey::Thread(thread_id.to_string()))
     }
@@ -681,9 +687,16 @@ impl Service {
                 return Ok(());
             }
         }
+        let review = key
+            .thread_id()
+            .map(|tid| self.recorded().review_session(tid, instance_id))
+            .transpose()?
+            .flatten();
         let wayland_display = if let Some(tid) = key.thread_id() {
             let display = if self.harnesses.gather_departing_of(&key) {
                 Poll::Pending
+            } else if review.is_some() {
+                Poll::Ready(None)
             } else {
                 self.poll_thread_display(tid, log)
             };
@@ -724,9 +737,14 @@ impl Service {
         let cgroup_dir = thread_id
             .as_deref()
             .and_then(|tid| self.cgroups.prepare_thread_group(tid, log));
-        let mcp_server = self.mcp.register_harness(&key, self.actions.permission_specs());
+        let mcp_server = if review.is_none() {
+            self.mcp.register_harness(&key, self.actions.permission_specs())
+        } else {
+            None
+        };
 
         let spawn_opts = HarnessLaunchOptions {
+            review: review.clone(),
             session_continuation_key: session_continuation_key.clone(),
             free_hosted_models,
             mcp_server: mcp_server.clone(),
@@ -744,6 +762,7 @@ impl Service {
                 match self.harness_factory.spawn(
                     &cfg,
                     HarnessLaunchOptions {
+                        review: review.clone(),
                         session_continuation_key,
                         free_hosted_models,
                         mcp_server,
@@ -786,6 +805,7 @@ impl Service {
         self.harnesses.slots.insert(
             key,
             ManagedHarness {
+                review,
                 instance_id: instance_id.to_string(),
                 harness,
                 generation,

@@ -1,22 +1,182 @@
 use super::Service;
+use super::instances::{ProjectCheck, ReviewFolders};
 use super::wire::{RequestOutcome, error_outcome};
 use crate::factory;
+use crate::harness::{REVIEW_ACCESS, ReviewSession};
 use crate::store::ThreadMeta;
 use crowbar_protocol::lever::{
-    AccessMode, ErrorCode, HarnessInstanceConfig, InstanceState, ProjectDelegation, Reply, Review, ReviewModel,
-    ReviewStatus, ReviewTarget, WriteScope,
+    AccessMode, ErrorCode, HarnessInstanceConfig, HarnessKind, InstanceState, ProjectDelegation, Reply, ReviewModel,
+    ReviewRequest, ReviewStatus, ReviewTarget,
 };
 
-const REVIEW_ACCESS: AccessMode = AccessMode {
-    writes: WriteScope::ReadOnly,
-    review: Review::Never,
-    automatic: false,
-    network: false,
-    exclude_tmp: false,
-    exclude_tmpdir: false,
-};
+fn storage(err: String) -> RequestOutcome {
+    error_outcome(ErrorCode::StorageError, &err)
+}
+
+fn refused(message: &str) -> RequestOutcome {
+    error_outcome(ErrorCode::Refused, message)
+}
+
+pub(super) fn access_covers_review(kind: HarnessKind, mode: &str) -> bool {
+    if kind.configured_access() {
+        AccessMode::parse(mode).is_some_and(|mode| REVIEW_ACCESS.within(mode))
+    } else {
+        mode == "full-access"
+    }
+}
+
+pub(super) fn check_review_change(
+    record: super::record::Recorded<'_>,
+    thread: &str,
+    changes_scope: bool,
+) -> Result<(), (ErrorCode, String)> {
+    let storage = |err| (ErrorCode::StorageError, err);
+    if record.task_for_child(thread).map_err(storage)?.is_some() {
+        return Err((
+            ErrorCode::Refused,
+            "A review keeps its original folder, harness, Model, effort and read-only access.".into(),
+        ));
+    }
+    if changes_scope && record.review_busy(thread, None).map_err(storage)? {
+        return Err((
+            ErrorCode::Refused,
+            "Finish the active review before changing this thread’s folder or access.".into(),
+        ));
+    }
+    Ok(())
+}
 
 impl Service {
+    pub(super) fn handle_review(&mut self, peer: u64, request: ReviewRequest) -> RequestOutcome {
+        let parent = match self.admit_review(&request) {
+            Ok(parent) => parent,
+            Err(outcome) => return outcome,
+        };
+        self.check_project_folders(
+            peer,
+            ProjectCheck::Assign {
+                folders: self.review_folders(parent.cwd),
+                request: Box::new(request),
+            },
+        )
+    }
+
+    pub(super) fn admit_review(&self, request: &ReviewRequest) -> Result<ThreadMeta, RequestOutcome> {
+        let record = self.recorded();
+        if let Some((receipt, same)) = record.prior_review(request).map_err(storage)? {
+            if !same {
+                return Err(error_outcome(
+                    ErrorCode::InvalidRequest,
+                    "That key already identifies a different review on this turn.",
+                ));
+            }
+            return Err(RequestOutcome {
+                reply: Some(Reply::ReviewAccepted(receipt).into()),
+                subscribe: None,
+                broadcasts: Vec::new(),
+            });
+        }
+        let parent = self.review_parent(&request.thread)?;
+        if parent.latest_turn.is_none_or(|n| n < request.turn)
+            || record.turn_before(&request.thread, request.turn + 1).map_err(storage)? != Some(request.turn)
+        {
+            return Err(error_outcome(
+                ErrorCode::InvalidRequest,
+                "Choose an existing parent turn.",
+            ));
+        }
+        if record.review_busy(&request.thread, None).map_err(storage)? {
+            return Err(refused("This thread already has a review in progress."));
+        }
+        Ok(parent)
+    }
+
+    pub(super) fn check_review_choice(
+        &self,
+        thread: &str,
+        parent: &ThreadMeta,
+        instance: &str,
+        session: &ReviewSession,
+        folders: &ReviewFolders,
+        resolved: Option<&[bool]>,
+    ) -> Result<String, RequestOutcome> {
+        let record = self.recorded();
+        if record.being_deleted(thread) || record.stop_pending(Some(thread)) {
+            return Err(refused("The parent is being deleted or stopped."));
+        }
+        if parent.cwd != session.cwd {
+            return Err(refused("The parent is no longer in the review’s folder."));
+        }
+        if !self.review_settings_current(folders.revision)
+            || session.cwd != folders.cwd
+            || self.project_delegation() != folders.rules
+        {
+            return Err(refused(
+                "The project or delegation settings changed. Check the review again.",
+            ));
+        }
+        let matches = resolved
+            .filter(|items| items.len() == folders.rules.len())
+            .ok_or_else(|| refused("Check the review folders. The parent needs a real folder without links."))?;
+        let limits = folders
+            .rules
+            .iter()
+            .zip(matches)
+            .filter_map(|(rule, applies)| applies.then_some(rule))
+            .collect::<Vec<_>>();
+        let inst = self
+            .instance_config(instance)
+            .ok_or_else(|| refused("There is no such review harness."))?;
+        let compatible = self.review_access_fits(thread, parent).map_err(storage)?;
+        let target = self.review_target(inst, &parent.cwd, compatible, Some(&limits));
+        if target.status != ReviewStatus::Available {
+            return Err(refused(target.status.label()));
+        }
+        let Some(model) = target.models.iter().find(|m| m.id == session.model) else {
+            return Err(refused(
+                "This harness does not offer the requested Model in the parent’s folder.",
+            ));
+        };
+        if !model
+            .efforts
+            .as_ref()
+            .is_some_and(|efforts| efforts.contains(&session.effort))
+        {
+            return Err(refused(
+                "That effort is unavailable for reviews. Check the choices with crowbar-agent reviewers THREAD.",
+            ));
+        }
+        Ok(target.name)
+    }
+
+    pub(super) fn review_prompt_allowed(
+        &self,
+        child: &str,
+        instance: &str,
+        session: &ReviewSession,
+        folders: &ReviewFolders,
+        resolved: Option<&[bool]>,
+    ) -> Result<(), RequestOutcome> {
+        let record = self.recorded();
+        let (thread, task) = record
+            .task_for_child(child)
+            .map_err(storage)?
+            .ok_or_else(|| refused("The review is no longer attached."))?;
+        if record.stop_pending(Some(child))
+            || record.being_deleted(child)
+            || record.archived(child).map_err(storage)?
+            || task.instance != instance
+            || record.review_session(child, instance).map_err(storage)?.as_ref() != Some(session)
+        {
+            return Err(refused(
+                "The review or its harness changed before the message was sent.",
+            ));
+        }
+        let parent = self.review_parent(&thread)?;
+        self.check_review_choice(&thread, &parent, instance, session, folders, resolved)?;
+        Ok(())
+    }
+
     pub(super) fn handle_tasks(&self, thread: &str, before: Option<u64>) -> RequestOutcome {
         match self.recorded().task_history(thread, before) {
             Ok(Some(history)) => RequestOutcome {
@@ -58,6 +218,9 @@ impl Service {
     }
 
     fn review_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
+        if self.recorded().task_for_child(thread).map_err(storage)?.is_some() {
+            return Err(refused("A reviewer cannot delegate another review."));
+        }
         match self.recorded().meta(thread) {
             Ok(Some(parent)) => Ok(parent),
             Ok(None) => Err(error_outcome(ErrorCode::NoThread, "There is no such parent thread.")),
@@ -123,7 +286,7 @@ impl Service {
     }
 
     fn review_access_fits(&self, thread: &str, parent: &ThreadMeta) -> Result<bool, String> {
-        if parent.has_pending_move() || self.recorded().archived(thread)? {
+        if parent.has_pending_move() || self.session_change_pending(thread) || self.recorded().archived(thread)? {
             return Ok(false);
         }
         let Some(id) = self.resolve_thread_instance(parent) else {
@@ -132,16 +295,12 @@ impl Service {
         let Some(inst) = self.instance_config(&id) else {
             return Ok(false);
         };
-        if !inst.kind.configured_access() {
-            return Ok(parent.mode == "full-access");
-        }
-        Ok(
-            AccessMode::parse(&parent.mode).is_some_and(|mode| REVIEW_ACCESS.within(mode))
-                && self
+        Ok(access_covers_review(inst.kind, &parent.mode)
+            && (!inst.kind.configured_access()
+                || self
                     .recorded()
                     .access_config(thread)?
-                    .is_some_and(|(_, cwd)| cwd == parent.cwd),
-        )
+                    .is_some_and(|(_, cwd)| cwd == parent.cwd)))
     }
 
     fn review_target(
@@ -154,6 +313,7 @@ impl Service {
         let (status, models) = match self.review_models(inst, cwd, limits) {
             Err(status) => (status, Vec::new()),
             Ok(models) if !compatible => (ReviewStatus::IncompatibleAccess, models),
+            Ok(models) if !factory::describe(inst.kind).review_efforts.is_empty() => (ReviewStatus::Available, models),
             Ok(models) => (ReviewStatus::Unverified, models),
         };
         ReviewTarget {
@@ -204,20 +364,40 @@ impl Service {
         if !catalog.supported {
             return Err(ReviewStatus::NoModelSelection);
         }
+        let supported = factory::describe(inst.kind).review_efforts;
         let models: Vec<_> = self
             .customized_models_for(instance, catalog, false)
             .into_iter()
             .filter(|m| !m.added)
             .map(|m| ReviewModel {
-                efforts: self
-                    .effort_levels(instance, &m.id)
-                    .map(|levels| levels.iter().map(|level| level.id.clone()).collect()),
+                efforts: self.effort_levels(instance, &m.id).map(|levels| {
+                    levels
+                        .iter()
+                        .filter(|level| supported.is_empty() || supported.contains(&level.id.as_str()))
+                        .map(|level| level.id.clone())
+                        .collect()
+                }),
                 id: m.id,
             })
+            .filter(|model| supported.is_empty() || model.efforts.as_ref().is_some_and(|levels| !levels.is_empty()))
             .collect();
         if models.is_empty() {
             return Err(ReviewStatus::NoModels);
         }
         Ok(models)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{HarnessKind, access_covers_review};
+
+    #[test]
+    fn a_mode_name_only_grants_the_access_its_harness_defines() {
+        assert!(access_covers_review(HarnessKind::Codex, "read-only+never"));
+        assert!(!access_covers_review(HarnessKind::Acp, "read-only+never"));
+        assert!(!access_covers_review(HarnessKind::Acp, "unrestricted"));
+        assert!(access_covers_review(HarnessKind::Acp, "full-access"));
+        assert!(!access_covers_review(HarnessKind::Codex, "full-access"));
     }
 }

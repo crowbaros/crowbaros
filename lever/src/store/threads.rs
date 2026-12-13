@@ -1,5 +1,7 @@
 //! Thread CRUD, metadata, discovery/history import, project moves, and lifecycle.
 
+mod reviews;
+
 use super::Store;
 use super::records::*;
 use crate::harness::{STARTING_MODE, SessionHistory};
@@ -761,6 +763,7 @@ impl Store {
             let Some(session_inst) = session_instance else {
                 return Err(format!("thread {thread_id} has no session_instance to restore"));
             };
+            let restore_access = mode_override.is_none() && pre_move_mode.is_some();
             let restored_mode = mode_override
                 .map(str::to_string)
                 .or(pre_move_mode)
@@ -770,11 +773,23 @@ impl Store {
                 .execute(
                     "UPDATE threads \
                      SET harness_instance = ?1, harness_name = ?2, model = ?3, mode = ?4, effort = ?5, \
+                         access_config = CASE WHEN ?8 AND access_instance = ?1 THEN access_config END, \
+                         access_cwd = CASE WHEN ?8 AND access_instance = ?1 THEN access_cwd END, \
+                         access_instance = CASE WHEN ?8 AND access_instance = ?1 THEN access_instance END, \
                          pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                          pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
                          pending_mode_tightened = 0, updated_at = ?6 \
                      WHERE id = ?7",
-                    params![session_inst, harness_name, model, restored_mode, effort, now, thread_id,],
+                    params![
+                        session_inst,
+                        harness_name,
+                        model,
+                        restored_mode,
+                        effort,
+                        now,
+                        thread_id,
+                        restore_access
+                    ],
                 )
                 .map_err(|e| format!("could not cancel pending move: {e}"))?;
             Ok(restored_mode)
@@ -796,6 +811,7 @@ impl Store {
                      harness_name = COALESCE(?2, harness_name), \
                      model = ?3, \
                      mode = COALESCE(?4, mode), \
+                     access_config = NULL, access_cwd = NULL, access_instance = NULL, \
                      effort = ?5, \
                      pre_move_harness_name = NULL, pre_move_kind = NULL, pre_move_accent = NULL, \
                      pre_move_model = NULL, pre_move_mode = NULL, pre_move_effort = NULL, \
@@ -1808,7 +1824,8 @@ impl Store {
     pub(crate) fn access_config(&self, thread_id: &str) -> Result<Option<(String, String)>, String> {
         self.conn
             .query_row(
-                "SELECT access_config, access_cwd FROM threads WHERE id = ?1 AND access_config IS NOT NULL",
+                "SELECT access_config, access_cwd FROM threads WHERE id = ?1 \
+                 AND access_config IS NOT NULL AND access_instance = harness_instance AND access_instance = session_instance",
                 params![thread_id],
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
@@ -1824,11 +1841,18 @@ impl Store {
         configured: &str,
         cwd: &str,
     ) -> Result<(), String> {
+        let confirmed = mode != crowbar_protocol::lever::CHOOSE_ACCESS;
         self.all_or_none("record thread access", || {
             self.conn
                 .execute(
-                    "UPDATE threads SET mode = ?1, access_config = ?2, access_cwd = ?3 WHERE id = ?4",
-                    params![mode, configured, cwd, thread_id],
+                    "UPDATE threads SET mode = ?1, access_config = ?2, access_cwd = ?3, \
+                     access_instance = CASE WHEN ?2 IS NOT NULL THEN harness_instance END WHERE id = ?4",
+                    params![
+                        mode,
+                        confirmed.then_some(configured),
+                        confirmed.then_some(cwd),
+                        thread_id
+                    ],
                 )
                 .map_err(|e| e.to_string())?;
             if let Some(turn) = turn {
@@ -1846,7 +1870,7 @@ impl Store {
     pub fn set_thread_mode(&self, thread_id: &str, mode: &str, now: i64) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE threads SET mode = ?1, updated_at = ?2, access_config = NULL, access_cwd = NULL WHERE id = ?3",
+                "UPDATE threads SET mode = ?1, updated_at = ?2, access_config = NULL, access_cwd = NULL, access_instance = NULL WHERE id = ?3",
                 params![mode, now, thread_id],
             )
             .map_err(|e| format!("could not update thread mode: {e}"))?;

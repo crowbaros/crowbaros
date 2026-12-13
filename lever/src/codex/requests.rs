@@ -234,7 +234,13 @@ impl Codex {
             || (p.session.as_deref() == Some(sid)
                 && p.turn_id.is_some()
                 && params["turnId"].as_str() == p.turn_id.as_deref());
-        if !supported || !current || p.stopping || self.unsaved || detail.as_ref().is_some_and(|d| d.len() > 16384) {
+        if !supported
+            || !current
+            || p.stopping
+            || self.unsaved
+            || p.review.is_some() && !matches!(req.kind, Kind::Questions)
+            || detail.as_ref().is_some_and(|d| d.len() > 16384)
+        {
             let result = req.answer(None, None);
             self.process.queue_line(&json!({"id":req.id,"result":result}));
             if current && !p.stopping {

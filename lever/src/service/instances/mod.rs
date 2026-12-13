@@ -5,7 +5,7 @@
 mod ops;
 mod projects;
 
-pub(super) use projects::ProjectCheck;
+pub(super) use projects::{ProjectCheck, ReviewFolders};
 
 use super::Service;
 use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, default_cwd, store_failed};

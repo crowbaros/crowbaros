@@ -890,6 +890,7 @@ pub struct ReviewModel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReviewStatus {
+    Available,
     DelegationOff,
     ProjectRestricted,
     ProjectUnavailable,
@@ -909,6 +910,7 @@ pub enum ReviewStatus {
 impl ReviewStatus {
     pub fn label(self) -> &'static str {
         match self {
+            Self::Available => "available after a live read-only check",
             Self::ProjectRestricted => "this project does not allow delegation to this harness",
             Self::ProjectUnavailable => "check the project folders in Lever Settings",
             Self::DelegationOff => "delegation is off for this harness",

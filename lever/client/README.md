@@ -45,6 +45,7 @@ crowbar-agent models [--harness ID]    # list the Models a harness offers
 crowbar-agent tasks THREAD             # list a thread’s assignments and its parent
 crowbar-agent reviewers THREAD [--harness ID]
                                        # check which harnesses can review for this thread
+crowbar-agent review THREAD TURN --harness ID --model MODEL --effort LEVEL [--key KEY] BRIEF
 crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
 crowbar-agent commands [--harness ID]  # list the commands and skills an instance offers
 crowbar-agent commands --resume ID     # list this thread’s controls and reported usage
@@ -100,6 +101,31 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   Models for review. Lever checks the thread's saved folder.
   Add `--harness ID` to check one instance.
   This [query](../README.md#review-targets) starts no work.
+- **[Give a review](../README.md#review).** Choose an existing turn and
+  an available harness, Model and effort from `reviewers`. Use the exact
+  IDs from your list. For example, to review a change on turn 2,
+
+  ```sh
+  crowbar-agent reviewers t-example
+  crowbar-agent review t-example 2 --harness codex --model gpt-5.5 --effort high 'Check the change for missing tests.'
+  crowbar-agent tasks t-example
+  ```
+
+  A direct request counts as asking under each delegation preference.
+  Harness and project limits still apply. One review can work at a time
+  for this parent. The parent can continue. The reviewer gets the brief
+  in a fresh read-only session in the parent's folder, with no parent
+  messages or desktop context. Only Codex supports the live checks.
+  The parent folder must be a real path without symbolic links.
+
+  The client prints a retry key on standard error before it sends the
+  request. On a lost connection repeat the command with `--key KEY`
+  before the same brief. The same key on that turn identifies the same
+  review, even after a restart. Use a new key for a new review.
+  Exit status 0 means Lever saved the assignment. Check `tasks` for the
+  outcome and open the child with the printed `--resume` command to
+  read the answer. Text follow-ups keep the same choices and access.
+  The result does not start a new turn on the parent.
 - **Effort.** `crowbar-agent efforts M` lists the effort levels of a Model,
   and says when it has none. `--resume ID --effort E` sets a thread's effort
   from its next turn. A new thread starts at its Model's own effort: the
@@ -220,7 +246,7 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   event). The client then says
   that the thread goes on working, with the `--resume ID` that picks it up,
   and exits with status 75.
-- **`status`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `reviewers`, `efforts`, `commands`,
+- **`status`, `harnesses`, `default-start`, `modes`, `models`, `tasks`, `reviewers`, `review`, `efforts`, `commands`,
   `free-models`, `default-mode`, and `login` are commands only as the first
   word.** A request that starts with one goes in quotes with the rest of
   it, or after `--`: `crowbar-agent -- status of my disk`.

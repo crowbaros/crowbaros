@@ -80,6 +80,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetInstanceSecret { .. }
         | ClientRequest::RemoveInstanceSecret { .. }
         | ClientRequest::SetNewThread { .. }
+        | ClientRequest::Review(_)
         | ClientRequest::SetProjectDelegation { .. }
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
@@ -192,6 +193,15 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         ClientRequest::ListDirs {
             path: Some(folder.to_string_lossy().into_owned()),
         },
+        ClientRequest::Review(crowbar_protocol::lever::ReviewRequest {
+            thread: thread(),
+            turn: 1,
+            key: "key".into(),
+            instance: "work".into(),
+            model: "chosen".into(),
+            effort: "high".into(),
+            brief: "Check.".into(),
+        }),
         ClientRequest::ReviewTargets {
             thread: thread(),
             instance: None,

@@ -49,7 +49,7 @@ impl Service {
     /// Timeout in milliseconds for `poll(2)`, or `-1` when Lever waits for
     /// nothing but its peers and its harnesses.
     pub fn poll_timeout_ms(&self) -> libc::c_int {
-        if self.harness_events_pending() {
+        if self.harness_events_pending() || self.ready_reviews().next().is_some() {
             return 0;
         }
         let idle = self.next_idle_wait();
@@ -121,6 +121,25 @@ impl Service {
         for (peer_id, check, resolved) in self.checked_projects() {
             use super::instances::ProjectCheck;
             let outcome = match check {
+                ProjectCheck::Assign { request, folders } => {
+                    self.launch_review(&request, &folders, resolved.as_deref(), log)
+                }
+                ProjectCheck::Steer {
+                    client,
+                    turn,
+                    request,
+                    folders,
+                } => self.checked_review_steer(client, turn, &request, &folders, resolved.as_deref(), log),
+                ProjectCheck::Prompt { child, turn, folders } => {
+                    effects.broadcasts.extend(self.checked_review_prompt(
+                        &child,
+                        turn,
+                        &folders,
+                        resolved.as_deref(),
+                        log,
+                    ));
+                    continue;
+                }
                 ProjectCheck::Review {
                     thread,
                     instance,
@@ -133,7 +152,7 @@ impl Service {
                     projects,
                 } => self.save_project_delegation(revision, expected, projects, resolved.is_some(), log),
             };
-            if let Some(message) = outcome.reply {
+            if let (Some(peer_id), Some(message)) = (peer_id, outcome.reply) {
                 effects.replies.push(wire::PeerReply {
                     peer_id,
                     message,
@@ -148,6 +167,7 @@ impl Service {
         effects.broadcasts.extend(expired_terminal);
         effects.extend(wait_effects);
         effects.broadcasts.extend(self.send_held_prompts(log));
+        effects.broadcasts.extend(self.check_ready_reviews(log));
         for (thread_id, turn) in self.harness_turns_stopped_and_quiet() {
             effects
                 .broadcasts

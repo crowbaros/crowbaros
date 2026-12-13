@@ -12,6 +12,7 @@ const STOP_UNSAVED: &str = "Lever asked the work to stop but could not save the 
 
 impl Service {
     pub(super) fn handle_stop_all(&mut self, log: &mut Log) -> RequestOutcome {
+        self.cancel_reviews(None, None);
         let threads = self.threads_to_stop();
         let mut broadcasts = Vec::new();
         for tid in &threads {
@@ -45,6 +46,7 @@ impl Service {
         requested_turn: Option<u64>,
         log: &mut Log,
     ) -> RequestOutcome {
+        self.cancel_reviews(Some(thread_id), requested_turn);
         let mut current = self.recorded().working_turn_number(thread_id);
         let mut unreadable = false;
         let known = self.recorded().known_children(thread_id, requested_turn);
@@ -63,13 +65,6 @@ impl Service {
         let mut broadcasts = if scoped {
             let mut events = self.withdraw_stopped_work(thread_id, requested_turn, false, log);
             events.extend(self.stop_turn(thread_id, requested_turn, false, log));
-            if !unreadable {
-                return RequestOutcome {
-                    reply: Some(ok_reply()),
-                    subscribe: None,
-                    broadcasts: events,
-                };
-            }
             events
         } else {
             Vec::new()
@@ -86,7 +81,7 @@ impl Service {
             broadcasts.extend(self.stop_thread(thread_id, requested_turn, log));
         }
         let children_saved = !children.iter().any(|id| self.recorded().stop_pending(Some(id)));
-        if !scoped || !children.is_empty() {
+        if !scoped || !read || !children.is_empty() {
             broadcasts.extend(self.save_stop(
                 PendingStop::Tasks {
                     thread: Some(thread_id.into()),
@@ -116,6 +111,22 @@ impl Service {
             subscribe: None,
             broadcasts,
         }
+    }
+
+    pub(super) fn stop_incompatible_reviews(&mut self, thread: &str, mode: &str, log: &mut Log) -> Vec<Broadcast> {
+        if let Some(id) = self.slot_instance_id(&super::HarnessKey::Thread(thread.to_owned()))
+            && let Some(instance) = self.instance_config(&id)
+            && super::delegation::access_covers_review(instance.kind, mode)
+        {
+            return Vec::new();
+        }
+        let mut events = Vec::new();
+        for child in self.recorded().known_children(thread, None) {
+            if self.has_work_to_stop(&child) {
+                events.extend(self.handle_stop(&child, None, log).broadcasts);
+            }
+        }
+        events
     }
 
     pub(super) fn stop_attached(&mut self, children: &[String], log: &mut Log) -> Vec<Broadcast> {

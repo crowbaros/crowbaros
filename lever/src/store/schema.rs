@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 16;
+pub(super) const SCHEMA_VERSION: u32 = 17;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -283,6 +283,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
     ensure_column(conn, "turns", "import_pending", "INTEGER NOT NULL DEFAULT 0")?;
     ensure_column(conn, "threads", "access_config", "TEXT")?;
     ensure_column(conn, "threads", "access_cwd", "TEXT")?;
+    ensure_column(conn, "threads", "access_instance", "TEXT")?;
     ensure_column(conn, "turns", "mode", "TEXT")?;
     ensure_column(conn, "threads", "effort", "TEXT")?;
     ensure_column(conn, "requests", "subagent_id", "TEXT")?;

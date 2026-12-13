@@ -20,6 +20,29 @@ use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 use std::collections::BTreeMap;
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReviewRequest {
+    pub thread: String,
+    pub turn: u64,
+    pub key: String,
+    pub instance: String,
+    pub model: String,
+    pub effort: String,
+    pub brief: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewReceipt {
+    pub thread: String,
+    pub turn: u64,
+    pub key: String,
+    pub group: String,
+    pub task: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub child: Option<String>,
+}
+
 /// Every client-to-Lever request frame.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "kebab-case")]
@@ -147,6 +170,7 @@ pub enum ClientRequest {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         path: Option<String>,
     },
+    Review(ReviewRequest),
     ReviewTargets {
         thread: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -323,6 +347,7 @@ pub enum Reply {
     Resumed(ResumedWire),
     Turns(TurnsWire),
     Tasks(TaskHistory),
+    ReviewAccepted(ReviewReceipt),
     Text(TextSliceWire),
     Sent {
         thread: String,

@@ -6,7 +6,9 @@
 //! names, or internal IDs cross this boundary into Lever's service or store.
 
 use crate::mcp::McpServerSpec;
-use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, InstanceState, TurnOrigin};
+use crowbar_protocol::lever::{
+    AccessMode, HarnessInstanceConfig, HarnessKind, InstanceState, Review, TurnOrigin, WriteScope,
+};
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::os::fd::{OwnedFd, RawFd};
@@ -78,9 +80,26 @@ impl std::fmt::Debug for HarnessConfig {
     }
 }
 
+pub(crate) const REVIEW_ACCESS: AccessMode = AccessMode {
+    writes: WriteScope::ReadOnly,
+    review: Review::Never,
+    automatic: false,
+    network: false,
+    exclude_tmp: false,
+    exclude_tmpdir: false,
+};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ReviewSession {
+    pub cwd: String,
+    pub model: String,
+    pub effort: String,
+}
+
 /// Per-launch options passed when spawning a harness instance.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessLaunchOptions {
+    pub review: Option<ReviewSession>,
     pub session_continuation_key: Option<String>,
     /// Whether free hosted Models (when the harness offers them) are enabled.
     pub free_hosted_models: bool,
@@ -900,6 +919,7 @@ pub(crate) fn instance_config_dir(
 
 /// Static description of one harness kind, owned by its adapter module.
 pub struct HarnessKindSpec {
+    pub review_efforts: &'static [&'static str],
     /// Default accent colour (`#RRGGBB`) for instances of this kind.
     pub default_accent: &'static str,
     /// Fixed built-in instance ID, if this kind ships a built-in instance.

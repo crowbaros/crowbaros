@@ -100,8 +100,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   new thread starts on. Under **Delegation**, choose **Whenever useful**
   (the default), **Ask before delegating**, or **Only when I ask**.
   The harness's own permission checks still apply. These choices appear
-  in [reviewer discovery](../../lever/README.md#review-targets). No
-  command gives a task yet. Under **Titles**, choose which harness and
+  in [reviewer discovery](../../lever/README.md#review-targets). Giving a
+  [review](../../lever/README.md#review) directly from the terminal counts
+  as asking. Under **Titles**, choose which harness and
   Model write a thread's title. Use the thread's own harness or one
   instance for every thread.
 - **Project limits** under **Threads → Delegation** lets you restrict a

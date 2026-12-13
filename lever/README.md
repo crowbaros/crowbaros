@@ -1612,7 +1612,7 @@ Model and optional effort. A refusal can have an `error` and no child.
 A deleted child leaves its task with no link. The brief and answer stay
 in the child's turn. Reading that thread's tasks gives the link back in
 `parent`, with the parent `thread`, `turn`, `group` and `task`. Ordinary
-threads have no `parent`. There is no command to give a task yet.
+threads have no `parent`. Use [`review`](#review) to give one task.
 
 A task takes its outcome from the assigned child turn. Lever waits for
 the child's requests, native subagents and any turn the harness began
@@ -1644,6 +1644,50 @@ task ID. Here the child has been deleted, so the link is absent.
 ```json
 {"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
 ```
+
+#### `review`
+
+Only the person socket accepts this request, and only from the person.
+A direct request counts as asking for this review for all three delegation
+preferences. Harness and project limits still apply. Give one task to a
+fresh thread on this machine. Choose an existing parent turn and the
+exact harness instance, Model and effort. The brief is at most 64 KiB.
+
+```json
+{"op":"review","thread":"t-01a2b3c4d5e6","turn":1,"key":"check-a","instance":"work","model":"work/one","effort":"high","brief":"Check the test."}
+```
+
+```json
+{"reply":"review-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"check-a","group":"group-a","task":"task-a","child":"t-abcdef012345"}
+```
+
+The receipt confirms that Lever saved the assignment and the child's
+first turn together. Follow [tasks](#tasks) to see how the review ends.
+Repeat the same request with the same key on that turn to get the same
+receipt, even after a restart. If the child has been deleted the receipt
+omits `child`. Reusing the key for another choice or brief gives
+`invalid-request`. A parent can have one active review, including a
+running or queued follow-up in a child. A reviewer cannot request
+another review or list review targets. These results stay in the record
+and never wake the parent.
+
+The parent can keep working. Its folder and access must still cover the
+review. Lever refuses a change of folder, harness or access while the
+review works. If the harness itself tightens access beyond what the review
+requires, Lever stops the affected work. Stop the parent to stop all
+attached work or stop the child alone.
+
+The child opens a fresh session in the parent's folder. Use the real
+folder path without symbolic links. Before sending the brief Lever checks
+the project limits and live session again. If the checks fail, the task
+shows the failure and the harness gets no brief. Open the child for the
+answer or to follow up with text. Lever checks the live session and
+project limits before steering, too. If Codex cannot verify the requested
+access or needs more than one page to list its tool servers, Lever
+withholds the message. The child keeps its folder, harness, Model, effort
+and access even after a failed check. It receives
+no Crowbar tools, parent messages, desktop context or shares. Lever gives
+it a title without a Model call and leaves the person's last pick alone.
 
 #### `review-targets`
 
@@ -1680,11 +1724,15 @@ without a global sign-in.
 
 The required access allows reads with no network and no requests for
 more access. The parent must cover that policy in this folder. Lever
-compares a saved access policy only in the folder it covers. For a
-harness with named modes alone, only Full access passes this comparison.
-The [harness checks](../docs/development/lever-review-harnesses-2026-12-12.md)
-leave every adapter unverified for independent reviews, even with a
-Full access parent. No assignment can start from this query.
+uses a saved confirmation only for the harness instance and folder
+where the session confirmed it. Choosing a mode or cancelling a failed
+move cannot transfer another instance's confirmation. For a harness
+with named modes alone, only Full access passes this comparison.
+An `available` entry offers only Models and efforts the adapter can check
+for a review. The [Codex checks](../docs/development/lever-codex-review-2026-12-13.md)
+cover one such adapter. Other [harnesses](../docs/development/lever-review-harnesses-2026-12-12.md)
+remain `unverified` even with a Full access parent. A catalog entry alone
+cannot start a review. Lever verifies the session on each launch.
 
 #### `models`
 
@@ -2354,9 +2402,10 @@ attached children, including their follow-ups, even while the parent is
 idle. It also suppresses any outstanding return to that parent. To stop
 just one child, use its thread ID. The other children can finish.
 
-With the current `turn`, Stop reaches active tasks assigned on that turn.
-A delayed Stop for an older turn can still withdraw its requests and stop
-its native subagents. It leaves newer turns, queued messages and steers alone.
+With a `turn`, Stop reaches active tasks assigned on that turn, even if
+the parent has moved on. A delayed Stop for an older turn can still
+withdraw its requests and stop its native subagents. It leaves the
+parent's newer turns, queued messages and steers alone.
 If Lever cannot read which turn is latest, it reports `storage-error`
 and asks only the work it can match to the requested turn to stop.
 

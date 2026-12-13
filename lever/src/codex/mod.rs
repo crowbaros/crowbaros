@@ -3,6 +3,7 @@ mod discovery;
 mod events;
 mod extras;
 mod requests;
+mod review;
 mod setup;
 
 use crate::harness::{
@@ -35,14 +36,17 @@ const SCRUB: &[&str] = &[
     mcp::ENV_MCP_META_SESSION_KEY,
 ];
 
-fn args(config: &HarnessConfig) -> Vec<String> {
+fn args(config: &HarnessConfig, review: bool) -> Vec<String> {
     let mut args = config.args.clone();
+    if review {
+        review::restrict(&mut args);
+    }
     args.extend(["app-server".into(), "--stdio".into()]);
     args
 }
 
 fn command(config: &HarnessConfig) -> std::process::Command {
-    config.command(&args(config), &config.env, SCRUB)
+    config.command(&args(config, false), &config.env, SCRUB)
 }
 
 fn initialize() -> Value {
@@ -66,7 +70,7 @@ fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dy
             env.push(("WAYLAND_DISPLAY".into(), display.to_string_lossy().into_owned()));
         }
     }
-    let cmd = config.command(&args(config), &env, SCRUB);
+    let cmd = config.command(&args(config, options.review.is_some()), &env, SCRUB);
     let mut process = HarnessProcess::launch(&config.name, cmd, options.cgroup_dir.as_deref())?;
     process.require_json();
     process.queue_line(&initialize());
@@ -75,6 +79,7 @@ fn spawn(config: &HarnessConfig, options: HarnessLaunchOptions) -> Result<Box<dy
         in_cgroup: options.cgroup_dir.is_some(),
         unsaved: options.unsaved,
         protocol: Protocol {
+            review: options.review.map(review::Review::new),
             instance: config.id.clone(),
             store,
             account: options.session_continuation_key,
@@ -92,6 +97,7 @@ struct Codex {
 
 #[derive(Default)]
 struct Protocol {
+    review: Option<review::Review>,
     initialized: bool,
     instance: String,
     store: String,
@@ -176,6 +182,7 @@ enum Pending {
     Requirements(Box<Access>),
     Scope,
     Open,
+    ReviewTools(Box<Value>),
     History,
     Turn(u64),
     Compact(u64),
@@ -510,7 +517,13 @@ impl Harness for Codex {
             message: text.into(),
             input: input(context, attachments, text),
         });
-        self.config();
+        if p.review.is_some() {
+            if let Err(message) = self.submit() {
+                self.protocol.fail(&message);
+            }
+        } else {
+            self.config();
+        }
     }
     fn requires_steer_confirmation(&self) -> bool {
         true
@@ -535,7 +548,9 @@ impl Harness for Codex {
             return;
         };
         let mut blocks = input(context, attachments, text);
-        self.protocol.extras.add_skills(text, &mut blocks);
+        if self.protocol.review.is_none() {
+            self.protocol.extras.add_skills(text, &mut blocks);
+        }
         self.call(
             "turn/steer",
             json!({"threadId":sid,"expectedTurnId":expected,
@@ -637,6 +652,14 @@ impl Harness for Codex {
 }
 
 impl Protocol {
+    fn report_model_efforts(&mut self) {
+        self.events
+            .extend(self.models.iter().filter(|m| !m.hidden).map(|m| Event::EffortsProbed {
+                model: m.id.clone(),
+                result: Ok(m.efforts()),
+            }));
+    }
+
     fn report_efforts(&mut self, model: &str) {
         let efforts = self
             .models

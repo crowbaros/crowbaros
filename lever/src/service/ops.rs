@@ -2,6 +2,7 @@
 //! decomposed turn-initiation flow.
 
 use super::decode::SendRequest;
+use super::instances::{ProjectCheck, ReviewFolders};
 use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
@@ -14,15 +15,16 @@ use super::wire::{
 use super::{HarnessKey, SendCaller, SendClient, Service};
 use crate::attachments::{self, PreparedDocument, PreparedImage};
 use crate::handoff;
-use crate::harness::{HarnessConfig, ModelCatalog, SessionHistory};
+use crate::harness::REVIEW_ACCESS;
+use crate::harness::{HarnessConfig, ModelCatalog, ReviewSession, SessionHistory};
 use crate::log::Log;
 use crate::store::{HandoffKind, NewThread, ThreadMeta, ThreadRecord, WaitRecord};
 use crate::sys;
 use crate::version::LEVER_VERSION;
 use crowbar_protocol::lever::{
     AccessMode, CHOOSE_ACCESS, CONFIGURED_ACCESS, DocumentAttachmentWire, ErrorCode, Event as WireEvent,
-    HarnessInstanceConfig, ImageAttachmentWire, QueuedState, Reply as WireReply, SendShare, SubagentState, TextName,
-    TextSliceWire, ThreadSummary, TurnOrigin, TurnState, TurnsWire, WaitMessage,
+    HarnessInstanceConfig, ImageAttachmentWire, QueuedState, Reply as WireReply, ReviewRequest, SendShare,
+    SubagentState, TextName, TextSliceWire, ThreadSummary, TurnOrigin, TurnState, TurnsWire, WaitMessage,
 };
 use std::collections::HashSet;
 
@@ -31,6 +33,7 @@ enum SendOrigin<'a> {
     Client(SendClient),
     Queued { from_surface: bool },
     Wait(&'a WaitRecord),
+    Review,
 }
 
 impl SendOrigin<'_> {
@@ -38,7 +41,7 @@ impl SendOrigin<'_> {
         match self {
             Self::Client(client) => client.from_surface,
             Self::Queued { from_surface } => from_surface,
-            Self::Wait(_) => false,
+            Self::Wait(_) | Self::Review => false,
         }
     }
 
@@ -690,6 +693,69 @@ impl Service {
     }
 
     pub(super) fn send_from_client(
+        &mut self,
+        client: SendClient,
+        request: &SendRequest,
+        attached: Option<AttachedSharePayload>,
+        pre_thread_id: Option<String>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let mut client = client;
+        if let Some(thread) = request.thread.as_deref() {
+            let assignment = match self.recorded().task_for_child(thread) {
+                Ok(assignment) => assignment,
+                Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+            };
+            if let Some((parent, _)) = &assignment {
+                if client.caller == SendCaller::Thread {
+                    return error_outcome(
+                        ErrorCode::Unauthorized,
+                        "Only the person can send a reviewer a message.",
+                    );
+                }
+                match self.recorded().review_busy(parent, Some(thread)) {
+                    Ok(true) => return error_outcome(ErrorCode::Refused, "Another review is working for this parent."),
+                    Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+                    Ok(false) => {}
+                }
+                if !request.images.is_empty()
+                    || !request.documents.is_empty()
+                    || !request.shares.is_empty()
+                    || attached.is_some()
+                {
+                    return error_outcome(ErrorCode::Refused, "Send text only to a reviewer.");
+                }
+                client.from_surface = false;
+            }
+            if (request.instance.is_some()
+                || request.mode.is_some()
+                || request.cwd.is_some()
+                || assignment.is_some() && (request.model.is_some() || request.effort.is_some()))
+                && let Err((code, message)) = super::delegation::check_review_change(self.recorded(), thread, true)
+            {
+                return error_outcome(code, &message);
+            }
+            if assignment.is_some()
+                && let Some((turn, _)) = self.steerable_turn(thread)
+            {
+                let Some((_, session, false)) = self.review_slot(thread) else {
+                    return error_outcome(ErrorCode::Refused, "The review harness changed.");
+                };
+                return self.check_project_folders(
+                    client.peer_id,
+                    ProjectCheck::Steer {
+                        client,
+                        turn,
+                        request: Box::new(request.clone()),
+                        folders: self.review_folders(session.cwd.clone()),
+                    },
+                );
+            }
+        }
+        self.send_client_message(client, request, attached, pre_thread_id, log)
+    }
+
+    fn send_client_message(
         &mut self,
         client: SendClient,
         request: &SendRequest,
@@ -1691,6 +1757,16 @@ impl Service {
             } else {
                 match self.recorded().access_config(&target.thread_id) {
                     Ok(Some((baseline, cwd))) if cwd == target.cwd => format!("{baseline}/{}", target.mode),
+                    Ok(None)
+                        if target.mode == REVIEW_ACCESS.id()
+                            && self
+                                .recorded()
+                                .review_session(&target.thread_id, &target.instance_id)
+                                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+                                .is_some_and(|review| review.cwd == target.cwd) =>
+                    {
+                        target.mode.clone()
+                    }
                     Ok(None) if origin.can_choose_access() => format!("choose:{}", target.mode),
                     Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
                     _ => {
@@ -1782,6 +1858,236 @@ impl Service {
         }
     }
 
+    pub(super) fn ready_reviews(&self) -> impl Iterator<Item = (&String, &WorkingTurn)> {
+        self.turns
+            .working_turns()
+            .filter(|(_, active)| matches!(active.dispatch, TurnDispatch::ReviewReady))
+    }
+
+    pub(super) fn check_ready_reviews(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let ready: Vec<_> = self
+            .ready_reviews()
+            .map(|(child, active)| (child.clone(), active.turn, active.cwd.clone()))
+            .collect();
+        let mut events = Vec::new();
+        for (child, turn, cwd) in ready {
+            let folders = self.review_folders(cwd);
+            let check = self.start_project_check(
+                None,
+                ProjectCheck::Prompt {
+                    child: child.clone(),
+                    turn,
+                    folders,
+                },
+            );
+            if let Some(reply) = check.reply {
+                events.extend(self.fail_turn(
+                    &child,
+                    turn,
+                    reply.refusal_message().unwrap_or("Cannot check the review folder."),
+                    log,
+                ));
+            } else if let Some(active) = self.turns.working_turn_mut(&child) {
+                active.dispatch = TurnDispatch::WaitingForReview;
+            }
+        }
+        events
+    }
+
+    pub(super) fn checked_review_steer(
+        &mut self,
+        client: SendClient,
+        turn: u64,
+        request: &SendRequest,
+        folders: &ReviewFolders,
+        resolved: Option<&[bool]>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let changed = || error_outcome(ErrorCode::Refused, "This review turn has ended or is stopping.");
+        let Some(child) = request.thread.as_deref() else {
+            return changed();
+        };
+        let Some(active) = self
+            .turns
+            .working_turn(child)
+            .filter(|active| active.turn == turn && active.stop_asked.is_none())
+        else {
+            return changed();
+        };
+        let TurnDispatch::PromptInFlight { session_id } = &active.dispatch else {
+            return changed();
+        };
+        match self.verified_review_session(child, active, folders, resolved) {
+            Ok(id) if id == *session_id => self.send_client_message(client, request, None, None, log),
+            Ok(_) => changed(),
+            Err(outcome) => outcome,
+        }
+    }
+
+    fn verified_review_session(
+        &self,
+        child: &str,
+        active: &WorkingTurn,
+        folders: &ReviewFolders,
+        resolved: Option<&[bool]>,
+    ) -> Result<String, RequestOutcome> {
+        let refused = |message| error_outcome(ErrorCode::Refused, message);
+        let Some((instance, session, false)) = self.review_slot(child) else {
+            return Err(refused("The review harness changed before the message was sent."));
+        };
+        let Some((harness, sid)) = self
+            .thread_harness(child)
+            .and_then(|h| h.session_for_thread(child).map(|id| (h, id)))
+        else {
+            return Err(refused("The review session ended before the message was sent."));
+        };
+        if active.cwd != session.cwd
+            || active.mode != REVIEW_ACCESS.id()
+            || active.desired_model.as_ref() != Some(&session.model)
+            || active.desired_effort.as_ref() != Some(&session.effort)
+            || harness.session_current_mode(sid) != Some(&active.mode)
+            || harness.session_current_model(sid) != Some(&session.model)
+            || !harness
+                .session_effort(sid)
+                .is_some_and(|e| e.current == session.effort && e.offers(&session.effort))
+        {
+            return Err(refused("The live session does not match the requested review."));
+        }
+        self.review_prompt_allowed(child, instance, session, folders, resolved)?;
+        Ok(sid.to_owned())
+    }
+
+    pub(super) fn checked_review_prompt(
+        &mut self,
+        child: &str,
+        turn: u64,
+        folders: &ReviewFolders,
+        resolved: Option<&[bool]>,
+        log: &mut Log,
+    ) -> Vec<Broadcast> {
+        let Some(active) = self.turns.working_turn(child).filter(|active| {
+            active.turn == turn
+                && matches!(active.dispatch, TurnDispatch::WaitingForReview)
+                && active.stop_asked.is_none()
+        }) else {
+            return Vec::new();
+        };
+        let session_id = match self.verified_review_session(child, active, folders, resolved) {
+            Ok(sid) => sid,
+            Err(outcome) => {
+                let why = outcome
+                    .reply
+                    .as_ref()
+                    .and_then(|r| r.refusal_message())
+                    .unwrap_or("The review is unavailable.");
+                return self.fail_turn(child, turn, why, log);
+            }
+        };
+        let message = active.message.clone();
+        if let Some(harness) = self.thread_harness_mut(child) {
+            harness.send_prompt(
+                child,
+                turn,
+                &session_id,
+                None,
+                crate::harness::PromptAttachments {
+                    images: &[],
+                    documents: &[],
+                },
+                &message,
+            );
+        }
+        if let Some(active) = self.turns.working_turn_mut(child) {
+            active.dispatch = TurnDispatch::PromptInFlight { session_id };
+        }
+        Vec::new()
+    }
+
+    pub(super) fn launch_review(
+        &mut self,
+        request: &ReviewRequest,
+        folders: &ReviewFolders,
+        resolved: Option<&[bool]>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        let parent = match self.admit_review(request) {
+            Ok(parent) => parent,
+            Err(outcome) => return outcome,
+        };
+        let session = ReviewSession {
+            cwd: parent.cwd.clone(),
+            model: request.model.clone(),
+            effort: request.effort.clone(),
+        };
+        let name =
+            match self.check_review_choice(&request.thread, &parent, &request.instance, &session, folders, resolved) {
+                Ok(name) => name,
+                Err(outcome) => return outcome,
+            };
+        let child = format!("t-{}", sys::random_hex(6));
+        let mut message = match SendRequest::to_thread(&child, &request.brief) {
+            Ok(message) => message,
+            Err(outcome) => return outcome,
+        };
+        message.model = Some(session.model.clone());
+        let started_at = unix_now();
+        let mode = REVIEW_ACCESS.id();
+        let thread = NewThread {
+            title: &format!("Review with {name}"),
+            cwd: &session.cwd,
+            harness_instance: Some(&request.instance),
+            harness_name: Some(&name),
+            mode: &mode,
+        };
+        let (receipt, event) = match self.record().begin_review(request, &child, thread, started_at) {
+            Ok(saved) => saved,
+            Err(err) => return turn_write_failed(Vec::new(), &err, log),
+        };
+        let target = SendTarget {
+            thread_id: child,
+            instance_id: request.instance.clone(),
+            harness_name: name,
+            cwd: session.cwd,
+            existing_session_id: None,
+            desired_model: Some(session.model),
+            desired_effort: Some(session.effort),
+            mode: mode.clone(),
+            new_thread: true,
+            mode_changed: false,
+            effort_changed: false,
+            needs_handoff: false,
+            handoff_kind: None,
+            handoff_from_harness: None,
+            move_commit: None,
+            pre_turn_broadcasts: vec![event],
+            woken: None,
+            model_gave_way: false,
+        };
+        let prepared = PreparedTurn {
+            origin: SendOrigin::Review,
+            request: &message,
+            target,
+            access: Some(mode),
+            attached: AttachedSharePayload::default(),
+            pre_resolved_cfg: None,
+            images: Vec::new(),
+            documents: Vec::new(),
+            started_at,
+        };
+        let recorded = RecordedTurn {
+            prepared,
+            files: TurnFiles {
+                images: Vec::new(),
+                documents: Vec::new(),
+            },
+            turn: 1,
+        };
+        let mut outcome = self.launch_recorded_turn(recorded, log);
+        outcome.reply = Some(WireReply::ReviewAccepted(receipt).into());
+        outcome.subscribe = None;
+        outcome
+    }
+
     fn launch_recorded_turn(&mut self, recorded: RecordedTurn<'_>, log: &mut Log) -> RequestOutcome {
         let RecordedTurn { prepared, files, turn } = recorded;
         let PreparedTurn {
@@ -1828,12 +2134,14 @@ impl Service {
         if target.effort_changed {
             broadcasts.extend(self.save_effort(&target.thread_id, target.desired_effort.as_deref(), log));
         }
-        self.remember_send_pick(&target, request, log);
+        if !matches!(origin, SendOrigin::Review) {
+            self.remember_send_pick(&target, request, log);
+        }
         broadcasts.push(Broadcast {
             thread_id: target.thread_id.clone(),
             message: msg_event,
         });
-        if target.new_thread {
+        if target.new_thread && !matches!(origin, SendOrigin::Review) {
             broadcasts.extend(self.ask_for_first_title(
                 &target.thread_id,
                 super::titles::FirstTitleAt::FirstMessage,
@@ -1890,6 +2198,9 @@ impl Service {
         self.clear_idle_since(&thread_key);
         if origin.uses_surface() || !attached.audits.is_empty() {
             self.turns.shares_mut().turn_reached_fulcrum(&target.thread_id);
+        }
+        if self.review_slot(&target.thread_id).is_some() {
+            self.stop_harness_slot(&thread_key, "to verify the review session again", log);
         }
         let harness_start = self.ensure_harness_with_config(thread_key, &target.instance_id, pre_resolved_cfg, log);
         self.turns.begin_working_turn(

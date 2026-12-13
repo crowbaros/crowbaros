@@ -245,6 +245,7 @@ pub(super) fn agent_event_of_reply(reply: WireReply) -> Option<AgentEvent> {
         WireReply::ThreadRefused { thread, message, .. } => Some(AgentEvent::RowRefused { thread, message }),
         WireReply::TitleModel { .. }
         | WireReply::Tasks(_)
+        | WireReply::ReviewAccepted(_)
         | WireReply::ReviewTargets { .. }
         | WireReply::McpTools { .. }
         | WireReply::McpResult { .. }
