@@ -3,7 +3,7 @@
 use super::{AppearanceLock, SavedAppearance, invalid};
 use crate::{
     Theme,
-    personalization::{Accent, Accents, Resolved},
+    personalization::{Accent, Accents},
     validate_slug,
 };
 use serde::{Deserialize, Serialize};
@@ -130,28 +130,6 @@ impl Personalization {
         } else {
             self.accents.remove(&key);
         }
-    }
-}
-
-impl SavedAppearance {
-    pub fn personalization(&self) -> &Personalization {
-        &self.personalization
-    }
-
-    pub(super) fn retain_other_adjustments(&mut self, current: &Self) {
-        let selected = self.accents();
-        let mut next = current.personalization.clone();
-        next.locked_accent = selected.locked;
-        next.set_saved_accent(self, selected.adjustment);
-        self.personalization = next;
-    }
-
-    pub fn accents(&self) -> Accents {
-        self.personalization.saved_accents(self)
-    }
-
-    pub fn accent(&self) -> Resolved<Accent> {
-        self.accents().resolve(self.colors(), self.studio)
     }
 }
 

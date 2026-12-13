@@ -10,6 +10,7 @@ mod retention;
 use super::{MAX_JSON_BYTES, ThemeStore};
 use crate::{
     ActiveTheme, Appearance, SCHEMA_VERSION, ThemeColors,
+    personalization::{Accent, Accents, Resolved},
     preferences::{AppearanceIdentity, AppearancePreferences, Wallpaper},
     validate_filename, validate_slug, wallpaper,
 };
@@ -280,6 +281,18 @@ impl SavedAppearance {
             revision: self.revision(),
             origin: self.wallpaper_info().map(|info| info.origin),
         }
+    }
+
+    pub fn personalization(&self) -> &Personalization {
+        &self.personalization
+    }
+
+    pub fn accents(&self) -> Accents {
+        self.personalization.saved_accents(self)
+    }
+
+    pub fn accent(&self) -> Resolved<Accent> {
+        self.accents().resolve(self.colors(), self.studio)
     }
 
     /// The palette applications display while the saved design may be masked by Studio Mode.

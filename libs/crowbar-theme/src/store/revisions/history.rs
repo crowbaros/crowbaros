@@ -246,6 +246,14 @@ impl Before {
 }
 
 impl SavedAppearance {
+    fn retain_other_adjustments(&mut self, current: &Self) {
+        let selected = self.accents();
+        let mut next = current.personalization.clone();
+        next.locked_accent = selected.locked;
+        next.set_saved_accent(self, selected.adjustment);
+        self.personalization = next;
+    }
+
     fn summary(&self, pinned: bool) -> HistoryEntry {
         let mut prior = self.clone();
         self.before.apply(&mut prior);

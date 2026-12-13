@@ -2,56 +2,8 @@
 
 use super::{AppearanceState, Palette, Settings, choice_hover, tab_focus, toggled};
 use crate::pages::common::{PageAction, page_action_button};
-use crowbar_theme::{
-    Theme,
-    personalization::{Accent, Accents, Resolved},
-    store::Personalization,
-};
+use crowbar_theme::personalization::Accent;
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Role, Window, div, prelude::*, px, rgb};
-
-impl AppearanceState {
-    pub(super) fn accents(&self, theme: Option<&Theme>) -> Accents {
-        let Some(latest) = self.latest_revision() else {
-            return Accents::default();
-        };
-        let settings = self
-            .selection
-            .personalization
-            .as_ref()
-            .map_or_else(|| latest.choice().personalization(), |draft| &draft.values);
-        match theme {
-            Some(design) => settings.accents(design),
-            None => settings.saved_accents(latest.choice()),
-        }
-    }
-
-    fn accent(&self) -> Option<Resolved<Accent>> {
-        let theme = self.chosen_design();
-        let colors = match theme {
-            Some(theme) => &theme.colors,
-            None => self.latest_revision()?.choice().colors(),
-        };
-        Some(self.accents(theme).resolve(colors, self.displayed().studio))
-    }
-
-    fn change_accents(&mut self, edit: impl FnOnce(&mut Personalization)) {
-        let draft = self.selection.personalization.take();
-        let Some(latest) = self.latest_revision() else { return };
-        let settings = latest.choice().personalization();
-        let mut draft = draft.unwrap_or_else(|| settings.draft());
-        edit(&mut draft.values);
-        draft.follow(settings);
-        self.selection.personalization = draft.changed().then_some(draft);
-    }
-
-    pub(super) fn set_theme_accent(&mut self, value: Option<Accent>) {
-        if let Some(design) = self.chosen_design().cloned() {
-            self.change_accents(|prefs| prefs.set_accent(&design, value));
-        } else if let Some(latest) = self.latest_revision().cloned() {
-            self.change_accents(|prefs| prefs.set_saved_accent(latest.choice(), value));
-        }
-    }
-}
 
 const SWATCHES: [(&str, Accent); 5] = [
     ("Blue", Accent::from_rgb(0x58, 0x7d, 0xfb)),
