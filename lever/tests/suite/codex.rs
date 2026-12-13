@@ -1637,12 +1637,14 @@ fn bridge_cancellation_keeps_the_persons_queued_child_followup() {
         json!({"op":"send","thread":child,"text":"Keep this question"}),
     );
     assert_eq!(queued["reply"], "queued", "{queued}");
-    let n = send_calls(
-        &dir.0,
-        &mut peer,
-        &parent,
-        json!([{"name":"cancel_task","arguments":{"task":receipt["task"]}}]),
-    );
+    let (other, first) = send(&mut person, None, "Another parent");
+    turn_events(&mut person, &other, first);
+    let cancel = json!({"name":"cancel_task","arguments":{"task":receipt["task"]}});
+    let attempt = send_calls(&dir.0, &mut person, &other, json!([cancel]));
+    let denied = tool_results(&mut person, &other, attempt);
+    assert!(denied["replies"][0]["error"].is_string(), "{denied}");
+    assert_eq!(resume(&mut person, child)["turns"][0]["state"], "working");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([cancel]));
     let stopped = tool_results(&mut peer, &parent, n);
     assert_eq!(stopped["replies"][0]["reply"], "ok", "{stopped}");
     std::fs::remove_file(hold).unwrap();
@@ -1656,7 +1658,6 @@ fn bridge_cancellation_keeps_the_persons_queued_child_followup() {
         call(&mut person, json!({"op":"tasks","thread":parent}))["tasks"][0]["state"],
         "stopped"
     );
-    let cancel = json!({"name":"cancel_task","arguments":{"task":receipt["task"]}});
     let again = send_calls(&dir.0, &mut peer, &parent, json!([cancel]));
     let reply = tool_results(&mut peer, &parent, again);
     assert!(reply["replies"][0]["error"].is_string(), "{reply}");
