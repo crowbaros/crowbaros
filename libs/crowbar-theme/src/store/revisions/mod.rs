@@ -171,6 +171,12 @@ impl SavedAppearance {
         self.background.as_deref()
     }
 
+    /// The saved background if this is still the same design and it still lists that file.
+    pub fn background_for(&self, theme: &crate::Theme) -> Option<&str> {
+        let name = self.background()?;
+        (self.matches_theme(theme) && theme.backgrounds.iter().any(|entry| entry == name)).then_some(name)
+    }
+
     pub fn colors(&self) -> &ThemeColors {
         &self.colors
     }

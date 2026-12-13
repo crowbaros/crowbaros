@@ -600,6 +600,39 @@ fn named_actions_list_without_writing_and_apply_the_named_background_under_studi
 }
 
 #[test]
+fn reapplying_a_changed_personal_palette_uses_its_first_background_even_in_studio_mode() {
+    let fx = Fixture::new("same-id-new-palette");
+    save_own_themes(&fx);
+    let paths = &fx.paths;
+    let store = paths.theme_store();
+    set(
+        paths,
+        &AppearanceSetArgs {
+            studio: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    apply_theme(paths, "fixture", Some("second.png")).unwrap();
+    let saved = revision(&fx);
+    let mut replacement = store.get_theme("fixture").unwrap();
+    replacement.colors = crowbar_theme::builtin::tokyo_night().colors;
+    let file = store.user_themes_dir().join("fixture/theme.json");
+    fs::write(file, serde_json::to_vec(&replacement).unwrap()).unwrap();
+
+    assert_eq!(cycle_background(paths).unwrap_err().kind(), ErrorKind::Conflict);
+    assert_eq!(
+        set_background(paths, "first.png").unwrap_err().kind(),
+        ErrorKind::Conflict
+    );
+    assert_eq!(revision(&fx), saved);
+    let selected = apply_theme_result(paths, "fixture", None).unwrap();
+    assert_eq!(selected.appearance.selected_background.as_deref(), Some("first.png"));
+    assert!(selected.appearance.studio);
+    assert!(selected.revision.choice().matches_theme(&replacement));
+}
+
+#[test]
 fn named_actions_reject_strangers_and_invalid_arguments_before_a_write() {
     let fx = Fixture::new("named-refusals");
     save_own_themes(&fx);

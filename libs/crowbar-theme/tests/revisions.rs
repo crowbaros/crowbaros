@@ -65,6 +65,23 @@ fn a_fresh_account_has_no_files_until_the_first_choice_and_only_one_store_afterw
 }
 
 #[test]
+fn a_personal_copy_cannot_inherit_an_installed_choices_second_background() {
+    let root = tempfile::tempdir().unwrap();
+    let store = store(&root);
+    let theme = builtin::nullkeel_dark();
+    store
+        .apply_theme(&theme.id, Some("nightwatch.png"), Some(true))
+        .unwrap();
+    let folder = store.user_themes_dir().join(&theme.id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+
+    let (active, _) = store.prepare_selection(&theme.id, None, None, None).unwrap();
+    assert_eq!(active.background, theme.backgrounds.first().cloned());
+    assert!(active.studio);
+}
+
+#[test]
 fn applying_a_theme_publishes_only_the_committed_record_and_managed_app_settings() {
     let root = tempfile::tempdir().unwrap();
     let store = store(&root);

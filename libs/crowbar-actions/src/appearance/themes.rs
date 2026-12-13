@@ -165,7 +165,6 @@ impl PreparedTheme {
         Self::prepare(
             &store,
             expected,
-            active,
             theme,
             background,
             id.is_none() && background.is_none(),
@@ -175,31 +174,26 @@ impl PreparedTheme {
     fn prepare(
         store: &ThemeStore,
         expected: AppearanceRevision,
-        active: ActiveTheme,
         theme: Theme,
         background: Option<&str>,
         cycle: bool,
     ) -> Result<Self, AppearanceError> {
-        let current = active
-            .background
-            .filter(|bg| theme.id == active.theme_id && theme.backgrounds.contains(bg));
+        let current = expected.choice().background_for(&theme);
         let selected = if !cycle {
             background
-                .map(str::to_owned)
                 .or(current)
-                .or_else(|| theme.backgrounds.first().cloned())
+                .or_else(|| theme.backgrounds.first().map(String::as_str))
         } else {
             if theme.backgrounds.is_empty() {
                 return Err(ActionError::invalid_input("This theme has no backgrounds.").into());
             }
             let next = current
-                .as_ref()
                 .and_then(|bg| theme.backgrounds.iter().position(|b| b == bg))
                 .map_or(0, |i| (i + 1) % theme.backgrounds.len());
-            Some(theme.backgrounds[next].clone())
+            Some(theme.backgrounds[next].as_str())
         };
         let background = selected
-            .map(|name| Background::stage(store, &theme, name))
+            .map(|name| Background::stage(store, &theme, name.to_owned()))
             .transpose()?;
         Ok(Self {
             expected,

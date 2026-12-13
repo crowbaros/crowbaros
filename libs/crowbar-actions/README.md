@@ -763,8 +763,9 @@ an integer, pass it to `crowbar theme list --offset NUMBER`. For example,
 an offset of 128 in JSON is `{"offset":128}`. A null offset in the answer
 ends the list.
 
-`theme apply ID [BACKGROUND]` keeps the current background for the same
-theme when possible and otherwise uses its first. A theme with no
+`theme apply ID [BACKGROUND]` keeps a listed background when the saved
+design matches the ID, origin, name, tone and underlying colors. Otherwise
+it uses the first background unless the command names one. A theme with no
 backgrounds clears the separate picture. `wallpaper set BACKGROUND`
 accepts `{"background":"short-day.webp"}` for the installed Nord family.
 `wallpaper next` wraps from the last background to the first. Both

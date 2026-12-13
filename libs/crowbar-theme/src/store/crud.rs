@@ -70,19 +70,10 @@ impl ThemeStore {
         let prev_active = prior.active(self);
         let studio_enabled = studio.unwrap_or(prev_active.studio);
 
-        let selected_bg: Option<String> = match background {
-            Some(bg) => Some(bg.to_string()),
-            None => {
-                if prev_active.theme_id == theme.id
-                    && let Some(curr_bg) = prev_active.background.as_ref()
-                    && theme.backgrounds.iter().any(|b| b == curr_bg)
-                {
-                    Some(curr_bg.clone())
-                } else {
-                    theme.backgrounds.first().cloned()
-                }
-            }
-        };
+        let selected_bg = background
+            .or_else(|| prior.background_for(&theme))
+            .or_else(|| theme.backgrounds.first().map(String::as_str))
+            .map(str::to_owned);
 
         let background_path = selected_bg
             .as_deref()
