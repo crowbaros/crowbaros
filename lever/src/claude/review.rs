@@ -155,8 +155,9 @@ impl Review {
     fn check(&mut self, msg: &Value, transport: &mut ClaudeTransport) -> Result<(), &'static str> {
         if !msg["parent_tool_use_id"].is_null()
             || msg["type"] == "system"
-                && (msg["subtype"] == "task_started"
-                    || msg["subtype"] == "commands_changed"
+                && (msg["subtype"]
+                    .as_str()
+                    .is_some_and(|s| s.starts_with("task_") || s == "commands_changed")
                     || msg.get("permissionMode").is_some_and(|mode| mode != "dontAsk"))
         {
             return Err("Claude Code changed access or started a helper during the review.");
@@ -172,6 +173,15 @@ impl Review {
         }
         if matches!(self.step, Step::Ready) {
             return Ok(());
+        }
+        if msg["type"] == "stream_event"
+            || msg["type"] == "assistant" && !(matches!(self.step, Step::Result)
+                && msg["message"]["model"] == "<synthetic>"
+                && msg["message"]["content"].as_array().is_some_and(|parts| {
+                    matches!(parts.as_slice(), [part] if part["type"] == "text" && part["text"].is_string())
+                }))
+        {
+            return Err("Claude Code produced unexpected output during the local tool check.");
         }
         if msg["type"] == "result" {
             if !matches!(self.step, Step::Result)

@@ -154,6 +154,8 @@ struct Script {
     #[serde(default)]
     review_check_turns: u64,
     #[serde(default)]
+    review_check_message: Option<Value>,
+    #[serde(default)]
     review_controls: HashMap<String, Value>,
     #[serde(default)]
     init_error: Option<String>,
@@ -1427,6 +1429,8 @@ fn main() -> ExitCode {
                     );
                     emit(&out, &init);
                     if prompt == "/cost" {
+                        let local = json!({"type":"assistant","message":{"model":"<synthetic>","content":[{"type":"text","text":"/cost isn't available in this environment."}]}});
+                        emit(&out, guard.script.review_check_message.as_ref().unwrap_or(&local));
                         emit(
                             &out,
                             &json!({"type":"result","subtype":"success","is_error":false,"session_id":session_id,"num_turns":guard.script.review_check_turns}),
