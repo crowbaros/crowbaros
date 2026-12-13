@@ -3,6 +3,9 @@
 //! and optional `gpui-component` theme synchronization.
 
 mod trials;
+mod wallpaper;
+
+pub use wallpaper::{wallpaper_label, watch_user_wallpaper};
 
 pub use crowbar_theme::ThemeSubscription as ThemeWatcher;
 use crowbar_theme::{ActiveTheme, Theme, ThemeColors, ThemeStore, contrast_ratio, store::WatchHandle};
@@ -106,6 +109,7 @@ pub fn load_user_active_theme() -> ActiveTheme {
 
 struct UserTheme {
     active: ActiveTheme,
+    wallpapers: async_channel::Receiver<Option<crowbar_theme::wallpaper::Status>>,
     _watch: Option<WatchHandle>,
     _trials: Option<std::os::unix::net::UnixStream>,
 }
@@ -125,12 +129,17 @@ impl UserTheme {
         socket: Option<std::path::PathBuf>,
     ) -> (Self, async_channel::Receiver<ActiveTheme>) {
         let (tx, rx) = async_channel::bounded(1);
+        let (changes, wallpapers) = async_channel::bounded(1);
         let (active, watch, trials) = match watcher {
             Ok(watcher) => {
                 let initial = watcher.current();
+                let _ = changes.force_send(watcher.wallpaper_status());
                 let shared = trials::Shared::new(watcher.revision(), initial.clone(), tx);
                 let trials = socket.and_then(|path| shared.clone().follow(watcher.store().clone(), path).ok());
-                let watch = watcher.spawn_with_revision(move |(revision, active)| shared.saved(revision, active));
+                let watch = watcher.spawn_with_wallpaper(move |(status, active)| {
+                    let _ = changes.force_send(status);
+                    shared.saved(status.map(|saved| saved.revision), active)
+                });
                 (initial, watch.map_err(|error| error.to_string()), trials)
             }
             Err(error) => (load_user_active_theme(), Err(error), None),
@@ -141,6 +150,7 @@ impl UserTheme {
         (
             Self {
                 active,
+                wallpapers,
                 _watch: watch.ok(),
                 _trials: trials,
             },
@@ -152,6 +162,7 @@ impl UserTheme {
         if let Ok(active) = rx.try_recv() {
             self.active = active;
         }
+        wallpaper::install(self.wallpapers.clone(), cx);
         cx.set_global(self);
         cx.spawn(async move |cx| {
             while let Ok(active) = rx.recv().await {
@@ -184,16 +195,20 @@ where
     watch_user_theme(cx, on_change);
 }
 
+fn ensure_theme(cx: &mut gpui::App) {
+    if !cx.has_global::<UserTheme>() {
+        let (theme, changes) = UserTheme::prepare(ThemeWatcher::for_user());
+        theme.install(changes, cx);
+    }
+}
+
 /// Return the subscribed snapshot and deliver later changes to the entity.
 pub fn watch_user_theme<T, F>(cx: &mut gpui::Context<T>, mut on_change: F) -> ActiveTheme
 where
     T: 'static,
     F: FnMut(&mut T, ActiveTheme, &mut gpui::Context<T>) + 'static,
 {
-    if !cx.has_global::<UserTheme>() {
-        let (theme, changes) = UserTheme::prepare(ThemeWatcher::for_user());
-        theme.install(changes, cx);
-    }
+    ensure_theme(cx);
     let subscription = cx.observe_global::<UserTheme>(move |entity, cx| {
         on_change(entity, cx.global::<UserTheme>().active.clone(), cx);
     });
@@ -472,6 +487,7 @@ mod tests {
         let (tx, rx) = async_channel::bounded(1);
         let initial = UserTheme {
             active: ActiveTheme::fallback(),
+            wallpapers: async_channel::bounded(1).1,
             _watch: None,
             _trials: None,
         };

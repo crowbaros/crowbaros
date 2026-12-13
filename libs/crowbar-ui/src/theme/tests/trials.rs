@@ -155,3 +155,113 @@ fn an_unreadable_reference_keeps_the_verified_studio_palette_during_a_trial_and_
     event(&mut stream, 4, None);
     assert_eq!(next(&rx), fx.store.load_active());
 }
+
+#[test]
+fn wallpaper_changes_reach_the_same_subscription_under_a_trial_and_a_studio_mask() {
+    use crowbar_theme::{
+        store::WallpaperEdit,
+        wallpaper::{Origin, Status},
+    };
+
+    let fx = TempStore::new("live-wallpaper");
+    fx.store.apply_theme("warm-paper", None, Some(true)).unwrap();
+    let path = fx.root.join("launcher");
+    let listener = UnixListener::bind(&path).unwrap();
+    let (theme, rx) = UserTheme::prepare_with_socket(Ok(ThemeWatcher::new(fx.store.clone()).unwrap()), Some(path));
+    let mut stream = connect(&listener);
+    event(&mut stream, 1, Some(make_active(builtin::nullkeel_light(), false)));
+    assert!(next(&rx).studio);
+    let wallpaper = || {
+        let end = Instant::now() + TIMEOUT;
+        loop {
+            if let Ok(status) = theme.wallpapers.try_recv() {
+                return status;
+            }
+            assert!(Instant::now() < end, "missing wallpaper source");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    assert_eq!(
+        wallpaper(),
+        Some(Status {
+            revision: 1,
+            origin: None
+        })
+    );
+    for (i, origin) in [Some(Origin::Personal), Some(Origin::Ambiguous), None]
+        .into_iter()
+        .enumerate()
+    {
+        let bytes = origin.map(|value| value.encode(1, 1, [67; 16], &[29; 4]).unwrap());
+        let edit = bytes.as_deref().map_or(WallpaperEdit::Restore, WallpaperEdit::Replace);
+        let mut lock = fx.store.lock_appearance().unwrap();
+        lock.commit(&lock.current().preferences(), None, edit).unwrap();
+        let saved = wallpaper().unwrap();
+        assert_eq!(
+            saved,
+            Status {
+                revision: i as u64 + 2,
+                origin
+            }
+        );
+        assert_eq!(saved.pinned(), origin.is_some());
+        assert!(rx.try_recv().is_err());
+    }
+    fs::write(fx.store.active_path(), b"damaged").unwrap();
+    assert!(wallpaper().is_none());
+    assert!(rx.try_recv().is_err());
+}
+
+#[gpui::test]
+fn open_views_agree_on_the_saved_source_without_redrawing_the_palette(cx: &mut gpui::TestAppContext) {
+    use crowbar_theme::wallpaper::{Origin, Status};
+    use gpui::AppContext;
+
+    let (send, updates) = async_channel::bounded(1);
+    let (_palette, changes) = async_channel::bounded(1);
+    let initial = UserTheme {
+        active: ActiveTheme::fallback(),
+        wallpapers: updates,
+        _watch: None,
+        _trials: None,
+    };
+    let initial_source = Some(Status {
+        revision: 0,
+        origin: None,
+    });
+    send.force_send(initial_source).unwrap();
+    cx.update(|cx| initial.install(changes, cx));
+    let view = |cx: &mut gpui::Context<Vec<&'static str>>| {
+        let _ = watch_user_palette(cx, |_, _, _| panic!("unexpected palette change"));
+        let first = watch_user_wallpaper(cx, |labels, source, _| labels.push(wallpaper_label(source)));
+        vec![wallpaper_label(first)]
+    };
+    let a = cx.new(view);
+    let b = cx.new(view);
+    for (revision, source) in [Some(Origin::Bundled), Some(Origin::Personal), Some(Origin::Ambiguous)]
+        .into_iter()
+        .enumerate()
+    {
+        send.force_send(Some(Status {
+            revision: revision as u64 + 1,
+            origin: source,
+        }))
+        .unwrap();
+        cx.run_until_parked();
+    }
+    send.force_send(None).unwrap();
+    cx.run_until_parked();
+    cx.update(|cx| {
+        assert_eq!(a.read(cx), b.read(cx));
+        assert_eq!(
+            b.read(cx),
+            &[
+                "Built-in wallpaper",
+                "Theme wallpaper",
+                "Personal picture · Pinned",
+                "Unverified picture · Pinned",
+                "Wallpaper unavailable"
+            ]
+        );
+    });
+}

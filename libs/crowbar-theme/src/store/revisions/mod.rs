@@ -258,8 +258,15 @@ impl SavedAppearance {
 
     /// Personal and unidentified pixels stay pinned until an explicit wallpaper choice.
     pub fn wallpaper_pinned(&self) -> bool {
-        self.wallpaper_info()
-            .is_some_and(|info| info.origin != wallpaper::Origin::Bundled)
+        self.wallpaper_status().pinned()
+    }
+
+    /// Identify the saved source without exposing a personal path or picture.
+    pub fn wallpaper_status(&self) -> wallpaper::Status {
+        wallpaper::Status {
+            revision: self.revision(),
+            origin: self.wallpaper_info().map(|info| info.origin),
+        }
     }
 
     /// The palette applications display while the saved design may be masked by Studio Mode.
