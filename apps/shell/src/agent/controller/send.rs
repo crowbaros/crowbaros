@@ -480,7 +480,7 @@ impl AgentController {
         {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop {
                 thread,
-                turn: self.state.current_turn(),
+                turn: self.state.turn_to_stop(),
             }));
         }
     }
