@@ -196,9 +196,10 @@ impl AppearanceState {
                         return Some(i);
                     }
                     let words = format!(
-                        "{} {} {} {}",
+                        "{} {} {} {} {}",
                         theme.name,
                         theme.id,
+                        theme.variant_label(),
                         theme.appearance.label(),
                         origin(theme)
                     )
@@ -489,12 +490,13 @@ impl AppearancePage {
         let subtitle = if name != theme.name {
             format!("{origin} · {}", theme.id)
         } else {
-            format!("{origin} · {}", theme.appearance.label())
+            format!("{origin} · {}", theme.variant_label())
         };
         self.radio(Row::Theme, index, p, window, cx)
             .aria_label(format!("Theme: {name}"))
             .aria_description(format!(
-                "{origin} · {} · {} wallpapers",
+                "{origin} · {} · {} · {} wallpapers",
+                theme.variant_label(),
                 theme.id,
                 theme.backgrounds.len()
             ))

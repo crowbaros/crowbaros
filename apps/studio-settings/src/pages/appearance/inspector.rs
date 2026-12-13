@@ -81,23 +81,20 @@ fn picture_description(state: &AppearanceState) -> (&str, &'static str) {
     }
 }
 
+fn variant_label(state: &AppearanceState) -> &'static str {
+    if let Some(design) = state.chosen_design() {
+        return design.variant_label();
+    }
+    state.latest_revision().map_or_else(
+        || state.live_theme.fallback.theme.label(),
+        |saved| saved.choice().variant_label(),
+    )
+}
+
 fn variant(state: &AppearanceState) -> String {
     state.chosen_design().map_or_else(
-        || {
-            format!(
-                "{} · Saved design · {}",
-                state.live_theme.fallback.theme.label(),
-                state.live_theme.id
-            )
-        },
-        |theme| {
-            format!(
-                "{} · {} · {}",
-                theme.appearance.label(),
-                catalog::origin(theme),
-                theme.id
-            )
-        },
+        || format!("{} · Saved design · {}", variant_label(state), state.live_theme.id),
+        |theme| format!("{} · {} · {}", theme.variant_label(), catalog::origin(theme), theme.id),
     )
 }
 
@@ -291,10 +288,7 @@ impl AppearancePage {
         } else {
             format!("Active theme: {active}")
         };
-        let variant = state.chosen_design().map_or_else(
-            || state.live_theme.fallback.theme.label(),
-            |theme| theme.appearance.label(),
-        );
+        let variant = variant_label(state);
         let neutral = state.displayed().studio;
         let picture = self.pictures.desktop();
         let image = picture

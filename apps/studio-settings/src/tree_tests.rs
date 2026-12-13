@@ -811,6 +811,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn inspect_names_the_variant_even_when_studio_hides_its_colors(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let saved = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        click_control(cx, Role::Switch, "Studio Mode");
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("mocha dark");
+        keypress(cx, "enter");
+        focused_radio(cx, "Theme: Catppuccin Mocha");
+        cx.simulate_keystrokes("ctrl-i");
+        cx.run_until_parked();
+        let report = assert_window_tree(cx);
+        assert!(
+            report
+                .find(Role::Status, "Variant: Mocha · Built-in · catppuccin-mocha")
+                .is_some()
+        );
+        assert!(
+            report
+                .find(Role::Status, "Desktop preview: Catppuccin Mocha · Neutral canvas")
+                .is_some()
+        );
+        assert_eq!(store.display_appearance().unwrap(), saved);
+    }
+
+    #[gpui::test]
     fn keyboard_opens_the_whole_catalog_and_saves_a_personal_second_background(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
