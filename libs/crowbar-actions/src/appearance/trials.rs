@@ -24,12 +24,6 @@ pub struct ConnectedTrial {
 }
 
 impl ConnectedTrial {
-    /// Stage a switcher preview on an authenticated launcher connection.
-    pub fn start_on(socket: UnixStream, args: &ThemePreviewArgs) -> Result<Self, ActionError> {
-        check_choice(&args.id, args.background.as_deref())?;
-        stage_on(socket, args, true, None)
-    }
-
     /// Connect a switcher preview to the catalog tile and saved appearance shown on screen.
     pub fn browse_on(socket: UnixStream, args: &ThemePreviewArgs, review: TrialReview) -> Result<Self, ActionError> {
         check_choice(&args.id, args.background.as_deref())?;

@@ -162,6 +162,22 @@ impl Desktop {
         watch
     }
 
+    fn browse(&self, file: &str) -> appearance::ConnectedTrial {
+        let store = self.home.store();
+        let design = store.get_theme("harbor").unwrap();
+        let review = crowbar_protocol::launcher::TrialReview {
+            base_revision: store.display_appearance().unwrap().revision(),
+            design: appearance::catalog_fingerprint(&design).unwrap(),
+            digest: Some(
+                appearance::preview_background(&self.paths(), &design, file)
+                    .unwrap()
+                    .digest,
+            ),
+            wallpaper_only: false,
+        };
+        appearance::ConnectedTrial::browse_on(self.shell_socket(), &selection(Some(file)), review).unwrap()
+    }
+
     fn snapshot(&self) -> Value {
         next(&mut self.shell(Request::Appearance {}))
     }
@@ -420,10 +436,9 @@ fn switcher_arrows_replace_a_connected_preview_and_only_enter_can_commit_it_once
     let _watch = d.watch();
     let mut native = d.person(PersonRequest::WatchThemeTrial {});
     assert!(next(&mut native)["active"].is_null());
-    let show = |file| appearance::ConnectedTrial::start_on(d.shell_socket(), &selection(Some(file))).unwrap();
-    let east = show("east.png");
+    let east = d.browse("east.png");
     assert_eq!(next(&mut native)["active"]["background"], "east.png");
-    let west = show("west.png");
+    let west = d.browse("west.png");
     assert_eq!(next(&mut native)["active"]["background"], "west.png");
     assert!(east.info().sequence < west.info().sequence);
     assert!(east.apply_on(d.shell_socket()).is_err());
@@ -437,7 +452,7 @@ fn switcher_arrows_replace_a_connected_preview_and_only_enter_can_commit_it_once
     assert!(next(&mut native)["active"].is_null());
     assert!(west.apply_on(d.shell_socket()).is_err());
     assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
-    let dismissed = show("east.png");
+    let dismissed = d.browse("east.png");
     assert_eq!(next(&mut native)["active"]["background"], "east.png");
     let latest = appearance::set(
         &d.paths(),
@@ -460,7 +475,7 @@ fn switcher_arrows_replace_a_connected_preview_and_only_enter_can_commit_it_once
 fn customize_hands_the_exact_picture_to_settings_without_publishing_or_flashing_the_saved_theme() {
     let d = Desktop::new();
     let _watch = d.watch();
-    let original = appearance::ConnectedTrial::start_on(d.shell_socket(), &selection(Some("west.png"))).unwrap();
+    let original = d.browse("west.png");
     let shown = d.snapshot();
     let id = &original.info().trial_id;
     let launch = &d.shell.writes.trials;
