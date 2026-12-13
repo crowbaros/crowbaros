@@ -52,6 +52,29 @@ Two renders with Python 3.14.10, NumPy 2.5.5, Pillow 12.3.0 and libwebp 1.6.0
 at quality 89 and method 6 matched byte for byte. Other versions may
 produce different bytes.
 
+## Native rendering
+
+The optional [procedural feature](../../README.md#procedural-wallpaper)
+draws all five studies at the display's physical size. Dark and Daylight
+both use the family ID `dusk` and an exact filename from the table.
+The installed WebPs remain available as fallbacks.
+
+The [Rust painters](../../src/procedural/dusk/) use the seeds above to
+place buildings, lamps, trees and raindrops across the full 16:9 scene.
+They draw a centered cover crop and sample grain at each output pixel.
+The cable cars, rooftop, swifts and viaduct are drawn at twice the output
+resolution in narrow bands and filtered with Lanczos. Rain Delay samples
+lights beyond the crop when a drop bends a ray that far. Above the
+authoring resolution, its trails curve along each physical row.
+
+Blur and river reflections sample up to the visible edges. Cloud density
+keeps 12 fractional bits and Rain Delay's colors keep seven until the
+focus blend. Rounding, edge sampling and WebP compression can change
+individual pixels.
+
+Run `cargo test --locked -p crowbar-theme --features procedural --test procedural_dusk`
+to check the filenames, landmarks, crops, size limits and cancellation.
+
 ## Review
 
 Both variants resolved in an empty catalog without warnings or export
