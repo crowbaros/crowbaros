@@ -5,7 +5,7 @@ use std::path::Path;
 
 /// The version of the schema this Lever writes. A database whose stored
 /// version is newer was written by a newer Lever and is not opened.
-pub(super) const SCHEMA_VERSION: u32 = 15;
+pub(super) const SCHEMA_VERSION: u32 = 16;
 
 fn stored_text(conn: &Connection) -> Option<String> {
     conn.query_row("SELECT value FROM meta WHERE key = 'schema_version'", [], |r| {
@@ -405,6 +405,7 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
          );
          CREATE INDEX IF NOT EXISTS active_tasks ON tasks(group_id) WHERE ended_at IS NULL;"
     ).map_err(|e| format!("could not open task history: {e}"))?;
+    ensure_column(&migration, "tasks", "stop_requested", "INTEGER NOT NULL DEFAULT 0")?;
     migration
         .execute(
             "INSERT OR REPLACE INTO meta (key, value) VALUES ('schema_version', ?1)",
@@ -441,6 +442,11 @@ pub(super) fn initialize(conn: &Connection, path: &Path, now: i64) -> Result<(),
 pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     let failed = |e| format!("could not recover tasks: {e}");
     let tx = conn.unchecked_transaction().map_err(failed)?;
+    tx.execute(
+        "UPDATE tasks SET state='stopped',ended_at=?1 WHERE ended_at IS NULL AND stop_requested=1",
+        [now],
+    )
+    .map_err(failed)?;
     tx.execute(
         "WITH pending AS (
              SELECT thread_id,turn_number FROM subagents WHERE state='working'

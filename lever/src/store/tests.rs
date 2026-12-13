@@ -2596,7 +2596,7 @@ fn a_populated_v14_record_gains_task_history_and_reopens_twice() {
         .conn
         .query_row("SELECT value FROM meta WHERE key='schema_version'", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(version, "15");
+    assert_eq!(version, schema::SCHEMA_VERSION.to_string());
     assert_eq!(store.task_parent("parent").unwrap(), None);
     assert!(store.task_history("parent", None).unwrap().tasks.is_empty());
     store
