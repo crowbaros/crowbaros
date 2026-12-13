@@ -120,3 +120,32 @@ fn hillside_local_suspends_two_lit_cars_above_a_wooded_valley() {
     let valley = &pixels.as_chunks::<4>().0[640 * 260..640 * 285];
     assert!(valley.iter().filter(|p| p[0] > 135 && p[0] > p[2]).count() > 25);
 }
+
+#[test]
+fn rain_delay_refracts_the_rose_and_lilac_streetlights_in_separate_drops() {
+    let pixels = study(
+        "rain-delay.webp",
+        &[
+            (64, 44, [29, 29, 57]),
+            (135, 292, [101, 66, 97]),
+            (383, 127, [128, 106, 173]),
+            (510, 330, [90, 79, 114]),
+            (592, 346, [33, 34, 62]),
+        ],
+    );
+    for (x, y, channel) in [(91, 153, 0), (170, 213, 0), (517, 133, 2)] {
+        let mut low = 255;
+        let mut high = 0;
+        for row in y - 5..=y + 5 {
+            for col in x - 5..=x + 5 {
+                let value = pixels[(640 * row + col) * 4 + channel];
+                low = low.min(value);
+                high = high.max(value);
+            }
+        }
+        assert!(
+            low < 75 && high > 185,
+            "missing refraction at ({x}, {y}), range {low}..{high}"
+        );
+    }
+}

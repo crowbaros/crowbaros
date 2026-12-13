@@ -5,6 +5,7 @@ mod district;
 mod drawing;
 mod hillside_local;
 mod lilac_exchange;
+mod rain_delay;
 mod ridge;
 mod river;
 mod rooftop_choir;
@@ -28,6 +29,7 @@ pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
         "lilac-exchange.webp" => Some(lilac_exchange::paint),
         "hillside-local.webp" => Some(hillside_local::paint),
+        "rain-delay.webp" => Some(rain_delay::paint),
         "rooftop-choir.webp" => Some(rooftop_choir::paint),
         "clear-channel.webp" => Some(clear_channel::paint),
         _ => None,
