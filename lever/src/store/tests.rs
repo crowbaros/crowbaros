@@ -2702,7 +2702,8 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
         "INSERT INTO subagents (id,thread_id,turn_number,harness_session_id,title,state,created_at,seq)
            VALUES ('helper','worker',1,'session','Check','working',12,1);
          INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
-           VALUES ('ask','question',1,'command','Check','[]','waiting',1);
+           VALUES ('ask','question',1,'command','Check','[]','waiting',1),
+                  ('later','done',2,'command','Check','[]','waiting',2);
          INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,return_turn,created_at) VALUES
            ('first','parent',1,'a','hash','collecting',NULL,10),
            ('second','parent',1,'b','hash','manual',NULL,10),
@@ -2722,7 +2723,20 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
            ('refusal','fifth',0,'one','example','/tmp','read-only','refused',10,11,NULL,NULL);
          DELETE FROM threads WHERE id='removed';"
     ).unwrap();
+    store.conn.execute_batch(
+        "CREATE TRIGGER refuse_hold BEFORE UPDATE OF delivery ON task_groups BEGIN SELECT RAISE(ABORT,'full'); END;"
+    ).unwrap();
     store.close().unwrap();
+    assert!(Store::open(&path, 25).is_err());
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let pending: i64 = db
+        .query_row("SELECT count(*) FROM tasks WHERE ended_at IS NULL", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert_eq!(pending, 8);
+    db.execute_batch("DROP TRIGGER refuse_hold").unwrap();
+    drop(db);
     for now in [30, 40] {
         let store = Store::open(&path, now).unwrap();
         let history = store.task_history("parent", None).unwrap();

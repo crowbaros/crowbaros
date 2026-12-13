@@ -16078,3 +16078,25 @@ fn task_completion_waits_for_a_request_and_its_saved_answer() {
     assert_eq!(events, [saved]);
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn task_recovery_preserves_an_unanswered_request_when_shutdown_cannot_save_the_outcome() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, thread) = assigned_turn(&dir);
+    finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+    db.execute(
+        "INSERT INTO requests (id,thread_id,turn_number,kind,title,answers,state,seq)
+           VALUES ('ask',?1,1,'command','Check','[]','waiting',1)",
+        [&thread],
+    )
+    .unwrap();
+    db.execute_batch("CREATE TRIGGER refuse_outcome BEFORE UPDATE ON tasks BEGIN SELECT RAISE(ABORT,'full'); END;")
+        .unwrap();
+    svc.shutdown(&mut log).unwrap();
+    db.execute_batch("DROP TRIGGER refuse_outcome").unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "interrupted");
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert_eq!(handle.spawns(), 0);
+    svc.shutdown(&mut log).unwrap();
+}
