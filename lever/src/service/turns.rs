@@ -989,6 +989,7 @@ impl Service {
     /// outliving subagents/requests/steers before detaching a pre-move session.
     pub(super) fn session_change_pending(&self, thread_id: &str) -> bool {
         self.turns.deleting(thread_id)
+            || self.recorded().task_pending(thread_id)
             || self.catalog.has_pending_set_model(thread_id)
             || self.catalog.has_mode_in_flight(thread_id)
             || self.discovery.is_loading_history(thread_id)

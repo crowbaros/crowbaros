@@ -142,6 +142,44 @@ impl Store {
             .map_err(|e| format!("could not read the task's parent: {e}"))
     }
 
+    pub(crate) fn is_assigned_turn(&self, thread: &str, turn: u64) -> Result<bool, String> {
+        self.conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM tasks WHERE child_thread=?1 AND child_turn=?2 AND ended_at IS NULL)",
+                params![thread, turn as i64],
+                |r| r.get(0),
+            )
+            .map_err(|e| format!("could not check the turn's task: {e}"))
+    }
+
+    pub(crate) fn finish_task(
+        &self,
+        thread: &str,
+        turn: u64,
+        now: i64,
+    ) -> Result<Option<(String, TaskSummary)>, String> {
+        self.all_or_none("save the task outcome", || {
+            let count = self
+                .conn
+                .execute(
+                    "UPDATE tasks AS t SET state=c.state,ended_at=?3
+                 FROM turns c
+                 WHERE t.child_thread=?1 AND t.child_turn=?2 AND t.ended_at IS NULL
+                   AND c.thread_id=t.child_thread AND c.turn_number=t.child_turn
+                   AND c.state IN ('done','failed','stopped','interrupted') AND c.ended_at IS NOT NULL",
+                    params![thread, turn as i64, now],
+                )
+                .map_err(|e| format!("could not finish the task: {e}"))?;
+            if count == 0 {
+                if self.is_assigned_turn(thread, turn)? {
+                    return Err("The assigned turn has no saved ending.".into());
+                }
+                return Ok(None);
+            }
+            self.task_for_child(thread)
+        })
+    }
+
     pub(crate) fn task_for_child(&self, thread: &str) -> Result<Option<(String, TaskSummary)>, String> {
         self.conn
             .query_row(

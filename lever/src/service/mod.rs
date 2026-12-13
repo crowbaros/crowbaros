@@ -447,7 +447,10 @@ impl Service {
             })
             || self.catalog.has_active_work_for(key)
             || self.discovery.has_active_work_for(key)
-            || self.harnesses.harness(key).is_some_and(Harness::probing_models)
+            || self
+                .harnesses
+                .harness(key)
+                .is_some_and(|h| h.probing_models() || h.has_pending_events())
     }
 
     /// Starts the idle clock of each harness nothing needs, and stops it for
@@ -552,6 +555,17 @@ impl Service {
     /// What writes a thread's record.
     fn record(&mut self) -> Recorder<'_> {
         Recorder::new(&self.store, &mut self.journal, &mut self.turns)
+    }
+
+    fn finish_tasks(&mut self, log: &mut Log) -> Vec<wire::Broadcast> {
+        Recorder::new(&self.store, &mut self.journal, &mut self.turns).finish_tasks(
+            |thread| {
+                self.harnesses
+                    .harness(&HarnessKey::Thread(thread.to_owned()))
+                    .is_some_and(Harness::has_pending_events)
+            },
+            log,
+        )
     }
 
     /// Configures per-thread control group management (called by `crowbar-lever`
@@ -948,10 +962,11 @@ impl Service {
     fn close_record(mut self, log: &mut Log) -> Result<(), String> {
         // Flush pending endings before marking remaining working/waiting state closed so shutdown leaves SQLite consistent.
         self.record().save_endings();
-        if let Err(err) = self.store.interrupt_all_working(unix_now()) {
-            store_failed(log, &err);
-        }
-        if let Err(err) = self.store.withdraw_all_waiting() {
+        if let Err(err) = self
+            .store
+            .interrupt_all_working(unix_now())
+            .and_then(|_| self.store.withdraw_all_waiting())
+        {
             store_failed(log, &err);
         }
         self.record().save_endings();

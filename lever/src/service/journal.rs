@@ -6,6 +6,7 @@
 use super::wire::unix_now;
 use crate::store::{Store, SubagentRecord, ThreadRecord, ThreadSummary};
 use crowbar_protocol::lever::{RequestState, SubagentState, ThreadState, TurnState};
+use std::collections::BTreeMap;
 use std::time::Duration;
 
 /// How long Lever waits before it tries again to save how a turn ended.
@@ -43,14 +44,35 @@ pub(super) struct WriteBehindJournal {
     unsaved_subagent_endings: Vec<SubagentEnding>,
     /// Ends of requests the database did not take, tried again on each wake.
     unsaved_request_ends: Vec<RequestEnd>,
+    task_endings: BTreeMap<String, u64>,
+    retry_tasks: bool,
 }
 
 impl WriteBehindJournal {
     pub(super) fn retry_wait(&self) -> Option<Duration> {
         (!self.unsaved_endings.is_empty()
             || !self.unsaved_subagent_endings.is_empty()
-            || !self.unsaved_request_ends.is_empty())
-        .then_some(UNSAVED_RETRY)
+            || !self.unsaved_request_ends.is_empty()
+            || self.retry_tasks)
+            .then_some(UNSAVED_RETRY)
+    }
+
+    pub(super) fn task_pending(&self, thread: &str) -> bool {
+        self.task_endings.contains_key(thread)
+    }
+
+    pub(super) fn keep_task_ending(&mut self, thread: String, turn: u64, retry: bool) {
+        self.task_endings.entry(thread).or_insert(turn);
+        self.retry_tasks |= retry;
+    }
+
+    pub(super) fn take_task_endings(&mut self) -> BTreeMap<String, u64> {
+        self.retry_tasks = false;
+        std::mem::take(&mut self.task_endings)
+    }
+
+    pub(super) fn task_waits_for_writes(&self, thread: &str) -> bool {
+        self.has_unsaved_for_thread(thread) || self.unsaved_request_ends.iter().any(|e| e.thread_id == thread)
     }
 
     pub(super) fn has_unsaved_turn_ending(&self, thread_id: &str) -> bool {

@@ -107,6 +107,7 @@ struct Inner {
     listing_sessions: bool,
     fault: Option<&'static str>,
     events: VecDeque<HarnessEvent>,
+    buffered: HashMap<String, VecDeque<HarnessEvent>>,
     calls: Vec<RecordedCall>,
     thread_to_session: HashMap<String, String>,
     session_to_thread: HashMap<String, String>,
@@ -290,6 +291,16 @@ impl FakeHarnessHandle {
     pub(crate) fn push_events(&self, events: impl IntoIterator<Item = HarnessEvent>) {
         let mut g = self.inner.lock().unwrap();
         g.events.extend(events);
+    }
+
+    pub(crate) fn buffer_events(&self, thread: &str, events: impl IntoIterator<Item = HarnessEvent>) {
+        self.inner
+            .lock()
+            .unwrap()
+            .buffered
+            .entry(thread.into())
+            .or_default()
+            .extend(events);
     }
 
     pub(crate) fn take_calls(&self) -> Vec<RecordedCall> {
@@ -478,6 +489,18 @@ impl Harness for FakeHarness {
         true
     }
 
+    fn has_pending_events(&self) -> bool {
+        self.owner.as_deref().is_some_and(|id| {
+            self.handle
+                .inner
+                .lock()
+                .unwrap()
+                .buffered
+                .get(id)
+                .is_some_and(|q| !q.is_empty())
+        })
+    }
+
     fn on_readable(&mut self) -> Vec<HarnessEvent> {
         let mut taken = Vec::new();
         {
@@ -485,6 +508,9 @@ impl Harness for FakeHarness {
             self.deferred = self.owner.as_deref().is_some_and(|id| g.deferred_reads.remove(id));
             if self.deferred {
                 return taken;
+            }
+            if let Some(event) = self.owner.as_deref().and_then(|id| g.buffered.get_mut(id)?.pop_front()) {
+                g.events.push_back(event);
             }
             let mut kept = VecDeque::new();
             while let Some(ev) = g.events.pop_front() {
