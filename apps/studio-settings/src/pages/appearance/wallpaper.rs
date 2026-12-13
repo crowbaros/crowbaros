@@ -1,8 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{
-    AppearancePage, AppearanceState, Palette, SaveOutcome, SavedAppearance, Settings, SettingsPage, tab_focus,
-};
+use super::{AppearanceState, Palette, SavedAppearance, Settings, SettingsPage, tab_focus};
 use crate::pages::common::{PageAction, page_action_button};
 use crowbar_actions::appearance;
 use crowbar_theme::wallpaper::Status;
@@ -41,101 +39,12 @@ impl Controls {
     pub(super) fn focused(&self, window: &Window) -> bool {
         self.pin.is_focused(window) || self.follow.is_focused(window)
     }
-}
-
-impl AppearanceState {
-    pub(super) fn wallpaper_status(&self) -> Option<Status> {
-        if self.load_error {
-            return None;
-        }
-        Some(self.latest_revision()?.choice().wallpaper_status())
+    pub(super) fn focus(&self, window: &mut Window, cx: &mut Context<Settings>) {
+        window.focus(&self.pin, cx);
     }
 
-    fn can_change_picture(&self) -> bool {
-        !self.in_flight() && !self.has_unsaved_edits() && self.wallpaper_status().is_some()
-    }
-
-    fn finish_picture(&mut self, result: Option<Result<SavedAppearance, String>>) -> bool {
-        if result.as_ref().is_none_or(Result::is_err)
-            && let Some(current) = self.external.take()
-        {
-            self.adopt(current);
-        }
-        if let Some(result) = result {
-            return self.finish_save(result) == SaveOutcome::Refresh;
-        }
-        self.busy = false;
-        self.status.clear();
-        false
-    }
-}
-
-impl AppearancePage {
-    pub(crate) fn change_picture(&mut self, follow: bool, window: &mut Window, cx: &mut Context<Settings>) {
-        if !self.state.can_change_picture() {
-            if !self.state.in_flight() && self.state.has_unsaved_edits() {
-                self.state.status = "Save or undo your draft before changing the pinned picture.".into();
-                cx.notify();
-            }
-            return;
-        }
-        let Some(shown) = self
-            .state
-            .wallpaper_status()
-            .filter(|status| !follow || status.pinned())
-        else {
-            return;
-        };
-        let paths = self.state.paths.clone();
-        self.state.busy = true;
-        self.state.status = if follow {
-            "Following theme wallpaper…"
-        } else {
-            "Choose a picture to pin."
-        }
-        .into();
-        window.focus(&self.wallpaper.pin, cx);
-        self.scroll.scroll_to_item(2);
-        cx.notify();
-        let selection = (!follow).then(|| {
-            cx.prompt_for_paths(PathPromptOptions {
-                files: true,
-                directories: false,
-                multiple: false,
-                prompt: Some("Pin as wallpaper".into()),
-            })
-        });
-        cx.spawn(async move |this, cx| {
-            let choice = match selection {
-                None => Ok(Some(Choice::Follow)),
-                Some(picker) => match picker.await {
-                    Ok(Ok(Some(mut files))) if files.len() == 1 => Ok(files.pop().map(Choice::Pin)),
-                    Ok(Ok(None)) => Ok(None),
-                    _ => Err("Could not choose a picture. Try Files or Viewer.".to_owned()),
-                },
-            };
-            let result = match choice {
-                Ok(Some(choice)) => Some(
-                    cx.background_executor()
-                        .spawn(async move { choice.save(&paths, shown) })
-                        .await,
-                ),
-                Ok(None) => None,
-                Err(e) => Some(Err(e)),
-            };
-            let _ = this.update(cx, |this, cx| {
-                let page = &mut this.pages.appearance;
-                if page.state.finish_picture(result) {
-                    page.refresh(cx);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
-    }
-
-    pub(super) fn picture_controls(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
-        let source = crowbar_ui::wallpaper_label(self.state.wallpaper_status());
+    pub(super) fn render(&self, state: &AppearanceState, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+        let source = crowbar_ui::wallpaper_label(state.wallpaper_status());
         let button = |id: &'static str, label: &'static str, focus, follow| {
             page_action_button(
                 PageAction {
@@ -144,7 +53,7 @@ impl AppearancePage {
                     label: label.into(),
                     p,
                     primary: false,
-                    enabled: self.state.can_change_picture(),
+                    enabled: state.can_change_picture(),
                 },
                 window,
                 cx,
@@ -171,19 +80,52 @@ impl AppearancePage {
                     .child(source),
             )
             .child(
-                button("pin-wallpaper", "Pin a picture…", &self.wallpaper.pin, false)
+                button("pin-wallpaper", "Pin a picture…", &self.pin, false)
                     .aria_description("Pin a personal picture immediately across themes. Ctrl Shift W"),
             )
-            .when(self.state.photo_lock(), |d| {
+            .when(state.photo_lock(), |d| {
                 d.child(
-                    button(
-                        "follow-wallpaper",
-                        "Follow theme wallpaper",
-                        &self.wallpaper.follow,
-                        true,
-                    )
-                    .aria_description("Release the pin and restore the saved theme background. Ctrl Alt W"),
+                    button("follow-wallpaper", "Follow theme wallpaper", &self.follow, true)
+                        .aria_description("Release the pin and restore the saved theme background. Ctrl Alt W"),
                 )
             })
     }
+}
+
+pub(super) fn save(paths: appearance::AppearancePaths, shown: Status, follow: bool, cx: &mut Context<Settings>) {
+    let selection = (!follow).then(|| {
+        cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some("Pin as wallpaper".into()),
+        })
+    });
+    cx.spawn(async move |this, cx| {
+        let choice = match selection {
+            None => Ok(Some(Choice::Follow)),
+            Some(picker) => match picker.await {
+                Ok(Ok(Some(mut files))) if files.len() == 1 => Ok(files.pop().map(Choice::Pin)),
+                Ok(Ok(None)) => Ok(None),
+                _ => Err("Could not choose a picture. Try Files or Viewer.".to_owned()),
+            },
+        };
+        let result = match choice {
+            Ok(Some(choice)) => Some(
+                cx.background_executor()
+                    .spawn(async move { choice.save(&paths, shown) })
+                    .await,
+            ),
+            Ok(None) => None,
+            Err(e) => Some(Err(e)),
+        };
+        let _ = this.update(cx, |this, cx| {
+            let page = &mut this.pages.appearance;
+            if page.state.finish_picture(result) {
+                page.refresh(cx);
+            }
+            cx.notify();
+        });
+    })
+    .detach();
 }

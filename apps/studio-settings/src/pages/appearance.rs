@@ -358,6 +358,31 @@ impl AppearanceState {
         })
     }
 
+    fn wallpaper_status(&self) -> Option<crowbar_theme::wallpaper::Status> {
+        if self.load_error {
+            return None;
+        }
+        Some(self.latest_revision()?.choice().wallpaper_status())
+    }
+
+    fn can_change_picture(&self) -> bool {
+        !self.in_flight() && !self.has_unsaved_edits() && self.wallpaper_status().is_some()
+    }
+
+    fn finish_picture(&mut self, result: Option<Result<SavedAppearance, String>>) -> bool {
+        if result.as_ref().is_none_or(Result::is_err)
+            && let Some(current) = self.external.take()
+        {
+            self.adopt(current);
+        }
+        if let Some(result) = result {
+            return self.finish_save(result) == SaveOutcome::Refresh;
+        }
+        self.busy = false;
+        self.status.clear();
+        false
+    }
+
     fn finish_save(&mut self, result: Result<SavedAppearance, String>) -> SaveOutcome {
         self.busy = false;
         match result {
@@ -554,6 +579,35 @@ impl AppearancePage {
             studio_handle: tab_focus(cx),
             reduced_motion_handle: tab_focus(cx),
         }
+    }
+
+    pub(crate) fn change_picture(&mut self, follow: bool, window: &mut Window, cx: &mut Context<Settings>) {
+        if !self.state.can_change_picture() {
+            if !self.state.in_flight() && self.state.has_unsaved_edits() {
+                self.state.status = "Save or undo your draft before changing the pinned picture.".into();
+                cx.notify();
+            }
+            return;
+        }
+        let Some(shown) = self
+            .state
+            .wallpaper_status()
+            .filter(|status| !follow || status.pinned())
+        else {
+            return;
+        };
+        let paths = self.state.paths.clone();
+        self.state.busy = true;
+        self.state.status = if follow {
+            "Following theme wallpaper…"
+        } else {
+            "Choose a picture to pin."
+        }
+        .into();
+        self.wallpaper.focus(window, cx);
+        self.scroll.scroll_to_item(2);
+        cx.notify();
+        wallpaper::save(paths, shown, follow, cx);
     }
 
     pub(crate) fn finish_open(&mut self, state: AppearanceState) {

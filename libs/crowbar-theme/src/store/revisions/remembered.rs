@@ -27,8 +27,8 @@ impl Design {
 impl SavedAppearance {
     /// The last background chosen for this design, if it still lists that file.
     pub fn background_for(&self, theme: &Theme) -> Option<&str> {
-        let name = if self.matches_theme(theme) {
-            self.background()?
+        let name = if self.design.matches_theme(theme) {
+            self.background.filename.as_deref()?
         } else {
             let key = Design {
                 theme_id: theme.id.clone(),
@@ -58,19 +58,19 @@ impl SavedAppearance {
 
     pub(super) fn remember_backgrounds(&mut self, previous: &Self) -> io::Result<()> {
         self.remembered.clone_from(&previous.remembered);
-        if self.same_design(previous) {
+        if self.design == previous.design {
             return Ok(());
         }
         let selected = self.design.key()?;
         self.remembered.retain(|item| item.design != selected);
-        if previous.revision() != 0
-            && let Some(filename) = previous.background()
+        if previous.revision != 0
+            && let Some(filename) = &previous.background.filename
         {
             self.remembered.insert(
                 0,
                 Background {
                     design: previous.design.key()?,
-                    filename: filename.to_owned(),
+                    filename: filename.clone(),
                 },
             );
             self.remembered.truncate(LIMIT);

@@ -96,6 +96,14 @@ fn valid_id(id: &str) -> bool {
 }
 
 impl Design {
+    fn matches_theme(&self, theme: &crate::Theme) -> bool {
+        self.personal_theme != theme.builtin
+            && self.theme_id == theme.id
+            && self.theme_name == theme.name
+            && self.appearance == theme.appearance
+            && self.colors == theme.colors
+    }
+
     fn validate(&self) -> io::Result<()> {
         if validate_slug(&self.theme_id).is_err() || self.theme_name.trim().is_empty() || self.theme_name.len() > 128 {
             return Err(invalid("The saved theme has an invalid ID or name."));
@@ -239,11 +247,7 @@ impl SavedAppearance {
 
     /// Match the recorded design before attaching catalog artwork, even under Studio Mode.
     pub fn matches_theme(&self, theme: &crate::Theme) -> bool {
-        self.design.personal_theme != theme.builtin
-            && self.design.theme_id == theme.id
-            && self.design.theme_name == theme.name
-            && self.design.appearance == theme.appearance
-            && self.design.colors == theme.colors
+        self.design.matches_theme(theme)
     }
 
     fn selected_theme(&self, store: &ThemeStore) -> Option<crate::Theme> {

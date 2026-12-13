@@ -615,7 +615,7 @@ impl AppearancePage {
             .gap_2()
             .child(self.heading(row, p, window, cx))
             .when(row == Row::Wallpaper, |group| {
-                group.child(self.picture_controls(p, window, cx))
+                group.child(self.wallpaper.render(&self.state, p, window, cx))
             });
         if count == 0 && row == Row::Theme && self.state.read == super::ReadState::Ready {
             let empty = "No themes match your search";
