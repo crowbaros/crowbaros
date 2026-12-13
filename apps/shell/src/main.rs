@@ -68,11 +68,13 @@ fn sync_drawer_palette(model: &Entity<Model>, cx: &mut App) {
 /// snapshot that is the same as the last draws nothing.
 fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> bool {
     let mut refresh = false;
+    let mut sync_wallpaper = false;
     for e in incoming {
         match e {
             Event::Themes(catalog) => {
                 log::info!("SHELL theme={}", catalog.active.theme_id);
                 model.update(cx, |m, _| m.themes = Some(catalog));
+                sync_wallpaper = true;
                 sync_drawer_palette(model, cx);
                 refresh = true;
             }
@@ -80,6 +82,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 let image = wallpaper.and_then(wallpaper::CustomWallpaper::into_render_image);
                 log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });
                 let old = model.update(cx, |m, _| std::mem::replace(&mut m.wallpaper, image));
+                sync_wallpaper = true;
                 if let Some(old) = old {
                     cx.drop_image(old.image, None);
                 }
@@ -341,6 +344,9 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
         }
     }
+    if sync_wallpaper {
+        chrome::sync_native(model, cx);
+    }
     notification_cards::follow_agent(model, cx);
     refresh
 }
@@ -364,6 +370,7 @@ fn apply_appearance(model: &Entity<Model>, prefs: Option<theme::Preferences>, cx
         true
     });
     if changed {
+        chrome::sync_native(model, cx);
         sync_drawer_palette(model, cx);
     }
     changed

@@ -12,8 +12,8 @@ pub(crate) use crowbar_protocol::launcher::PersonEntry;
 use crowbar_protocol::launcher::{
     self as wire, AGENT_SIGN_IN_DESKTOP, AttachmentInspected, AudioReply, BluetoothReply, BrightnessReply, Done,
     LauncherEntries, MAX_ATTACHMENT_INSPECT_REPLY_BYTES, MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES,
-    MAX_THEMES_REPLY_BYTES, PickedFiles, Reply, Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences,
-    ScreenshotSaved, WallpaperData, WallpaperInfo, WifiReply,
+    MAX_THEMES_REPLY_BYTES, OriginalArtwork, PickedFiles, Reply, Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace,
+    SavedPreferences, ScreenshotSaved, WallpaperData, WallpaperInfo, WifiReply,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -243,14 +243,14 @@ impl LauncherClient {
     }
 
     /// Reads the person's base64-encoded custom wallpaper payload for `revision`.
-    pub(crate) fn wallpaper_data(&self, revision: &str) -> Result<String> {
+    pub(crate) fn wallpaper_data(&self, revision: &str) -> Result<(String, Option<OriginalArtwork>)> {
         let reply: WallpaperData<crowbar_theme::wallpaper::Info> = self.request_bounded(
             &Request::WallpaperData {
                 revision: revision.to_owned(),
             },
             crowbar_theme::wallpaper::MAX_DATA_REPLY_BYTES,
         )?;
-        reply.data.context("Missing wallpaper pixels")
+        Ok((reply.data.context("Missing wallpaper pixels")?, reply.original))
     }
 
     /// Applies an installed theme (and optional named background).
@@ -615,7 +615,15 @@ mod tests {
         let path = dir.join("launcher.sock");
         let listener = UnixListener::bind(&path).unwrap();
 
-        let bytes = crowbar_theme::wallpaper::encode(1, 1, [9; 16], &[1, 2, 3, 255]).unwrap();
+        let bytes = crowbar_theme::wallpaper::Origin::Bundled
+            .encode(1, 1, [9; 16], &[1, 2, 3, 255])
+            .unwrap();
+        let original = OriginalArtwork {
+            family: "ember".into(),
+            theme_id: "ember-daylight".into(),
+            file: "ash-isle.webp".into(),
+        };
+        let expected_original = original.clone();
         let (info, _) = crowbar_theme::wallpaper::decode(&bytes).unwrap();
         let expected_info = info.clone();
         let expected_b64 = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
@@ -635,7 +643,7 @@ mod tests {
                     "wallpaper_info" => json!({"ok": true, "wallpaper": info}),
                     "wallpaper_data" => {
                         assert_eq!(req["revision"], info.revision);
-                        json!({"ok": true, "data": server_b64})
+                        json!({"ok": true, "data": server_b64, "original": original})
                     }
                     other => panic!("unexpected op {other}"),
                 };
@@ -652,7 +660,7 @@ mod tests {
         let got_info = client.wallpaper_info().unwrap().unwrap();
         assert_eq!(got_info, expected_info);
         let got_data = client.wallpaper_data(&got_info.revision).unwrap();
-        assert_eq!(got_data, expected_b64);
+        assert_eq!(got_data, (expected_b64, Some(expected_original)));
         assert_eq!(peer.join().unwrap(), ["wallpaper_info", "wallpaper_data"]);
     }
 
@@ -1232,19 +1240,28 @@ mod tests {
         );
 
         let revision = "ab".repeat(16);
-        assert_eq!(told(client.wallpaper_data(&revision)), Ok("AAAA".to_string()));
-        assert_eq!(told(client.wallpaper_data(&revision)), Ok(String::new()));
-        assert_eq!(told(client.wallpaper_data(&revision)), Ok("AAAA".to_string()));
         assert_eq!(
-            told(client.wallpaper_data(&revision)),
+            told(client.wallpaper_data(&revision).map(|(data, _)| data)),
+            Ok("AAAA".to_string())
+        );
+        assert_eq!(
+            told(client.wallpaper_data(&revision).map(|(data, _)| data)),
+            Ok(String::new())
+        );
+        assert_eq!(
+            told(client.wallpaper_data(&revision).map(|(data, _)| data)),
+            Ok("AAAA".to_string())
+        );
+        assert_eq!(
+            told(client.wallpaper_data(&revision).map(|(data, _)| data)),
             Err("Missing wallpaper pixels".to_string())
         );
         assert_eq!(
-            told(client.wallpaper_data(&revision)),
+            told(client.wallpaper_data(&revision).map(|(data, _)| data)),
             Err("Missing wallpaper pixels".to_string())
         );
         assert_eq!(
-            told(client.wallpaper_data(&revision)),
+            told(client.wallpaper_data(&revision).map(|(data, _)| data)),
             Err("Launcher service: \"No custom wallpaper is saved\"".to_string())
         );
         assert_eq!(asked.join().unwrap().len(), 29);
