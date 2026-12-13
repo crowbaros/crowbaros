@@ -5,6 +5,7 @@
 //! that draws it, so the views are above this module and it names none.
 
 mod dock_apps;
+pub(crate) mod motion;
 
 pub(crate) use dock_apps::{
     LAUNCH_PULSE, activate_app, close_window, focus_window, launch_app, minimize_window, move_app, pin_app, quit_app,
@@ -127,9 +128,11 @@ pub(crate) struct Model {
     pub(crate) themes: Option<theme::ThemeCatalog>,
     pub(crate) appearance_revision: u64,
     pub(crate) trial_sequence: Option<u64>,
+    pub(crate) cancellable_preview: bool,
     pub(crate) wallpaper: Option<crate::wallpaper::RenderedWallpaper>,
     pub(crate) wallpaper_info: Option<crowbar_theme::wallpaper::Info>,
     pub(crate) native: crate::wallpaper::native::Native,
+    pub(crate) motion: motion::Motion,
     pub(crate) last_region: Option<crate::capture::LastRegion>,
     pub(crate) screenshot_editor: Option<AnyWindowHandle>,
     pub(crate) screenshot_notice: Option<AnyWindowHandle>,
@@ -215,10 +218,12 @@ impl Model {
             wallpaper: None,
             wallpaper_info: None,
             native: crate::wallpaper::native::Native::new(),
+            motion: motion::Motion::default(),
             preferences: init.preferences,
             themes: None,
             appearance_revision: 0,
             trial_sequence: None,
+            cancellable_preview: false,
             last_region: None,
             screenshot_editor: None,
             screenshot_notice: None,
@@ -261,6 +266,21 @@ impl Model {
             lock_date: now.lock_date,
             person: init.person,
         }
+    }
+
+    pub(crate) fn retired_preview(&self, cx: &App) -> bool {
+        self.cancellable_preview
+            && self
+                .trial_sequence
+                .is_some_and(|seq| !cx.global::<crate::theme_catalog::Recovery>().accepts_trial(seq, true))
+    }
+
+    pub(crate) fn committed_appearance(&self, cx: &App) -> crate::theme_catalog::Update {
+        cx.global::<crate::theme_catalog::Recovery>().committed(
+            self.appearance_revision,
+            &self.preferences,
+            self.themes.as_ref(),
+        )
     }
 
     pub(crate) fn palette(&self) -> theme::Palette {

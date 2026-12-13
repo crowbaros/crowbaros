@@ -71,14 +71,15 @@ impl ThemeSwitcher {
     }
 
     fn select(&mut self, choice: Choice, w: &mut Window, cx: &mut Context<Self>) {
-        if self.live.as_ref().is_some_and(|v| v.matches(&choice))
-            || self.live.is_none()
-                && self.browser.is_saved(&choice)
-                && self
-                    .browser
-                    .cursor
-                    .as_ref()
-                    .is_some_and(|cursor| self.browser.is_saved(cursor))
+        if self.pending.is_none()
+            && (self.live.as_ref().is_some_and(|v| v.matches(&choice))
+                || self.live.is_none()
+                    && self.browser.is_saved(&choice)
+                    && self
+                        .browser
+                        .cursor
+                        .as_ref()
+                        .is_some_and(|cursor| self.browser.is_saved(cursor)))
         {
             self.keep(w, cx);
         } else {
@@ -159,9 +160,9 @@ impl ThemeSwitcher {
             Control::CreateTheme => self.operate(Operation::Create, w, cx),
             Control::Cancel => self.close(w, cx),
             Control::Customize => {
-                let id = self.displayed(cx).map(|live| live.owner.info().trial_id.clone());
-                if self.pending.is_none() && (self.live.is_none() || id.is_some()) {
-                    self.operate(Operation::Customize(id), w, cx);
+                let owner = self.displayed(cx).map(|live| live.owner.clone());
+                if self.pending.is_none() && (self.live.is_none() || owner.is_some()) {
+                    self.operate(Operation::Customize(owner), w, cx);
                 }
             }
         }

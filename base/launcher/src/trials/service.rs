@@ -167,8 +167,14 @@ impl Trials {
         self.with(|s, _| s.observe_reset(revision));
     }
 
-    pub(crate) fn current(&self) -> Option<(u64, Arc<ThemeTrial>)> {
-        self.with(|s, _| s.visible().map(|v| (v.ticket.sequence, v.choice.clone())))
+    pub(crate) fn current(&self) -> Option<person_state::Overlay> {
+        self.with(|s, _| {
+            s.visible().map(|v| person_state::Overlay {
+                sequence: v.ticket.sequence,
+                requires_receipt: v.ticket.client == Client::Shell && v.ticket.connected,
+                choice: v.choice.clone(),
+            })
+        })
     }
 
     pub(crate) fn deadline(&self) -> Option<Instant> {

@@ -64,6 +64,15 @@ fn sync_drawer_palette(model: &Entity<Model>, cx: &mut App) {
     }
 }
 
+fn sync_appearance_lock(model: &Entity<Model>, locked: bool, cx: &mut App) {
+    if let Some(locks) = cx.try_global::<theme_catalog::LockReporter>() {
+        locks.set(locked);
+    }
+    if locked {
+        chrome::finish_transition(model, cx);
+    }
+}
+
 /// Handles the shell's events. True if the windows must be drawn again: a
 /// snapshot that is the same as the last draws nothing.
 fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> bool {
@@ -122,9 +131,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Osd { kind, percent, muted } => quick_settings::show_osd(model, kind, percent, muted, cx),
             Event::Quit => cx.quit(),
             Event::Snapshot(s) => {
-                if let Some(locks) = cx.try_global::<theme_catalog::LockReporter>() {
-                    locks.set(!s.connected || s.locked);
-                }
+                sync_appearance_lock(model, !s.connected || s.locked, cx);
                 if drawer::reconcile_drawer_window(model, cx) {
                     refresh = true;
                 }
@@ -161,9 +168,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 }
             }
             Event::Lock(locked) => {
-                if let Some(locks) = cx.try_global::<theme_catalog::LockReporter>() {
-                    locks.set(locked);
-                }
+                sync_appearance_lock(model, locked, cx);
                 if drawer::reconcile_drawer_window(model, cx) {
                     refresh = true;
                 }
@@ -353,9 +358,20 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
     refresh
 }
 
+fn install_appearance(model: &Entity<Model>, recovery: theme_catalog::Recovery, cx: &mut App) {
+    cx.set_global(recovery);
+    cx.subscribe(model, |model, _: &model::motion::ReturnToSaved, cx| {
+        let installed = model.read(cx);
+        if installed.retired_preview(cx) && apply_appearance(&model, installed.committed_appearance(cx), cx) {
+            cx.refresh_windows();
+        }
+    })
+    .detach();
+}
+
 fn follow_appearance(model: Entity<Model>, watch: theme_catalog::Watch, cx: &mut App) {
     cx.set_global(watch.locks.clone());
-    cx.set_global(watch.recovery.clone());
+    install_appearance(&model, watch.recovery.clone(), cx);
     if let Some(initial) = watch.initial() {
         apply_appearance(&model, initial, cx);
     }
@@ -374,6 +390,17 @@ fn follow_appearance(model: Entity<Model>, watch: theme_catalog::Watch, cx: &mut
 /// Applies a saved appearance read from the launcher service. True if it
 /// changed what the shell shows.
 fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &mut App) -> bool {
+    let saved = &update.saved;
+    if (saved.trial_sequence.is_some() || saved.requires_receipt)
+        && cx
+            .try_global::<theme_catalog::Recovery>()
+            .map_or(saved.requires_receipt, |gate| !gate.accepts_snapshot(saved))
+    {
+        return false;
+    }
+    if let Some(gate) = cx.try_global::<theme_catalog::Recovery>() {
+        gate.remember(&update);
+    }
     let theme_catalog::Update { saved, image } = update;
     let current = model.read(cx);
     let picture_changed = current.wallpaper.as_ref().map(|p| &p.info) != image.as_ref().map(|p| &p.info);
@@ -385,6 +412,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         && current.wallpaper_info == saved.wallpaper
         && current.appearance_revision == saved.revision
         && current.trial_sequence == saved.trial_sequence
+        && current.cancellable_preview == saved.requires_receipt
     {
         return false;
     }
@@ -398,11 +426,17 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
     if catalog_changed {
         log::info!("SHELL theme={}", saved.catalog.active.theme_id);
     }
+    let rapid = current
+        .popover::<appearance::switcher::ThemeSwitcher>()
+        .and_then(|w| w.read(cx).ok())
+        .is_some_and(|view| view.rapid_preview(&saved));
     model.update(cx, |m, cx| {
+        chrome::transition(m, &saved, image.as_ref(), rapid, cx);
         m.preferences = saved.preferences;
         m.themes = Some(saved.catalog);
         m.appearance_revision = saved.revision;
         m.trial_sequence = saved.trial_sequence;
+        m.cancellable_preview = saved.requires_receipt;
         m.wallpaper_info = saved.wallpaper;
         if picture_changed {
             log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });
@@ -787,6 +821,7 @@ mod tests {
         let update = theme_catalog::Update {
             saved: theme::Appearance {
                 trial_sequence: None,
+                requires_receipt: false,
                 revision: 1,
                 preferences: updated.clone(),
                 catalog: theme::ThemeCatalog {

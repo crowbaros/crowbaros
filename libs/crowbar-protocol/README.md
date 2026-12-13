@@ -70,7 +70,11 @@ links none of what is here (`xtask` checks it,
   catalog source. Readers can ignore both and use the same bounded pixels.
   A [desktop trial](../../base/launcher/README.md#desktop-previews)
   adds `trial_sequence` to the snapshot and supplies the displayed
-  design and picture. The shell's `browse_themes` and `theme_thumbnail`
+  design and picture. A connected shell trial also sets the optional
+  `requires_receipt` flag. The shell matches the sequence to the switcher
+  reply before displaying the snapshot. Omission means false. The flag
+  identifies a shell preview. Trial IDs stay private.
+  The shell's `browse_themes` and `theme_thumbnail`
   return a bounded `ThemeGuide` and `ThemePicture`. `favorite_theme`
   verifies the displayed design. `TrialCommand` supports preview, current,
   apply and cancel. The shell's connected `browse` adds a `TrialReview`

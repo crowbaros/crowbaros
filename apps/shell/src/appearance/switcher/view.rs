@@ -61,14 +61,17 @@ impl ThemeSwitcher {
         if self.browser.defaults {
             return None;
         }
-        if self.browser.pin.is_some()
-            || self.browser.active == Some(index) && name == self.browser.saved_picture.as_deref()
-        {
+        if self.browser.pin.is_some() {
             return self.pictures.saved.clone();
         }
-        let preview = self.displayed(cx)?;
-        if preview.choice.index == index && preview.owner.info().background.as_deref() == name {
+        if let Some(preview) = self.displayed(cx)
+            && preview.choice.index == index
+            && (name.is_none() || preview.owner.info().background.as_deref() == name)
+        {
             return self.model.read(cx).wallpaper.as_ref().map(|p| p.image.clone());
+        }
+        if self.browser.active == Some(index) && (name.is_none() || self.browser.saved_picture.as_deref() == name) {
+            return self.pictures.saved.clone();
         }
         None
     }
@@ -82,7 +85,7 @@ impl ThemeSwitcher {
         if self.browser.defaults || !model.preferences.studio {
             for &index in &layout.themes {
                 if let Some(key) = self.browser.tile_key(index)
-                    && self.desktop_picture(index, Some(&key.background), cx).is_none()
+                    && self.desktop_picture(index, None, cx).is_none()
                 {
                     keys.push(key);
                 }
@@ -196,7 +199,7 @@ impl ThemeSwitcher {
         let studio = m.preferences.studio && !self.browser.defaults;
         let image = if studio {
             None
-        } else if let Some(image) = self.desktop_picture(index, self.browser.background(index), cx) {
+        } else if let Some(image) = self.desktop_picture(index, None, cx) {
             Some(image)
         } else if pinned {
             m.wallpaper

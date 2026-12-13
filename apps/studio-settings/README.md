@@ -230,8 +230,11 @@ the displayed picture. An explicit preset can keep the current picture.
 Reload to pick up the saved choice. If a newer choice arrives while
 Settings is saving, Settings checks the saved values again and keeps
 any warning about the save visible.
-Fulcrum has no animations, so Save
-keeps the motion preference in the revision and asks nothing of the compositor.
+
+**Reduced motion preference** is on by default. Leave it on to switch
+wallpapers immediately. Turn it off and save to allow a brief
+[wallpaper fade](../shell/README.md#wallpaper-transitions) on supported
+displays. Fulcrum has no window animations.
 `--print-settings` reads the compact preference fields headlessly. Use
 `crowbar appearance get` for the catalog ID and selected background.
 

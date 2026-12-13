@@ -47,10 +47,15 @@ pub(crate) fn read_appearance(store: &ThemeStore, uid: u32) -> Result<SavedAppea
         .map_err(|_| "Cannot read the saved appearance revision.".into())
 }
 
-type Overlay = Option<(u64, Arc<ThemeTrial>)>;
+pub(super) struct Overlay {
+    pub sequence: u64,
+    pub requires_receipt: bool,
+    pub choice: Arc<ThemeTrial>,
+}
+
 type Snapshot = AppearanceSnapshot<AppearancePreferences, Themes<ActiveTheme, Theme>, wallpaper::Info>;
 
-pub(super) fn appearance(home: &Path, uid: u32, trial: Overlay) -> Result<Snapshot, String> {
+pub(super) fn appearance(home: &Path, uid: u32, trial: Option<Overlay>) -> Result<Snapshot, String> {
     appearance_in(&theme_store(home), uid, trial)
 }
 
@@ -170,8 +175,8 @@ fn person_file_with(
     Err("The saved file changed while being read".into())
 }
 
-pub(super) fn desktop_picture(home: &Path, uid: u32, revision: &str, trial: Overlay) -> Result<Value, String> {
-    let Some((_, choice)) = trial.filter(|(_, choice)| !choice.keeps_photo()) else {
+pub(super) fn desktop_picture(home: &Path, uid: u32, revision: &str, trial: Option<Overlay>) -> Result<Value, String> {
+    let Some(Overlay { choice, .. }) = trial.filter(|shown| !shown.choice.keeps_photo()) else {
         return wallpaper_data(home, uid, revision);
     };
     if uid != crate::sys::uid() {
@@ -251,12 +256,12 @@ pub(super) fn recover_applications(person: &Account) {
     }
 }
 
-fn appearance_in(store: &ThemeStore, uid: u32, trial: Overlay) -> Result<Snapshot, String> {
+fn appearance_in(store: &ThemeStore, uid: u32, trial: Option<Overlay>) -> Result<Snapshot, String> {
     let saved = read_appearance(store, uid)?;
-    let trial = trial.filter(|(_, choice)| choice.base_revision() >= saved.last_reset());
+    let trial = trial.filter(|shown| shown.choice.base_revision() >= saved.last_reset());
     let mut preferences = saved.preferences();
     let mut wallpaper = saved.wallpaper_info().cloned();
-    let mut active = if let Some((_, choice)) = &trial {
+    let mut active = if let Some(Overlay { choice, .. }) = &trial {
         let active = choice.active(preferences.studio);
         if !choice.keeps_photo() {
             wallpaper = choice.wallpaper().cloned();
@@ -269,7 +274,7 @@ fn appearance_in(store: &ThemeStore, uid: u32, trial: Overlay) -> Result<Snapsho
     active.background_path = None;
     let catalog = store.list_themes();
     let selected = catalog.iter().find(|theme| match &trial {
-        Some((_, choice)) => *theme == choice.design(),
+        Some(shown) => *theme == shown.choice.design(),
         None => saved.matches_theme(theme),
     });
     let shipped_backgrounds = if trial.is_some() {
@@ -281,7 +286,8 @@ fn appearance_in(store: &ThemeStore, uid: u32, trial: Overlay) -> Result<Snapsho
         .and_then(|theme| store.collection_family(theme, active.background.as_deref()?))
         .map(str::to_owned);
     let mut snapshot = AppearanceSnapshot {
-        trial_sequence: trial.as_ref().map(|(sequence, _)| *sequence),
+        trial_sequence: trial.as_ref().map(|shown| shown.sequence),
+        requires_receipt: trial.as_ref().is_some_and(|shown| shown.requires_receipt),
         revision: saved.revision(),
         preferences,
         catalog: Themes {

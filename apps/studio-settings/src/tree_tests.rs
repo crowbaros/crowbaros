@@ -946,6 +946,36 @@ mod tests {
     }
 
     #[gpui::test]
+    fn the_saved_motion_switch_explains_which_effect_it_skips(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down tab tab tab tab");
+        cx.run_until_parked();
+        let name = "Reduced motion preference";
+        for expected in [Toggled::True, Toggled::False] {
+            let tree = capture_window_tree(cx).unwrap();
+            let controls = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+            let switch = controls.find(Role::Switch, name).unwrap();
+            assert_eq!(switch.toggled, Some(expected));
+            let (_, node) = tree.nodes.iter().find(|(id, _)| *id == switch.id).unwrap();
+            assert_eq!(node.description(), Some("Skip the fade when switching wallpapers."));
+            if expected == Toggled::True {
+                assert_eq!(tree.focus, switch.id);
+                assert!(switch.bounds.is_some());
+                keypress(cx, "space");
+                cx.simulate_keystrokes("ctrl-s");
+                cx.run_until_parked();
+            }
+        }
+        assert!(!store.saved_appearance().unwrap().unwrap().preferences().reduced_motion);
+    }
+
+    #[gpui::test]
     fn inspecting_from_a_switch_keeps_keyboard_focus_in_view(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);

@@ -215,7 +215,7 @@ The content scrolls vertically as space tightens. The titlebar, sidebar and foot
 
 The native surface authors no shadows, blur, translucent layers or entrance animation. Canvas/surface contrast and quiet one-pixel dividers establish depth. Two-pixel control borders communicate interactive state. Native window framing belongs to the compositor; the rounded, shadowed windows in the brand studies do not establish an app-authored frame here.
 
-Enabled buttons, chips and choice cards underline their labels on hover and keep their fills, borders and text opaque. Setting rows switch to the surface color. Disabled buttons use 50% opacity. No duration or easing token is implemented in this app. Save keeps the reduced motion preference for compatible desktops. Fulcrum has no window animations. The separate viewer's existing shadows and reduced-motion-aware entrance remain governed by its own design record.
+Enabled buttons, chips and choice cards underline their labels on hover and keep their fills, borders and text opaque. Setting rows switch to the surface color. Disabled buttons use 50% opacity. The Settings page itself does not animate. A settled wallpaper change in the shell uses a 240 ms fade when motion is enabled. Text and surfaces take the new palette together. Fulcrum has no window animations. The separate viewer's existing shadows and reduced-motion-aware entrance remain governed by its own design record.
 
 ## Shapes
 
@@ -264,7 +264,7 @@ Selection adds the focus-colored border and “Selected” text. Keyboard focus 
 
 Each setting row combines a semibold setting name, supporting explanation, explicit On/Off text and a pill switch. The entire row is the interactive control, with 8px vertical and 12px horizontal padding and 20px gaps. Off uses line/text for track/thumb; On uses accent/on-accent. On moves the thumb to the end without authored interpolation. Studio Mode neutralizes the window immediately. Studio Mode does not calibrate a display.
 
-On CrowbarOS's desktop, the motion row says **Reduced motion preference** and explains that this desktop has no animations. Save preserves the preference for compatible desktops. A line below the switches explains that some applications need to reopen to use new colors.
+The **Reduced motion preference** row says “Skip the fade when switching wallpapers.” This switch is on by default. Saving it takes effect on the desktop. A line below the switches explains that some applications need to reopen to use new colors.
 
 ### Status, errors and close protection
 

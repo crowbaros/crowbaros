@@ -7,7 +7,7 @@ mod dock;
 
 #[cfg(test)]
 pub(crate) use background::background_asset;
-pub(crate) use background::{open_backgrounds, sync_native};
+pub(crate) use background::{finish_transition, open_backgrounds, sync_native, transition};
 pub(crate) use bar::Bar;
 #[cfg(test)]
 pub(crate) use bar::{WorkspaceOccupancy, bar_workspaces, workspace_occupancy};

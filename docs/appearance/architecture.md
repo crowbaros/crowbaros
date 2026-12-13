@@ -229,6 +229,63 @@ the last verified native palette, including Studio Mode. The shell can
 discard a trial on a newer notification even if the saved revision in
 that notification is stale.
 
+The [wallpaper layers](../../apps/shell/src/chrome/background.rs) share a
+240 ms clock for a settled picture change. The shell installs every role
+of the new palette together. Each participating output holds its old
+picture over the new one at decreasing opacity. A deadline releases the
+old frames even without a redraw. Native painting resumes within the
+existing frame budget. A newer choice retires the outgoing frames.
+Rapid browsing, reduced motion, trial cancellation, the shell recovery
+shortcut, lock, compositor disconnection, Studio Mode and outputs without
+an exact backing size skip the fade. The shell checks opacity once per
+decoded wallpaper from the launcher. If any outgoing pixel is translucent
+or transparent, the shell switches directly to the new picture.
+
+A second rapid key press stops any fade in progress, even when it
+returns to the live tile. While the next choice waits to start, the live
+preview can still arrive without motion. A later trial from another app
+can fade normally.
+
+The launcher can announce a switcher preview before its reply reaches
+the shell. It marks that snapshot with `requires_receipt`. The shell
+waits for the matching [receipt](../../apps/shell/src/theme_catalog/previews.rs)
+before downloading the wallpaper or writing frame colors. If the notice
+came first, the receipt triggers a fresh read through the watch's lock
+report. A refused replacement leaves the displayed preview available.
+A rapid reversal can reuse a live receipt until the next request is on
+the wire. After that the switcher requests a fresh preview.
+
+The shell tracks the highest retired trial sequence on each subscription.
+Publication or acceptance of a replacement retires earlier sequences.
+Dismissal and the deadline for an unseen picture retire the receipt
+without waiting for a draw. The wallpaper worker, frame writer and shell
+reject retired updates, including pictures already in the queue. When
+the switcher cancels an installed preview, the shell restores the latest
+committed desktop it has for that revision or a newer one. A missing
+save uses the same protected fallback as a lost subscription. The counter
+resets on disconnect, before the wait to reconnect. A fresh launcher can
+reuse a sequence even when a previous request is still finishing.
+A preview worker checks the subscription before opening the socket and
+again after connecting, before sending the request.
+
+Keep and Customize hold the receipt and owner connection until the
+launcher answers. Success leaves the installed choice in place until
+the save or handoff arrives through the watch. A warning about an
+application does not undo the save. If the request fails, an open
+switcher retains its live preview. A closed one releases it and
+restores the saved desktop.
+
+Each layer records the image it rendered. Only a matching image can fade
+out on that layer. A layer checks the receipt again when it draws. If a
+replacement retired an installed preview, the layer can keep the exact
+image it already drew while the replacement loads. A layer that never
+drew the preview uses the committed wallpaper. Neither a late native
+frame nor a built-in image completing its decode can introduce a retired
+picture. The layer releases its temporary image when the selection arrives.
+
+Built-in pictures load through GPUI. A fade requires both images to be
+ready and holds the decoded outgoing image for its duration.
+
 **Preview.** The [launcher](../../base/launcher/README.md#desktop-previews)
 keeps one temporary overlay per desktop. It verifies the caller, reserves
 a sequence before decoding, and holds the [selected design and pixels](../../libs/crowbar-actions/src/appearance/themes/trial.rs)

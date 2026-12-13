@@ -42,18 +42,29 @@ impl PendingPreview {
         client: LauncherClient,
         choice: ThemePreviewArgs,
         review: TrialReview,
-    ) -> impl FnOnce() -> Result<ConnectedTrial> + Send + 'static + use<> {
+    ) -> impl FnOnce(&dyn Fn() -> bool) -> Result<ConnectedTrial> + Send + 'static + use<> {
         let state = Arc::downgrade(&self.0);
-        move || {
+        move |current| {
+            ensure!(current(), "Preview ended");
             let state = state.upgrade().context("Canceled preview")?;
             let socket = client.connect_switcher()?;
             {
                 let mut connection = state.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-                ensure!(!connection.canceled, "Canceled preview");
+                ensure!(!connection.canceled && current(), "Canceled preview");
                 connection.socket = Some(socket.try_clone()?);
             }
             ConnectedTrial::browse_on(socket, &choice, review).map_err(|error| anyhow::anyhow!(error.message))
         }
+    }
+
+    pub(crate) fn cancel(&self) -> bool {
+        let mut connection = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        connection.canceled = true;
+        if let Some(socket) = connection.socket.take() {
+            let _ = socket.shutdown(Shutdown::Both);
+            return true;
+        }
+        false
     }
 
     pub(crate) fn finish(self) {
@@ -67,11 +78,7 @@ impl PendingPreview {
 
 impl Drop for PendingPreview {
     fn drop(&mut self) {
-        let mut connection = self.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        connection.canceled = true;
-        if let Some(socket) = connection.socket.take() {
-            let _ = socket.shutdown(Shutdown::Both);
-        }
+        self.cancel();
     }
 }
 
@@ -167,6 +174,47 @@ mod tests {
     use std::{io::Read, os::unix::net::UnixListener, time::Duration};
 
     #[test]
+    fn a_watch_change_while_opening_the_switcher_socket_sends_no_request_to_the_new_launcher() {
+        use std::sync::mpsc;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("launcher");
+        let pending = PendingPreview::default();
+        let start = pending.start(
+            LauncherClient::with_socket(path.clone()),
+            ThemePreviewArgs {
+                id: "nord".into(),
+                background: None,
+            },
+            TrialReview {
+                base_revision: 3,
+                design: [1; 32],
+                digest: None,
+                wallpaper_only: false,
+            },
+        );
+        let (ready, paused) = mpsc::channel();
+        let (restart, resume) = mpsc::channel();
+        let worker = std::thread::spawn(move || {
+            let same_watch = std::cell::Cell::new(true);
+            start(&|| {
+                let active = same_watch.replace(false);
+                if active {
+                    ready.send(()).unwrap();
+                    resume.recv_timeout(Duration::from_secs(3)).unwrap();
+                }
+                active
+            })
+        });
+        paused.recv_timeout(Duration::from_secs(3)).unwrap();
+        let service = UnixListener::bind(&path).unwrap();
+        restart.send(()).unwrap();
+        let (mut socket, _) = service.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(3))).unwrap();
+        assert_eq!(socket.read(&mut [0]).unwrap(), 0);
+        assert!(worker.join().unwrap().is_err());
+    }
+
+    #[test]
     fn dismissal_before_or_during_staging_retires_the_connection_without_a_reply() {
         let root = tempfile::tempdir().unwrap();
         let path = root.path().join("launcher");
@@ -189,13 +237,14 @@ mod tests {
         let pending = PendingPreview::default();
         let work = start(&pending);
         drop(pending);
-        assert!(work().is_err());
+        assert!(work(&|| true).is_err());
         service.set_nonblocking(true).unwrap();
         assert_eq!(service.accept().unwrap_err().kind(), std::io::ErrorKind::WouldBlock);
         service.set_nonblocking(false).unwrap();
 
         let pending = PendingPreview::default();
-        let work = std::thread::spawn(start(&pending));
+        let work = start(&pending);
+        let work = std::thread::spawn(move || work(&|| true));
         let (mut socket, _) = service.accept().unwrap();
         socket.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
         let line =
