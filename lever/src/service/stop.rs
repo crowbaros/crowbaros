@@ -81,16 +81,14 @@ impl Service {
             broadcasts.extend(self.stop_thread(thread_id, requested_turn, log));
         }
         let children_saved = !children.iter().any(|id| self.recorded().stop_pending(Some(id)));
-        if !scoped || !read || !children.is_empty() {
-            broadcasts.extend(self.save_stop(
-                PendingStop::Tasks {
-                    thread: Some(thread_id.into()),
-                    turn: requested_turn,
-                    children,
-                },
-                log,
-            ));
-        }
+        broadcasts.extend(self.save_stop(
+            PendingStop::Tasks {
+                thread: Some(thread_id.into()),
+                turn: requested_turn,
+                children,
+            },
+            log,
+        ));
         let reply = if !children_saved || self.recorded().work_stop_pending(thread_id) {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
         } else if unreadable {
