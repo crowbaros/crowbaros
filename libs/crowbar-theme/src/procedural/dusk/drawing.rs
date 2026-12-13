@@ -68,6 +68,31 @@ impl<'a> Drawing<'a> {
         shape::stroke(self.frame, self.pixels, a, b, width, hex(color).pixel(0.0))
     }
 
+    pub(super) fn ellipse<T: Into<f64>>(&mut self, a: (T, T), b: (T, T), color: u32) -> Option<()> {
+        let (x0, y0) = self.point(a);
+        let (x1, y1) = self.point(b);
+        let cx = (x0 + x1) as f32 * 0.5;
+        let cy = (y0 + y1) as f32 * 0.5;
+        let radius = |d: i32| ((d as f32 * 0.5).powi(2) + if d % 2 == 0 { 1.0 } else { 0.25 }).sqrt();
+        let rx = radius(x1 - x0);
+        let ry = radius(y1 - y0);
+        for y in y0.max(0)..=y1.min(self.frame.height as i32 - 1) {
+            if y % 64 == 0 {
+                self.frame.check()?;
+            }
+            let half = rx * (1.0 - ((y as f32 - cy) / ry).powi(2)).max(0.0).sqrt();
+            let start = ((cx - half - 0.0001).ceil() as i32).max(x0).max(0);
+            let end = ((cx + half + 0.0001).floor() as i32)
+                .min(x1)
+                .min(self.frame.width as i32 - 1);
+            if start <= end {
+                let offset = y as usize * self.frame.width;
+                self.pixels[offset + start as usize..=offset + end as usize].fill(hex(color).pixel(0.0));
+            }
+        }
+        Some(())
+    }
+
     pub(super) fn panel<T: Into<f64>, const N: usize>(&mut self, points: [(T, T); N], color: u32) -> Option<()> {
         let points = points.map(|p| self.point(p));
         shape::fill_convex(self.frame, self.pixels, &points, hex(color).pixel(0.0))

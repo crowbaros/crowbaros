@@ -55,3 +55,22 @@ fn rooftop_choir_keeps_seven_swifts_above_the_water_tower() {
         );
     }
 }
+
+#[test]
+fn lilac_exchange_places_the_stepped_tower_beside_the_crescent_and_reflects_the_sky() {
+    let pixels = study(
+        "lilac-exchange.webp",
+        &[
+            (72, 37, [58, 58, 106]),
+            (318, 120, [254, 245, 221]),
+            (310, 115, [169, 142, 188]),
+            (478, 120, [158, 129, 181]),
+            (379, 174, [229, 172, 189]),
+            (390, 183, [43, 41, 71]),
+            (261, 221, [109, 82, 122]),
+            (251, 288, [68, 53, 88]),
+        ],
+    );
+    let red = |x: usize, y: usize| pixels[(640 * y + x) * 4];
+    assert!(red(392, 290) < red(260, 290));
+}

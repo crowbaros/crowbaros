@@ -2,12 +2,15 @@
 
 mod district;
 mod drawing;
+mod lilac_exchange;
+mod river;
 mod rooftop_choir;
+mod sky;
 
 use super::{
     Frame, Painter,
     bloom::bloom,
-    color::{Rgb, ramp, rgb},
+    color::{Rgb, bell, clamp, ramp, rgb},
     field::{Study, filled},
     random::Random,
     shape,
@@ -20,6 +23,7 @@ type Pixel = [u8; 4];
 
 pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
+        "lilac-exchange.webp" => Some(lilac_exchange::paint),
         "rooftop-choir.webp" => Some(rooftop_choir::paint),
         _ => None,
     }

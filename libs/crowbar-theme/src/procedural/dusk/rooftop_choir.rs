@@ -31,6 +31,7 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
         &[353.0, 375.0, 325.0, 351.0, 457.0, 384.0, 475.0, 399.0],
         89,
         0xd8cada,
+        0.0,
     )?;
     filter(frame, picture, 3.0, None)?;
     shade(frame, picture, |_, y, base| {
@@ -43,6 +44,7 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
         &[260.0, 288.0, 171.0, 241.0, 175.0, 162.0, 285.0, 326.0],
         146,
         0xb3abc9,
+        0.0,
     )?;
     filter(frame, picture, 2.0, None)?;
     shade(frame, picture, |_, y, base| {
