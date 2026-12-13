@@ -1,4 +1,4 @@
-use crate::appearance::Appearance;
+use crate::appearance::{AppReport, Appearance};
 use crate::apps::{self, AppList, AppStartResult};
 use crate::describe::ActionId;
 use crate::diagnostics::CoreCopy;
@@ -36,10 +36,18 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                         lines.push(format!("warning: {warning}"));
                     }
                 }
+                if let Ok(report) = serde_json::from_value::<AppReport>(output["applications"].clone())
+                    && let Some(notice) = report.restart_notice()
+                {
+                    lines.push(notice);
+                }
                 lines.join("\n")
             } else {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
+        }
+        ActionId::AppearanceSync => {
+            serde_json::from_value::<AppReport>(output.clone()).map_or_else(|_| output.to_string(), AppReport::summary)
         }
         ActionId::ThemeValidate => match serde_json::from_value::<ValidationReport>(output.clone()) {
             Ok(report) => {

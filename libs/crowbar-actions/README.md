@@ -24,6 +24,7 @@ conventions:
    - Appearance actions:
      - `appearance get` (`mutates: false`, `needs_root: false`)
      - `appearance set` (`mutates: true`, `needs_root: false`)
+     - `appearance sync` (`mutates: true`, `needs_root: false`)
      - [`theme validate`](#theme-validation) (`mutates: false`,
        `needs_root: false`) checks a local bundle offline.
    - App actions:
@@ -687,8 +688,42 @@ Only an explicit wallpaper choice clears the separate picture in this
 command.
 
 Theme changes update `ghostty.conf`, `foot/theme.ini`, GTK 3 and 4
-`colors.css` and GTK 3's dark preference. Missing Foot and GTK entry files
-are created. A post-commit integration warning leaves the revision active.
+`colors.css` and GTK 3's dark preference. The store creates missing Foot
+and GTK entry files and preserves existing ones. Each app gets its own
+result. A warning about one app leaves the saved revision active and
+the other updates can finish.
+
+### Retrying application settings
+
+```sh
+crowbar appearance sync
+crowbar appearance sync --json
+```
+
+Run this after fixing an app configuration or when a reload fails. The
+launcher also retries at session start. Both call `appearance::sync_apps`,
+which takes no revision argument. It locks the latest choice, repairs
+the [managed files](../crowbar-theme/README.md#application-settings) and
+releases the lock before asking Ghostty to reload. A fresh account has
+revision zero and needs no files. No retry creates a history entry.
+
+The JSON result has `revision`, `foot`, `ghostty`, `gtk3` and `gtk4`.
+An `appearance set` that updates app settings returns the same report in
+`applications`, with any problems in `warnings`. Each status has a specific
+meaning.
+
+| Status | What to do |
+| --- | --- |
+| `unchanged` | The files already match. |
+| `restart-required` | Reopen running apps to use the new colors. |
+| `not-configured` | Ghostty has no configuration. Its palette is ready. |
+| `not-running` | Ghostty can use the colors on its next start. |
+| `reload-requested` | The running Ghostty instance accepted the reload request. |
+| `personal-config` | Check the personal entry file or GTK settings. CrowbarOS left it alone. |
+| `write-failed` | Check the app's settings directory and retry. |
+| `reload-failed` | Restart Ghostty or retry with the session bus available. |
+
+### Catalog choices
 
 `appearance set` names only the three built-in themes and wallpapers. Two
 library functions in `crowbar_actions::appearance` take what it cannot say,

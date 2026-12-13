@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: MIT
 //! Theme discovery, persistence, atomic activation, and multi-background management.
 
+mod applications;
 mod backgrounds;
 mod collection;
 mod crud;
 mod revisions;
 
+pub use applications::{AppFiles, FileStatus};
 pub use revisions::{
     ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AppearanceLock, SavedAppearance, WallpaperEdit,
 };

@@ -9,7 +9,7 @@ pub use human::format_human;
 #[cfg(test)]
 use human::format_window_list;
 
-use crate::appearance::{self, AppearanceGetArgs, AppearancePaths, AppearanceSetArgs};
+use crate::appearance::{self, AppearanceGetArgs, AppearancePaths, AppearanceSetArgs, AppearanceSyncArgs};
 use crate::apps::{self, AppsListArgs, AppsStartArgs};
 use crate::describe::ActionId;
 use crate::diagnostics::{self, CoreNameArgs};
@@ -124,12 +124,23 @@ pub fn run_json_streaming_in(
             let result = appearance::set_with_motion(paths, &parsed, &appearance::NoAnimations)?;
             let mut value =
                 serde_json::to_value(result.appearance).map_err(|e| ActionError::internal(e.to_string()))?;
+            if let Some(report) = result.applications {
+                value["applications"] = serde_json::json!(report);
+            }
             if let Some(warning) = result.theme_sync_warning
                 && let Some(map) = value.as_object_mut()
             {
                 map.insert("warnings".to_string(), serde_json::json!([warning]));
             }
             value
+        }
+        ActionId::AppearanceSync => {
+            let paths = ctx
+                .appearance_paths
+                .ok_or_else(|| ActionError::unavailable("Appearance paths are unavailable."))?;
+            let _: AppearanceSyncArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance sync: {e}")))?;
+            serde_json::to_value(appearance::sync_apps(paths)?).map_err(|e| ActionError::internal(e.to_string()))?
         }
         ActionId::ThemeValidate => {
             let parsed: ThemeValidateArgs = serde_json::from_value(args)

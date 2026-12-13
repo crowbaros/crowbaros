@@ -183,12 +183,14 @@ Enter commits the exact validated choice through Apply. Escape discards
 the overlay and reveals the latest commit, including unrelated changes.
 Cancellation must never reapply an old snapshot as a new write.
 
-**Project.** After commit, update managed files and request supported
-reloads. Check the revision before replacing outputs and retry only the
-latest state after interruption. Return per-app warnings for unavailable,
-restart-required or failed integrations. Preserve unrelated configuration
-and offer a retry without another history entry. A failed projection never
-reports the whole operation as an uncommitted change.
+**Project.** After publication, verify the active revision and write
+[managed files](../../libs/crowbar-theme/README.md#application-settings)
+for Foot, Ghostty, GTK 3 and GTK 4 under the same lock. Preserve unrelated
+configuration. Release the lock before asking an existing Ghostty instance
+on the person's session bus to reload. Report writes, reload failures and
+restart needs per app. A failed update leaves the desktop committed.
+At session start and on [`appearance sync`](../../libs/crowbar-actions/README.md#retrying-application-settings),
+use the latest revision under the lock. No retry publishes a revision.
 
 **Undo.** Store the affected fields, before and after values, source, time
 and release references locally. Restore by creating a revision. For selective
@@ -201,8 +203,8 @@ the shell and launcher. The terminal action must work without a healthy GUI.
 
 ## Action contracts
 
-These are proposed two-word catalog names and arguments. Only
-`appearance get` and `appearance set` in this table are established
+These are proposed two-word catalog names and arguments.
+`appearance get`, `appearance set` and `appearance sync` are established
 appearance commands. Include the full identity and revision in the typed
 result and update the command, generated catalog and readers together.
 
@@ -210,6 +212,7 @@ result and update the command, generated catalog and readers together.
 | --- | --- | --- |
 | `appearance get` | Optional app or field | Committed identity, revision, effective values and sources, with any trial identified separately |
 | `appearance set` | Partial typed edit and expected revision | Changed fields and resulting revision. Omitted values survive |
+| `appearance sync` | No arguments | Current revision and status for each app |
 | `theme list`, `theme validate` | Catalog filters or local bundle | IDs, variants, favorites and coverage, or validation findings |
 | `theme preview`, `theme cancel` | Selection or trial ID | Trial ID, sequence and base revision, or restored current revision |
 | `theme apply`, `theme random` | ID and variant, trial ID, or favorites filter | Actual chosen ID, revision and integration results |

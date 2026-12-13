@@ -56,6 +56,14 @@ socket), checks `SO_PEERCRED` against the person's UID alone, accepts up to
 only `launch`. When `gio launch` fails, the refusal carries the bounded line
 `gio` itself wrote to the apps' log, so callers see what went wrong.
 
+## Application settings at sign-in
+
+After switching to the person's account and starting the session bus, the
+launcher [repairs application settings](../../libs/crowbar-actions/README.md#retrying-application-settings)
+for the latest saved appearance. It creates no settings for an empty
+account. Failure in one app leaves the desktop usable. The person can run
+`crowbar appearance sync` for a report and another attempt.
+
 ## What it serves the shell
 
 The launcher reads the person's [saved appearance](../../libs/crowbar-theme/README.md#saved-revisions)

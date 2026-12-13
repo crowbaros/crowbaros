@@ -196,7 +196,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     };
 
     let appearance_paths = match id {
-        ActionId::AppearanceGet | ActionId::AppearanceSet => {
+        ActionId::AppearanceGet | ActionId::AppearanceSet | ActionId::AppearanceSync => {
             Some(AppearancePaths::for_user().map_err(|e| (e, json_requested))?)
         }
         _ => None,

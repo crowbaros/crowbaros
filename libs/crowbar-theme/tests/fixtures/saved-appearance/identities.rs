@@ -225,6 +225,6 @@ pub fn expect_selection(store: &ThemeStore, id: &str, background: Option<&str>) 
     let picture = bytes.as_deref().map_or(WallpaperEdit::Restore, WallpaperEdit::Replace);
     lock.commit(&prefs, Some(active.clone()), picture)
         .map_err(|e| e.to_string())?;
-    store.write_app_files(&active)?;
+    lock.project_app_files().check_writes()?;
     Ok(active)
 }

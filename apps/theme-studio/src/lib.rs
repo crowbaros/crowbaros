@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use crowbar_actions::appearance::AppearancePaths;
+use crowbar_actions::appearance::{AppearanceError, AppearancePaths};
 use crowbar_theme::{ActiveTheme, Appearance, ThemeStore, extract, images, review};
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -7,14 +7,26 @@ use std::path::PathBuf;
 /// Applies the theme `id` of `store` with one of its backgrounds or, with none
 /// named, the one it already shows or its first, through the appearance
 /// actions' library.
-pub fn apply_theme(store: &ThemeStore, id: &str, background: Option<&str>) -> Result<ActiveTheme, String> {
-    crowbar_actions::appearance::apply_theme(&AppearancePaths::from(store), id, background).map_err(|e| e.to_string())
+pub fn apply_theme(store: &ThemeStore, id: &str, background: Option<&str>) -> Result<ActiveTheme, AppearanceError> {
+    crowbar_actions::appearance::apply_theme(&AppearancePaths::from(store), id, background)
 }
 
 /// Moves the active theme of `store` on to its next background, through the
 /// appearance actions' library.
-pub fn cycle_background(store: &ThemeStore) -> Result<ActiveTheme, String> {
-    crowbar_actions::appearance::cycle_background(&AppearancePaths::from(store)).map_err(|e| e.to_string())
+pub fn cycle_background(store: &ThemeStore) -> Result<ActiveTheme, AppearanceError> {
+    crowbar_actions::appearance::cycle_background(&AppearancePaths::from(store))
+}
+
+/// A saved design can need application follow-up even though the edit is complete.
+pub fn saved_message<T>(
+    result: Result<T, AppearanceError>,
+    success: impl FnOnce(T) -> String,
+) -> Result<String, String> {
+    match result {
+        Ok(saved) => Ok(success(saved)),
+        Err(error @ AppearanceError::ApplicationSync(_)) => Ok(error.to_string()),
+        Err(error) => Err(error.to_string()),
+    }
 }
 
 /// Report contrast gaps for the same synthetic scenes as the window, without opening a theme store.
@@ -57,14 +69,13 @@ pub fn command(args: &[String], store: &ThemeStore) -> Result<String, String> {
         Some("--list-themes") if args.len() == 1 => {
             serde_json::to_string_pretty(&store.list_themes()).map_err(|e| e.to_string())
         }
-        Some("--apply-theme") if (2..=3).contains(&args.len()) => {
-            let active = apply_theme(store, &args[1], args.get(2).map(String::as_str))?;
-            Ok(format!("Applied {}", active.theme_name))
-        }
-        Some("--cycle-background") if args.len() == 1 => Ok(format!(
-            "Background: {}",
-            cycle_background(store)?.background.unwrap_or_default()
-        )),
+        Some("--apply-theme") if (2..=3).contains(&args.len()) => saved_message(
+            apply_theme(store, &args[1], args.get(2).map(String::as_str)),
+            |active| format!("Applied {}", active.theme_name),
+        ),
+        Some("--cycle-background") if args.len() == 1 => saved_message(cycle_background(store), |active| {
+            format!("Background: {}", active.background.unwrap_or_default())
+        }),
         Some("--extract") if args.len() >= 4 => {
             let appearance = match args[3].as_str() {
                 "dark" => Appearance::Dark,
@@ -336,9 +347,28 @@ mod tests {
                     Step::Cycle => cycle_background(&asked.store),
                     Step::RemoveFromDisk(_) => unreachable!(),
                 };
-                assert_eq!(asked.told(got), expected.told(told), "{step:?}");
+                assert_eq!(
+                    asked.told(got.map_err(|e| e.to_string())),
+                    expected.told(told),
+                    "{step:?}"
+                );
             });
         }
+    }
+
+    #[test]
+    fn a_committed_theme_or_picture_reports_the_app_to_retry_as_a_success() {
+        let home = Home::new(false);
+        std::fs::create_dir_all(home.store.xdg_config_dir().join("foot/theme.ini")).unwrap();
+        for (revision, args) in [
+            (1, vec!["--apply-theme".into(), "fixture".into()]),
+            (2, vec!["--cycle-background".into()]),
+        ] {
+            let message = command(&args, &home.store).unwrap();
+            assert!(message.contains("Foot") && message.contains("appearance sync"));
+            assert_eq!(home.store.display_appearance().unwrap().revision(), revision);
+        }
+        assert!(command(&["--apply-theme".into(), "missing".into()], &home.store).is_err());
     }
 
     #[test]
@@ -351,7 +381,7 @@ mod tests {
         assert_eq!(asked.store.load_active().theme_id, "fixture");
         assert_eq!(asked.differs_from(&expected), [""; 0]);
 
-        let through_actions = asked.told(apply_theme(&asked.store, "nullkeel-dark", None));
+        let through_actions = asked.told(apply_theme(&asked.store, "nullkeel-dark", None).map_err(|e| e.to_string()));
         assert!(through_actions.is_ok());
         assert_eq!(
             through_actions,

@@ -1,19 +1,15 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AppearanceLock, MAX_JSON_BYTES, ThemeStore, WallpaperEdit, atomic_write, backgrounds::copy_background_image,
+    AppearanceLock, ThemeStore, WallpaperEdit, atomic_write, backgrounds::copy_background_image,
     refuse_symlink_ancestors,
 };
 use crate::{
-    ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors,
-    builtin::is_builtin_id,
-    generators::{render_foot_ini, render_ghostty, render_gtk_css, render_gtk_settings},
-    preferences::AppearancePreferences,
-    slugify, validate_filename, validate_slug,
+    ActiveTheme, Appearance, SCHEMA_VERSION, Theme, ThemeColors, builtin::is_builtin_id,
+    preferences::AppearancePreferences, slugify, validate_filename, validate_slug,
 };
 use std::{
     fs,
-    io::Read as _,
     path::{Path, PathBuf},
 };
 
@@ -123,42 +119,6 @@ impl ThemeStore {
         Ok((active, saved))
     }
 
-    /// Render the managed application files for a committed selection.
-    pub fn write_app_files(&self, active: &ActiveTheme) -> Result<(), String> {
-        let foot_ini = render_foot_ini(active);
-        atomic_write(&self.xdg_config_dir.join("foot/theme.ini"), foot_ini.as_bytes())?;
-
-        let foot_config = self.xdg_config_dir.join("foot/foot.ini");
-        if !foot_config.exists() {
-            let inherited = if Path::new("/etc/xdg/foot/foot.ini").is_file() {
-                "include=/etc/xdg/foot/foot.ini\n"
-            } else {
-                ""
-            };
-            atomic_write(
-                &foot_config,
-                format!(
-                    "{inherited}include={}\n",
-                    self.xdg_config_dir.join("foot/theme.ini").display()
-                )
-                .as_bytes(),
-            )?;
-        }
-        atomic_write(&self.config_dir.join("ghostty.conf"), render_ghostty(active).as_bytes())?;
-        let gtk_css = render_gtk_css(active);
-        atomic_write(&self.xdg_config_dir.join("gtk-3.0/colors.css"), gtk_css.as_bytes())?;
-        atomic_write(&self.xdg_config_dir.join("gtk-4.0/colors.css"), gtk_css.as_bytes())?;
-
-        for version in ["gtk-3.0", "gtk-4.0"] {
-            let config = self.xdg_config_dir.join(version).join("gtk.css");
-            if !config.exists() {
-                atomic_write(&config, b"@import url(\"colors.css\");\n")?;
-            }
-        }
-        self.write_gtk_settings(active.studio || active.appearance.is_dark())?;
-        Ok(())
-    }
-
     /// Save a custom theme under `<config_dir>/themes/<slug>/`, copying valid background images
     /// into `<config_dir>/themes/<slug>/backgrounds/`.
     pub fn save_custom_theme(
@@ -244,7 +204,7 @@ impl AppearanceLock {
         self.commit(&saved, Some(active), WallpaperEdit::Keep)
             .map_err(|e| e.to_string())?;
         let active = self.current().active(&self.store);
-        self.store.write_app_files(&active)?;
+        self.project_app_files().check_writes()?;
         Ok(active)
     }
 
@@ -268,33 +228,6 @@ impl AppearanceLock {
             self.apply_selection("nullkeel-dark", None, None, None)?;
         }
         fs::remove_dir_all(&theme_dir).map_err(|e| format!("Failed to delete theme '{theme_id}': {e}"))
-    }
-}
-
-impl ThemeStore {
-    fn write_gtk_settings(&self, prefer_dark: bool) -> Result<(), String> {
-        let relative = Path::new("gtk-3.0/settings.ini");
-        let path = self.xdg_config_dir.join(relative);
-        let existing =
-            match crowbar_fs::open_regular_beneath_nofollow(&self.xdg_config_dir, relative, Some(MAX_JSON_BYTES)) {
-                Ok((file, _)) => {
-                    let mut text = String::new();
-                    if file.take(MAX_JSON_BYTES + 1).read_to_string(&mut text).is_err()
-                        || text.len() as u64 > MAX_JSON_BYTES
-                    {
-                        return Ok(());
-                    }
-                    text
-                }
-                Err(crowbar_fs::ReadError::NotFound(_)) => String::new(),
-                Err(_) => return Ok(()),
-            };
-        crowbar_fs::write_atomic_preserving_mode(
-            &path,
-            render_gtk_settings(&existing, prefer_dark).as_bytes(),
-            crowbar_fs::WriteOptions::private().with_refuse_symlink_ancestors(true),
-        )
-        .map_err(|e| format!("Failed to write '{}': {e}", path.display()))
     }
 }
 

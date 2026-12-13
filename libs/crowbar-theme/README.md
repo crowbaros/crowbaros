@@ -129,6 +129,28 @@ understands it.
 The [revision tests](tests/revisions.rs) cover fresh starts, restarts,
 interrupted saves, writer races, missing and damaged files and retention.
 
+## Application settings
+
+After publication, `AppearanceLock::project_app_files` verifies the current
+revision and renders its effective palette, including Studio Mode. The lock
+orders file updates with later saves. Each app can succeed independently.
+Matching files keep their existing contents and inode. An interrupted write
+can be [retried](../crowbar-actions/README.md#retrying-application-settings)
+without publishing another choice.
+
+Foot reads `foot/theme.ini`. GTK 3 and GTK 4 import `colors.css` in their
+respective settings directories. The store creates a missing entry file
+without replacing one that appeared during the save. Existing entry files
+stay in the person's control. In GTK 3's `settings.ini`, CrowbarOS manages
+only `gtk-application-prefer-dark-theme` under `[Settings]`. The writer
+syncs a temporary file, then rechecks the original contents and
+permissions immediately before replacement. An intervening edit stops
+the write. A retry merges the preference with the latest settings. A
+linked, oversized or unreadable personal file is left alone.
+Ghostty can include
+`../crowbaros/ghostty.conf` from `config` or `config.ghostty`. A personal
+configuration without the include receives no reload request.
+
 ## Theme bundles
 
 The [v2 JSON Schema](schema/theme-v2.schema.json) and

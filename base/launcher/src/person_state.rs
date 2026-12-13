@@ -204,7 +204,18 @@ fn wallpaper_data_in(home: &Path, uid: u32, revision: &str, system: &Path) -> Re
 }
 
 fn appearance_paths(person: &Account) -> AppearancePaths {
-    AppearancePaths::from(&theme_store(&person.dir))
+    AppearancePaths::from(&theme_store(&person.dir)).with_session_bus(crate::session_bus::address(person.uid))
+}
+
+pub(super) fn recover_applications(person: &Account) {
+    match crowbar_actions::appearance::sync_apps(&appearance_paths(person)) {
+        Ok(report) => {
+            if let Some(message) = report.warning() {
+                eprintln!("Application settings need attention. {message}");
+            }
+        }
+        Err(_) => eprintln!("Could not read the saved appearance for application settings."),
+    }
 }
 
 /// Lists the person's active theme and theme catalog with filesystem paths stripped.
@@ -245,9 +256,7 @@ fn list_themes_in(store: &ThemeStore) -> Value {
 
 fn theme_error(error: AppearanceError) -> String {
     match error {
-        AppearanceError::ApplicationSync(_) => {
-            "Theme applied, but some application settings could not be saved.".into()
-        }
+        AppearanceError::ApplicationSync(report) => format!("Theme applied. {}", report.warning().unwrap_or_default()),
         AppearanceError::Failed(error)
             if error.kind == ErrorKind::InvalidInput && !error.message.contains(['/', '\\']) =>
         {
@@ -792,6 +801,57 @@ mod tests {
     }
 
     #[test]
+    fn session_start_repairs_an_interrupted_save_without_publishing_another_revision() {
+        use crowbar_theme::preferences::{AppearancePreferences, Theme};
+        use std::fs;
+        use std::os::unix::fs::MetadataExt;
+
+        let home = Home::new();
+        let person = person(&home);
+        let store = home.store();
+        let xdg = home.path().join(".config");
+        fs::remove_dir(home.folder()).unwrap();
+        recover_applications(&person);
+        assert_eq!(fs::read_dir(&xdg).unwrap().count(), 0);
+
+        for (revision, theme) in [(1, Theme::Dark), (2, Theme::Light)] {
+            let prefs = AppearancePreferences {
+                theme,
+                ..Default::default()
+            };
+            store
+                .lock_appearance()
+                .unwrap()
+                .commit_builtin(&prefs, WallpaperEdit::Restore)
+                .unwrap();
+            let saved = store.display_appearance().unwrap();
+            let active = saved.active(&store);
+            let before = fs::read(store.active_path()).unwrap();
+            let foot = xdg.join("foot/theme.ini");
+            let colors = crowbar_theme::render_foot_ini(&active);
+            if revision == 2 {
+                fs::write(&foot, &colors).unwrap();
+                fs::remove_file(xdg.join("gtk-3.0/colors.css")).unwrap();
+            }
+            let existing = fs::metadata(&foot).ok().map(|info| info.ino());
+            recover_applications(&person);
+            assert_eq!(fs::read_to_string(&foot).unwrap(), colors);
+            if let Some(inode) = existing {
+                assert_eq!(fs::metadata(&foot).unwrap().ino(), inode);
+            }
+            for dir in ["gtk-3.0", "gtk-4.0"] {
+                assert_eq!(
+                    fs::read_to_string(xdg.join(dir).join("colors.css")).unwrap(),
+                    crowbar_theme::render_gtk_css(&active)
+                );
+            }
+            assert!(home.folder().join("ghostty.conf").is_file());
+            assert_eq!(saved.revision(), revision);
+            assert_eq!(fs::read(store.active_path()).unwrap(), before);
+        }
+    }
+
+    #[test]
     fn shell_theme_errors_report_publication_without_revealing_private_paths() {
         let images = TempDir::new().unwrap();
         for file in ["foot/theme.ini", "gtk-4.0/colors.css"] {
@@ -807,6 +867,8 @@ mod tests {
                 };
                 let error = reply.unwrap_err();
                 assert!(error.contains("Theme applied"));
+                assert!(error.contains(if file.starts_with("foot") { "Foot" } else { "GTK 4" }));
+                assert!(error.contains("appearance sync"));
                 assert!(!error.contains('/') && !error.contains(file));
                 let saved = home.store().display_appearance().unwrap();
                 assert_eq!(saved.revision(), revision);

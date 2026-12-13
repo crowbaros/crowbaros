@@ -252,15 +252,14 @@ impl Studio {
                 let mut loaded = None;
                 let message = match action {
                     Action::Refresh => "Choose a theme, or create one from an image.".into(),
-                    Action::Apply(id) => format!(
-                        "Applied {}",
-                        crowbaros_theme_studio::apply_theme(&store, &id, None)?.theme_name
-                    ),
-                    Action::Delete(id) => {
-                        appearance::delete_custom_theme(&AppearancePaths::from(&store), &id)
-                            .map_err(|e| e.to_string())?;
-                        "Theme deleted.".into()
-                    }
+                    Action::Apply(id) => crowbaros_theme_studio::saved_message(
+                        crowbaros_theme_studio::apply_theme(&store, &id, None),
+                        |active| format!("Applied {}", active.theme_name),
+                    )?,
+                    Action::Delete(id) => crowbaros_theme_studio::saved_message(
+                        appearance::delete_custom_theme(&AppearancePaths::from(&store), &id),
+                        |()| "Theme deleted.".into(),
+                    )?,
                     Action::Load(append) => {
                         if append && backgrounds.len() >= 16 {
                             return Err("A theme can hold up to 16 backgrounds.".into());
@@ -290,9 +289,10 @@ impl Studio {
                             mode,
                             &backgrounds,
                             true,
-                        )
-                        .map_err(|e| e.to_string())?;
-                        format!("Saved and applied {}", theme.name)
+                        );
+                        crowbaros_theme_studio::saved_message(theme, |theme| {
+                            format!("Saved and applied {}", theme.name)
+                        })?
                     }
                     _ => unreachable!(),
                 };

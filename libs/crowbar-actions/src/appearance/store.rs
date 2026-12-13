@@ -20,6 +20,7 @@ pub struct SaveResult {
     pub active_theme: ActiveTheme,
     /// The choice committed and some theme files could not be updated.
     pub theme_sync_warning: Option<String>,
+    pub applications: Option<super::AppReport>,
 }
 
 /// Read the person's current appearance settings (`appearance get`).
@@ -114,7 +115,6 @@ fn commit_preferences(
     changes: &AppearanceSetArgs,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, ActionError> {
-    let store = paths.theme_store();
     let current = lock.current().preferences();
     let draft = AppearancePreferences {
         theme: changes.theme.unwrap_or(current.theme),
@@ -155,22 +155,15 @@ fn commit_preferences(
         return Err(failure);
     }
     let (revision, active_theme) = read_locked(paths, &lock);
-    let files = sync_apps.then(|| store.write_app_files(&active_theme));
-    drop(lock);
-    let theme_sync_warning = match files {
-        Some(Err(error)) => Some(format!(
-            "Appearance saved, but theme files could not be synced: {error}"
-        )),
-        Some(Ok(())) => {
-            super::ghostty::reload(paths);
-            None
-        }
-        None => None,
-    };
+    let applications = sync_apps.then(|| super::projection::project(paths, lock, false));
+    let theme_sync_warning = applications
+        .and_then(super::AppReport::warning)
+        .map(|message| format!("Appearance saved. {message}"));
     Ok(SaveResult {
         appearance: Appearance::from(revision.choice()),
         revision,
         active_theme,
         theme_sync_warning,
+        applications,
     })
 }

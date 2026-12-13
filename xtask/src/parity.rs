@@ -175,7 +175,7 @@ impl std::fmt::Display for Bypass {
 const COVERED_SURFACES: &[ParityRule] = &[
     ParityRule {
         surface: "Studio Settings — Appearance",
-        actions: &["AppearanceGet", "AppearanceSet"],
+        actions: &["AppearanceGet", "AppearanceSet", "AppearanceSync"],
         required_calls: &[
             (
                 "apps/studio-settings/src/pages/appearance.rs",

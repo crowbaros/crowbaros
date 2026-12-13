@@ -28,8 +28,11 @@ commits the palette, background and bounded wallpaper pixels as one
 [saved revision](../../libs/crowbar-theme/README.md#saved-revisions). The
 store then writes colors for Foot, Ghostty and GTK, along with GTK 3's
 dark preference. Existing Foot and GTK entry configurations are
-preserved. New ones include the generated theme files. Apps with existing custom configurations can include
-`foot/theme.ini` or import `colors.css`.
+preserved. New ones include the generated theme files. Apps with existing
+custom configurations can include `foot/theme.ini` or import `colors.css`.
+If an app needs attention, the window and the command report the saved
+choice and name the app. Run [`crowbar appearance sync`](../../libs/crowbar-actions/README.md#retrying-application-settings)
+to repair settings without repeating the edit.
 
 The window and the headless commands apply a theme and cycle its background
 through `crowbar_actions::appearance::apply_theme` and `cycle_background`,

@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 
 pub(super) enum Action {
     AppearanceGet,
+    AppearanceSync,
     AppearanceSet,
     InputGet,
     InputSet,
@@ -56,9 +57,26 @@ fn appearance_output_schema() -> Value {
     })
 }
 
+pub(super) fn app_report_schema() -> Value {
+    let status = json!({
+        "type": "string",
+        "enum": ["unchanged", "restart-required", "not-configured", "not-running", "reload-requested", "personal-config", "write-failed", "reload-failed"]
+    });
+    json!({
+        "type": "object",
+        "properties": {
+            "revision": { "type": "integer", "minimum": 0 },
+            "foot": status, "ghostty": status, "gtk3": status, "gtk4": status
+        },
+        "required": ["revision", "foot", "ghostty", "gtk3", "gtk4"],
+        "additionalProperties": false
+    })
+}
+
 fn appearance_set_output_schema() -> Value {
     let mut schema = appearance_output_schema();
     if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
+        props.insert("applications".into(), app_report_schema());
         props.insert(
             "warnings".to_string(),
             json!({
@@ -155,6 +173,16 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                 "additionalProperties": false
             }),
             output_schema: appearance_output_schema(),
+        },
+        Action::AppearanceSync => ActionDescriptor {
+            thing: id.thing().into(),
+            act: id.act().into(),
+            summary: "Retry application settings for the current appearance.".into(),
+            description: "Repair Foot, Ghostty and GTK settings from the latest saved revision. Report failed writes, reloads and restart needs separately. No history entry is created. Revision zero means there was no saved choice.".into(),
+            mutates: true,
+            needs_root: false,
+            input_schema: super::empty_input_schema(),
+            output_schema: app_report_schema(),
         },
         Action::AppearanceSet => ActionDescriptor {
             thing: id.thing().to_string(),
