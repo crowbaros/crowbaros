@@ -25,7 +25,8 @@ pub use favorites::{FavoriteResult, ThemeFavoriteArgs, ThemeHints, favorite_them
 pub(crate) use history::HISTORY_PAGE_SIZE;
 pub use history::{
     AppearanceHistoryArgs, AppearancePinArgs, AppearanceRemoveArgs, AppearanceRestoreArgs, HistoryPage, HistoryResult,
-    HistoryStatus, Overlap, PinResult, RemovalResult, ThemeUndoArgs, history, pin, remove_history, restore, undo,
+    HistoryScene, HistoryStatus, Overlap, PinResult, RemovalResult, ThemeUndoArgs, history, history_scene, pin,
+    remove_history, restore, undo,
 };
 pub use pictures::{pin_wallpaper, restore_wallpaper, set_personal_wallpaper};
 pub use preferences::{save_checked, set, set_with_motion};

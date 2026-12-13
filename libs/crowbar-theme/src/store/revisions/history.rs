@@ -230,6 +230,16 @@ impl ThemeStore {
             .map(|(entries, _)| entries)
     }
 
+    /// Read one retained choice for comparison, without opening its wallpaper.
+    pub fn history_choice(&self, revision: u64) -> io::Result<SavedAppearance> {
+        let dir = self.appearance_directory();
+        let (head, _) = committed(&dir)?.ok_or_else(not_retained)?;
+        retention::retained(&dir, &head, revision..=revision)?
+            .pop()
+            .map(|(_, choice)| choice)
+            .ok_or_else(not_retained)
+    }
+
     /// Read at most a page of local history and return the exclusive cursor for any older entries.
     pub fn appearance_history_page(
         &self,

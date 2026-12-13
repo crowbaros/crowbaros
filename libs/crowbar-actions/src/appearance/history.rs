@@ -138,6 +138,40 @@ pub fn history(paths: &AppearancePaths, args: &AppearanceHistoryArgs) -> Result<
     Ok(HistoryPage { entries, next_before })
 }
 
+/// The colors for a sample desktop, with no window contents, photograph or path.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct HistoryScene {
+    pub name: String,
+    pub colors: crowbar_theme::ThemeColors,
+    pub dark: bool,
+    pub in_catalog: bool,
+    pub picture_available: bool,
+}
+
+/// Inspect the saved assets, even when the original design has left the catalog.
+pub fn history_scene(paths: &AppearancePaths, revision: u64) -> Result<HistoryScene, ActionError> {
+    use crowbar_theme::{images, store::shell_asset_path};
+    valid_revision(revision)?;
+    let store = paths.theme_store();
+    let saved = store.history_choice(revision).map_err(error)?;
+    let active = saved.active(&store);
+    let picture_available = if saved.wallpaper_info().is_some() {
+        saved.wallpaper_bytes(&store).is_ok()
+    } else {
+        images::read(&shell_asset_path(saved.preferences().wallpaper.asset_name()))
+            .is_ok_and(|bytes| images::validate(&bytes).is_ok())
+    };
+    Ok(HistoryScene {
+        name: active.theme_name,
+        colors: active.colors,
+        dark: active.studio || active.appearance.is_dark(),
+        in_catalog: store
+            .get_theme(saved.theme_id())
+            .is_some_and(|design| saved.matches_theme(&design)),
+        picture_available,
+    })
+}
+
 /// Retain a revision past the recent window or release an existing pin.
 pub fn pin(paths: &AppearancePaths, args: &AppearancePinArgs) -> Result<PinResult, ActionError> {
     valid_revision(args.revision)?;
