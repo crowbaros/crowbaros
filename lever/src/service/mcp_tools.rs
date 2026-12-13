@@ -216,6 +216,9 @@ impl Service {
     }
 
     pub(super) fn finish_tool_lists(&mut self, replies: &mut Vec<PeerReply>) {
+        if self.mcp.waiting_lists.is_empty() {
+            return;
+        }
         for (peer_id, auth) in std::mem::take(&mut self.mcp.waiting_lists) {
             if let Some(message) = self.handle_mcp_list_tools(peer_id, auth).reply {
                 replies.push(PeerReply {

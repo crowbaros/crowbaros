@@ -707,9 +707,7 @@ impl Service {
     /// Drains any deferred peer replies queued by a request handler (such as
     /// `answer-share` or `stop` unblocking a paused MCP tool peer).
     fn drain_peer_replies(&mut self) -> Vec<wire::PeerReply> {
-        let mut replies = self.peers.take_replies();
-        self.finish_tool_lists(&mut replies);
-        replies
+        self.peers.take_replies()
     }
 
     pub fn fulcrum_wayland_fd(&self) -> Option<RawFd> {
