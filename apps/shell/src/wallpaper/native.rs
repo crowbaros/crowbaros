@@ -5,7 +5,8 @@ mod cache;
 mod tests;
 
 use super::{OriginalArtwork, RenderedWallpaper};
-use crowbar_theme::{ActiveTheme, procedural, wallpaper::Origin};
+use crate::theme::ThemeCatalog;
+use crowbar_theme::{procedural, wallpaper::Origin};
 use gpui::{DevicePixels, RenderImage, Size, size};
 use std::{
     path::PathBuf,
@@ -18,16 +19,23 @@ use std::{
 const MAX_TARGETS: usize = 4;
 const MAX_LIVE_BYTES: usize = 256 << 20;
 
+pub(crate) fn in_studio(catalog: Option<&ThemeCatalog>, studio: bool) -> bool {
+    studio || catalog.is_some_and(|catalog| catalog.active.studio)
+}
+
 pub(crate) fn selected<'a>(
     wallpaper: Option<&'a RenderedWallpaper>,
-    active: Option<&ActiveTheme>,
+    catalog: Option<&ThemeCatalog>,
     studio: bool,
 ) -> Option<&'a OriginalArtwork> {
-    let active = active?;
+    if in_studio(catalog, studio) {
+        return None;
+    }
+    let catalog = catalog?;
+    let active = &catalog.active;
     let wallpaper = wallpaper?;
     let art = wallpaper.original.as_ref()?;
-    (!studio
-        && !active.studio
+    (catalog.original_family.as_ref() == Some(&art.family)
         && wallpaper.info.origin == Origin::Bundled
         && active.background_revision.as_ref() == Some(&wallpaper.info.revision)
         && active.theme_id == art.theme_id

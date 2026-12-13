@@ -238,6 +238,7 @@ fn ember_events(file: &str, revision: &str) -> (crate::Event, crate::Event) {
             active,
             themes: Vec::new(),
             shipped_backgrounds: Vec::new(),
+            original_family: Some("ember".into()),
         }),
         Event::Wallpaper(Some(CustomWallpaper {
             info: Info {
@@ -328,6 +329,32 @@ fn the_wallpaper_layers_wait_for_matching_data_then_paint_once_per_native_size(c
     cx.simulate_display_geometry_change(second, bounds, Some(tall));
     cx.run_until_parked();
     assert_eq!(image(cx, tall).unwrap().size(0), tall);
+}
+
+#[gpui::test]
+fn a_same_id_override_cannot_resume_the_original_after_studio_mode(cx: &mut TestAppContext) {
+    use crate::{Event, handle_events, wallpaper::native::Native};
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| m.native = Native::default());
+    let screen = pixels(64, 36);
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(64.), px(36.)));
+    cx.simulate_display_geometry_change(DisplayId::new(1), bounds, Some(screen));
+    cx.update(|cx| open_backgrounds(&model, cx));
+    let (Event::Themes(mut catalog), picture) = ember_events("lava-glass.webp", &"a1".repeat(16)) else {
+        unreachable!()
+    };
+    cx.update(|cx| handle_events(&model, vec![Event::Themes(catalog.clone()), picture], cx));
+    cx.run_until_parked();
+    let has_frame = |cx: &TestAppContext| model.read_with(cx, |m, _| m.native.image(screen).is_some());
+    assert!(has_frame(cx));
+    catalog.original_family = None;
+    for studio in [true, false] {
+        catalog.active.studio = studio;
+        cx.update(|cx| handle_events(&model, vec![Event::Themes(catalog.clone())], cx));
+        cx.run_until_parked();
+        assert!(!has_frame(cx));
+    }
+    assert!(model.read_with(cx, |m, _| m.wallpaper.is_some()));
 }
 
 #[gpui::test]

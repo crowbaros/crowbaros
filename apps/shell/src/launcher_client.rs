@@ -1206,6 +1206,7 @@ mod tests {
                 active,
                 themes: vec![crowbar_theme::Theme { builtin: false, ..nord }],
                 shipped_backgrounds: Vec::new(),
+                original_family: None,
             })
         );
         assert_eq!(told(client.themes()), Err("missing field `active`".to_string()));
@@ -1416,6 +1417,7 @@ mod tests {
             active,
             themes: store.list_themes(),
             shipped_backgrounds: Vec::new(),
+            original_family: None,
         })
         .to_value();
         let (client, asked) = answering(vec![line(listing), line(json!({"ok": true}))]);

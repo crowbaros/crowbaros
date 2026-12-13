@@ -63,11 +63,7 @@ fn sync_backgrounds(model: &Entity<Model>, cx: &mut App) {
 
 pub(crate) fn sync_native(model: &Entity<Model>, cx: &mut App) {
     let evicted = model.update(cx, |m, cx| {
-        let art = native::selected(
-            m.wallpaper.as_ref(),
-            m.themes.as_ref().map(|catalog| &catalog.active),
-            m.preferences.studio,
-        );
+        let art = native::selected(m.wallpaper.as_ref(), m.themes.as_ref(), m.preferences.studio);
         let sizes = cx
             .windows()
             .into_iter()
@@ -129,8 +125,11 @@ fn background_options(display_id: DisplayId) -> WindowOptions {
     }
 }
 
-pub(crate) fn background_asset(preferences: &theme::Preferences) -> Option<&'static str> {
-    if preferences.studio {
+pub(crate) fn background_asset(
+    preferences: &theme::Preferences,
+    catalog: Option<&theme::ThemeCatalog>,
+) -> Option<&'static str> {
+    if native::in_studio(catalog, preferences.studio) {
         return None;
     }
     Some(preferences.wallpaper.asset_name())
@@ -147,9 +146,7 @@ impl Render for Background {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let p = m.palette();
-        let Some(file) = background_asset(&m.preferences)
-            .filter(|_| !m.themes.as_ref().is_some_and(|catalog| catalog.active.studio))
-        else {
+        let Some(file) = background_asset(&m.preferences, m.themes.as_ref()) else {
             return div().size_full().bg(rgb(p.canvas));
         };
         if self.exact

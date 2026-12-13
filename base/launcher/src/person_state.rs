@@ -213,13 +213,18 @@ fn appearance_paths(person: &Account) -> AppearancePaths {
 /// Lists the person's active theme and theme catalog with filesystem paths stripped.
 pub(super) fn list_themes(person: &Account) -> Value {
     let store = appearance_paths(person).theme_store();
+    list_themes_in(&store)
+}
+
+fn list_themes_in(store: &crowbar_theme::ThemeStore) -> Value {
     let mut active = store.load_active();
     active.background_path = None;
     let catalog = store.list_themes();
-    let shipped_backgrounds = catalog
-        .iter()
-        .find(|theme| theme.id == active.theme_id)
-        .map_or_else(Vec::new, |theme| store.shipped_backgrounds(theme));
+    let selected = catalog.iter().find(|theme| theme.id == active.theme_id);
+    let shipped_backgrounds = selected.map_or_else(Vec::new, |theme| store.shipped_backgrounds(theme));
+    let original_family = selected
+        .and_then(|theme| store.collection_family(theme, active.background.as_deref()?))
+        .map(str::to_owned);
     let themes: Vec<_> = catalog
         .into_iter()
         .take(128)
@@ -232,6 +237,7 @@ pub(super) fn list_themes(person: &Account) -> Value {
         active,
         themes,
         shipped_backgrounds,
+        original_family,
     })
     .to_value()
 }
@@ -406,16 +412,20 @@ mod tests {
         fs::write(&path, bytes).unwrap();
         let store = paths.theme_store();
         let theme = store.get_theme("ember-daylight").unwrap();
+        assert_eq!(list_themes_in(&store)["original_family"], "ember");
         for root in [store.user_themes_dir(), system.clone()] {
             let folder = root.join("ember-daylight");
             fs::create_dir_all(folder.join("backgrounds")).unwrap();
             fs::copy(&art, folder.join("backgrounds/ash-isle.webp")).unwrap();
             fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
             assert!(original(&revision).is_null());
+            assert!(list_themes_in(&store)["original_family"].is_null());
             fs::remove_dir_all(folder).unwrap();
+            assert_eq!(list_themes_in(&store)["original_family"], "ember");
         }
         fs::remove_file(art).unwrap();
         assert!(original(&revision).is_null());
+        assert!(list_themes_in(&store)["original_family"].is_null());
     }
 
     #[test]
@@ -493,7 +503,12 @@ mod tests {
         let home = Home::new();
         let bytes = wallpaper::encode(2048, 2048, [0; 16], &vec![0; wallpaper::MAX_PIXELS as usize * 4]).unwrap();
         std::fs::write(home.folder().join(wallpaper::FILE_NAME), bytes).unwrap();
-        let reply = wallpaper_data(home.path(), crate::sys::uid(), &"00".repeat(16)).unwrap();
+        let mut reply = wallpaper_data(home.path(), crate::sys::uid(), &"00".repeat(16)).unwrap();
+        reply["original"] = json!(OriginalArtwork {
+            family: "f".repeat(64),
+            theme_id: "t".repeat(64),
+            file: "a".repeat(255),
+        });
         assert_eq!(reply["data"].as_str().unwrap().len(), wallpaper::MAX_BASE64_BYTES);
         assert!(reply.to_string().len() + 1 < wallpaper::MAX_DATA_REPLY_BYTES);
     }
