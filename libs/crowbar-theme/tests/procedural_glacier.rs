@@ -96,6 +96,18 @@ fn drift_keeps_the_floe_facets_and_their_rippled_reflection_in_portrait() {
 }
 
 #[test]
+fn drift_keeps_the_floe_on_the_same_scanlines_in_a_centered_ultrawide_crop() {
+    let full = draw("drift.webp", 1280, 720);
+    let wide = draw("drift.webp", 1280, 360);
+    let center = &full[1280 * 180 * 4..1280 * 540 * 4];
+    let largest = center.iter().zip(wide).map(|(a, b)| a.abs_diff(b)).max().unwrap();
+    assert!(
+        largest <= 12,
+        "the floe shifted across the crop by {largest} color levels"
+    );
+}
+
+#[test]
 fn soundings_keeps_the_peak_waterline_and_submerged_faces_in_portrait() {
     check_landmarks(
         "soundings.webp",

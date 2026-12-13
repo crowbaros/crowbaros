@@ -65,7 +65,9 @@ struct Floe {
 
 impl Floe {
     fn new(frame: &Frame<'_>) -> Option<Self> {
-        let mut faces = Patch::new(frame, 940.0 / 2560.0..1620.0 / 2560.0, 590.0 / 1440.0..850.0 / 1440.0)?;
+        let inset_x = 940.0 / 2560.0;
+        let inset_y = 585.0 / 1440.0;
+        let mut faces = Patch::new(frame, inset_x..1.0 - inset_x, inset_y..1.0 - inset_y)?;
         let bounds = faces.bounds(frame);
         let ice = floating_ice(Frame {
             width: bounds.width * 3,
