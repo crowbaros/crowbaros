@@ -53,6 +53,15 @@ impl AcpHarness {
             .then(|| (id.to_owned(), self.child_titles.get(id).cloned()))
     }
 
+    fn worker_outside_prompt(&self, thread: &str, session: &str, call: &str) -> bool {
+        self.dialect.worker_caller(call).is_some()
+            && (self.thread_to_session.get(thread).is_none_or(|root| root != session)
+                || !self
+                    .pending
+                    .values()
+                    .any(|rpc| matches!(rpc, PendingRpc::Prompt { thread_id, .. } if thread_id == thread)))
+    }
+
     fn earlier_worker(&self, thread: &str, call: &str) -> bool {
         self.dialect.worker_caller(call).is_some_and(|id| {
             self.thread_subagent_ids.get(thread).is_some_and(|ids| ids.contains(id))
@@ -163,13 +172,7 @@ impl AcpHarness {
             }
             let owner = self.session_to_thread.get(sid).cloned()?;
             let call = r.tool_call.tool_call_id.0.as_ref();
-            if self.dialect.worker_caller(call).is_some()
-                && (self.thread_to_session.get(&owner)?.as_str() != sid
-                    || !self
-                        .pending
-                        .values()
-                        .any(|rpc| matches!(rpc, PendingRpc::Prompt { thread_id, .. } if thread_id == &owner)))
-            {
+            if self.worker_outside_prompt(&owner, sid, call) {
                 return None;
             }
             if let Some((child_sid, child_title)) = self.child_for_tool(&owner, &params?["toolCall"]) {
@@ -909,6 +912,13 @@ impl AcpHarness {
             raw_update["sessionUpdate"].as_str(),
             Some("tool_call" | "tool_call_update")
         );
+        if is_tool
+            && raw_update["toolCallId"]
+                .as_str()
+                .is_some_and(|call| self.worker_outside_prompt(&thread_id, session_id, call))
+        {
+            return;
+        }
         let child = if is_tool {
             self.child_for_tool(&thread_id, raw_update)
         } else {
