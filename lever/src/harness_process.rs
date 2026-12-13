@@ -33,7 +33,7 @@ fn keep_said(said: &Arc<Mutex<Said>>, bytes: &[u8]) {
 
 const STDERR_POLL_MS: libc::c_int = 100;
 
-fn read_stderr(mut stderr: File, said: &Arc<Mutex<Said>>) {
+fn read_stderr(mut stderr: impl AsRawFd + Read, said: &Mutex<Said>) {
     let mut buf = [0u8; 4096];
     loop {
         if said.lock().unwrap_or_else(PoisonError::into_inner).stop {
@@ -45,14 +45,15 @@ fn read_stderr(mut stderr: File, said: &Arc<Mutex<Said>>) {
             revents: 0,
         }];
         let _ = sys::poll(&mut pfd, STDERR_POLL_MS);
-        loop {
-            match stderr.read(&mut buf) {
-                Ok(0) => return,
-                Ok(n) => keep_said(said, &buf[..n]),
-                Err(e) if e.kind() == io::ErrorKind::Interrupted => {}
-                Err(e) if e.kind() == io::ErrorKind::WouldBlock => break,
-                Err(_) => return,
-            }
+        let mut tail = said.lock().unwrap_or_else(PoisonError::into_inner);
+        if tail.stop {
+            return;
+        }
+        match stderr.read(&mut buf) {
+            Ok(0) => return,
+            Ok(n) => tail.push(&buf[..n]),
+            Err(e) if matches!(e.kind(), io::ErrorKind::Interrupted | io::ErrorKind::WouldBlock) => {}
+            Err(_) => return,
         }
     }
 }
@@ -410,6 +411,60 @@ mod tests {
         let tail = process.off_protocol();
         process.kill_tree(&[]);
         assert_eq!(tail.collect().unwrap().tail, "half a line");
+    }
+
+    #[test]
+    fn collection_cannot_pass_a_reader_between_taking_and_keeping_stderr() {
+        use std::os::unix::net::UnixStream;
+
+        struct ObservedPipe<'a> {
+            pipe: UnixStream,
+            said: &'a Mutex<Said>,
+            polled: std::cell::Cell<bool>,
+        }
+
+        impl AsRawFd for ObservedPipe<'_> {
+            fn as_raw_fd(&self) -> RawFd {
+                assert!(self.said.try_lock().is_ok());
+                self.polled.set(true);
+                self.pipe.as_raw_fd()
+            }
+        }
+
+        impl Read for ObservedPipe<'_> {
+            fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+                let n = self.pipe.read(&mut buf[..4])?;
+                if n > 0 {
+                    assert!(
+                        self.polled.replace(false),
+                        "the reader must poll unlocked between chunks"
+                    );
+                    assert!(
+                        matches!(self.said.try_lock(), Err(std::sync::TryLockError::WouldBlock)),
+                        "the collector can miss bytes already taken from the pipe"
+                    );
+                }
+                Ok(n)
+            }
+        }
+
+        let (pipe, mut writer) = UnixStream::pair().unwrap();
+        pipe.set_nonblocking(true).unwrap();
+        let tail = OffProtocolTail {
+            said: Arc::new(Mutex::new(Said::default())),
+            stderr: Some(pipe.try_clone().unwrap().into()),
+        };
+        writer.write_all(b"last message").unwrap();
+        drop(writer);
+        let reader = ObservedPipe {
+            pipe,
+            said: &tail.said,
+            polled: std::cell::Cell::new(false),
+        };
+        read_stderr(reader, &tail.said);
+        let saved = tail.collect().unwrap();
+        assert_eq!(saved.bytes, 12);
+        assert_eq!(saved.tail, "last message");
     }
 
     #[test]
