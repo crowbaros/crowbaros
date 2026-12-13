@@ -195,3 +195,89 @@ fn edits_follow_the_selected_theme_across_restarts_and_locks_survive_a_local_res
     assert_eq!(saved.accent().choice, blue);
     assert_eq!(saved.accent().source, Source::Adjustment);
 }
+
+#[test]
+fn undo_merges_other_themes_and_a_new_lock_and_restore_can_be_reversed() {
+    use crowbar_theme::{
+        ThemeStore, builtin,
+        store::{AppearanceField, WallpaperEdit},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(root.path().join("config"), root.path().join("system"));
+    let dark = builtin::nullkeel_dark();
+    let light = builtin::nullkeel_light();
+    let orange = "#ff8c42".parse().unwrap();
+    let blue = "#2255aa".parse().unwrap();
+    let mut writer = store.lock_appearance().unwrap();
+    let start = writer.current().clone();
+    let mut draft = start.personalization().clone();
+    draft.set_accent(&dark, Some(orange));
+    writer.stage_personalization(&start, &draft).unwrap();
+    writer.commit(&start.preferences(), None, WallpaperEdit::Keep).unwrap();
+    let first = writer.current().clone();
+    assert_eq!(store.appearance_history().unwrap()[0].fields, [AppearanceField::Accent]);
+    let mut concurrent = start.personalization().clone();
+    concurrent.set_accent(&light, Some(blue));
+    concurrent.locked_accent = Some(blue);
+    writer.stage_personalization(&start, &concurrent).unwrap();
+    writer.commit(&start.preferences(), None, WallpaperEdit::Keep).unwrap();
+    assert_eq!(writer.current().accents().adjustment, Some(orange));
+    assert_eq!(writer.current().accents().locked, Some(blue));
+    assert_eq!(
+        writer.current().personalization().accents(&light).adjustment,
+        Some(blue)
+    );
+    let second = writer.current().clone();
+    let plan = writer.prepare_undo(first.revision()).unwrap();
+    assert!(plan.conflicts().is_empty());
+    writer.apply_history(plan).unwrap();
+    assert_eq!(writer.current().personalization(), &concurrent);
+    let before_restore = writer.current().clone();
+    let restore = writer.prepare_restore(first.revision()).unwrap();
+    writer.apply_history(restore).unwrap();
+    assert_eq!(writer.current().accents(), first.accents());
+    assert_eq!(
+        writer.current().personalization().accents(&light).adjustment,
+        Some(blue)
+    );
+    let undo = writer.prepare_undo(writer.current().revision()).unwrap();
+    writer.apply_history(undo).unwrap();
+    assert_eq!(writer.current().personalization(), before_restore.personalization());
+    let mut stale = second.personalization().clone();
+    stale.set_accent(&dark, Some(blue));
+    assert_eq!(
+        writer.stage_personalization(&second, &stale).unwrap_err().kind(),
+        std::io::ErrorKind::WouldBlock
+    );
+    assert_eq!(store.display_appearance().unwrap(), *writer.current());
+}
+
+#[test]
+fn overlapping_accent_edits_require_the_reviewed_revision_even_when_they_are_hidden() {
+    use crowbar_theme::{
+        ThemeStore, builtin,
+        store::{AppearanceField, WallpaperEdit},
+    };
+    let root = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(root.path().join("config"), root.path().join("system"));
+    let mut writer = store.lock_appearance().unwrap();
+    let mut neutral = writer.current().preferences();
+    neutral.studio = true;
+    writer.commit(&neutral, None, WallpaperEdit::Keep).unwrap();
+    for requested in ["#ff8c42", "#3355bb"] {
+        let base = writer.current().clone();
+        let mut draft = base.personalization().clone();
+        draft.set_accent(&builtin::nullkeel_dark(), Some(requested.parse().unwrap()));
+        writer.stage_personalization(&base, &draft).unwrap();
+        writer.commit(&neutral, None, WallpaperEdit::Keep).unwrap();
+        assert_eq!(writer.current().accent().source, Source::Studio);
+    }
+    let conflict = writer.prepare_undo(2).unwrap();
+    assert_eq!(conflict.conflicts(), [AppearanceField::Accent]);
+    assert!(conflict.fields().is_empty());
+    assert!(writer.prepare_undo_including_conflicts(2, 2).is_err());
+    let confirmed = writer.prepare_undo_including_conflicts(2, 3).unwrap();
+    writer.apply_history(confirmed).unwrap();
+    assert_eq!(writer.current().accent().choice_source, Source::Author);
+    assert!(writer.current().preferences().studio);
+}

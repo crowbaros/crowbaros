@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: MIT
 
+use super::personalization::AccentChanges;
 use super::{
     AppearanceLock, Artwork, CatalogBackground, Design, Head, SavedAppearance, ThemeStore, Wallpaper, committed,
     retention, wallpaper,
 };
+use crate::personalization::{Accent, Resolved};
 use serde::{Deserialize, Serialize};
 use std::io;
 
@@ -11,6 +13,7 @@ use std::io;
 #[serde(rename_all = "kebab-case")]
 pub enum AppearanceField {
     Theme,
+    Accent,
     Wallpaper,
     Studio,
     ReducedMotion,
@@ -20,6 +23,7 @@ impl AppearanceField {
     pub fn label(self) -> &'static str {
         match self {
             Self::Theme => "theme",
+            Self::Accent => "accent",
             Self::Wallpaper => "wallpaper",
             Self::Studio => "Studio Mode",
             Self::ReducedMotion => "reduced motion",
@@ -44,6 +48,7 @@ pub enum ChangeSource {
 pub struct HistoryValues {
     pub theme_id: String,
     pub personal_theme: bool,
+    pub accent: Resolved<Accent>,
     pub background: Option<String>,
     pub background_revision: Option<String>,
     pub wallpaper: Wallpaper,
@@ -57,6 +62,7 @@ impl From<&SavedAppearance> for HistoryValues {
         Self {
             theme_id: saved.design.theme_id.clone(),
             personal_theme: saved.design.personal_theme,
+            accent: saved.accent(),
             background: saved.background.filename.clone(),
             background_revision: saved.background.revision.clone(),
             wallpaper: saved.artwork.wallpaper,
@@ -133,6 +139,8 @@ fn stale() -> io::Error {
 #[serde(deny_unknown_fields)]
 pub(super) struct Before {
     design: Option<Design>,
+    #[serde(default, skip_serializing_if = "AccentChanges::is_empty")]
+    accents: AccentChanges,
     background: Option<CatalogBackground>,
     pub(super) artwork: Option<Artwork>,
     studio: Option<bool>,
@@ -141,6 +149,7 @@ pub(super) struct Before {
 
 impl Before {
     pub(super) fn validate(&self) -> io::Result<()> {
+        self.accents.validate()?;
         if let Some(design) = &self.design {
             design.validate()?;
         }
@@ -159,6 +168,7 @@ impl Before {
         let wallpaper = old.artwork != new.artwork || (!theme && background);
         Self {
             design: theme.then(|| old.design.clone()),
+            accents: AccentChanges::between(&new.personalization, &old.personalization),
             background: (theme || background).then(|| old.background.clone()),
             artwork: wallpaper.then(|| old.artwork.clone()),
             studio: (old.studio != new.studio).then_some(old.studio),
@@ -169,6 +179,7 @@ impl Before {
     fn fields(&self) -> Vec<AppearanceField> {
         [
             self.design.as_ref().map(|_| AppearanceField::Theme),
+            (!self.accents.is_empty()).then_some(AppearanceField::Accent),
             self.artwork.as_ref().map(|_| AppearanceField::Wallpaper),
             self.studio.map(|_| AppearanceField::Studio),
             self.reduced_motion.map(|_| AppearanceField::ReducedMotion),
@@ -179,6 +190,7 @@ impl Before {
     }
 
     fn apply(&self, choice: &mut SavedAppearance) {
+        self.accents.apply(&mut choice.personalization);
         if let Some(design) = &self.design {
             choice.design.clone_from(design);
         }
@@ -199,6 +211,9 @@ impl Before {
     fn exclude_overlaps(&mut self, saved: &SavedAppearance, current: &SavedAppearance) -> Vec<AppearanceField> {
         let mut conflicts = Vec::new();
         let later = Self::between(saved, current);
+        if self.accents.exclude_overlaps(&later.accents) {
+            conflicts.push(AppearanceField::Accent);
+        }
         let theme = self.design.is_some();
         if later.design.is_some() && theme {
             self.design = None;
@@ -368,7 +383,8 @@ impl AppearanceLock {
     /// Prepare the exact saved design and artwork, independent of the current catalog.
     pub fn prepare_restore(&self, revision: u64) -> io::Result<HistoryPlan> {
         let head = self.history_head()?;
-        let (record, next) = self.retained_change(&head, revision)?;
+        let (record, mut next) = self.retained_change(&head, revision)?;
+        next.retain_other_adjustments(&self.current);
         next.wallpaper_bytes(&self.store)?;
         Ok(HistoryPlan {
             base: head.record,

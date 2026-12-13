@@ -73,6 +73,14 @@ impl SavedAppearance {
         &self.personalization
     }
 
+    pub(super) fn retain_other_adjustments(&mut self, current: &Self) {
+        let selected = self.accents();
+        let mut next = current.personalization.clone();
+        next.locked_accent = selected.locked;
+        next.set_saved_accent(self, selected.adjustment);
+        self.personalization = next;
+    }
+
     pub fn accents(&self) -> Accents {
         self.personalization.for_id(self.theme_id(), self.personal_theme())
     }
@@ -96,6 +104,17 @@ pub(super) struct AccentChanges {
 }
 
 impl AccentChanges {
+    pub(super) fn is_empty(&self) -> bool {
+        self.lock.is_none() && self.themes.is_empty()
+    }
+
+    pub(super) fn validate(&self) -> io::Result<()> {
+        if self.themes.len() > LIMIT * 2 || !self.themes.keys().all(|name| valid(name)) {
+            return Err(invalid("Invalid previous theme adjustments."));
+        }
+        Ok(())
+    }
+
     pub(super) fn between(from: &Personalization, to: &Personalization) -> Self {
         let lock = (from.locked_accent != to.locked_accent).then_some(Lock {
             accent: to.locked_accent,
