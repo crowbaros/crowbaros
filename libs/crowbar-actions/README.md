@@ -881,7 +881,11 @@ An explicit choice counts even when the category or wallpaper name
 matches the saved one, such as choosing Dark while using Tokyo Night.
 The [local editor](src/appearance/themes/editor.rs) uses `theme_catalog`
 to list designs and `preview_background` to get a bounded thumbnail
-with the source digest. `save_catalog_checked` verifies the design and
+with the source digest. `preview_wallpaper` reads the committed image for
+a revision or a named built-in wallpaper. Both preview paths run on a
+worker and leave the account untouched.
+
+`save_catalog_checked` verifies the design and
 picture, merges untouched switches and publishes the draft once. Leave
 the background out to keep a personal picture. An explicit background
 replaces it. A picture edit within the current design records a wallpaper

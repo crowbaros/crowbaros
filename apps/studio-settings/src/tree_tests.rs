@@ -319,6 +319,7 @@ mod tests {
         .expect("seed saved appearance preferences");
         let backends = Backends {
             watch_settings: false,
+            start_app: Arc::new(|_| panic!("unexpected app launch")),
             fulcrum: Arc::new(FakeFulcrumControl),
             settings_bridge: Arc::new(FakeSettingsBridge {
                 input: Mutex::new(InputSettings::default()),
@@ -400,6 +401,573 @@ mod tests {
         assert_eq!(radio.toggled, Some(Toggled::True), "{name}");
         assert!(!radio.hidden);
         assert!(radio.bounds.is_some());
+    }
+
+    #[gpui::test]
+    fn search_filters_without_editing_and_escape_keeps_the_selected_second_picture(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        let initial = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        focused_radio(cx, "Theme: Nullkeel Dark");
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("HaRbOr personal");
+        cx.run_until_parked();
+        let report = assert_window_tree(cx);
+        assert!(report.find(Role::TextInput, "Search themes").is_some());
+        assert!(report.find(Role::RadioButton, "Theme: Nullkeel Dark").is_none());
+        assert_eq!(
+            report.find(Role::RadioButton, "Theme: Harbor").unwrap().toggled,
+            Some(Toggled::False)
+        );
+        assert!(report.find(Role::Button, "Save changes").unwrap().disabled);
+        keypress(cx, "enter");
+        focused_radio(cx, "Theme: Harbor");
+        cx.simulate_keystrokes("down right");
+        focused_radio(cx, "Wallpaper: harbor-west.png");
+        cx.simulate_keystrokes("ctrl-f ctrl-a");
+        cx.simulate_input("missing design");
+        keypress(cx, "enter");
+        let empty = assert_window_tree(cx);
+        assert!(empty.find(Role::Status, "No themes match your search").is_some());
+        assert_eq!(
+            empty
+                .find(Role::RadioButton, "Wallpaper: harbor-west.png")
+                .unwrap()
+                .toggled,
+            Some(Toggled::True)
+        );
+        assert_eq!(store.display_appearance().unwrap(), initial);
+        keypress(cx, "escape");
+        focused_radio(cx, "Theme: Harbor");
+        assert!(assert_window_tree(cx).find(Role::Button, "Previous themes").is_some());
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(saved.revision(), initial.revision() + 1);
+        assert!(saved.matches_theme(&harbor));
+        assert_eq!(saved.identity(&store).selected_background(), Some("harbor-west.png"));
+    }
+
+    #[gpui::test]
+    fn inspect_and_reset_keep_switches_and_retry_the_whole_draft(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        crowbar_actions::appearance::apply_theme(&paths, &harbor.id, Some("harbor-west.png")).unwrap();
+        let before = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        focused_radio(cx, "Theme: Harbor");
+        cx.simulate_keystrokes("ctrl-i");
+        let details = assert_window_tree(cx);
+        assert!(
+            details
+                .find(Role::Status, "Variant: Dark · Personal · harbor")
+                .is_some()
+        );
+        assert!(
+            details
+                .find(Role::Status, "Wallpaper: harbor-west.png · Saved choice")
+                .is_some()
+        );
+        keypress(cx, "escape");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Status, "Variant: Dark · Personal · harbor")
+                .is_none()
+        );
+        cx.simulate_keystrokes("alt-r");
+        focused_radio(cx, "Theme: Harbor");
+        let preview = assert_window_tree(cx);
+        assert!(preview.find(Role::Status, "Unsaved changes").is_some());
+        assert_eq!(
+            preview
+                .find(Role::RadioButton, "Wallpaper: harbor-east.png")
+                .unwrap()
+                .toggled,
+            Some(Toggled::True)
+        );
+        assert_eq!(store.display_appearance().unwrap(), before);
+        cx.simulate_keystrokes("ctrl-z down");
+        focused_radio(cx, "Wallpaper: harbor-west.png");
+        cx.simulate_keystrokes("alt-r ctrl-i");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Status, "Wallpaper: harbor-east.png · Theme default")
+                .is_some()
+        );
+        let lock = store.lock_appearance().unwrap();
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        assert_eq!(store.display_appearance().unwrap(), before);
+        assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_some());
+        assert!(
+            !assert_window_tree(cx)
+                .find(Role::Button, "Save changes")
+                .unwrap()
+                .disabled
+        );
+        drop(lock);
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(saved.revision(), before.revision() + 1);
+        assert_eq!(saved.identity(&store).selected_background(), Some("harbor-east.png"));
+        assert!(saved.matches_theme(&harbor));
+        assert_eq!(saved.preferences().reduced_motion, before.preferences().reduced_motion);
+        assert_eq!(saved.preferences().studio, before.preferences().studio);
+        assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_none());
+    }
+
+    #[gpui::test]
+    fn reset_theme_keeps_the_locked_photo_and_studio_draft_across_selection(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        let initial = appearance::load_for_edit(&paths).unwrap().0;
+        appearance::set_personal_wallpaper(&paths, &initial, 1, 1, &[93, 32, 49, 255]).unwrap();
+        let photo = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end down right");
+        focused_radio(cx, "Wallpaper: harbor-west.png");
+        click_control(cx, Role::Switch, "Studio Mode");
+        cx.simulate_keystrokes("alt-r ctrl-i");
+        let details = assert_window_tree(cx);
+        assert!(
+            details
+                .find(Role::Status, "Wallpaper: Personal picture · Locked across themes")
+                .is_some()
+        );
+        assert!(
+            details
+                .find(Role::Status, "Studio Mode: On · Unsaved global setting")
+                .is_some()
+        );
+        assert_eq!(store.display_appearance().unwrap(), photo);
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        let saved = store.display_appearance().unwrap();
+        assert!(saved.matches_theme(&harbor));
+        assert!(saved.preferences().studio);
+        assert!(saved.preferences().reduced_motion);
+        assert_eq!(
+            saved.wallpaper_bytes(&store).unwrap(),
+            photo.wallpaper_bytes(&store).unwrap()
+        );
+        assert_eq!(saved.wallpaper_info(), photo.wallpaper_info());
+    }
+
+    #[gpui::test]
+    fn opening_theme_studio_keeps_the_draft_on_refusal_and_retry(cx: &mut TestAppContext) {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, mut backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        let before = store.display_appearance().unwrap();
+        let attempts = Arc::new(AtomicUsize::default());
+        backends.start_app = Arc::new({
+            let attempts = attempts.clone();
+            move |args| {
+                assert_eq!(args.id, "com.crowbaros.ThemeStudio.desktop");
+                assert!(args.files.is_empty() && args.link.is_none() && args.start_for.is_none());
+                if attempts.fetch_add(1, Ordering::SeqCst) == 0 {
+                    Err(crowbar_actions::ActionError::unavailable("No launcher"))
+                } else {
+                    Ok(())
+                }
+            }
+        });
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end down right ctrl-shift-e");
+        cx.run_until_parked();
+        focused_radio(cx, "Wallpaper: harbor-west.png");
+        assert!(
+            assert_window_tree(cx)
+                .find(
+                    Role::Status,
+                    "Could not open Theme Studio. Your draft stays in Settings."
+                )
+                .is_some()
+        );
+        click_control(cx, Role::Button, "Theme Studio");
+        let report = assert_window_tree(cx);
+        assert!(
+            report
+                .find(Role::Status, "Theme Studio opened. Your draft stays in Settings.")
+                .is_some()
+        );
+        assert_eq!(attempts.load(Ordering::SeqCst), 2);
+        assert_eq!(
+            report
+                .find(Role::RadioButton, "Wallpaper: harbor-west.png")
+                .unwrap()
+                .toggled,
+            Some(Toggled::True)
+        );
+        assert_eq!(store.display_appearance().unwrap(), before);
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        let saved = store.display_appearance().unwrap();
+        assert!(saved.matches_theme(&harbor));
+        assert_eq!(saved.identity(&store).selected_background(), Some("harbor-west.png"));
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Status, "Theme Studio opened. Your draft stays in Settings.")
+                .is_none()
+        );
+    }
+
+    #[gpui::test]
+    fn desktop_preview_tracks_the_draft_and_respects_the_neutral_canvas(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        crowbar_actions::appearance::apply_theme(&paths, &harbor.id, Some("harbor-west.png")).unwrap();
+        let before = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        let west = "Desktop preview: Harbor · harbor-west.png";
+        assert!(assert_window_tree(cx).find(Role::Status, west).is_some());
+        cx.simulate_keystrokes("down left");
+        cx.run_until_parked();
+        let east = "Desktop preview: Harbor · harbor-east.png";
+        assert!(assert_window_tree(cx).find(Role::Status, east).is_some());
+        click_control(cx, Role::Switch, "Studio Mode");
+        let report = assert_window_tree(cx);
+        assert!(
+            report
+                .find(Role::Status, "Desktop preview: Harbor · Neutral canvas")
+                .is_some()
+        );
+        assert!(report.find(Role::Status, east).is_none());
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert!(assert_window_tree(cx).find(Role::Status, west).is_some());
+        assert_eq!(store.display_appearance().unwrap(), before);
+    }
+
+    #[gpui::test]
+    fn a_theme_without_art_reports_the_same_builtin_in_details_preview_and_save(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        let blank = store
+            .save_custom_theme("Zenith", harbor.colors.clone(), harbor.appearance, &[])
+            .unwrap();
+        crowbar_actions::appearance::apply_theme(&paths, &harbor.id, Some("harbor-west.png")).unwrap();
+        let before = store.display_appearance().unwrap();
+        let label = before.preferences().wallpaper.label();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end ctrl-i");
+        cx.run_until_parked();
+        focused_radio(cx, "Theme: Zenith");
+        let report = assert_window_tree(cx);
+        assert!(
+            report
+                .find(Role::Status, &format!("Desktop preview: Zenith · {label}"))
+                .is_some()
+        );
+        assert!(
+            report
+                .find(Role::Status, &format!("Wallpaper: {label} · Built-in"))
+                .is_some()
+        );
+        assert_eq!(store.display_appearance().unwrap(), before);
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        let saved = store.display_appearance().unwrap();
+        assert!(saved.matches_theme(&blank));
+        assert!(saved.wallpaper_info().is_none());
+        assert_eq!(saved.preferences().wallpaper.label(), label);
+    }
+
+    #[gpui::test]
+    fn live_search_and_clear_keep_the_draft_through_close_confirmation(cx: &mut TestAppContext) {
+        use crowbar_actions::{appearance, watch::AppearanceWatcher};
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let saved = store.display_appearance().unwrap();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _watch = AppearanceWatcher::spawn_with_catalog(paths.clone(), move |entry| tx.send(entry).is_ok()).unwrap();
+        cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths.clone(), backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        let observe = |cx: &mut VisualTestContext| {
+            let snapshot = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+            cx.update(|_, cx| {
+                view.update(cx, |settings, cx| {
+                    settings
+                        .pages
+                        .appearance
+                        .observe(snapshot, appearance::theme_catalog(&paths));
+                    cx.notify();
+                });
+            });
+            cx.run_until_parked();
+        };
+        cx.simulate_keystrokes("right ctrl-f");
+        cx.simulate_input("harbor");
+        cx.run_until_parked();
+        let empty = "No themes match your search";
+        assert!(assert_window_tree(cx).find(Role::Status, empty).is_some());
+        let harbor = super::add_harbor(&paths);
+        observe(cx);
+        let results = assert_window_tree(cx);
+        assert!(results.find(Role::RadioButton, "Theme: Harbor").is_some());
+        assert!(results.find(Role::RadioButton, "Theme: Nullkeel Light").is_none());
+        store.delete_custom_theme(&harbor.id).unwrap();
+        observe(cx);
+        assert!(assert_window_tree(cx).find(Role::Status, empty).is_some());
+        click_control(cx, Role::Button, "Clear search");
+        focused_radio(cx, "Theme: Nullkeel Light");
+        cx.simulate_keystrokes("ctrl-q");
+        cx.run_until_parked();
+        let confirm = assert_window_tree(cx);
+        assert!(confirm.find(Role::Button, "Keep editing").is_some());
+        assert!(confirm.find(Role::Button, "Discard & close").is_some());
+        keypress(cx, "escape");
+        let kept = assert_window_tree(cx);
+        assert_eq!(
+            kept.find(Role::RadioButton, "Theme: Nullkeel Light").unwrap().toggled,
+            Some(Toggled::True)
+        );
+        assert!(kept.find(Role::Status, "Unsaved changes").is_some());
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert!(assert_window_tree(cx).find(Role::Status, "Unsaved changes").is_none());
+        assert_eq!(store.display_appearance().unwrap(), saved);
+    }
+
+    #[gpui::test]
+    fn inspecting_from_a_switch_keeps_keyboard_focus_in_view(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("down tab tab tab");
+        cx.run_until_parked();
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        assert_eq!(report.find(Role::Switch, "Studio Mode").unwrap().id, tree.focus);
+        cx.simulate_keystrokes("ctrl-i");
+        cx.run_until_parked();
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let focus = report.controls.iter().find(|entry| entry.id == tree.focus).unwrap();
+        let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+        assert!(
+            focus.bounds.is_some_and(|rect| rect.y0 > 0. && rect.y1 < save.y0),
+            "focus {} {:?}, footer {save:?}",
+            focus.name,
+            focus.bounds
+        );
+        assert_eq!(focus.name, "Hide details");
+        keypress(cx, "space");
+        let closed = assert_window_tree(cx);
+        assert!(closed.find(Role::Button, "Inspect").is_some());
+        assert!(closed.find(Role::Status, "Unsaved changes").is_none());
+    }
+
+    #[gpui::test]
+    fn inspecting_from_the_second_gallery_row_keeps_a_visible_control_focused(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("tab tab tab tab tab ctrl-i");
+        cx.run_until_parked();
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let focus = report.controls.iter().find(|entry| entry.id == tree.focus).unwrap();
+        let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+        let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+        assert!(
+            focus
+                .bounds
+                .is_some_and(|rect| rect.y0 > 0. && rect.y1 < save.y0 && rect.y1 - rect.y0 > 28. * scale),
+            "focus {} {:?}, footer {save:?}",
+            focus.name,
+            focus.bounds
+        );
+        assert!(report.find(Role::Status, "Unsaved changes").is_none());
+    }
+
+    #[gpui::test]
+    fn escape_in_a_search_leaves_inspection_open_and_enter_uses_the_current_query(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        super::add_harbor(&paths);
+        cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-i ctrl-f");
+        cx.simulate_input("no matching theme");
+        keypress(cx, "escape");
+        let open = assert_window_tree(cx);
+        assert!(open.find(Role::Button, "Hide details").is_some());
+        assert!(
+            open.find(Role::Status, "Wallpaper: Signal Feather · Saved choice")
+                .is_some()
+        );
+        assert!(open.find(Role::Button, "Clear search").is_none());
+        focused_radio(cx, "Theme: Nullkeel Dark");
+        keypress(cx, "escape");
+        assert!(assert_window_tree(cx).find(Role::Button, "Inspect").is_some());
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("harbor");
+        keypress(cx, "enter");
+        focused_radio(cx, "Theme: Harbor");
+    }
+
+    #[gpui::test]
+    fn navigation_keeps_wallpaper_focus_visible_below_the_expanded_inspector(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-i down");
+        cx.run_until_parked();
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let choice = report.controls.iter().find(|entry| entry.id == tree.focus).unwrap();
+        assert!(choice.name.starts_with("Wallpaper: "));
+        let bounds = choice.bounds.unwrap();
+        let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+        let scale = cx.update(|window, _| f64::from(window.scale_factor()));
+        assert!(
+            bounds.y1 < save.y0 && bounds.y1 - bounds.y0 > 85. * scale,
+            "focus {bounds:?}, footer {save:?}"
+        );
+        cx.simulate_keystrokes("tab tab tab");
+        cx.run_until_parked();
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let studio = report.find(Role::Switch, "Studio Mode").unwrap();
+        assert_eq!(tree.focus, studio.id);
+        assert!(
+            studio
+                .bounds
+                .is_some_and(|rect| rect.y1 < save.y0 && rect.y1 - rect.y0 > 38. * scale)
+        );
+        assert!(
+            report
+                .find(Role::Switch, "Reduced motion preference")
+                .unwrap()
+                .bounds
+                .is_some()
+        );
+        cx.simulate_keystrokes("ctrl-f");
+        cx.run_until_parked();
+        let search = assert_window_tree(cx)
+            .find(Role::TextInput, "Search themes")
+            .unwrap()
+            .bounds
+            .unwrap();
+        assert!(search.y0 > 0. && search.y1 < save.y0);
+    }
+
+    #[gpui::test]
+    fn inspect_names_the_variant_even_when_studio_hides_its_colors(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let saved = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        cx.update(bind_text_input_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        click_control(cx, Role::Switch, "Studio Mode");
+        cx.simulate_keystrokes("ctrl-f");
+        cx.simulate_input("mocha dark");
+        keypress(cx, "enter");
+        focused_radio(cx, "Theme: Catppuccin Mocha");
+        cx.simulate_keystrokes("ctrl-i");
+        cx.run_until_parked();
+        let report = assert_window_tree(cx);
+        assert!(
+            report
+                .find(Role::Status, "Variant: Mocha · Built-in · catppuccin-mocha")
+                .is_some()
+        );
+        assert!(
+            report
+                .find(Role::Status, "Desktop preview: Catppuccin Mocha · Neutral canvas")
+                .is_some()
+        );
+        assert_eq!(store.display_appearance().unwrap(), saved);
+    }
+
+    #[gpui::test]
+    fn keyboard_focus_moves_within_named_groups_without_editing_the_selection(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let saved = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        focused_radio(cx, "Theme: Nullkeel Dark");
+        cx.simulate_keystrokes("tab");
+        let focus = |cx: &mut VisualTestContext, selected: &str, next: &str, dirty| {
+            let tree = capture_window_tree(cx).unwrap();
+            let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+            assert!(report.find(Role::RadioGroup, "Themes").is_some());
+            assert!(report.find(Role::RadioGroup, "Wallpapers").is_some());
+            let focused = report.find(Role::RadioButton, next).unwrap();
+            assert_eq!(tree.focus, focused.id);
+            assert_eq!(focused.toggled, Some(Toggled::False));
+            assert_eq!(
+                report.find(Role::RadioButton, selected).unwrap().toggled,
+                Some(Toggled::True)
+            );
+            assert_eq!(report.find(Role::Status, "Unsaved changes").is_some(), dirty);
+        };
+        focus(cx, "Theme: Nullkeel Dark", "Theme: Nullkeel Light", false);
+        keypress(cx, "space");
+        cx.simulate_keystrokes("tab");
+        focus(cx, "Theme: Nullkeel Light", "Theme: Warm Paper", true);
+        cx.simulate_keystrokes("shift-tab");
+        focused_radio(cx, "Theme: Nullkeel Light");
+        assert_eq!(store.display_appearance().unwrap(), saved);
     }
 
     #[gpui::test]

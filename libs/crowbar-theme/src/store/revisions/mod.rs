@@ -219,6 +219,11 @@ impl SavedAppearance {
         &self.design.theme_id
     }
 
+    /// Name the saved variant even if its catalog entry has disappeared.
+    pub fn variant_label(&self) -> &'static str {
+        super::collection::variant_label(self.theme_id(), self.design.appearance, self.personal_theme())
+    }
+
     /// Whether the person chose an entry from their own catalog.
     pub fn personal_theme(&self) -> bool {
         self.design.personal_theme

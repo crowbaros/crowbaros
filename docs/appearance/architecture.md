@@ -178,9 +178,19 @@ Studio Settings subscribes to the saved choice and catalog before loading
 the gallery. A single pending snapshot carries the latest update. A
 person browsing other designs keeps their keyboard focus when a motion
 preference changes. The [gallery](../../apps/studio-settings/src/pages/appearance/gallery.rs)
-decodes at most one thumbnail at a time, retains the three visible slots
-and discards late work when a page or design changes. These previews
-stay local to Settings.
+filters catalog indices. A query never edits the draft. The local
+[desktop preview](../../apps/studio-settings/src/pages/appearance/desktop.rs)
+draws sample windows using the draft palette. It uses the saved pixels
+until the person chooses another picture or a design with its own art.
+The [picture worker](../../apps/studio-settings/src/pages/appearance/pictures.rs)
+decodes one thumbnail at a time and retains the desktop and up to three
+visible pictures. It drops late results when the page, artwork or design
+changes. Studio Mode clears the pictures and keeps the underlying names.
+
+Reset theme stages the selected design's default picture while preserving
+a personal picture lock and global switches. The separate desktop
+recovery gesture resets the account. Opening Theme Studio uses the
+ordinary app launch action and leaves the unsaved draft in Settings.
 
 The [shell](../../apps/shell/src/theme_catalog.rs) subscribes to
 `watch_appearance` on the existing launcher socket. Each notification

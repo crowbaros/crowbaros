@@ -29,7 +29,22 @@ use gpui::{
 use pages::common::{PageAction, page_action_button, page_button, tab_focus};
 use pages::{Backends, FooterMode, PageId, Pages, SettingsPage};
 
-actions!(studio, [Next, Previous, Save, Undo, Reload, Quit, CancelClose]);
+actions!(
+    studio,
+    [
+        Next,
+        Previous,
+        Save,
+        Undo,
+        Reload,
+        Quit,
+        CancelClose,
+        SearchThemes,
+        InspectTheme,
+        ResetTheme,
+        OpenStudio
+    ]
+);
 
 pub(crate) struct Settings {
     root: FocusHandle,
@@ -270,6 +285,13 @@ impl Render for Settings {
         let active_error = active.error();
         let status = active.footer_status();
         let content = active.render(p, window, cx);
+        let content = if self.page == PageId::Appearance {
+            content
+                .id("appearance-content")
+                .track_scroll(&self.pages.appearance.scroll)
+        } else {
+            div().id("settings-content").child(content)
+        };
 
         let mut nav = sidebar(SIDEBAR_WIDTH, p)
             .id("settings-sidebar")
@@ -388,6 +410,26 @@ impl Render for Settings {
             .on_action(cx.listener(Self::undo))
             .on_action(cx.listener(Self::reload))
             .on_action(cx.listener(Self::quit))
+            .on_action(cx.listener(|this, _: &SearchThemes, window, cx| {
+                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                    this.pages.appearance.focus_search(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &InspectTheme, window, cx| {
+                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                    this.pages.appearance.inspect(window, cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ResetTheme, _, cx| {
+                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                    this.pages.appearance.reset_theme(cx);
+                }
+            }))
+            .on_action(cx.listener(|this, _: &OpenStudio, _, cx| {
+                if this.page == PageId::Appearance && !this.close_guard.confirming_close {
+                    this.pages.appearance.open_studio(cx);
+                }
+            }))
             .on_action(cx.listener(|this, _: &Next, w, cx| {
                 w.focus_next(cx);
                 cx.notify();
@@ -399,11 +441,10 @@ impl Render for Settings {
                 cx.notify();
             }))
             .on_action(cx.listener(|this, _: &CancelClose, window, cx| {
-                if this.pages.active_mut(this.page).cancel_escape(window, cx) {
-                    return;
-                }
                 if this.close_guard.confirming_close {
                     this.dismiss_close_confirmation(window, cx);
+                } else {
+                    this.pages.active_mut(this.page).cancel_escape(window, cx);
                 }
             }))
             .size_full()
@@ -431,15 +472,7 @@ impl Render for Settings {
                         .min_w(px(0.))
                         .flex()
                         .flex_col()
-                        .child(
-                            div()
-                                .id("settings-content")
-                                .flex_1()
-                                .min_h(px(0.))
-                                .overflow_y_scroll()
-                                .p_6()
-                                .child(content),
-                        )
+                        .child(content.flex_1().min_h(px(0.)).overflow_y_scroll().p_6())
                         .when_some(active_error, |d, error_msg| {
                             d.child(
                                 div()
@@ -501,6 +534,10 @@ fn bind_settings_keys(cx: &mut App) {
     cx.bind_keys([
         KeyBinding::new("tab", Next, Some("StudioSettings")),
         KeyBinding::new("shift-tab", Previous, Some("StudioSettings")),
+        KeyBinding::new("ctrl-f", SearchThemes, Some("StudioSettings")),
+        KeyBinding::new("ctrl-i", InspectTheme, Some("StudioSettings")),
+        KeyBinding::new("alt-r", ResetTheme, Some("StudioSettings")),
+        KeyBinding::new("ctrl-shift-e", OpenStudio, Some("StudioSettings")),
         KeyBinding::new("ctrl-s", Save, Some("StudioSettings")),
         KeyBinding::new("ctrl-z", Undo, Some("StudioSettings")),
         KeyBinding::new("ctrl-q", Quit, Some("StudioSettings")),

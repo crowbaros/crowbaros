@@ -73,35 +73,71 @@ pub(super) fn is_original(id: &str) -> bool {
     ORIGINALS.lines().any(|family| family == id)
 }
 
+fn community_label(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "catppuccin-latte" => "Latte",
+        "catppuccin-frappe" => "Frappé",
+        "catppuccin-macchiato" => "Macchiato",
+        "catppuccin-mocha" => "Mocha",
+        "dracula-classic" => "Classic",
+        "dracula-alucard" => "Alucard",
+        "gruvbox-dark" | "solarized-dark" | "nord" | "one-dark" => "Dark",
+        "gruvbox-dark-hard" => "Dark Hard",
+        "gruvbox-dark-soft" => "Dark Soft",
+        "gruvbox-light-hard" => "Light Hard",
+        "gruvbox-light-soft" => "Light Soft",
+        "gruvbox-light" | "solarized-light" | "nord-light" | "tokyo-night-light" | "one-light" => "Light",
+        "rose-pine-main" => "Main",
+        "rose-pine-moon" => "Moon",
+        "rose-pine-dawn" => "Dawn",
+        "tokyo-night" => "Night",
+        "tokyo-night-storm" => "Storm",
+        _ => return None,
+    })
+}
+
+pub(super) fn variant_label(id: &str, tone: Appearance, personal: bool) -> &'static str {
+    if personal {
+        return tone.label();
+    }
+    match id {
+        "nullkeel-black" => "Black",
+        "nullkeel-paper" => "Paper",
+        "nullkeel-mono" => "Mono",
+        _ if is_original(id) || id.strip_suffix("-daylight").is_some_and(is_original) => {
+            if tone.is_dark() {
+                "Dark"
+            } else {
+                "Daylight"
+            }
+        }
+        _ => community_label(id).unwrap_or_else(|| tone.label()),
+    }
+}
+
+impl Theme {
+    /// The installed variant's display name, or the tone of a standalone design.
+    pub fn variant_label(&self) -> &'static str {
+        variant_label(&self.id, self.appearance, !self.builtin)
+    }
+}
+
 fn choice(id: &str, name: &str, primary: &str, key: &str) -> Option<(String, String)> {
+    let slug = format!("{id}-{key}");
     let label = match (id, key) {
-        ("catppuccin", "latte") => "Latte",
-        ("catppuccin", "frappe") => "Frappé",
-        ("catppuccin", "macchiato") => "Macchiato",
-        ("catppuccin", "mocha") => "Mocha",
-        ("dracula", "classic") => "Classic",
-        ("dracula", "alucard") => return Some(("dracula-alucard".into(), "Alucard Classic".into())),
-        ("gruvbox" | "solarized", "dark") => "Dark",
-        ("gruvbox", "dark-hard") => "Dark Hard",
-        ("gruvbox", "dark-soft") => "Dark Soft",
-        ("gruvbox", "light-hard") => "Light Hard",
-        ("gruvbox", "light-soft") => "Light Soft",
-        ("gruvbox" | "solarized" | "nord" | "tokyo-night", "light") => "Light",
+        ("dracula", "alucard") => return Some((slug, "Alucard Classic".into())),
         ("nord" | "one-dark", "dark") | ("tokyo-night", "night") => return Some((id.into(), name.into())),
         ("one-dark", "light") => return Some(("one-light".into(), "One Light".into())),
-        ("rose-pine", "main") => return Some(("rose-pine-main".into(), name.into())),
-        ("rose-pine", "moon") => "Moon",
-        ("rose-pine", "dawn") => "Dawn",
-        ("tokyo-night", "storm") => "Storm",
+        ("rose-pine", "main") => return Some((slug, name.into())),
         (_, "dark" | "daylight") if is_original(id) => {
             if key == primary {
                 return Some((id.into(), name.into()));
             }
             if key == "dark" { "Dark" } else { "Daylight" }
         }
-        _ => return None,
+        _ => community_label(&slug)?,
     };
-    Some((format!("{id}-{key}"), format!("{name} {label}")))
+    Some((slug, format!("{name} {label}")))
 }
 
 fn load_family(collection: &Path, folder: &str) -> Option<Vec<Theme>> {

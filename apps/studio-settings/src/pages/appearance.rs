@@ -2,7 +2,10 @@
 //! Appearance page: theme, wallpaper, Studio Mode, and reduced motion.
 
 mod catalog;
+mod desktop;
 mod gallery;
+mod inspector;
+mod pictures;
 
 use crate::Settings;
 use crate::pages::common::{tab_focus, toggled};
@@ -34,6 +37,7 @@ pub(crate) struct AppearanceState {
     selection: AppearanceEdits,
     live_theme: theme::LiveTheme,
     catalog: Vec<crowbar_theme::Theme>,
+    results: Option<Vec<usize>>,
     catalog_draft: Option<catalog::Draft>,
     pub(crate) previewing: bool,
     pub(crate) load_error: bool,
@@ -104,6 +108,7 @@ impl AppearanceState {
             selection: AppearanceEdits::default(),
             live_theme,
             catalog: Vec::new(),
+            results: None,
             catalog_draft: None,
             previewing: false,
             load_error: false,
@@ -501,6 +506,9 @@ impl AppearanceState {
 pub(crate) struct AppearancePage {
     pub(crate) state: AppearanceState,
     gallery: gallery::Gallery,
+    inspector: inspector::Inspector,
+    pictures: pictures::Pictures,
+    pub(crate) scroll: gpui::ScrollHandle,
     studio_handle: FocusHandle,
     reduced_motion_handle: FocusHandle,
 }
@@ -521,11 +529,19 @@ struct ToggleRowSpec<'a> {
 }
 
 impl AppearancePage {
-    pub(crate) fn new(paths: AppearancePaths, cx: &mut Context<Settings>) -> Self {
+    pub(crate) fn new(
+        paths: AppearancePaths,
+        start_app: crate::pages::AppStarter,
+        window: &mut Window,
+        cx: &mut Context<Settings>,
+    ) -> Self {
         let state = AppearanceState::new(paths, theme::LiveTheme::initial(), ReadState::Loading);
         Self {
             state,
-            gallery: gallery::Gallery::new(cx),
+            gallery: gallery::Gallery::new(window, cx),
+            inspector: inspector::Inspector::new(start_app, cx),
+            pictures: pictures::Pictures::default(),
+            scroll: gpui::ScrollHandle::new(),
             studio_handle: tab_focus(cx),
             reduced_motion_handle: tab_focus(cx),
         }
@@ -556,7 +572,8 @@ impl AppearancePage {
         catalog: Vec<crowbar_theme::Theme>,
     ) {
         self.state.catalog = catalog::ordered(catalog);
-        self.gallery.invalidate_pictures();
+        self.state.results = None;
+        self.pictures.invalidate();
         self.state
             .apply_external_snapshot(snapshot.revision, snapshot.active_theme);
     }
@@ -635,6 +652,10 @@ impl AppearancePage {
 }
 
 impl SettingsPage for AppearancePage {
+    fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
+        self.dismiss_details(window, cx) || self.dismiss_search(window, cx)
+    }
+
     fn refresh(&mut self, cx: &mut Context<Settings>) -> bool {
         let Some(paths) = self.state.begin_reload() else {
             return false;
@@ -648,6 +669,7 @@ impl SettingsPage for AppearancePage {
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.appearance;
                 page.gallery.reset();
+                page.pictures.invalidate();
                 if !page.state.finish_reload(loaded) {
                     page.refresh(cx);
                 }
@@ -671,6 +693,7 @@ impl SettingsPage for AppearancePage {
             return false;
         };
         cx.notify();
+        self.inspector.clear_notice();
         let task = cx.background_executor().spawn(async move { save.run() });
         cx.spawn(async move |this, cx| {
             let result = task.await;
@@ -707,6 +730,7 @@ impl SettingsPage for AppearancePage {
 
     fn undo(&mut self, cx: &mut Context<Settings>) -> bool {
         if self.state.undo() {
+            self.inspector.clear_notice();
             log::info!("STUDIO event=undo");
             cx.notify();
             true
@@ -748,20 +772,18 @@ impl SettingsPage for AppearancePage {
     }
 
     fn clear_transient_status(&mut self) {
+        self.inspector.clear_notice();
         self.state.status.clear();
     }
 
     fn render(&self, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
         let displayed = self.state.displayed();
-        div()
-            .flex()
-            .flex_col()
-            .gap_3()
-            .child(self.gallery(p, window, cx))
+        self.gallery(p, window, cx)
             .child(
                 div()
                     .flex()
                     .flex_col()
+                    .flex_shrink_0()
                     .border_t_1()
                     .border_b_1()
                     .border_color(rgb(p.line))

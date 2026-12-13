@@ -52,6 +52,8 @@ fn installed_families_match_the_resolver_including_the_start_of_each_cycle() {
             assert_eq!(entry.root_dir.as_deref(), Some(folder.as_path()), "{installed}");
             assert_eq!(family.attribution.author.as_ref(), Some(&entry.author));
             assert_eq!(entry.appearance, variant.appearance);
+            let label = entry.variant_label().to_lowercase().replace(' ', "-").replace('é', "e");
+            assert_eq!(label, key, "{installed}");
             assert_eq!(entry.colors, variant.colors);
             let start = variant
                 .wallpapers
@@ -113,6 +115,41 @@ fn the_community_catalog_has_one_choice_per_variant_and_uses_the_authored_names(
         assert_eq!(theme.backgrounds.len(), 2);
         assert!(theme.backgrounds.iter().all(|name| name.ends_with(".webp")));
     }
+}
+
+#[test]
+fn variant_names_survive_missing_families_without_labeling_a_personal_override_as_the_original() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(tmp.path().join("config/crowbaros"), tmp.path().join("themes"));
+    for (id, variant) in [
+        ("nullkeel-black", "Black"),
+        ("nullkeel-paper", "Paper"),
+        ("nullkeel-mono", "Mono"),
+        ("warm-paper", "Warm Paper"),
+    ] {
+        assert_eq!(store.get_theme(id).unwrap().variant_label(), variant);
+    }
+    let root = store.system_dir().join("collection/rose-pine");
+    fs::create_dir_all(&root).unwrap();
+    fs::write(
+        root.join("theme.json"),
+        include_bytes!("../collection/rose-pine/theme.json"),
+    )
+    .unwrap();
+    let moon = store.get_theme("rose-pine-moon").unwrap();
+    assert_eq!(moon.variant_label(), "Moon");
+    store.apply_theme(&moon.id, None, Some(true)).unwrap();
+    fs::remove_file(root.join("theme.json")).unwrap();
+    assert!(store.get_theme(&moon.id).is_none());
+    let saved = store.display_appearance().unwrap();
+    assert_eq!(saved.variant_label(), "Moon");
+    let personal = store.user_themes_dir().join(&moon.id);
+    fs::create_dir_all(&personal).unwrap();
+    fs::write(personal.join("theme.json"), serde_json::to_vec(&moon).unwrap()).unwrap();
+    assert_eq!(store.get_theme(&moon.id).unwrap().variant_label(), "Dark");
+    assert_eq!(saved.variant_label(), "Moon");
+    store.apply_theme(&moon.id, None, None).unwrap();
+    assert_eq!(store.display_appearance().unwrap().variant_label(), "Dark");
 }
 
 #[test]

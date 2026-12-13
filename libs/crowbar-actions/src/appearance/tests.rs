@@ -647,6 +647,34 @@ fn editing_only_the_current_designs_background_records_a_wallpaper_change() {
 }
 
 #[test]
+fn desktop_preview_keeps_committed_pixels_after_a_catalog_replacement_and_honors_a_photo() {
+    let fx = Fixture::new("desktop-preview");
+    save_own_themes(&fx);
+    let store = fx.paths.theme_store();
+    let design = store.get_theme("fixture").unwrap();
+    let original = preview_background(&fx.paths, &design, "second.png").unwrap();
+    apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
+    let base = revision(&fx);
+    let path = store.user_themes_dir().join("fixture/backgrounds/second.png");
+    fs::write(&path, ONE_BLUE_PIXEL_PNG).unwrap();
+    let replacement = preview_background(&fx.paths, &design, "second.png").unwrap();
+    assert_ne!(original.rgba, replacement.rgba);
+    let shown = preview_wallpaper(&fx.paths, &base, None).unwrap();
+    assert_eq!(shown.rgba, original.rgba);
+    assert_eq!(revision(&fx), base);
+    fs::remove_file(&path).unwrap();
+    assert_eq!(preview_wallpaper(&fx.paths, &base, None).unwrap().rgba, original.rgba);
+    let photo = [12, 22, 50, 255];
+    set_personal_wallpaper(&fx.paths, &base, 1, 1, &photo).unwrap();
+    let pinned = revision(&fx);
+    assert_eq!(preview_wallpaper(&fx.paths, &pinned, None).unwrap().rgba, photo);
+    let builtin = preview_wallpaper(&fx.paths, &pinned, Some(Wallpaper::SignalFeather)).unwrap();
+    assert!(builtin.width <= 384 && builtin.height <= 216);
+    assert_ne!(builtin.rgba, photo);
+    assert_eq!(revision(&fx), pinned);
+}
+
+#[test]
 fn a_catalog_draft_commits_the_chosen_art_and_switches_as_one_change() {
     let fx = Fixture::new("catalog-draft");
     save_own_themes(&fx);

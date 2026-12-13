@@ -32,8 +32,8 @@ pub use store::{SaveResult, get, load_active_theme, reset, save_checked, set, se
 pub(crate) use themes::THEME_PAGE_LIMIT;
 pub use themes::{
     BackgroundPreview, CatalogEdit, ThemeTrial, apply_theme, apply_theme_result, cycle_background,
-    cycle_background_result, delete_custom_theme, list_themes, load_identity, preview_background, save_catalog_checked,
-    save_custom_theme, set_background, set_background_for, theme_catalog,
+    cycle_background_result, delete_custom_theme, list_themes, load_identity, preview_background, preview_wallpaper,
+    save_catalog_checked, save_custom_theme, set_background, set_background_for, theme_catalog,
 };
 pub use trials::{
     ConnectedTrial, ThemeApplied, apply_named_theme, cancel_trial, connected_trial, current_trial, preview_theme,
