@@ -3706,30 +3706,67 @@ class LocaleCheck(unittest.TestCase):
 
 
 class DesktopArtwork(unittest.TestCase):
-    def test_original_themes_install_one_copy_of_each_credited_wallpaper(self):
+    def test_collection_installs_one_copy_of_each_credited_wallpaper_and_notice(self):
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('sh "$REPO_ROOT/base/host/install-originals.sh" "$REPO_ROOT" "$R"', script)
         source = rootfs.ROOT / 'libs/crowbar-theme/collection'
-        families = (source / 'originals.txt').read_text().splitlines()
+        originals = (source / 'originals.txt').read_text().splitlines()
+        rows = (source / 'community.txt').read_text().splitlines()
+        community = {family: notices for family, *notices in map(str.split, rows)}
+        self.assertEqual(originals, sorted(originals))
+        self.assertEqual(rows, sorted(rows))
+        self.assertEqual((len(originals), len(rows), len(community)), (7, 8, 8))
+        families = [*originals, *community]
+        self.assertCountEqual(families, [p.parent.name for p in source.glob('*/theme.json')])
+
+        licenses = Path('licenses/crowbaros')
+        expected = {licenses / 'themes.LICENSE': rootfs.ROOT / 'LICENSE'}
+        for name in ('IBMPlexMono-OFL.txt', 'Manrope-OFL.txt'):
+            expected[licenses / name] = rootfs.ROOT / 'libs/crowbar-ui/fonts' / name
+        for family in families:
+            folder = source / family
+            data = json.loads((folder / 'theme.json').read_text())
+            files = [Path('theme.json')]
+            for artwork in data['wallpapers'].values():
+                self.assertEqual(artwork['license'], 'MIT')
+                files.append(Path('wallpapers') / artwork['file'])
+            if family in community:
+                notices = [p.relative_to(folder) for pattern in ('NOTICES*', 'LICENSE*', 'notices/*')
+                           for p in folder.glob(pattern) if p.is_file()]
+                self.assertTrue(notices, family)
+                self.assertCountEqual(notices, map(Path, community[family]))
+                files.extend(notices)
+            for name in files:
+                expected[Path('crowbaros/themes/collection') / family / name] = folder / name
+
         with tempfile.TemporaryDirectory() as tmp:
             subprocess.run(['sh', rootfs.HERE / 'host/install-originals.sh', rootfs.ROOT, tmp], check=True)
             root = Path(tmp) / 'usr/share'
-            installed = root / 'crowbaros/themes/collection'
-            self.assertEqual(sorted(p.name for p in installed.iterdir()), families)
-            self.assertEqual((root / 'licenses/crowbaros/themes.LICENSE').read_bytes(),
-                             (rootfs.ROOT / 'LICENSE').read_bytes())
-            for family in families:
-                manifest = source / family / 'theme.json'
-                data = json.loads(manifest.read_text())
-                expected = [Path('theme.json')]
-                for artwork in data['wallpapers'].values():
-                    self.assertEqual(artwork['license'], 'MIT')
-                    expected.append(Path('wallpapers') / artwork['file'])
-                folder = installed / family
-                files = [p.relative_to(folder) for p in folder.rglob('*') if p.is_file()]
-                self.assertCountEqual(files, expected)
-                for name in files:
-                    self.assertEqual((folder / name).read_bytes(), (source / family / name).read_bytes())
+            self.assertCountEqual([p.relative_to(root) for p in root.rglob('*') if p.is_file()], expected)
+            for name, src in expected.items():
+                self.assertEqual((root / name).stat().st_mode & 0o777, 0o644, name)
+                self.assertEqual((root / name).read_bytes(), src.read_bytes(), name)
+
+    def test_collection_rejects_missing_art_and_missing_or_unsafe_notices(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp) / 'source'
+            collection = repo / 'libs/crowbar-theme/collection'
+            shutil.copytree(rootfs.ROOT / 'libs/crowbar-theme/collection/catppuccin', collection / 'catppuccin')
+            shutil.copytree(rootfs.ROOT / 'libs/crowbar-ui/fonts', repo / 'libs/crowbar-ui/fonts')
+            shutil.copy(rootfs.ROOT / 'LICENSE', repo)
+            (collection / 'originals.txt').write_text('')
+            listing = collection / 'community.txt'
+            row = 'catppuccin notices/Catppuccin.txt notices/CrowbarOS.txt\n'
+            listing.write_text(row)
+            install = ['sh', rootfs.HERE / 'host/install-originals.sh', repo, Path(tmp) / 'root']
+            subprocess.run(install, check=True)
+            for replacement in ('notices/missing.txt', '../catppuccin/theme.json'):
+                with self.subTest(notice=replacement):
+                    listing.write_text(row.replace('notices/CrowbarOS.txt', replacement))
+                    self.assertNotEqual(subprocess.run(install, capture_output=True).returncode, 0)
+            listing.write_text(row)
+            next((collection / 'catppuccin/wallpapers').glob('*.webp')).unlink()
+            self.assertNotEqual(subprocess.run(install, capture_output=True).returncode, 0)
 
     def test_themes_share_the_shell_wallpapers(self):
         script = (rootfs.HERE / 'host/image.sh').read_text()

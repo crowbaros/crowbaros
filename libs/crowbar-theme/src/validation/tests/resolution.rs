@@ -144,7 +144,7 @@ fn depth_and_total_work_have_independent_inclusive_limits() {
 
 #[test]
 fn shipped_v1_and_legacy_custom_themes_keep_their_identity_tone_colors_and_order() {
-    for id in crate::BUILTIN_THEME_IDS {
+    for id in crate::tests::SHIPPED_V1_IDS {
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../base/desktop/themes")
             .join(id);
@@ -152,13 +152,11 @@ fn shipped_v1_and_legacy_custom_themes_keep_their_identity_tone_colors_and_order
         let expected: Theme = serde_json::from_slice(&original).unwrap();
         let resolved = resolve_bundle(&path, &LocalCatalog::new()).unwrap();
         assert_eq!(resolved.report.id, id);
-        if id.starts_with("nullkeel-") || id == "warm-paper" {
-            assert!(
-                resolved.report.warnings.is_empty(),
-                "{id}: {:?}",
-                resolved.report.warnings
-            );
-        }
+        assert!(
+            resolved.report.warnings.is_empty(),
+            "{id}: {:?}",
+            resolved.report.warnings
+        );
         assert_eq!(resolved.name, expected.name);
         assert_eq!(resolved.report.default_variant, expected.appearance.as_str());
         assert_eq!(resolved.variants.len(), 1);

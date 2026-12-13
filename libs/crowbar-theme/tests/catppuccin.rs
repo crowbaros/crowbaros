@@ -133,30 +133,17 @@ fn the_role_map_starts_from_the_authored_swatches_and_ordered_ansi_inks() {
 }
 
 #[test]
-fn saved_mocha_keeps_its_installed_id_palette_and_both_background_choices() {
+fn embedded_mocha_uses_the_reviewed_palette_with_both_shell_backgrounds() {
     let id = format!("{}-{}", FAMILY.report.id, FAMILY.report.default_variant);
     assert_eq!(id, "catppuccin-mocha");
     let original = builtin_theme(&id).unwrap();
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../base/desktop/themes");
-    let legacy = resolve_bundle(&base.join(&id), &LocalCatalog::new()).unwrap();
-    assert_eq!(legacy.report.schema_version, 1);
-    assert_eq!(legacy.report.id, id);
-    assert_eq!(legacy.name, "Catppuccin Mocha");
-    assert_eq!(legacy.report.default_variant, "dark");
-    assert_eq!(legacy.variants["dark"].appearance, Appearance::Dark);
-    assert_eq!(legacy.variants["dark"].colors, original.colors);
-    assert_eq!(
-        legacy.variants["dark"].default_wallpaper.as_deref(),
-        Some("signal-feather.png")
-    );
-    assert_eq!(
-        legacy.variants["dark"].wallpapers,
-        ["signal-feather.png", "nightwatch.png"]
-    );
-    assert_eq!(legacy.variants["dark"].wallpapers, original.backgrounds);
+    assert_eq!(original.name, "Catppuccin Mocha");
+    assert_eq!(original.appearance, Appearance::Dark);
+    assert_eq!(original.colors, FAMILY.variants["mocha"].colors);
+    assert_eq!(original.backgrounds, ["signal-feather.png", "nightwatch.png"]);
     for (background, sequence) in original.backgrounds.iter().zip(1u8..) {
         let dir = tempfile::tempdir().unwrap();
-        let store = ThemeStore::new(dir.path().to_owned(), base.clone());
+        let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
         store.apply_theme(&id, Some(background), Some(false)).unwrap();
         assert_eq!(
             store.load_identity().unwrap().selected_background(),

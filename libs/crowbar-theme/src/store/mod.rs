@@ -175,7 +175,7 @@ impl ThemeStore {
         self.list_themes().into_iter().find(|t| t.id == theme_id)
     }
 
-    /// The installed collection family for a catalog entry and its selected artwork.
+    /// The original family eligible for native rendering of this installed artwork.
     pub fn collection_family<'a>(&self, theme: &'a Theme, file: &str) -> Option<&'a str> {
         let root = theme.root_dir.as_ref()?;
         if !theme.builtin
@@ -184,7 +184,7 @@ impl ThemeStore {
         {
             return None;
         }
-        root.file_name()?.to_str()
+        root.file_name()?.to_str().filter(|id| collection::is_original(id))
     }
 
     /// Match a bundled wallpaper to its installed original, including the published pixel revision.

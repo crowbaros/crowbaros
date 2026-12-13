@@ -9,10 +9,7 @@ variant offers both studies and works with its solid canvas alone.
 | `solarized` | `dark` (default) | `solarized-dark` | Totality |
 | `solarized` | `light` | `solarized-light` | Photosphere |
 
-Registration belongs to [#877](https://github.com/crowbaros/crowbaros/issues/877).
-CrowbarOS ships no v1 Solarized ID to migrate. The store test uses
-`solarized-dark` for a local example. Keep existing local choices, colors
-and background order intact if either projected ID is already in use.
+A personal design with the same ID takes precedence in the catalog.
 
 ## Upstream reference
 

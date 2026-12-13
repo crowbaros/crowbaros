@@ -91,9 +91,9 @@ reference cases for review. They do not exercise compositor rendering,
 change accessibility preferences or draw a trusted ask.
 
 A successful command means the report was produced. The
-[expected output](tests/fixtures/review.txt) keeps existing failures visible
-and makes a change to them fail the test until reviewed. A passing test
-alone does not qualify a palette for release.
+[expected output](tests/fixtures/review.txt) records all 836 passing pairs
+for ten embedded choices and Studio Mode. The [collection tests](../../docs/appearance/collection.md#readability)
+cover the 38 installed v2 variants. Human review remains open.
 
 ### Requested captures
 
@@ -144,7 +144,7 @@ checks record native screenshots and logs. See [the lab guide](../../lab/void/RE
 crowbaros-theme-studio --review-themes
 crowbaros-theme-studio --list-themes
 crowbaros-theme-studio --apply-theme nord
-crowbaros-theme-studio --apply-theme nord nightwatch.png
+crowbaros-theme-studio --apply-theme nord short-day.webp
 crowbaros-theme-studio --cycle-background
 crowbaros-theme-studio --extract /path/to/image.png 'Ocean' dark /path/to/second.png
 crowbaros-theme-studio --apply-theme ocean

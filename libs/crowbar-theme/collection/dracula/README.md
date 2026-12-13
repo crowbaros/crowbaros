@@ -5,14 +5,12 @@ same cloister. In Moonrise, the last lit windows look out over a violet lake.
 First Bell brings warm light through the stone arches. Each variant has a
 complete palette, both wallpaper choices and a solid canvas.
 
-| Official name | Cursor label | Variant | Appearance | First wallpaper | Future installed ID |
+| Official name | Cursor label | Variant | Appearance | First wallpaper | Installed ID |
 | --- | --- | --- | --- | --- | --- |
 | Dracula Classic | Dracula Theme (Classic) | `classic` (default) | dark | Moonrise | `dracula-classic` |
 | Alucard Classic | Dracula Theme (Alucard) | `alucard` | light | First Bell | `dracula-alucard` |
 
-The v2 family ID is `dracula`. CrowbarOS has no shipped Dracula v1 choice
-to migrate. [Catalog registration](https://github.com/crowbaros/crowbaros/issues/877)
-will use the IDs above. Personal themes and saved choices stay in place.
+The offline catalog groups both choices under the family ID `dracula`.
 
 ## Sources and rights
 

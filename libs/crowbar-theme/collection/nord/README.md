@@ -5,23 +5,16 @@ on **Long Night**, with a lit cabin under the aurora. Light opens on
 **Short Day**, the same clearing in low winter sun. Either variant can
 use either image or its solid canvas. Both resolve with an empty catalog.
 
-## Saved choices
+## Installed choices
 
-The family is unregistered. The [shipped v1 bundle](../../../../base/desktop/themes/nord/theme.json)
-and [embedded Nord](../../src/builtin.rs) keep their colors, the Arctic Ice
-Studio credit and both shell backgrounds.
-
-| Family | Variant | Installed ID for #877 | Standalone default |
+| Family | Variant | Installed ID | Default picture |
 | --- | --- | --- | --- |
 | `nord` | `dark` | `nord` | `long-night` |
 | `nord` | `light` | `nord-light` | `short-day` |
 
-Keep a saved `nord` selection on Dark with its saved palette and background.
-In the installed list retain `signal-feather.png` first and `quiet-signal.png`
-second, then append `long-night.webp` and `short-day.webp`. The shell supplies
-the first two under [its own names](../../../../apps/shell/assets/README.md).
-The standalone family carries only its two original studies. Choosing the v2
-palette explicitly applies the contrast adjustments below.
+When the family is unavailable, [embedded Nord](../../src/builtin.rs)
+uses the Dark palette with Signal Feather and Quiet Signal. The shell
+supplies both [fallbacks](../../../../apps/shell/assets/README.md).
 
 ## Sources and light treatment
 
@@ -85,8 +78,8 @@ status and action inks stay readable over all three selection tints.
 | 6, 14 · cyan | 8, 7 | 8, 7 | 8 at 40% lightness, 7 at 45% lightness |
 | 7, 15 · white | 5, 6 | 5, 6 | 2, 0 |
 
-The shipped v1 ANSI array and generated Foot slots match Nord Alacritty
-exactly. Dark keeps ten slots unchanged and lifts the two black inks and
+The embedded palette and generated Foot colors follow Dark. It keeps
+ten Nord Alacritty slots unchanged and lifts the two black inks and
 both pairs of reds and magentas for contrast against Polar Night. Light
 uses darker inks on Snow Storm and keeps the repeated red through magenta
 pairs and distinct cyans.

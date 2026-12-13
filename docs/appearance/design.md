@@ -22,10 +22,10 @@ colored surroundings distract. It makes no display calibration claim.
 
 ## The collection
 
-Plan for sixteen families. Ship their licensed palettes offline alongside
-the full Nullkeel collection, default icons, fonts and a selection of art.
-Offer additional high-resolution sets and font packs on demand. Record
-asset size, provenance and redistribution terms before inclusion.
+Base ships [sixteen families](collection.md#offline-installation) with
+local palettes, default icons, fonts and a selection of art. Keep
+additional high-resolution sets and font packs optional. Record asset
+size, provenance and redistribution terms before inclusion.
 
 | Original | Art direction | Palette and material |
 | --- | --- | --- |

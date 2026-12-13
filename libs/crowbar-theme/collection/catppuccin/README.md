@@ -7,9 +7,7 @@ offers both pictures and works on its own solid canvas without artwork.
 
 ## Identity and saved choices
 
-Mocha is the default for a new selection. At catalog registration
-([#877](https://github.com/crowbaros/crowbaros/issues/877)), join the
-family ID and variant with one hyphen.
+Mocha is the default. Each flavor has its own entry in the offline catalog.
 
 | Flavor | Variant | Appearance | Installed ID |
 | --- | --- | --- | --- |
@@ -18,14 +16,9 @@ family ID and variant with one hyphen.
 | Macchiato | `macchiato` | Dark | `catppuccin-macchiato` |
 | Mocha | `mocha` | Dark | `catppuccin-mocha` |
 
-The [installed v1 Mocha](../../../../base/desktop/themes/catppuccin-mocha/theme.json)
-keeps its ID. Group its imported `dark` variant under `catppuccin` / `mocha`.
-Keep that release, label, palette and background order intact, including
-`signal-feather.png` as the default and `nightwatch.png` as the second
-choice. Preserve the saved selection, wallpaper pixels and revision even
-when Studio Mode masks the colors. Applying the v2 palette or café art
-requires an explicit choice. This folder does not register or replace an
-installed theme.
+When the family is unavailable, [embedded Mocha](../../src/builtin.rs)
+uses the same colors and offers Signal Feather and Nightwatch from the
+shell. The installed family offers both café scenes.
 
 ## Source and color mapping
 
@@ -118,8 +111,8 @@ Python 3.14.10, NumPy 2.5.5, Pillow 12.3.0 and libwebp 1.6.0 at quality 90,
 method 6. Other encoder versions may produce different bytes.
 
 The [family tests](../../tests/catppuccin.rs) resolve against an empty
-catalog, rebuild every role from the reference, exercise the saved Mocha
-choices and reopen full and single-flavor drafts with notices. Each flavor
+catalog, rebuild every role from the reference, exercise the embedded Mocha
+fallback and reopen full and single-flavor drafts with notices. Each flavor
 passed all 76 [review pairs](../../src/review/mod.rs) without validation
 warnings. Separate tests check syntax and status text on all three
 selected surfaces and opaque fallbacks when effects or blur are unavailable.

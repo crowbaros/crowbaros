@@ -76,21 +76,17 @@ pub const SIDEBAR_WIDTH: f32 = 176.0;
 /// does not draw through the GPUI text system [`load_fonts`] fills.
 pub const MANROPE_REGULAR_TTF: &[u8] = include_bytes!("../fonts/Manrope-Regular.ttf");
 
-/// Load the bundled CrowbarOS static fonts (Manrope Regular/SemiBold/Bold and
-/// IBM Plex Mono Regular) into the GPUI text system.
-#[expect(
-    clippy::expect_used,
-    reason = "bundled static TTF assets compiled into the binary must load"
-)]
+/// Register each bundled face independently. GPUI resolves missing families
+/// from the local font stack, including Base's DejaVu Sans.
 pub fn load_fonts(cx: &mut gpui::App) {
-    cx.text_system()
-        .add_fonts(vec![
-            Cow::Borrowed(MANROPE_REGULAR_TTF),
-            Cow::Borrowed(include_bytes!("../fonts/Manrope-SemiBold.ttf")),
-            Cow::Borrowed(include_bytes!("../fonts/Manrope-Bold.ttf")),
-            Cow::Borrowed(include_bytes!("../fonts/IBMPlexMono-Regular.ttf")),
-        ])
-        .expect("bundled CrowbarOS fonts must load");
+    for face in [
+        MANROPE_REGULAR_TTF,
+        include_bytes!("../fonts/Manrope-SemiBold.ttf"),
+        include_bytes!("../fonts/Manrope-Bold.ttf"),
+        include_bytes!("../fonts/IBMPlexMono-Regular.ttf"),
+    ] {
+        let _ = cx.text_system().add_fonts(vec![Cow::Borrowed(face)]);
+    }
 }
 
 /// Convert RGBA8 pixel bytes into a GPUI [`gpui::RenderImage`] (BGRA pixel order).

@@ -4,7 +4,7 @@ Choose a variant by name in the shell or Theme Studio. The default is
 Nullkeel Dark with Signal Feather. Each [installed bundle](../../base/desktop/themes/)
 has a standalone v1 ID. The [embedded catalog](../../libs/crowbar-theme/src/builtin.rs)
 has the same IDs, colors and ordered lists of artwork. The tone column
-shows what older desktop preferences can express.
+shows the setting apps can use for light and dark controls.
 
 | Choice | Catalog ID | Tone | First background | Focus |
 | --- | --- | --- | --- | --- |
@@ -90,16 +90,15 @@ produced identical bytes. No renderer or download is needed at runtime.
 The six manifests occupy 5,003 bytes. The three studies and solid black
 fill total 4,373,910 bytes. The six theme folders total 4,378,913 bytes.
 [Base](../../base/host/image.sh) installs the three shared images once
-in the shell's asset directory, adding 4,784,668 bytes. Including the
-other four installed manifests, all ten theme folders and the shared
-wallpapers total 9,166,844 bytes. These are logical file sizes, excluding
+in the shell's asset directory, adding 4,784,668 bytes. The six choices and all seven images
+account for 9,163,581 bytes of the [offline installation](collection.md#offline-installation). These are logical file sizes, excluding
 binaries, filesystem overhead and compression. No Base image was built
 for this calculation.
 
 The [bundled type](../../libs/crowbar-ui/fonts/) totals 428,024 bytes.
 Manrope Regular, SemiBold and Bold are static instances from the Manrope
 Project Authors. IBM Plex Mono Regular is from IBM. Both include SIL
-OFL 1.1 notices in the source tree. The [shell](../../apps/shell/src/ui.rs)
+OFL 1.1 notices in the source tree and in Base. The [shell](../../apps/shell/src/ui.rs)
 embeds 56 original SVG controls (15,299 bytes) and uses the approved
 micro, dark and Frost marks (9,231, 8,707 and 8,987 bytes). The shell's
 separate 64 px mark is 1,081 bytes.
@@ -108,7 +107,7 @@ separate 64 px mark is 1,081 bytes.
 
 - The [headless report](../../apps/theme-studio/tests/fixtures/review.txt)
   covers 76 pairs per palette across 17 scenes. All six choices and Studio
-  Mode meet the targets. The other families retain their reported gaps.
+  Mode meet the targets, as do the four embedded community fallbacks.
   The v1 resolver checks each listed image and palette. Action tests apply
   the installed choices, toggle Studio Mode and read back Foot and the
   selected artwork. Shell tests cover the mark, Stop and root labels,

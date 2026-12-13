@@ -4,17 +4,13 @@
 companion. Nightside shows a thin blue crescent above gold rings. Dayside
 lights up the same planet's cloud bands and a small ochre moon.
 
-This standalone v2 family has no parent or installed predecessor. Both
-variants offer both studies, put the matching one first and can use the
-solid canvas alone.
-Catalog registration belongs to [#877](https://github.com/crowbaros/crowbaros/issues/877).
-Keep existing desktop choices intact. Use the family ID `one-dark` and the
-variant together when projecting to an installed ID.
+Both variants of the standalone `one-dark` family offer both studies.
+Each starts with the matching picture and works on a solid canvas alone.
 
-| Display name | Variant | Projected ID | Default image |
+| Display name | Variant | Installed ID | Default image |
 | --- | --- | --- | --- |
-| One Dark (default) | `dark` | `one-dark-dark` | Nightside |
-| One Light | `light` | `one-dark-light` | Dayside |
+| One Dark (default) | `dark` | `one-dark` | Nightside |
+| One Light | `light` | `one-light` | Dayside |
 
 ## Palette sources
 

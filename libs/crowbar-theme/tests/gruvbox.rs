@@ -75,9 +75,6 @@ fn both_modes_keep_the_three_authored_backgrounds_and_map_the_terminal_inks() {
                 .ansi
                 .each_ref()
                 .map(|name| swatch(if name == "bg0" { &mode.bg0[contrast] } else { name }));
-            if id == "dark" {
-                assert_eq!(builtin_theme("gruvbox-dark").unwrap().colors.ansi, ansi);
-            }
             assert_eq!(variant.colors.canvas, ansi[0], "{id}");
             assert_eq!(variant.colors.text, ansi[15], "{id}");
             for (index, neutral) in [0, 7, 8].into_iter().zip(neutrals) {
@@ -85,6 +82,9 @@ fn both_modes_keep_the_three_authored_backgrounds_and_map_the_terminal_inks() {
             }
             for (ink, percent) in ansi.iter_mut().zip(amounts) {
                 *ink = mix(*ink, endpoint, f64::from(percent) / 100.0);
+            }
+            if id == "dark" {
+                assert_eq!(builtin_theme("gruvbox-dark").unwrap().colors.ansi, ansi);
             }
             assert_eq!(variant.colors.ansi, ansi, "{id}");
             let danger = if tone.is_dark() {
@@ -98,27 +98,21 @@ fn both_modes_keep_the_three_authored_backgrounds_and_map_the_terminal_inks() {
 }
 
 #[test]
-fn saved_gruvbox_dark_keeps_its_palette_and_both_background_choices() {
+fn embedded_gruvbox_dark_uses_the_reviewed_palette_with_both_shell_backgrounds() {
     let family = GRUVBOX.as_ref().unwrap();
     let builtin = builtin_theme("gruvbox-dark").unwrap();
-    let path = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../base/desktop/themes/gruvbox-dark");
-    let shipped = resolve_bundle(&path, &LocalCatalog::new()).unwrap();
-    let legacy = &shipped.variants["dark"];
     assert_eq!(
-        shipped.report.id,
+        builtin.id,
         format!("{}-{}", family.report.id, family.report.default_variant)
     );
-    assert_eq!(shipped.report.schema_version, 1);
-    assert_eq!(shipped.name, "Gruvbox Dark");
-    assert_eq!(legacy.appearance, Appearance::Dark);
-    assert_eq!(legacy.default_wallpaper.as_deref(), Some("nightwatch.png"));
-    assert_eq!(legacy.colors, builtin.colors);
-    assert_eq!(legacy.wallpapers, ["nightwatch.png", "quiet-signal.png"]);
-    assert_eq!(legacy.wallpapers, builtin.backgrounds);
+    assert_eq!(builtin.name, "Gruvbox Dark");
+    assert_eq!(builtin.appearance, Appearance::Dark);
+    assert_eq!(builtin.colors, family.variants["dark"].colors);
+    assert_eq!(builtin.backgrounds, ["nightwatch.png", "quiet-signal.png"]);
 
     let dir = tempfile::tempdir().unwrap();
     let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
-    for background in &legacy.wallpapers {
+    for background in &builtin.backgrounds {
         store.apply_theme(&builtin.id, Some(background), Some(false)).unwrap();
         let studio = store.apply_theme(&builtin.id, None, Some(true)).unwrap();
         assert!(studio.studio);
@@ -127,7 +121,7 @@ fn saved_gruvbox_dark_keeps_its_palette_and_both_background_choices() {
         let saved = store.load_identity().unwrap();
         assert_eq!(saved.theme_id, "gruvbox-dark");
         assert_eq!(saved.selected_background(), Some(background.as_str()));
-        assert_eq!(store.load_active().colors, legacy.colors);
+        assert_eq!(store.load_active().colors, builtin.colors);
     }
 }
 

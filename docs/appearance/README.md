@@ -30,7 +30,8 @@ who only wants a new wallpaper can stop there.
 
 The [theme library](../../libs/crowbar-theme/README.md) and
 [shipped catalog](../../base/desktop/themes/) include the full [Nullkeel family](nullkeel.md) and Warm Paper.
-The top-bar palette button also offers the [seven installed originals](../../libs/crowbar-theme/README.md#installed-originals).
+The top-bar palette button offers [44 choices in 16 families](collection.md#offline-installation)
+without a network, including seven other originals and eight community families.
 Choose **Ember** to apply its dark palette and Open Vein together.
 [Theme Studio](../../apps/theme-studio/README.md) extracts colors from
 an image and saves a theme. The [shell](../../apps/shell/README.md) can
