@@ -11,7 +11,8 @@ use crowbar_ipc::line::line_exchange_with_timeouts;
 use crowbar_protocol::launcher::{self, AGENT_SIGN_IN_DESKTOP, Done, PersonRequest};
 use crowbar_protocol::lever::{
     ClientRequest, DelegationSettings, EffortInfo, Event, HarnessInstanceConfig, HarnessInstanceStatus,
-    InstancesSnapshot, NewThreadStart, Offer, Reply, SecretValue, ServerMessage, StatusInfo, TitleModel, read_reply,
+    InstancesSnapshot, NewThreadStart, Offer, ProjectDelegation, Reply, SecretValue, ServerMessage, StatusInfo,
+    TitleModel, read_reply,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -97,6 +98,11 @@ pub(crate) trait LeverBackend: Send + Sync {
     fn efforts(&self, instance: &str, model: &str) -> Result<Vec<EffortInfo>, BackendError>;
     fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError>;
     fn set_delegation(&self, expected: DelegationSettings, delegation: DelegationSettings) -> Result<(), BackendError>;
+    fn set_project_delegation(
+        &self,
+        expected: Vec<ProjectDelegation>,
+        projects: Vec<ProjectDelegation>,
+    ) -> Result<(), BackendError>;
     fn set_title_model(&self, titles: TitleModel) -> Result<TitleModel, BackendError>;
     fn launch_sign_in(&self, instance_id: &str) -> Result<(), BackendError>;
     /// A vendor app's recipe and where it downloads from: the `vendor-apps
@@ -532,6 +538,19 @@ impl LeverBackend for LiveLeverBackend {
         }
     }
 
+    fn set_project_delegation(
+        &self,
+        expected: Vec<ProjectDelegation>,
+        projects: Vec<ProjectDelegation>,
+    ) -> Result<(), BackendError> {
+        match self.request(&ClientRequest::SetProjectDelegation { expected, projects })? {
+            Reply::Ok => Ok(()),
+            _ => Err(BackendError::Transport(
+                "Unexpected reply to set-project-delegation.".into(),
+            )),
+        }
+    }
+
     fn set_title_model(&self, titles: TitleModel) -> Result<TitleModel, BackendError> {
         match self.request(&ClientRequest::SetTitleModel { titles })? {
             Reply::TitleModel { titles } => Ok(titles),
@@ -751,6 +770,7 @@ mod tests {
 
     fn sample_snapshot() -> InstancesSnapshot {
         InstancesSnapshot {
+            project_delegation: vec![],
             instances: vec![HarnessInstanceStatus {
                 config: HarnessInstanceConfig {
                     id: "opencode".into(),

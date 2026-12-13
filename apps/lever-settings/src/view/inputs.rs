@@ -62,7 +62,7 @@ impl LeverSettingsView {
         self.editing_secret_var = None;
     }
 
-    fn all_inputs(&self) -> [&Entity<TextInput>; 20] {
+    fn all_inputs(&self) -> [&Entity<TextInput>; 21] {
         [
             &self.name_input,
             &self.accent_input,
@@ -73,6 +73,7 @@ impl LeverSettingsView {
             &self.new_env_val_input,
             &self.new_env_secret_input,
             &self.edit_secret_input,
+            &self.project_folder_input,
             &self.new_model_id_input,
             &self.new_model_name_input,
             &self.wiz_name_input,

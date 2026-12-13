@@ -3,6 +3,9 @@
 //! operations.
 
 mod ops;
+mod projects;
+
+pub(super) use projects::ProjectCheck;
 
 use super::Service;
 use super::wire::{ACTIVITY, Broadcast, Effects, PeerReply, ReplyFrame, default_cwd, store_failed};
@@ -31,6 +34,7 @@ pub(super) struct InstanceCoordinator {
     /// Peers waiting for an `instances` or `check-instances` reply once the
     /// probe generation `>= target_gen` finishes: `(peer_id, is_person, target_gen)`.
     pending_checks: Vec<(u64, bool, u64)>,
+    projects: Vec<projects::PendingProject>,
     /// Most recent probe generation completed.
     completed_gen: u64,
     /// Latest probe generation requested.
@@ -110,6 +114,7 @@ impl InstanceCoordinator {
             probe_runner,
             probed,
             pending_checks: Vec::new(),
+            projects: Vec::new(),
             completed_gen: 0,
             requested_gen,
             settings_probe_gen,
@@ -122,6 +127,9 @@ impl InstanceCoordinator {
 
     pub(super) fn on_peer_gone(&mut self, peer_id: u64) {
         self.pending_checks.retain(|(p, _, _)| *p != peer_id);
+        for job in &mut self.projects {
+            job.forget(peer_id);
+        }
     }
 
     /// The settings Lever runs with now.
@@ -252,12 +260,13 @@ pub(super) const SURFACE_SETTINGS_ERROR: &str =
 
 /// Strips person-private fields (`program`, `config_dir`, `args`, `env`,
 /// `sensitive_env`, `watch_paths`, `signed_in_as`, `state_detail`,
-/// `settings_path`, and path details in `settings_error`) from an
+/// `settings_path`, `delegation`, `project_delegation`, and path details in `settings_error`) from an
 /// `InstancesSnapshot` before sending it over the surface (`crowbar-shell`)
 /// socket.
 pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> InstancesSnapshot {
     snapshot.settings_path = None;
     snapshot.delegation = Default::default();
+    snapshot.project_delegation.clear();
     if snapshot.settings_error.is_some() {
         snapshot.settings_error = Some(SURFACE_SETTINGS_ERROR.to_string());
     }

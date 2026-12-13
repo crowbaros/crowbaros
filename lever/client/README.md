@@ -92,7 +92,8 @@ crowbar-agent status                   # Lever's status, what works, and what wa
 - **Reviewers.** `crowbar-agent reviewers THREAD` shows the thread's mode,
   when the Agent may delegate, the access a review requires, and each
   harness's cached Models, efforts and reason it cannot review.
-  A harness excluded in Lever Settings offers no Models for review.
+  A harness excluded in Lever Settings or by a project limit offers no
+  Models for review. Lever checks the thread's saved folder.
   Add `--harness ID` to check one instance.
   This [query](../README.md#review-targets) starts no work.
 - **Effort.** `crowbar-agent efforts M` lists the effort levels of a Model,

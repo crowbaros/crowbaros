@@ -3,8 +3,8 @@ use super::wire::{RequestOutcome, error_outcome};
 use crate::factory;
 use crate::store::ThreadMeta;
 use crowbar_protocol::lever::{
-    AccessMode, ErrorCode, HarnessInstanceConfig, InstanceState, Reply, Review, ReviewModel, ReviewStatus,
-    ReviewTarget, WriteScope,
+    AccessMode, ErrorCode, HarnessInstanceConfig, InstanceState, ProjectDelegation, Reply, Review, ReviewModel,
+    ReviewStatus, ReviewTarget, WriteScope,
 };
 
 const REVIEW_ACCESS: AccessMode = AccessMode {
@@ -29,12 +29,73 @@ impl Service {
         }
     }
 
-    pub(super) fn handle_review_targets(&self, thread: &str, instance: Option<&str>) -> RequestOutcome {
-        let parent = match self.recorded().meta(thread) {
-            Ok(Some(parent)) => parent,
-            Ok(None) => return error_outcome(ErrorCode::NoThread, "There is no such parent thread."),
-            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+    pub(super) fn handle_review_targets(
+        &mut self,
+        peer: u64,
+        thread: String,
+        instance: Option<String>,
+    ) -> RequestOutcome {
+        let parent = match self.review_parent(&thread) {
+            Ok(parent) => parent,
+            Err(outcome) => return outcome,
         };
+        let rules = self.project_delegation();
+        if rules.is_empty() || self.delegation_settings().is_none() {
+            return self.review_targets(&thread, instance.as_deref(), parent, Some(&[]));
+        }
+        if let Err(outcome) = self.instances_for_query(instance.as_deref()) {
+            return outcome;
+        }
+        self.check_project_folders(
+            peer,
+            super::instances::ProjectCheck::Review {
+                thread,
+                instance,
+                cwd: parent.cwd,
+                rules: rules.to_vec(),
+            },
+        )
+    }
+
+    fn review_parent(&self, thread: &str) -> Result<ThreadMeta, RequestOutcome> {
+        match self.recorded().meta(thread) {
+            Ok(Some(parent)) => Ok(parent),
+            Ok(None) => Err(error_outcome(ErrorCode::NoThread, "There is no such parent thread.")),
+            Err(err) => Err(error_outcome(ErrorCode::StorageError, &err)),
+        }
+    }
+
+    pub(super) fn checked_review_targets(
+        &self,
+        thread: &str,
+        instance: Option<&str>,
+        cwd: &str,
+        rules: &[ProjectDelegation],
+        resolved: Option<&[bool]>,
+    ) -> RequestOutcome {
+        let parent = match self.review_parent(thread) {
+            Ok(parent) => parent,
+            Err(outcome) => return outcome,
+        };
+        let limits = resolved
+            .filter(|matches| matches.len() == rules.len() && parent.cwd == cwd && self.project_delegation() == rules)
+            .map(|matches| {
+                rules
+                    .iter()
+                    .zip(matches)
+                    .filter_map(|(rule, applies)| applies.then_some(rule))
+                    .collect::<Vec<_>>()
+            });
+        self.review_targets(thread, instance, parent, limits.as_deref())
+    }
+
+    fn review_targets(
+        &self,
+        thread: &str,
+        instance: Option<&str>,
+        parent: ThreadMeta,
+        limits: Option<&[&ProjectDelegation]>,
+    ) -> RequestOutcome {
         let compatible = match self.review_access_fits(thread, &parent) {
             Ok(fits) => fits,
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
@@ -45,7 +106,7 @@ impl Service {
         };
         let targets = instances
             .iter()
-            .map(|inst| self.review_target(inst, &parent.cwd, compatible))
+            .map(|inst| self.review_target(inst, &parent.cwd, compatible, limits))
             .collect();
         let reply = Reply::ReviewTargets {
             thread: thread.into(),
@@ -83,8 +144,14 @@ impl Service {
         )
     }
 
-    fn review_target(&self, inst: &HarnessInstanceConfig, cwd: &str, compatible: bool) -> ReviewTarget {
-        let (status, models) = match self.review_models(inst, cwd) {
+    fn review_target(
+        &self,
+        inst: &HarnessInstanceConfig,
+        cwd: &str,
+        compatible: bool,
+        limits: Option<&[&ProjectDelegation]>,
+    ) -> ReviewTarget {
+        let (status, models) = match self.review_models(inst, cwd, limits) {
             Err(status) => (status, Vec::new()),
             Ok(models) if !compatible => (ReviewStatus::IncompatibleAccess, models),
             Ok(models) => (ReviewStatus::Unverified, models),
@@ -97,13 +164,22 @@ impl Service {
         }
     }
 
-    fn review_models(&self, inst: &HarnessInstanceConfig, cwd: &str) -> Result<Vec<ReviewModel>, ReviewStatus> {
+    fn review_models(
+        &self,
+        inst: &HarnessInstanceConfig,
+        cwd: &str,
+        limits: Option<&[&ProjectDelegation]>,
+    ) -> Result<Vec<ReviewModel>, ReviewStatus> {
         if !inst.enabled {
             return Err(ReviewStatus::Off);
         }
         let delegation = self.delegation_settings().ok_or(ReviewStatus::SettingsError)?;
         if delegation.disabled.contains(&inst.id) {
             return Err(ReviewStatus::DelegationOff);
+        }
+        let limits = limits.ok_or(ReviewStatus::ProjectUnavailable)?;
+        if limits.iter().any(|p| !p.allowed.contains(&inst.id)) {
+            return Err(ReviewStatus::ProjectRestricted);
         }
         let instance = &inst.id;
         let dir = self.models_dir(instance, Some(cwd));

@@ -14,8 +14,8 @@ use crowbar_fs::dir_watcher::Target;
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
 pub use crowbar_protocol::lever::is_valid_instance_id;
 use crowbar_protocol::lever::{
-    DelegationSettings, HarnessInstanceConfig, HarnessKind, NewThreadStart, SETTINGS_FILE_NAME, STARTING_MODES,
-    SecretValue, TitleModel, expand_tilde,
+    DelegationSettings, HarnessInstanceConfig, HarnessKind, NewThreadStart, ProjectDelegation, SETTINGS_FILE_NAME,
+    STARTING_MODES, SecretValue, TitleModel, expand_tilde,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -26,7 +26,8 @@ pub use crowbar_protocol::lever::{
     ANTIGRAVITY_INSTANCE_ID, CLAUDE_CODE_INSTANCE_ID, CODEX_INSTANCE_ID, OPENCODE_INSTANCE_ID,
 };
 /// Current schema version of `lever.json`.
-pub const SETTINGS_VERSION: u32 = 1;
+pub const SETTINGS_VERSION: u32 = 2;
+const BASIC_SETTINGS_VERSION: u32 = 1;
 /// Hard ceiling on settings file size so a malformed file cannot exhaust memory.
 const MAX_SETTINGS_BYTES: usize = 1024 * 1024;
 
@@ -149,7 +150,7 @@ pub fn discovery_settings_equal(a: &HarnessInstanceConfig, b: &HarnessInstanceCo
 }
 
 fn default_version() -> u32 {
-    SETTINGS_VERSION
+    BASIC_SETTINGS_VERSION
 }
 
 /// Full contents of `~/.config/crowbaros/lever.json`.
@@ -166,21 +167,32 @@ pub struct LeverSettings {
     pub titles: TitleModel,
     #[serde(default, skip_serializing_if = "DelegationSettings::is_default")]
     pub delegation: DelegationSettings,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_delegation: Vec<ProjectDelegation>,
 }
 
 impl Default for LeverSettings {
     fn default() -> Self {
         Self {
-            version: SETTINGS_VERSION,
+            version: default_version(),
             instances: default_instances(),
             new_thread: NewThreadStart::default(),
             titles: TitleModel::default(),
             delegation: DelegationSettings::default(),
+            project_delegation: Vec::new(),
         }
     }
 }
 
 impl LeverSettings {
+    fn file_version(&self) -> u32 {
+        if self.project_delegation.is_empty() {
+            BASIC_SETTINGS_VERSION
+        } else {
+            SETTINGS_VERSION
+        }
+    }
+
     pub fn instance(&self, id: &str) -> Option<&HarnessInstanceConfig> {
         self.instances.iter().find(|i| i.id == id)
     }
@@ -360,13 +372,37 @@ pub(crate) fn validate_delegation(settings: &DelegationSettings) -> Result<(), S
     Ok(())
 }
 
+pub(crate) fn validate_projects(projects: &[ProjectDelegation]) -> Result<(), String> {
+    if projects.len() > 32 {
+        return Err("Choose up to 32 project folders for delegation.".into());
+    }
+    let mut folders = HashSet::new();
+    for project in projects {
+        let path = Path::new(&project.folder);
+        if !path.is_absolute()
+            || has_control(&project.folder)
+            || project.folder.len() >= 4096
+            || path.components().any(|part| part == std::path::Component::ParentDir)
+        {
+            return Err("Choose an absolute project folder without '..'.".into());
+        }
+        if !folders.insert(path) {
+            return Err("Set delegation once per project folder.".into());
+        }
+        if project.allowed.iter().any(|id| !is_valid_instance_id(id)) {
+            return Err("Use a valid harness instance ID for the project.".into());
+        }
+    }
+    Ok(())
+}
+
 /// Validates a complete `LeverSettings` document.
 pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
-    if settings.version != SETTINGS_VERSION {
-        return Err(format!(
-            "Unsupported settings file version {} (expected {}).",
-            settings.version, SETTINGS_VERSION
-        ));
+    if !matches!(settings.version, BASIC_SETTINGS_VERSION | SETTINGS_VERSION) {
+        return Err(format!("Unsupported settings file version {}.", settings.version));
+    }
+    if settings.version != settings.file_version() {
+        return Err("Use settings version 2 with project delegation limits and version 1 without them.".into());
     }
     let mut ids = HashSet::new();
     let mut builtins = HashSet::new();
@@ -395,6 +431,15 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
     }
     validate_titles(&settings.titles)?;
     validate_delegation(&settings.delegation)?;
+    validate_projects(&settings.project_delegation)?;
+    if settings
+        .project_delegation
+        .iter()
+        .flat_map(|p| &p.allowed)
+        .any(|id| !ids.contains(id.as_str()))
+    {
+        return Err("Choose configured harness instances for project delegation.".into());
+    }
     Ok(())
 }
 
@@ -467,6 +512,9 @@ pub fn read_settings_file(path: &Path) -> ReadSettings {
             return ReadSettings::Error(format!("Could not read settings file {}: {e}", path.display()));
         }
     };
+    if !raw.trim_ascii_start().starts_with(b"{") {
+        return ReadSettings::Error("Lever settings must be a JSON object.".into());
+    }
     let mut settings: LeverSettings = match serde_json::from_slice(&raw) {
         Ok(s) => s,
         Err(e) => {
@@ -518,6 +566,7 @@ pub struct SettingsManager {
     error: Option<String>,
     last_raw: Option<Vec<u8>>,
     revisions: HashMap<String, String>,
+    project_revision: u64,
 }
 
 impl SettingsManager {
@@ -538,6 +587,7 @@ impl SettingsManager {
             error,
             last_raw,
             revisions: HashMap::new(),
+            project_revision: 0,
         }
     }
 
@@ -552,6 +602,7 @@ impl SettingsManager {
             error: None,
             last_raw: None,
             revisions: HashMap::new(),
+            project_revision: 0,
         }
     }
 
@@ -621,6 +672,7 @@ impl SettingsManager {
             ReadSettings::Error(err) => {
                 let changed = self.error.as_deref() != Some(err.as_str());
                 self.revisions.clear();
+                self.project_revision = self.project_revision.wrapping_add(1);
                 self.error = Some(err.clone());
                 self.last_raw = None;
                 if changed {
@@ -632,7 +684,14 @@ impl SettingsManager {
         }
     }
 
+    pub(crate) fn project_revision(&self) -> u64 {
+        self.project_revision
+    }
+
     fn activate(&mut self, next: LeverSettings) {
+        if self.settings.instances != next.instances || self.settings.project_delegation != next.project_delegation {
+            self.project_revision = self.project_revision.wrapping_add(1);
+        }
         self.revisions.retain(|id, _| {
             next.instance(id)
                 .is_some_and(|instance| self.settings.instance(id) == Some(instance))
@@ -670,7 +729,7 @@ impl SettingsManager {
 
     /// Validates, atomically persists (when file-backed), and activates `next`.
     pub fn save(&mut self, mut next: LeverSettings) -> Result<(), String> {
-        next.version = SETTINGS_VERSION;
+        next.version = next.file_version();
         next.instances = next.instances.into_iter().map(normalize_instance).collect();
         ensure_builtins_present(&mut next.instances);
         validate_settings(&next)?;
@@ -805,6 +864,37 @@ mod tests {
         assert!(mgr.backing_file_unchanged());
         std::fs::remove_file(&path).unwrap();
         assert!(!mgr.backing_file_unchanged());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn project_limits_cannot_disappear_through_a_malformed_settings_file() {
+        let dir = temp_dir("project-settings");
+        let path = dir.join("lever.json");
+        let mut mgr = SettingsManager::from_file(path.clone());
+        let mut settings = mgr.settings().clone();
+        settings.project_delegation.push(ProjectDelegation {
+            folder: dir.to_str().unwrap().into(),
+            allowed: Default::default(),
+        });
+        mgr.save(settings).unwrap();
+        let saved = mgr.settings().clone();
+        assert_eq!(saved.version, 2);
+        let json = serde_json::to_value(&saved).unwrap();
+        for bad in [
+            serde_json::json!([]),
+            serde_json::json!({"version": 2}),
+            serde_json::json!({"version": 1, "project_delegation":json["project_delegation"]}),
+            serde_json::json!({"version": 2, "project_delegation":[{"folder":dir,"allowed":["missing"]}]}),
+            serde_json::json!({"version": 3, "project_delegation":json["project_delegation"]}),
+        ] {
+            std::fs::write(&path, serde_json::to_vec(&bad).unwrap()).unwrap();
+            assert!(matches!(mgr.reload_now(), ReloadOutcome::Error(_)));
+            assert_eq!(mgr.settings(), &saved);
+            assert!(mgr.error().is_some());
+            write_settings_file(&path, &saved).unwrap();
+            assert_eq!(mgr.reload_now(), ReloadOutcome::Updated);
+        }
         std::fs::remove_dir_all(dir).unwrap();
     }
 

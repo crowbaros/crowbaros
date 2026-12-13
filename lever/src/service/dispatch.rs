@@ -187,6 +187,20 @@ impl Service {
         {
             return error_outcome(ErrorCode::InvalidMode, "Only the person can choose access.");
         }
+        if from_thread
+            && match &request {
+                ClientRequest::SetDelegation { .. } | ClientRequest::SetProjectDelegation { .. } => true,
+                ClientRequest::RemoveInstance { id } => {
+                    self.project_delegation().iter().any(|r| r.allowed.contains(id))
+                }
+                _ => false,
+            }
+        {
+            return error_outcome(
+                ErrorCode::Unauthorized,
+                "Only the person can choose delegation settings.",
+            );
+        }
         match request {
             ClientRequest::Answer {
                 thread,
@@ -229,13 +243,10 @@ impl Service {
             ClientRequest::Seen { thread } => self.handle_set_unread(&thread, false),
             ClientRequest::Transcript { thread } => self.handle_transcript(&thread),
             ClientRequest::SetDelegation { expected, delegation } => {
-                if from_thread {
-                    return error_outcome(
-                        ErrorCode::Unauthorized,
-                        "Only the person can choose delegation settings.",
-                    );
-                }
                 self.handle_set_delegation(expected, delegation, log)
+            }
+            ClientRequest::SetProjectDelegation { expected, projects } => {
+                self.handle_set_project_delegation(peer_id, expected, projects, log)
             }
             ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
             ClientRequest::MakeProject {
@@ -310,9 +321,7 @@ impl Service {
             ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
             ClientRequest::StopAll => self.handle_stop_all(log),
-            ClientRequest::ReviewTargets { thread, instance } => {
-                self.handle_review_targets(&thread, instance.as_deref())
-            }
+            ClientRequest::ReviewTargets { thread, instance } => self.handle_review_targets(peer_id, thread, instance),
             ClientRequest::Models {
                 instance,
                 cwd,
@@ -430,7 +439,8 @@ impl Service {
 /// requests are taken from neither.
 fn taken_from_a_client(op: &str, is_person: bool) -> bool {
     match op {
-        "set-delegation"
+        "set-project-delegation"
+        | "set-delegation"
         | "set-title-model"
         | "add-instance"
         | "update-instance"

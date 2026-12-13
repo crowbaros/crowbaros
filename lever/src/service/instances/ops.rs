@@ -9,8 +9,8 @@ use crate::log::{Event, Log};
 use crate::probe::ProbeRunner;
 use crate::settings;
 use crowbar_protocol::lever::{
-    DelegationSettings, ErrorCode, HarnessInstanceConfig, InstanceState, LastPick, NewThreadStart, Reply as WireReply,
-    SecretValue,
+    DelegationSettings, ErrorCode, HarnessInstanceConfig, InstanceState, LastPick, NewThreadStart, ProjectDelegation,
+    Reply as WireReply, SecretValue,
 };
 use std::collections::BTreeMap;
 
@@ -278,6 +278,9 @@ impl Service {
         }
         let mut next = prev.clone();
         next.instances.remove(pos);
+        for project in &mut next.project_delegation {
+            project.allowed.remove(id);
+        }
         if next.new_thread.instance.as_deref() == Some(id) {
             if next.new_thread.access_for(id).is_some() {
                 next.new_thread.mode = None;
@@ -462,6 +465,96 @@ impl Service {
         let status = self.instance_status(cfg);
         RequestOutcome {
             reply: Some(WireReply::Instance { instance: status }.into()),
+            subscribe: None,
+            broadcasts: vec![self.instances_broadcast()],
+        }
+    }
+
+    pub(in super::super) fn handle_set_project_delegation(
+        &mut self,
+        peer_id: u64,
+        expected: Vec<ProjectDelegation>,
+        projects: Vec<ProjectDelegation>,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        if let Err(err) = settings::validate_projects(&projects) {
+            return error_outcome(ErrorCode::InvalidRequest, &err);
+        }
+        let revision = self.instances.settings.project_revision();
+        if projects
+            .iter()
+            .any(|rule| !expected.iter().any(|old| old.folder == rule.folder))
+        {
+            if let Err(outcome) = self.check_project_change(&expected, &projects) {
+                return outcome;
+            }
+            return self.check_project_folders(
+                peer_id,
+                super::ProjectCheck::Save {
+                    revision,
+                    expected,
+                    projects,
+                },
+            );
+        }
+        self.save_project_delegation(revision, expected, projects, true, log)
+    }
+
+    fn check_project_change(
+        &self,
+        expected: &[ProjectDelegation],
+        projects: &[ProjectDelegation],
+    ) -> Result<(), RequestOutcome> {
+        if let Some(error) = self.refuse_if_settings_error(true) {
+            return Err(error);
+        }
+        let settings = &self.instances.settings;
+        let current = settings.settings();
+        if current.project_delegation != expected || !settings.backing_file_unchanged() {
+            return Err(settings_changed());
+        }
+        if projects
+            .iter()
+            .any(|rule| rule.allowed.iter().any(|id| current.instance(id).is_none()))
+        {
+            return Err(error_outcome(
+                ErrorCode::NoInstance,
+                "Choose a configured harness instance.",
+            ));
+        }
+        Ok(())
+    }
+
+    pub(in super::super) fn save_project_delegation(
+        &mut self,
+        revision: u64,
+        expected: Vec<ProjectDelegation>,
+        projects: Vec<ProjectDelegation>,
+        folders_available: bool,
+        log: &mut Log,
+    ) -> RequestOutcome {
+        if let Err(outcome) = self.check_project_change(&expected, &projects) {
+            return outcome;
+        }
+        if self.instances.settings.project_revision() != revision {
+            return settings_changed();
+        }
+        if !folders_available {
+            return error_outcome(
+                ErrorCode::ProjectError,
+                "Lever could not verify the folder. Check that it exists and try again.",
+            );
+        }
+        let settings = &mut self.instances.settings;
+        let current = settings.settings();
+        let mut next = current.clone();
+        next.project_delegation = projects;
+        if let Err(err) = settings.save(next) {
+            return error_outcome(ErrorCode::StorageError, &err);
+        }
+        let _ = log.write(Event::Harness, "updated project delegation settings");
+        RequestOutcome {
+            reply: Some(ok_reply()),
             subscribe: None,
             broadcasts: vec![self.instances_broadcast()],
         }

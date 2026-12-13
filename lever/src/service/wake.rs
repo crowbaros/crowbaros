@@ -39,6 +39,13 @@ impl Service {
         }
     }
 
+    /// Descriptors that wake Lever for waits, actions and project folder checks.
+    pub fn wait_poll_fds(&self) -> Vec<std::os::fd::RawFd> {
+        let mut fds = self.wait_source_fds();
+        fds.extend(self.project_check_fds());
+        fds
+    }
+
     /// Timeout in milliseconds for `poll(2)`, or `-1` when Lever waits for
     /// nothing but its peers and its harnesses.
     pub fn poll_timeout_ms(&self) -> libc::c_int {
@@ -61,6 +68,7 @@ impl Service {
             capture_expiry,
             departure,
             self.next_held_start_wait(),
+            self.next_project_check(),
         ]
         .into_iter()
         .flatten()
@@ -109,6 +117,30 @@ impl Service {
         let root_effects = self.process_root_asks(log);
         effects.extend(root_effects);
         effects.replies.extend(self.pending_actions.drain_replies());
+        for (peer_id, check, resolved) in self.checked_projects() {
+            use super::instances::ProjectCheck;
+            let outcome = match check {
+                ProjectCheck::Review {
+                    thread,
+                    instance,
+                    cwd,
+                    rules,
+                } => self.checked_review_targets(&thread, instance.as_deref(), &cwd, &rules, resolved.as_deref()),
+                ProjectCheck::Save {
+                    revision,
+                    expected,
+                    projects,
+                } => self.save_project_delegation(revision, expected, projects, resolved.is_some(), log),
+            };
+            if let Some(message) = outcome.reply {
+                effects.replies.push(wire::PeerReply {
+                    peer_id,
+                    message,
+                    subscribe: outcome.subscribe,
+                });
+            }
+            effects.broadcasts.extend(outcome.broadcasts);
+        }
         effects.broadcasts.extend(self.peers.take_broadcasts());
         effects.replies.extend(self.drain_peer_replies());
         effects.broadcasts.extend(expired_shares);

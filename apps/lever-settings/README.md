@@ -104,6 +104,14 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   command gives a task yet. Under **Titles**, choose which harness and
   Model write a thread's title. Use the thread's own harness or one
   instance for every thread.
+- **Project limits** under **Threads → Delegation** lets you restrict a
+  folder and its subfolders. Choose **Manage**, enter the full path and
+  choose **Limit folder**. Delegation there starts off for every harness.
+  Switch on the instances you want. All enclosing limits and each
+  harness's **Allow delegation** switch still apply. Choose **Remove**
+  and confirm to lift a limit. If a folder is unavailable, restore it or
+  remove its limit before delegating. A removed instance must be chosen
+  again if you add it back.
 - **General**: switches the Agent's surface between docked drawer and popped-out
   window, adjusts drawer width (`~/.config/crowbaros/drawer.json`, live-synced
   with the shell without restarting either), and shows Lever's version and

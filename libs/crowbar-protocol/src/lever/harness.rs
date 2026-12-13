@@ -731,6 +731,13 @@ impl DelegationSettings {
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ProjectDelegation {
+    pub folder: String,
+    pub allowed: BTreeSet<String>,
+}
+
 /// Full harness-instance snapshot carried by `instances` replies and events.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstancesSnapshot {
@@ -745,6 +752,8 @@ pub struct InstancesSnapshot {
     pub titles: TitleModel,
     #[serde(default, skip_serializing_if = "DelegationSettings::is_default")]
     pub delegation: DelegationSettings,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub project_delegation: Vec<ProjectDelegation>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -882,6 +891,8 @@ pub struct ReviewModel {
 #[serde(rename_all = "kebab-case")]
 pub enum ReviewStatus {
     DelegationOff,
+    ProjectRestricted,
+    ProjectUnavailable,
     SettingsError,
     Off,
     NotInstalled,
@@ -898,6 +909,8 @@ pub enum ReviewStatus {
 impl ReviewStatus {
     pub fn label(self) -> &'static str {
         match self {
+            Self::ProjectRestricted => "this project does not allow delegation to this harness",
+            Self::ProjectUnavailable => "check the project folders in Lever Settings",
             Self::DelegationOff => "delegation is off for this harness",
             Self::SettingsError => "check Lever Settings before delegating",
             Self::Off => "switched off",

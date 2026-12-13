@@ -334,9 +334,26 @@ Harness instances are never passed on Lever's command line.
   require an explicit request. A skill cannot broaden those permissions.
   Each instance's **Allow delegation** switch controls whether it may take
   tasks. Turning it off puts its ID in `delegation.disabled`, where it
-  stays even if the instance is removed and added again. Ordinary threads and native
-  subagents are unaffected. The default settings omit `delegation`.
+  stays even if the instance is removed and added again. Ordinary threads
+  and native subagents are unaffected. The default settings omit `delegation`.
   [Reviewer discovery](#review-targets) shows these choices. It starts no work.
+- **Project limits.** A folder and its subfolders can be limited to named
+  harness instances. Every matching limit applies, including a folder entered
+  through one symbolic link and left through another. An empty `allowed`
+  list rules out every harness.
+  A project cannot enable a harness or override **Allow delegation**.
+  Removing a harness through Lever removes its ID from every project's
+  list. Adding it again gives it no place on those lists. A thread cannot
+  remove a harness on a list. When editing the file by hand, remove its ID
+  from every list too. Lever rejects lists with unknown IDs.
+  Use `version` 2 while `project_delegation` has entries so that an older
+  Lever refuses the file. Removing the last limit restores version 1.
+  Lever accepts up to 32 absolute folder paths. Use the real folder name
+  to keep a rule tied to that location if a link changes.
+  Lever checks folders in the background during reviewer discovery. If a
+  check takes more than five seconds or the limits differ when it finishes,
+  Lever offers no Models. These limits do not isolate files from other
+  programs running as the person.
 - **Titles.** `titles` names the harness instance and Model that write a
   thread's title, as `{instance, model}`. It is left out of the file while
   nothing is set, and is cleared when its instance is removed. See
@@ -1555,9 +1572,9 @@ Reply:
 - `settings_error`: omitted when `lever.json` is valid or absent; explains why
   the last read of `lever.json` failed while Lever keeps its last good settings.
 
-#### `instances`, `check-instances`, `add-instance`, `update-instance`, `instance-revision`, `update-instance-if-unchanged`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-delegation`, `set-title-model`
+#### `instances`, `check-instances`, `add-instance`, `update-instance`, `instance-revision`, `update-instance-if-unchanged`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-delegation`, `set-project-delegation`, `set-title-model`
 
-- `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"titles":{...},"settings_path":"...","settings_error":...}`. `titles` is omitted while nothing is set. Only the person socket includes non-default `delegation` settings. On the person socket each instance also reports `sensitive_env_set` (which declared `sensitive_env` names currently have values in the keyring, never the values) and `keyring_locked`; both are stripped on the surface socket.
+- `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"titles":{...},"settings_path":"...","settings_error":...}`. `titles` is omitted while nothing is set. Only the person socket includes non-default `delegation` and `project_delegation` settings. On the person socket each instance also reports `sensitive_env_set` (which declared `sensitive_env` names currently have values in the keyring, never the values) and `keyring_locked`; both are stripped on the surface socket.
 - `{"op":"check-instances","id":"..."}` re-probes one instance (or all when `id` is omitted) and replies with `instances`.
 - `{"op":"add-instance","instance":{...},"secrets":{...}}` validates and adds an instance to `lever.json` (and stores any optional `secrets` in the keyring before writing `lever.json`, keeping only variable names in `sensitive_env`), replying `{"reply":"instance","instance":{...}}` and broadcasting an `instances` event. Refused with `locked` if `secrets` is non-empty while the keyring is locked.
 - `{"op":"update-instance","instance":{...}}` updates an instance by ID while preserving its existing `sensitive_env` list (sensitive variables are added or removed only through `set-instance-secret`, `remove-instance-secret`, `remove-instance`, `reset-instance`, or hand-editing `lever.json`), replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
@@ -1570,6 +1587,7 @@ Reply:
 - `{"op":"set-new-thread","new_thread":{...}}` updates `new_thread` in `lever.json`, replying `{"reply":"new-thread","new_thread":{...}}` and broadcasting `instances`.
 - `{"op":"set-last-pick","last_pick":{...}}` persists the person's last picked `{instance, model, effort}` in SQLite, replying `{"reply":"last-pick","last_pick":{...}}`.
 - `{"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating","disabled":["work"]}}` replaces the delegation choices on the person socket. Both fields are objects. Send the current choices as `expected`, using `{}` for the defaults. A stale choice or pending file edit gives `refused`. Only a configured instance can have its switch changed. A thread cannot change these choices. Success gives `{"reply":"ok"}` and broadcasts `instances`.
+- `{"op":"set-project-delegation","expected":[],"projects":[{"folder":"/work","allowed":["work"]}]}` replaces the project limits. Send the current `project_delegation` list as `expected`, using `[]` when absent. Only the person can change limits. The same stale edit and reply rules as `set-delegation` apply. New folders must exist. Each ID must name a configured instance. If the harness list or project limits change while Lever checks a new folder, check the latest settings and choose again.
 - `{"op":"set-title-model","titles":{"instance":"...","model":"..."}}` sets which harness instance and Model write a thread's title, in `lever.json`, replying `{"reply":"title-model","titles":{...}}` and broadcasting `instances`. A Model is named only with its instance, and `{}` goes back to the thread's own harness. Only the person socket takes it.
 
 #### `tasks`
@@ -1614,7 +1632,11 @@ to see all configured harnesses. An unknown or removed instance gives
 Both sockets show when the Agent may delegate. A harness excluded by
 **Allow delegation** reports `delegation-off`. If Lever cannot read the
 settings, it omits `delegation` and reports `settings-error` for enabled
-harnesses. Neither status offers Models.
+harnesses. A project limit gives `project-restricted`. If Lever cannot
+resolve the parent's folder or any configured folder, it reports
+`project-unavailable` until the folder is available or the person removes
+the limit. None of these statuses offers Models. Folder names stay out of
+the reply.
 
 The query reads the latest instance checks and cached catalogs. It starts
 no process and changes no choice. Use `models` in the project's folder and
@@ -2661,8 +2683,10 @@ which the examples below leave out:
   ```
 
 - **`instances`** — to connections that sent `watch`, when harness instances,
-  their probed states, `delegation`, `new_thread`, or `settings_error` change.
-  On the person's socket, non-default `delegation`, `settings_path` and each instance's launch fields (`program`, `args`,
+  their probed states, delegation choices, `new_thread`, or `settings_error`
+  change. On the person's socket, non-default `delegation` and
+  `project_delegation`, `settings_path` and each instance's launch fields
+  (`program`, `args`,
   `config_dir`, `env`, `watch_paths`, `signed_in_as`) are included; on the
   surface socket they are omitted:
 

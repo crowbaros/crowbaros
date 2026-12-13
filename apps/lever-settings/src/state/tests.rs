@@ -149,6 +149,7 @@ impl FakeBackend {
                 connected: true,
                 lever_version: "0.4.2".into(),
                 snapshot: InstancesSnapshot {
+                    project_delegation: vec![],
                     instances: vec![
                         HarnessInstanceStatus {
                             config: HarnessInstanceConfig {
@@ -370,6 +371,9 @@ impl LeverBackend for FakeBackend {
         inner.writes += 1;
         inner.secrets.retain(|(inst, _), _| inst != id);
         inner.snapshot.instances.remove(pos);
+        for rule in &mut inner.snapshot.project_delegation {
+            rule.allowed.remove(id);
+        }
         Ok(())
     }
 
@@ -539,6 +543,24 @@ impl LeverBackend for FakeBackend {
         }
         inner.writes += 1;
         inner.snapshot.delegation = delegation;
+        Ok(())
+    }
+
+    fn set_project_delegation(
+        &self,
+        expected: Vec<ProjectDelegation>,
+        projects: Vec<ProjectDelegation>,
+    ) -> Result<(), BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        if inner.snapshot.project_delegation != expected {
+            return Err(BackendError::Refused {
+                code: "refused".into(),
+                message: "Settings changed.".into(),
+            });
+        }
+        inner.writes += 1;
+        inner.snapshot.project_delegation = projects;
         Ok(())
     }
 
@@ -1654,6 +1676,58 @@ fn snapshot_titles_reach_the_state() {
     state.apply_snapshot(snap);
     assert_eq!(state.snapshot().titles.instance.as_deref(), Some("claude-code"));
     assert_eq!(state.snapshot().titles.model, None);
+}
+
+#[test]
+fn a_late_folder_reply_preserves_newer_project_limits() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Threads);
+    state.load_initial(&backend);
+    let change = state.begin_project_limit("/tmp/work").unwrap();
+    let saved = change.save(&backend);
+    let mut newer = backend.instances().unwrap();
+    newer.project_delegation[0].allowed.insert("opencode".into());
+    state.apply_snapshot(newer.clone());
+    assert!(!state.finish_project_change(change, saved));
+    assert_eq!(state.snapshot().project_delegation, newer.project_delegation);
+}
+
+#[test]
+fn project_limits_start_empty_and_never_discard_a_newer_choice() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Threads);
+    state.load_initial(&backend);
+    let folder = "/tmp/work";
+    let change = state.begin_project_limit(folder).unwrap();
+    let saved = change.save(&backend);
+    assert!(state.finish_project_change(change, saved));
+    assert!(state.begin_project_limit(folder).is_none());
+    assert!(state.begin_project_limit("/tmp/work/").is_none());
+    let empty = state.snapshot().project_delegation[0].clone();
+    assert!(empty.allowed.is_empty());
+    assert!(state.allow_in_project(folder, "opencode", true, &backend));
+    assert!(state.snapshot().project_delegation[0].allowed.contains("opencode"));
+    assert!(state.allow_delegation("opencode", false, &backend));
+    assert!(state.allow_in_project(folder, "opencode", false, &backend));
+    assert!(!state.allow_in_project(folder, "opencode", true, &backend));
+    assert!(!state.allow_in_project(folder, "removed", true, &backend));
+    state.confirm = Some(PendingConfirm::RemoveProjectLimit(empty));
+    backend.inner.lock().unwrap().snapshot.project_delegation[0]
+        .allowed
+        .insert("opencode".into());
+    let stale = state.begin_project_limit("/tmp/other").unwrap();
+    let refused = stale.save(&backend);
+    assert!(!state.finish_project_change(stale, refused));
+    state.apply_snapshot(backend.instances().unwrap());
+    assert!(!state.execute_confirm(&backend));
+    let latest = state.snapshot().project_delegation[0].clone();
+    assert!(latest.allowed.contains("opencode"));
+    state.confirm = Some(PendingConfirm::RemoveProjectLimit(latest));
+    assert!(state.execute_confirm(&backend));
+    assert!(backend.instances().unwrap().project_delegation.is_empty());
+    assert!(state.snapshot().delegation.disabled.contains("opencode"));
+    state.apply_disconnected("Stopped".into());
+    assert!(state.begin_project_limit(folder).is_none());
 }
 
 #[test]

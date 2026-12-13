@@ -1569,6 +1569,7 @@ mod tests {
         state.set_thread_instance_for_test(Some("opencode".into()));
         state.apply(
             AgentEvent::Instances(InstancesSnapshot {
+                project_delegation: vec![],
                 delegation: Default::default(),
                 instances: vec![
                     make_inst("opencode", HarnessKind::OpenCode, "OpenCode"),
