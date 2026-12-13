@@ -546,7 +546,7 @@ impl AppearancePage {
         catalog: Vec<crowbar_theme::Theme>,
     ) {
         self.state.catalog = catalog::ordered(catalog);
-        self.gallery.invalidate();
+        self.gallery.invalidate_pictures();
         self.state
             .apply_external_snapshot(snapshot.revision, snapshot.active_theme);
     }
@@ -637,7 +637,7 @@ impl SettingsPage for AppearancePage {
             let loaded = task.await;
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.appearance;
-                page.gallery.invalidate();
+                page.gallery.reset();
                 if !page.state.finish_reload(loaded) {
                     page.refresh(cx);
                 }

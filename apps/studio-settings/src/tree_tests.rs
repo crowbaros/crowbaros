@@ -609,6 +609,61 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_motion_update_keeps_the_page_and_keyboard_focus_while_browsing_other_designs(cx: &mut TestAppContext) {
+        use crowbar_actions::appearance::{self, AppearanceSetArgs};
+        use crowbar_actions::watch::AppearanceWatcher;
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let mut watcher = AppearanceWatcher::new(paths.clone()).unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths.clone(), backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        click_control(cx, Role::Button, "Next themes");
+        let focused_name = |cx: &mut VisualTestContext| {
+            let tree = capture_window_tree(cx).unwrap();
+            let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+            report
+                .controls
+                .into_iter()
+                .find(|control| control.id == tree.focus)
+                .unwrap()
+                .name
+        };
+        let before = focused_name(cx);
+        assert!(before.starts_with("Theme: ") && !before.contains("Nullkeel Dark"));
+        appearance::set(
+            &paths,
+            &AppearanceSetArgs {
+                reduced_motion: Some(false),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let snapshot = watcher.wait_change(std::time::Duration::from_secs(2)).unwrap();
+        cx.update(|_, cx| {
+            view.update(cx, |settings, cx| {
+                settings
+                    .pages
+                    .appearance
+                    .observe(snapshot, appearance::theme_catalog(&paths));
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(focused_name(cx), before);
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Button, "Save changes")
+                .unwrap()
+                .disabled
+        );
+        keypress(cx, "space");
+        focused_radio(cx, &before);
+        assert_eq!(paths.theme_store().appearance_history().unwrap().len(), 2);
+    }
+
+    #[gpui::test]
     fn opening_and_reloading_studio_mode_return_before_catalog_resolution(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);

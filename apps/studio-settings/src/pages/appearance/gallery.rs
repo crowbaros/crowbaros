@@ -78,14 +78,19 @@ impl Strip {
         &self.choices[index - self.first]
     }
 
+    fn pager_focused(&self, window: &Window) -> bool {
+        self.previous.is_focused(window) || self.next.is_focused(window)
+    }
+
     fn follow(&mut self, row: Row, state: &AppearanceState, window: &mut Window, cx: &mut Context<Settings>) {
         let count = row.count(state);
         let selected = row.selected(state);
         let focused = self.choices.iter().position(|f| f.is_focused(window));
-        if self.selected != selected || self.first >= count {
+        let lost_pager = count <= row.size() && self.pager_focused(window);
+        if self.selected != selected || self.first >= count || lost_pager {
             self.selected = selected;
             let handle = self.reveal(selected.unwrap_or(0));
-            if count != 0 && focused.is_some() {
+            if count != 0 && (focused.is_some() || lost_pager) {
                 window.focus(handle, cx);
             }
         } else if focused.is_some_and(|i| self.first + i >= count) {
@@ -141,11 +146,17 @@ impl Gallery {
         }
     }
 
-    pub(super) fn invalidate(&mut self) {
+    pub(super) fn invalidate_pictures(&mut self) {
         self.pictures.epoch += 1;
         self.pictures.design = None;
+    }
+
+    pub(super) fn reset(&mut self) {
+        self.invalidate_pictures();
         self.themes.selected = None;
         self.wallpapers.selected = None;
+        self.themes.first = 0;
+        self.wallpapers.first = 0;
     }
 }
 
@@ -154,7 +165,10 @@ impl AppearancePage {
         let gallery = &mut self.gallery;
         gallery.themes.follow(Row::Theme, &self.state, window, cx);
         let count = Row::Wallpaper.count(&self.state);
-        if count == 0 && gallery.wallpapers.choices.iter().any(|f| f.is_focused(window)) {
+        if count == 0
+            && (gallery.wallpapers.pager_focused(window)
+                || gallery.wallpapers.choices.iter().any(|f| f.is_focused(window)))
+        {
             let selected = Row::Theme.selected(&self.state).unwrap_or(0);
             window.focus(gallery.themes.reveal(selected), cx);
         }
