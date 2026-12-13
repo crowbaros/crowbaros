@@ -16,9 +16,15 @@ enum Phase {
 #[derive(Default)]
 struct State {
     latest: u64,
-    minimum: u64,
+    retired_through: Option<u64>,
     generation: u64,
     phase: Phase,
+}
+
+impl State {
+    fn accepts(&self, revision: u64) -> bool {
+        self.phase != Phase::Pending && self.retired_through.is_none_or(|cutoff| revision > cutoff)
+    }
 }
 
 type FrameWriter = dyn FnMut(&ThemeColors) -> anyhow::Result<()> + Send;
@@ -45,11 +51,8 @@ impl Recovery {
 
     pub(super) fn start_read(&self, revision: u64) -> Option<u64> {
         let mut state = self.state();
-        if state.phase == Phase::Pending {
-            return None;
-        }
         state.latest = state.latest.max(revision);
-        Some(state.generation)
+        (state.phase != Phase::Pending).then_some(state.generation)
     }
 
     pub(super) fn start_transfer(&self, generation: u64, revision: u64) -> bool {
@@ -57,11 +60,11 @@ impl Recovery {
         state.latest = state.latest.max(revision);
         if state.generation != generation {
             if state.phase == Phase::Unconfirmed {
-                state.minimum = state.minimum.max(revision.saturating_add(1));
+                state.retired_through = state.retired_through.max(Some(revision));
             }
             return false;
         }
-        state.phase != Phase::Pending && revision >= state.minimum
+        state.accepts(revision)
     }
 
     pub(super) fn frame(&self, revision: Option<u64>, colors: &ThemeColors) -> anyhow::Result<()> {
@@ -76,7 +79,7 @@ impl Recovery {
 
     pub(super) fn accepts(&self, revision: u64) -> bool {
         let mut state = self.state();
-        if state.phase == Phase::Pending || revision < state.minimum {
+        if !state.accepts(revision) {
             return false;
         }
         state.latest = state.latest.max(revision);
@@ -88,7 +91,7 @@ impl Recovery {
         if state.phase == Phase::Pending {
             return false;
         }
-        state.minimum = state.latest.saturating_add(1);
+        state.retired_through = Some(state.latest);
         state.generation = state.generation.wrapping_add(1);
         state.phase = Phase::Pending;
         true
@@ -98,10 +101,10 @@ impl Recovery {
         let mut state = self.state();
         if let Some(confirmed) = revision {
             state.latest = state.latest.max(confirmed);
-            state.minimum = state.minimum.max(confirmed);
+            state.retired_through = state.retired_through.max(confirmed.checked_sub(1));
             state.phase = Phase::Following;
         } else {
-            state.minimum = state.latest.saturating_add(1);
+            state.retired_through = Some(state.latest);
             state.phase = Phase::Unconfirmed;
         }
     }
@@ -114,6 +117,8 @@ impl Recovery {
         let worker = std::thread::Builder::new()
             .name("shell-recover-appearance".into())
             .spawn(move || {
+                let defaults = crowbar_theme::ActiveTheme::fallback().colors;
+                let retry = recovery.frame(None, &defaults).is_err();
                 let revision = match launcher.reset_appearance() {
                     Ok(saved) => {
                         if let Some(notice) = saved.notice {
@@ -126,7 +131,7 @@ impl Recovery {
                         None
                     }
                 };
-                if let Err(error) = recovery.frame(None, &crowbar_theme::ActiveTheme::fallback().colors) {
+                if retry && let Err(error) = recovery.frame(None, &defaults) {
                     log::warn!("Restoring compositor colors: {error}");
                 }
                 recovery.finish(revision);
@@ -167,6 +172,33 @@ pub(crate) fn fallback(reduced_motion: bool, catalog: Option<&ThemeCatalog>) -> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn recovery_observes_pending_notices_without_retiring_a_confirmed_reset() {
+        for confirmation in [None, Some(6)] {
+            let gate = Recovery::default();
+            assert!(gate.accepts(5));
+            assert!(gate.begin());
+            assert!(gate.start_read(6).is_none());
+            assert!(gate.start_read(5).is_none());
+            gate.finish(confirmation);
+            let generation = gate.start_read(6).unwrap();
+            assert_eq!(gate.start_transfer(generation, 6), confirmation.is_some());
+            assert_eq!(gate.accepts(6), confirmation.is_some());
+            let next = gate.start_read(7).unwrap();
+            assert!(gate.start_transfer(next, 7));
+            assert!(gate.accepts(7));
+        }
+    }
+
+    #[test]
+    fn recovery_at_exhaustion_keeps_the_local_fallback() {
+        let gate = Recovery::default();
+        assert!(gate.accepts(u64::MAX));
+        assert!(gate.begin());
+        gate.finish(None);
+        assert!(!gate.accepts(u64::MAX));
+    }
 
     #[test]
     fn a_second_recovery_failure_cannot_revive_a_picture_before_the_first_reset() {

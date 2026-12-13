@@ -39,7 +39,8 @@ impl Service {
         let (mut connection, _) = self.listener.accept().unwrap();
         connection.set_read_timeout(Some(TIMEOUT)).unwrap();
         connection.set_write_timeout(Some(TIMEOUT)).unwrap();
-        let line = read_request_line(&mut connection, MAX_SHELL_REQUEST_BYTES).unwrap();
+        let mut request = std::io::BufReader::with_capacity(1, &mut connection);
+        let line = crowbar_ipc::line::read_buffered_request_line(&mut request, MAX_SHELL_REQUEST_BYTES).unwrap();
         assert_eq!(serde_json::from_slice::<Request>(&line).unwrap(), expected);
         connection
     }
@@ -370,6 +371,19 @@ fn losing_the_launcher_drops_a_trial_before_reconnecting_and_reading_the_new_sav
 }
 
 #[test]
+fn watch_peer_retains_a_lock_report_queued_with_the_subscription() {
+    use crowbar_protocol::launcher::TrialLock;
+    let service = Service::new();
+    let stream = service.client.watch_appearance().unwrap();
+    let report = TrialLock { locked: true };
+    write_json_line(&mut stream.socket(), &report).unwrap();
+    stream.socket().shutdown(std::net::Shutdown::Write).unwrap();
+    let mut watch = service.request(Request::WatchAppearance {});
+    let line = read_request_line(&mut watch, 128).unwrap();
+    assert_eq!(serde_json::from_slice::<TrialLock>(&line).unwrap(), report);
+}
+
+#[test]
 fn a_blocked_snapshot_cannot_hide_lock_and_unlock_or_lose_the_state_on_reconnect() {
     use crowbar_protocol::launcher::TrialLock;
     let service = Service::new();
@@ -594,6 +608,29 @@ fn failed_recovery_discards_a_snapshot_requested_before_the_gesture() {
 }
 
 #[test]
+fn failed_recovery_retries_a_refused_frame_once_without_repeating_the_save() {
+    let service = Service::new();
+    let (frames, rx) = mpsc::channel();
+    let mut first = true;
+    let watcher = watch(service.client.clone(), move |colors| {
+        frames.send(colors.clone()).unwrap();
+        if std::mem::take(&mut first) {
+            anyhow::bail!("Compositor busy");
+        }
+        Ok(())
+    })
+    .unwrap()
+    .unwrap();
+    let stream = service.request(Request::WatchAppearance {});
+    refuse_reset(&service, &watcher, &stream);
+    let safe = crowbar_theme::ActiveTheme::fallback().colors;
+    assert_eq!(rx.try_recv().unwrap(), safe);
+    assert_eq!(rx.try_recv().unwrap(), safe);
+    assert!(rx.try_recv().is_err());
+    assert!(!service.ready(Duration::from_millis(100)));
+}
+
+#[test]
 fn failed_recovery_finishes_with_default_frames_after_a_delayed_color_command() {
     let service = Service::new();
     let (frames, rx) = mpsc::channel();
@@ -617,14 +654,14 @@ fn failed_recovery_finishes_with_default_frames_after_a_delayed_color_command() 
     writing.recv_timeout(TIMEOUT).unwrap();
     assert_eq!(take(&watcher).saved, light);
     watcher.recovery.request(service.client.clone(), None);
-    let mut reset = service.request(Request::ResetAppearance {});
-    write_json_line(&mut reset, &json!({"ok":false, "error":"Could not save"})).unwrap();
     release.send(()).unwrap();
     assert_eq!(rx.recv_timeout(TIMEOUT).unwrap(), light.catalog.active.colors);
     assert_eq!(
         rx.recv_timeout(TIMEOUT).unwrap(),
         crowbar_theme::ActiveTheme::fallback().colors
     );
+    let mut reset = service.request(Request::ResetAppearance {});
+    write_json_line(&mut reset, &json!({"ok":false, "error":"Could not save"})).unwrap();
     assert!(watcher.initial().is_none());
 }
 
@@ -653,6 +690,10 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     cx.update(|cx| {
         handle_events(&model, vec![Event::from(incoming)], cx);
     });
+    assert_eq!(
+        frames.recv_timeout(TIMEOUT).unwrap(),
+        crowbar_theme::ActiveTheme::fallback().colors
+    );
     let mut reset = service.request(Request::ResetAppearance {});
     assert!(model.read_with(cx, |m, _| m.palette().is_dark()));
     assert!(!model.read_with(cx, |m, _| m.preferences.reduced_motion));
@@ -666,10 +707,6 @@ fn recovery_gesture_is_immediate_and_an_older_picture_cannot_come_back(cx: &mut 
     )
     .unwrap();
     assert_eq!(read_lock(), first);
-    assert_eq!(
-        frames.recv_timeout(TIMEOUT).unwrap(),
-        crowbar_theme::ActiveTheme::fallback().colors
-    );
     let dark = choice(6, Theme::Dark);
     event(&mut stream, 3, 6);
     service.reply(&dark);

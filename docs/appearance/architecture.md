@@ -247,9 +247,11 @@ sending the shell [`reset_appearance`](../../compositor/tests/fixtures/shell-con
 The shell switches to the embedded appearance immediately, then asks the
 launcher to reset the account. A reset retires outstanding snapshot
 requests and pictures. The shell records each revision before loading
-its artwork. It sends the default colors after any outstanding frame
-command, even when the launcher cannot save. A failed reset leaves the
-embedded appearance in place until a newer save arrives.
+its artwork and tracks notifications while a reset is pending. It sends
+the default colors after any outstanding frame command, before waiting
+for the launcher. If the compositor refuses them, the shell retries once.
+A failed reset keeps the embedded appearance until a save newer than
+the observed revisions arrives.
 [`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
 calls the action directly and works without a GUI. A reset saves a fresh
 revision, retains reduced motion and pauses appearance rules. The record's
