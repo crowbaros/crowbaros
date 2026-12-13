@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Design, SavedAppearance, files, invalid, valid_id};
-use crate::{Theme, validate_filename};
+use crate::{
+    Theme,
+    preferences::{Theme as Preset, Wallpaper},
+    validate_filename,
+};
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeSet, io};
 
@@ -42,6 +46,14 @@ impl SavedAppearance {
                 .as_str()
         };
         theme.backgrounds.iter().any(|entry| entry == name).then_some(name)
+    }
+
+    /// The wallpaper of a built-in preset when it has a matching built-in picture.
+    pub fn preset_wallpaper(&self, preset: Preset) -> Option<Wallpaper> {
+        let name = self.background_for(&preset.builtin())?;
+        Wallpaper::ALL
+            .into_iter()
+            .find(|choice| choice.background_filename() == name)
     }
 
     pub(super) fn remember_backgrounds(&mut self, previous: &Self) -> io::Result<()> {

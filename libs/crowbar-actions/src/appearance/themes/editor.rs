@@ -8,7 +8,7 @@ use crate::{
     ActionError,
     appearance::{Motion, store::with_motion},
 };
-use crowbar_theme::{preferences::Theme as Preset, store::WallpaperEdit};
+use crowbar_theme::preferences::Theme as Preset;
 use sha2::{Digest, Sha256};
 
 /// All designs available to a local editor, including personal overrides.
@@ -116,23 +116,13 @@ pub fn save_catalog_checked(
     if !preset && store.get_theme(&edit.theme.id).as_ref() != Some(edit.theme) {
         return Err(ActionError::conflict("This theme changed. Review the catalog and choose it again.").into());
     }
-    let keep_picture = edit.background.is_none() && expected.choice().wallpaper_pinned();
-    let prepared = if keep_picture {
-        PreparedTheme {
-            selection: Selection::Theme,
-            expected: expected.clone(),
-            theme: edit.theme.clone(),
-            background: None,
-        }
-    } else {
-        PreparedTheme::prepare(
-            &store,
-            expected.clone(),
-            edit.theme.clone(),
-            edit.background,
-            Selection::Theme,
-        )?
-    };
+    let prepared = PreparedTheme::prepare(
+        &store,
+        expected.clone(),
+        edit.theme.clone(),
+        edit.background,
+        Selection::Theme,
+    )?;
     if edit
         .digest
         .is_some_and(|digest| prepared.background.as_ref().is_none_or(|bg| bg.digest != digest))
@@ -178,13 +168,8 @@ pub fn save_catalog_checked(
     if let Some(reduced) = edit.reduced_motion {
         saved.reduced_motion = reduced;
     }
-    let picture = if keep_picture {
-        WallpaperEdit::Keep
-    } else {
-        prepared.picture()
-    };
     with_motion(motion, saved.reduced_motion, || {
-        lock.commit(&saved, Some(active), picture)
+        lock.commit(&saved, Some(active), prepared.picture())
     })?;
     Ok(finish(paths, lock, &before))
 }

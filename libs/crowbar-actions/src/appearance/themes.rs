@@ -219,20 +219,6 @@ impl PreparedTheme {
             )
             .into());
         }
-        if background.is_none() && expected.choice().wallpaper_pinned() {
-            if id.is_none() {
-                return Err(ActionError::conflict(
-                    "Your picture is pinned. Choose Follow theme wallpaper before cycling backgrounds.",
-                )
-                .into());
-            }
-            return Ok(Self {
-                selection: Selection::KeepPhoto,
-                expected,
-                theme,
-                background: None,
-            });
-        }
         let selection = if id.is_some() {
             Selection::Theme
         } else {
@@ -248,6 +234,20 @@ impl PreparedTheme {
         background: Option<&str>,
         selection: Selection,
     ) -> Result<Self, AppearanceError> {
+        if background.is_none() && expected.choice().wallpaper_pinned() {
+            if selection == Selection::Wallpaper {
+                return Err(ActionError::conflict(
+                    "Your picture is pinned. Choose Follow theme wallpaper before cycling backgrounds.",
+                )
+                .into());
+            }
+            return Ok(Self {
+                selection: Selection::KeepPhoto,
+                expected,
+                theme,
+                background: None,
+            });
+        }
         let current = expected.choice().background_for(&theme);
         let selected = if selection == Selection::Theme || background.is_some() {
             background

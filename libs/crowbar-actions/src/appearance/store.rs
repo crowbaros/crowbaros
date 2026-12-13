@@ -124,9 +124,10 @@ fn commit_preferences(
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, ActionError> {
     let current = lock.current().preferences();
+    let remembered = changes.theme.and_then(|theme| lock.current().preset_wallpaper(theme));
     let draft = AppearancePreferences {
         theme: changes.theme.unwrap_or(current.theme),
-        wallpaper: changes.wallpaper.unwrap_or(current.wallpaper),
+        wallpaper: changes.wallpaper.or(remembered).unwrap_or(current.wallpaper),
         studio: changes.studio.unwrap_or(current.studio),
         reduced_motion: changes.reduced_motion.unwrap_or(current.reduced_motion),
         schema_version: APPEARANCE_SCHEMA_VERSION,

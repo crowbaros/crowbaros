@@ -87,7 +87,7 @@ impl PersonalDesign {
         let mut background = None;
         let mut other_images = Vec::new();
         for (index, image) in theme.backgrounds.iter().enumerate() {
-            if apply && index == 0 {
+            if index == 0 && start.as_ref().is_some_and(|rev| !rev.choice().wallpaper_pinned()) {
                 let mut first = Background::stage(&scratch, &theme, image.clone())?;
                 first.source = target.join("backgrounds").join(image);
                 background = Some(first);
@@ -133,7 +133,11 @@ impl PersonalDesign {
         if let Some((expected, background)) = selection {
             let (current, before) = revision::read_locked(paths, &lock);
             let choice = PreparedTheme {
-                selection: super::Selection::Theme,
+                selection: if expected.choice().wallpaper_pinned() {
+                    super::Selection::KeepPhoto
+                } else {
+                    super::Selection::Theme
+                },
                 expected,
                 theme: theme.clone(),
                 background,
