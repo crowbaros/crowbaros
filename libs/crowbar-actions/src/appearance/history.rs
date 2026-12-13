@@ -41,7 +41,7 @@ pub struct PinResult {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct HistoryTarget {
+pub struct HistoryTargetArgs {
     pub revision: u64,
     #[serde(
         default,
@@ -51,8 +51,7 @@ pub struct HistoryTarget {
     pub expected_revision: Option<u64>,
 }
 
-pub type AppearanceRestoreArgs = HistoryTarget;
-pub type AppearanceRemoveArgs = HistoryTarget;
+pub type AppearanceRestoreArgs = HistoryTargetArgs;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct RemovalResult {
@@ -201,7 +200,7 @@ fn writer(paths: &AppearancePaths, expected: Option<u64>) -> Result<AppearanceLo
 }
 
 /// Remove one unpinned prior choice while keeping the active desktop.
-pub fn remove_history(paths: &AppearancePaths, args: &AppearanceRemoveArgs) -> Result<RemovalResult, ActionError> {
+pub fn remove_history(paths: &AppearancePaths, args: &HistoryTargetArgs) -> Result<RemovalResult, ActionError> {
     valid_revision(args.revision)?;
     let mut lock = writer(paths, args.expected_revision)?;
     lock.remove_history(args.revision).map_err(error)?;

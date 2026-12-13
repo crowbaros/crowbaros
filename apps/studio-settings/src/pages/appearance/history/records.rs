@@ -3,8 +3,8 @@
 use crowbar_actions::{
     ActionError,
     appearance::{
-        self, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceRemoveArgs, AppearanceRestoreArgs,
-        ChangeSource, HistoryEntry, HistoryResult, HistoryScene, HistoryStatus, ThemeUndoArgs,
+        self, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, ChangeSource, HistoryEntry, HistoryResult,
+        HistoryScene, HistoryStatus, HistoryTargetArgs, ThemeUndoArgs,
     },
 };
 
@@ -183,7 +183,7 @@ impl Reviewed {
             Change::Remove => {
                 appearance::remove_history(
                     paths,
-                    &AppearanceRemoveArgs {
+                    &HistoryTargetArgs {
                         revision,
                         expected_revision,
                     },
@@ -192,7 +192,7 @@ impl Reviewed {
             }
             Change::Restore => appearance::restore(
                 paths,
-                &AppearanceRestoreArgs {
+                &HistoryTargetArgs {
                     revision,
                     expected_revision,
                 },
