@@ -40,6 +40,29 @@ impl PersonalizationDraft {
         self.reviewed != self.values
     }
 
+    /// Show both choices when the next save would conflict with another writer.
+    pub fn conflict(&self, latest: &Personalization) -> Option<String> {
+        let edits = AccentChanges::between(&self.reviewed, &self.values);
+        let updates = AccentChanges::between(&self.reviewed, latest);
+        let describe = |name: &str, saved: Option<Accent>, draft: Option<Accent>, empty: &str| {
+            let color = |value: Option<Accent>| value.map_or_else(|| empty.to_owned(), |v| v.to_string());
+            format!("{name} · Saved {} · Draft {}", color(saved), color(draft))
+        };
+        if let (Some(edited), Some(saved)) = (edits.lock, updates.lock) {
+            return Some(describe("Accent lock", saved.accent, edited.accent, "unlocked"));
+        }
+        edits.themes.iter().find_map(|(key, edited)| {
+            let saved = updates.themes.get(key)?;
+            let (origin, id) = key.split_once(':')?;
+            let scope = if origin == "personal" {
+                "Personal accent"
+            } else {
+                "Accent"
+            };
+            Some(describe(&format!("{scope} for {id}"), *saved, *edited, "inherited"))
+        })
+    }
+
     pub fn follow(&mut self, latest: &Personalization) {
         let edits = AccentChanges::between(&self.reviewed, &self.values);
         let mut updates = AccentChanges::between(&self.reviewed, latest);

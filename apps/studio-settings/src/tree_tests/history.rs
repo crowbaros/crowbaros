@@ -2,7 +2,7 @@
 
 use super::{
     add_harbor,
-    tests::{click_control, fake_backends, keypress},
+    tests::{click_control, fake_backends, keypress, notify},
 };
 use crate::{Settings, pages::Backends};
 use crowbar_actions::appearance::{self, AppearancePaths, ChangeSource};
@@ -34,26 +34,6 @@ fn status(cx: &mut VisualTestContext, text: &str) {
         "Expected {text}: {:?}",
         report.controls.iter().map(|c| &c.name).collect::<Vec<_>>()
     );
-}
-
-fn notify(cx: &mut VisualTestContext, view: &gpui::Entity<Settings>, paths: &AppearancePaths) {
-    let (revision, active_theme) = appearance::load_for_edit(paths).unwrap();
-    let snapshot = crowbar_actions::watch::AppearanceSnapshot {
-        revision: Ok(revision),
-        preferences: appearance::load_preferences(paths),
-        appearance: appearance::get(paths),
-        active_theme,
-    };
-    cx.update(|_, cx| {
-        view.update(cx, |settings, cx| {
-            settings
-                .pages
-                .appearance
-                .observe(snapshot, appearance::theme_catalog(paths));
-            cx.notify();
-        });
-    });
-    cx.run_until_parked();
 }
 
 #[gpui::test]

@@ -109,3 +109,35 @@ fn an_inherited_accent_clears_one_design_and_preserves_the_other(cx: &mut TestAp
         0x587dfb
     );
 }
+
+#[gpui::test]
+fn competing_theme_accents_show_both_values_and_keep_the_draft_until_undo(cx: &mut TestAppContext) {
+    use super::tests::notify;
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    cx.update(crate::bind_settings_keys);
+    let (settings, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Orange");
+    let other = appearance::set(
+        &paths,
+        &appearance::AppearanceSetArgs {
+            accent: Some(appearance::AccentEdit::Set("#46c992".parse().unwrap())),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    notify(cx, &settings, &paths);
+    source(cx, "#ff8c42 · This theme");
+    let conflict = "Accent for nullkeel-dark · Saved #46c992 · Draft #ff8c42";
+    assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
+    keypress(cx, "ctrl-s");
+    assert_eq!(appearance::get(&paths).unwrap(), other);
+    assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
+    source(cx, "#ff8c42 · This theme");
+    keypress(cx, "ctrl-z");
+    source(cx, &other.accent.explanation());
+    assert!(assert_window_tree(cx).find(Role::Status, conflict).is_none());
+}

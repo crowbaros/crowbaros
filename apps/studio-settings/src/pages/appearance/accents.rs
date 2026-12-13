@@ -129,6 +129,13 @@ impl Controls {
         let editable = !state.in_flight() && !state.load_error;
         let studio = state.displayed().studio;
         let label = format!("Accent: {}", accent.explanation());
+        let conflict = state.external.as_ref().and_then(|latest| {
+            state
+                .selection
+                .personalization
+                .as_ref()?
+                .conflict(latest.choice().personalization())
+        });
         let mut choices = div()
             .id("theme-accents")
             .role(Role::RadioGroup)
@@ -220,6 +227,17 @@ impl Controls {
                     .text_color(rgb(p.text))
                     .child(label),
             )
+            .when_some(conflict, |panel, message| {
+                panel.child(
+                    div()
+                        .id("accent-conflict")
+                        .role(Role::Status)
+                        .aria_label(message.clone())
+                        .text_size(px(12.))
+                        .text_color(rgb(p.focus))
+                        .child(message),
+                )
+            })
             .child(choices)
             .child(
                 div()

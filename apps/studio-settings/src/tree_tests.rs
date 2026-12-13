@@ -373,6 +373,27 @@ mod tests {
         (paths, backends)
     }
 
+    pub(super) fn notify(cx: &mut VisualTestContext, view: &gpui::Entity<Settings>, paths: &AppearancePaths) {
+        use crowbar_actions::appearance;
+        let (revision, active_theme) = appearance::load_for_edit(paths).unwrap();
+        let snapshot = crowbar_actions::watch::AppearanceSnapshot {
+            revision: Ok(revision),
+            preferences: appearance::load_preferences(paths),
+            appearance: appearance::get(paths),
+            active_theme,
+        };
+        cx.update(|_, cx| {
+            view.update(cx, |settings, cx| {
+                settings
+                    .pages
+                    .appearance
+                    .observe(snapshot, appearance::theme_catalog(paths));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+    }
+
     pub(super) fn click_control(cx: &mut VisualTestContext, role: Role, name: &str) {
         let report = assert_window_tree(cx);
         let control = report
