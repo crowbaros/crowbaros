@@ -16,6 +16,7 @@ pub(crate) fn palette_for_preferences(p: &Preferences) -> Palette {
 
 pub(crate) struct LiveTheme {
     pub(crate) id: String,
+    pub(crate) name: String,
     pub(crate) fallback: Preferences,
     palette: Palette,
 }
@@ -25,6 +26,7 @@ impl LiveTheme {
         let fallback = Preferences::default();
         Self {
             id: fallback.theme.theme_id().to_owned(),
+            name: fallback.theme.builtin().name,
             palette: palette_for_preferences(&fallback),
             fallback,
         }
@@ -36,6 +38,7 @@ impl LiveTheme {
             palette: Palette::from_colors(colors, active.appearance.is_dark()),
             fallback: Preferences::beside(&active, None),
             id: active.theme_id,
+            name: active.theme_name,
         }
     }
 

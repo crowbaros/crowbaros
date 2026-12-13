@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 //! Appearance page: theme, wallpaper, Studio Mode, and reduced motion.
 
+mod catalog;
+mod gallery;
+
 use crate::Settings;
 use crate::pages::common::{tab_focus, toggled};
 use crate::pages::{FooterMode, SettingsPage};
@@ -10,14 +13,9 @@ use crowbar_actions::appearance::{
     self, AppearanceEdits, AppearancePaths, AppearancePreferences as Preferences, AppearanceRevision, NoAnimations,
     Theme, Wallpaper,
 };
-use crowbar_theme::store::{ShellAssetName, builtin_background_path};
-use crowbar_ui::{divider, toggle_pill};
-use gpui::{Context, Div, FocusHandle, FontWeight, ObjectFit, Role, Stateful, Window, div, img, prelude::*, px, rgb};
-use std::path::PathBuf;
 
-pub(crate) fn wallpaper_path(wallpaper: Wallpaper) -> Option<PathBuf> {
-    builtin_background_path(wallpaper.background_filename(), ShellAssetName::Shipped)
-}
+use crowbar_ui::{divider, toggle_pill};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadState {
@@ -35,6 +33,8 @@ pub(crate) struct AppearanceState {
     pub(crate) draft: Preferences,
     selection: AppearanceEdits,
     live_theme: theme::LiveTheme,
+    catalog: Vec<crowbar_theme::Theme>,
+    catalog_draft: Option<catalog::Draft>,
     pub(crate) previewing: bool,
     pub(crate) load_error: bool,
     pub(crate) error: Option<String>,
@@ -48,6 +48,7 @@ struct PendingSave {
     expected: AppearanceRevision,
     draft: Preferences,
     selection: AppearanceEdits,
+    catalog_draft: Option<catalog::Draft>,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -66,8 +67,19 @@ struct SavedAppearance {
 
 impl PendingSave {
     fn run(self) -> Result<SavedAppearance, String> {
-        let saved = appearance::save_checked(&self.paths, &self.draft, &self.expected, self.selection, &NoAnimations)
-            .map_err(|e| e.to_string())?;
+        let saved = if let Some(choice) = self.catalog_draft {
+            let edit = appearance::CatalogEdit {
+                theme: &choice.theme,
+                background: choice.background.as_deref(),
+                digest: choice.digest,
+                studio: self.selection.studio.then_some(self.draft.studio),
+                reduced_motion: self.selection.reduced_motion.then_some(self.draft.reduced_motion),
+            };
+            appearance::save_catalog_checked(&self.paths, &self.expected, edit, &NoAnimations)
+        } else {
+            appearance::save_checked(&self.paths, &self.draft, &self.expected, self.selection, &NoAnimations)
+        }
+        .map_err(|e| e.to_string())?;
         Ok(SavedAppearance {
             live_theme: theme::LiveTheme::from_active(saved.active_theme, Some(&saved.revision)),
             revision: saved.revision,
@@ -91,6 +103,8 @@ impl AppearanceState {
             draft: live_theme.fallback.clone(),
             selection: AppearanceEdits::default(),
             live_theme,
+            catalog: Vec::new(),
+            catalog_draft: None,
             previewing: false,
             load_error: false,
             error: None,
@@ -107,6 +121,7 @@ impl AppearanceState {
         };
         let live_theme = theme::LiveTheme::from_active(active, revision.as_ref().ok());
         let mut state = Self::new(paths, live_theme, ReadState::Ready);
+        state.catalog = catalog::ordered(appearance::theme_catalog(&state.paths));
         match revision {
             Ok(revision) => state.adopt(revision),
             Err(error) => {
@@ -121,6 +136,7 @@ impl AppearanceState {
         self.draft = revision.preferences().clone();
         self.revision = Some(revision);
         self.external = None;
+        self.catalog_draft = None;
     }
 
     fn saved(&self) -> Option<&Preferences> {
@@ -147,7 +163,11 @@ impl AppearanceState {
                 .is_none_or(AppearanceRevision::uses_builtin_theme)
     }
 
+    #[cfg(test)]
     fn theme_selected(&self, theme: Theme) -> bool {
+        if let Some(draft) = &self.catalog_draft {
+            return catalog::preset(&draft.theme) == Some(theme);
+        }
         if self.targets_theme() {
             self.draft.theme == theme
         } else {
@@ -155,7 +175,33 @@ impl AppearanceState {
         }
     }
 
+    fn log_preview(&self) {
+        let preview = self.displayed();
+        log::info!(
+            "STUDIO event=preview theme={:?} studio={} reduced_motion={} wallpaper={:?}",
+            preview.theme,
+            preview.studio,
+            preview.reduced_motion,
+            preview.wallpaper
+        );
+    }
+
+    fn swatch_palette(&self, theme: &crowbar_theme::Theme) -> Palette {
+        if self.displayed().studio {
+            Palette::studio_neutral()
+        } else {
+            Palette::from_theme(theme)
+        }
+    }
+
+    fn latest_revision(&self) -> Option<&AppearanceRevision> {
+        self.external.as_ref().or(self.revision.as_ref())
+    }
+
     pub(crate) fn active_palette(&self) -> Palette {
+        if let Some(draft) = &self.catalog_draft {
+            return self.swatch_palette(&draft.theme);
+        }
         self.live_theme
             .resolve(self.previewing.then_some(&self.displayed()), self.targets_theme())
     }
@@ -215,6 +261,10 @@ impl AppearanceState {
         if self.in_flight() {
             return false;
         }
+        if self.catalog_draft.take().is_some() {
+            self.selection.wallpaper = false;
+            self.draft.wallpaper = self.baseline().wallpaper;
+        }
         self.draft.theme = theme;
         self.selection.theme = !self.showing_builtin(theme)
             || self
@@ -229,6 +279,7 @@ impl AppearanceState {
         if self.in_flight() {
             return false;
         }
+        self.catalog_draft = None;
         self.draft.wallpaper = wallpaper;
         self.selection.wallpaper = true;
         self.mark_changed();
@@ -291,6 +342,7 @@ impl AppearanceState {
             expected,
             draft: self.draft.clone(),
             selection: self.selection,
+            catalog_draft: self.catalog_draft.clone(),
         })
     }
 
@@ -335,6 +387,7 @@ impl AppearanceState {
             self.draft = self.baseline().clone();
         }
         self.selection = AppearanceEdits::default();
+        self.catalog_draft = None;
         self.previewing = false;
         self.status = "Preview reset.".into();
         if !self.load_error {
@@ -400,6 +453,13 @@ impl AppearanceState {
                 return;
             }
         };
+        if latest.choice().revision() != 0
+            && self
+                .latest_revision()
+                .is_some_and(|seen| seen.choice().revision() > latest.choice().revision())
+        {
+            return;
+        }
         self.live_theme = theme::LiveTheme::from_active(active, Some(&latest));
         if self.load_error || (!keep_draft && self.revision.as_ref() != Some(&latest)) {
             self.error = None;
@@ -440,9 +500,7 @@ impl AppearanceState {
 
 pub(crate) struct AppearancePage {
     pub(crate) state: AppearanceState,
-    wallpaper_paths: [Option<PathBuf>; 3],
-    theme_handles: [FocusHandle; 3],
-    wallpaper_handles: [FocusHandle; 3],
+    gallery: gallery::Gallery,
     studio_handle: FocusHandle,
     reduced_motion_handle: FocusHandle,
 }
@@ -467,15 +525,13 @@ impl AppearancePage {
         let state = AppearanceState::new(paths, theme::LiveTheme::initial(), ReadState::Loading);
         Self {
             state,
-            wallpaper_paths: [None, None, None],
-            theme_handles: [tab_focus(cx), tab_focus(cx), tab_focus(cx)],
-            wallpaper_handles: [tab_focus(cx), tab_focus(cx), tab_focus(cx)],
+            gallery: gallery::Gallery::new(cx),
             studio_handle: tab_focus(cx),
             reduced_motion_handle: tab_focus(cx),
         }
     }
 
-    pub(crate) fn finish_open(&mut self, state: AppearanceState, wallpaper_paths: [Option<PathBuf>; 3]) {
+    pub(crate) fn finish_open(&mut self, state: AppearanceState) {
         log::info!(
             "STUDIO event=opened theme={:?} studio={} reduced_motion={} wallpaper={:?}",
             state.draft.theme,
@@ -484,192 +540,25 @@ impl AppearancePage {
             state.draft.wallpaper
         );
         self.state = state;
-        self.wallpaper_paths = wallpaper_paths;
     }
 
     pub(crate) fn initial_focus(&self) -> &FocusHandle {
-        &self.theme_handles[0]
+        self.gallery.initial_focus()
     }
 
     pub(crate) fn active_palette(&self) -> Palette {
         self.state.active_palette()
     }
 
-    fn log_preview(&self) {
-        let preview = self.state.displayed();
-        log::info!(
-            "STUDIO event=preview theme={:?} studio={} reduced_motion={} wallpaper={:?}",
-            preview.theme,
-            preview.studio,
-            preview.reduced_motion,
-            preview.wallpaper
-        );
-    }
-
-    fn theme_choice(
-        &self,
-        index: usize,
-        theme: Theme,
-        p: Palette,
-        window: &Window,
-        cx: &Context<Settings>,
-    ) -> Stateful<Div> {
-        let selected = self.state.theme_selected(theme);
-        let preview = theme::palette_for_preferences(&Preferences {
-            theme,
-            studio: self.state.displayed().studio,
-            ..Preferences::default()
-        });
-        let handle = &self.theme_handles[index];
-        let focus = handle.is_focused(window);
-        let focus_click = handle.clone();
-        div()
-            .id(("theme", index))
-            .role(Role::RadioButton)
-            .aria_label(format!("Theme: {}", theme.label()))
-            .aria_disabled(self.state.in_flight())
-            .aria_toggled(toggled(selected))
-            .track_focus(handle)
-            .flex_1()
-            .min_w(px(0.))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_3()
-            .rounded(px(12.))
-            .border_2()
-            .border_color(rgb(if focus || selected { p.focus } else { p.line }))
-            .when(focus, gpui::Styled::border_dashed)
-            .bg(rgb(p.surface))
-            .cursor_pointer()
-            .hover(choice_hover)
-            .child(
-                div()
-                    .h(px(72.))
-                    .rounded(px(6.))
-                    .bg(rgb(preview.canvas))
-                    .p_3()
-                    .flex()
-                    .gap_2()
-                    .child(div().w(px(18.)).rounded(px(3.)).bg(rgb(preview.surface)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .justify_center()
-                            .gap_2()
-                            .child(div().h(px(5.)).w(px(42.)).rounded(px(2.)).bg(rgb(preview.text)))
-                            .child(div().h(px(4.)).w_full().rounded(px(2.)).bg(rgb(preview.line)))
-                            .child(div().h(px(12.)).w(px(32.)).rounded(px(3.)).bg(rgb(preview.accent))),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(theme.label())
-                    .child(div().text_size(px(10.)).text_color(rgb(p.muted)).child(if selected {
-                        "Selected"
-                    } else {
-                        ""
-                    })),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if this.pages.appearance.state.select_theme(theme) {
-                    window.focus(&focus_click, cx);
-                    this.close_guard.keep_editing();
-                    this.pages.appearance.log_preview();
-                    cx.notify();
-                }
-            }))
-    }
-
-    fn wallpaper_choice(
-        &self,
-        index: usize,
-        wallpaper: Wallpaper,
-        p: Palette,
-        window: &Window,
-        cx: &Context<Settings>,
-    ) -> Stateful<Div> {
-        let selected = self.state.wallpaper_selected(wallpaper);
-        let handle = &self.wallpaper_handles[index];
-        let focus = handle.is_focused(window);
-        let focus_click = handle.clone();
-        let preview = if self.state.displayed().studio {
-            div()
-                .h(px(72.))
-                .rounded(px(6.))
-                .bg(rgb(p.canvas))
-                .p_2()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .items_center()
-                .child(div().w_full().h(px(5.)).rounded(px(2.)).bg(rgb(p.surface)))
-                .child(
-                    div()
-                        .text_size(px(10.))
-                        .text_color(rgb(p.muted))
-                        .child("Neutral canvas"),
-                )
-                .child(div().w(px(28.)).h(px(4.)).rounded_full().bg(rgb(p.line)))
-        } else {
-            let mut box_div = div().h(px(72.)).rounded(px(6.)).overflow_hidden().bg(rgb(0x080d12));
-            if let Some(path) = self.wallpaper_paths[index].clone() {
-                box_div = box_div.child(img(path).size_full().rounded(px(6.)).object_fit(ObjectFit::Cover));
-            }
-            box_div
-        };
-        div()
-            .id(("wallpaper", index))
-            .role(Role::RadioButton)
-            .aria_label(format!("Wallpaper: {}", wallpaper.label()))
-            .aria_disabled(self.state.in_flight())
-            .aria_toggled(toggled(selected))
-            .track_focus(handle)
-            .flex_1()
-            .min_w(px(0.))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_3()
-            .rounded(px(12.))
-            .border_2()
-            .border_color(rgb(if focus || selected { p.focus } else { p.line }))
-            .when(focus, gpui::Styled::border_dashed)
-            .bg(rgb(p.surface))
-            .cursor_pointer()
-            .hover(choice_hover)
-            .child(preview)
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(wallpaper.label())
-                    .child(div().text_size(px(10.)).text_color(rgb(p.muted)).child(if selected {
-                        "Selected"
-                    } else {
-                        ""
-                    })),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if this.pages.appearance.state.select_wallpaper(wallpaper) {
-                    window.focus(&focus_click, cx);
-                    this.close_guard.keep_editing();
-                    this.pages.appearance.log_preview();
-                    cx.notify();
-                }
-            }))
+    pub(crate) fn observe(
+        &mut self,
+        snapshot: crowbar_actions::watch::AppearanceSnapshot,
+        catalog: Vec<crowbar_theme::Theme>,
+    ) {
+        self.state.catalog = catalog::ordered(catalog);
+        self.gallery.invalidate_pictures();
+        self.state
+            .apply_external_snapshot(snapshot.revision, snapshot.active_theme);
     }
 
     fn toggle_row(
@@ -692,7 +581,7 @@ impl AppearancePage {
             .flex()
             .items_center()
             .gap_5()
-            .py_4()
+            .py_2()
             .px_3()
             .rounded(px(10.))
             .border_2()
@@ -738,7 +627,7 @@ impl AppearancePage {
                 if changed {
                     window.focus(&focus_click, cx);
                     this.close_guard.keep_editing();
-                    this.pages.appearance.log_preview();
+                    this.pages.appearance.state.log_preview();
                     cx.notify();
                 }
             }))
@@ -758,6 +647,7 @@ impl SettingsPage for AppearancePage {
             let loaded = task.await;
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.appearance;
+                page.gallery.reset();
                 if !page.state.finish_reload(loaded) {
                     page.refresh(cx);
                 }
@@ -866,83 +756,8 @@ impl SettingsPage for AppearancePage {
         div()
             .flex()
             .flex_col()
-            .gap_5()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(28.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Make it yours."),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(rgb(p.muted))
-                            .child("A comfortable surface. A calmer workspace."),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Appearance"),
-                    )
-                    .child(
-                        div().flex().gap_3().children(
-                            Theme::ALL
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, t)| self.theme_choice(i, t, p, window, cx)),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(if displayed.studio {
-                                "Studio Mode is showing neutral grays. Your selected mode is kept for later."
-                            } else {
-                                "Previewed here immediately. Save to remember your choice."
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Wallpaper"),
-                    )
-                    .child(
-                        div().flex().gap_3().children(
-                            Wallpaper::ALL
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, w)| self.wallpaper_choice(i, w, p, window, cx)),
-                        ),
-                    )
-                    .when(displayed.studio, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(p.muted))
-                                .child("Studio Mode uses a neutral canvas. Your selected wallpaper is kept for later."),
-                        )
-                    }),
-            )
+            .gap_3()
+            .child(self.gallery(p, window, cx))
             .child(
                 div()
                     .flex()
@@ -978,15 +793,24 @@ impl SettingsPage for AppearancePage {
                         cx,
                     )),
             )
-            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(
-                "Saved appearance and wallpaper also apply to the shell. Other applications keep their own themes.",
-            ))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.muted))
+                    .child("Some applications need to reopen to use new colors."),
+            )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_theme::store::{ShellAssetName, builtin_background_path};
+    use std::path::PathBuf;
+    fn wallpaper_path(wallpaper: Wallpaper) -> Option<PathBuf> {
+        builtin_background_path(wallpaper.background_filename(), ShellAssetName::Shipped)
+    }
+
     use crowbar_actions::appearance::AppearanceSetArgs;
     use crowbar_actions::watch::AppearanceWatcher;
     use std::fs;
@@ -1095,6 +919,39 @@ mod tests {
         reload(&mut state);
         assert_eq!(state.draft.theme, Theme::WarmPaper);
         assert_eq!(state.footer_status(), "Reloaded saved preferences.");
+    }
+
+    #[test]
+    fn selecting_another_preset_does_not_claim_the_previous_designs_held_pixels() {
+        let fx = TempAppearance::new("held-pixels");
+        appearance::apply_theme(&fx.paths, "nullkeel-dark", Some("nightwatch.png")).unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        assert_eq!(state.selected_picture(), None);
+        save_and_reload(&mut state);
+        assert_eq!(state.selected_picture(), None);
+        assert!(state.choose_picture(2, None));
+        assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+        save_and_reload(&mut state);
+        assert_eq!(state.selected_picture(), Some("nightwatch.png"));
+    }
+
+    #[test]
+    fn the_explicit_builtin_wallpaper_stays_selected_after_saving_beside_an_override() {
+        let fx = TempAppearance::new("override-wallpaper");
+        let store = fx.paths.theme_store();
+        let personal = Theme::Light.builtin();
+        let folder = store.user_themes_dir().join(&personal.id);
+        fs::create_dir_all(&folder).unwrap();
+        fs::write(folder.join("theme.json"), serde_json::to_vec(&personal).unwrap()).unwrap();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.choose_design(catalog_index(&state, "nullkeel-light")));
+        assert!(state.choose_picture(3, None));
+        assert_eq!(state.selected_picture(), Some("quiet-signal.png"));
+        save_and_reload(&mut state);
+        assert!(!state.latest_revision().unwrap().choice().personal_theme());
+        assert_eq!(state.selected_picture(), Some("quiet-signal.png"));
     }
 
     #[test]
@@ -1527,6 +1384,114 @@ mod tests {
         assert_eq!(restored.background, active.background);
         assert!(!restored.studio);
         assert!(!state.draft.reduced_motion);
+    }
+
+    fn catalog_index(state: &AppearanceState, id: &str) -> usize {
+        state.catalog.iter().position(|entry| entry.id == id).unwrap()
+    }
+
+    #[test]
+    fn catalog_preview_save_and_reload_keep_the_second_background_under_neutral_colors() {
+        let fx = TempAppearance::new("catalog-second");
+        let harbor = crate::tree_tests::add_harbor(&fx.paths);
+        let store = fx.paths.theme_store();
+        let mut state = AppearanceState::load(fx.paths.clone());
+        let index = catalog_index(&state, &harbor.id);
+        assert!(state.choose_design(index));
+        assert_eq!(state.active_palette(), Palette::from_theme(&harbor));
+        assert_eq!(state.selected_picture(), Some("harbor-east.png"));
+        assert!(state.choose_picture(1, None));
+        assert!(state.toggle_studio());
+        assert!(state.toggle_reduced_motion());
+        assert_eq!(state.selected_picture(), Some("harbor-west.png"));
+        assert_eq!(state.active_palette(), Palette::studio_neutral());
+        for design in &state.catalog {
+            assert_eq!(
+                state.swatch_palette(design),
+                Palette::studio_neutral(),
+                "{}",
+                design.name
+            );
+        }
+        assert_eq!(state.chosen_design().unwrap().name, "Harbor");
+        assert_eq!(state.live_theme.name, "Nullkeel Dark");
+        assert!(!store.appearance_directory().exists());
+        assert!(state.undo());
+        assert_eq!(state.chosen_design().unwrap().id, "nullkeel-dark");
+        assert!(!store.appearance_directory().exists());
+        assert!(state.choose_design(index));
+        assert!(state.choose_picture(1, None));
+        assert!(state.toggle_studio());
+        assert!(state.toggle_reduced_motion());
+        save_and_reload(&mut state);
+        assert_eq!(state.live_theme.name, "Harbor");
+        assert_eq!(state.selected_picture(), Some("harbor-west.png"));
+        assert!(state.displayed().studio && !state.displayed().reduced_motion);
+        assert_eq!(store.appearance_history().unwrap().len(), 1);
+        let pixels = store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap();
+        assert!(state.toggle_studio());
+        assert_eq!(state.active_palette(), Palette::from_theme(&harbor));
+        assert_eq!(state.swatch_palette(&harbor), Palette::from_theme(&harbor));
+        save_and_reload(&mut state);
+        assert_eq!(
+            store.display_appearance().unwrap().wallpaper_bytes(&store).unwrap(),
+            pixels
+        );
+        assert_eq!(state.selected_picture(), Some("harbor-west.png"));
+    }
+
+    #[test]
+    fn catalog_conflict_keeps_the_draft_and_undo_reveals_the_external_choice() {
+        let fx = TempAppearance::new("catalog-conflict");
+        let harbor = crate::tree_tests::add_harbor(&fx.paths);
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.choose_design(catalog_index(&state, &harbor.id)));
+        assert!(state.choose_picture(1, None));
+        appearance::apply_theme(&fx.paths, "nord", Some("quiet-signal.png")).unwrap();
+        let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+        state.apply_external_snapshot(Ok(revision.clone()), active);
+        let pending = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(pending.run()), SaveOutcome::Failed);
+        assert!(state.has_unsaved_edits() && state.previewing);
+        assert!(state.error.as_deref().unwrap().contains("theme"));
+        assert_eq!(state.chosen_design().unwrap().name, "Harbor");
+        assert_eq!(state.selected_picture(), Some("harbor-west.png"));
+        assert_eq!(state.live_theme.name, "Nord");
+        assert!(state.undo());
+        assert_eq!(state.chosen_design().unwrap().name, "Nord");
+        assert_eq!(state.selected_picture(), Some("quiet-signal.png"));
+        assert_eq!(appearance::load_for_edit(&fx.paths).unwrap().0, revision);
+    }
+
+    #[test]
+    fn catalog_art_failure_keeps_the_draft_for_a_retry_and_a_motion_save_keeps_external_art() {
+        let fx = TempAppearance::new("catalog-retry");
+        let harbor = crate::tree_tests::add_harbor(&fx.paths);
+        let mut state = AppearanceState::load(fx.paths.clone());
+        let store = fx.paths.theme_store();
+        assert!(state.choose_design(catalog_index(&state, &harbor.id)));
+        assert!(state.choose_picture(1, None));
+        let file = store.resolve_background_path(&harbor, Some("harbor-west.png")).unwrap();
+        let bytes = fs::read(&file).unwrap();
+        fs::remove_file(&file).unwrap();
+        let pending = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(pending.run()), SaveOutcome::Failed);
+        assert!(state.can_save());
+        assert_eq!(state.selected_picture(), Some("harbor-west.png"));
+        assert!(!store.appearance_directory().exists());
+        fs::write(file, bytes).unwrap();
+        save_and_reload(&mut state);
+        assert!(state.toggle_reduced_motion());
+        appearance::set_background(&fx.paths, "harbor-east.png").unwrap();
+        let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+        state.apply_external_snapshot(Ok(revision), active);
+        assert_eq!(state.selected_picture(), Some("harbor-east.png"));
+        let save = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(save.run()), SaveOutcome::Refresh);
+        reload(&mut state);
+        assert_eq!(state.live_theme.name, "Harbor");
+        assert_eq!(state.selected_picture(), Some("harbor-east.png"));
+        assert!(!state.displayed().reduced_motion);
     }
 
     fn reload(state: &mut AppearanceState) {

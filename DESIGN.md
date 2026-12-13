@@ -61,8 +61,8 @@ typography:
     fontWeight: 600
 rounded:
   control: "10px"
-  theme-card: "12px"
-  theme-preview: "6px"
+  theme-card: "10px"
+  theme-preview: "5px"
   circle: "50%"
 spacing:
   space-4: "4px"
@@ -98,13 +98,13 @@ components:
     textColor: "{colors.frost}"
     typography: "{typography.label}"
     rounded: "{rounded.theme-card}"
-    padding: "12px"
+    padding: "8px"
   toggle-row:
     backgroundColor: "{colors.void}"
     textColor: "{colors.frost}"
     typography: "{typography.section}"
     rounded: "{rounded.control}"
-    padding: "16px 12px"
+    padding: "8px 12px"
   switch-off:
     backgroundColor: "{colors.dark-line}"
     padding: "0 3px"
@@ -161,11 +161,10 @@ Under the [vision](docs/archive/substrate-vision/VISION.md), this system has a w
 ## Appearance direction
 
 The [Appearance design plan](docs/appearance/design.md) extends Nullkeel
-into a collection of themes and independent styles. The measurements and
-three choices below describe Studio Settings. The [Nullkeel catalog](docs/appearance/nullkeel.md)
-also offers Black, Paper and Mono in the shell and Theme Studio. Preserve
-its default identity, contrast, focus and selection cues as the catalog
-grows. The [trusted surfaces](#trusted-surfaces) keep their own appearance.
+into a collection of themes and independent styles. [Studio Settings](apps/studio-settings/README.md#appearance)
+offers the full installed catalog, including the six [Nullkeel choices](docs/appearance/nullkeel.md),
+alongside personal designs. Preserve the default identity, contrast,
+focus and selection cues as the catalog grows. The [trusted surfaces](#trusted-surfaces) keep their own appearance.
 
 ## Colors
 
@@ -194,19 +193,19 @@ The five Nullkeel brand colors retain their established names and values. Suppor
 
 **The Choice Rule.** Preserve Dark, Light and Warm Paper as separate choices. Studio neutralizes the current window while retaining the underlying appearance choice.
 
-The sidecar's tonal ramps are generated swatch illustrations, not additional application tokens or approved contrast pairings. Native colors come directly from `Palette::for_preferences`.
+The sidecar's tonal ramps are generated swatch illustrations, not additional application tokens or approved contrast pairings. Native colors come from the selected design or the neutral Studio Mode palette.
 
 ## Typography
 
 **Interface:** Manrope Regular, Semibold and Bold, bundled as local static fonts. **Technical text:** bundled IBM Plex Mono Regular. The native application loads these fonts directly through GPUI. Browser-side component samples name the same families with generic fallbacks; they illustrate native styling, not a web implementation.
 
-The native hierarchy uses the title role for page headings, section for setting names, label for buttons/navigation/theme names, body for introductory and About copy, and supporting for explanations and status. The small technical role is confined to About's stack line. The selection-label role is confined to the redundant “Selected” word on theme cards; it is not a body-copy size. About also uses a regular-weight section-sized introduction. The source does not author a tracking or line-height scale, so neither is invented here.
+The native hierarchy uses the title role for page headings, section for setting names, label for buttons/navigation/theme names, body for introductory and About copy, and supporting for explanations and status. The small technical role is confined to About's stack line. Appearance uses a 24px bold heading for the current choice. The second line of each theme card uses 11px type, and a selected wallpaper adds a 10px selection label. About also uses a regular-weight section-sized introduction. The source does not author a tracking or line-height scale, so neither is invented here.
 
 **The Human Type Rule.** Use Manrope for the interface and IBM Plex Mono for technical information. Use the supplied outlined logo master when a wordmark is required; typed UI text is not a substitute for that asset.
 
 ## Layout
 
-Studio Settings opens at 980 × 720 logical pixels and has an 800 × 640 minimum. Fulcrum’s 30px titlebar sits above a sidebar (176px) and flexible content column. The sidebar uses 16px padding; the content uses 24px padding. The three theme choices share available width equally with 12px gaps. Section spacing uses 20px, while related labels and supporting copy use the smaller steps in the frontmatter. These are observed native measurements, not a universal desktop-window template.
+Studio Settings opens at 980 × 720 logical pixels and has an 800 × 640 minimum. Fulcrum’s 30px titlebar sits above a sidebar (176px) and flexible content column. The sidebar uses 16px padding; the content uses 24px padding. Three equal columns hold six themes or three wallpaper choices per page with 8px gaps. Appearance uses 12px between groups. These are observed native measurements, not a universal desktop-window template.
 
 The content scrolls vertically as space tightens. The titlebar, sidebar and footer remain outside that scrolling plane; the error band sits immediately above the footer when needed. The app retains its desktop composition at minimum size rather than shrinking the type or adopting a mobile navigation model. No web breakpoint or iOS/Android layout is implied.
 
@@ -216,11 +215,11 @@ The content scrolls vertically as space tightens. The titlebar, sidebar and foot
 
 The native surface authors no shadows, blur, translucent layers or entrance animation. Canvas/surface contrast and quiet one-pixel dividers establish depth. Two-pixel control borders communicate interactive state. Native window framing belongs to the compositor; the rounded, shadowed windows in the brand studies do not establish an app-authored frame here.
 
-Enabled buttons, chips and choice cards underline their labels on hover and keep their fills, borders and text opaque. Setting rows switch to the surface color. Disabled buttons use 50% opacity. No duration or easing token is implemented in this app. Reduced motion is a real preference for compositor window/workspace animation, applied on Save; it is not an authored animation inside the settings page. The separate viewer's existing shadows and reduced-motion-aware entrance remain governed by its own design record.
+Enabled buttons, chips and choice cards underline their labels on hover and keep their fills, borders and text opaque. Setting rows switch to the surface color. Disabled buttons use 50% opacity. No duration or easing token is implemented in this app. Save keeps the reduced motion preference for compatible desktops. Fulcrum has no window animations. The separate viewer's existing shadows and reduced-motion-aware entrance remain governed by its own design record.
 
 ## Shapes
 
-Native controls use the established gently rounded control shape. Theme cards use the slightly larger theme-card radius, with an inset preview at the theme-preview radius. Setting rows share the control radius, with their unfocused border matching the canvas. Switch tracks are fully rounded pills (44 × 26px) with a circular thumb (20px) and horizontal inset (3px). Small schematic rectangles inside theme previews are drawings of UI, not a separate card or icon system.
+Native controls use the established gently rounded control shape. Theme and wallpaper cards use the theme-card radius, with an inset preview at the theme-preview radius. Setting rows share the control radius, with their unfocused border matching the canvas. Switch tracks are fully rounded pills (44 × 26px) with a circular thumb (20px) and horizontal inset (3px). Small schematic rectangles inside theme previews are drawings of UI, not a separate card or icon system.
 
 **The State Separation Rule.** Distinguish focus from selection. Native buttons and theme cards use a dashed focused border; primary buttons use on-accent contrast for that border. A selected theme retains its solid border and “Selected” label when unfocused. Toggle rows use a solid focus border independent of their On/Off state.
 
@@ -251,17 +250,19 @@ The 24px bar stays quiet and carries no window taskbar; the dock is the primary 
 
 ### Theme choices
 
-Each theme choice is a bordered card with 12px internal padding and spacing. Its schematic preview is 72px high and resolves from that theme's native palette. Selection adds the palette's focus-colored border and the redundant “Selected” text. Keyboard focus changes the border to dashed, preserving the distinction from selection. Under Studio, all three previews become neutral while the selected underlying theme remains labeled. Choosing a card updates the app preview immediately.
+A 59px theme card pairs a 40 × 36px schematic in the design's colors with its name and source. Each wallpaper card shows a 57px-high crop and the picture's name. The active and previewed choices remain identifiable by name. Duplicate names include the source and catalog ID in the accessible label and heading.
+
+Selection adds the focus-colored border and “Selected” text. Keyboard focus changes the border to dashed. Choosing a card previews the design in Settings. Paging leaves the selection alone. Studio Mode makes the schematics gray and replaces wallpaper images with a neutral canvas while keeping the underlying choices labeled.
 
 ### Setting rows and switches
 
-Each setting row combines a semibold setting name, supporting explanation, explicit On/Off text and a pill switch. The entire row is the interactive control, with 16px vertical and 12px horizontal padding and 20px gaps. Off uses line/text for track/thumb; On uses accent/on-accent. On moves the thumb to the end without authored interpolation. Studio Mode neutralizes the window immediately. Studio Mode does not calibrate a display.
+Each setting row combines a semibold setting name, supporting explanation, explicit On/Off text and a pill switch. The entire row is the interactive control, with 8px vertical and 12px horizontal padding and 20px gaps. Off uses line/text for track/thumb; On uses accent/on-accent. On moves the thumb to the end without authored interpolation. Studio Mode neutralizes the window immediately. Studio Mode does not calibrate a display.
 
-On CrowbarOS's desktop, the motion row says **Reduced motion preference** and explains that this desktop has no animations. Save preserves the preference for compatible desktops and confirms **Saved.**; it claims no motion effect. The scope line explains that saved appearance also styles the shell, while other applications keep their themes. The existing composition, tokens, and focus states are preserved.
+On CrowbarOS's desktop, the motion row says **Reduced motion preference** and explains that this desktop has no animations. Save preserves the preference for compatible desktops. A line below the switches explains that some applications need to reopen to use new colors.
 
 ### Status, errors and close protection
 
-The footer uses supporting text and a top divider, with 24px horizontal and 16px vertical padding. It distinguishes preview, saving and saved states beside Undo and Save changes. Saving disables the actions that would conflict with the in-flight operation. Undo restores the last loaded/saved choices.
+The footer uses supporting text and a top divider, with 24px horizontal and 16px vertical padding. It distinguishes preview, saving and saved states beside Undo and Save changes. Saving disables the actions that would conflict with the in-flight operation. Undo discards the preview and reveals the latest saved choices.
 
 Errors appear in a separate band above the footer, using the current text and line colors rather than an invented error palette. The source's write-permission message names the settings directory, asks the user to restore write permission, and directs them to Save changes again. The text column wraps within the available width while Reload saved retains its width; the error band does not shrink into the footer. The draft remains available. Reload saved re-reads storage and discards the current preview; it does not repair permissions.
 
@@ -269,7 +270,7 @@ Unsaved close replaces the footer actions with Keep editing and Discard & close,
 
 ### Identity and artwork
 
-The Rookslash vector masters, engraved crow, palette and font commitments remain unchanged. The native settings content uses schematic previews and text rather than adding decorative artwork. Any later placement of the logo or crow follows the [brand-kit geometry, clear-space and artwork rules](docs/branding/crowbaros-brand-kit/DESIGN.md). The detailed crow remains brand artwork, never a functional assistant or notification icon.
+The Rookslash vector masters, engraved crow, palette and font commitments remain unchanged. The gallery pairs schematic color previews with thumbnails of the actual wallpapers. Any later placement of the logo or crow follows the [brand-kit geometry, clear-space and artwork rules](docs/branding/crowbaros-brand-kit/DESIGN.md). The detailed crow remains brand artwork, never a functional assistant or notification icon.
 
 ## Trusted surfaces
 

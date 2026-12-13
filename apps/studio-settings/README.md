@@ -1,10 +1,10 @@
 # Studio Settings
 
-The first Rust/GPUI Settings surface: Dark, Light, and Warm Paper previews,
-neutral Studio Mode, explicit Save/Undo, keyboard navigation, inline errors,
-and unsaved-close protection. Its source and preference model carry forward;
-the Fedora RPM and Hyprland startup hook are
-[archived](../../docs/archive/fedora-workflow/README.md).
+Studio Settings is a native Rust and GPUI app. The
+[Appearance page](#appearance) previews the installed catalog and personal
+designs. Preview, Undo and Save are separate steps. The window warns
+before closing with unsaved changes. The Fedora RPM and Hyprland startup
+hook are [archived](../../docs/archive/fedora-workflow/README.md).
 
 ## Build and run on Void
 
@@ -29,20 +29,40 @@ development Wayland session. It has also rendered on
 [Settings validation](../../docs/development/studio-settings-validation-2026-11-14.md)
 is retained as dated evidence.
 
-Save keeps appearance in the person's home, the shell follows the theme they
-saved, and a reboot keeps it. CrowbarOS's compositor has no animations:
-Settings keeps the reduced-motion preference for other desktops and says it
-has no effect here. The desktop check covers Save, Undo, and the theme kept
-across a reboot.
+## Appearance
 
-Changing reduced motion keeps the active theme and background, including a
-theme made in Theme Studio. Studio Mode keeps window chrome gray and preserves muted status and terminal colors.
-Turn it off to preview the original colors again. Choosing Dark, Light or
-Warm Paper explicitly replaces the installed theme when you save. Choosing
-a built-in wallpaper also applies the built-in preset and clears the
-separate picture. Opening Settings and choosing **Reload saved** read the
-saved appearance and resolve the palette in the background. You can leave
-the page or close the window while the controls load.
+The heading names the active theme. When you try a different design, the
+heading shows your preview and the label beside it identifies the saved
+theme. If two names match, their source and ID distinguish them. Nullkeel
+Dark, Nullkeel Light and Warm Paper come first. The gallery also shows the
+rest of the [offline collection](../../docs/appearance/collection.md#offline-installation)
+and designs you make in Theme Studio.
+
+Browse six themes or three wallpapers at a time with **Previous** and
+**Next**. Turning the page leaves the draft alone. Choose a theme to try
+its colors in Settings. Select one of its wallpapers to replace the
+current picture. A personal picture stays in place until you explicitly
+choose a wallpaper. Studio Mode covers the colors and pictures with a
+neutral preview. The names and selection marks stay visible. Turn it off
+to see the underlying choice again.
+
+**Save changes** applies the draft to the desktop and keeps it across a
+reboot. **Undo** drops the local preview and returns to the latest saved
+choice. To reverse a change you already saved, use
+[`crowbar theme undo`](../../libs/crowbar-actions/README.md#history-and-undo).
+Changing only reduced motion keeps the latest saved theme and background,
+including changes made in another app. The desktop check covers Save,
+Undo and the theme kept across a reboot.
+
+Opening Settings and choosing **Reload saved** read the saved appearance
+and catalog in the background. You can leave the page or close the window
+as the controls load. A single worker decodes visible thumbnails at up to
+384 × 216 pixels. A missing preview leaves the name available. If a
+catalog file changes after its thumbnail loads, choose the picture again
+before saving. The three built-in wallpaper choices on the presets use
+the shell's own artwork. Choosing the same theme again keeps the pending
+wallpaper. An error keeps the draft open. **Reload saved** discards the
+draft after a successful read.
 
 ## Storage & Snapshots
 
@@ -72,6 +92,9 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | --- | --- |
 | Tab / Shift+Tab | Move visible focus |
 | Enter / Space | Activate the focused control |
+| Left / Right | Try the previous or next design or wallpaper, wrapping at either end |
+| Home / End | Try the first or last choice in the focused group |
+| Down / Up | Move from a theme to its wallpapers or back to the theme |
 | Ctrl+S | Save or apply draft changes on the active page (Appearance or Displays) |
 | Ctrl+Z | Undo draft changes on the active page (Appearance or Displays) |
 | Ctrl+Q | Close with unsaved-change protection |
@@ -81,7 +104,8 @@ Older shared-home images can display storage usage but cannot stage a restore.
 
 Appearance, Input, and Power read, change, and watch for external updates
 through [`crowbar-actions`](../../libs/crowbar-actions/README.md)
-(`appearance get`/`set` + `AppearanceWatcher`, `input get`/`set` +
+(`save_checked` and `save_catalog_checked` with
+`AppearanceWatcher::spawn_with_catalog`, `input get`/`set` +
 `InputWatcher`, and `power get`/`set` + `PowerWatcher`), so changes made from
 `crowbar` or the Agent appear in an open Studio Settings window without
 polling or restart. `src/fulcrum.rs`
@@ -117,13 +141,15 @@ Save checks the draft against a
 [revision](../../libs/crowbar-actions/README.md#concurrent-edits) under
 the same lock as the catalog and Viewer. Independent changes merge. If
 another app changed a field in the draft, the message names that field
-and the draft stays open. Theme and wallpaper choices count separately.
+and the draft stays open. A catalog selection checks both the design and
+the displayed picture. An explicit preset can keep the current picture.
 Reload to pick up the saved choice. If a newer choice arrives while
 Settings is saving, Settings checks the saved values again and keeps
 any warning about the save visible.
 Fulcrum has no animations, so Save
 keeps the motion preference in the revision and asks nothing of the compositor.
-`--print-settings` reads preferences headlessly.
+`--print-settings` reads the compact preference fields headlessly. Use
+`crowbar appearance get` for the catalog ID and selected background.
 
 Studio Mode is neutral styling, not display calibration. Every control across
 all ten pages is exposed in GPUI's AccessKit tree with a role, accessible name,
@@ -131,9 +157,9 @@ state, and bounds (with passphrases keeping their text out of the tree even when
 and verified by `crowbar_ui::assert_window_tree` (`src/tree_tests.rs`, #542).
 IME, third-party themes, and the production Settings API require separate
 qualification. The shell follows saved preferences, including Studio Mode.
-Viewer can set a custom wallpaper. Choosing a built-in wallpaper here and
-saving removes that override, including when choosing the same built-in
-wallpaper again. A save that changes only theme or motion preserves it.
+Viewer can set a personal picture. Explicitly selecting a wallpaper in
+Settings and saving replaces that picture, even when you choose the same
+wallpaper as before.
 
 Owned source is MIT ([`LICENSE`](LICENSE)). The app draws with the Manrope
 and IBM Plex Mono faces `crowbar-ui` embeds, which keep their OFL notices in

@@ -14,10 +14,15 @@ empty until the person makes a choice.
 The [Settings save](../../apps/studio-settings/src/pages/appearance.rs)
 uses [`save_checked`](../../libs/crowbar-actions/src/appearance/store.rs)
 to distinguish an explicit built-in selection from a motion or Studio Mode
-edit. [Catalog apply](../../libs/crowbar-actions/src/appearance/themes.rs)
-and [Viewer](../../apps/viewer/src/wallpaper.rs) use the same lock as
-Settings. An [edit revision](../../libs/crowbar-actions/src/appearance/revision.rs)
-includes the catalog ID, the origin and palette of the selected design,
+edit. The [catalog editor](../../libs/crowbar-actions/src/appearance/themes/editor.rs)
+keeps a named design, optional background and any switches the person
+changed together. A single save checks the previewed image digest when
+available and publishes the selection in one revision. An explicit preset
+can keep separate pixels. Choosing a wallpaper replaces those pixels.
+[Catalog apply](../../libs/crowbar-actions/src/appearance/themes.rs) and
+[Viewer](../../apps/viewer/src/wallpaper.rs) use the same lock as Settings.
+An [edit revision](../../libs/crowbar-actions/src/appearance/revision.rs)
+includes the catalog ID, origin, name, tone and palette of the selected design,
 the selected background and the displayed picture. A change between two
 dark themes can conflict with a draft. So can replacing a personal picture
 or switching between an installed theme and a personal copy with the same ID.
@@ -169,6 +174,14 @@ waits without an idle timer and groups changes over 60 ms. The
 [native UI](../../libs/crowbar-ui/src/theme.rs) keeps the latest pending
 choice for the app's views. The portal announces a change only when
 the effective color scheme changes.
+
+Studio Settings subscribes to the saved choice and catalog before loading
+the gallery. A single pending snapshot carries the latest update. A
+person browsing other designs keeps their keyboard focus when a motion
+preference changes. The [gallery](../../apps/studio-settings/src/pages/appearance/gallery.rs)
+decodes at most one thumbnail at a time, retains the three visible slots
+and discards late work when a page or design changes. These previews
+stay local to Settings.
 
 The [shell](../../apps/shell/src/theme_catalog.rs) subscribes to
 `watch_appearance` on the existing launcher socket. Each notification

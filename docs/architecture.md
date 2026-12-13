@@ -438,7 +438,10 @@ account the [theme watcher](../libs/crowbar-theme/src/store/watch.rs)
 uses directory notifications to follow the first publication and later
 replacements. A worker takes one fresh snapshot after a burst or a queue
 overflow. The portal announces changes of light or dark preference. Views
-in a native app share a subscription.
+in a native app share a subscription. [Studio Settings](../apps/studio-settings/README.md#appearance)
+also watches the catalog. Its local preview keeps the saved design distinct
+from the draft even when both use the same name. Saving a catalog choice,
+wallpaper and switches together publishes one revision.
 
 The shell opens one [launcher subscription](../base/launcher/README.md#what-it-serves-the-shell)
 for appearance and catalog changes. It fetches preferences, active colors,

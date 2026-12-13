@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 mod catalog;
+mod editor;
+
+pub use editor::{BackgroundPreview, CatalogEdit, preview_background, save_catalog_checked, theme_catalog};
 
 pub use catalog::{delete_custom_theme, save_custom_theme};
 
@@ -23,7 +26,7 @@ pub fn list_themes(paths: &AppearancePaths, args: &ThemeListArgs) -> Result<Them
     let mut themes = Vec::new();
     let mut bytes = 0;
     let mut next_offset = None;
-    let catalog = paths.theme_store().list_themes();
+    let catalog = theme_catalog(paths);
     for (index, theme) in catalog.into_iter().enumerate().skip(args.offset) {
         let entry = ThemeEntry {
             id: theme.id,
@@ -224,6 +227,23 @@ impl PreparedTheme {
     ) -> Result<(), AppearanceError> {
         self.expected
             .check(current, &[AppearanceField::Theme, AppearanceField::Wallpaper])?;
+        self.verify(paths, current)?;
+        if self.selection == Selection::Wallpaper {
+            let bg = self
+                .background
+                .as_ref()
+                .ok_or_else(|| ActionError::invalid_input("This theme has no backgrounds."))?;
+            lock.commit_background(&bg.name, &bg.pixels)
+                .map_err(revision::store_error)?;
+            return Ok(());
+        }
+        let (active, saved) = self.selection_for(paths, None)?;
+        lock.commit(&saved, Some(active), self.picture())
+            .map_err(revision::store_error)?;
+        Ok(())
+    }
+
+    fn verify(&self, paths: &AppearancePaths, current: &AppearanceRevision) -> Result<(), AppearanceError> {
         let store = paths.theme_store();
         let conflict = |field| AppearanceError::Conflict {
             fields: vec![field],
@@ -236,25 +256,31 @@ impl PreparedTheme {
         if background.is_some_and(|bg| !bg.matches(&store, &self.theme)) {
             return Err(conflict(AppearanceField::Wallpaper));
         }
-        if self.selection == Selection::Wallpaper {
-            let bg = background.ok_or_else(|| ActionError::invalid_input("This theme has no backgrounds."))?;
-            lock.commit_background(&bg.name, &bg.pixels)
-                .map_err(revision::store_error)?;
-            return Ok(());
-        }
+        Ok(())
+    }
+
+    fn picture(&self) -> WallpaperEdit<'_> {
+        self.background
+            .as_ref()
+            .map_or(WallpaperEdit::Restore, |bg| WallpaperEdit::Replace(&bg.pixels))
+    }
+
+    fn selection_for(
+        &self,
+        paths: &AppearancePaths,
+        studio: Option<bool>,
+    ) -> Result<(ActiveTheme, super::AppearancePreferences), ActionError> {
+        let background = self.background.as_ref();
         let pixels = background.map(|bg| bg.pixels.as_slice());
         let revision = pixels
             .map(wallpaper::decode)
             .transpose()
             .map_err(ActionError::internal)?
             .map(|(info, _)| info.revision);
-        let (active, saved) = store
-            .prepare_selection(&self.theme.id, background.map(|bg| bg.name.as_str()), None, revision)
-            .map_err(ActionError::io)?;
-        let change = pixels.map_or(WallpaperEdit::Restore, WallpaperEdit::Replace);
-        lock.commit(&saved, Some(active), change)
-            .map_err(revision::store_error)?;
-        Ok(())
+        paths
+            .theme_store()
+            .prepare_selection(&self.theme.id, background.map(|bg| bg.name.as_str()), studio, revision)
+            .map_err(ActionError::io)
     }
 }
 

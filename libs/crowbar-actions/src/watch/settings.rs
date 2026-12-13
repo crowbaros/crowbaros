@@ -73,6 +73,7 @@ pub struct AppearanceWatcher {
     paths: AppearancePaths,
     watcher: ThemeWatcher,
     last: AppearanceSnapshot,
+    include_catalog: bool,
 }
 
 impl SnapshotWatcher for AppearanceWatcher {
@@ -89,7 +90,7 @@ impl SnapshotWatcher for AppearanceWatcher {
         {
             return None;
         }
-        if !next.matches_observed(&self.last) {
+        if self.include_catalog || !next.matches_observed(&self.last) {
             self.last = next.clone();
             Some(next)
         } else {
@@ -100,13 +101,34 @@ impl SnapshotWatcher for AppearanceWatcher {
 
 impl AppearanceWatcher {
     pub fn new(paths: AppearancePaths) -> Result<Self, ActionError> {
-        let mut watcher = ThemeWatcher::new(&paths.theme_store())
-            .map_err(|e| ActionError::io(format!("Could not start appearance watcher: {e}")))?;
+        Self::subscribe(paths, false)
+    }
+
+    fn subscribe(paths: AppearancePaths, include_catalog: bool) -> Result<Self, ActionError> {
+        let mut watcher = if include_catalog {
+            ThemeWatcher::with_catalog(paths.theme_store())
+        } else {
+            ThemeWatcher::new(&paths.theme_store())
+        }
+        .map_err(|e| ActionError::io(format!("Could not start appearance watcher: {e}")))?;
         let last = AppearanceSnapshot::capture(&paths);
         if let Ok(revision) = &last.revision {
             watcher.observe(revision.choice());
         }
-        Ok(Self { paths, watcher, last })
+        Ok(Self {
+            paths,
+            watcher,
+            last,
+            include_catalog,
+        })
+    }
+
+    /// Also deliver a snapshot after catalog changes, including edits to inactive themes.
+    pub fn spawn_with_catalog<F>(paths: AppearancePaths, on_change: F) -> Result<AppearanceWatchHandle, ActionError>
+    where
+        F: FnMut(AppearanceSnapshot) -> bool + Send + 'static,
+    {
+        spawn_watcher("crowbar-catalog-watch", Self::subscribe(paths, true)?, on_change)
     }
 
     pub fn for_user() -> Result<Self, ActionError> {
