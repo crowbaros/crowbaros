@@ -1,11 +1,11 @@
 # Delivering Hone
 
-The [plan](hone-plan.md) defines the goals and what remains open. These
-are proposed deliveries for one GitHub tracker, **Hone — how should the
-Agent review CrowbarOS?** No issue numbers or assignments are implied.
-Start with H0. Expand later work when its prerequisites hold.
+The [plan](hone-plan.md) defines the goals and what remains open. The
+[Hone tracker #1098](https://github.com/crowbaros/crowbaros/issues/1098)
+holds the six H0 deliveries. Start with H0a and H0b in parallel. Open
+later stages only when their prerequisites hold.
 
-When publishing, use [sub-issues and native dependencies](../agents/issue-tracker.md)
+Use [sub-issues and native dependencies](../agents/issue-tracker.md)
 for the **Needs** relationships. Add links here. Claim work under the
 [repository rules](../../AGENTS.md#branches-and-pull-requests). Each row
 states one independently verifiable outcome. Split work if the checks
@@ -21,12 +21,12 @@ Keep the implementation small enough to replace.
 
 | ID | Needs | Outcome and acceptance check |
 | --- | --- | --- |
-| H0a | None | **Reproduce a historical failure.** Prepare the two isolated inputs, brief and protected checks. Demonstrate the expected failing and passing behaviors and verify that no answer or later history reaches the reviewer. |
-| H0b | None | **Rescore an external review.** In an isolated Python environment under `hone/`, translate a minimal TOML experiment into an Inspect task. Use canned answers, two graders and an invocation counter. Reload from disk and demonstrate a changed verdict without another execution. Include locked setup instructions in `hone/README.md` and route deterministic tests through the CI classifier. |
-| H0c | H0a, H0b | **Run the reconstructed change through the adapter.** Capture conditions and full outputs for a scripted process on both cases. Check isolation from the grader and working tree integrity. Produce per-case evidence with no network or paid dependencies at execution. |
-| H0d | H0c | **Recover without stale results.** Exercise the interruption, cancellation, digest, corruption and rescore matrix with a scripted executor. Keep earlier records intact. |
-| H0e | H0c | **Observe a real Lever assignment.** Check selection, retry identity, Stop, full child answer and parent accounting through supported interfaces. Test with scripted providers in CI where feasible. Record separately what an authorized live run establishes. |
-| H0f | H0d, H0e | **Decide on Inspect AI.** Repeat the relevant recovery checks through Lever. Record adoption, rejection or the exact missing evidence. Provide commands and a sanitized result a second developer can challenge. |
+| [H0a · #1099](https://github.com/crowbaros/crowbaros/issues/1099) | None | **Reproduce a historical failure.** Prepare the two isolated inputs, brief and protected checks. Demonstrate the expected failing and passing behaviors and verify that no answer or later history reaches the reviewer. |
+| [H0b · #1100](https://github.com/crowbaros/crowbaros/issues/1100) | None | **Rescore an external review.** In an isolated Python environment under `hone/`, translate a minimal TOML experiment into an Inspect task. Use canned answers, two graders and an invocation counter. Reload from disk and demonstrate a changed verdict without another execution. Include locked setup instructions in `hone/README.md` and route deterministic tests through the CI classifier. |
+| [H0c · #1101](https://github.com/crowbaros/crowbaros/issues/1101) | H0a, H0b | **Run the reconstructed change through the adapter.** Capture conditions and full outputs for a scripted process on both cases. Check isolation from the grader and working tree integrity. Produce per-case evidence with no network or paid dependencies at execution. |
+| [H0d · #1102](https://github.com/crowbaros/crowbaros/issues/1102) | H0c | **Recover without stale results.** Exercise the interruption, cancellation, digest, corruption and rescore matrix with a scripted executor. Keep earlier records intact. |
+| [H0e · #1103](https://github.com/crowbaros/crowbaros/issues/1103) | H0c | **Observe a real Lever assignment.** Check selection, retry identity, Stop, full child answer and parent accounting through supported interfaces. Test with scripted providers in CI where feasible. Record separately what an authorized live run establishes. |
+| [H0f · #1104](https://github.com/crowbaros/crowbaros/issues/1104) | H0d, H0e | **Decide on Inspect AI.** Repeat the relevant recovery checks through Lever. Record adoption, rejection or the exact missing evidence. Provide commands and a sanitized result a second developer can challenge. |
 
 H0d and H0e can proceed together. A missing provider is a recorded limit
 on H0e. It cannot become a simulated pass for H0f. Start H1 only with a
