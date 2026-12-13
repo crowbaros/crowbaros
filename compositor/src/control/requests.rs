@@ -216,10 +216,7 @@ impl State {
                     }
                 };
                 let colors = [color("focused")?, color("unfocused")?, color("background")?];
-                if self.theme_colors != colors {
-                    self.theme_colors = colors;
-                    self.queue_redraw_all();
-                }
+                self.set_theme_colors(colors);
                 Ok(ok_reply())
             }),
             "outputs" => only(&[], &request).map(|()| self.outputs_reply()),
