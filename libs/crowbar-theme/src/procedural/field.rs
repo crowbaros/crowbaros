@@ -118,6 +118,12 @@ pub(super) fn filled<T: Copy>(length: usize, value: T) -> Option<Vec<T>> {
     Some(line)
 }
 
+pub(super) fn resample(frame: &Frame<'_>, grid: &[f32], length: usize, extent: f32) -> Option<Vec<f32>> {
+    let mut line = filled(length, 0.0)?;
+    Axis::new(frame, grid.len(), length, extent, false)?.sample(grid, &mut line);
+    Some(line)
+}
+
 pub(super) struct Field<'a> {
     frame: &'a Frame<'a>,
     layers: Vec<Octave>,

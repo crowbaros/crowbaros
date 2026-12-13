@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+mod clear_channel;
 mod district;
 mod drawing;
 mod lilac_exchange;
+mod ridge;
 mod river;
 mod rooftop_choir;
 mod sky;
@@ -11,7 +13,7 @@ use super::{
     Frame, Painter,
     bloom::bloom,
     color::{Rgb, bell, clamp, ramp, rgb},
-    field::{Study, filled},
+    field::{Study, filled, resample},
     random::Random,
     shape,
 };
@@ -25,8 +27,15 @@ pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
         "lilac-exchange.webp" => Some(lilac_exchange::paint),
         "rooftop-choir.webp" => Some(rooftop_choir::paint),
+        "clear-channel.webp" => Some(clear_channel::paint),
         _ => None,
     }
+}
+
+fn interpolate(grid: &[f64], x: f64) -> f64 {
+    let pos = x / f64::from(WIDTH) * (grid.len() - 1) as f64;
+    let i = (pos as usize).min(grid.len() - 2);
+    grid[i] + (grid[i + 1] - grid[i]) * (pos - i as f64)
 }
 
 fn hex(color: u32) -> Rgb {

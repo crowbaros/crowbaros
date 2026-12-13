@@ -74,3 +74,23 @@ fn lilac_exchange_places_the_stepped_tower_beside_the_crescent_and_reflects_the_
     let red = |x: usize, y: usize| pixels[(640 * y + x) * 4];
     assert!(red(392, 290) < red(260, 290));
 }
+
+#[test]
+fn clear_channel_frames_the_ice_and_frost_beacon_under_the_viaduct() {
+    let pixels = study(
+        "clear-channel.webp",
+        &[
+            (73, 135, [36, 34, 66]),
+            (129, 141, [34, 31, 61]),
+            (307, 165, [116, 105, 158]),
+            (442, 256, [45, 43, 73]),
+        ],
+    );
+    let color = |x: usize, y: usize| &pixels[(640 * y + x) * 4..][..3];
+    let light = color(384, 240);
+    assert!(light[0] > 115 && light[1] > 200 && light[2] > 220, "{light:?}");
+    assert!((268..285).any(|y| (378..394).any(|x| {
+        let p = color(x, y);
+        p[1] > 95 && p[2] > 125 && p[0] < p[1] / 2
+    })));
+}

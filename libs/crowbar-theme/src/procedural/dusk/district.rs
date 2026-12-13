@@ -1,12 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Drawing, Random, WIDTH};
-
-pub(super) fn interpolate(grid: &[f64], x: f64) -> f64 {
-    let pos = x / f64::from(WIDTH) * (grid.len() - 1) as f64;
-    let i = (pos as usize).min(grid.len() - 2);
-    grid[i] + (grid[i + 1] - grid[i]) * (pos - i as f64)
-}
+use super::{Drawing, Random, WIDTH, interpolate};
 
 pub(super) fn district(
     draw: &mut Drawing<'_>,
