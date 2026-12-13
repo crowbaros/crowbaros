@@ -1084,10 +1084,14 @@ fn open_ready_backgrounds(ui: &Switcher, cx: &mut TestAppContext) {
         cx.fetch_asset::<gpui::ImgResourceLoader>(&resource);
     });
     cx.run_until_parked();
-    assert!(
-        cx.update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource))
-            .is_some_and(|image| image.is_ok())
-    );
+    let saved = ui.model.read_with(cx, |m, _| m.preferences.wallpaper);
+    for picture in [saved, crate::theme::Wallpaper::Nightwatch] {
+        let resource = crate::ui::asset(picture.asset_name()).into();
+        assert!(
+            cx.update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource))
+                .is_some_and(|image| image.is_ok())
+        );
+    }
 }
 
 #[gpui::test]
@@ -1139,4 +1143,44 @@ fn coalesced_arrows_skip_motion_even_when_the_last_picture_takes_time(cx: &mut T
         assert_eq!(m.preferences.wallpaper, crate::theme::Wallpaper::Nightwatch);
         assert_eq!(m.themes.as_ref().unwrap().active.theme_id, "nord");
     });
+}
+
+#[gpui::test]
+fn an_arrow_burst_skips_the_live_picture_fade_while_the_next_tile_is_pending(cx: &mut TestAppContext) {
+    use crowbar_theme::wallpaper::{Info, Origin};
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    ui.keys("right");
+    assert_eq!(ui.trials()[0]["id"], "nullkeel-light");
+    ui.window.simulate_keystrokes("right");
+    ui.window.run_until_parked();
+    assert_eq!(ui.trials().len(), 1);
+    let mut first = theme_catalog::fallback(false, None);
+    first.saved.revision = 3;
+    first.saved.trial_sequence = Some(1);
+    first.saved.catalog = ui.model.read_with(cx, |m, _| m.themes.clone().unwrap());
+    first.saved.catalog.active =
+        crowbar_theme::ActiveTheme::from_theme(nullkeel_light(), false, Some("hoarfrost.png".into()));
+    let pixels = crate::wallpaper::CustomWallpaper {
+        info: Info {
+            revision: "ab".repeat(16),
+            width: 1,
+            height: 1,
+            origin: Origin::Bundled,
+        },
+        original: None,
+        rgba: vec![10, 15, 30, 255],
+    };
+    first.saved.wallpaper = Some(pixels.info.clone());
+    first.image = pixels.into_render_image();
+    cx.update(|cx| crate::apply_appearance(&ui.model, first, cx));
+    ui.model.read_with(cx, |m, _| {
+        assert_eq!(m.trial_sequence, Some(1));
+        assert!(m.wallpaper.is_some());
+        assert!(m.motion.fading.is_none());
+    });
+    cx.executor().advance_clock(Duration::from_millis(50));
+    cx.run_until_parked();
+    assert_eq!(ui.trials()[1]["id"], "nord");
 }

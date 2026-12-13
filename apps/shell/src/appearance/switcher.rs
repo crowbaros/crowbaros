@@ -172,19 +172,18 @@ impl ThemeSwitcher {
         if !self.rapid || self.browser.revision != saved.revision {
             return false;
         }
-        if let Some(pending) = &self.pending {
-            let choice = &pending.choice;
-            let active = &saved.catalog.active;
-            return self
-                .browser
-                .themes
-                .get(choice.index)
-                .is_some_and(|theme| theme.id == active.theme_id)
-                && (choice.background.is_none() || choice.background == active.background);
-        }
         self.live
             .as_ref()
             .is_some_and(|live| live.owner.info().sequence == sequence)
+            || self.pending.as_ref().is_some_and(|pending| {
+                let choice = &pending.choice;
+                let active = &saved.catalog.active;
+                self.browser
+                    .themes
+                    .get(choice.index)
+                    .is_some_and(|theme| theme.id == active.theme_id)
+                    && (choice.background.is_none() || choice.background == active.background)
+            })
     }
 
     fn backgrounds(&self) -> &[String] {

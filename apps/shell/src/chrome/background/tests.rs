@@ -935,3 +935,38 @@ fn a_builtin_ready_between_draws_cannot_first_appear_during_a_fade(cx: &mut Test
     assert!(!displayed(layer, &ready, cx), "the fade introduced an unseen picture");
     assert_eq!(requested, 0);
 }
+
+#[gpui::test]
+fn only_the_display_that_drew_the_decoded_picture_fades_it_out(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, theme::Theme, theme_catalog, ui::asset};
+    let (model, first) = moving_desktop(cx);
+    let id = DisplayId::new(28);
+    cx.simulate_display_added(id, None);
+    let second = backgrounds(cx)[&id];
+    cx.simulate_window_resize(second.into(), size(px(80.), px(60.)));
+    assert_eq!(draw(second, cx), 0);
+    let mut builtin = theme_catalog::fallback(true, None);
+    builtin.saved.revision = 2;
+    let resource = asset(builtin.saved.preferences.wallpaper.asset_name()).into();
+    cx.update(|cx| {
+        apply_appearance(&model, builtin, cx);
+        assert!(cx.fetch_asset::<gpui::ImgResourceLoader>(&resource).is_none());
+    });
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let ready = cx
+        .update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource))
+        .unwrap()
+        .unwrap();
+    assert_eq!(draw(first, cx), 0);
+    assert!(displayed(first, &ready, cx));
+    assert!(!displayed(second, &ready, cx));
+    let next = picture(3, Theme::Light);
+    let current = next.image.as_ref().unwrap().image.clone();
+    cx.update(|cx| apply_appearance(&model, next, cx));
+    assert_eq!(draw(first, cx), 1);
+    assert_eq!(draw(second, cx), 0);
+    assert!(displayed(first, &current, cx));
+    assert!(displayed(second, &current, cx));
+    assert!(!displayed(second, &ready, cx));
+}
