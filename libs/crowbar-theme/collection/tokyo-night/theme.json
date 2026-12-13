@@ -3,9 +3,9 @@
   "id": "tokyo-night",
   "name": "Tokyo Night",
   "version": "1.0.0",
-  "author": "Enkia and CrowbarOS contributors",
+  "author": "Enkia and CrowbarOS",
   "license": "MIT",
-  "credits": "1.1.2 · Include LICENSE-Enkia.txt and LICENSE-CrowbarOS.txt",
+  "credits": "Enkia 1.1.2 · LICENSE-Enkia.txt + LICENSE-CrowbarOS.txt",
   "default_variant": "night",
   "variants": {
     "night": {
@@ -22,7 +22,7 @@
         "accent": "#7aa2f7",
         "on_accent": "#16161e",
         "focus": "#b4f9f8",
-        "danger": "#f7768e",
+        "danger": "#f88b9f",
         "warning": "#ff9e64",
         "success": "#9ece6a",
         "ansi": [
@@ -47,7 +47,7 @@
         "accent": "#7aa2f7",
         "on_accent": "#1b1e2e",
         "focus": "#b4f9f8",
-        "danger": "#f7768e",
+        "danger": "#f998aa",
         "warning": "#ff9e64",
         "success": "#9ece6a",
         "ansi": [
@@ -72,7 +72,7 @@
         "accent": "#2959aa",
         "on_accent": "#ffffff",
         "focus": "#35166d",
-        "danger": "#8c4351",
+        "danger": "#85353e",
         "warning": "#634f30",
         "success": "#385f0d",
         "ansi": [

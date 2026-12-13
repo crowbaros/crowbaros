@@ -39,8 +39,8 @@ inputs and every other distinct hex literal outside comments in the three
 differences with the tables. For example, Light's editor foreground is
 `#343b59` and the table prints `#343b58`.
 
-Every stored color comes from the matching upstream variant. CrowbarOS
-assigns these swatches to desktop roles. The canvas always keeps the
+CrowbarOS assigns each variant’s swatches to desktop roles and tints the
+two dark danger inks for contrast. The canvas always keeps the
 authored editor background. Names below refer to the reference's `colors`
 keys, token foregrounds or original ANSI slots.
 
@@ -55,9 +55,14 @@ keys, token foregrounds or original ANSI slots.
 | accent | ANSI 4 | ANSI 4 | ANSI 4 |
 | on_accent | `sideBar.background` | `input.background` | `button.foreground` |
 | focus | Regular Expressions | Regular Expressions | `tokenColorCustomizations.property.readonly` |
-| danger | ANSI 1 | ANSI 1 | ANSI 1 |
+| danger | ANSI 1, 15% white | ANSI 1, 25% white | `#85353e` |
 | warning | Number | Number | `semanticTokenColors.parameter` |
 | success | String | String | String |
+
+The [mix](../../src/color.rs) uses sRGB bytes. The darker red in Light
+comes from its `otherSwatches`. Each danger ink reaches at least 4.5∶1
+on the focused Delete button, hovered menu entries and selected rows on
+all three surfaces. The terminal keeps the original red in each variant.
 
 Cyan and deep violet give focus an opaque outline. Light raises cool
 gray panels to white. Shadows follow the desktop because v2 has no
@@ -95,13 +100,13 @@ art, logos, fonts or photographs. No upstream icon or screenshot ships.
 
 | File | Content | Bytes |
 | --- | --- | ---: |
-| [theme.json](theme.json) | Three palettes and credits | 3,132 |
+| [theme.json](theme.json) | Three palettes and credits | 3,115 |
 | [LICENSE-Enkia.txt](LICENSE-Enkia.txt) | Verbatim upstream MIT notice | 1,080 |
 | [LICENSE-CrowbarOS.txt](LICENSE-CrowbarOS.txt) | CrowbarOS MIT notice | 1,079 |
 | [wallpapers/last-local.webp](wallpapers/last-local.webp) | Last Local · seed 23157 | 319,128 |
 | [wallpapers/first-local.webp](wallpapers/first-local.webp) | First Local · seed 51107 | 362,392 |
 
-The five files total **686,811 bytes** before packaging. This guide and
+The five files total **686,794 bytes** before packaging. This guide and
 `source/` stay with the source. Base image cost is unmeasured.
 
 Enkia licenses Tokyo Night under MIT. CrowbarOS contributors license the
@@ -123,9 +128,9 @@ validator warnings. Six syntax inks on all three selected surfaces add
 
 | Variant | Text and labels | Edges | Focus and meters | Status | Syntax | Selected syntax | ANSI | Overlays |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
-| Night | 4.508 | 3.162 | 4.196 | 5.903 | 7.644 | 4.944 | 6.037 | 7.115 |
-| Storm | 4.504 | 3.562 | 3.474 | 5.505 | 6.899 | 4.565 | 5.505 | 7.097 |
-| Light | 4.500 | 3.208 | 3.567 | 5.603 | 6.054 | 4.615 | 4.502 | 8.393 |
+| Night | 4.508 | 3.162 | 4.196 | 6.831 | 7.644 | 4.944 | 6.037 | 7.115 |
+| Storm | 4.504 | 3.562 | 3.474 | 7.005 | 6.899 | 4.565 | 5.505 | 7.097 |
+| Light | 4.500 | 3.208 | 3.567 | 6.054 | 6.054 | 4.615 | 4.502 | 8.393 |
 
 Static mockups used the 17 shared scenes and bundled fonts. The dashed
 focus outline remained distinct from selection. Centered 810 × 1440

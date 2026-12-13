@@ -2,7 +2,7 @@
 #![cfg(feature = "validation")]
 
 use crowbar_theme::{
-    Appearance, ThemeStore, builtin_theme, contrast_ratio, hex, parse_hex,
+    Appearance, ThemeStore, builtin_theme, contrast_ratio, hex, mix, parse_hex,
     review::{self, Syntax},
     validation::{LocalCatalog, ResolvedBundle, ValidationError, resolve_bundle},
 };
@@ -107,7 +107,19 @@ fn the_three_authored_variants_resolve_offline_and_only_low_contrast_ansi_slots_
         }
         assert_eq!(hex(c.success), tokens["String, Symbols"]);
         assert_eq!(c.accent, c.ansi[4]);
-        assert_eq!(c.danger, c.ansi[1]);
+        if tone.is_dark() {
+            let tint = if id == "night" { 0.15 } else { 0.25 };
+            assert_eq!(c.danger, mix(c.ansi[1], 0xffffff, tint));
+        } else {
+            assert_eq!(c.danger, 0x85353e);
+            assert!(
+                upstream["otherSwatches"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .any(|color| *color == hex(c.danger))
+            );
+        }
         let ansi = upstream["terminal.ansi"].as_array().unwrap();
         assert_eq!(ansi.len(), c.ansi.len());
         for (slot, ink) in c.ansi.iter().enumerate() {
@@ -124,6 +136,28 @@ fn the_three_authored_variants_resolve_offline_and_only_low_contrast_ansi_slots_
                 _ => panic!("Unexpected low contrast in {id} ANSI {slot}"),
             };
             assert_eq!(hex(*ink), colors[replacement]);
+        }
+    }
+}
+
+#[test]
+fn destructive_actions_stay_readable_on_focus_hover_and_selected_rows() {
+    for (id, variant) in &TOKYO.as_ref().unwrap().variants {
+        let c = &variant.colors;
+        let hover = if variant.appearance.is_dark() {
+            0.10_f32
+        } else {
+            0.07_f32
+        };
+        for ground in [
+            mix(c.canvas, c.danger, f64::from(0.14_f32)),
+            mix(c.surface_elevated, c.text, f64::from(hover)),
+            review::selection(c, c.canvas),
+            review::selection(c, c.surface),
+            review::selection(c, c.surface_elevated),
+        ] {
+            let ratio = contrast_ratio(c.danger, ground);
+            assert!(ratio >= 4.5, "{id} · danger on #{ground:06x} · {ratio}");
         }
     }
 }
@@ -185,10 +219,7 @@ fn standalone(family: &ResolvedBundle, included: &[&str]) -> Result<ResolvedBund
     let copy = resolve_bundle(root, &LocalCatalog::new())?;
     assert_eq!(copy.report, family.report);
     assert_eq!(copy.attribution.license.as_deref(), Some("MIT"));
-    assert_eq!(
-        copy.attribution.author.as_deref(),
-        Some("Enkia and CrowbarOS contributors")
-    );
+    assert_eq!(copy.attribution.author.as_deref(), Some("Enkia and CrowbarOS"));
     assert_eq!(copy.attribution.credits, family.attribution.credits);
     let credits = copy.attribution.credits.as_deref().ok_or("missing design credits")?;
     assert!(NOTICES.iter().all(|(name, _)| credits.contains(name)));
