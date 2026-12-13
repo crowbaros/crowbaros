@@ -862,6 +862,25 @@ to Fulcrum. Its trusted asks retain their fixed palette.
 Run `cargo test --locked --all-features -p crowbaros-shell theme_catalog`
 for startup, idle behavior, reconnection and missed updates.
 
+## Wallpaper transitions
+
+**Reduced motion preference** in Studio Settings is on by default. With it
+off, a settled change fades the previous wallpaper over the new one for
+240 ms. All shell text and surface colors switch together as the fade
+starts. A palette change that keeps the same picture needs no fade.
+
+Rapid arrow presses, a return from a preview, recovery and Studio Mode
+take effect immediately. Changing the picture again ends the previous
+fade. Locking the desktop or enabling reduced motion releases the old
+frames. An output without an exact backing size shows the current picture
+directly. A new output never inherits another screen's transition.
+
+Only participating wallpaper layers request animation frames. The
+[native painter](#native-wallpapers) resumes after the shell releases
+the old frames, even when a display stops drawing. A still wallpaper
+schedules no more frames. Run `cargo test --locked --all-features
+-p crowbaros-shell chrome::background` for the headless checks.
+
 ## Native wallpapers
 
 Choose an original in the theme switcher with Studio Mode off. The

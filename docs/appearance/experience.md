@@ -31,6 +31,11 @@ Ctrl+1 shows all themes, Ctrl+2 favorites and Ctrl+3 recent choices.
 Ctrl+D toggles a favorite. Ctrl+L clears the search and filters.
 Ctrl+E takes the displayed preview into Studio Settings.
 
+**Reduced motion preference** is on by default. Turn it off and save to
+allow a brief [wallpaper fade](../../apps/shell/README.md#wallpaper-transitions).
+Rapid browsing and cancellation are immediate. Text and surface colors
+change together so they stay readable throughout the fade.
+
 ## Customize
 
 **Studio Settings → Appearance** opens on a large desktop preview, the

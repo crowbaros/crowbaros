@@ -990,7 +990,7 @@ impl SettingsPage for AppearancePage {
                             handle: &self.reduced_motion_handle,
                             toggle: AppearanceToggle::ReducedMotion,
                             title: "Reduced motion preference",
-                            description: "Saved for compatible desktops. This desktop has no animations.",
+                            description: "Skip the fade when switching wallpapers.",
                             value: displayed.reduced_motion,
                         },
                         p,

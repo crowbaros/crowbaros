@@ -106,7 +106,7 @@ over a TTY/GPU used by another active session.
 The shell has no Hyprland or systemd path: it runs under Fulcrum alone. The
 launcher starts
 apps as the person, at the compositor's ordinary socket for apps. The shell
-follows the preferences Settings saves. The compositor
-has no animations; the motion preference is stored for other desktops
-without claiming an effect here. Archived Fedora service files are not a
-supported alternative session.
+follows the preferences Settings saves. Reduced motion skips the shell's
+[wallpaper fade](../../apps/shell/README.md#wallpaper-transitions).
+Fulcrum has no window animations. Archived Fedora service files are not
+a supported alternative session.

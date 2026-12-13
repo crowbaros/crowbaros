@@ -229,6 +229,15 @@ the last verified native palette, including Studio Mode. The shell can
 discard a trial on a newer notification even if the saved revision in
 that notification is stale.
 
+The [wallpaper layers](../../apps/shell/src/chrome/background.rs) share a
+240 ms clock for a settled picture change. The shell installs every role
+of the new palette together. Each participating output holds its old
+picture over the new one at decreasing opacity. A deadline releases the
+old frames even without a redraw. Native painting resumes within the
+existing frame budget. A newer choice retires the outgoing frames.
+Rapid browsing, reduced motion, trial cancellation, recovery, lock,
+Studio Mode and outputs without an exact backing size skip the fade.
+
 **Preview.** The [launcher](../../base/launcher/README.md#desktop-previews)
 keeps one temporary overlay per desktop. It verifies the caller, reserves
 a sequence before decoding, and holds the [selected design and pixels](../../libs/crowbar-actions/src/appearance/themes/trial.rs)
