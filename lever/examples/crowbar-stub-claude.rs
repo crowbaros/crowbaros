@@ -104,6 +104,8 @@ enum Step {
         arguments: Value,
         #[serde(default)]
         ask: bool,
+        #[serde(default)]
+        ignore_denial: bool,
     },
     #[serde(rename = "await_steer")]
     AwaitSteer {
@@ -807,6 +809,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                 tool,
                 arguments,
                 ask,
+                ignore_denial,
             } => {
                 let raw_name = format!("mcp__{server}__{tool}");
                 let mut arguments = arguments.clone();
@@ -845,7 +848,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     true
                 };
 
-                let (text, is_error) = if allowed {
+                let (text, is_error) = if allowed || *ignore_denial {
                     let servers = lock.lock().unwrap().mcp_servers.clone();
                     match run_mcp_tool_call(&servers, server, tool, &arguments, id) {
                         Ok(t) => (t, false),
@@ -864,7 +867,7 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                     }
                     append_log(
                         guard.log_path.as_deref(),
-                        &json!({"event":"mcp","id":id,"ok":!is_error}),
+                        &json!({"event":"mcp","id":id,"ok":!is_error,"allowed":allowed}),
                     );
                 }
                 let mut user_msg = json!({
@@ -915,10 +918,12 @@ fn execute_steps(ctx: &StubCtx<'_>, steps: &[Step], parent_tool_use_id: Option<&
                             "state": "queued",
                         }),
                     );
+                    callback(ctx, "UserPromptSubmit", json!({}));
                     emit(
                         out,
                         &json!({
                             "type": "command_lifecycle",
+                            "session_id":lock.lock().unwrap().session_id,
                             "command_uuid": steer.uuid,
                             "state": "started",
                         }),

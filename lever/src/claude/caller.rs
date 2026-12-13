@@ -28,6 +28,7 @@ enum Prompt {
 enum Call {
     Observed(String, Value),
     Verified(String, Value),
+    Waiting(u64, String, Value),
     Claimed,
 }
 
@@ -66,10 +67,13 @@ impl ParentCalls {
         self.prompt = Prompt::Sent(uuid.into());
     }
 
-    pub(super) fn started(&mut self, uuid: &str, session: Option<&str>) {
-        if self.ready() && self.session.as_deref() == session && matches!(&self.prompt, Prompt::Sent(id) if id == uuid)
-        {
+    pub(super) fn started(&mut self, uuid: &str, session: Option<&str>, steer: bool) {
+        if !self.ready() || self.session.as_deref() != session {
+            self.end();
+        } else if matches!(&self.prompt, Prompt::Sent(id) if id == uuid) {
             self.prompt = Prompt::Started;
+        } else if !steer {
+            self.end();
         }
     }
 
@@ -116,10 +120,13 @@ impl ParentCalls {
         if req["callback_id"] == PROMPT {
             if main
                 && input["hook_event_name"] == "UserPromptSubmit"
-                && matches!(self.prompt, Prompt::Started)
                 && let Some(id) = input["prompt_id"].as_str().filter(|s| !s.trim().is_empty())
+                && (matches!(self.prompt, Prompt::Started)
+                    || matches!(&self.prompt, Prompt::Active(current) if current == id))
             {
                 self.prompt = Prompt::Active(id.into());
+            } else {
+                self.end();
             }
             return json!({});
         }
@@ -157,6 +164,21 @@ impl ParentCalls {
             && matches!(self.calls.get(id), Some(Call::Verified(name, input)) if name == tool && *input == req["input"])
     }
 
+    pub(super) fn wait_for_permission(&mut self, id: &str, handle: u64) {
+        if let Some(Call::Verified(name, input)) = self.calls.remove(id) {
+            self.calls.insert(id.into(), Call::Waiting(handle, name, input));
+        }
+    }
+
+    pub(super) fn answer_permission(&mut self, id: &str, handle: u64, allowed: bool) {
+        if let Some(Call::Waiting(owner, name, input)) = self.calls.remove(id)
+            && owner == handle
+            && allowed
+        {
+            self.calls.insert(id.into(), Call::Verified(name, input));
+        }
+    }
+
     pub(super) fn claim(&mut self, id: &str, tool: &str, arguments: &Value) -> bool {
         if let Some(Call::Verified(name, input)) = self.calls.remove(id)
             && name == tool
@@ -190,7 +212,7 @@ mod tests {
         let mut calls = ParentCalls::default();
         calls.open("owner");
         calls.begin("command");
-        calls.started("command", Some("owner"));
+        calls.started("command", Some("owner"), false);
         calls.callback(&json!({"callback_id":PROMPT,"input":{
             "hook_event_name":"UserPromptSubmit","session_id":"owner","prompt_id":"prompt"
         }}));
@@ -259,18 +281,90 @@ mod tests {
     }
 
     #[test]
+    fn conflicting_callback_ids_retire_both_candidates() {
+        let mut calls = parent();
+        let mut msg = message();
+        let mut second = msg["message"]["content"][0].clone();
+        second["id"] = json!("two");
+        msg["message"]["content"].as_array_mut().unwrap().push(second);
+        calls.observe(&msg, &mut HashSet::new());
+        calls.callback(&hook());
+        let mut conflict = hook();
+        conflict["tool_use_id"] = json!("two");
+        let response = calls.callback(&conflict);
+        assert_eq!(response["hookSpecificOutput"]["permissionDecision"], "deny");
+        assert!(!claim(&mut calls));
+        conflict["input"]["tool_use_id"] = json!("two");
+        calls.callback(&conflict);
+        assert!(!calls.claim("two", "cancel_task", &json!({"task":"item"})));
+    }
+
+    #[test]
     fn a_prompt_from_another_command_cannot_enable_delegation() {
         for (command, session) in [("other", Some("owner")), ("command", None), ("command", Some("other"))] {
             let mut calls = ParentCalls::default();
             calls.open("owner");
             calls.begin("command");
-            calls.started(command, session);
+            calls.started(command, session, false);
             calls.callback(&json!({"callback_id":PROMPT,"input":{
                 "hook_event_name":"UserPromptSubmit","session_id":"owner","prompt_id":"prompt"
             }}));
             calls.observe(&message(), &mut HashSet::new());
             calls.callback(&hook());
             assert!(!claim(&mut calls));
+        }
+    }
+
+    #[test]
+    fn a_conflicting_command_or_prompt_retires_calls_but_an_accepted_steer_keeps_its_prompt() {
+        for event in ["steer", "command", "session", "prompt"] {
+            let mut calls = parent();
+            calls.observe(&message(), &mut HashSet::new());
+            calls.callback(&hook());
+            assert!(claim(&mut calls));
+            let prompt = if event == "prompt" { "changed" } else { "prompt" };
+            calls.callback(&json!({"callback_id":PROMPT,"input":{
+                "hook_event_name":"UserPromptSubmit","session_id":"owner","prompt_id":prompt
+            }}));
+            match event {
+                "steer" => calls.started("steer", Some("owner"), true),
+                "command" => calls.started("another", Some("owner"), false),
+                "session" => calls.started("steer", Some("other"), true),
+                _ => {}
+            }
+            assert_eq!(calls.current("owner", "one"), event == "steer");
+            let mut fresh = message();
+            fresh["message"]["content"][0]["id"] = json!("next");
+            let mut req = hook();
+            req["tool_use_id"] = json!("next");
+            req["input"]["tool_use_id"] = json!("next");
+            calls.observe(&fresh, &mut HashSet::new());
+            calls.callback(&req);
+            assert_eq!(
+                calls.claim("next", "cancel_task", &json!({"task":"item"})),
+                event == "steer"
+            );
+        }
+    }
+
+    #[test]
+    fn a_permission_only_releases_the_live_call_it_approved() {
+        for action in ["pending", "withdrawn", "declined", "stopped", "different", "approved"] {
+            let mut calls = parent();
+            calls.observe(&message(), &mut HashSet::new());
+            calls.callback(&hook());
+            calls.wait_for_permission("one", 1);
+            match action {
+                "pending" => {}
+                "withdrawn" => calls.finish("one"),
+                "stopped" => {
+                    calls.end();
+                    calls.answer_permission("one", 1, true);
+                }
+                "different" => calls.answer_permission("one", 2, true),
+                _ => calls.answer_permission("one", 1, action == "approved"),
+            }
+            assert_eq!(claim(&mut calls), action == "approved", "{action}");
         }
     }
 

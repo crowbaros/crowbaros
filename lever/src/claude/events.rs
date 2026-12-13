@@ -529,6 +529,7 @@ impl ClaudeHarness {
                     answers.push(("always".to_string(), "Always allow".to_string()));
                 }
                 answers.push(("no".to_string(), "Refuse".to_string()));
+                self.caller.wait_for_permission(&call_id, handle);
                 self.permissions.insert(
                     handle,
                     PendingPermission::Tool {
@@ -568,7 +569,12 @@ impl ClaudeHarness {
             (rid == cancel_id).then_some(*h)
         });
         if let Some(handle) = handle {
-            self.permissions.remove(&handle);
+            if let Some(PendingPermission::Tool {
+                tool_use_id: Some(id), ..
+            }) = self.permissions.remove(&handle)
+            {
+                self.caller.finish(&id);
+            }
             events.push(HarnessEvent::PermissionWithdrawn { handle });
         }
     }
@@ -1042,6 +1048,9 @@ impl ClaudeHarness {
 
     fn handle_command_lifecycle(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) {
         let Some(cmd_uuid) = value.get("command_uuid").and_then(Value::as_str) else {
+            if value["state"] == "started" {
+                self.caller.end();
+            }
             return;
         };
         let Some(state) = value.get("state").and_then(Value::as_str) else {
@@ -1049,8 +1058,10 @@ impl ClaudeHarness {
         };
         match state {
             "started" => {
-                self.caller.started(cmd_uuid, value["session_id"].as_str());
-                if let Some(pos) = self.pending_steers.iter().position(|s| s.uuid == cmd_uuid) {
+                let pending = self.pending_steers.iter().position(|s| s.uuid == cmd_uuid);
+                self.caller
+                    .started(cmd_uuid, value["session_id"].as_str(), pending.is_some());
+                if let Some(pos) = pending {
                     let steer = self.pending_steers.remove(pos);
                     events.push(HarnessEvent::SteerAnswered {
                         steer: steer.steer_id,

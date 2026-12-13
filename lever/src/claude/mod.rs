@@ -829,6 +829,13 @@ impl Harness for ClaudeHarness {
         let Some(perm) = self.permissions.remove(&handle) else {
             return false;
         };
+        if let PendingPermission::Tool {
+            tool_use_id: Some(id), ..
+        } = &perm
+        {
+            self.caller
+                .answer_permission(id, handle, matches!(answer, Some("once" | "always")));
+        }
         let line = match (perm, answer) {
             (
                 PendingPermission::Tool {

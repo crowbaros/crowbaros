@@ -1804,8 +1804,11 @@ OpenCode and Codex identify the caller on each call with
 [`ai.opencode/sessionID` and `threadId`](../docs/development/lever-review-harnesses-2026-12-12.md#who-made-the-call)
 respectively. [Claude Code 2.1.345 or later](../docs/development/lever-claude-caller-2026-12-13.md)
 must also identify the prompt and show that the main session issued
-this exact call. Missing evidence leaves the operation unavailable.
-Ordinary tools and native tasks keep working.
+this exact call. Claude Code 2.1.345 reported its version before it
+requested the tool list. A client that lists tools before initialization
+finishes receives only ordinary tools. An accepted steer keeps the same
+prompt ID. A conflicting prompt, a withdrawn request or a refusal retires
+the affected calls. Ordinary tools and native tasks keep working.
 
 1. Call `review_targets` with `{}` or an `instance` to get
    [the choices for this project](#review-targets). Use an available

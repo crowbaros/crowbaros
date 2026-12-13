@@ -2237,8 +2237,11 @@ fn claude_parent_alone_can_submit_and_cancel_on_its_own_turn() {
     let cancel = |id: &str| json!({"step":"call_mcp","id":id,"server":"crowbar","tool":"cancel_task","arguments":{"task":"receipt"}});
     let rules = json!([
         {"contains":"Choose a reviewer","steps":[
+            {"step":"text","text":"Waiting"},
+            {"step":"await_steer","timeout_ms":5000},
             {"step":"call_mcp","id":"choices","server":"crowbar","tool":"review_targets","arguments":{},"ask":true},
             {"step":"subagent","task_id":"native","tool_use_id":"launch","description":"Check","prompt":"Help","steps":[
+                {"step":"call_mcp","id":"worker-ask","server":"crowbar","tool":"review_targets","arguments":{},"ask":true},
                 delegation("worker"),{"step":"text","text":"Native reply"}
             ]},
             delegation("main"),
@@ -2249,8 +2252,15 @@ fn claude_parent_alone_can_submit_and_cancel_on_its_own_turn() {
         ]},
         {"contains":"Check the fixture","steps":[{"step":"sleep_ms","ms":10000}]}
     ]);
-    let (_lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+    let mut steerer = handshake(&lever.person);
     let (_, n) = send_to(&mut peer, Some(&parent), None, "Choose a reviewer", &dir.0.join("work"));
+    read_until(&mut peer, |v| v["event"] == "text");
+    let steer = call(
+        &mut steerer,
+        json!({"op":"send","thread":parent,"text":"Review the fixture"}),
+    );
+    assert_eq!(steer["reply"], "steered", "{steer}");
     let events = turn_events(&mut peer, &parent, n);
     assert!(
         events.iter().any(|e| e.to_string().contains("Native reply")),
@@ -2259,17 +2269,18 @@ fn claude_parent_alone_can_submit_and_cancel_on_its_own_turn() {
     let calls: Vec<_> = read_log_entries(&dir.0.join("log"))
         .into_iter()
         .filter(|v| v["event"] == "mcp")
-        .map(|v| json!([v["id"], v["ok"]]))
+        .map(|v| json!([v["id"], v["allowed"], v["ok"]]))
         .collect();
     assert_eq!(
         json!(calls),
         json!([
-            ["choices", true],
-            ["worker", false],
-            ["main", true],
-            ["worker-stop", false],
-            ["read", true],
-            ["main-stop", true]
+            ["choices", true, true],
+            ["worker-ask", false, false],
+            ["worker", true, false],
+            ["main", true, true],
+            ["worker-stop", true, false],
+            ["read", true, true],
+            ["main-stop", true, true]
         ])
     );
     assert_eq!(turn_events(&mut peer, &parent, n + 1).last().unwrap()["event"], "done");
@@ -2309,4 +2320,36 @@ fn claude_parent_stop_retires_confirmation_and_rejects_a_repeated_call_id() {
     assert_eq!(end["event"], "done", "{end}");
     let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
     assert_eq!(tasks["tasks"], json!([]));
+}
+
+#[test]
+fn claude_parent_refusal_retires_the_call_before_a_tool_result() {
+    for (answer, allowed) in [("no", false), ("once", true)] {
+        let dir = TempDir::new();
+        let mut give = delegation("ask");
+        give["ask"] = json!(true);
+        give["ignore_denial"] = json!(true);
+        let rules = json!([{"contains":"Request a review","steps":[give]}]);
+        let (lever, mut peer, parent) = scripted_parent(&dir.0, rules);
+        let mut person = handshake(&lever.person);
+        let (_, n) = send_to(&mut peer, Some(&parent), None, "Request a review", &dir.0.join("work"));
+        let ask = read_until(&mut peer, |v| {
+            matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
+        });
+        assert_eq!(ask["title"], "crowbar_delegate", "{ask}");
+        let reply = call(
+            &mut person,
+            json!({"op":"answer","thread":parent,"request":ask["request"],"answer":answer}),
+        );
+        assert_eq!(reply["reply"], "ok", "{reply}");
+        turn_events(&mut peer, &parent, n);
+        let entries = read_log_entries(&dir.0.join("log"));
+        let result = entries
+            .iter()
+            .find(|v| v["event"] == "mcp" && v["id"] == "ask")
+            .unwrap();
+        assert_eq!(result["ok"], allowed);
+        let tasks = call(&mut person, json!({"op":"tasks","thread":parent}));
+        assert_eq!(tasks["tasks"].as_array().unwrap().len(), usize::from(allowed));
+    }
 }
