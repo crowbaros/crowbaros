@@ -3,6 +3,7 @@
 mod favorites;
 mod files;
 mod history;
+mod personalization;
 mod remembered;
 mod retention;
 
@@ -16,6 +17,7 @@ pub use favorites::ThemeFavorite;
 use files::invalid;
 use history::Before;
 pub use history::{AppearanceField, ChangeSource, HistoryEntry, HistoryPlan, HistoryValues};
+pub use personalization::Personalization;
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -66,6 +68,8 @@ pub struct SavedAppearance {
     design: Design,
     background: CatalogBackground,
     remembered: Vec<remembered::Background>,
+    #[serde(default, skip_serializing_if = "Personalization::is_empty")]
+    personalization: Personalization,
     artwork: Artwork,
     studio: bool,
     reduced_motion: bool,
@@ -170,6 +174,7 @@ impl SavedAppearance {
                 colors: active.colors,
             },
             remembered: Vec::new(),
+            personalization: Personalization::default(),
             background: CatalogBackground {
                 filename: active.background,
                 revision: active.background_revision,
@@ -279,11 +284,7 @@ impl SavedAppearance {
 
     /// The palette applications display while the saved design may be masked by Studio Mode.
     pub fn effective_colors(&self) -> ThemeColors {
-        if self.studio {
-            ThemeColors::studio_neutral()
-        } else {
-            self.design.colors.clone()
-        }
+        self.accents().colors(&self.design.colors, self.studio)
     }
 
     pub fn colors(&self) -> &ThemeColors {
@@ -344,6 +345,7 @@ impl SavedAppearance {
         self.design.validate()?;
         self.background.validate()?;
         self.validate_backgrounds()?;
+        self.personalization.validate()?;
         self.artwork.validate()?;
         self.before.validate()
     }
@@ -481,6 +483,7 @@ pub struct AppearanceLock {
     _lock: fs::File,
     from_agent: bool,
     current: SavedAppearance,
+    staged: Option<Personalization>,
 }
 
 /// How an edit affects the displayed wallpaper.
@@ -530,6 +533,7 @@ impl AppearanceLock {
             _lock: lock,
             from_agent,
             current,
+            staged: None,
         };
         writer.save(next, ChangeSource::Reset, None)?;
         Ok(writer)
@@ -542,6 +546,7 @@ impl AppearanceLock {
             _lock: lock,
             from_agent: false,
             current: store.display_appearance()?,
+            staged: None,
         })
     }
 
@@ -748,6 +753,18 @@ impl AppearanceLock {
         } else {
             self.current.last_reset
         };
+        if matches!(
+            source,
+            ChangeSource::Appearance | ChangeSource::Wallpaper | ChangeSource::Theme
+        ) {
+            next.personalization = self
+                .staged
+                .take()
+                .unwrap_or_else(|| self.current.personalization.clone());
+            if next.personalization != self.current.personalization {
+                next.generation = self.current.generation.saturating_add(1);
+            }
+        }
         next.remember_backgrounds(&self.current)?;
         next.source = source;
         next.from_agent = self.from_agent;

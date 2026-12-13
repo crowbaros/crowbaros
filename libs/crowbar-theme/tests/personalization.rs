@@ -128,3 +128,70 @@ fn accent_edits_keep_the_requested_color_beneath_studio_and_readable_fills() {
         }
     }
 }
+
+#[test]
+fn edits_follow_the_selected_theme_across_restarts_and_locks_survive_a_local_reset() {
+    use crowbar_theme::{ThemeStore, builtin, personalization::Accents, store::WallpaperEdit};
+    let root = tempfile::tempdir().unwrap();
+    let open = || ThemeStore::new(root.path().join("config"), root.path().join("system"));
+    let dark = builtin::nullkeel_dark();
+    let light = builtin::nullkeel_light();
+    let orange = "#ff8c42".parse().unwrap();
+    let blue = "#2255aa".parse().unwrap();
+    let store = open();
+    let start = store.display_appearance().unwrap();
+    assert_eq!(start.accents(), Accents::default());
+    assert_eq!(start.accent().source, Source::Author);
+    assert!(!store.config_dir().exists());
+
+    let mut draft = start.personalization().clone();
+    draft.set_accent(&dark, Some(orange));
+    let mut writer = store.lock_appearance().unwrap();
+    writer.stage_personalization(&start, &draft).unwrap();
+    writer.commit(&start.preferences(), None, WallpaperEdit::Keep).unwrap();
+    drop(writer);
+    let saved = open().display_appearance().unwrap();
+    assert_eq!(saved.revision(), 1);
+    assert_eq!(saved.active(&store).colors.accent, 0xff8c42);
+    assert!(saved.matches_theme(&dark));
+    assert_eq!(saved.colors(), &dark.colors);
+    assert_eq!(saved.accent().choice_source, Source::Adjustment);
+
+    let mut other = dark.clone();
+    other.builtin = false;
+    assert_eq!(saved.personalization().accents(&other), Accents::default());
+    store.apply_theme(&light.id, None, None).unwrap();
+    let saved = open().display_appearance().unwrap();
+    assert_eq!(saved.accent().source, Source::Author);
+    assert_eq!(saved.effective_colors(), light.colors);
+    let mut draft = saved.personalization().clone();
+    draft.set_accent(&light, Some(blue));
+    draft.locked_accent = Some(orange);
+    let mut writer = store.lock_appearance().unwrap();
+    writer.stage_personalization(&saved, &draft).unwrap();
+    writer.commit(&saved.preferences(), None, WallpaperEdit::Keep).unwrap();
+    drop(writer);
+    store.apply_theme(&dark.id, None, None).unwrap();
+    let saved = open().display_appearance().unwrap();
+    assert_eq!(saved.revision(), 4);
+    assert_eq!(saved.accents().adjustment, Some(orange));
+    assert_eq!(saved.accent().choice_source, Source::Locked);
+    let mut draft = saved.personalization().clone();
+    draft.set_accent(&dark, None);
+    let mut writer = store.lock_appearance().unwrap();
+    writer.stage_personalization(&saved, &draft).unwrap();
+    writer.commit(&saved.preferences(), None, WallpaperEdit::Keep).unwrap();
+    assert_eq!(writer.current().accents().adjustment, None);
+    assert_eq!(writer.current().accent().choice_source, Source::Locked);
+    let saved = writer.current().clone();
+    draft.locked_accent = None;
+    writer.stage_personalization(&saved, &draft).unwrap();
+    writer.commit(&saved.preferences(), None, WallpaperEdit::Keep).unwrap();
+    assert_eq!(writer.current().effective_colors(), dark.colors);
+    drop(writer);
+
+    store.apply_theme(&light.id, None, None).unwrap();
+    let saved = open().display_appearance().unwrap();
+    assert_eq!(saved.accent().choice, blue);
+    assert_eq!(saved.accent().source, Source::Adjustment);
+}
