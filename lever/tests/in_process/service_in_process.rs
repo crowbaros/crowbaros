@@ -14606,12 +14606,22 @@ fn project_delegation_follows_the_parent_through_links_and_never_widens_access()
         let read = json!({"op":"review-targets","thread":parent["thread"],"instance":"fake"});
         assert_eq!(status(ask(read)), "project-restricted");
     }
-    assert_eq!(ask(set(&by_link, &alone))["reply"], "ok");
+    let denied = json!([{"folder":root,"allowed":[]}]);
+    assert_eq!(ask(set(&by_link, &denied))["reply"], "ok");
+    let through = alias.join("outside");
+    let indirect = dir.0.join("indirect");
+    std::os::unix::fs::symlink("link/outside", &indirect).unwrap();
+    for cwd in [&through, &indirect] {
+        let parent = ask(json!({"op":"send","cwd":cwd,"text":"work","mode":"full-access"}));
+        let read = json!({"op":"review-targets","thread":parent["thread"],"instance":"fake"});
+        assert_eq!(status(ask(read)), "project-restricted");
+    }
+    assert_eq!(ask(set(&denied, &alone))["reply"], "ok");
     std::fs::remove_dir(other).unwrap();
     assert_eq!(status(ask(query.clone())), "project-unavailable");
     assert_eq!(ask(set(&alone, &empty))["reply"], "ok");
     assert_eq!(status(ask(query)), "catalog-unknown");
-    assert_eq!(handle.spawns(), 3);
+    assert_eq!(handle.spawns(), 5);
 }
 
 #[test]

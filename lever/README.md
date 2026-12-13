@@ -338,8 +338,9 @@ Harness instances are never passed on Lever's command line.
   and native subagents are unaffected. The default settings omit `delegation`.
   [Reviewer discovery](#review-targets) shows these choices. It starts no work.
 - **Project limits.** A folder and its subfolders can be limited to named
-  harness instances. Every matching limit applies, even through a symbolic
-  link. A folder with an empty `allowed` list rules out every harness.
+  harness instances. Every matching limit applies, including a folder entered
+  through one symbolic link and left through another. An empty `allowed`
+  list rules out every harness.
   A project cannot enable a harness or override **Allow delegation**.
   Removing a harness through Lever removes its ID from every project's
   list. Adding it again gives it no place on those lists. A thread cannot
@@ -350,7 +351,7 @@ Harness instances are never passed on Lever's command line.
   Lever accepts up to 32 absolute folder paths. Use the real folder name
   to keep a rule tied to that location if a link changes.
   Lever checks folders in the background during reviewer discovery. If a
-  check takes more than five seconds or the limits change during the check,
+  check takes more than five seconds or the limits differ when it finishes,
   Lever offers no Models. These limits do not isolate files from other
   programs running as the person.
 - **Titles.** `titles` names the harness instance and Model that write a

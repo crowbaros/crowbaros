@@ -6,31 +6,6 @@ use crowbar_protocol::lever::{
     AccessMode, ErrorCode, HarnessInstanceConfig, InstanceState, ProjectDelegation, Reply, Review, ReviewModel,
     ReviewStatus, ReviewTarget, WriteScope,
 };
-use std::path::{Path, PathBuf};
-
-fn project_limits<'a>(
-    rules: &'a [ProjectDelegation],
-    cwd: &str,
-    resolved: &[PathBuf],
-) -> Option<Vec<&'a ProjectDelegation>> {
-    if rules.is_empty() {
-        return Some(Vec::new());
-    }
-    let (real, targets) = resolved.split_first()?;
-    if targets.len() != rules.len() {
-        return None;
-    }
-    let path = Path::new(cwd);
-    let mut limits = Vec::new();
-    for (rule, target) in rules.iter().zip(targets) {
-        let folder = Path::new(&rule.folder);
-        if path.starts_with(folder) || path.starts_with(target) || real.starts_with(folder) || real.starts_with(target)
-        {
-            limits.push(rule);
-        }
-    }
-    Some(limits)
-}
 
 const REVIEW_ACCESS: AccessMode = AccessMode {
     writes: WriteScope::ReadOnly,
@@ -96,15 +71,21 @@ impl Service {
         instance: Option<&str>,
         cwd: &str,
         rules: &[ProjectDelegation],
-        resolved: Option<&[PathBuf]>,
+        resolved: Option<&[bool]>,
     ) -> RequestOutcome {
         let parent = match self.review_parent(thread) {
             Ok(parent) => parent,
             Err(outcome) => return outcome,
         };
         let limits = resolved
-            .filter(|_| parent.cwd == cwd && self.project_delegation() == rules)
-            .and_then(|paths| project_limits(rules, cwd, paths));
+            .filter(|matches| matches.len() == rules.len() && parent.cwd == cwd && self.project_delegation() == rules)
+            .map(|matches| {
+                rules
+                    .iter()
+                    .zip(matches)
+                    .filter_map(|(rule, applies)| applies.then_some(rule))
+                    .collect::<Vec<_>>()
+            });
         self.review_targets(thread, instance, parent, limits.as_deref())
     }
 

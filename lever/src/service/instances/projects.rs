@@ -3,7 +3,7 @@ use super::super::wire::{RequestOutcome, error_outcome};
 use crowbar_protocol::lever::{ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
 use std::os::unix::net::UnixStream;
-use std::path::PathBuf;
+use std::path::{Component, Path, PathBuf};
 use std::sync::mpsc::{self, Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
@@ -22,37 +22,79 @@ pub(in super::super) enum ProjectCheck {
 }
 
 impl ProjectCheck {
-    fn folders(&self) -> Vec<PathBuf> {
+    fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
-            Self::Review { cwd, rules, .. } => std::iter::once(PathBuf::from(cwd))
-                .chain(rules.iter().map(|r| PathBuf::from(&r.folder)))
-                .collect(),
-            Self::Save { expected, projects, .. } => projects
-                .iter()
-                .filter(|new| !expected.iter().any(|old| old.folder == new.folder))
-                .map(|r| PathBuf::from(&r.folder))
-                .collect(),
+            Self::Review { cwd, rules, .. } => (
+                Some(PathBuf::from(cwd)),
+                rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
+            ),
+            Self::Save { expected, projects, .. } => (
+                None,
+                projects
+                    .iter()
+                    .filter(|new| !expected.iter().any(|old| old.folder == new.folder))
+                    .map(|r| PathBuf::from(&r.folder))
+                    .collect(),
+            ),
         }
     }
 }
 
-fn resolve(folders: Vec<PathBuf>) -> Option<Vec<PathBuf>> {
-    folders
-        .into_iter()
-        .map(|path| {
-            if !path.is_absolute() {
-                return None;
+fn directory(path: &Path) -> Option<PathBuf> {
+    if !path.is_absolute() {
+        return None;
+    }
+    path.canonicalize().ok().filter(|p| p.is_dir())
+}
+
+fn follow(path: &Path, current: &mut PathBuf, links_left: &mut u8, visit: &mut impl FnMut(&Path)) -> Option<()> {
+    visit(&current.join(path));
+    for component in path.components() {
+        match component {
+            Component::RootDir => current.push("/"),
+            Component::CurDir => continue,
+            Component::ParentDir => {
+                current.pop();
             }
-            path.canonicalize().ok().filter(|p| p.is_dir())
-        })
-        .collect()
+            Component::Normal(name) => {
+                current.push(name);
+                if current.symlink_metadata().ok()?.is_symlink() {
+                    *links_left = links_left.checked_sub(1)?;
+                    visit(current);
+                    let target = current.read_link().ok()?;
+                    current.pop();
+                    follow(&target, current, links_left, visit)?;
+                }
+            }
+            Component::Prefix(_) => return None,
+        }
+        visit(current);
+    }
+    Some(())
+}
+
+fn resolve(cwd: Option<PathBuf>, folders: Vec<PathBuf>) -> Option<Vec<bool>> {
+    let targets = folders.iter().map(|path| directory(path)).collect::<Option<Vec<_>>>()?;
+    let Some(cwd) = cwd else {
+        return Some(Vec::new());
+    };
+    let real = directory(&cwd)?;
+    let mut matched = vec![false; folders.len()];
+    let mut current = PathBuf::new();
+    let mut links_left = 40;
+    follow(&cwd, &mut current, &mut links_left, &mut |path| {
+        for ((folder, target), applies) in folders.iter().zip(&targets).zip(&mut matched) {
+            *applies |= path.starts_with(folder) || path.starts_with(target);
+        }
+    })?;
+    (current == real).then_some(matched)
 }
 
 pub(super) struct PendingProject {
     request: Option<(u64, ProjectCheck)>,
     deadline: Instant,
     wake: UnixStream,
-    result: Receiver<Option<Vec<PathBuf>>>,
+    result: Receiver<Option<Vec<bool>>>,
 }
 
 impl PendingProject {
@@ -81,10 +123,10 @@ impl Service {
             return failed();
         };
         let (tx, result) = mpsc::channel();
-        let folders = check.folders();
+        let (cwd, folders) = check.folders();
         if std::thread::Builder::new()
             .spawn(move || {
-                let _ = tx.send(resolve(folders));
+                let _ = tx.send(resolve(cwd, folders));
                 drop(signal);
             })
             .is_err()
@@ -117,7 +159,7 @@ impl Service {
             .min()
     }
 
-    pub(in super::super) fn checked_projects(&mut self) -> Vec<(u64, ProjectCheck, Option<Vec<PathBuf>>)> {
+    pub(in super::super) fn checked_projects(&mut self) -> Vec<(u64, ProjectCheck, Option<Vec<bool>>)> {
         let mut ready = Vec::new();
         let now = Instant::now();
         self.instances.projects.retain_mut(|job| {
@@ -126,12 +168,12 @@ impl Service {
             if (!pending || now >= job.deadline)
                 && let Some((peer, check)) = job.request.take()
             {
-                let paths = if now < job.deadline {
+                let matches = if now < job.deadline {
                     result.ok().flatten()
                 } else {
                     None
                 };
-                ready.push((peer, check, paths));
+                ready.push((peer, check, matches));
             }
             pending
         });
