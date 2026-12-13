@@ -12,6 +12,7 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 - **Saved appearance** (`src/preferences.rs`): The one definition of what `appearance.json` holds: the person's theme, wallpaper, Studio Mode, and reduced motion, with the built-in theme and background each choice stands for. A save decodes the file strictly. The programs that only show it read it leniently, and each names how its reading differs. [`tests/fixtures/saved-appearance/`](tests/fixtures/saved-appearance/README.md) records what every reader makes of a file.
 - **Appearance identity** (`ThemeStore::load_identity`) pairs the active catalog ID and theme background with the built-in wallpaper choice or the revision and origin of the displayed pixels. Studio Mode neutralizes colors and keeps the catalog selection. The [shared cases](tests/fixtures/saved-appearance/README.md) cover two dark IDs, personal and bundled images, a retained image from a different theme and unmarked pixels.
 - **Wallpaper** (`src/wallpaper.rs`) stores bounded RGBA pixels in `wallpaper.rgba`. The 32-byte header holds an eight-byte signature, two little-endian 32-bit dimensions and a fresh 16-byte revision. Catalog apply uses `CBWPBG02` and Viewer uses `CBWPPH02`. The reader accepts the original `CBWPRG01` as ambiguous. Removing the file restores the built-in selection.
+- **[Procedural wallpaper](#procedural-wallpaper)** draws bundled artwork at the physical display size with the optional `procedural` feature.
 - **Per-app config renderers** (`src/generators.rs`): `render_ghostty` (`crowbaros/ghostty.conf`), `render_foot_ini` (`foot/theme.ini`), `render_gtk_css` (`gtk-3.0/colors.css`, `gtk-4.0/colors.css`), and `render_gtk_settings`, which sets GTK 3's dark preference, `gtk-application-prefer-dark-theme`, in `gtk-3.0/settings.ini` and keeps the person's other GTK settings.
 
 ## Installed originals
@@ -122,6 +123,55 @@ selected wallpapers or combined credits longer than 128 characters.
 The private draft keeps the child's ID and version. Give a changed design a
 new release and review rights before publication. V1 imports have no release
 version and cannot be flattened directly.
+
+## Procedural wallpaper
+
+Enable `procedural` for `crowbar_theme::procedural`. The feature is off by
+default and adds no dependencies. It draws the five [Ember studies](collection/ember/README.md)
+without reading an image, opening a file or running code from a theme.
+
+1. Establish that the selected pixels belong to the bundled artwork.
+   `supports("ember", "open-vein.webp")` checks only whether the exact family
+   ID and filename have a built-in painter. A personal image or another
+   package can have the same name. Use the family ID `ember` for both
+   Ember and Ember Daylight.
+2. Keep the installed WebP available for immediate display. On a worker,
+   call `render(family, file, width, height, &cancelled)` with **physical**
+   dimensions and a cheap `Fn() -> bool`. It returns opaque, row-major sRGB
+   RGBA8. The caller owns the result and any cache.
+3. Keep the fallback if the painter is unavailable, the dimensions are
+   invalid or the frame allocation fails. Cancellation also returns `None`.
+   The renderer checks before allocation, while generating noise and
+   geometry, during shading and blur passes, and before returning. It
+   never returns a partial frame.
+
+Each edge must be in `1..=16_384` and the product at most 33,554,432
+pixels. The limits are `procedural::MAX_EDGE` and `procedural::MAX_PIXELS`.
+They admit 3840 × 2160, 5120 × 2880, 5120 × 1440 and 7680 × 4320.
+The limits on saved wallpaper and decoded personal images stay separate.
+
+Budget **384 MiB per active render** at the maximum size, including up
+to 128 MiB of returned bytes. This allows ten bytes per visible pixel
+for the output and working images together, plus 64 MiB for noise
+lattices, interpolation weights and scanlines. Allocator overhead and
+frames held by the caller are separate. Blue Vent keeps 16-bit face
+indices, looks up neighboring heights on demand and blurs one color
+channel at a time. Relief needs three rows. Sparks and the blue flame
+use local masks clipped to the display.
+
+The [painters](src/procedural/ember/) use the equations and seeds
+9101–9105 from the [artwork source](collection/ember/source/ember.py).
+PCG64 and ziggurat sampling reproduce the authored noise, plate positions,
+sparks and basalt geometry. Each physical pixel samples the centered
+16:9 cover crop. The full scene dimensions set the scale of the fields,
+gradients and glow. Only the visible frame is drawn. Grain is sampled
+per output pixel, and filters clamp at the visible edges. The compact
+working colors and masks can round differently from the authoring tools.
+
+To add a family, register its module in [the family lookup](src/procedural/mod.rs)
+and map its exact filenames to painters inside that module. Both public
+functions use the same lookup. Exercise the standalone feature with
+`cargo test --locked -p crowbar-theme --features procedural`.
 
 ## Test
 

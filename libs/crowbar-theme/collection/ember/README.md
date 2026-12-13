@@ -36,10 +36,14 @@ input images, logos or external assets. Blue Vent uses CrowbarOS Ice
 
 The five images total **1,391,218 bytes**. The offline bundle occupies
 **1,394,072 bytes** counting the manifest and each shared image once.
-This note and the renderer stay outside the payload. The
+This note and the Python source stay outside the payload. The
 [installed entries](../../README.md#installed-originals) share the art.
 
 ## Reproduction
+
+The optional [native renderer](../../README.md#procedural-wallpaper)
+uses the same five seeds and draws the studies at the requested display
+size. The bundled WebPs remain the offline fallback.
 
 From the repository root, with the interpreter and packages cached, run
 the renderer offline to regenerate the WebPs in place.
