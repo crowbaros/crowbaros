@@ -456,7 +456,8 @@ pub(crate) struct ListSnapshot {
 impl AgentEvent {
     pub(crate) fn record_thread(&self) -> Option<&str> {
         match self {
-            Self::Steered { thread, .. }
+            Self::EarlierTurns { thread, .. }
+            | Self::Steered { thread, .. }
             | Self::Queued { thread, .. }
             | Self::Message { thread, .. }
             | Self::TurnContext { thread, .. }

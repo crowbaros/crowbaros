@@ -10,6 +10,8 @@ use crate::agent::types::ListSnapshot;
 #[derive(Clone, Debug)]
 pub(crate) struct AgentRenderSnapshot {
     pub(crate) state: AgentState,
+    pub(crate) place: Option<ReadingPlace>,
+    pub(crate) parent_place: Option<ReadingPlace>,
     pub(crate) review_parent: Option<std::sync::Arc<AgentState>>,
     pub(crate) draft: String,
     pub(crate) staged_quotes: Vec<StagedQuote>,
@@ -76,9 +78,12 @@ impl AgentController {
         let list_snapshot = self.slash_menu.list_snapshot(menu.as_ref());
         let pending_question = self.asks.pending_question_snapshot(&self.state);
         let pending_ask = self.asks.pending_ask_snapshot(&self.state, pending_question.as_ref());
+        let review_parent = self.in_hand.review.parent(&self.state);
         AgentRenderSnapshot {
             state: self.state.clone(),
-            review_parent: self.in_hand.review.parent(&self.state),
+            place: self.in_hand.place(&self.state),
+            parent_place: review_parent.as_deref().and_then(|p| self.in_hand.place(p)),
+            review_parent,
             draft: self.composer.current_draft.clone(),
             staged_quotes: self.composer.current_quotes(&self.state),
             removed_quotes: self.composer.removed_quotes(&self.state),

@@ -47,7 +47,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         parent: &agent::AgentState,
-        width: f32,
+        reading: &super::super::reading::Reading,
         p: Palette,
         now: i64,
         cx: &mut Context<Self>,
@@ -112,7 +112,7 @@ impl AgentSurface {
                     agent::AnswerPart::Steered(steer) => message(steer.text.clone(), p),
                 });
             }
-            body = body.child(record);
+            body = body.child(reading.track(turn.turn, record));
         }
         let title = parent
             .title()
@@ -127,7 +127,7 @@ impl AgentSurface {
         );
         let enabled = controller.state.connected() && !controller.state.is_busy();
         div()
-            .w(px(width))
+            .w(reading.width())
             .h_full()
             .flex_none()
             .flex()
@@ -183,6 +183,7 @@ impl AgentSurface {
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
+                    .track_scroll(&reading.handle)
                     .child(body),
             )
     }

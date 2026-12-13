@@ -54,17 +54,14 @@ impl Review {
 
     pub(super) fn update(&mut self, state: &AgentState, event: &AgentEvent, effects: &mut Vec<AgentEffect>) -> bool {
         match event {
-            AgentEvent::Connected { resumed, .. } => {
-                self.clear();
-                if let Some(record) = resumed {
-                    self.open(record, effects);
-                }
-            }
+            AgentEvent::Connected {
+                resumed: Some(record), ..
+            } => self.open(record, effects),
             AgentEvent::Resumed(r) | AgentEvent::Recovered(r) if state.thread() == Some(&r.thread) => {
                 self.open(r, effects);
             }
             AgentEvent::ReviewParent { thread, parent } => return self.receive(state, thread, parent.as_deref()),
-            AgentEvent::Disconnected => self.clear(),
+            AgentEvent::Connected { resumed: None, .. } | AgentEvent::Disconnected => self.clear(),
             AgentEvent::Lifecycle { thread, .. }
                 if state.thread() == Some(thread) || state.task_parent().is_some_and(|p| &p.thread == thread) =>
             {

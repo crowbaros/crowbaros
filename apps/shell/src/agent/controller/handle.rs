@@ -28,6 +28,9 @@ impl AgentController {
 
     /// Handles an event arriving from Lever's surface socket.
     pub(crate) fn handle_event(&mut self, event: AgentEvent) -> Vec<AgentEffect> {
+        if matches!(&event, AgentEvent::Recovered(record) if self.state.thread() != Some(&record.thread)) {
+            return Vec::new();
+        }
         self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
         // Reclassify `EndRefused` as an open-thread `Error` or `RowRefused` before handling.
@@ -104,7 +107,23 @@ impl AgentController {
         let prev_mark = self.state.mark();
         let prev_shows_stop = self.state.mark_shows_stop();
         let was_sign_in_launched = self.state.sign_in_launched();
+        let history = matches!(
+            event,
+            AgentEvent::Connected { resumed: Some(_), .. }
+                | AgentEvent::Resumed(_)
+                | AgentEvent::Recovered(_)
+                | AgentEvent::ReviewParent { .. }
+                | AgentEvent::EarlierTurns { .. }
+        );
         let changed = self.state.apply(event, self.drawer_up);
+        if history && self.state.connected() {
+            if changed {
+                self.in_hand.restore_history(&self.state, &mut effects);
+            }
+            if review_changed && let Some(parent) = self.in_hand.review.parent(&self.state) {
+                self.in_hand.restore_history(&parent, &mut effects);
+            }
+        }
         let sign_in_finished =
             self.drawer_up && was_sign_in_launched && !self.state.sign_in_launched() && self.state.error().is_none();
         let needs_status_refresh = changed && (turn_ended || (is_sent && !self.state.harness_started()));
@@ -259,6 +278,12 @@ impl AgentController {
         self.composer.keep_removed_quotes_in_front(&self.state);
         let mut effects = Vec::new();
         match intent {
+            AgentIntent::RememberPlace { thread, place } => {
+                if self.state.thread() == Some(&thread) {
+                    self.in_hand.remember(thread, place);
+                }
+                return effects;
+            }
             AgentIntent::DrawerOpened => {
                 self.drawer_up = true;
                 self.reset_ephemeral_drawer_ui();
@@ -286,7 +311,7 @@ impl AgentController {
                 let target = if self.state.list_view() || self.state.needs_first_run_card() {
                     FocusTarget::Surface
                 } else {
-                    FocusTarget::Composer
+                    self.in_hand.focus(&self.state)
                 };
                 effects.push(AgentEffect::Focus(target));
                 if self.state.configured() {
@@ -315,7 +340,7 @@ impl AgentController {
                 let target = if self.state.list_view() || self.state.needs_first_run_card() {
                     FocusTarget::Surface
                 } else {
-                    FocusTarget::Composer
+                    self.in_hand.focus(&self.state)
                 };
                 effects.push(AgentEffect::Focus(target));
                 if self.state.configured() {
@@ -780,6 +805,7 @@ impl AgentController {
     }
 
     fn forget_ended_thread(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
+        self.in_hand.forget_place(thread);
         self.asks.forget_thread(thread);
         self.composer.drafts.remove(thread);
         self.composer.quotes.remove(thread);

@@ -98,6 +98,15 @@ impl AgentController {
         }
     }
 
+    pub(crate) fn elapsed_time_running(&self) -> bool {
+        self.state.elapsed_time_running()
+            || self
+                .in_hand
+                .review
+                .parent(&self.state)
+                .is_some_and(|p| p.elapsed_time_running())
+    }
+
     pub(crate) fn state(&self) -> &AgentState {
         &self.state
     }

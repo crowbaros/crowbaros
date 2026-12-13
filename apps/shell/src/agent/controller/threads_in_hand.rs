@@ -1,13 +1,14 @@
 // SPDX-License-Identifier: MIT
-use std::collections::HashSet;
+use std::collections::{HashSet, VecDeque};
 
-use super::types::AgentEffect;
+use super::types::{AgentEffect, FocusTarget, ReadingPlace};
 use crate::agent::state::AgentState;
 use crate::agent::types::{AgentCommand, AgentEvent, ThreadSummary};
 
 #[derive(Debug)]
 pub(super) struct ThreadsInHand {
     pub(super) review: super::review::Review,
+    places: VecDeque<(String, ReadingPlace)>,
     confirm_delete: bool,
     /// The thread the delete question is about, when it was asked from a
     /// row of the list and not of the thread in front.
@@ -30,12 +31,50 @@ impl ThreadsInHand {
     pub(super) fn new() -> Self {
         Self {
             review: Default::default(),
+            places: VecDeque::new(),
             confirm_delete: false,
             delete_target: None,
             copying: HashSet::new(),
             kept_unread: None,
             opened: None,
             seen_sent: None,
+        }
+    }
+
+    pub(super) fn remember(&mut self, thread: String, place: ReadingPlace) {
+        self.forget_place(&thread);
+        self.places.push_front((thread, place));
+        self.places.truncate(16);
+    }
+
+    pub(super) fn forget_place(&mut self, thread: &str) {
+        self.places.retain(|(key, _)| key != thread);
+    }
+
+    pub(super) fn place(&self, state: &AgentState) -> Option<ReadingPlace> {
+        let id = state.thread()?;
+        self.places.iter().find(|(key, _)| key == id).map(|(_, place)| *place)
+    }
+
+    pub(super) fn restore_history(&self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        if let Some(place) = self.place(state)
+            && !place.at_bottom
+            && let Some(before) = state.earlier_before()
+            && place.turn < before
+            && let Some(thread) = state.thread()
+        {
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::EarlierTurns {
+                thread: thread.to_owned(),
+                before,
+            }));
+        }
+    }
+
+    pub(super) fn focus(&self, state: &AgentState) -> FocusTarget {
+        if self.place(state).is_some_and(|p| !p.composer) {
+            FocusTarget::Surface
+        } else {
+            FocusTarget::Composer
         }
     }
 

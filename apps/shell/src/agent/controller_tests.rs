@@ -8337,3 +8337,72 @@ fn only_the_open_reviews_parent_is_shown_and_the_live_records_stay_separate() {
     assert!(ctrl.render_snapshot().review_parent.is_none());
     assert_eq!(ctrl.state().thread(), Some("second"));
 }
+
+#[test]
+fn a_saved_place_reloads_only_the_needed_pages_in_the_parent_and_beside_a_review() {
+    use super::{ReadingPlace, wire::parse_agent_event};
+    use serde_json::json;
+    let mut ctrl = connected_controller();
+    let read = |n: u64| json!({"turn":n, "message":format!("Question {n}"),"state":"done"});
+    let parent = |n: u64| json!({"thread":"parent","turns":[read(n)]});
+    let resume = |n: u64| {
+        let mut reply = parent(n);
+        reply["reply"] = json!("resumed");
+        parse_agent_event(&reply).unwrap()
+    };
+    let page = |n: u64| {
+        parse_agent_event(&json!({"reply":"turns","thread":"parent","more":true,
+        "turns":[read(n)]}))
+        .unwrap()
+    };
+    let before = |effects: &[AgentEffect], n| {
+        has_command(
+            effects,
+            |cmd| matches!(cmd, AgentCommand::EarlierTurns { thread, before } if thread == "parent" && *before == n),
+        )
+    };
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+    ctrl.handle_event(resume(4));
+    let place = ReadingPlace {
+        offset: -200,
+        turn: 4,
+        distance: -8,
+        height: 50,
+        at_bottom: false,
+        composer: true,
+    };
+    ctrl.handle_intent(AgentIntent::RememberPlace {
+        thread: "other".into(),
+        place,
+    });
+    assert!(ctrl.render_snapshot().place.is_none());
+    ctrl.handle_intent(AgentIntent::RememberPlace {
+        thread: "parent".into(),
+        place,
+    });
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+    ctrl.handle_event(waiting_review("child"));
+    let response = parse_agent_event(&json!({"reply":"review-parent","thread":"child","parent":parent(6)})).unwrap();
+    assert!(before(&ctrl.handle_event(response), 6));
+    assert!(before(&ctrl.handle_event(page(5)), 5));
+    assert!(!before(&ctrl.handle_event(page(5)), 5));
+    assert!(!before(&ctrl.handle_event(page(4)), 4));
+    let snapshot = ctrl.render_snapshot();
+    assert_eq!(snapshot.review_parent.unwrap().turns()[0].turn, 4);
+    assert_eq!(snapshot.state.thread(), Some("child"));
+    assert_eq!(snapshot.parent_place, Some(place));
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+    assert!(before(&ctrl.handle_event(resume(5)), 5));
+    assert!(!before(&ctrl.handle_event(page(4)), 4));
+    assert_eq!(ctrl.state().turns()[0].turn, 4);
+    ctrl.handle_event(AgentEvent::Lifecycle {
+        thread: "parent".into(),
+        deleted: true,
+        warning: None,
+        announced: true,
+    });
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
+    assert!(!before(&ctrl.handle_event(resume(5)), 5));
+    assert_eq!(ctrl.render_snapshot().place, None);
+}

@@ -2175,3 +2175,113 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
         assert_eq!(m.agent.current_draft(), "Note in the parent");
     });
 }
+
+#[gpui::test]
+fn going_back_from_a_review_restores_the_parent_and_keeps_the_child_place_separate(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{ThreadAction, wire::parse_agent_event};
+    use gpui::{Focusable, point, px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    let surface_model = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 1600., false, cx));
+    win.simulate_resize(size(px(440.), px(700.)));
+    let open = |win: &mut gpui::VisualTestContext, thread: &str| {
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| v.action(ThreadAction::Open(thread.into()), w, cx));
+        });
+        win.run_until_parked();
+        let turns = (1..=12)
+            .map(|turn| {
+                json!({"turn":turn,"message":format!("Question {turn}"),
+            "state":"done","answer":"A paragraph of text that wraps across several lines. ".repeat(6)})
+            })
+            .collect::<Vec<_>>();
+        let mut record = json!({"reply":"resumed","thread":thread,"turns":turns});
+        if thread == "child" {
+            record["parent"] = json!({"thread":"parent","turn":2,"group":"check","task":"test"});
+        }
+        model.update(win, |m, _| {
+            m.agent.handle_event(parse_agent_event(&record).unwrap());
+            if thread == "child" {
+                m.agent.handle_event(
+                    parse_agent_event(&json!({"reply":"review-parent","thread":"child",
+                    "parent":{"thread":"parent","turns":turns}}))
+                    .unwrap(),
+                );
+            }
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        win.update(gpui::Window::simulate_next_frame);
+        win.run_until_parked();
+    };
+    let read = |win: &mut gpui::VisualTestContext, at: f32| {
+        view.read_with(win, |v, _| {
+            assert!(v.scroll.active.handle.max_offset().y > px(at + 100.));
+            v.scroll.active.handle.set_offset(point(px(0.), px(-at)));
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+    };
+    let offset = |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.handle.offset().y);
+    open(win, "parent");
+    read(win, 431.);
+    win.update(|w, cx| w.focus(&view.read(cx).focus.clone(), cx));
+    open(win, "child");
+    read(win, 773.);
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    open(win, "parent");
+    assert!((offset(win) + px(431.)).abs() <= px(0.5));
+    win.update(|w, cx| assert!(view.read(cx).focus.is_focused(w)));
+    open(win, "child");
+    assert!((offset(win) + px(773.)).abs() <= px(0.5));
+    let anchor =
+        |win: &mut gpui::VisualTestContext| view.read_with(win, |v, _| v.scroll.active.position(true).unwrap().1);
+    for position in [773., 870.] {
+        read(win, position);
+        let child_place = anchor(win);
+        for width in [1100., 440.] {
+            win.simulate_resize(size(px(width), px(798.)));
+            win.run_until_parked();
+            win.update(gpui::Window::simulate_next_frame);
+            win.run_until_parked();
+            let after = anchor(win);
+            assert_eq!(after.turn, child_place.turn);
+            let fraction = |p: agent::ReadingPlace| p.distance as f32 / p.height as f32;
+            if child_place.distance > 0 {
+                assert_eq!(after.distance, child_place.distance);
+            } else {
+                assert!(
+                    (fraction(after) - fraction(child_place)).abs() < 0.01,
+                    "{width} {after:?} {child_place:?}"
+                );
+            }
+            if width > 760. {
+                view.read_with(win, |v, _| {
+                    let (thread, parent) = v.scroll.beside.position(false).unwrap();
+                    assert_eq!(thread, "parent");
+                    assert_eq!(parent.turn, 2);
+                    assert!(!parent.at_bottom);
+                });
+            }
+            win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        }
+    }
+    let saved = anchor(win);
+    win.update(|w, cx| view.update(cx, |v, cx| v.put_away(w, cx)));
+    let surface_model = model.clone();
+    let (popped, popup) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 1600., true, cx));
+    popup.update(|w, cx| popped.update(cx, |v, cx| v.dispatch_intent(agent::AgentIntent::DrawerOpened, w, cx)));
+    popup.run_until_parked();
+    popup.update(gpui::Window::simulate_next_frame);
+    popup.run_until_parked();
+    popped.read_with(popup, |v, _| {
+        let (thread, place) = v.scroll.active.position(true).unwrap();
+        assert_eq!(thread, "child");
+        assert_eq!(place.turn, saved.turn);
+        assert!(!place.at_bottom);
+    });
+    popup.update(|w, cx| assert!(popped.read(cx).input.focus_handle(cx).is_focused(w)));
+}
