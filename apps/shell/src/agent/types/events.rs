@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+use crowbar_protocol::lever::{TaskParent, TaskSummary};
 use serde::Serialize;
 use std::collections::BTreeMap;
 
@@ -33,6 +34,8 @@ pub(crate) struct StatusInfo {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct ResumedThread {
+    pub(crate) parent: Option<Box<TaskParent>>,
+    pub(crate) earlier_tasks: Vec<TaskSummary>,
     pub(crate) thread: String,
     pub(crate) title: String,
     pub(crate) cwd: String,
@@ -146,6 +149,10 @@ pub(crate) enum AgentEvent {
         thread: String,
         turn: u64,
         request: ShareRequest,
+    },
+    Task {
+        thread: String,
+        task: TaskSummary,
     },
     Subagent {
         thread: String,

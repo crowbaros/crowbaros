@@ -5,14 +5,14 @@ use crate::connection::{Connection, Happening, Typing, plain};
 use crate::ended::Ended;
 use crate::onboarding;
 use crate::render::{
-    Answer, Subagents, answers_of, message_line, refused, show_act, show_move, show_note, show_pending_move,
-    show_queued, show_request, show_subagent, show_subagent_act, show_subagent_answer, write_answer,
+    Answer, ThreadActivity, answers_of, message_line, refused, show_act, show_move, show_note, show_pending_move,
+    show_queued, show_request, show_subagent, show_subagent_act, show_subagent_answer, task_origin, write_answer,
 };
 use crowbar_protocol::lever::{
     ClientRequest, ErrorCode, Event, PendingMoveWire, QueuedState, Reply, RequestQuestion, RequestState, RequestWire,
     ServerMessage, SubagentState, ThreadMoveWire, TurnOrigin, TurnState, TurnWire,
 };
-use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::collections::{BTreeMap, HashSet, VecDeque};
 use std::io::{Error, ErrorKind, IsTerminal, Result, Write, stderr};
 
 enum Asking {
@@ -140,7 +140,7 @@ fn turn(
     model: Option<&str>,
     mode: Option<&str>,
     message: &str,
-    subagents: &mut Subagents,
+    activity: &mut ThreadActivity,
 ) -> Result<TurnOutcome> {
     let req = build_send_request(
         thread.as_deref(),
@@ -196,7 +196,7 @@ fn turn(
                     typing: Typing::Waits,
                     waiting: Vec::new(),
                 },
-                subagents,
+                activity,
                 &mut last,
             );
             return ended.map(|ended| TurnOutcome {
@@ -222,7 +222,7 @@ fn turn(
             typing: Typing::Waits,
             waiting: Vec::new(),
         },
-        subagents,
+        activity,
         &mut last,
     );
     *thread = Some(begun);
@@ -318,6 +318,7 @@ fn event_thread(event: &Event) -> Option<&str> {
         | Event::Act { thread, .. }
         | Event::Note { thread, .. }
         | Event::Request { thread, .. }
+        | Event::Task { thread, .. }
         | Event::Subagent { thread, .. }
         | Event::SubagentText { thread, .. }
         | Event::SubagentAct { thread, .. }
@@ -350,7 +351,7 @@ fn watch(
     lever: &mut Connection,
     thread: &str,
     start: WatchStart,
-    subagents: &mut Subagents,
+    activity: &mut ThreadActivity,
     last: &mut Ended,
 ) -> Result<Option<Ended>> {
     let WatchStart {
@@ -361,7 +362,7 @@ fn watch(
     } = start;
     let prompted = std::io::stdin().is_terminal();
     // When watching only requests, Ctrl-C cancels the prompted request's turn instead of aborting the whole watch.
-    let only_requests = turn.is_none() && !subagents.working_on(thread);
+    let only_requests = turn.is_none() && !activity.working_on(thread);
     let mut stopping = false;
     let mut thread_stopped = false;
     let mut asking: Option<Asking> = None;
@@ -382,7 +383,7 @@ fn watch(
         if prompted {
             queued.push_back((req_turn, request));
         } else {
-            let sub_title = subagents.title_for_request(&request);
+            let sub_title = activity.title_for_request(&request);
             show_request(&mut answer, &request, thread, false, sub_title)?;
         }
     }
@@ -391,7 +392,7 @@ fn watch(
     let own = turn;
     let mut own_end: Option<Ended> = None;
     loop {
-        if (turn.is_none() || ended.is_some()) && (!prompted || open.is_empty()) && !subagents.working_on(thread) {
+        if (turn.is_none() || ended.is_some()) && (!prompted || open.is_empty()) && !activity.working_on(thread) {
             answer.end()?;
             return Ok(Some(stopped_or(stopping, own_end.or(ended).unwrap_or(*last))));
         }
@@ -400,7 +401,7 @@ fn watch(
             && !stopping
             && let Some((req_turn, request)) = queued.pop_front()
         {
-            let sub_title = subagents.title_for_request(&request);
+            let sub_title = activity.title_for_request(&request);
             show_request(&mut answer, &request, thread, true, sub_title)?;
             let req_id = plain(&request.id).into_owned();
             let answers = answers_of(&request);
@@ -452,7 +453,7 @@ fn watch(
                         })?;
                     }
                     for (_, request) in queued.drain(..).filter(|(req_turn, _)| Some(*req_turn) != stopped) {
-                        let sub_title = subagents.title_for_request(&request);
+                        let sub_title = activity.title_for_request(&request);
                         show_request(&mut answer, &request, thread, false, sub_title)?;
                     }
                     open.clear();
@@ -577,7 +578,7 @@ fn watch(
         if event_thread(&event) != Some(thread) {
             continue;
         }
-        if subagents.handle_shared_event(&mut answer, &event)? {
+        if activity.handle_shared_event(&mut answer, &event)? {
             continue;
         }
         if let Event::Queued { queued, .. } = &event {
@@ -596,7 +597,7 @@ fn watch(
         } = event
         {
             let id = plain(&request.id).into_owned();
-            let sub_title = subagents.title_for_request(&request);
+            let sub_title = activity.title_for_request(&request);
             if request.state == RequestState::Waiting {
                 if !open.contains(&id) {
                     open.push(id);
@@ -684,14 +685,14 @@ fn watch(
             own_end.get_or_insert(end);
         }
         // Active turn stopped, so escalate to a thread-wide stop if an older turn's subagent still runs.
-        if stopping && !thread_stopped && subagents.working_on(thread) {
+        if stopping && !thread_stopped && activity.working_on(thread) {
             lever.send(&ClientRequest::Stop {
                 thread: thread.to_string(),
                 turn: None,
             })?;
             thread_stopped = true;
         }
-        if (stopping || !prompted || open.is_empty()) && !subagents.working_on(thread) {
+        if (stopping || !prompted || open.is_empty()) && !activity.working_on(thread) {
             return Ok(Some(stopped_or(stopping, own_end.unwrap_or(end))));
         }
         ended = Some(end);
@@ -702,10 +703,6 @@ fn watch(
 struct Resumed {
     /// The turn that is still working, if one is.
     working: Option<u64>,
-    /// Subagents of this thread that are still working, by Lever ID.
-    working_subagents: HashSet<String>,
-    /// Known titles of this thread's subagents, by Lever ID.
-    subagent_titles: HashMap<String, String>,
     /// The answer as far as it was written.
     answer: Answer,
     /// How its newest turn ended, if it has.
@@ -807,7 +804,7 @@ fn read_cut_texts(lever: &mut Connection, thread: &str, turn: &mut TurnWire) -> 
 
 /// Follows a thread that is already there, and shows it as it stands.
 /// Nothing when there is no such thread.
-fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
+fn resume(lever: &mut Connection, thread: &str, activity: &mut ThreadActivity) -> Result<Option<Resumed>> {
     let reply = lever.request(&ClientRequest::Resume {
         thread: thread.to_string(),
     })?;
@@ -854,17 +851,18 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
         read_cut_texts(lever, thread, turn)?;
     }
     let mut answer = Answer::new();
-    let mut working_subagents = HashSet::new();
-    let mut subagent_titles = HashMap::new();
+    if let Some(parent) = &resumed.parent {
+        eprintln!("[task] {}", task_origin(parent));
+    }
     for turn in &resumed.turns {
         for sub in &turn.subagents {
             let sid = plain(&sub.id).into_owned();
             let title = plain(&sub.title).into_owned();
             if !sid.is_empty() && !title.is_empty() {
-                subagent_titles.insert(sid.clone(), title);
+                activity.titles.insert(sid.clone(), title);
             }
             if !sid.is_empty() && sub.state == SubagentState::Working {
-                working_subagents.insert(sid);
+                activity.working.insert(sid, thread.to_string());
             }
         }
     }
@@ -876,6 +874,9 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
                 answer.write(&format!("{}\n", message_line(turn.origin.as_ref(), &turn.message)))?;
                 for act in &turn.acts {
                     show_act(&mut answer, act)?;
+                }
+                for task in &turn.tasks {
+                    activity.show_task(&mut answer, task)?;
                 }
                 for sub in &turn.subagents {
                     let sub_title = plain(&sub.title);
@@ -894,7 +895,7 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
                         let sub_title = request
                             .subagent
                             .as_deref()
-                            .and_then(|id| subagent_titles.get(plain(id).as_ref()))
+                            .and_then(|id| activity.titles.get(plain(id).as_ref()))
                             .map(String::as_str);
                         show_request(&mut answer, request, thread, false, sub_title)?;
                     }
@@ -953,8 +954,6 @@ fn resume(lever: &mut Connection, thread: &str) -> Result<Option<Resumed>> {
         .collect();
     Ok(Some(Resumed {
         working,
-        working_subagents,
-        subagent_titles,
         answer,
         last,
         waiting,
@@ -986,7 +985,7 @@ pub(crate) fn once(
         model,
         mode,
         message,
-        &mut Subagents::default(),
+        &mut ThreadActivity::default(),
     )
     .map(|outcome| outcome.ended)
 }
@@ -1015,19 +1014,13 @@ pub(crate) fn repl(
     let mut pending_model = model.map(str::to_string);
     let mut pending_mode = mode.map(str::to_string);
     let mut last = Ended::Done;
-    let mut subagents = Subagents::default();
+    let mut activity = ThreadActivity::default();
     if let Some(resumed) = resumed {
-        let Some(stood) = resume(lever, resumed)? else {
+        let Some(stood) = resume(lever, resumed, &mut activity)? else {
             return Ok(Ended::Failed);
         };
         last = stood.last;
-        subagents.titles = stood.subagent_titles;
-        subagents.working = stood
-            .working_subagents
-            .into_iter()
-            .map(|id| (id, resumed.to_string()))
-            .collect();
-        if stood.working.is_some() || !stood.waiting.is_empty() || subagents.working_on(resumed) {
+        if stood.working.is_some() || !stood.waiting.is_empty() || activity.working_on(resumed) {
             let Some(ended) = watch(
                 lever,
                 resumed,
@@ -1037,7 +1030,7 @@ pub(crate) fn repl(
                     typing: Typing::UntilItEnds,
                     waiting: stood.waiting,
                 },
-                &mut subagents,
+                &mut activity,
                 &mut last,
             )?
             else {
@@ -1066,7 +1059,12 @@ pub(crate) fn repl(
                     Err(_) => {}
                     Ok(event) => {
                         let mut answer = Answer::new();
-                        if subagents.handle_shared_event(&mut answer, &event)? {
+                        if let Event::Task { thread: parent, .. } = &event
+                            && thread.as_deref() != Some(parent.as_str())
+                        {
+                            continue;
+                        }
+                        if activity.handle_shared_event(&mut answer, &event)? {
                             continue;
                         }
                         match event {
@@ -1087,7 +1085,7 @@ pub(crate) fn repl(
                                         typing: Typing::UntilItEnds,
                                         waiting: Vec::new(),
                                     },
-                                    &mut subagents,
+                                    &mut activity,
                                     &mut last,
                                 )?;
                                 let Some(ended) = watched else {
@@ -1138,7 +1136,7 @@ pub(crate) fn repl(
                                         typing: Typing::UntilItEnds,
                                         waiting: vec![(req_turn, request)],
                                     },
-                                    &mut subagents,
+                                    &mut activity,
                                     &mut last,
                                 )?;
                                 let Some(ended) = watched else {
@@ -1150,7 +1148,7 @@ pub(crate) fn repl(
                             Event::Request {
                                 thread: tid, request, ..
                             } => {
-                                let sub_title = subagents.title_for_request(&request);
+                                let sub_title = activity.title_for_request(&request);
                                 show_request(&mut answer, &request, &tid, false, sub_title)?;
                             }
                             _ => {}
@@ -1169,7 +1167,7 @@ pub(crate) fn repl(
             pending_model.as_deref(),
             pending_mode.as_deref(),
             &line,
-            &mut subagents,
+            &mut activity,
         )?;
         last = outcome.ended;
         if outcome.accepted {
@@ -1272,6 +1270,7 @@ mod tests {
             share_requests: Vec::new(),
             notes: Vec::new(),
             subagents: Vec::new(),
+            tasks: Vec::new(),
             steered: Vec::new(),
             queued: Vec::new(),
             cut: Vec::new(),
@@ -1478,7 +1477,7 @@ mod tests {
             Some("sonnet"),
             None,
             "move now",
-            &mut Subagents::default(),
+            &mut ThreadActivity::default(),
         )
         .unwrap();
         assert_eq!(outcome.ended, Ended::Refused);
@@ -1500,7 +1499,7 @@ mod tests {
             Some("sonnet"),
             None,
             "move now",
-            &mut Subagents::default(),
+            &mut ThreadActivity::default(),
         )
         .unwrap();
         assert_eq!(outcome.ended, Ended::Failed);
@@ -1517,7 +1516,9 @@ mod tests {
                 r#"{"reply":"resumed","thread":"t-1","title":"Demo","cwd":"/tmp","instance":"opencode","session_instance":"claude-code","harness_name":"OpenCode","started":1,"updated":2,"working":false,"mode":"ask-first","model":"openai/gpt-5","pending_move":{"from_instance":"claude-code","from_harness_name":"Claude Code","from_model":"sonnet","to_instance":"opencode","to_harness_name":"OpenCode","to_model":"openai/gpt-5","mode_changed_to":"ask-first","pre_pending_mode":"accept-edits"},"moves":[{"turn":2,"from_instance":"opencode","from_harness_name":"OpenCode","from_model":"openai/gpt-5","to_instance":"claude-code","to_harness_name":"Claude Code","to_model":"sonnet"}],"turns":[{"turn":1,"message":"first","answer":"one","state":"done"},{"turn":2,"message":"second","answer":"two","state":"done"}]}"#.to_string(),
             ],
         );
-        let stood = resume(&mut lever, "t-1").unwrap().unwrap();
+        let stood = resume(&mut lever, "t-1", &mut ThreadActivity::default())
+            .unwrap()
+            .unwrap();
         assert_eq!(stood.working, None);
         assert_eq!(stood.last, Ended::Done);
         drop(lever);

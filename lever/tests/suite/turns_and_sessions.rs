@@ -790,6 +790,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "subagent",
                 "subagent-act",
                 "subagent-text",
+                "task",
                 "text",
                 "thread-updated",
                 "wait"
@@ -1241,6 +1242,13 @@ fn lever_speaks_every_message_documented_in_readme() {
             }
         }
     }
+
+    let mut parent = handshake(&lever.person);
+    seed_task_history(&lever);
+    assert_eq!(resume(&mut parent, "parent")["reply"], "resumed");
+    let removed = ask_lever(&mut handshake(&lever.person), json!({"op":"delete","thread":"child"}));
+    assert_eq!(removed["reply"], "deleted");
+    record(read_frame(&mut parent).unwrap(), &mut seen_replies, &mut seen_events);
 
     let seen_reply_names: BTreeSet<String> = seen_replies.keys().cloned().collect();
     let seen_event_names: BTreeSet<String> = seen_events.keys().cloned().collect();
@@ -2866,4 +2874,99 @@ fn a_thread_whose_own_session_was_not_saved_once_loads_it_again() {
 
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
+}
+
+fn seed_task_history(lever: &RunningLever) {
+    let mut db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    let tx = db.transaction().unwrap();
+    tx.execute_batch(
+        "INSERT INTO threads (id,title,cwd,created_at,updated_at) VALUES
+           ('parent','Plan','/tmp',1,22), ('child','Review','/tmp',2,3), ('busy','Another','/tmp',3,4);
+         INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at) VALUES
+           ('child',1,'Private brief','Private answer','done',2,3),
+           ('busy',1,'Private request','','working',3,NULL);",
+    )
+    .unwrap();
+    for turn in 1..=22 {
+        tx.execute(
+            "INSERT INTO turns (thread_id,turn_number,message,answer,state,created_at,ended_at)
+             VALUES ('parent',?1,'Question',?2,'done',?1,?1)",
+            rusqlite::params![turn, "a".repeat(60 * 1024)],
+        )
+        .unwrap();
+    }
+    tx.execute_batch(
+        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at) VALUES
+           ('active','parent',1,'a','hash',1), ('past','parent',2,'b','hash',2), ('new','parent',22,'c','hash',22);
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn) VALUES
+           ('live','active',0,'one','test','/tmp','read-only','working',3,NULL,'busy',1),
+           ('sibling','active',1,'two','test','/tmp','read-only','refused',4,4,NULL,NULL),
+           ('old','past',0,'one','test','/tmp','read-only','refused',4,4,NULL,NULL),
+           ('check','new',0,'one','test','/tmp','read-only','done',2,3,'child',1);",
+    ).unwrap();
+    tx.commit().unwrap();
+}
+
+#[test]
+fn task_links_survive_paging_and_reconnect_without_copying_child_text() {
+    let dir = TempDir::new();
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    seed_task_history(&lever);
+    let mut parent = handshake(&lever.surface);
+    let newest = resume(&mut parent, "parent");
+    assert_eq!(newest["more"], true);
+    let recent = newest["turns"].as_array().unwrap().last().unwrap();
+    assert_eq!(recent["tasks"][0]["id"], "check");
+    assert_eq!(recent["tasks"][0]["child"], json!({"thread":"child","turn":1}));
+    let earlier = newest["earlier_tasks"].as_array().unwrap();
+    assert_eq!(earlier.len(), 2);
+    assert_eq!(earlier[0]["id"], "live");
+    assert_eq!(earlier[1]["id"], "sibling");
+    assert!(!newest.to_string().contains("Private"));
+    let older = ask_lever(
+        &mut parent,
+        json!({
+            "op":"read-turns", "thread":"parent", "before":newest["turns"][0]["turn"]
+        }),
+    );
+    assert_eq!(older["turns"][0]["tasks"], newest["earlier_tasks"]);
+    assert_eq!(older["turns"][1]["tasks"][0]["id"], "old");
+    assert!(!older.to_string().contains("Private"));
+
+    let origin = json!({"thread":"parent","turn":22,"group":"new","task":"check"});
+    let mut child = handshake(&lever.person);
+    assert_eq!(resume(&mut child, "child")["parent"], origin);
+    let mut watcher = handshake(&lever.surface);
+    let list = ask_lever(&mut watcher, json!({"op":"list","watch":true}));
+    let listed = list["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["thread"] == "child")
+        .unwrap();
+    assert_eq!(listed["parent"], origin);
+    assert!(!list.to_string().contains("Private"));
+    assert!(!list.to_string().contains("tasks"));
+
+    let reply = ask_lever(&mut child, json!({"op":"delete","thread":"child"}));
+    assert_eq!(reply["reply"], "deleted", "{reply}");
+    let event = read_sequenced_up_to(&mut parent, DEFAULT_MAX_FRAME).unwrap();
+    assert_eq!(event["event"], "task");
+    assert_eq!(event["thread"], "parent");
+    assert_eq!(event["task"]["id"], "check");
+    assert!(event["task"].get("child").is_none());
+    assert!(event["seq"].as_u64().unwrap() > newest["seq"].as_u64().unwrap());
+    assert!(!event.to_string().contains("Private"));
+    let update = read_frame(&mut watcher).unwrap();
+    assert_eq!(update["event"], "threads");
+    assert!(!update.to_string().contains("Private"));
+    assert!(!update.to_string().contains("tasks"));
+    drop(parent);
+    let fresh = resume(&mut handshake(&lever.person), "parent");
+    assert_eq!(fresh["earlier_tasks"], newest["earlier_tasks"]);
+    assert_eq!(
+        fresh["turns"].as_array().unwrap().last().unwrap()["tasks"],
+        json!([event["task"]])
+    );
+    lever.kill_and_wait();
 }

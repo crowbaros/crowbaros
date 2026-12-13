@@ -43,6 +43,29 @@ pub struct TaskSummary {
     pub error: Option<String>,
 }
 
+impl TaskSummary {
+    pub fn active_groups(tasks: &[Self]) -> impl Iterator<Item = &Self> {
+        tasks
+            .chunk_by(|a, b| a.group == b.group)
+            .filter(|group| group.iter().any(|task| task.state.is_active()))
+            .flatten()
+    }
+
+    pub fn supersedes(&self, previous: &Self) -> bool {
+        self.id == previous.id
+            && self.group == previous.group
+            && self.turn == previous.turn
+            && self.position == previous.position
+            && self != previous
+            && (self.child.is_none() || self.child == previous.child)
+            && if previous.state.is_active() {
+                !(previous.state == TaskState::Working && self.state == TaskState::Starting)
+            } else {
+                self.state == previous.state && previous.child.is_some() && self.child.is_none()
+            }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskHistory {
     pub thread: String,
@@ -56,6 +79,8 @@ pub struct TaskHistory {
 /// One thread summary entry in a `list` reply or `threads` event.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ThreadSummary {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Box<TaskParent>>,
     #[serde(default)]
     pub archived: bool,
     pub thread: String,
@@ -475,6 +500,12 @@ pub struct TurnWire {
         skip_serializing_if = "Vec::is_empty",
         deserialize_with = "deserialize_lenient_vec"
     )]
+    pub tasks: Vec<TaskSummary>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
     pub steered: Vec<SteerWire>,
     #[serde(
         default,
@@ -680,6 +711,14 @@ pub struct PendingMoveWire {
 /// Full payload of a `resumed` reply.
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResumedWire {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent: Option<Box<TaskParent>>,
+    #[serde(
+        default,
+        skip_serializing_if = "Vec::is_empty",
+        deserialize_with = "deserialize_lenient_vec"
+    )]
+    pub earlier_tasks: Vec<TaskSummary>,
     pub thread: String,
     #[serde(default)]
     pub title: String,

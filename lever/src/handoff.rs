@@ -842,6 +842,7 @@ mod tests {
 
     fn sample_turn(turn: u64, message: &str, answer: &str) -> TurnRecord {
         TurnRecord {
+            tasks: Vec::new(),
             turn,
             message: message.to_string(),
             context: None,
@@ -867,6 +868,7 @@ mod tests {
 
     fn sample_record(turns: Vec<TurnRecord>) -> ThreadRecord {
         ThreadRecord {
+            parent: None,
             id: "t-test".to_string(),
             title: "Test".to_string(),
             cwd: "/home/person/Projects/demo".to_string(),

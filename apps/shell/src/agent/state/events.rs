@@ -70,6 +70,7 @@ impl AgentState {
                     .iter()
                     .find(|t| Some(t.thread.as_str()) == self.thread.as_deref())
                 {
+                    self.thread_instance.parent = selected.parent.clone();
                     self.title = (!selected.title.is_empty()).then(|| selected.title.clone());
                     if !selected.cwd.is_empty() {
                         self.cwd = Some(selected.cwd.clone());
@@ -315,6 +316,7 @@ impl AgentState {
                         requests: Vec::new(),
                         share_requests: Vec::new(),
                         subagents: Vec::new(),
+                        tasks: Vec::new(),
                         mode: self.mode.clone(),
                         answer: String::new(),
                         state: TurnState::Working,
@@ -467,6 +469,34 @@ impl AgentState {
                     *existing = request;
                 } else {
                     existing_turn.share_requests.push(request);
+                }
+                true
+            }
+            AgentEvent::Task { thread, task } => {
+                if self.thread.as_deref() != Some(thread.as_str()) {
+                    return false;
+                }
+                let tasks = if self.turns.first().is_some_and(|first| task.turn < first.turn) {
+                    &mut self.thread_instance.earlier_tasks
+                } else if let Some(turn) = self.turns.iter_mut().find(|turn| turn.turn == task.turn) {
+                    &mut turn.tasks
+                } else {
+                    return false;
+                };
+                if let Some(existing) = tasks.iter_mut().find(|old| old.id == task.id) {
+                    if !task.supersedes(existing) {
+                        return false;
+                    }
+                    *existing = task;
+                } else if let Some(start) = tasks.iter().position(|old| old.group == task.group) {
+                    let offset = tasks[start..]
+                        .iter()
+                        .take_while(|old| old.group == task.group && old.position < task.position)
+                        .count();
+                    tasks.insert(start + offset, task);
+                } else {
+                    let after = tasks.partition_point(|old| old.turn <= task.turn);
+                    tasks.insert(after, task);
                 }
                 true
             }

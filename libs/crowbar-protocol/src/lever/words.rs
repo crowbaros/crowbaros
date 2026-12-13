@@ -256,3 +256,9 @@ wire_word! {
         Refused => "refused",
     }
 }
+
+impl TaskState {
+    pub fn is_active(&self) -> bool {
+        matches!(self, Self::Starting | Self::Working)
+    }
+}

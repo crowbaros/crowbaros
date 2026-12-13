@@ -1614,6 +1614,20 @@ in the child's turn. Reading that thread's tasks gives the link back in
 `parent`, with the parent `thread`, `turn`, `group` and `task`. Ordinary
 threads have no `parent`. There is no command to give a task yet.
 
+A child's `list` entry and `resumed` reply carry the same `parent` link.
+A list watch carries only thread metadata. It never subscribes to the
+child's messages. On the parent, each turn in `resumed` and `turns` carries
+its `tasks` in group and position order. If a group on an older page still
+has work in progress, `resumed` includes the whole group in `earlier_tasks`.
+Opening that page gives the same rows on their turn. Empty lists are omitted.
+
+A `task` event on the parent carries one complete summary. Match it by
+task ID. Here the child has been deleted, so the link is absent.
+
+```json
+{"event":"task","thread":"t-01a2b3c4d5e6","task":{"id":"task-a","group":"group-a","turn":1,"position":0,"state":"done","instance":"work","model":"work/one","effort":"high","started":1796450000,"ended":1796450010}}
+```
+
 #### `review-targets`
 
 Run `crowbar-agent reviewers THREAD [--harness ID]` to check a thread's

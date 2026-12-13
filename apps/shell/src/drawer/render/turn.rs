@@ -5,6 +5,7 @@ use super::markdown_view::{
     said_blocks,
 };
 use super::*;
+use crowbar_protocol::lever::{TaskState, TaskSummary};
 
 /// The fill of what the person said.
 /// The amber YOLO mode and a root allowance show in: the theme's warning
@@ -347,7 +348,152 @@ pub(super) struct TurnView<'a> {
     pub(super) sel: &'a SelectionRenderCtx<'a>,
 }
 
+pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'static str {
+    match task.state {
+        TaskState::Refused => "Refused",
+        _ if task.child.is_none() => "Child unavailable",
+        TaskState::Starting | TaskState::Working if !online => "Offline",
+        TaskState::Starting | TaskState::Working if waiting => "Waiting for you",
+        TaskState::Starting => "Starting",
+        TaskState::Working => "Working",
+        TaskState::Done => "Done",
+        TaskState::Failed => "Failed",
+        TaskState::Interrupted => "Interrupted",
+        TaskState::Stopped => "Stopped",
+        TaskState::Other(_) => "Unknown",
+    }
+}
+
 impl AgentSurface {
+    pub(super) fn task_link(
+        &self,
+        id: String,
+        thread: &str,
+        state: &agent::AgentState,
+        body: Div,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let enabled = state.connected() && !state.is_busy();
+        let target = ThreadAction::Open(thread.to_owned());
+        let click = target.clone();
+        div()
+            .id(SharedString::from(id.clone()))
+            .role(Role::Button)
+            .relative()
+            .w_full()
+            .tab_index(0)
+            .border_1()
+            .border_color(rgb(style::hairline(p)))
+            .rounded(px(style::RADIUS_M))
+            .focus(move |s| s.border_color(rgb(p.focus)))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pr(px(12.))
+            .when(enabled, |row| {
+                row.cursor_pointer().hover(move |s| s.bg(rgb(style::hover_fill(p))))
+            })
+            .child(body.flex_1().min_w_0())
+            .when(enabled, |row| row.child(icon("chevron-right", p.muted, 14.)))
+            .child(tracked(&self.frame, id, true))
+            .on_click(cx.listener(move |this, _, w, cx| {
+                if enabled {
+                    this.action(click.clone(), w, cx);
+                }
+            }))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                if enabled {
+                    this.action(target.clone(), w, cx);
+                }
+            }))
+    }
+
+    pub(super) fn task_row(
+        &self,
+        state: &agent::AgentState,
+        task: &TaskSummary,
+        view: &TurnView<'_>,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let p = view.palette;
+        let instance = state
+            .instances()
+            .iter()
+            .find(|i| i.config.id == task.instance)
+            .map_or(task.instance.as_str(), |i| i.config.name.as_str());
+        let model = state.model_label_for(Some(&task.instance), &task.model);
+        let mut title = format!("{instance} · {model}");
+        if let Some(effort) = &task.effort {
+            title.push_str(" · ");
+            title.push_str(effort);
+        }
+        let child = task
+            .child
+            .as_ref()
+            .and_then(|link| state.threads().iter().find(|t| t.thread == link.thread));
+        let waiting = child.is_some_and(|t| t.waiting);
+        let status = task_status(task, waiting, state.connected());
+        let tone = match &task.state {
+            TaskState::Refused | TaskState::Failed | TaskState::Interrupted => p.danger(),
+            _ if !state.connected() || task.child.is_none() => p.muted,
+            _ if task.state.is_active() && waiting => p.warning(),
+            _ if task.state.is_active() => p.focus,
+            _ => p.muted,
+        };
+        let duration = agent::format_elapsed(task.ended.unwrap_or(view.now).saturating_sub(task.started).max(0));
+        let detail = task.error.as_deref().filter(|error| !error.is_empty()).map_or_else(
+            || format!("Task · Turn {} · {duration}", task.turn),
+            |error| format!("Task · Turn {} · {error}", task.turn),
+        );
+        let body = div()
+            .flex()
+            .flex_col()
+            .pl(px(12.))
+            .py(px(8.))
+            .gap(px(4.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .text_ellipsis()
+                            .text_size(px(style::UI))
+                            .font_weight(FontWeight::MEDIUM)
+                            .child(title),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_size(px(style::SMALL))
+                            .text_color(rgb(tone))
+                            .child(status),
+                    ),
+            )
+            .child(
+                div()
+                    .text_ellipsis()
+                    .text_size(px(style::META))
+                    .text_color(rgb(p.muted))
+                    .child(detail),
+            );
+        if let Some(link) = &task.child {
+            self.task_link(format!("task:{}", task.id), &link.thread, state, body, p, cx)
+                .into_any_element()
+        } else {
+            body.pr(px(12.))
+                .border_1()
+                .border_color(rgb(style::hairline(p)))
+                .rounded(px(style::RADIUS_M))
+                .into_any_element()
+        }
+    }
+
     pub(super) fn act_row(
         &self,
         controller: &AgentRenderSnapshot,
@@ -1174,6 +1320,9 @@ impl AgentSurface {
         }
         if !turn.subagents.is_empty() {
             turn_col = turn_col.child(self.subagents_group(controller, turn, view, cx));
+        }
+        for task in &turn.tasks {
+            turn_col = turn_col.child(self.task_row(&controller.state, task, view, cx));
         }
         // Active requests dock above the composer; only unattached finished ones render inline here.
         let is_active_req = |req: &agent::Request| {

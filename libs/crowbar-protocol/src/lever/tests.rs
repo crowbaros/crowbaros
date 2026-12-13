@@ -1823,6 +1823,8 @@ fn thread_moved_event_and_resumed_moves_roundtrip_and_keep_old_json_compatible()
         panic!("expected thread-moved event");
     };
     let resumed_with_moves = ResumedWire {
+        parent: None,
+        earlier_tasks: Vec::new(),
         thread: "t-1".into(),
         title: "Moved thread".into(),
         cwd: "/home/alice/work".into(),
@@ -1918,4 +1920,32 @@ fn each_text_a_cut_names_is_found_and_none_it_does_not() {
         .unwrap()
         .push_str(" more");
     assert_eq!(turn.subagents[0].messages[1].text, "s more");
+}
+
+#[test]
+fn old_thread_records_need_no_task_fields_and_task_events_share_the_turn_summary() {
+    let old: ResumedWire = serde_json::from_value(json!({
+        "thread":"parent","turns":[{"turn":3,"message":"Look"}]
+    }))
+    .unwrap();
+    assert!(old.parent.is_none() && old.earlier_tasks.is_empty() && old.turns[0].tasks.is_empty());
+    let plain = serde_json::to_value(old).unwrap();
+    assert!(plain.get("parent").is_none() && plain.get("earlier_tasks").is_none());
+    assert!(plain["turns"][0].get("tasks").is_none());
+    let listed: ThreadSummary = serde_json::from_value(json!({"thread":"parent"})).unwrap();
+    assert!(listed.parent.is_none());
+    assert!(serde_json::to_value(listed).unwrap().get("parent").is_none());
+
+    let summary = json!({
+        "id":"check","group":"review","turn":3,"position":0,"state":"working",
+        "instance":"work","model":"example","started":1,"child":{"thread":"child","turn":1}
+    });
+    let event = json!({"event":"task","thread":"parent","task":summary});
+    let ServerMessage::Event(Event::Task { thread, task }) = ServerMessage::try_from_value(&event).unwrap() else {
+        panic!("missing task event");
+    };
+    let turn: TurnWire = serde_json::from_value(json!({"turn":3,"message":"Look","tasks":[summary]})).unwrap();
+    assert_eq!(thread, "parent");
+    assert_eq!(turn.tasks, vec![task]);
+    assert_eq!(serde_json::to_value(&turn.tasks[0]).unwrap(), summary);
 }

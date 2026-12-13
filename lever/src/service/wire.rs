@@ -377,6 +377,7 @@ pub(super) fn commands_wire(commands: &[HarnessCommand]) -> Vec<CommandInfo> {
 
 pub(super) fn thread_summary_wire(t: &ThreadSummary, harness_name: Option<String>) -> wire::ThreadSummary {
     wire::ThreadSummary {
+        parent: t.parent.clone().map(Box::new),
         archived: t.archived,
         thread: t.id.clone(),
         title: t.title.clone(),
@@ -404,7 +405,17 @@ pub(super) fn resumed_reply(
     pending_move: Option<PendingMoveWire>,
     part: RecordPart,
 ) -> ReplyFrame {
+    let first = part.turns.first().map_or(0, |turn| turn.turn);
+    let earlier_tasks = r
+        .turns
+        .iter()
+        .take_while(|turn| turn.turn < first)
+        .flat_map(|turn| wire::TaskSummary::active_groups(&turn.tasks))
+        .cloned()
+        .collect();
     wire::Reply::Resumed(ResumedWire {
+        parent: r.parent.clone().map(Box::new),
+        earlier_tasks,
         thread: r.id.clone(),
         title: r.title.clone(),
         cwd: r.cwd.clone(),
@@ -458,6 +469,7 @@ pub(super) fn turn_wire(t: &TurnRecord) -> TurnWire {
         share_requests: t.share_requests.clone(),
         notes: t.notes.iter().map(note_wire).collect(),
         subagents: t.subagents.iter().map(subagent_wire).collect(),
+        tasks: t.tasks.clone(),
         steered: t.steered.iter().map(steer_wire).collect(),
         queued: t.queued.iter().map(queued_wire).collect(),
         cut: Vec::new(),

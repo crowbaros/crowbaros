@@ -1003,6 +1003,7 @@ mod tests {
 
     fn turn(number: u64, message: &str, answer: &str) -> TurnRecord {
         TurnRecord {
+            tasks: Vec::new(),
             turn: number,
             message: message.into(),
             context: None,
@@ -1028,6 +1029,7 @@ mod tests {
 
     fn record(title: &str, turns: Vec<TurnRecord>) -> ThreadRecord {
         ThreadRecord {
+            parent: None,
             id: "t-1".into(),
             title: title.into(),
             cwd: "/home/crowbar".into(),

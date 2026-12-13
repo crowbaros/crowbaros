@@ -527,6 +527,7 @@ mod tests {
 
     fn thread(title: &str, cwd: &str) -> ThreadSummary {
         ThreadSummary {
+            parent: None,
             archived: false,
             thread: "t-1".into(),
             title: title.into(),

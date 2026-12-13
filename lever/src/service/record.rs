@@ -643,14 +643,21 @@ impl<'a> Recorder<'a> {
 
     /// Deletes a thread's record, and forgets what the turns kept of the
     /// thread between its turns.
-    pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<(), String> {
+    pub(super) fn thread_deleted(&mut self, thread_id: &str) -> Result<Option<Broadcast>, String> {
+        let assignment = self.store.task_for_child(thread_id)?;
         self.store.delete_thread(thread_id, unix_now())?;
         self.turns.forget_subagent_thread(thread_id);
         self.turns.lift_held_stop(thread_id);
         self.turns.drain_done(thread_id);
         self.turns.take_session_reset(thread_id);
         self.turns.purge_desktop_context(thread_id);
-        Ok(())
+        Ok(assignment.map(|(thread, mut task)| {
+            task.child = None;
+            Broadcast {
+                thread_id: thread.clone(),
+                message: WireEvent::Task { thread, task }.into(),
+            }
+        }))
     }
 
     /// Takes a piece of a turn's answer as the harness sends it. What of it

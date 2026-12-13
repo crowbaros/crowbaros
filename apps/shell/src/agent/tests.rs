@@ -146,6 +146,7 @@ fn parses_every_lever_surface_message() {
         })),
         Some(AgentEvent::Threads {
             threads: vec![ThreadSummary {
+                parent: None,
                 archived: false,
                 thread: "t-123".into(),
                 title: "Check disk".into(),
@@ -655,6 +656,8 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     state.set_model_for_test(Some("stub/stub-1".into()));
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            parent: None,
+            earlier_tasks: Vec::new(),
             effort: None,
             thread: "t-2".into(),
             title: "Fresh".into(),
@@ -674,6 +677,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
     assert_eq!(state.model(), None);
     state.set_thread_for_test(Some("t-1".into()));
     state.push_turn_for_test(Turn {
+        tasks: Vec::new(),
         started: None,
         ended: None,
         from_harness: false,
@@ -696,6 +700,7 @@ fn rapid_send_guard_stopped_interrupted_failed_and_no_thread_recovery() {
         state: TurnState::Done,
     });
     state.push_turn_for_test(Turn {
+        tasks: Vec::new(),
         started: None,
         ended: None,
         from_harness: false,
@@ -1681,6 +1686,8 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
             resumed: Some(Box::new(ResumedThread {
+                parent: None,
+                earlier_tasks: Vec::new(),
                 effort: None,
                 thread: "t-bg".into(),
                 title: "bg".into(),
@@ -1694,6 +1701,7 @@ fn turn_finishing_during_disconnect_lights_done_on_reconnect() {
                 pending_move: None,
                 moves: Vec::new(),
                 turns: vec![Turn {
+                    tasks: Vec::new(),
                     started: None,
                     ended: None,
                     from_harness: false,
@@ -1867,6 +1875,8 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
             resumed: Some(Box::new(ResumedThread {
+                parent: None,
+                earlier_tasks: Vec::new(),
                 effort: None,
                 thread: "t-1".into(),
                 title: "slow".into(),
@@ -1880,6 +1890,7 @@ fn preserved_thread_reconnect_unwedges_working_turn_and_keeps_done_memory() {
                 pending_move: None,
                 moves: Vec::new(),
                 turns: vec![Turn {
+                    tasks: Vec::new(),
                     started: None,
                     ended: None,
                     from_harness: false,
@@ -2401,6 +2412,8 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
         AgentEvent::Connected {
             status: sample_status(vec!["OpenCode"]),
             resumed: Some(Box::new(ResumedThread {
+                parent: None,
+                earlier_tasks: Vec::new(),
                 effort: None,
                 thread: "t-1".into(),
                 title: "Waits".into(),
@@ -2414,6 +2427,7 @@ fn a_request_comes_back_with_its_thread_after_a_restart() {
                 pending_move: None,
                 moves: Vec::new(),
                 turns: vec![Turn {
+                    tasks: Vec::new(),
                     started: None,
                     ended: None,
                     from_harness: false,
@@ -2685,6 +2699,8 @@ fn a_thread_keeps_its_mode_and_the_drawer_picks_one() {
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            parent: None,
+            earlier_tasks: Vec::new(),
             effort: None,
             thread: "t-2".into(),
             title: String::new(),
@@ -2980,6 +2996,7 @@ fn a_fresh_shell_restores_the_thread_that_waits_for_the_person() {
 }
 fn summary(id: &str, cwd: &str, working: bool) -> ThreadSummary {
     ThreadSummary {
+        parent: None,
         archived: false,
         thread: id.into(),
         title: id.into(),
@@ -3566,6 +3583,7 @@ fn how_long_a_turn_worked_reads_as_seconds_minutes_and_hours() {
         ]
     );
     let mut turn = Turn {
+        tasks: Vec::new(),
         turn: 1,
         message: String::new(),
         context: None,
@@ -4113,6 +4131,8 @@ fn lever_status_supplies_new_thread_defaults_last_pick_and_active_harness_name()
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            parent: None,
+            earlier_tasks: Vec::new(),
             thread: "t-1".into(),
             title: "Test".into(),
             cwd: "/tmp".into(),
@@ -4195,6 +4215,8 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
         AgentEvent::Connected {
             status: st,
             resumed: Some(Box::new(ResumedThread {
+                parent: None,
+                earlier_tasks: Vec::new(),
                 thread: "t-a".into(),
                 title: "Thread A".into(),
                 cwd: "/tmp".into(),
@@ -4271,6 +4293,8 @@ fn drawer_scopes_catalog_updates_to_active_instance_and_clears_stale_pick_on_swi
     let epoch_before = state.catalog_epoch();
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            parent: None,
+            earlier_tasks: Vec::new(),
             thread: "t-b".into(),
             title: "Thread B".into(),
             cwd: "/tmp".into(),
@@ -4309,6 +4333,7 @@ fn threads_snapshot_keeps_optimistic_model_and_status_or_error_bumps_catalog_epo
     state.apply(
         AgentEvent::Threads {
             threads: vec![ThreadSummary {
+                parent: None,
                 thread: "t-new".into(),
                 title: "Hello".into(),
                 cwd: "/home/person".into(),
@@ -4551,6 +4576,8 @@ fn queued_recovery_keeps_the_new_composer_selected() {
     assert!(state.select_thread(None));
     assert!(!state.apply(
         AgentEvent::Recovered(ResumedThread {
+            parent: None,
+            earlier_tasks: Vec::new(),
             thread: "old".into(),
             title: "Old".into(),
             cwd: "/tmp".into(),
@@ -6260,6 +6287,8 @@ fn thread_updated_and_thread_moved_update_active_state_summary_rows_and_moves_id
     state.push_thread_for_test(summary("t-1", "/tmp", false));
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            parent: None,
+            earlier_tasks: Vec::new(),
             thread: "t-1".into(),
             title: "Alpha".into(),
             cwd: "/tmp".into(),
@@ -6389,6 +6418,8 @@ fn pick_instance_model_does_not_optimistically_mutate_existing_thread_and_isolat
     );
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            parent: None,
+            earlier_tasks: Vec::new(),
             thread: "t-1".into(),
             title: "Move".into(),
             cwd: "/tmp".into(),
@@ -6732,6 +6763,8 @@ fn move_tightens_mode_uses_current_mode_after_explicit_mode_change_on_pending_mo
 
     state.apply(
         AgentEvent::Resumed(ResumedThread {
+            parent: None,
+            earlier_tasks: Vec::new(),
             thread: "t-1".into(),
             title: "Mode check".into(),
             cwd: "/tmp".into(),
@@ -7116,4 +7149,90 @@ fn the_drawer_uses_only_the_current_instances_access_and_its_own_explicit_pick()
     assert_eq!(state.shown_mode().as_deref(), Some("unrestricted"));
     state.pick_instance_model("work", "model");
     assert_eq!(state.shown_mode().as_deref(), Some("workspace-write"));
+}
+
+#[test]
+fn task_rows_replay_once_on_their_own_turn_and_follow_the_record_on_reconnect() {
+    use serde_json::json;
+    let mut state = connected_state(true);
+    let task = |id: &str, turn: u64, position: u64, status: &str| {
+        json!({
+            "id":id,"group":format!("group-{turn}"),"turn":turn,"position":position,"state":status,
+            "instance":"work","model":"example","started":1,"child":{"thread":format!("child-{id}"),"turn":1}
+        })
+    };
+    let resume = |current, earlier| {
+        parse_agent_event(&json!({
+            "reply":"resumed","thread":"parent","earlier_tasks":earlier,
+            "turns":[{"turn":9,"message":"Review","tasks":current,"subagents":[{"subagent":"native","title":"Look","state":"done"}]}]
+        })).unwrap()
+    };
+    let event = |thread: &str, task: &serde_json::Value| {
+        parse_agent_event(&json!({
+            "event":"task","thread":thread,"task":task
+        }))
+        .unwrap()
+    };
+
+    state.apply(resume(json!([]), json!([])), true);
+    assert!(!state.elapsed_time_running());
+    state.apply(event("parent", &task("late", 5, 0, "working")), true);
+    assert!(!state.working());
+    assert!(state.elapsed_time_running());
+    state.apply(event("parent", &task("early", 3, 0, "working")), true);
+    assert_eq!(state.earlier_tasks().map(|t| t.turn).collect::<Vec<_>>(), [3, 5]);
+    state.apply(event("parent", &task("late", 5, 0, "done")), true);
+    state.apply(event("parent", &task("early", 3, 0, "done")), true);
+    assert!(!state.elapsed_time_running());
+    let starting = task("check", 9, 1, "starting");
+    let live = task("check", 9, 1, "working");
+    let old = task("earlier", 1, 0, "working");
+    let prior = task("sibling", 1, 1, "done");
+    state.apply(resume(json!([starting]), json!([old, prior])), true);
+    assert_eq!(state.earlier_tasks().count(), 2);
+    assert!(!state.apply(event("other", &live), true));
+    assert!(state.apply(event("parent", &live), true));
+    assert!(!state.apply(event("parent", &live), true));
+    assert!(!state.apply(event("parent", &starting), true));
+    let first = task("first", 9, 0, "working");
+    state.apply(event("parent", &first), true);
+    let mut done = task("check", 9, 1, "done");
+    done["ended"] = json!(4);
+    assert!(state.apply(event("parent", &done), true));
+    assert!(!state.apply(event("parent", &live), true));
+    let mut deleted = done.clone();
+    deleted.as_object_mut().unwrap().remove("child");
+    assert!(state.apply(event("parent", &deleted), true));
+    assert!(!state.apply(event("parent", &done), true));
+    let rows = &state.turns()[0].tasks;
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].id, "first");
+    assert_eq!(rows[1].id, "check");
+    assert_eq!(rows[1].child, None);
+    assert_eq!(state.turns()[0].subagents.len(), 1);
+    assert!(state.apply(event("parent", &task("earlier", 1, 0, "stopped")), true));
+    assert_eq!(state.earlier_tasks().count(), 0);
+    assert!(state.elapsed_time_running());
+    let before = state.turns().to_vec();
+    let AgentEvent::Resumed(record) = resume(json!([first, deleted]), json!([])) else {
+        unreachable!()
+    };
+    state.apply(AgentEvent::Recovered(record), true);
+    assert_eq!(state.turns(), before);
+
+    let child = parse_agent_event(&json!({
+        "reply":"resumed","thread":"child-first",
+        "parent":{"thread":"parent","turn":9,"group":"group-9","task":"first"},
+        "turns":[{"turn":1,"message":"Independent review"}]
+    }))
+    .unwrap();
+    state.apply(child, true);
+    assert_eq!(state.task_parent().unwrap().turn, 9);
+    assert!(!state.apply(event("parent", &live), true));
+    state.apply(
+        parse_agent_event(&json!({"event":"threads","threads":[{"thread":"child-first"}]})).unwrap(),
+        true,
+    );
+    assert!(state.task_parent().is_none());
+    assert!(state.turns()[0].tasks.is_empty());
 }
