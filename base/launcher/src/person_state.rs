@@ -821,6 +821,21 @@ mod tests {
     }
 
     #[test]
+    fn a_linked_settings_directory_cannot_disclose_the_persons_path_to_the_shell() {
+        let images = TempDir::new().unwrap();
+        let home = Home::new();
+        save_themes(&home, images.path());
+        let person = person(&home);
+        let original = home.path().join("private");
+        std::fs::rename(home.folder(), &original).unwrap();
+        std::os::unix::fs::symlink(&original, home.folder()).unwrap();
+        let error = apply_theme(&person, "plain", None).unwrap_err();
+        assert_eq!(error, "Could not apply this theme or background.");
+        assert!(!original.join("appearance").exists());
+        assert!(!original.join("appearance.lock").exists());
+    }
+
+    #[test]
     fn a_theme_request_the_launcher_refuses_gets_these_replies_and_changes_nothing() {
         let images = TempDir::new().unwrap();
         let home = Home::new();
