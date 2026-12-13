@@ -127,6 +127,17 @@ class Changes(unittest.TestCase):
             'boot': 'false', 'rust_packages': '', 'interface_packages': '',
         })
 
+    def test_the_root_license_runs_the_theme_notice_checks_and_their_dependents(self):
+        mod = load_classify()
+        _, rev_deps, gpui = mod.load_workspace_graph(REPO_ROOT)
+        affected = mod.transitive_dependents({'crowbar-theme'}, rev_deps)
+        head = self.commit({'LICENSE': 'Updated notice\n'})
+        self.assertEqual(self.needs(base=self.first, head=head), {
+            'code': 'true', 'lab_scripts': 'false', 'compositor': 'false', 'boot': 'false',
+            'rust_packages': ' '.join(sorted(affected - gpui)),
+            'interface_packages': ' '.join(sorted(affected & gpui)),
+        })
+
     def test_shipped_skill_markdown_runs_lab_scripts_and_boot(self):
         head = self.commit({
             'base/desktop/skills/crowbaros/SKILL.md': '---\nname: crowbaros\n---\n',

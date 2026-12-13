@@ -78,6 +78,7 @@ CONTRACT_READERS = {
 
 # Files outside a crate's own directory that the crate's sources embed with include_str! or include_bytes!.
 EMBEDDED_READERS = {
+    b"LICENSE": ("crowbar-theme",),
     b"base/desktop/foot.ini": ("crowbar-theme",),
     b"base/desktop/ghostty/config": ("crowbar-theme",),
     b"base/desktop/ghostty/ghostty.conf": ("crowbar-theme",),
@@ -302,7 +303,7 @@ def classify(repo_root, env):
 
     for f in paths:
         if is_doc(f):
-            readers = all_pkgs.intersection(DOCS_TESTS_READ.get(f, ()))
+            readers = all_pkgs.intersection(DOCS_TESTS_READ.get(f, ()) + EMBEDDED_READERS.get(f, ()))
             if readers:
                 logs.append(f"read by tests: {sanitize(f)}")
                 code = True
