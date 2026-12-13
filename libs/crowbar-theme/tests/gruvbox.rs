@@ -87,6 +87,12 @@ fn both_modes_keep_the_three_authored_backgrounds_and_map_the_terminal_inks() {
                 *ink = mix(*ink, endpoint, f64::from(percent) / 100.0);
             }
             assert_eq!(variant.colors.ansi, ansi, "{id}");
+            let danger = if tone.is_dark() {
+                mix(swatch("bright_red"), 0xffffff, 0.60)
+            } else {
+                swatch("faded_red")
+            };
+            assert_eq!(variant.colors.danger, danger, "{id}");
         }
     }
 }
@@ -126,6 +132,28 @@ fn saved_gruvbox_dark_keeps_its_palette_and_both_background_choices() {
 }
 
 #[test]
+fn destructive_actions_stay_readable_on_focus_hover_and_selected_rows() {
+    for (id, variant) in &GRUVBOX.as_ref().unwrap().variants {
+        let c = &variant.colors;
+        let hover = if variant.appearance.is_dark() {
+            0.10_f32
+        } else {
+            0.07_f32
+        };
+        for ground in [
+            mix(c.canvas, c.danger, f64::from(0.14_f32)),
+            mix(c.surface_elevated, c.text, f64::from(hover)),
+            review::selection(c, c.canvas),
+            review::selection(c, c.surface),
+            review::selection(c, c.surface_elevated),
+        ] {
+            let ratio = contrast_ratio(c.danger, ground);
+            assert!(ratio >= 4.5, "{id} · danger on #{ground:06x} · {ratio}");
+        }
+    }
+}
+
+#[test]
 fn six_palettes_pass_the_review_scenes_and_selected_syntax() {
     for (id, variant) in &GRUVBOX.as_ref().unwrap().variants {
         let c = &variant.colors;
@@ -159,7 +187,7 @@ fn a_standalone_copy_keeps_credits_and_works_with_or_without_the_prints() {
     assert!(family.report.export_restrictions.is_empty());
     assert_eq!(
         family.attribution.author.as_deref(),
-        Some("Pavel Pertsev (morhetz) and CrowbarOS contributors")
+        Some("Pavel Pertsev and CrowbarOS")
     );
     assert_eq!(family.attribution.license.as_deref(), Some("MIT"));
     let credits = family.attribution.credits.as_deref().unwrap();

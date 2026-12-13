@@ -60,9 +60,13 @@ surface recipes give their own endpoints.
 | `accent` | `bright_yellow` | `faded_yellow` 40% |
 | `on_accent` | `dark0` | `light0_hard` |
 | `focus` | `bright_blue` 80% | `faded_blue` 60% |
-| `danger` | `bright_red` 35% | `faded_red` |
+| `danger` | `bright_red` 60% | `faded_red` |
 | `warning` | `bright_orange` 50% | `faded_orange` 25% |
 | `success` | `bright_green` 30% | `faded_green` 35% |
+
+All three dark variants share one danger ink for destructive actions.
+It reaches 5.356∶1 on the hovered Delete and Discard draft items and
+4.627∶1 on a selected raised surface. The terminal has its own red inks.
 
 The pale blue and deep teal focus inks distinguish the outline from
 gold controls and keep the meter visible against its track. Light panels
@@ -97,13 +101,13 @@ files are included.
 
 | Required file | Contents | Bytes |
 | --- | --- | ---: |
-| [theme.json](theme.json) | Family, palettes, credits and defaults | 5,328 |
+| [theme.json](theme.json) | Family, palettes, credits and defaults | 5,313 |
 | [NOTICES.txt](NOTICES.txt) | Attribution and MIT terms | 2,123 |
 | [hearth.webp](wallpapers/hearth.webp) | Hearth · seed 91501 | 174,482 |
 | [bracken.webp](wallpapers/bracken.webp) | Bracken · seed 91502 | 154,888 |
 
 The two static 2560 × 1440 WebPs total **329,370 bytes**. The complete
-offline payload is **336,821 bytes**. Source and this guide stay outside
+offline payload is **336,806 bytes**. Source and this guide stay outside
 that payload. The effect on a built Base image remains unmeasured.
 
 Keep the credits and include `NOTICES.txt` with every distribution,
@@ -138,7 +142,7 @@ rounded down to three decimal places.
 | ANSI ink on canvas | 4.679:1 | 4.720:1 |
 | Selected syntax on any surface | 4.538:1 | 4.930:1 |
 | Terminal selection text | 4.509:1 | 4.500:1 |
-| Status text | 4.971:1 | 6.283:1 |
+| Status text | 6.890:1 | 6.283:1 |
 | Focus outline on a selected row | 6.550:1 | 8.605:1 |
 | Meter on track | 3.088:1 | 3.163:1 |
 

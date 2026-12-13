@@ -3,9 +3,9 @@
   "id": "gruvbox",
   "name": "Gruvbox",
   "version": "1.0.0",
-  "author": "Pavel Pertsev (morhetz) and CrowbarOS contributors",
+  "author": "Pavel Pertsev and CrowbarOS",
   "license": "MIT",
-  "credits": "morhetz/gruvbox v3.0.1-rc.0 · NOTICES.txt",
+  "credits": "morhetz/gruvbox v3.0.1-rc.0 · Include NOTICES.txt",
   "default_variant": "dark",
   "variants": {
     "dark": {
@@ -20,7 +20,7 @@
         "accent": "#fabd2f",
         "on_accent": "#282828",
         "focus": "#e6edea",
-        "danger": "#fc897b",
+        "danger": "#fdb6ae",
         "warning": "#ffc08c",
         "success": "#cdcf67",
         "ansi": [
@@ -45,7 +45,7 @@
         "accent": "#fabd2f",
         "on_accent": "#282828",
         "focus": "#e6edea",
-        "danger": "#fc897b",
+        "danger": "#fdb6ae",
         "warning": "#ffc08c",
         "success": "#cdcf67",
         "ansi": [
@@ -70,7 +70,7 @@
         "accent": "#fabd2f",
         "on_accent": "#282828",
         "focus": "#e6edea",
-        "danger": "#fc897b",
+        "danger": "#fdb6ae",
         "warning": "#ffc08c",
         "success": "#cdcf67",
         "ansi": [
