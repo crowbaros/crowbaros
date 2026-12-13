@@ -1150,6 +1150,10 @@ fn review_offers_only_effort_levels_that_codex_keeps_with_helpers_off() {
     request["effort"] = json!("ultra");
     let result = call(&mut peer, request);
     assert_eq!(result["code"], "refused", "{result}");
+    assert!(
+        result["message"].as_str().unwrap().contains("crowbar-agent reviewers"),
+        "{result}"
+    );
     assert!(!dir.0.join("review-opened").exists());
 }
 
