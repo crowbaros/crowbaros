@@ -123,9 +123,11 @@ impl Vessel {
         let x = x - self.center.0;
         let y = y - (self.center.1 + height);
         let reach = x.max(0.0);
-        let cast = bell(((y - reach * 0.12) / (width * 0.41 + reach * 0.09)).powi(2))
-            * bell((reach / (5.0 * width)).powi(2))
-            * ease((x + width) / width);
+        let offset = (y - reach * 0.12) / (width * 0.41 + reach * 0.09);
+        if offset.abs() > 3.25 && y.abs() > self.rim * 16.0 {
+            return color;
+        }
+        let cast = bell(offset * offset) * bell((reach / (5.0 * width)).powi(2)) * ease((x + width) / width);
         let contact = (x / width).hypot(y / self.rim);
         let shade = 0.34 * cast + 0.58 * bell(contact / 1.48) + 0.35 * bell((contact - 1.0) * 7.0);
         color.mix(hex(0x4a3723), shade.min(0.96))

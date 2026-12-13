@@ -21,7 +21,7 @@ struct Landscape<'a> {
     haze: Wash,
     hills: Hills,
     shore: Vec<f32>,
-    pines: Pen<'a>,
+    pines: [Pen<'a>; 2],
     island: Wash,
 }
 
@@ -63,7 +63,8 @@ impl<'a> Landscape<'a> {
             + gray(4.0 * self.sky.at(x, y) + 2.0 * self.clouds.at(x, y));
         let sky = light.mix(hex(0xfffae0), ease(119.0 - sun));
         let hills = self.hills.shade(sky, col, x, y, mist);
-        self.pines.overlay(col, row, hills).mix(island, cover)
+        let trees = self.pines.iter().fold(hills, |color, pen| pen.overlay(col, row, color));
+        trees.mix(island, cover)
     }
 }
 

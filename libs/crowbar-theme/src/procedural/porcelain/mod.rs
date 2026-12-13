@@ -103,12 +103,13 @@ fn uniform(rng: &mut Random, min: f64, max: f64) -> f64 {
     min + (max - min) * rng.uniform()
 }
 
-fn index(rng: &mut Random, count: u32) -> usize {
-    let threshold = count.wrapping_neg() % count;
-    loop {
+fn index(rng: &mut Random, count: u32) -> Option<usize> {
+    let threshold = count.wrapping_neg().checked_rem(count)?;
+    for _ in 0..32 {
         let value = u64::from(rng.half()) * u64::from(count);
         if value as u32 >= threshold {
-            return (value >> 32) as usize;
+            return Some((value >> 32) as usize);
         }
     }
+    None
 }

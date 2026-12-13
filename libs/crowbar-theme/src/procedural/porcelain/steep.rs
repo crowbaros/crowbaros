@@ -3,6 +3,7 @@
 use super::{
     Frame, Random, Rgb, Wash, band, bell, draw, ease, gray, hex,
     ink::{Ink, Pen},
+    uniform,
 };
 
 const CENTER: (f32, f32) = (1344.0, 694.0);
@@ -13,7 +14,7 @@ fn bubbles<'a>(frame: &'a Frame<'a>, rng: &mut Random) -> Option<Pen<'a>> {
         frame.check()?;
         let angle = 0.93 + 0.18 * rng.normal64();
         let radius = 121.0 - 5.0 * rng.exponential();
-        let size = 0.66 + (3.1 - 0.66) * rng.uniform();
+        let size = uniform(rng, 0.66, 3.1);
         let x = f64::from(CENTER.0) + radius * angle.cos();
         let y = f64::from(CENTER.1) + radius * angle.sin();
         pen.oval((x, y), (size, size), Ink::new(0x6c3616, 0.64))?;

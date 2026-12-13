@@ -62,7 +62,7 @@ fn sprig(pen: &mut Pen<'_>, rng: &mut Random, arc: Branch, weight: f64, count: u
                 [p((0.72, -width)), p((0.24, curve - width)), base],
             ],
             &[],
-            Ink::new(colors[index(rng, 5)], 1.0),
+            Ink::new(colors[index(rng, colors.len() as u32)?], 1.0),
         )?;
         pen.path(
             base,

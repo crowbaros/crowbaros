@@ -33,6 +33,9 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
         let mut color = Rgb::default();
         let mut remaining = 1.0;
         for (i, fold) in folds.iter().enumerate().rev() {
+            if radius > 3.0 * fold.size {
+                continue;
+            }
             let angle = theta + 0.39 * i as f32 - 1.16;
             let edge = fold.size * (1.0 + 0.13 * (3.0 * angle).cos() + 0.105 * (2.0 * angle + 0.7).cos());
             let distance = (edge - radius) * 800.0;

@@ -3,15 +3,19 @@
 use super::{Frame, Random, Rgb, WIDTH, Wash, band, bell, clamp, draw, ease, gray, hex};
 
 fn lamp(mut color: Rgb, x: f32, y: f32) -> Rgb {
-    color = color.mix(hex(0x10141b), band(x, -5.0, 5.0, 1.0) * ease(-y));
-    let collar = hex(0x47392c).mix(hex(0xccb18c), bell((x + 19.0) / 11.0))
-        + gray(7.0 * (y * 1.8).sin() * band(y, -308.0, -286.0, 1.0));
-    color = color.mix(collar, band(x, -34.0, 34.0, 1.0) * band(y, -322.0, -252.0, 1.0));
-
-    let opening = (x / 290.0).hypot(y / 46.0);
-    color = color.mix(hex(0x865935), ease((1.0 - opening) * 77.0));
-    let inside = hex(0xf5bb76).mix(hex(0xfff7d3), bell(opening * 1.06)) + gray(-36.0 * bell((opening - 0.98) / 0.06));
-    color = color.mix(inside, ease((0.97 - opening) * 79.0));
+    if x.abs() < 34.5 && y < 0.0 {
+        color = color.mix(hex(0x10141b), band(x, -5.0, 5.0, 1.0) * ease(-y));
+        let collar = hex(0x47392c).mix(hex(0xccb18c), bell((x + 19.0) / 11.0))
+            + gray(7.0 * (y * 1.8).sin() * band(y, -308.0, -286.0, 1.0));
+        color = color.mix(collar, band(x, -34.0, 34.0, 1.0) * band(y, -322.0, -252.0, 1.0));
+    }
+    if x.abs() < 290.0 && y.abs() < 46.0 {
+        let opening = (x / 290.0).hypot(y / 46.0);
+        color = color.mix(hex(0x865935), ease((1.0 - opening) * 77.0));
+        let inside =
+            hex(0xf5bb76).mix(hex(0xfff7d3), bell(opening * 1.06)) + gray(-36.0 * bell((opening - 0.98) / 0.06));
+        color = color.mix(inside, ease((0.97 - opening) * 79.0));
+    }
     color += hex(0xffc475) * (0.21 * bell(x / 231.0) * bell((y - 27.0) / 78.0));
 
     let dome = clamp((y + 266.0) / 266.0);

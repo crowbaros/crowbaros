@@ -17,28 +17,30 @@ fn pine(pen: &mut Pen<'_>, rng: &mut Random, base: Point, height: f64) -> Option
             let cx = dx + rng.normal64() * (0.089 * spread);
             let cy = -t + rng.normal64() * 0.025;
             let axes = (0.065 * spread * height, uniform(rng, 0.009, 0.034) * height);
-            let needles = Ink::new(greens[index(rng, 4)], 0.78);
+            let needles = Ink::new(greens[index(rng, greens.len() as u32)?], 0.78);
             pen.ellipse(p((cx, cy)), axes, angle, |_, _| needles)?;
         }
     }
     Some(())
 }
 
-pub(super) fn paint<'a>(frame: &'a Frame<'a>, rng: &mut Random, shore: &Profile) -> Option<Pen<'a>> {
-    let mut pen = Pen::new(frame, 0.0..f64::from(WIDTH), 480.0..880.0)?;
+pub(super) fn paint<'a>(frame: &'a Frame<'a>, rng: &mut Random, shore: &Profile) -> Option<[Pen<'a>; 2]> {
+    let mut west = Pen::new(frame, 0.0..512.0, 700.0..880.0)?;
+    let mut east = Pen::new(frame, 1920.0..f64::from(WIDTH), 480.0..880.0)?;
     for _ in 0..1750 {
         frame.check()?;
-        let x = index(rng, WIDTH as u32);
+        let x = index(rng, WIDTH as u32)?;
         let y = shore.at(x as f32 + 0.5);
         if y < LAKE - 9.0 {
             let height = uniform(rng, 5.0, 26.0);
-            pine(&mut pen, rng, (x as f64, f64::from(y + 5.0)), height)?;
+            let pen = if x < WIDTH as usize / 2 { &mut west } else { &mut east };
+            pine(pen, rng, (x as f64, f64::from(y + 5.0)), height)?;
         }
     }
     for (x, height) in [(2071, 79.0), (2111, 122.0), (2156, 83.0), (2303, 65.0), (2407, 105.0)] {
         frame.check()?;
         let y = shore.at(x as f32 + 0.5);
-        pine(&mut pen, rng, (f64::from(x), f64::from(y + 10.0)), height)?;
+        pine(&mut east, rng, (f64::from(x), f64::from(y + 10.0)), height)?;
     }
-    Some(pen)
+    Some([west, east])
 }
