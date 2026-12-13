@@ -62,3 +62,21 @@ fn frostline_traces_ice_and_frost_over_beveled_slate_shelves() {
         ],
     );
 }
+
+#[test]
+fn drift_keeps_the_floe_facets_and_their_rippled_reflection_in_portrait() {
+    check_landmarks(
+        "drift.webp",
+        16,
+        1440,
+        &[
+            (1280, 144, [242, 248, 252]),
+            (1280, 700, [235, 249, 253]),
+            (1280, 720, [183, 235, 245]),
+            (1280, 800, [102, 205, 223]),
+            (1280, 840, [168, 219, 232]),
+            (1280, 890, [238, 255, 255]),
+            (1280, 1368, [205, 232, 241]),
+        ],
+    );
+}

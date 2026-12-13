@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod drift;
+mod facets;
 mod frostline;
 mod pressure;
 
@@ -16,6 +18,7 @@ const HEIGHT: f32 = 1440.0;
 pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
         "pressure.webp" => Some(pressure::paint),
+        "drift.webp" => Some(drift::paint),
         "frostline.webp" => Some(frostline::paint),
         _ => None,
     }
