@@ -826,3 +826,44 @@ fn changing_generated_files_cannot_replace_the_saved_design_or_pixels() {
         Some(original)
     );
 }
+
+#[test]
+fn a_failed_app_does_not_hide_the_commit_or_skip_other_apps() {
+    let fx = TestFixture::new("independent-app-files");
+    let store = &fx.store;
+    let xdg = store.xdg_config_dir();
+    fs::create_dir_all(xdg.join("foot/theme.ini")).unwrap();
+    fs::create_dir_all(xdg.join("gtk-3.0/colors.css")).unwrap();
+
+    let warning = store.apply_theme("nullkeel-light", None, None).unwrap_err();
+    let saved = store.display_appearance().unwrap();
+    assert_eq!(saved.revision(), 1);
+    assert_eq!(saved.theme_id(), "nullkeel-light");
+    let active = saved.active(store);
+    assert_eq!(
+        fs::read_to_string(store.config_dir().join("ghostty.conf")).unwrap(),
+        generators::render_ghostty(&active)
+    );
+    assert_eq!(
+        fs::read_to_string(xdg.join("gtk-4.0/colors.css")).unwrap(),
+        render_gtk_css(&active)
+    );
+    assert!(warning.contains("saved") && warning.contains("Foot") && warning.contains("GTK 3"));
+    assert!(!warning.contains('/') && !warning.contains("Ghostty") && !warning.contains("GTK 4"));
+}
+
+#[test]
+fn a_dangling_personal_include_is_never_replaced() {
+    let fx = TestFixture::new("linked-app-entry");
+    let xdg = fx.store.xdg_config_dir();
+    for file in ["foot/foot.ini", "gtk-3.0/gtk.css", "gtk-4.0/gtk.css"] {
+        let path = xdg.join(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::os::unix::fs::symlink("personal", &path).unwrap();
+    }
+    let _ = fx.store.apply_theme("nullkeel-light", None, None);
+    for file in ["foot/foot.ini", "gtk-3.0/gtk.css", "gtk-4.0/gtk.css"] {
+        assert_eq!(fs::read_link(xdg.join(file)).unwrap(), Path::new("personal"));
+    }
+    assert!(xdg.join("gtk-4.0/colors.css").is_file());
+}

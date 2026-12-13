@@ -61,6 +61,7 @@ struct SavedAppearance {
     revision: AppearanceRevision,
     live_theme: theme::LiveTheme,
     theme_sync_warning: Option<String>,
+    restart_notice: Option<String>,
 }
 
 impl PendingSave {
@@ -71,6 +72,7 @@ impl PendingSave {
             live_theme: theme::LiveTheme::from_active(saved.active_theme, Some(&saved.revision)),
             revision: saved.revision,
             theme_sync_warning: saved.theme_sync_warning,
+            restart_notice: saved.applications.and_then(appearance::AppReport::restart_notice),
         })
     }
 }
@@ -304,10 +306,10 @@ impl AppearanceState {
                 self.error = saved.theme_sync_warning;
                 if let Some(warning) = &self.error {
                     log::warn!("STUDIO event=theme-sync-failed {warning}");
-                    self.status = "Appearance saved. Some theme files could not be updated.".into();
-                } else {
-                    self.status = "Saved.".into();
                 }
+                self.status = saved
+                    .restart_notice
+                    .map_or_else(|| "Saved.".into(), |notice| format!("Saved. {notice}."));
                 if refresh {
                     self.refresh_warning = self.error.clone().map(|warning| (warning, self.status.clone()));
                     SaveOutcome::Refresh
@@ -1084,7 +1086,10 @@ mod tests {
         assert!(!state.dirty());
         assert!(!state.has_unsaved_edits());
         assert!(!state.undo(), "undo on clean appearance must be a no-op");
-        assert_eq!(state.footer_status(), "Saved.");
+        assert_eq!(
+            state.footer_status(),
+            "Saved. Reopen running apps for the new colors (Foot, GTK 3, GTK 4)."
+        );
 
         assert!(state.select_theme(Theme::Light));
         reload(&mut state);

@@ -1,29 +1,41 @@
 // SPDX-License-Identifier: MIT
 
-use super::AppearancePaths;
-use std::collections::HashMap;
-use zbus::{Message, blocking::Connection, message::Flags, zvariant::Value};
+use super::{AppStatus, AppearancePaths};
+use std::{collections::HashMap, time::Duration};
+use zbus::{
+    blocking::{Connection, connection::Builder, fdo::DBusProxy},
+    fdo,
+    zvariant::Value,
+};
 
-fn reload_message() -> zbus::Result<Message> {
-    Message::method_call("/com/mitchellh/ghostty", "Activate")?
-        .destination("com.mitchellh.ghostty")?
-        .interface("org.gtk.Actions")?
-        .with_flags(Flags::NoAutoStart)?
-        .with_flags(Flags::NoReplyExpected)?
-        .build(&("reload-config", Vec::<Value>::new(), HashMap::<&str, Value>::new()))
+const NAME: &str = "com.mitchellh.ghostty";
+
+fn request(bus: &Connection) -> zbus::Result<AppStatus> {
+    let owner = match DBusProxy::new(bus)?.get_name_owner(NAME.try_into()?) {
+        Ok(owner) => owner,
+        Err(fdo::Error::NameHasNoOwner(_)) => return Ok(AppStatus::NotRunning),
+        Err(error) => return Err(error.into()),
+    };
+    bus.call_method(
+        Some(owner.as_str()),
+        "/com/mitchellh/ghostty",
+        Some("org.gtk.Actions"),
+        "Activate",
+        &("reload-config", Vec::<Value>::new(), HashMap::<&str, Value>::new()),
+    )?
+    .body()
+    .deserialize::<()>()?;
+    Ok(AppStatus::ReloadRequested)
 }
 
-fn configured(config: &std::path::Path) -> bool {
-    config.join("ghostty/config").is_file() || config.join("ghostty/config.ghostty").is_file()
-}
-
-pub(super) fn reload(paths: &AppearancePaths) {
-    if configured(paths.xdg_config_dir())
-        && let Ok(message) = reload_message()
-        && let Ok(bus) = Connection::session()
-    {
-        let _ = bus.send(&message);
-    }
+pub(super) fn reload(paths: &AppearancePaths) -> AppStatus {
+    let bus = match paths.session_bus.as_deref() {
+        Some(address) => Builder::address(address),
+        None => Builder::session(),
+    };
+    bus.and_then(|builder| builder.method_timeout(Duration::from_millis(500)).build())
+        .and_then(|bus| request(&bus))
+        .unwrap_or(AppStatus::ReloadFailed)
 }
 
 #[cfg(test)]
@@ -31,33 +43,35 @@ mod tests {
     use super::*;
 
     #[test]
-    fn either_ghostty_config_name_enables_reload() {
+    fn a_personal_terminal_configuration_without_the_managed_palette_does_not_request_a_reload() {
         let root = tempfile::tempdir().unwrap();
-        let dir = root.path().join("ghostty");
-        std::fs::create_dir(&dir).unwrap();
-        assert!(!configured(root.path()));
-        for name in ["config", "config.ghostty"] {
-            let file = dir.join(name);
-            std::fs::write(&file, "config-file = ../crowbaros/ghostty.conf").unwrap();
-            assert!(configured(root.path()), "{name}");
-            std::fs::remove_file(file).unwrap();
-        }
+        let paths = AppearancePaths::in_dir(root.path().join("crowbaros"), root.path().join("themes"))
+            .with_session_bus(format!("unix:path={}", root.path().join("missing").display()));
+        paths.theme_store().apply_theme("nord", None, None).unwrap();
+        std::fs::create_dir(root.path().join("ghostty")).unwrap();
+        let config = root.path().join("ghostty/config");
+        let mine = "# config-file = ../crowbaros/ghostty.conf\nfont-size = 15\n";
+        std::fs::write(&config, mine).unwrap();
+        let report = crate::appearance::sync_apps(&paths).unwrap();
+        assert_eq!(report.ghostty, AppStatus::PersonalConfig);
+        assert_eq!(std::fs::read_to_string(&config).unwrap(), mine);
     }
 
     #[test]
-    fn reload_targets_the_running_gtk_application_without_starting_it() {
-        let message = reload_message().unwrap();
-        let header = message.header();
-        assert_eq!(header.destination().unwrap().as_str(), "com.mitchellh.ghostty");
-        assert_eq!(header.path().unwrap().as_str(), "/com/mitchellh/ghostty");
-        assert_eq!(header.interface().unwrap().as_str(), "org.gtk.Actions");
-        assert_eq!(header.member().unwrap().as_str(), "Activate");
-        let flags = message.primary_header().flags();
-        assert!(flags.contains(Flags::NoAutoStart));
-        assert!(flags.contains(Flags::NoReplyExpected));
-        let body = message.body();
-        let (action, args, data): (&str, Vec<Value>, HashMap<&str, Value>) = body.deserialize().unwrap();
-        assert_eq!(action, "reload-config");
-        assert!(args.is_empty() && data.is_empty());
+    fn either_config_name_enables_a_reload_and_reports_an_unavailable_bus() {
+        let root = tempfile::tempdir().unwrap();
+        let paths = AppearancePaths::in_dir(root.path().join("crowbaros"), root.path().join("themes"))
+            .with_session_bus(format!("unix:path={}", root.path().join("missing").display()));
+        paths.theme_store().apply_theme("nord", None, None).unwrap();
+        let sync = || crate::appearance::sync_apps(&paths).unwrap().ghostty;
+        let dir = root.path().join("ghostty");
+        std::fs::create_dir(&dir).unwrap();
+        assert_eq!(sync(), AppStatus::NotConfigured);
+        for name in ["config", "config.ghostty"] {
+            let file = dir.join(name);
+            std::fs::write(&file, "config-file = ../crowbaros/ghostty.conf").unwrap();
+            assert_eq!(sync(), AppStatus::ReloadFailed, "{name}");
+            std::fs::remove_file(file).unwrap();
+        }
     }
 }

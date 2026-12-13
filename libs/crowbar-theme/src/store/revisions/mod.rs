@@ -376,7 +376,7 @@ impl AppearanceLock {
         &self.current
     }
 
-    fn verify_current(&self) -> io::Result<Option<String>> {
+    pub(super) fn verify_current(&self) -> io::Result<Option<String>> {
         match committed(&self.store.appearance_directory())? {
             None if self.current.revision == 0 => Ok(None),
             Some((head, saved)) if saved == self.current => Ok(Some(head.record)),

@@ -1700,3 +1700,84 @@ fn drafts_read_a_committed_choice_while_another_writer_holds_the_lock() {
     assert_eq!(draft.choice(), writer.current());
     assert_eq!(active.theme_id, "nord");
 }
+
+#[test]
+fn a_retry_waiting_for_the_writer_projects_the_new_commit_and_preserves_personal_edits() {
+    use crowbar_theme::store::WallpaperEdit;
+    use std::os::unix::fs::MetadataExt;
+    let fx = Fixture::new("queued-projection");
+    let store = fx.paths.theme_store();
+    let first = store.apply_theme("nullkeel-dark", None, None).unwrap();
+    let path = fx.paths.xdg_config_dir().join("foot/theme.ini");
+    let dark = fs::read_to_string(&path).unwrap();
+    assert_eq!(dark, crowbar_theme::render_foot_ini(&first));
+    let mut writer = store.lock_appearance().unwrap();
+    let (sender, receiver) = std::sync::mpsc::sync_channel(0);
+    let paths = fx.paths.clone();
+    let worker = std::thread::spawn(move || {
+        assert_eq!(paths.theme_store().display_appearance().unwrap().revision(), 1);
+        sender.send(()).unwrap();
+        sync_apps(&paths).unwrap()
+    });
+    receiver.recv().unwrap();
+    let prefs = AppearancePreferences {
+        theme: Theme::Light,
+        ..Default::default()
+    };
+    writer.commit_builtin(&prefs, WallpaperEdit::Keep).unwrap();
+    let latest = writer.current().clone();
+    let changed = store.active_fingerprint();
+    assert_eq!(fs::read_to_string(&path).unwrap(), dark);
+    let settings = fx.paths.xdg_config_dir().join("gtk-3.0/settings.ini");
+    fs::write(&settings, "[Settings]\ngtk-font-name=Inter 15\n").unwrap();
+    drop(writer);
+    let report = worker.join().unwrap();
+    assert_eq!(report.revision, latest.revision());
+    assert_eq!(report.foot, AppStatus::RestartRequired);
+    assert_eq!(
+        fs::read_to_string(&path).unwrap(),
+        crowbar_theme::render_foot_ini(&latest.active(&store))
+    );
+    assert_eq!(
+        fs::read_to_string(&settings).unwrap(),
+        "[Settings]\ngtk-font-name=Inter 15\ngtk-application-prefer-dark-theme=false\n"
+    );
+    let inode = fs::metadata(&path).unwrap().ino();
+    let again = sync_apps(&fx.paths).unwrap();
+    assert_eq!(again.foot, AppStatus::Unchanged);
+    assert_eq!(fs::metadata(&path).unwrap().ino(), inode);
+    assert_eq!(store.active_fingerprint(), changed);
+    assert_eq!(store.display_appearance().unwrap(), latest);
+}
+
+#[test]
+fn a_refusal_before_publication_cannot_start_projection() {
+    let fx = Fixture::new("projection-refusal");
+    let store = fx.paths.theme_store();
+    store.apply_theme("nullkeel-dark", None, None).unwrap();
+    let before = store.display_appearance().unwrap();
+    let outputs = || {
+        [
+            "foot/theme.ini",
+            "crowbaros/ghostty.conf",
+            "gtk-3.0/colors.css",
+            "gtk-4.0/colors.css",
+        ]
+        .map(|path| fs::read(fx.paths.xdg_config_dir().join(path)).unwrap())
+    };
+    let original = outputs();
+    let args = AppearanceSetArgs {
+        theme: Some(Theme::Light),
+        ..Default::default()
+    };
+    let motion = FakeMotion {
+        reduced: Cell::new(true),
+        fail: true,
+    };
+    assert!(set_with_motion(&fx.paths, &args, &motion).is_err());
+    assert_eq!(store.display_appearance().unwrap(), before);
+    assert_eq!(outputs(), original);
+    fs::write(store.active_path(), b"broken").unwrap();
+    assert_eq!(sync_apps(&fx.paths).unwrap_err().kind, ErrorKind::CorruptState);
+    assert_eq!(outputs(), original);
+}

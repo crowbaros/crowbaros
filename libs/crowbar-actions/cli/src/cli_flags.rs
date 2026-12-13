@@ -43,6 +43,7 @@ pub(crate) fn split_flag(arg: &str) -> (&str, Option<&str>) {
 pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
     match id {
         ActionId::AppearanceGet
+        | ActionId::AppearanceSync
         | ActionId::AppsList
         | ActionId::InputGet
         | ActionId::PowerGet

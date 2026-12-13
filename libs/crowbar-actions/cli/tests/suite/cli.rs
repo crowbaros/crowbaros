@@ -159,7 +159,7 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
         "stderr: {}",
         String::from_utf8_lossy(&stdin_out.stderr)
     );
-    let val2: Value = serde_json::from_slice(&stdin_out.stdout).unwrap();
+    let mut val2: Value = serde_json::from_slice(&stdin_out.stdout).unwrap();
     assert_eq!(val2["theme"], "warm-paper");
     assert_eq!(val2["wallpaper"], "nightwatch");
     assert_eq!(val2["studio"], true);
@@ -171,6 +171,13 @@ fn appearance_get_and_set_work_for_person_and_json_and_stdin() {
     let get_json = home.run(&["appearance", "get", "--json"], None);
     assert!(get_json.status.success());
     let val3: Value = serde_json::from_slice(&get_json.stdout).unwrap();
+    assert_eq!(
+        val2.as_object_mut().unwrap().remove("applications").unwrap(),
+        serde_json::json!({
+            "revision": 2, "foot": "restart-required", "gtk3": "restart-required",
+            "gtk4": "restart-required", "ghostty": "not-configured"
+        })
+    );
     assert_eq!(val3, val2);
 }
 
@@ -1579,4 +1586,46 @@ fn write_script(path: &Path, content: String) {
         .unwrap();
     child.stdin.take().unwrap().write_all(content.as_bytes()).unwrap();
     assert!(child.wait().unwrap().success(), "could not write {}", path.display());
+}
+
+#[test]
+fn appearance_sync_repairs_only_the_latest_choice_and_never_creates_a_revision() {
+    let home = TempHome::new("sync");
+    let store = home.appearance_paths().theme_store();
+    let sync = || {
+        let out = home.run(&["appearance", "sync", "--json"], None);
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        serde_json::from_slice::<Value>(&out.stdout).unwrap()
+    };
+    assert_eq!(sync()["revision"], 0);
+    assert!(!home.xdg_config.exists());
+    let css = home.xdg_config.join("gtk-4.0/colors.css");
+    fs::create_dir_all(&css).unwrap();
+    for (revision, theme) in [(1, "light"), (2, "warm-paper")] {
+        let out = home.run(&["appearance", "set", "--theme", theme, "--json"], None);
+        assert!(out.status.success());
+        let result: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(result["applications"]["revision"], revision);
+        assert_eq!(result["applications"]["gtk4"], "write-failed");
+        assert_eq!(result["applications"]["foot"], "restart-required");
+        let warning = result["warnings"][0].as_str().unwrap();
+        assert!(warning.contains("GTK 4") && warning.contains("appearance sync") && !warning.contains('/'));
+    }
+    let before = store.active_fingerprint();
+    let gtk3 = home.xdg_config.join("gtk-3.0/settings.ini");
+    let current = fs::read_to_string(&gtk3).unwrap();
+    let personal = format!("{current}gtk-font-name=Inter 15\n");
+    fs::write(&gtk3, &personal).unwrap();
+    fs::remove_dir(&css).unwrap();
+    let result = sync();
+    assert_eq!(result["revision"], 2);
+    assert_eq!(result["gtk4"], "restart-required");
+    assert_eq!(result["gtk3"], "unchanged");
+    assert_eq!(fs::read_to_string(&gtk3).unwrap(), personal);
+    assert!(fs::read_to_string(&css).unwrap().contains("warm-paper"));
+    assert_eq!(sync()["gtk4"], "unchanged");
+    assert_eq!(store.active_fingerprint(), before);
+    let rejected = home.run(&["appearance", "sync", "--input", r#"{"revision":1}"#, "--json"], None);
+    assert!(!rejected.status.success());
+    assert_eq!(store.active_fingerprint(), before);
 }

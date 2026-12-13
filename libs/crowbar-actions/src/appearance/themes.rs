@@ -183,11 +183,9 @@ fn finish(
     before: &ActiveTheme,
     active: ActiveTheme,
 ) -> Result<ActiveTheme, AppearanceError> {
-    let files = paths.theme_store().write_app_files(&active);
-    drop(lock);
-    if before.colors != active.colors {
-        super::ghostty::reload(paths);
+    let report = super::projection::project(paths, lock, before.colors != active.colors);
+    if report.warning().is_some() {
+        return Err(AppearanceError::ApplicationSync(report));
     }
-    files.map_err(AppearanceError::ApplicationSync)?;
     Ok(active)
 }

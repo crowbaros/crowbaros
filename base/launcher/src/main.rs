@@ -621,6 +621,7 @@ fn run(args: &[String]) -> Result<(), String> {
     sys::become_account(&person).map_err(|e| format!("The launcher could not become the person: {e}"))?;
     start_session_bus(&person);
     start_accessibility_bus(&person);
+    person_state::recover_applications(&person);
     let person_listener = listen_person(&person_socket(person.uid))
         .map_err(|e| format!("The launcher could not bind the person socket: {e}"))?;
     let writes = Arc::new(WriteLocks::default());

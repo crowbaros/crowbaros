@@ -29,6 +29,10 @@ pub(crate) fn action_help(id: ActionId) -> String {
              \x20                            [--json] [--input <json|->]\n\n{}\n",
             desc.description
         ),
+        ActionId::AppearanceSync => format!(
+            "Usage: crowbar appearance sync [--json] [--input <json|->]\n\n{}\n",
+            desc.description
+        ),
         ActionId::ThemeValidate => format!(
             "Usage: crowbar theme validate <path> [--parent <path>] [--json]\n\
              \x20      crowbar theme validate --input <json|-> [--json]\n\n{}\n\nUse absolute paths in JSON input. Command arguments may use relative paths.\n",

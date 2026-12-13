@@ -95,6 +95,7 @@ impl Motion for NoAnimations {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct AppearancePaths {
     store: ThemeStore,
+    pub(super) session_bus: Option<String>,
 }
 
 impl AppearancePaths {
@@ -114,12 +115,19 @@ impl AppearancePaths {
     pub fn in_dir(config_dir: PathBuf, system_themes_dir: PathBuf) -> Self {
         Self {
             store: ThemeStore::new(config_dir, system_themes_dir),
+            session_bus: None,
         }
     }
 
     /// Override the XDG config directory holding `foot/`, `gtk-3.0/`, `gtk-4.0/`.
     pub fn with_xdg_config_dir(mut self, xdg_config_dir: PathBuf) -> Self {
         self.store = self.store.with_xdg_config_dir(xdg_config_dir);
+        self
+    }
+
+    /// Use the person's session bus when the caller runs outside the app environment.
+    pub fn with_session_bus(mut self, address: String) -> Self {
+        self.session_bus = Some(address);
         self
     }
 
@@ -144,7 +152,10 @@ impl AppearancePaths {
 /// directories that store was given.
 impl From<&ThemeStore> for AppearancePaths {
     fn from(store: &ThemeStore) -> Self {
-        Self { store: store.clone() }
+        Self {
+            store: store.clone(),
+            session_bus: None,
+        }
     }
 }
 

@@ -60,11 +60,12 @@ pub enum ActionId {
     VendorAppsUpdate,
     DiagnosticsCore,
     ThemeValidate,
+    AppearanceSync,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 39;
+    pub const COUNT: usize = 40;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -107,6 +108,7 @@ impl ActionId {
         Self::VendorAppsUpdate,
         Self::DiagnosticsCore,
         Self::ThemeValidate,
+        Self::AppearanceSync,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -151,6 +153,7 @@ impl ActionId {
             Self::VendorAppsUpdate => 36,
             Self::DiagnosticsCore => 37,
             Self::ThemeValidate => 38,
+            Self::AppearanceSync => 39,
         }
     }
 
@@ -186,6 +189,7 @@ impl ActionId {
             | Self::VendorAppsUpdate => "vendor-apps",
             Self::DiagnosticsCore => "diagnostics",
             Self::ThemeValidate => "theme",
+            Self::AppearanceSync => "appearance",
         }
     }
 
@@ -216,6 +220,7 @@ impl ActionId {
             Self::WindowsUnminimize => "unminimize",
             Self::DiagnosticsCore => "core",
             Self::ThemeValidate => "validate",
+            Self::AppearanceSync => "sync",
         }
     }
 
@@ -286,6 +291,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::VendorAppsUpdate => vendor_apps::describe(id, vendor_apps::Action::Update),
         ActionId::DiagnosticsCore => system::describe(id, system::Action::DiagnosticsCore),
         ActionId::ThemeValidate => theme::validate(id),
+        ActionId::AppearanceSync => settings::describe(id, settings::Action::AppearanceSync),
     }
 }
 

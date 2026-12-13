@@ -123,7 +123,7 @@ pub enum AppearanceError {
         fields: Vec<AppearanceField>,
         latest: Box<AppearanceRevision>,
     },
-    ApplicationSync(String),
+    ApplicationSync(super::AppReport),
     Failed(ActionError),
 }
 
@@ -153,8 +153,12 @@ impl fmt::Display for AppearanceError {
                     "Another change affects {names}. Review the latest settings before saving."
                 )
             }
-            Self::ApplicationSync(error) => {
-                write!(f, "Theme applied, but application files could not be synced: {error}")
+            Self::ApplicationSync(report) => {
+                write!(
+                    f,
+                    "Theme applied. Check application files. {}",
+                    report.warning().unwrap_or_default()
+                )
             }
             Self::Failed(error) => error.fmt(f),
         }

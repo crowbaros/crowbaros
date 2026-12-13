@@ -1,4 +1,5 @@
 use super::*;
+use crate::appearance::AppearanceSyncArgs;
 use crate::appearance::{AppearanceGetArgs, AppearanceSetArgs};
 use crate::apps::{AppsListArgs, AppsStartArgs};
 use crate::diagnostics::CoreNameArgs;
@@ -72,6 +73,7 @@ fn args_type_of(id: ActionId) -> ArgsType {
         ActionId::VendorAppsUpdate => args_type::<VendorAppsUpdateArgs>(),
         ActionId::DiagnosticsCore => args_type::<CoreNameArgs>(),
         ActionId::ThemeValidate => args_type::<ThemeValidateArgs>(),
+        ActionId::AppearanceSync => args_type::<AppearanceSyncArgs>(),
     }
 }
 

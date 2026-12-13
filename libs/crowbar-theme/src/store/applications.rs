@@ -1,0 +1,233 @@
+// SPDX-License-Identifier: MIT
+
+use super::{AppearanceLock, MAX_JSON_BYTES};
+use crate::{
+    ActiveTheme,
+    generators::{render_foot_ini, render_ghostty, render_gtk_css, render_gtk_settings},
+};
+use crowbar_fs::{ReadError, WriteOptions};
+use std::{
+    io::{self, Read, Write},
+    path::Path,
+};
+
+const OPTIONS: WriteOptions = WriteOptions::private().with_refuse_symlink_ancestors(true);
+
+/// Whether one application received its part of a committed revision.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileStatus {
+    Unchanged,
+    Written,
+    NotConfigured,
+    Personal,
+    Failed,
+}
+
+/// Outcomes of the independent application writes under the appearance lock.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct AppFiles {
+    pub revision: u64,
+    pub foot: FileStatus,
+    pub ghostty: FileStatus,
+    pub gtk3: FileStatus,
+    pub gtk4: FileStatus,
+}
+
+impl AppFiles {
+    pub fn check_writes(self) -> Result<(), String> {
+        let failed = [
+            ("Foot", self.foot),
+            ("Ghostty", self.ghostty),
+            ("GTK 3", self.gtk3),
+            ("GTK 4", self.gtk4),
+        ]
+        .into_iter()
+        .filter_map(|(name, status)| (status == FileStatus::Failed).then_some(name))
+        .collect::<Vec<_>>();
+        if failed.is_empty() {
+            Ok(())
+        } else {
+            Err(format!(
+                "Appearance saved. Could not update {}. Run crowbar appearance sync to retry.",
+                failed.join(", ")
+            ))
+        }
+    }
+}
+
+impl AppearanceLock {
+    /// Project only the current committed choice. A retry never publishes a revision.
+    pub fn project_app_files(&self) -> AppFiles {
+        let revision = self.current().revision();
+        if revision == 0 || self.verify_current().is_err() {
+            let status = if revision == 0 {
+                FileStatus::Unchanged
+            } else {
+                FileStatus::Failed
+            };
+            return AppFiles {
+                revision,
+                foot: status,
+                ghostty: status,
+                gtk3: status,
+                gtk4: status,
+            };
+        }
+        let active = self.current().active(&self.store);
+        let css = render_gtk_css(&active);
+        AppFiles {
+            revision,
+            foot: foot(self.store.xdg_config_dir(), &active).unwrap_or(FileStatus::Failed),
+            ghostty: ghostty(&self.store, &active).unwrap_or(FileStatus::Failed),
+            gtk3: gtk(
+                self.store.xdg_config_dir(),
+                "gtk-3.0",
+                &css,
+                Some(active.studio || active.appearance.is_dark()),
+            )
+            .unwrap_or(FileStatus::Failed),
+            gtk4: gtk(self.store.xdg_config_dir(), "gtk-4.0", &css, None).unwrap_or(FileStatus::Failed),
+        }
+    }
+}
+
+fn read(path: &Path) -> Result<Option<Vec<u8>>, ReadError> {
+    let parent = path.parent().ok_or(ReadError::NotRegularFile)?;
+    crowbar_fs::refuse_symlink_ancestors(parent)?;
+    let name = path.file_name().ok_or(ReadError::NotRegularFile)?;
+    match crowbar_fs::open_regular_beneath_nofollow(parent, Path::new(name), Some(MAX_JSON_BYTES)) {
+        Ok((file, _)) => {
+            let mut bytes = Vec::new();
+            file.take(MAX_JSON_BYTES + 1).read_to_end(&mut bytes)?;
+            if bytes.len() as u64 > MAX_JSON_BYTES {
+                return Err(ReadError::TooLarge {
+                    max_bytes: MAX_JSON_BYTES,
+                });
+            }
+            Ok(Some(bytes))
+        }
+        Err(ReadError::NotFound(_)) => Ok(None),
+        Err(err) => Err(err),
+    }
+}
+
+fn generated(path: &Path, contents: &str) -> io::Result<FileStatus> {
+    if read(path).map_err(io::Error::other)?.as_deref() == Some(contents.as_bytes()) {
+        return Ok(FileStatus::Unchanged);
+    }
+    crowbar_fs::write_atomic_preserving_mode(path, contents.as_bytes(), OPTIONS)?;
+    Ok(FileStatus::Written)
+}
+
+fn create(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let parent = path.parent().ok_or(io::ErrorKind::InvalidInput)?;
+    crowbar_fs::refuse_symlink_ancestors(parent)?;
+    crowbar_fs::ensure_dir(parent, OPTIONS.dir_mode)?;
+    let mut file = tempfile::NamedTempFile::new_in(parent)?;
+    file.write_all(bytes)?;
+    file.as_file().sync_all()?;
+    file.persist_noclobber(path)?;
+    crowbar_fs::sync_parent_dir(path)
+}
+
+fn entry(path: &Path, initial: &str, include: &str) -> io::Result<FileStatus> {
+    match read(path) {
+        Ok(None) => {
+            create(path, initial.as_bytes())?;
+            Ok(FileStatus::Written)
+        }
+        Ok(Some(bytes))
+            if String::from_utf8_lossy(&bytes)
+                .lines()
+                .any(|line| line.trim() == include) =>
+        {
+            Ok(FileStatus::Unchanged)
+        }
+        _ if path.symlink_metadata().is_ok_and(|m| m.is_dir()) => Err(io::ErrorKind::IsADirectory.into()),
+        _ => Ok(FileStatus::Personal),
+    }
+}
+
+fn combined(outcomes: &[FileStatus]) -> FileStatus {
+    if outcomes.contains(&FileStatus::Personal) {
+        FileStatus::Personal
+    } else if outcomes.contains(&FileStatus::Written) {
+        FileStatus::Written
+    } else {
+        FileStatus::Unchanged
+    }
+}
+
+fn foot(xdg: &Path, active: &ActiveTheme) -> io::Result<FileStatus> {
+    let dir = xdg.join("foot");
+    let path = dir.join("theme.ini");
+    let colors = generated(&path, &render_foot_ini(active))?;
+    let inherited = if Path::new("/etc/xdg/foot/foot.ini").is_file() {
+        "include=/etc/xdg/foot/foot.ini\n"
+    } else {
+        ""
+    };
+    let include = format!("include={}", path.display());
+    let config = entry(&dir.join("foot.ini"), &format!("{inherited}{include}\n"), &include)?;
+    Ok(combined(&[colors, config]))
+}
+
+fn ghostty(store: &super::ThemeStore, active: &ActiveTheme) -> io::Result<FileStatus> {
+    let palette = store.config_dir().join("ghostty.conf");
+    let colors = generated(&palette, &render_ghostty(active))?;
+    let dir = store.xdg_config_dir().join("ghostty");
+    let mut status = FileStatus::NotConfigured;
+    for name in ["config", "config.ghostty"] {
+        match read(&dir.join(name)) {
+            Ok(None) => continue,
+            Ok(Some(bytes))
+                if String::from_utf8_lossy(&bytes).lines().any(|line| {
+                    let Some((key, value)) = line.split_once('=') else {
+                        return false;
+                    };
+                    let path = value.trim().trim_matches('"');
+                    key.trim() == "config-file" && (path == "../crowbaros/ghostty.conf" || Path::new(path) == palette)
+                }) =>
+            {
+                return Ok(colors);
+            }
+            _ => status = FileStatus::Personal,
+        }
+    }
+    Ok(status)
+}
+
+fn gtk(xdg: &Path, version: &str, css: &str, dark: Option<bool>) -> io::Result<FileStatus> {
+    let dir = xdg.join(version);
+    let colors = generated(&dir.join("colors.css"), css)?;
+    let include = "@import url(\"colors.css\");";
+    let config = entry(&dir.join("gtk.css"), &format!("{include}\n"), include)?;
+    let preference = match dark {
+        Some(prefer_dark) => gtk_settings(&dir.join("settings.ini"), prefer_dark)?,
+        None => FileStatus::Unchanged,
+    };
+    Ok(combined(&[colors, config, preference]))
+}
+
+fn gtk_settings(path: &Path, dark: bool) -> io::Result<FileStatus> {
+    let existing = match read(path) {
+        Ok(Some(bytes)) => match String::from_utf8(bytes) {
+            Ok(text) => text,
+            Err(_) => return Ok(FileStatus::Personal),
+        },
+        Ok(None) => {
+            create(path, render_gtk_settings("", dark).as_bytes())?;
+            return Ok(FileStatus::Written);
+        }
+        Err(_) => return Ok(FileStatus::Personal),
+    };
+    let contents = render_gtk_settings(&existing, dark);
+    if contents == existing {
+        return Ok(FileStatus::Unchanged);
+    }
+    if read(path).map_err(io::Error::other)?.as_deref() != Some(existing.as_bytes()) {
+        return Err(io::ErrorKind::WouldBlock.into());
+    }
+    crowbar_fs::write_atomic_preserving_mode(path, contents.as_bytes(), OPTIONS)?;
+    Ok(FileStatus::Written)
+}
