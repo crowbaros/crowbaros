@@ -306,6 +306,33 @@ impl AppearanceLock {
         Ok(())
     }
 
+    /// Remove an unpinned prior change without advancing the active revision.
+    pub fn remove_history(&mut self, revision: u64) -> io::Result<()> {
+        let head = self.history_head()?;
+        if revision == head.revision {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "The current appearance must stay in history.",
+            ));
+        }
+        if head.pins.contains_key(&revision) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Unpin the appearance before removing it.",
+            ));
+        }
+        let (_, saved) = self.retained_change(&head, revision)?;
+        let mut updated = head.clone();
+        updated.removed.insert(revision, saved.previous);
+        if self.verify_current()?.as_ref() != Some(&head) {
+            return Err(stale());
+        }
+        let dir = self.store.appearance_directory();
+        updated.publish(&dir)?;
+        let _ = retention::prune(&dir, &updated);
+        Ok(())
+    }
+
     /// Prepare the exact saved design and artwork, independent of the current catalog.
     pub fn prepare_restore(&self, revision: u64) -> io::Result<HistoryPlan> {
         let head = self.history_head()?;

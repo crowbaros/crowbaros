@@ -536,3 +536,133 @@ fn a_history_reader_can_finish_one_snapshot_while_a_writer_evicts_old_revisions(
         saves.join().unwrap();
     });
 }
+
+#[test]
+fn removing_history_leaves_the_desktop_pins_and_later_undo_intact_across_restart() {
+    let root = tempfile::tempdir().unwrap();
+    let first = store(&root);
+    let mut writer = first.lock_appearance().unwrap();
+    for revision in 1..=6 {
+        let mut prefs = writer.current().preferences();
+        prefs.studio = !prefs.studio;
+        writer.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+        if revision == 2 {
+            writer.set_pinned(2, true).unwrap();
+        }
+    }
+    let current = writer.current().clone();
+    let reference = fs::read(first.active_path()).unwrap();
+    for revision in [0, 2, 6, 7] {
+        assert!(writer.remove_history(revision).is_err());
+        assert_eq!(fs::read(first.active_path()).unwrap(), reference);
+    }
+    let plan = writer.prepare_restore(3).unwrap();
+    for revision in [1, 4, 3] {
+        writer.remove_history(revision).unwrap();
+        assert!(writer.prepare_restore(revision).is_err());
+        assert!(writer.prepare_undo(revision).is_err());
+        assert!(writer.set_pinned(revision, true).is_err());
+        assert!(writer.remove_history(revision).is_err());
+    }
+    assert!(writer.apply_history(plan).is_err());
+    drop(writer);
+    let reopened = store(&root);
+    assert_eq!(reopened.display_appearance().unwrap(), current);
+    let (page, next) = reopened.appearance_history_page(None, 2).unwrap();
+    assert_eq!(page.iter().map(|e| e.revision).collect::<Vec<_>>(), [6, 5]);
+    assert_eq!(next, Some(5));
+    let (older, next) = reopened.appearance_history_page(next, 2).unwrap();
+    assert_eq!(older.len(), 1);
+    assert_eq!(older[0].revision, 2);
+    assert!(older[0].pinned);
+    assert!(next.is_none());
+    let mut writer = reopened.lock_appearance().unwrap();
+    let undo = writer.prepare_undo(5).unwrap();
+    assert_eq!(undo.conflicts(), [AppearanceField::Studio]);
+    let undo = writer.prepare_undo_including_conflicts(5, 6).unwrap();
+    assert!(undo.fields().is_empty());
+    let restore = writer.prepare_restore(5).unwrap();
+    writer.apply_history(restore).unwrap();
+    assert_eq!(writer.current().revision(), 7);
+    assert!(writer.current().preferences().studio);
+    assert_eq!(
+        store(&root)
+            .appearance_history()
+            .unwrap()
+            .iter()
+            .map(|e| e.revision)
+            .collect::<Vec<_>>(),
+        [7, 6, 5, 2]
+    );
+}
+
+#[test]
+fn removing_neighbors_prunes_only_unneeded_pixels_and_expires_the_gap_with_the_recent_window() {
+    let root = tempfile::tempdir().unwrap();
+    let first = store(&root);
+    let mut writer = first.lock_appearance().unwrap();
+    let mut choices = Vec::new();
+    for i in 1..=5 {
+        let bytes = Origin::Personal.encode(1, 1, [i; 16], &[i; 4]).unwrap();
+        writer
+            .commit(&writer.current().preferences(), None, WallpaperEdit::Replace(&bytes))
+            .unwrap();
+        choices.push(writer.current().clone());
+    }
+    writer.set_pinned(1, true).unwrap();
+    writer.remove_history(4).unwrap();
+    writer.remove_history(3).unwrap();
+    assert!(choices[2].wallpaper_bytes(&first).is_err());
+    assert!(choices[3].wallpaper_bytes(&first).unwrap().is_some());
+    let undo = writer.prepare_undo(5).unwrap();
+    writer.apply_history(undo).unwrap();
+    assert_eq!(writer.current().wallpaper_info(), choices[3].wallpaper_info());
+    for _ in 0..30 {
+        let mut prefs = writer.current().preferences();
+        prefs.reduced_motion = !prefs.reduced_motion;
+        writer.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    }
+    drop(writer);
+    let head: serde_json::Value = serde_json::from_slice(&fs::read(first.active_path()).unwrap()).unwrap();
+    assert!(head.get("removed").is_none());
+    let reopened = store(&root);
+    let (entries, cursor) = reopened.appearance_history_page(None, 30).unwrap();
+    assert_eq!(entries.len(), 30);
+    assert_eq!(cursor, Some(7));
+    let (pins, cursor) = reopened.appearance_history_page(cursor, 30).unwrap();
+    assert_eq!(cursor, None);
+    assert_eq!(pins.len(), 1);
+    assert!(pins[0].pinned);
+    assert_eq!(pins[0].revision, 1);
+}
+
+#[test]
+fn invalid_history_gaps_never_hide_the_current_choice_pins_or_unknown_records() {
+    let root = tempfile::tempdir().unwrap();
+    let first = store(&root);
+    let mut writer = first.lock_appearance().unwrap();
+    for _ in 0..4 {
+        let mut prefs = writer.current().preferences();
+        prefs.studio = !prefs.studio;
+        writer.commit(&prefs, None, WallpaperEdit::Keep).unwrap();
+    }
+    writer.set_pinned(2, true).unwrap();
+    drop(writer);
+    let mut head: serde_json::Value = serde_json::from_slice(&fs::read(first.active_path()).unwrap()).unwrap();
+    let digest = head["record"].clone();
+    for (key, value) in [
+        ("1", digest.clone()),
+        ("2", digest.clone()),
+        ("3", serde_json::Value::Null),
+        ("3", "bad".into()),
+        ("4", digest.clone()),
+        ("5", digest),
+    ] {
+        head["removed"] = serde_json::json!({(key):value});
+        let bad = serde_json::to_vec(&head).unwrap();
+        fs::write(first.active_path(), &bad).unwrap();
+        assert!(first.saved_appearance().is_err());
+        assert!(first.appearance_history().is_err());
+        assert_eq!(fs::read(first.active_path()).unwrap(), bad);
+    }
+}
