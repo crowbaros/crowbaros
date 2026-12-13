@@ -948,9 +948,13 @@ Terminals and GTK apps wait for a save and may need reopening. A lock,
 dismissal or expiry brings back the latest saved desktop. If a preview
 does not reach the desktop within ten seconds of the launcher reply,
 the switcher releases it so you can try again. If a preview fails while
-you are on its wallpaper row, focus returns to the theme. A warning about
-an app that needs attention stays visible when the save arrives. When the
-saved design matches the catalog, choosing one of its wallpapers
+you are on its wallpaper row, focus returns to the theme. Expiry leaves
+focus on **Cancel** if you moved there. A change to the saved picture
+never moves focus to **Follow theme wallpaper**. If a narrower window
+hides the focused tile, focus returns to the selection.
+
+A warning about an app that needs attention stays visible when the save
+arrives. When the saved design matches the catalog, choosing a wallpaper
 changes only the picture. A pinned picture stays visible across themes.
 **Follow theme wallpaper** checks the saved revision, design ID and
 picture revision before releasing the pin.

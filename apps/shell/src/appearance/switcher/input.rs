@@ -142,8 +142,7 @@ impl ThemeSwitcher {
             }
             Control::Follow => {
                 if let Some(info) = &self.browser.pin
-                    && self.live.is_none()
-                    && self.pending.is_none()
+                    && self.can_follow()
                 {
                     self.operate(
                         Operation::Follow {
@@ -195,20 +194,14 @@ impl ThemeSwitcher {
             match k.key.as_str() {
                 "escape" => self.close(w, cx),
                 _ if self.busy => return,
-                "tab"
-                    if initial
-                        && mods.shift
-                        && self
-                            .cursor_control()
-                            .and_then(|control| self.controls.get(&control))
-                            .is_some_and(|h| h.is_focused(w)) =>
-                {
+                "tab" if initial && mods.shift && self.cursor_focused(w) => {
                     w.focus(&self.controls.handle(Control::CreateTheme, cx), cx);
                 }
                 "tab" if mods.shift => w.focus_prev(cx),
                 "tab" => w.focus_next(cx),
                 "up" | "down" if !mods.shift => {
-                    self.browser.wallpapers = k.key == "down" && !typing;
+                    self.browser.wallpapers =
+                        k.key == "down" && !typing && (self.browser.pin.is_none() || self.can_follow());
                     self.focus_cursor(w, cx);
                     cx.notify();
                 }

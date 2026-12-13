@@ -977,3 +977,101 @@ fn a_keep_warning_leaves_escape_reachable_before_the_save_notification(cx: &mut 
     ui.keys("escape");
     assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
+
+#[gpui::test]
+fn a_preview_ending_never_turns_cancel_into_releasing_a_pin(cx: &mut TestAppContext) {
+    use gpui::Role;
+    for shown in [true, false] {
+        for on_cancel in [true, false] {
+            let mut ui = Switcher::open(true, cx);
+            let saved = ui.model.read_with(cx, |m, _| m.themes.clone());
+            ui.keys("right");
+            if shown {
+                ui.observe(1);
+            }
+            ui.keys("down");
+            if on_cancel {
+                for _ in 0..12 {
+                    let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+                    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+                    if tree.focus == report.find(Role::Button, "Cancel").unwrap().id {
+                        break;
+                    }
+                    ui.keys("tab");
+                }
+                let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+                assert_eq!(
+                    tree.focus,
+                    crowbar_ui::audit_tree(Some(&tree))
+                        .unwrap()
+                        .find(Role::Button, "Cancel")
+                        .unwrap()
+                        .id
+                );
+            }
+            if shown {
+                ui.window.update(|_, cx| {
+                    ui.model.update(cx, |m, _| {
+                        m.trial_sequence = None;
+                        m.themes = saved;
+                    });
+                    cx.refresh_windows();
+                });
+            } else {
+                ui.window.executor().advance_clock(Duration::from_secs(11));
+            }
+            ui.window.run_until_parked();
+            let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+            let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+            assert!(!report.find(Role::Button, "Follow theme wallpaper").unwrap().disabled);
+            ui.keys("enter");
+            assert!(ui.calls("follow_theme_wallpaper").is_empty());
+            assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+            assert_eq!(ui.trials().len(), 1);
+            if on_cancel {
+                assert_eq!(tree.focus, report.find(Role::Button, "Cancel").unwrap().id);
+            } else {
+                assert!(
+                    report
+                        .controls
+                        .iter()
+                        .any(|item| item.id == tree.focus && item.name.contains("Nullkeel Dark"))
+                );
+            }
+            ui.assert_disconnected();
+        }
+    }
+}
+
+#[gpui::test]
+fn an_external_pin_cannot_replace_wallpaper_focus_with_follow(cx: &mut TestAppContext) {
+    for pinned in [false, true] {
+        let mut ui = Switcher::open(pinned, cx);
+        ui.keys("down");
+        ui.window.update(|_, cx| {
+            ui.model.update(cx, |m, _| {
+                m.appearance_revision += 1;
+                m.wallpaper_info = Some(crowbar_theme::wallpaper::Info {
+                    revision: "cd".repeat(16),
+                    width: 1,
+                    height: 1,
+                    origin: crowbar_theme::wallpaper::Origin::Personal,
+                });
+            });
+            cx.refresh_windows();
+        });
+        ui.window.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        assert!(
+            !report
+                .find(gpui::Role::Button, "Follow theme wallpaper")
+                .unwrap()
+                .disabled
+        );
+        ui.keys("enter");
+        assert!(ui.calls("follow_theme_wallpaper").is_empty());
+        assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+        assert!(ui.trials().is_empty());
+    }
+}

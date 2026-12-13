@@ -346,7 +346,7 @@ impl ThemeSwitcher {
                 revision: self.browser.revision,
                 origin: Some(info.origin),
             }));
-            let available = self.live.is_none() && self.pending.is_none();
+            let available = self.can_follow();
             content = content.child(
                 row()
                     .justify_center()

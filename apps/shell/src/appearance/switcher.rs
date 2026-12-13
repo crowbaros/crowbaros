@@ -172,14 +172,17 @@ impl ThemeSwitcher {
         &self.browser.themes[index].backgrounds
     }
 
-    fn cursor_control(&self) -> Option<SwitcherControl> {
-        let index = self.browser.index()?;
-        if self.browser.wallpapers
-            && self.browser.pin.is_some()
+    fn can_follow(&self) -> bool {
+        self.browser.pin.is_some()
+            && self.browser.index().is_some()
             && self.live.is_none()
             && self.pending.is_none()
             && !self.busy
-        {
+    }
+
+    fn cursor_control(&self) -> Option<SwitcherControl> {
+        let index = self.browser.index()?;
+        if self.browser.wallpapers && self.can_follow() {
             return Some(SwitcherControl::Follow);
         }
         if self.browser.wallpapers
@@ -189,6 +192,12 @@ impl ThemeSwitcher {
             return Some(SwitcherControl::Background(name.into()));
         }
         Some(SwitcherControl::Theme(self.browser.themes[index].id.clone()))
+    }
+
+    fn cursor_focused(&self, w: &Window) -> bool {
+        self.cursor_control()
+            .and_then(|control| self.controls.get(&control))
+            .is_some_and(|handle| handle.is_focused(w))
     }
 
     fn focus_cursor(&mut self, w: &mut Window, cx: &mut App) {
@@ -239,9 +248,17 @@ impl ThemeSwitcher {
         let model = self.model.read(cx);
         let displayed = self.displayed(cx).is_some();
         if !self.busy && self.browser.changed(model) {
+            let focused = self.cursor_focused(w)
+                || self
+                    .controls
+                    .get(&SwitcherControl::Follow)
+                    .is_some_and(|handle| handle.is_focused(w));
             self.pending = None;
             self.live = None;
             self.browser = Browser::new(model, self.browser.wallpapers);
+            if self.browser.pin.is_some() {
+                self.browser.wallpapers = false;
+            }
             self.pictures.clear(w);
             self.input.update(cx, TextInput::clear);
             if self
@@ -253,7 +270,9 @@ impl ThemeSwitcher {
                 self.message = Some("The desktop changed. Review the current choice.".into());
             }
             self.load_guide(w, cx);
-            self.focus_cursor(w, cx);
+            if focused {
+                self.focus_cursor(w, cx);
+            }
         } else if let Some(live) = &mut self.live {
             if displayed {
                 live.visibility = Visibility::Shown;
@@ -262,9 +281,13 @@ impl ThemeSwitcher {
                 && (!matches!(live.visibility, Visibility::Waiting { .. })
                     || model.trial_sequence.is_some_and(|seq| seq > live.owner.info().sequence))
             {
+                let focused = self.cursor_focused(w);
                 self.live = None;
                 self.browser.reselect(None);
-                if !self.input.focus_handle(cx).is_focused(w) {
+                if self.backgrounds().is_empty() {
+                    self.browser.wallpapers = false;
+                }
+                if focused {
                     self.focus_cursor(w, cx);
                 }
                 self.message = Some("Preview ended. Choose a theme to try it again.".into());
