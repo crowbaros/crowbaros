@@ -966,14 +966,15 @@ fn a_removal_reports_leftover_personal_files_after_the_new_choice_commits() {
     let dir = fs::File::open(&locked).unwrap();
     dir.set_permissions(fs::Permissions::from_mode(0o500)).unwrap();
     let can_remove = fs::write(locked.join("probe"), b"").is_ok();
-    let result = delete_custom_theme(&fx.paths, "fixture");
+    let css = fx.paths.xdg_config_dir().join("gtk-4.0/colors.css");
+    fs::remove_file(&css).unwrap();
+    fs::create_dir(css).unwrap();
+    let error = delete_custom_theme(&fx.paths, "fixture").unwrap_err();
     dir.set_permissions(fs::Permissions::from_mode(0o700)).unwrap();
-    if can_remove {
-        result.unwrap();
-    } else {
-        let error = result.unwrap_err();
+    if !can_remove {
         assert!(error.to_string().contains("personal files"));
     }
+    assert!(error.to_string().contains("application files"));
     assert!(store.get_theme("fixture").is_none());
     assert_eq!(store.load_active().theme_id, "nullkeel-dark");
     assert_eq!(

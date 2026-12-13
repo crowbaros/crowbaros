@@ -87,6 +87,18 @@ pub fn set_with_motion(
     commit_preferences(paths, current.preferences(), args, motion)
 }
 
+impl BuiltinSelection {
+    /// A wallpaper-only edit keeps a built-in theme. It replaces a catalog
+    /// theme that the built-in picker cannot represent.
+    pub fn targets_theme(self, initial: &AppearanceRevision, latest: &AppearanceRevision) -> bool {
+        self.theme
+            || (self.wallpaper
+                && [initial, latest]
+                    .iter()
+                    .any(|rev| rev.theme_id() != rev.preferences().theme.theme_id()))
+    }
+}
+
 /// Merge a draft against its starting revision. An explicit choice can
 /// replace a catalog entry even if the schema-1 preference does not change.
 pub fn save_checked(
@@ -100,20 +112,20 @@ pub fn save_checked(
         return Err(ActionError::invalid_input("Unsupported settings version.").into());
     }
     let base = expected.preferences();
+    let selected = BuiltinSelection {
+        theme: base.theme != draft.theme || selection.theme,
+        wallpaper: base.wallpaper != draft.wallpaper || selection.wallpaper,
+    };
     let changes = AppearanceSetArgs {
-        theme: (base.theme != draft.theme || selection.theme).then_some(draft.theme),
-        wallpaper: (base.wallpaper != draft.wallpaper || selection.wallpaper).then_some(draft.wallpaper),
+        theme: selected.theme.then_some(draft.theme),
+        wallpaper: selected.wallpaper.then_some(draft.wallpaper),
         studio: (base.studio != draft.studio).then_some(draft.studio),
         reduced_motion: (base.reduced_motion != draft.reduced_motion).then_some(draft.reduced_motion),
     };
     let _lock = lock(paths)?;
     let (current, _) = read_locked(paths)?;
-    let replaces_catalog_theme = changes.wallpaper.is_some()
-        && [expected, &current]
-            .iter()
-            .any(|rev| rev.theme_id() != rev.preferences().theme.theme_id());
     let mut fields = Vec::new();
-    if changes.theme.is_some() || replaces_catalog_theme {
+    if selected.targets_theme(expected, &current) {
         fields.push(AppearanceField::Theme);
     }
     if changes.wallpaper.is_some() {

@@ -180,11 +180,12 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
             replacement.commit_locked(paths, &current)
         })?;
         let applied = finish(paths, lock, &before, active);
-        removed.close().map_err(|error| {
-            ActionError::io(format!(
-                "Theme removed, but some personal files could not be deleted: {error}"
-            ))
-        })?;
+        if let Err(error) = removed.close() {
+            let status = applied
+                .err()
+                .map_or_else(|| "Theme removed.".to_owned(), |e| e.to_string());
+            return Err(ActionError::io(format!("{status} Some personal files could not be deleted: {error}")).into());
+        }
         applied?;
     } else {
         store.delete_custom_theme(id).map_err(ActionError::io)?;
