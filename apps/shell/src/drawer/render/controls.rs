@@ -76,6 +76,8 @@ pub(super) fn control_id(action: &ThreadAction) -> String {
         ThreadAction::Acts(turn) => format!("acts:{turn}"),
         ThreadAction::Subagent(id) => format!("subagent:{id}"),
         ThreadAction::Subagents(turn) => format!("subagents:{turn}"),
+        ThreadAction::EarlierTurns => "earlier-turns".into(),
+        ThreadAction::ReviewGroup { group, .. } => format!("reviews:{group}"),
         ThreadAction::Waits => "waits".into(),
         ThreadAction::HeaderMenu => "thread-more".into(),
         ThreadAction::Unqueue(id) => format!("unqueue:{id}"),

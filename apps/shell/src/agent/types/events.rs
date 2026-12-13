@@ -76,6 +76,11 @@ pub(crate) enum AgentEvent {
     Status(StatusInfo),
     Resumed(ResumedThread),
     Recovered(ResumedThread),
+    EarlierTurns {
+        thread: String,
+        turns: Vec<Turn>,
+        more: bool,
+    },
     Sent {
         thread: String,
         turn: u64,
@@ -289,6 +294,10 @@ pub(crate) const DISCONNECTED: &str = "disconnected";
 /// Commands sent from the shell's UI/controller to the surface-socket adapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum AgentCommand {
+    EarlierTurns {
+        thread: String,
+        before: u64,
+    },
     Select {
         thread: Option<String>,
     },

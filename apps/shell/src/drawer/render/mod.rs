@@ -383,6 +383,16 @@ impl Render for AgentSurface {
                 body =
                     body.child(self.task_link(format!("parent:{}", parent.task), &parent.thread, state, label, p, cx));
             }
+            if state.earlier_before().is_some() {
+                body = body.child(self.button(
+                    "earlier-turns",
+                    "Show earlier turns",
+                    ThreadAction::EarlierTurns,
+                    state.connected() && !state.is_busy(),
+                    p,
+                    cx,
+                ));
+            }
             for task in state.earlier_tasks() {
                 body = body.child(self.task_row(state, task, &turn_view, cx));
             }

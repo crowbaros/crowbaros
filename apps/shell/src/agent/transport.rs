@@ -153,6 +153,7 @@ pub(super) fn start_with_stream_clone(
             }
             let op = match &cmd {
                 AgentCommand::Select { .. } => "resume",
+                AgentCommand::EarlierTurns { .. } => "read-turns",
                 AgentCommand::Lifecycle { .. } => "lifecycle",
                 AgentCommand::Rename { .. } => "rename",
                 AgentCommand::RegenerateTitle { .. } => "regenerate-title",
@@ -182,6 +183,7 @@ pub(super) fn start_with_stream_clone(
                 AgentCommand::Notified { .. } => "notified",
             };
             let request = match cmd {
+                AgentCommand::EarlierTurns { thread, before } => ClientRequest::ReadTurns { thread, before },
                 AgentCommand::Select { thread: None } => continue,
                 AgentCommand::Select { thread: Some(thread) } => ClientRequest::Resume { thread },
                 AgentCommand::Lifecycle { thread, delete } => {

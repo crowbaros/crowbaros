@@ -150,6 +150,8 @@ struct ThreadInstanceState {
     parent: Option<Box<TaskParent>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     earlier_tasks: Vec<TaskSummary>,
+    #[serde(skip)]
+    reached_start: bool,
     #[serde(default, rename = "thread_instance", skip_serializing_if = "Option::is_none")]
     target: Option<String>,
     #[serde(default, rename = "session_instance", skip_serializing_if = "Option::is_none")]
@@ -895,6 +897,7 @@ impl AgentState {
         self.thread_instance = ThreadInstanceState {
             parent: resumed.parent,
             earlier_tasks: resumed.earlier_tasks,
+            reached_start: false,
             target: resumed.instance,
             session: resumed.session_instance,
             pending_move: resumed.pending_move,
@@ -979,10 +982,22 @@ impl AgentState {
         true
     }
 
-    /// The threads the list shows, newest activity first as Lever gives
-    /// them: every thread that is not archived.
-    pub(crate) fn listed(&self) -> impl Iterator<Item = &ThreadSummary> {
-        self.threads.iter().filter(|t| !t.archived)
+    pub(crate) fn listed(&self, searching: bool) -> impl Iterator<Item = &ThreadSummary> {
+        let visible = self.threads.iter().filter(|t| !t.archived);
+        let parents: std::collections::HashMap<_, _> = visible
+            .clone()
+            .filter(|t| !searching && t.parent.is_none())
+            .map(|t| (t.thread.as_str(), t))
+            .collect();
+        let mut seen = std::collections::HashSet::new();
+        visible.filter_map(move |thread| {
+            let row = thread
+                .parent
+                .as_ref()
+                .and_then(|link| parents.get(link.thread.as_str()).copied())
+                .unwrap_or(thread);
+            seen.insert(row.thread.as_str()).then_some(row)
+        })
     }
 
     /// Summoning the drawer acknowledges a finished turn's `Done` mark.
@@ -1066,8 +1081,13 @@ impl AgentState {
         self.thread_instance.parent.as_deref()
     }
 
-    pub(crate) fn earlier_tasks(&self) -> impl Iterator<Item = &TaskSummary> {
-        TaskSummary::active_groups(&self.thread_instance.earlier_tasks)
+    pub(crate) fn earlier_tasks(&self) -> &[TaskSummary] {
+        &self.thread_instance.earlier_tasks
+    }
+
+    pub(crate) fn earlier_before(&self) -> Option<u64> {
+        let first = self.turns.first()?.turn;
+        (first > 1 && !self.thread_instance.reached_start).then_some(first)
     }
 
     pub(crate) fn thread_instance(&self) -> Option<&str> {

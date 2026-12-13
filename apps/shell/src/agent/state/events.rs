@@ -239,6 +239,28 @@ impl AgentState {
                 self.apply_resumed(resumed, drawer_up);
                 true
             }
+            AgentEvent::EarlierTurns {
+                thread,
+                mut turns,
+                more,
+            } => {
+                let Some(before) = self.earlier_before() else {
+                    return false;
+                };
+                if self.thread() != Some(thread.as_str())
+                    || turns.last().is_some_and(|turn| turn.turn != before - 1)
+                    || !turns.windows(2).all(|pair| pair[0].turn < pair[1].turn)
+                {
+                    return false;
+                }
+                self.thread_instance.reached_start = !more || turns.is_empty();
+                if let Some(first) = turns.first() {
+                    self.thread_instance.earlier_tasks.retain(|task| task.turn < first.turn);
+                    turns.append(&mut self.turns);
+                    self.turns = turns;
+                }
+                true
+            }
             AgentEvent::Sent { thread, turn } => {
                 self.sending = false;
                 self.working_before_disconnect = None;

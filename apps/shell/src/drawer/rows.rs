@@ -361,7 +361,64 @@ pub(crate) fn draft_row(
     }
 }
 
+#[derive(Default)]
+pub(crate) struct ReviewActivity {
+    waiting: usize,
+    working: usize,
+    failed: usize,
+    drafts: usize,
+}
+
+pub(crate) fn review_activity<'a>(
+    threads: &'a [ThreadSummary],
+    drafts: &std::collections::HashSet<String>,
+) -> std::collections::HashMap<&'a str, ReviewActivity> {
+    let mut activity = std::collections::HashMap::new();
+    for child in threads.iter().filter(|t| !t.archived) {
+        let Some(parent) = &child.parent else { continue };
+        let entry = activity
+            .entry(parent.thread.as_str())
+            .or_insert_with(ReviewActivity::default);
+        if child.waiting {
+            entry.waiting += 1;
+        } else if child.working {
+            entry.working += 1;
+        } else if child.unread && child.state == ThreadState::Failed {
+            entry.failed += 1;
+        }
+        if drafts.contains(&child.thread) {
+            entry.drafts += 1;
+        }
+    }
+    activity
+}
+
 impl ThreadRow {
+    pub(crate) fn with_reviews(mut self, activity: Option<&ReviewActivity>) -> Self {
+        let Some(a) = activity else { return self };
+        if a.waiting > 0 {
+            self.stand = Stand::Waiting;
+        } else if a.working > 0 && self.stand != Stand::Waiting {
+            self.stand = Stand::Working;
+        } else if a.failed > 0 && !matches!(self.stand, Stand::Waiting | Stand::Working) {
+            self.stand = Stand::Failed;
+        }
+        let mut notes = Vec::new();
+        for (count, label) in [(a.waiting, "waiting"), (a.working, "working"), (a.failed, "failed")] {
+            if count > 0 {
+                let noun = if count == 1 { "review" } else { "reviews" };
+                notes.push(format!("{count} {noun} {label}"));
+            }
+        }
+        if a.drafts > 0 {
+            let noun = if a.drafts == 1 { "draft" } else { "drafts" };
+            notes.push(format!("{} review {noun}", a.drafts));
+        }
+        notes.extend(self.notes);
+        self.notes = (!notes.is_empty()).then(|| notes.join("  ·  "));
+        self
+    }
+
     /// Marks a row as having an unsent draft: `Stand::Draft` when idle, or a
     /// `Draft` note on line 3 when an active status occupies `Stand`.
     pub(crate) fn with_draft(mut self, has_draft: bool) -> Self {
@@ -598,6 +655,49 @@ mod tests {
             false,
             NOW,
         )
+    }
+
+    #[test]
+    fn review_activity_rolls_up_to_the_parent_with_questions_first() {
+        let mut parent = thread("Review the change", "");
+        parent.subagents = 1;
+        let child = |id: &str, status: &str| {
+            let mut child = thread("Review", "");
+            child.thread = id.to_owned();
+            child.parent = Some(Box::new(crowbar_protocol::lever::TaskParent {
+                thread: parent.thread.clone(),
+                turn: 2,
+                group: "check".into(),
+                task: id.into(),
+            }));
+            child.working = status == "waiting" || status == "working";
+            child.waiting = status == "waiting";
+            child.state = status.into();
+            child.unread = true;
+            child
+        };
+        let entries = [
+            child("one", "working"),
+            child("two", "waiting"),
+            child("three", "failed"),
+        ];
+        let drafts = std::collections::HashSet::from(["one".into()]);
+        let activity = review_activity(&entries, &drafts);
+        let view = row(&parent).with_reviews(activity.get("t-1"));
+        assert_eq!(view.stand, Stand::Waiting);
+        for label in [
+            "1 review waiting",
+            "1 review working",
+            "1 review failed",
+            "1 review draft",
+            "1 subagent",
+        ] {
+            assert!(view.name().contains(label), "{label} missing in {}", view.name());
+        }
+        let activity = review_activity(&entries[..1], &drafts);
+        assert_eq!(row(&parent).with_reviews(activity.get("t-1")).stand, Stand::Working);
+        let activity = review_activity(&entries[2..], &drafts);
+        assert_eq!(row(&parent).with_reviews(activity.get("t-1")).stand, Stand::Failed);
     }
 
     #[test]

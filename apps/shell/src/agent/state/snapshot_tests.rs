@@ -347,6 +347,7 @@ fn full_state() -> AgentState {
         thread_instance: super::ThreadInstanceState {
             parent: None,
             earlier_tasks: Vec::new(),
+            reached_start: false,
             target: text("opencode"),
             session: text("opencode"),
             pending_move: None,

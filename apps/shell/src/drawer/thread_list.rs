@@ -605,7 +605,7 @@ impl AgentSurface {
             .filter(|draft| style::thread_matches(&draft.title(), "No project", &query))
             .collect();
         let listed: Vec<_> = state
-            .listed()
+            .listed(!query.is_empty())
             .map(|thread| (thread, display_folder_path(&thread.cwd, home)))
             .filter(|(thread, folder)| style::thread_matches(&thread.title, folder, &query))
             .collect();
@@ -654,6 +654,7 @@ impl AgentSurface {
             };
             list = list.child(self.draft_thread_row(draft, row, place, p, cx));
         }
+        let reviews = rows::review_activity(state.threads(), &controller.draft_threads);
         for (thread, folder) in listed {
             let current = state.thread() == Some(thread.thread.as_str()) && !state.list_view();
             let model_name = thread
@@ -671,6 +672,7 @@ impl AgentSurface {
                 controller.looked_at.as_deref() == Some(thread.thread.as_str()),
                 now,
             )
+            .with_reviews(reviews.get(thread.thread.as_str()))
             .with_draft(has_draft);
             let place = RowPlace {
                 current,

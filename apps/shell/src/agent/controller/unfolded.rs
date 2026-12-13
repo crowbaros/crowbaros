@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 #[derive(Debug)]
 pub(super) struct Unfolded {
@@ -9,6 +9,7 @@ pub(super) struct Unfolded {
     pub(super) opened_turns: HashSet<u64>,
     pub(super) expanded_subagents: HashSet<String>,
     pub(super) folded_subagent_groups: HashSet<u64>,
+    pub(super) review_groups: HashMap<String, bool>,
     pub(super) waits_folded: bool,
     /// The thread's header shows its menu of further actions.
     pub(super) header_menu: bool,
@@ -23,6 +24,7 @@ impl Unfolded {
             opened_turns: HashSet::new(),
             expanded_subagents: HashSet::new(),
             folded_subagent_groups: HashSet::new(),
+            review_groups: HashMap::new(),
             waits_folded: false,
             header_menu: false,
         }

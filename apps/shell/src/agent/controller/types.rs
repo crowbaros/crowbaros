@@ -187,6 +187,11 @@ pub(crate) enum ThreadAction {
     Subagent(String),
     /// Fold or show again the list of a turn's subagents.
     Subagents(u64),
+    EarlierTurns,
+    ReviewGroup {
+        group: String,
+        open: bool,
+    },
     /// Fold or show again what the thread waits for, over the message box.
     Waits,
     /// Open or close the menu of a thread's further actions, in its header.
