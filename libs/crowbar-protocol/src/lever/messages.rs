@@ -60,6 +60,7 @@ pub struct ReviewMember {
 
 pub const MAX_ACTIVE_REVIEWS: usize = 3;
 
+/// One independently selected reviewer and the brief sent to its session.
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewAssignment {

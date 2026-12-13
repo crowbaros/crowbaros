@@ -1668,8 +1668,8 @@ Repeat the same request with the same key on that turn to get the same
 receipt, even after a restart. If the child has been deleted the receipt
 omits `child`. Reusing the key for another choice or brief gives
 `invalid-request`. A parent can have up to three active reviewers across
-all its groups. A child with a running or queued follow-up counts once. A reviewer cannot request
-another review or list review targets.
+all its groups. A child with a running or queued follow-up counts once.
+A reviewer cannot request another review or list review targets.
 
 Once the outcome is saved, Lever starts one turn on the parent to sum up
 the review. The person's queued messages go first. Requests, native

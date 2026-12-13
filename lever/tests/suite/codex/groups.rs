@@ -231,6 +231,39 @@ fn invalid_requests_capacity_and_partial_storage_failures_never_launch_part_of_a
 }
 
 #[test]
+fn overlapping_retries_share_one_place_and_a_mixed_group_can_take_the_last_place() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = review_parent(&dir.0);
+    let mut first = handshake(&lever.person);
+    let mut second = handshake(&lever.person);
+    let request = review(&parent, "same", "wait");
+    write_frame(&mut first, &request).unwrap();
+    write_frame(&mut second, &request).unwrap();
+    let accepted = read_until(&mut first, |v| v.get("reply").is_some());
+    assert_eq!(accepted["reply"], "review-accepted", "{accepted}");
+    assert_eq!(read_until(&mut second, |v| v.get("reply").is_some()), accepted);
+    assert_eq!(
+        call(&mut first, review(&parent, "another", "wait"))["reply"],
+        "review-accepted"
+    );
+
+    let mut mixed = give("last", &["Withheld", "wait"]);
+    mixed["arguments"]["assignments"][0]["model"] = json!("unavailable");
+    let n = send_calls(&dir.0, &mut peer, &parent, json!([mixed, mixed]));
+    let results = tool_results(&mut peer, &parent, n);
+    let receipt = &results["replies"][0];
+    assert_eq!(&results["replies"][1], receipt);
+    assert!(receipt["tasks"][0]["refusal"].is_string(), "{results}");
+    assert!(receipt["tasks"][1]["child"].is_string(), "{results}");
+    let tasks = call(&mut first, json!({"op":"tasks","thread":parent}));
+    let tasks = tasks["tasks"].as_array().unwrap();
+    assert_eq!(tasks.len(), 4);
+    assert_eq!(tasks.iter().filter(|task| task["state"] == "working").count(), 3);
+    assert_eq!(call(&mut first, review(&parent, "excess", "wait"))["code"], "refused");
+    assert_eq!(call(&mut first, json!({"op":"stop","thread":parent}))["reply"], "ok");
+}
+
+#[test]
 fn a_project_exclusion_rejects_the_whole_group_before_launch() {
     let dir = TempDir::new();
     let other = dir.0.join("other");
