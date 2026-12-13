@@ -114,10 +114,8 @@ impl Service {
     }
 
     pub(super) fn stop_incompatible_reviews(&mut self, thread: &str, mode: &str, log: &mut Log) -> Vec<Broadcast> {
-        if let Some(id) = self
-            .harnesses
-            .instance_of(&super::HarnessKey::Thread(thread.to_owned()))
-            && let Some(instance) = self.instance_config(id)
+        if let Some(id) = self.slot_instance_id(&super::HarnessKey::Thread(thread.to_owned()))
+            && let Some(instance) = self.instance_config(&id)
             && super::delegation::access_covers_review(instance.kind, mode)
         {
             return Vec::new();
