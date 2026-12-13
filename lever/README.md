@@ -1724,8 +1724,10 @@ without a global sign-in.
 
 The required access allows reads with no network and no requests for
 more access. The parent must cover that policy in this folder. Lever
-compares a saved access policy only in the folder it covers. For a
-harness with named modes alone, only Full access passes this comparison.
+uses a saved confirmation only for the harness instance and folder
+where the session confirmed it. Choosing a mode or cancelling a failed
+move cannot transfer another instance's confirmation. For a harness
+with named modes alone, only Full access passes this comparison.
 An `available` entry offers only Models and efforts the adapter can check
 for a review. The [Codex checks](../docs/development/lever-codex-review-2026-12-13.md)
 cover one such adapter. Other [harnesses](../docs/development/lever-review-harnesses-2026-12-12.md)

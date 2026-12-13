@@ -66,7 +66,7 @@ impl Store {
     fn choose_turn_mode(&self, thread: &str, mode: &str) -> Result<(), String> {
         self.conn
             .execute(
-                "UPDATE threads SET mode=?1, pending_mode_tightened=0, access_config=NULL, access_cwd=NULL WHERE id=?2",
+                "UPDATE threads SET mode=?1, pending_mode_tightened=0, access_config=NULL, access_cwd=NULL, access_instance=NULL WHERE id=?2",
                 params![mode, thread],
             )
             .map(|_| ())

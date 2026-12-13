@@ -1241,6 +1241,7 @@ fn effective_access_survives_restart_and_a_new_choice_replaces_the_ceiling() {
         .unwrap();
     let thread = store.get_thread("t-access").unwrap().unwrap();
     assert_eq!(thread.mode, "choose-access");
+    assert_eq!(store.access_config("t-access").unwrap(), None);
     assert_eq!(thread.turns[0].mode.as_deref(), Some("read-only"));
     store.set_thread_mode("t-access", "workspace-write", 3).unwrap();
     assert_eq!(store.access_config("t-access").unwrap(), None);
@@ -2906,10 +2907,12 @@ fn cancelling_after_the_target_reports_access_does_not_transfer_its_confirmation
             12,
         )
         .unwrap();
+    assert_eq!(store.access_config("parent").unwrap(), None);
     let next = store.begin_turn("parent", None, "Check", None, None, 13).unwrap();
     store
         .set_effective_access("parent", Some(next), "read-only+never", "unrestricted", "/tmp")
         .unwrap();
+    assert_eq!(store.access_config("parent").unwrap(), None);
     store
         .finish_turn("parent", next, &TurnState::Interrupted, None, 14)
         .unwrap();
