@@ -1,16 +1,12 @@
 // SPDX-License-Identifier: MIT
 
 use super::catalog::origin;
-use super::{
-    AppearancePage, AppearanceState, Palette, Settings, Wallpaper, appearance, choice_hover, tab_focus, toggled,
-};
-use crowbar_theme::Theme as Design;
+use super::{AppearancePage, AppearanceState, Palette, Settings, Wallpaper, choice_hover, tab_focus, toggled};
 use crowbar_ui::{TextInput, TextInputEvent};
 use gpui::{
-    Context, Div, FocusHandle, Focusable, FontWeight, KeyDownEvent, ObjectFit, RenderImage, Role, Stateful, Window,
-    div, img, prelude::*, px, rgb,
+    Context, Div, FocusHandle, Focusable, FontWeight, KeyDownEvent, ObjectFit, Role, Stateful, Window, div, img,
+    prelude::*, px, rgb,
 };
-use std::sync::Arc;
 
 const THEMES: usize = 6;
 const PICTURES: usize = 3;
@@ -109,27 +105,11 @@ impl Strip {
     }
 }
 
-struct Thumbnail {
-    image: Arc<RenderImage>,
-    digest: [u8; 32],
-}
-
-#[derive(Default)]
-struct Pictures {
-    design: Option<Design>,
-    first: usize,
-    epoch: u64,
-    busy: bool,
-    stale: bool,
-    tiles: Vec<Option<Thumbnail>>,
-}
-
 pub(super) struct Gallery {
     search: gpui::Entity<TextInput>,
     _subscription: gpui::Subscription,
     themes: Strip,
     wallpapers: Strip,
-    pictures: Pictures,
 }
 
 impl Gallery {
@@ -164,7 +144,6 @@ impl Gallery {
             _subscription: subscription,
             themes: Strip::new(Row::Theme, cx),
             wallpapers: Strip::new(Row::Wallpaper, cx),
-            pictures: Pictures::default(),
         }
     }
 
@@ -186,13 +165,7 @@ impl Gallery {
         }
     }
 
-    pub(super) fn invalidate_pictures(&mut self) {
-        self.pictures.epoch += 1;
-        self.pictures.stale = true;
-    }
-
     pub(super) fn reset(&mut self) {
-        self.invalidate_pictures();
         self.themes.reset();
         self.wallpapers.reset();
     }
@@ -241,7 +214,7 @@ impl AppearancePage {
         if input.read(cx).is_empty() && !input.focus_handle(cx).is_focused(window) {
             return false;
         }
-        input.update(cx, |input, cx| input.clear(cx));
+        input.update(cx, TextInput::clear);
         self.state.filter_themes("");
         let selected = Row::Theme.selected(&self.state).unwrap_or(0);
         window.focus(self.gallery.themes.reveal(selected), cx);
@@ -268,7 +241,7 @@ impl AppearancePage {
         }
         gallery.themes.follow(Row::Theme, &self.state, window, cx);
         let design = self.state.chosen_design();
-        let switched = gallery.pictures.design.as_ref() != design;
+        let switched = self.pictures.design.as_ref() != design;
         if switched {
             gallery.wallpapers.reset();
         }
@@ -285,56 +258,9 @@ impl AppearancePage {
             }
         }
         gallery.wallpapers.follow(Row::Wallpaper, &self.state, window, cx);
-        let pictures = &mut gallery.pictures;
         let first = gallery.wallpapers.first;
-        if switched || pictures.stale || first != pictures.first {
-            pictures.stale = false;
-            pictures.epoch += 1;
-            for thumbnail in pictures.tiles.drain(..).flatten() {
-                let _ = window.drop_image(thumbnail.image);
-            }
-            pictures.design = design.cloned();
-            pictures.first = first;
-        }
-        let Some(design) = design else { return };
-        let slot = pictures.tiles.len();
-        let index = first + slot;
-        if pictures.busy || slot >= PICTURES || index >= count || self.state.displayed().studio {
-            return;
-        }
-        pictures.busy = true;
-        let epoch = pictures.epoch;
-        let paths = self.state.paths.clone();
-        let theme = design.clone();
-        let picture = theme.backgrounds[index].clone();
-        let task = cx.background_executor().spawn(async move {
-            let data = appearance::preview_background(&paths, &theme, &picture).ok()?;
-            let image = crowbar_ui::render_image_from_rgba(data.width, data.height, data.rgba)?;
-            Some(Thumbnail {
-                image,
-                digest: data.digest,
-            })
-        });
-        cx.spawn(async move |this, cx| {
-            let thumbnail = task.await;
-            let _ = this.update(cx, |this, cx| {
-                let page = &mut this.pages.appearance;
-                let current = &mut page.gallery.pictures;
-                current.busy = false;
-                if current.epoch == epoch {
-                    if let Some(draft) = &mut page.state.catalog_draft
-                        && current.design.as_ref() == Some(&draft.theme)
-                        && draft.background.as_ref() == draft.theme.backgrounds.get(index)
-                        && draft.digest.is_none()
-                    {
-                        draft.digest = thumbnail.as_ref().map(|t| t.digest);
-                    }
-                    current.tiles.push(thumbnail);
-                }
-                cx.notify();
-            });
-        })
-        .detach();
+        self.pictures
+            .prepare(&mut self.state, first..first + PICTURES, window, cx);
     }
 
     fn choose(&mut self, row: Row, index: usize, window: &mut Window, cx: &mut Context<Settings>) -> bool {
@@ -344,11 +270,9 @@ impl AppearancePage {
         let changed = match row {
             Row::Theme => self.state.choose_design(self.state.results()[index]),
             Row::Wallpaper => {
-                let previews = &self.gallery.pictures;
                 let digest = index
-                    .checked_sub(previews.first)
-                    .and_then(|i| previews.tiles.get(i)?.as_ref())
-                    .map(|t| t.digest);
+                    .checked_sub(self.gallery.wallpapers.first)
+                    .and_then(|slot| self.pictures.digest(slot));
                 self.state.choose_picture(index, digest)
             }
         };
@@ -583,7 +507,7 @@ impl AppearancePage {
             .into_iter()
             .find(|w| w.background_filename() == name)
             .map_or(name, |w| w.label());
-        let tile = self.gallery.pictures.tiles.get(index - self.gallery.wallpapers.first);
+        let tile = self.pictures.tile(index - self.gallery.wallpapers.first);
         let preview = div()
             .w_full()
             .h(px(57.))

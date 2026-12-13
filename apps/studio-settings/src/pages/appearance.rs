@@ -2,8 +2,10 @@
 //! Appearance page: theme, wallpaper, Studio Mode, and reduced motion.
 
 mod catalog;
+mod desktop;
 mod gallery;
 mod inspector;
+mod pictures;
 
 use crate::Settings;
 use crate::pages::common::{tab_focus, toggled};
@@ -505,6 +507,7 @@ pub(crate) struct AppearancePage {
     pub(crate) state: AppearanceState,
     gallery: gallery::Gallery,
     inspector: inspector::Inspector,
+    pictures: pictures::Pictures,
     studio_handle: FocusHandle,
     reduced_motion_handle: FocusHandle,
 }
@@ -536,6 +539,7 @@ impl AppearancePage {
             state,
             gallery: gallery::Gallery::new(window, cx),
             inspector: inspector::Inspector::new(start_app, cx),
+            pictures: pictures::Pictures::default(),
             studio_handle: tab_focus(cx),
             reduced_motion_handle: tab_focus(cx),
         }
@@ -567,7 +571,7 @@ impl AppearancePage {
     ) {
         self.state.catalog = catalog::ordered(catalog);
         self.state.results = None;
-        self.gallery.invalidate_pictures();
+        self.pictures.invalidate();
         self.state
             .apply_external_snapshot(snapshot.revision, snapshot.active_theme);
     }
@@ -663,6 +667,7 @@ impl SettingsPage for AppearancePage {
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.appearance;
                 page.gallery.reset();
+                page.pictures.invalidate();
                 if !page.state.finish_reload(loaded) {
                     page.refresh(cx);
                 }

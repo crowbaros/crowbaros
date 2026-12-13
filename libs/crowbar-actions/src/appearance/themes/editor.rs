@@ -56,6 +56,43 @@ pub fn preview_background(
     })
 }
 
+/// Preview committed pixels or an explicit built-in wallpaper, independently of the catalog.
+pub fn preview_wallpaper(
+    paths: &AppearancePaths,
+    revision: &AppearanceRevision,
+    builtin: Option<crate::appearance::Wallpaper>,
+) -> Result<BackgroundPreview, ActionError> {
+    use crowbar_theme::store::{ShellAssetName, builtin_background_path};
+
+    let stored = if builtin.is_none() {
+        revision
+            .choice()
+            .wallpaper_bytes(&paths.theme_store())
+            .map_err(revision::store_error)?
+    } else {
+        None
+    };
+    let (picture, digest) = if let Some(bytes) = stored {
+        let digest = Sha256::digest(&bytes).into();
+        let picture = images::wallpaper_thumbnail(&bytes).map_err(ActionError::corrupt_state)?;
+        (picture, digest)
+    } else {
+        let wallpaper = builtin.unwrap_or(revision.preferences().wallpaper);
+        let path = builtin_background_path(wallpaper.background_filename(), ShellAssetName::Shipped)
+            .ok_or_else(|| ActionError::unavailable("Built-in wallpaper unavailable."))?;
+        let bytes = images::read(&path).map_err(ActionError::io)?;
+        let digest = Sha256::digest(&bytes).into();
+        let picture = images::thumbnail(bytes).map_err(ActionError::invalid_input)?;
+        (picture, digest)
+    };
+    Ok(BackgroundPreview {
+        width: picture.width(),
+        height: picture.height(),
+        rgba: picture.into_raw(),
+        digest,
+    })
+}
+
 /// A local catalog draft with the switches the person edited. An omitted
 /// background keeps a personal picture. An explicit one replaces it.
 #[derive(Clone, Copy)]

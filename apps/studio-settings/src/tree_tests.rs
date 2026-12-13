@@ -631,6 +631,77 @@ mod tests {
     }
 
     #[gpui::test]
+    fn desktop_preview_tracks_the_draft_and_respects_the_neutral_canvas(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        crowbar_actions::appearance::apply_theme(&paths, &harbor.id, Some("harbor-west.png")).unwrap();
+        let before = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        let west = "Desktop preview: Harbor · harbor-west.png";
+        assert!(assert_window_tree(cx).find(Role::Status, west).is_some());
+        cx.simulate_keystrokes("down left");
+        cx.run_until_parked();
+        let east = "Desktop preview: Harbor · harbor-east.png";
+        assert!(assert_window_tree(cx).find(Role::Status, east).is_some());
+        click_control(cx, Role::Switch, "Studio Mode");
+        let report = assert_window_tree(cx);
+        assert!(
+            report
+                .find(Role::Status, "Desktop preview: Harbor · Neutral canvas")
+                .is_some()
+        );
+        assert!(report.find(Role::Status, east).is_none());
+        cx.simulate_keystrokes("ctrl-z");
+        cx.run_until_parked();
+        assert!(assert_window_tree(cx).find(Role::Status, west).is_some());
+        assert_eq!(store.display_appearance().unwrap(), before);
+    }
+
+    #[gpui::test]
+    fn a_theme_without_art_reports_the_same_builtin_in_details_preview_and_save(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        let blank = store
+            .save_custom_theme("Zenith", harbor.colors.clone(), harbor.appearance, &[])
+            .unwrap();
+        crowbar_actions::appearance::apply_theme(&paths, &harbor.id, Some("harbor-west.png")).unwrap();
+        let before = store.display_appearance().unwrap();
+        let label = before.preferences().wallpaper.label();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end ctrl-i");
+        cx.run_until_parked();
+        focused_radio(cx, "Theme: Zenith");
+        let report = assert_window_tree(cx);
+        assert!(
+            report
+                .find(Role::Status, &format!("Desktop preview: Zenith · {label}"))
+                .is_some()
+        );
+        assert!(
+            report
+                .find(Role::Status, &format!("Wallpaper: {label} · Built-in"))
+                .is_some()
+        );
+        assert_eq!(store.display_appearance().unwrap(), before);
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        let saved = store.display_appearance().unwrap();
+        assert!(saved.matches_theme(&blank));
+        assert!(saved.wallpaper_info().is_none());
+        assert_eq!(saved.preferences().wallpaper.label(), label);
+    }
+
+    #[gpui::test]
     fn keyboard_opens_the_whole_catalog_and_saves_a_personal_second_background(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);

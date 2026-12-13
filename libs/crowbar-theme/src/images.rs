@@ -39,6 +39,16 @@ pub fn thumbnail(bytes: Vec<u8>) -> Result<RgbaImage, String> {
         .into_rgba8())
 }
 
+/// Reduce a stored wallpaper to the same bounds as catalog thumbnails.
+pub fn wallpaper_thumbnail(bytes: &[u8]) -> Result<RgbaImage, String> {
+    let (info, pixels) = wallpaper::decode(bytes)?;
+    let image = RgbaImage::from_raw(info.width, info.height, pixels.to_vec())
+        .ok_or_else(|| "Invalid saved wallpaper dimensions.".to_owned())?;
+    Ok(image::DynamicImage::ImageRgba8(image)
+        .thumbnail(info.width.min(384), info.height.min(216))
+        .into_rgba8())
+}
+
 /// Decode a bounded source image and size it for the desktop.
 pub fn wallpaper_pixels(bytes: Vec<u8>) -> Result<RgbaImage, String> {
     if bytes.len() as u64 > MAX_FILE {
@@ -81,6 +91,19 @@ pub(super) fn decode(bytes: impl AsRef<[u8]>) -> Result<image::DynamicImage, Str
 mod tests {
     use super::*;
     use crate::{Appearance, ThemeStore, extract};
+    #[test]
+    fn saved_wallpaper_thumbnails_preserve_aspect_and_require_valid_pixels() {
+        for (width, height, expected) in [(1200, 600, (384, 192)), (600, 1200, (108, 216)), (3, 1, (3, 1))] {
+            let pixels = [19, 81, 36, 255].repeat((width * height) as usize);
+            let mut bytes = wallpaper::encode(width, height, [0x2e; 16], &pixels).unwrap();
+            let small = wallpaper_thumbnail(&bytes).unwrap();
+            assert_eq!(small.dimensions(), expected);
+            assert_eq!(small.get_pixel(0, 0).0, [19, 81, 36, 255]);
+            bytes.pop();
+            assert!(wallpaper_thumbnail(&bytes).is_err());
+        }
+    }
+
     #[test]
     fn images_load_for_extraction_and_refuse_what_is_not_a_readable_image() {
         let root = std::env::temp_dir().join(format!(
