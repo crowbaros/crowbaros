@@ -696,6 +696,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn replacing_a_previewed_picture_requires_a_fresh_choice_before_saving(cx: &mut TestAppContext) {
+        use crowbar_actions::{appearance, watch::AppearanceWatcher};
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        let (tx, rx) = std::sync::mpsc::channel();
+        let _watch = AppearanceWatcher::spawn_with_catalog(paths.clone(), move |entry| tx.send(entry).is_ok()).unwrap();
+        let start = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths.clone(), backends, window, cx));
+        cx.simulate_resize(size(px(920.), px(720.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("end down right");
+        cx.run_until_parked();
+        focused_radio(cx, "Wallpaper: harbor-west.png");
+        let file = store.resolve_background_path(&harbor, Some("harbor-west.png")).unwrap();
+        let pixels = [37, 93, 127, 255];
+        image::RgbaImage::from_pixel(3, 2, image::Rgba(pixels))
+            .save(&file)
+            .unwrap();
+        let snapshot = rx.recv_timeout(std::time::Duration::from_secs(2)).unwrap();
+        cx.update(|_, cx| {
+            view.update(cx, |settings, cx| {
+                settings
+                    .pages
+                    .appearance
+                    .observe(snapshot, appearance::theme_catalog(&paths));
+                cx.notify();
+            });
+        });
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        assert_eq!(store.display_appearance().unwrap(), start);
+        focused_radio(cx, "Wallpaper: harbor-west.png");
+        assert!(assert_window_tree(cx).find(Role::Button, "Reload saved").is_some());
+        keypress(cx, "space");
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(saved.revision(), start.revision() + 1);
+        assert_eq!(saved.identity(&store).selected_background(), Some("harbor-west.png"));
+        let bytes = saved.wallpaper_bytes(&store).unwrap().unwrap();
+        assert_eq!(crowbar_theme::wallpaper::decode(&bytes).unwrap().1, pixels.repeat(6));
+    }
+
+    #[gpui::test]
     fn opening_and_reloading_studio_mode_return_before_catalog_resolution(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
