@@ -16,6 +16,7 @@ use self::{
 use crate::{
     launcher_client::{LauncherClient, THEME_STUDIO_DESKTOP, switcher::PendingPreview},
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    theme_catalog::{Preview, Recovery},
     ui::layer,
 };
 use crowbar_actions::appearance::{ConnectedTrial, ThemePreviewArgs};
@@ -49,12 +50,15 @@ enum SwitcherControl {
 struct Pending {
     choice: Choice,
     rapid: bool,
+    preview: Preview,
     connection: PendingPreview,
     work: Option<Task<()>>,
 }
 
 struct Live {
     choice: Choice,
+    preview: Preview,
+    rapid: bool,
     owner: Arc<ConnectedTrial>,
     visibility: Visibility,
 }
@@ -67,13 +71,17 @@ enum Visibility {
 
 impl Live {
     fn matches(&self, choice: &Choice) -> bool {
+        if !self.preview.current() || matches!(self.visibility, Visibility::Ended) {
+            return false;
+        }
         self.choice == *choice
             || self.choice.index == choice.index
                 && choice.background.is_some()
                 && choice.background == self.owner.info().background
     }
 
-    fn waiting(choice: Choice, owner: ConnectedTrial, cx: &mut Context<ThemeSwitcher>) -> Self {
+    fn waiting(pending: Pending, owner: ConnectedTrial, cx: &mut Context<ThemeSwitcher>) -> Self {
+        pending.connection.finish();
         let sequence = owner.info().sequence;
         let wait = Duration::from_secs(owner.info().expires_in_seconds.min(10));
         let timeout = cx.spawn(async move |view, cx| {
@@ -94,7 +102,9 @@ impl Live {
             });
         });
         Self {
-            choice,
+            choice: pending.choice,
+            preview: pending.preview,
+            rapid: pending.rapid,
             owner: Arc::new(owner),
             visibility: Visibility::Waiting { _timeout: timeout },
         }
@@ -143,7 +153,6 @@ pub(crate) struct ThemeSwitcher {
     pictures: Pictures,
     pending: Option<Pending>,
     last_move: Option<Instant>,
-    rapid_through: u64,
     live: Option<Live>,
     loading: Option<Task<()>>,
     busy: bool,
@@ -173,9 +182,11 @@ impl ThemeSwitcher {
         if self.browser.revision != saved.revision {
             return false;
         }
-        sequence <= self.rapid_through
+        self.live
+            .as_ref()
+            .is_some_and(|live| live.rapid && live.preview.current() && live.owner.info().sequence == sequence)
             || self.pending.as_ref().is_some_and(|pending| {
-                if !pending.rapid {
+                if !pending.rapid || !pending.preview.current() {
                     return false;
                 }
                 let choice = &pending.choice;
@@ -284,7 +295,6 @@ impl ThemeSwitcher {
             self.pending = None;
             self.live = None;
             self.last_move = None;
-            self.rapid_through = 0;
             self.browser = Browser::new(model, self.browser.wallpapers);
             if self.browser.pin.is_some() {
                 self.browser.wallpapers = false;
@@ -308,12 +318,12 @@ impl ThemeSwitcher {
                 live.visibility = Visibility::Shown;
             } else if self.pending.is_none()
                 && !self.busy
-                && (!matches!(live.visibility, Visibility::Waiting { .. })
+                && (!live.preview.current()
+                    || !matches!(live.visibility, Visibility::Waiting { .. })
                     || model.trial_sequence.is_some_and(|seq| seq > live.owner.info().sequence))
             {
                 let focused = self.cursor_focused(w);
                 self.live = None;
-                self.rapid_through = 0;
                 self.browser.reselect(None);
                 if self.backgrounds().is_empty() {
                     self.browser.wallpapers = false;
@@ -335,7 +345,8 @@ impl ThemeSwitcher {
             .wallpaper_info
             .as_ref()
             .is_none_or(|info| m.wallpaper.as_ref().is_some_and(|w| &w.info == info));
-        (self.pending.is_none()
+        (live.preview.current()
+            && self.pending.is_none()
             && !matches!(live.visibility, Visibility::Ended)
             && m.trial_sequence == Some(receipt.sequence)
             && m.appearance_revision == receipt.base_revision
@@ -359,23 +370,23 @@ impl ThemeSwitcher {
         self.pending = None;
         self.message = None;
         self.warning = None;
-        if self.live.as_ref().is_some_and(|live| live.matches(&choice)) {
-            return;
-        }
         let now = cx.background_executor().now();
         let rapid = self
             .last_move
             .replace(now)
             .is_some_and(|last| now.duration_since(last) < crate::model::motion::FADE);
         if rapid {
-            if let Some(live) = &self.live {
-                self.rapid_through = live.owner.info().sequence;
+            if let Some(live) = &mut self.live {
+                live.rapid = true;
             }
             self.model.update(cx, |m, cx| {
                 if m.motion.fading.is_some() {
                     cx.emit(crate::model::motion::InterruptFade);
                 }
             });
+        }
+        if self.live.as_ref().is_some_and(|live| live.matches(&choice)) {
+            return;
         }
         if self.browser.is_saved(&choice) && self.browser.active.is_some() {
             self.live = None;
@@ -384,6 +395,7 @@ impl ThemeSwitcher {
         self.pending = Some(Pending {
             choice,
             rapid,
+            preview: cx.default_global::<Recovery>().preview(),
             connection: PendingPreview::default(),
             work: None,
         });
@@ -411,14 +423,12 @@ impl ThemeSwitcher {
             let result = cx.background_executor().spawn(async move { start() }).await;
             let _ = this.update(cx, |this, cx| {
                 let Some(pending) = this.pending.take() else { return };
-                pending.connection.finish();
                 match result {
-                    Ok(owner) => {
-                        this.rapid_through = if pending.rapid { owner.info().sequence } else { 0 };
-                        this.live = Some(Live::waiting(pending.choice, owner, cx));
+                    Ok(owner) if pending.preview.current() => {
+                        this.live = Some(Live::waiting(pending, owner, cx));
                         this.message = None;
                     }
-                    Err(_) => {
+                    _ => {
                         this.message = Some("Could not preview this choice. Check the design and its artwork.".into());
                     }
                 }
@@ -431,7 +441,7 @@ impl ThemeSwitcher {
         &self,
         cx: &App,
     ) -> Option<impl FnOnce() -> anyhow::Result<ConnectedTrial> + Send + 'static + use<>> {
-        let pending = self.pending.as_ref()?;
+        let pending = self.pending.as_ref().filter(|p| p.preview.current())?;
         let choice = &pending.choice;
         let hint = self.browser.hint(choice.index)?;
         let args = ThemePreviewArgs {
@@ -455,7 +465,13 @@ impl ThemeSwitcher {
             wallpaper_only: self.browser.active == Some(choice.index) && args.background.is_some(),
         };
         let client = self.model.read(cx).launcher_client.clone();
-        Some(pending.connection.start(client, args, review))
+        let start = pending.connection.start(client, args, review);
+        let record = pending.preview.record();
+        Some(move || {
+            let owner = start()?;
+            record(owner.info().sequence);
+            Ok(owner)
+        })
     }
 
     fn operate(&mut self, action: Operation, w: &mut Window, cx: &mut Context<Self>) {
@@ -553,7 +569,6 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
                     pictures: Pictures::default(),
                     pending: None,
                     last_move: None,
-                    rapid_through: 0,
                     live: None,
                     loading: None,
                     busy: false,

@@ -3,7 +3,51 @@
 use super::{LauncherClient, LockReporter, Subscription, Update};
 use crate::theme::{Appearance, Preferences, ThemeCatalog};
 use crowbar_theme::ThemeColors;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, Weak};
+use std::sync::{
+    Arc, Mutex, MutexGuard, OnceLock, PoisonError, Weak,
+    atomic::{AtomicU64, Ordering},
+};
+
+pub(crate) struct Preview {
+    retired: Weak<AtomicU64>,
+    receipt: Arc<OnceLock<Receipt>>,
+}
+
+struct Receipt {
+    retired: Weak<AtomicU64>,
+    sequence: u64,
+}
+
+impl Drop for Receipt {
+    fn drop(&mut self) {
+        if let Some(retired) = self.retired.upgrade() {
+            retired.fetch_max(self.sequence, Ordering::AcqRel);
+        }
+    }
+}
+
+impl Preview {
+    pub(crate) fn record(&self) -> impl FnOnce(u64) + Send + 'static + use<> {
+        let retired = self.retired.clone();
+        let receipt = Arc::downgrade(&self.receipt);
+        move |sequence| {
+            let Some(through) = retired.upgrade() else { return };
+            through.fetch_max(sequence.saturating_sub(1), Ordering::AcqRel);
+            let trial = Receipt { retired, sequence };
+            if let Some(slot) = receipt.upgrade() {
+                let _ = slot.set(trial);
+            }
+        }
+    }
+
+    pub(crate) fn current(&self) -> bool {
+        self.retired.upgrade().is_some_and(|retired| {
+            self.receipt
+                .get()
+                .is_none_or(|receipt| receipt.sequence > retired.load(Ordering::Acquire))
+        })
+    }
+}
 
 enum Outcome {
     Saved(u64),
@@ -14,6 +58,7 @@ enum Outcome {
 #[derive(Default)]
 struct State {
     watch: Weak<Subscription>,
+    retired_trials: Arc<AtomicU64>,
     latest: u64,
     retired_through: Option<u64>,
     generation: u64,
@@ -49,7 +94,20 @@ impl Recovery {
     }
 
     pub(super) fn attach(&self, watch: &Arc<Subscription>) {
-        self.state().watch = Arc::downgrade(watch);
+        let mut state = self.state();
+        state.watch = Arc::downgrade(watch);
+        state.retired_trials = Arc::default();
+    }
+
+    pub(crate) fn preview(&self) -> Preview {
+        Preview {
+            retired: Arc::downgrade(&self.state().retired_trials),
+            receipt: Arc::default(),
+        }
+    }
+
+    pub(crate) fn accepts_trial(&self, sequence: u64) -> bool {
+        sequence > self.state().retired_trials.load(Ordering::Acquire)
     }
 
     pub(super) fn start_read(&self, revision: u64) -> Option<u64> {
@@ -67,10 +125,14 @@ impl Recovery {
         state.accepts(revision)
     }
 
-    pub(super) fn frame(&self, revision: Option<u64>, colors: &ThemeColors) -> anyhow::Result<()> {
+    pub(super) fn accepts_snapshot(&self, saved: &Appearance) -> bool {
+        self.accepts(saved.revision) && saved.trial_sequence.is_none_or(|sequence| self.accepts_trial(sequence))
+    }
+
+    pub(super) fn frame(&self, saved: Option<&Appearance>, colors: &ThemeColors) -> anyhow::Result<()> {
         if let Some(frames) = &self.frames {
             let mut write = frames.lock().unwrap_or_else(PoisonError::into_inner);
-            if revision.is_none_or(|n| self.accepts(n)) {
+            if saved.is_none_or(|choice| self.accepts_snapshot(choice)) {
                 write(colors)?;
             }
         }

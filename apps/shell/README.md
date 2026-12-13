@@ -847,8 +847,11 @@ appearance requests and schedules no redraw to check for changes.
 A [desktop preview](../../base/launcher/README.md#desktop-previews)
 arrives on the same subscription. The snapshot carries `trial_sequence`
 with the saved revision. If a newer notice arrives while a picture is
-loading, the worker discards the stale result. On disconnect or a new
-notice with a stale saved revision it clears the preview. It uses the
+loading, the worker discards the stale result. Once the switcher drops
+a preview receipt or accepts a replacement, the shell discards any
+queued picture and colors for the old trial. A new subscription has
+its own trial sequence numbers. On disconnect or a new notice with a
+stale saved revision the worker clears the preview. It uses the
 cached committed choice for that revision or the built-in fallback
 with the latest Studio Mode and motion settings until a fresh snapshot
 arrives.
@@ -874,12 +877,13 @@ and Studio Mode take effect immediately. An outgoing picture with transparent
 pixels also switches immediately so the next picture cannot show through.
 A display only fades a picture it has drawn. If the next built-in picture
 is still loading, the shell shows it directly when ready.
-A second rapid arrow press ends a fade even if the next picture has yet
-to arrive. Changing the picture again ends the previous fade. Locking the desktop,
-losing the compositor or enabling reduced motion releases the old frames
-and prevents another fade while that condition lasts. An output without
-an exact backing size shows the current picture directly. A new output
-never inherits another screen's transition.
+A second rapid arrow press ends a fade even if you return to the live
+tile before the next preview starts. Changing the picture again ends
+the previous fade. Locking the desktop, losing the compositor or enabling
+reduced motion releases the old frames and prevents another fade while
+that condition lasts. An output without an exact backing size shows
+the current picture directly. A new output never inherits another
+screen's transition.
 
 Only participating wallpaper layers request animation frames. The
 [native painter](#native-wallpapers) resumes after the shell releases

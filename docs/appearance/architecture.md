@@ -241,10 +241,19 @@ an exact backing size skip the fade. The shell checks opacity once per
 decoded wallpaper from the launcher. If any outgoing pixel is translucent
 or transparent, the shell switches directly to the new picture.
 
-A second rapid key press stops any fade in progress. On that saved
-revision the switcher skips motion for the queued choice and for updates
-through the latest trial sequence in the burst. A later trial from another
-app can fade normally.
+A second rapid key press stops any fade in progress, even when it
+returns to the live tile. While the next choice waits to start, the live
+preview can still arrive without motion. A later trial from another app
+can fade normally.
+
+The shell tracks the highest retired trial sequence on each launcher
+subscription. The preview worker records the receipt before returning
+it to the switcher. Accepting a replacement retires earlier sequences.
+Dropping a pending or live preview retires its own receipt, even when
+the worker finishes after dismissal. The wallpaper worker, frame writer
+and shell reject retired trial updates, including pictures already in
+the queue. Committed choices have no trial sequence. A new subscription
+starts with a fresh counter so a launcher restart can reuse a sequence.
 
 Each layer records the image it rendered. Only a matching image can fade out
 on that layer. Built-in pictures load through GPUI. A fade requires both

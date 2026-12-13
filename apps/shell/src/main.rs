@@ -380,6 +380,13 @@ fn follow_appearance(model: Entity<Model>, watch: theme_catalog::Watch, cx: &mut
 /// changed what the shell shows.
 fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &mut App) -> bool {
     let theme_catalog::Update { saved, image } = update;
+    if let Some(sequence) = saved.trial_sequence
+        && cx
+            .try_global::<theme_catalog::Recovery>()
+            .is_some_and(|gate| !gate.accepts_trial(sequence))
+    {
+        return false;
+    }
     let current = model.read(cx);
     let picture_changed = current.wallpaper.as_ref().map(|p| &p.info) != image.as_ref().map(|p| &p.info);
     let preferences_changed = current.preferences != saved.preferences;

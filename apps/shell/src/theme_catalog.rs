@@ -3,7 +3,7 @@
 mod locks;
 mod recovery;
 pub(crate) use locks::LockReporter;
-pub(crate) use recovery::{Recovery, fallback};
+pub(crate) use recovery::{Preview, Recovery, fallback};
 
 use crate::launcher_client::{AppearanceStream, LauncherClient};
 use crate::theme::Appearance;
@@ -36,12 +36,12 @@ impl Watch {
         self.updates
             .try_recv()
             .ok()
-            .filter(|update| self.recovery.accepts(update.saved.revision))
+            .filter(|update| self.recovery.accepts_snapshot(&update.saved))
     }
 
     pub(crate) async fn next(&self) -> Option<Update> {
         while let Ok(update) = self.updates.recv().await {
-            if self.recovery.accepts(update.saved.revision) {
+            if self.recovery.accepts_snapshot(&update.saved) {
                 return Some(update);
             }
         }
@@ -282,13 +282,13 @@ impl Delivery {
     }
 
     fn update(&mut self, saved: Appearance, image: anyhow::Result<Option<RenderedWallpaper>>) -> anyhow::Result<()> {
-        if !self.recovery.accepts(saved.revision) {
+        if !self.recovery.accepts_snapshot(&saved) {
             return Ok(());
         }
         let previous = self
             .sent
             .as_ref()
-            .filter(|last| self.recovery.accepts(last.saved.revision));
+            .filter(|last| self.recovery.accepts_snapshot(&last.saved));
         let frame = previous.is_none_or(|last| last.saved.catalog.active.colors != saved.catalog.active.colors);
         self.retry_picture = image.is_err();
         let image = image.unwrap_or_else(|error| {
@@ -306,7 +306,7 @@ impl Delivery {
     }
 
     fn send(&mut self, update: Update) -> anyhow::Result<()> {
-        if !self.recovery.accepts(update.saved.revision) {
+        if !self.recovery.accepts_snapshot(&update.saved) {
             return Ok(());
         }
         self.sender
@@ -325,6 +325,7 @@ impl Delivery {
         }
         if std::mem::take(&mut self.retry_picture)
             && let Some(last) = &self.sent
+            && self.recovery.accepts_snapshot(&last.saved)
             && let Ok(Some(image)) = wallpaper::load(launcher, last.saved.wallpaper.as_ref(), None)
             && matches!(wait(stop, Some(stream), Some(Duration::ZERO))?, Wake::Retry)
         {
@@ -341,7 +342,7 @@ impl Delivery {
         if let Some(last) = &self.sent {
             self.retry_frame = self
                 .recovery
-                .frame(Some(last.saved.revision), &last.saved.catalog.active.colors)
+                .frame(Some(&last.saved), &last.saved.catalog.active.colors)
                 .inspect_err(|error| log::warn!("Applying compositor theme: {error}"))
                 .is_err();
         }

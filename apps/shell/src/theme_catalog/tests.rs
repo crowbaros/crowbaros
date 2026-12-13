@@ -941,3 +941,111 @@ fn appearance_journey_shell() {
         writeln!(driver, "{report}").unwrap();
     }
 }
+
+#[test]
+fn a_retired_trial_already_in_the_queue_cannot_reach_the_shell() {
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    event(&mut stream, 1, 3);
+    let saved = choice(3, Theme::Dark);
+    service.reply(&saved);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, saved);
+    let mut earlier = choice(3, Theme::Light);
+    earlier.trial_sequence = Some(4);
+    let preview = watcher.recovery.preview();
+    preview.record()(4);
+    event(&mut stream, 2, 3);
+    service.reply(&earlier);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), earlier.catalog.active.colors);
+    drop(preview);
+    assert!(watcher.initial().is_none());
+    event(&mut stream, 3, 3);
+    service.reply(&saved);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, saved);
+}
+
+#[test]
+fn a_retired_trial_finishing_its_download_cannot_set_the_frame_colors() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use crowbar_protocol::launcher::WallpaperData;
+    use crowbar_theme::wallpaper;
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    event(&mut stream, 1, 3);
+    let saved = choice(3, Theme::Dark);
+    service.reply(&saved);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, saved);
+    let bytes = wallpaper::encode(1, 1, [9; 16], &[10, 20, 30, 255]).unwrap();
+    let info = wallpaper::decode(&bytes).unwrap().0;
+    let mut trial = choice(3, Theme::Light);
+    trial.trial_sequence = Some(10);
+    trial.wallpaper = Some(info.clone());
+    let preview = watcher.recovery.preview();
+    preview.record()(10);
+    event(&mut stream, 2, 3);
+    service.reply(&trial);
+    let mut download = service.request(Request::WallpaperData {
+        revision: info.revision.clone(),
+    });
+    drop(preview);
+    write_json_line(
+        &mut download,
+        &Reply::Accepted(WallpaperData::of(info, STANDARD.encode(bytes))),
+    )
+    .unwrap();
+    assert!(frames.recv_timeout(Duration::from_millis(100)).is_err());
+    assert!(watcher.initial().is_none());
+    let mut external = choice(3, Theme::WarmPaper);
+    external.trial_sequence = Some(11);
+    event(&mut stream, 3, 3);
+    service.reply(&external);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), external.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, external);
+}
+
+#[test]
+fn a_retired_trial_from_an_old_watch_cannot_hide_the_first_trial_after_restart() {
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    event(&mut stream, 1, 3);
+    let saved = choice(3, Theme::Dark);
+    service.reply(&saved);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, saved);
+    let old = watcher.recovery.preview();
+    old.record()(18);
+    assert!(!watcher.recovery.accepts_trial(1));
+    assert!(old.current());
+    drop(stream);
+    let mut fresh = service.request(Request::WatchAppearance {});
+    event(&mut fresh, 1, 3);
+    let mut new_trial = choice(3, Theme::Light);
+    new_trial.trial_sequence = Some(1);
+    let mut request = service.request(Request::Appearance {});
+    assert!(!old.current());
+    drop(old);
+    assert!(watcher.recovery.accepts_trial(1));
+    write_json_line(&mut request, &Reply::Accepted(&new_trial)).unwrap();
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), new_trial.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, new_trial);
+}
+
+#[test]
+fn a_retired_trial_recorded_after_dismissal_blocks_retries_and_preserves_a_newer_preview() {
+    let gate = Recovery::default();
+    let earlier = gate.preview();
+    let record = earlier.record();
+    drop(earlier);
+    record(4);
+    assert!(!gate.accepts_trial(4));
+    let next = gate.preview();
+    next.record()(8);
+    assert!(!gate.accepts_trial(7));
+    assert!(gate.accepts_trial(8));
+    drop(next);
+    assert!(!gate.accepts_trial(8));
+    assert!(gate.accepts_trial(9));
+}

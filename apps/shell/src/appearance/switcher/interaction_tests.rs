@@ -140,6 +140,7 @@ impl Switcher {
             });
         }
         cx.update(|cx| {
+            cx.set_global(theme_catalog::Recovery::default());
             crate::ui::bind_keys(cx);
             crowbar_ui::bind_text_input_keys(cx);
             crate::apply_appearance(&model, current, cx);
@@ -1176,7 +1177,7 @@ fn an_arrow_burst_skips_the_live_picture_fade_while_the_next_tile_is_pending(cx:
 }
 
 #[gpui::test]
-fn an_arrow_burst_skips_the_earlier_picture_fade_after_the_next_receipt(cx: &mut TestAppContext) {
+fn an_arrow_burst_rejects_the_earlier_picture_after_the_next_receipt(cx: &mut TestAppContext) {
     deliver_earlier_picture(true, cx);
 }
 
@@ -1196,13 +1197,19 @@ fn deliver_earlier_picture(accepted: bool, cx: &mut TestAppContext) {
             let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
             assert_eq!(view.read(cx).live.as_ref().unwrap().owner.info().sequence, 2);
         });
+        assert_saved_after_queued_picture(&ui, first, cx);
+    } else {
+        assert!(cx.update(|cx| crate::apply_appearance(&ui.model, first.clone(), cx)));
+        ui.model.read_with(cx, |m, _| {
+            assert_eq!(m.trial_sequence, Some(1));
+            assert_eq!(m.themes.as_ref(), Some(&first.saved.catalog));
+            assert_eq!(
+                m.wallpaper.as_ref().unwrap().image.id,
+                first.image.as_ref().unwrap().image.id
+            );
+            assert!(m.motion.fading.is_none());
+        });
     }
-    cx.update(|cx| crate::apply_appearance(&ui.model, first, cx));
-    ui.model.read_with(cx, |m, _| {
-        assert_eq!(m.trial_sequence, Some(1));
-        assert!(m.wallpaper.is_some());
-        assert!(m.motion.fading.is_none(), "next receipt accepted: {accepted}");
-    });
     cx.executor().advance_clock(Duration::from_millis(50));
     cx.run_until_parked();
     assert_eq!(ui.trials()[1]["id"], "nord");
@@ -1251,7 +1258,7 @@ fn a_later_trial_from_elsewhere_can_fade_after_an_accepted_arrow_burst(cx: &mut 
 }
 
 #[gpui::test]
-fn returning_to_saved_during_an_arrow_burst_does_not_fade_a_queued_trial(cx: &mut TestAppContext) {
+fn returning_to_saved_during_an_arrow_burst_rejects_a_queued_trial(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
     open_ready_backgrounds(&ui, cx);
     cx.executor().advance_clock(Duration::from_secs(1));
@@ -1260,11 +1267,210 @@ fn returning_to_saved_during_an_arrow_burst_does_not_fade_a_queued_trial(cx: &mu
     ui.keys("left");
     assert_eq!(ui.trials().len(), 1);
     ui.assert_disconnected();
+    assert_saved_after_queued_picture(&ui, earlier, cx);
+    expect_settled_preview(&ui, cx);
+}
+
+fn assert_saved_after_queued_picture(ui: &Switcher, earlier: theme_catalog::Update, cx: &mut TestAppContext) {
+    use gpui::AppContext;
+    let late = earlier.image.as_ref().unwrap().image.clone();
+    let (catalog, preferences) = ui.model.read_with(cx, |m, _| {
+        assert!(m.trial_sequence.is_none());
+        assert!(m.wallpaper_info.is_none());
+        (m.themes.clone(), m.preferences.clone())
+    });
+    let resource = crate::ui::asset(preferences.wallpaper.asset_name()).into();
+    let original = cx
+        .update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource))
+        .unwrap()
+        .unwrap();
+    let changed = cx.update(|cx| {
+        let changed = crate::apply_appearance(&ui.model, earlier, cx);
+        cx.refresh_windows();
+        changed
+    });
+    cx.run_until_parked();
+    let layer = cx.read(|cx| {
+        cx.windows()
+            .into_iter()
+            .find(|w| w.downcast::<ThemeSwitcher>().is_none())
+            .unwrap()
+    });
+    cx.update_window(layer, |_, w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+        assert!(!w.has_image_atlas_entry(&late));
+        assert!(w.has_image_atlas_entry(&original));
+    })
+    .unwrap();
+    ui.model.read_with(cx, |m, _| {
+        assert!(m.trial_sequence.is_none());
+        assert_eq!(m.themes, catalog);
+        assert_eq!(m.preferences, preferences);
+        assert!(m.wallpaper_info.is_none());
+        assert!(m.wallpaper.is_none());
+        assert!(m.motion.fading.is_none());
+    });
+    assert!(!changed);
+}
+
+#[gpui::test]
+fn closing_the_switcher_after_an_arrow_burst_rejects_a_late_trial(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    ui.keys("right");
+    let first = first_arrow_picture(&ui, cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    ui.keys("escape");
+    ui.assert_disconnected();
+    assert_saved_after_queued_picture(&ui, first, cx);
+    expect_settled_preview(&ui, cx);
+}
+
+#[gpui::test]
+fn an_unseen_arrow_burst_picture_cannot_arrive_after_the_deadline(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    ui.keys("right");
+    let first = first_arrow_picture(&ui, cx);
+    cx.executor().advance_clock(Duration::from_secs(11));
+    cx.run_until_parked();
+    ui.assert_disconnected();
+    assert_saved_after_queued_picture(&ui, first, cx);
+    expect_settled_preview(&ui, cx);
+}
+
+#[gpui::test]
+fn reversing_an_arrow_burst_to_the_live_tile_skips_its_delayed_fade(cx: &mut TestAppContext) {
+    reverse_to_live(false, cx);
+}
+
+#[gpui::test]
+fn reversing_an_arrow_burst_to_the_live_tile_interrupts_its_existing_fade(cx: &mut TestAppContext) {
+    reverse_to_live(true, cx);
+}
+
+fn reverse_to_live(already_fading: bool, cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    ui.keys("right");
+    let first = first_arrow_picture(&ui, cx);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    if already_fading {
+        cx.update(|cx| {
+            assert!(crate::apply_appearance(&ui.model, first.clone(), cx));
+            cx.refresh_windows();
+        });
+        cx.run_until_parked();
+        assert!(ui.model.read_with(cx, |m, _| m.motion.fading.is_some()));
+    }
+    ui.window.simulate_keystrokes("right left");
+    ui.window.run_until_parked();
+    if !already_fading {
+        cx.update(|cx| {
+            assert!(crate::apply_appearance(&ui.model, first.clone(), cx));
+            cx.refresh_windows();
+        });
+        cx.run_until_parked();
+    }
+    ui.model.read_with(cx, |m, _| {
+        assert_eq!(m.trial_sequence, Some(1));
+        assert_eq!(m.themes.as_ref(), Some(&first.saved.catalog));
+        assert_eq!(
+            m.wallpaper.as_ref().unwrap().image.id,
+            first.image.as_ref().unwrap().image.id
+        );
+        assert!(m.motion.fading.is_none());
+    });
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+    assert_eq!(ui.trials().len(), 1);
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        assert!(view.read(cx).displayed(cx).is_some());
+    });
+}
+
+#[gpui::test]
+fn an_arrow_burst_cancelled_after_the_worker_receives_a_trial_never_paints_it(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    ui.window.simulate_keystrokes("right");
+    ui.window.run_until_parked();
+    let start = ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        view.read(cx).prepare_preview(cx).unwrap()
+    });
+    let owner = std::thread::spawn(start).join().unwrap().unwrap();
+    let first = first_arrow_picture(&ui, cx);
+    ui.keys("escape");
+    ui.assert_disconnected();
+    assert_saved_after_queued_picture(&ui, first, cx);
+    drop(owner);
+    expect_settled_preview(&ui, cx);
+}
+
+#[gpui::test]
+fn an_arrow_burst_cannot_suppress_a_reused_sequence_on_a_new_watch(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    ui.keys("right right");
+    assert_eq!(ui.trials().len(), 1);
+    cx.executor().advance_clock(Duration::from_secs(1));
+    let mut fresh = theme_catalog::fallback(false, None);
+    fresh.saved.revision = 3;
+    fresh.saved.trial_sequence = Some(1);
+    fresh.saved.preferences.wallpaper = crate::theme::Wallpaper::Nightwatch;
+    fresh.saved.catalog = ui.model.read_with(cx, |m, _| m.themes.clone().unwrap());
+    fresh.saved.catalog.active = crowbar_theme::ActiveTheme::from_theme(nord(), false, None);
     cx.update(|cx| {
-        crate::apply_appearance(&ui.model, earlier, cx);
+        cx.set_global(theme_catalog::Recovery::default());
+        assert!(crate::apply_appearance(&ui.model, fresh, cx));
         cx.refresh_windows();
     });
     cx.run_until_parked();
-    assert!(ui.model.read_with(cx, |m, _| m.motion.fading.is_none()));
+    assert!(ui.model.read_with(cx, |m, _| m.motion.fading.is_some()));
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        assert!(view.read(cx).live.is_none());
+    });
+    ui.assert_disconnected();
+}
+
+#[gpui::test]
+fn an_arrow_burst_queued_on_an_old_watch_cannot_launch_on_reconnect(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    ui.window.simulate_keystrokes("right right");
+    ui.window.run_until_parked();
+    cx.update(|cx| cx.set_global(theme_catalog::Recovery::default()));
+    cx.executor().advance_clock(Duration::from_millis(60));
+    cx.run_until_parked();
+    assert!(ui.trials().is_empty());
     expect_settled_preview(&ui, cx);
+}
+
+#[gpui::test]
+fn reversing_an_arrow_burst_after_a_replacement_receipt_requests_a_fresh_trial(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    ui.keys("right");
+    let first = first_arrow_picture(&ui, cx);
+    ui.window.simulate_keystrokes("right");
+    ui.window.run_until_parked();
+    let start = ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        view.read(cx).prepare_preview(cx).unwrap()
+    });
+    let second = std::thread::spawn(start).join().unwrap().unwrap();
+    assert_eq!(second.info().sequence, 2);
+    ui.keys("left");
+    drop(second);
+    assert_saved_after_queued_picture(&ui, first, cx);
+    let commands = ui.trials();
+    assert_eq!(commands.len(), 3);
+    assert_eq!(commands[2]["id"], commands[0]["id"]);
+    ui.observe(3);
+    ui.keys("enter");
+    assert_eq!(ui.trials().last().unwrap()["trial_id"], format!("{:032x}", 3));
 }
