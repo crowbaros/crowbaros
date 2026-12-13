@@ -14367,6 +14367,72 @@ fn a_thread_on_the_person_socket_cannot_change_delegation() {
 }
 
 #[test]
+fn project_delegation_follows_the_parent_through_links_and_never_widens_access() {
+    use serde_json::Value;
+    let dir = TempDir::new();
+    let root = dir.0.join("work");
+    let nested = root.join("child");
+    let other = dir.0.join("workshop");
+    let alias = dir.0.join("link");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&nested, &alias).unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let mut ask = |request| svc.handle_request(1, true, false, &request, &mut log).reply.unwrap();
+    let sent = ask(json!({"op":"send","text":"work","cwd":alias,"mode":"full-access"}));
+    let thread = sent["thread"].as_str().unwrap();
+    let query = json!({"op":"review-targets","thread":thread,"instance":"fake","cwd":other});
+    let set = |expected: &Value, projects: &Value| json!({"op":"set-project-delegation","expected":expected,"projects":projects});
+    let alone = json!([{"folder":other,"allowed":[]}]);
+    let limit = json!([{"folder":root,"allowed":[]},{"folder":nested,"allowed":["fake"]}]);
+    let allow = json!([{"folder":root,"allowed":["fake"]}]);
+    let empty = json!([]);
+    let status = |reply: Value| {
+        assert!(!reply.to_string().contains(dir.0.to_str().unwrap()));
+        assert_eq!(reply["targets"][0]["models"], json!([]));
+        reply["targets"][0]["status"].clone()
+    };
+    let first = ask(set(&empty, &alone));
+    assert_eq!(first["reply"], "ok", "{first}");
+    assert_eq!(status(ask(query.clone())), "catalog-unknown");
+    assert_eq!(ask(set(&alone, &limit))["reply"], "ok");
+    assert_eq!(status(ask(query.clone())), "project-restricted");
+    assert_eq!(ask(set(&alone, &empty))["code"], "refused");
+    assert_eq!(ask(set(&limit, &allow))["reply"], "ok");
+    assert_eq!(status(ask(query.clone())), "catalog-unknown");
+    let disabled = json!({"disabled":["fake"]});
+    assert_eq!(
+        ask(json!({"op":"set-delegation","expected":{},"delegation":disabled}))["reply"],
+        "ok"
+    );
+    assert_eq!(status(ask(query.clone())), "delegation-off");
+    assert_eq!(
+        ask(json!({"op":"set-delegation","expected":disabled,"delegation":{}}))["reply"],
+        "ok"
+    );
+    for bad in [
+        json!([{"folder":"relative","allowed":[]}]),
+        json!([{"folder":root.join("../work"),"allowed":[]}]),
+        json!([{"folder":root,"allowed":[]},{"folder":root,"allowed":["fake"]}]),
+        json!([{"folder":root,"allowed":["bad id"]}]),
+        json!([{"folder":root,"allowed":[],"typo":true}]),
+        json!([{"folder":root}]),
+    ] {
+        assert_eq!(ask(set(&allow, &bad))["code"], "invalid-request");
+    }
+    assert_eq!(
+        ask(set(&allow, &json!([{"folder":root,"allowed":["missing"]}])))["code"],
+        "no-instance"
+    );
+    assert_eq!(ask(json!({"op":"instances"}))["project_delegation"], allow);
+    std::fs::remove_file(&alias).unwrap();
+    assert_eq!(status(ask(query.clone())), "project-unavailable");
+    assert_eq!(ask(set(&allow, &empty))["reply"], "ok");
+    assert_eq!(status(ask(query)), "catalog-unknown");
+    assert_eq!(handle.spawns(), 1);
+}
+
+#[test]
 fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_pick() {
     let dir = TempDir::new();
     let project = dir.0.to_str().unwrap();
