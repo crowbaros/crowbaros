@@ -116,6 +116,22 @@ impl Random {
         (self.word() >> 11) as f64 / (1_u64 << 53) as f64
     }
 
+    pub(super) fn integer(&mut self, low: i32, high: i32) -> i32 {
+        let range = high.saturating_sub(low);
+        if range <= 1 {
+            return low;
+        }
+        let range = range as u32;
+        let threshold = range.wrapping_neg() % range;
+        for _ in 0..32 {
+            let product = u64::from(self.half()) * u64::from(range);
+            if product as u32 >= threshold {
+                return low + (product >> 32) as i32;
+            }
+        }
+        low
+    }
+
     fn fraction(&mut self) -> f32 {
         (self.half() >> 8) as f32 / (1 << 24) as f32
     }

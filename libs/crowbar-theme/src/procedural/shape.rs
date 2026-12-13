@@ -41,13 +41,13 @@ pub(super) fn fill_convex<T: Copy>(frame: &Frame<'_>, pixels: &mut [T], points: 
     Some(())
 }
 
-pub(super) fn stroke(
+pub(super) fn stroke<T: Copy>(
     frame: &Frame<'_>,
-    pixels: &mut [u8],
+    pixels: &mut [T],
     start: (i32, i32),
     end: (i32, i32),
     width: i32,
-    value: u8,
+    value: T,
 ) -> Option<()> {
     let (x0, y0) = start;
     let (x1, y1) = end;

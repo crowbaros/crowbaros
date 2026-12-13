@@ -4,6 +4,7 @@
 mod afterglow;
 mod bloom;
 mod color;
+mod dusk;
 mod ember;
 mod evergreen;
 mod field;
@@ -28,6 +29,7 @@ type Painter = fn(&Frame<'_>) -> Option<Vec<u8>>;
 fn painter(family: &str, file: &str) -> Option<Painter> {
     match family {
         "afterglow" => afterglow::painter(file),
+        "dusk" => dusk::painter(file),
         "ember" => ember::painter(file),
         "evergreen" => evergreen::painter(file),
         "graphite" => graphite::painter(file),
