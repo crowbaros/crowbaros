@@ -54,16 +54,16 @@ fn both_standalone_variants_follow_the_recorded_atom_swatches_and_lightness_chan
     assert!(report.extends.is_none());
     assert!(report.warnings.is_empty(), "{:?}", report.warnings);
 
-    for (tone, art, canvas) in [
-        (Appearance::Dark, ART[0], 0x282c34),
-        (Appearance::Light, ART[1], 0xfafafa),
+    for (tone, order, canvas) in [
+        (Appearance::Dark, ART, 0x282c34),
+        (Appearance::Light, [ART[1], ART[0]], 0xfafafa),
     ] {
         let id = tone.as_str();
         let variant = &family.variants[id];
         assert_eq!(variant.appearance, tone);
         assert_eq!(variant.colors.canvas, canvas);
-        assert_eq!(variant.wallpapers, [art]);
-        assert_eq!(variant.default_wallpaper.as_deref(), Some(art));
+        assert_eq!(variant.wallpapers, order);
+        assert_eq!(variant.default_wallpaper.as_deref(), Some(order[0]));
         let source = &reference.atom[id];
         assert_eq!(source.name, format!("One {} Syntax", tone.label()));
         assert_eq!(source.swatches.len(), 22);
@@ -108,6 +108,10 @@ fn both_palettes_pass_review_and_keep_code_readable_on_selected_rows() {
                 let ratio = contrast_ratio(ink, review::selection(c, ground));
                 assert!(ratio >= 4.5, "{id} {token:?} on selected #{ground:06x} at {ratio}");
             }
+        }
+        for ground in [c.canvas, c.surface, c.surface_elevated] {
+            let ratio = contrast_ratio(c.danger, review::selection(c, ground));
+            assert!(ratio >= 4.5, "{id} danger on selected #{ground:06x} at {ratio}");
         }
         let [_, motion, effects, blur, contrast] = review::overlays(c);
         assert!(motion.instant && effects.instant && contrast.instant);

@@ -30,7 +30,7 @@
           "#99ccf5", "#dba9ea", "#8fced6", "#e5e7eb"
         ]
       },
-      "wallpapers": ["nightside"],
+      "wallpapers": ["nightside", "dayside"],
       "default_wallpaper": "nightside"
     },
     "light": {
@@ -55,7 +55,7 @@
           "#1f61ef", "#a626a4", "#0175a7", "#6a6d7c"
         ]
       },
-      "wallpapers": ["dayside"],
+      "wallpapers": ["dayside", "nightside"],
       "default_wallpaper": "dayside"
     }
   },

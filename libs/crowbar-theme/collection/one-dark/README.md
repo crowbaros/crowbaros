@@ -5,7 +5,8 @@ companion. Nightside shows a thin blue crescent above gold rings. Dayside
 lights up the same planet's cloud bands and a small ochre moon.
 
 This standalone v2 family has no parent or installed predecessor. Both
-variants include a complete palette and can use the solid canvas alone.
+variants offer both studies, put the matching one first and can use the
+solid canvas alone.
 Catalog registration belongs to [#877](https://github.com/crowbaros/crowbaros/issues/877).
 Keep existing desktop choices intact. Use the family ID `one-dark` and the
 variant together when projecting to an installed ID.
@@ -50,9 +51,12 @@ assignments are CrowbarOS choices.
 - Both canvases keep `syntax-bg`. Recessed panels and raised surfaces
   bracket the canvas. The line comes from the gutter and doubles as the
   terminal selection. The terminal adjusts selected text independently.
-  One Dark keeps the original function blue and lightens plain text so it
-  stays readable on selected rows. One Light keeps the original text and
-  deepens the blue for readable labels on filled controls.
+  One Dark keeps the original function blue. Atom's purple gives only
+  1.422:1 against the meter track. Lightening it brings that to 3.106:1
+  and brightens the selection tint. The original plain text `#abb2bf`
+  then reaches only 4.241:1 on a selected raised row, so One Dark also
+  lifts body text. One Light keeps the original text and deepens the
+  blue for readable labels on filled controls.
 - The shared [syntax sample](../../src/review/mod.rs) follows Atom's
   [base scopes](https://github.com/atom/one-dark-syntax/blob/915922e9051c18b33e5213f7d2cd10f99630aeb2/styles/syntax/_base.less)
   for plain text (`mono-1`), comments (`mono-3`), keywords (`hue-3`),
@@ -73,11 +77,11 @@ assignments are CrowbarOS choices.
 
 | File | Purpose | Bytes |
 | --- | --- | ---: |
-| [theme.json](theme.json) | Two palettes, image choices and credits | 2,240 |
+| [theme.json](theme.json) | Two palettes, image choices and credits | 2,264 |
 | [LICENSES.txt](LICENSES.txt) | Both MIT notices | 2,241 |
 | [nightside.webp](wallpapers/nightside.webp) | One Dark · seed 91801 | 127,278 |
 | [dayside.webp](wallpapers/dayside.webp) | One Light · seed 91802 | 110,456 |
-| **Total** | | **242,215** |
+| **Total** | | **242,239** |
 
 The two Atom packages have identical MIT notices, reproduced verbatim once.
 CrowbarOS contributors license the adaptation, [renderer](source/one_dark.py)
@@ -101,8 +105,10 @@ noise and the Atom swatches. Two separate renders matched the two shipped
 at quality 90, method 6. Other encoders can change the bytes.
 
 ```sh
+family=libs/crowbar-theme/collection/one-dark
 uv run --offline --no-project --with pillow==12.3.0 --with numpy==2.5.5 --python 3.14 \
-  python libs/crowbar-theme/collection/one-dark/source/one_dark.py
+  python "$family/source/one_dark.py" target/one-dark/rebuild
+diff -qr "$family/wallpapers" target/one-dark/rebuild
 cargo test --locked --all-features -p crowbar-theme --test one_dark
 ```
 

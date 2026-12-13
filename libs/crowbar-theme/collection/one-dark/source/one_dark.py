@@ -1,6 +1,7 @@
 # SPDX-License-Identifier: MIT
 
 import json
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -165,7 +166,7 @@ def disk(image, sun, colors, day):
     image[:] = mix(image, dust, (0.87 if day else 0.80) * rings(u, v) * visible)
 
 
-def render(tone, title, seed):
+def render(tone, title, seed, output):
     day = tone == "light"
     swatches = json.loads((SOURCE / "palette.json").read_text())["atom"][tone]["swatches"]
     colors = {name: np.array(tuple(bytes.fromhex(row[3][1:])), np.float32) for name, row in swatches.items()}
@@ -177,11 +178,12 @@ def render(tone, title, seed):
     disk(image, sun, colors, day)
     sphere(image, 1064, 477, 39, sun, colors, rng, day, moon=True)
     image += rng.normal(0, 1.4, (HEIGHT, WIDTH, 1)).astype(np.float32)
-    out = SOURCE.parent / "wallpapers" / f"{title}.webp"
-    out.parent.mkdir(exist_ok=True)
+    out = output / f"{title}.webp"
     Image.fromarray((image + 0.5).clip(0, 255).astype(np.uint8)).save(out, quality=90, method=6)
 
 
 if __name__ == "__main__":
-    render("dark", "nightside", 91801)
-    render("light", "dayside", 91802)
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else SOURCE.parent / "wallpapers"
+    output.mkdir(parents=True, exist_ok=True)
+    render("dark", "nightside", 91801, output)
+    render("light", "dayside", 91802, output)
