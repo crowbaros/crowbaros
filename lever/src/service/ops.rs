@@ -1057,6 +1057,12 @@ impl Service {
             })));
         };
 
+        if self.recorded().stop_pending(Some(tid)) {
+            return Err(error_outcome(
+                ErrorCode::StorageError,
+                "Lever is still saving the Stop. Try again once it is saved.",
+            ));
+        }
         let meta = match self.recorded().meta(tid) {
             Ok(Some(meta)) => meta,
             Ok(None) => {

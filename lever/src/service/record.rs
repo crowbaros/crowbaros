@@ -3,7 +3,7 @@
 //! so that each thing recorded is written the same way wherever it happens.
 
 use super::HarnessKey;
-use super::journal::WriteBehindJournal;
+use super::journal::{PendingStop, WriteBehindJournal};
 use super::own_act::OwnAct;
 use super::turns::{TurnDispatch, TurnTracker, Waiting, WorkingSubagent};
 use super::wire::{
@@ -59,6 +59,10 @@ impl<'a> Recorded<'a> {
             .store
             .task_for_child(thread)?
             .is_some_and(|(_, t)| t.state.is_active()))
+    }
+
+    pub(super) fn stop_pending(&self, thread: Option<&str>) -> bool {
+        self.journal.stop_pending(thread)
     }
 
     pub(super) fn task_pending(&self, thread: &str) -> bool {
@@ -470,19 +474,16 @@ impl<'a> Recorder<'a> {
         self.journal.flush(self.store);
     }
 
-    pub(super) fn stop_tasks(
-        &mut self,
-        thread: Option<&str>,
-        turn: Option<u64>,
-        children: Vec<String>,
-        log: &mut Log,
-    ) -> bool {
-        if let Err(err) = self.store.stop_tasks(thread, turn) {
-            store_failed(log, &err);
-            self.journal.retry_task_stop(thread, turn, children);
-            return false;
-        }
-        true
+    pub(super) fn retry_stop(&mut self, stop: PendingStop) {
+        self.journal.retry_stop(stop);
+    }
+
+    pub(super) fn take_stops(&mut self) -> Vec<PendingStop> {
+        self.journal.take_stops()
+    }
+
+    pub(super) fn stop_tasks(&mut self, thread: Option<&str>, turn: Option<u64>) -> Result<(), String> {
+        self.store.stop_tasks(thread, turn)
     }
 
     pub(super) fn finish_tasks(&mut self, buffered: impl Fn(&str) -> bool, log: &mut Log) -> Vec<Broadcast> {

@@ -3,7 +3,8 @@
 //! is dropped, and what works for it is asked to stop.
 
 use super::Service;
-use super::wire::{Broadcast, RequestOutcome, error_outcome, error_reply, ok_reply};
+use super::journal::PendingStop;
+use super::wire::{Broadcast, RequestOutcome, error_outcome, error_reply, ok_reply, store_failed};
 use crate::log::Log;
 use crowbar_protocol::lever::{ErrorCode, StoppedAll};
 
@@ -16,8 +17,16 @@ impl Service {
         for tid in &threads {
             broadcasts.extend(self.stop_thread(tid, None, log));
         }
-        broadcasts.extend(self.hold_waits_for_stop(None, log));
-        let reply = if self.record().stop_tasks(None, None, Vec::new(), log) {
+        broadcasts.extend(self.save_stop(PendingStop::Waits(None), log));
+        broadcasts.extend(self.save_stop(
+            PendingStop::Tasks {
+                thread: None,
+                turn: None,
+                children: Vec::new(),
+            },
+            log,
+        ));
+        let reply = if !self.recorded().stop_pending(None) {
             StoppedAll { stopped: threads }.into()
         } else {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
@@ -56,13 +65,25 @@ impl Service {
                 broadcasts,
             };
         }
-        let children = self
-            .recorded()
-            .attached_children(thread_id, requested_turn)
-            .unwrap_or(known);
+        let (children, read) = match self.recorded().attached_children(thread_id, requested_turn) {
+            Ok(children) => (children, true),
+            Err(err) => {
+                store_failed(log, &err);
+                (known, false)
+            }
+        };
         let mut broadcasts = self.stop_attached(&children, log);
         broadcasts.extend(self.stop_thread(thread_id, requested_turn, log));
-        let reply = if self.record().stop_tasks(Some(thread_id), requested_turn, children, log) {
+        let children_saved = !children.iter().any(|id| self.recorded().stop_pending(Some(id)));
+        broadcasts.extend(self.save_stop(
+            PendingStop::Tasks {
+                thread: Some(thread_id.into()),
+                turn: requested_turn,
+                children,
+            },
+            log,
+        ));
+        let reply = if read && children_saved && !self.recorded().stop_pending(Some(thread_id)) {
             ok_reply()
         } else {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
@@ -84,9 +105,39 @@ impl Service {
 
     fn stop_thread(&mut self, thread_id: &str, requested_turn: Option<u64>, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = self.withdraw_stopped_work(thread_id, requested_turn, true, log);
-        broadcasts.extend(self.drop_queued(thread_id, None, log));
-        broadcasts.extend(self.hold_waits_for_stop(Some(thread_id), log));
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
+        broadcasts.extend(self.drop_stopped_queue(thread_id, log));
+        broadcasts.extend(self.save_stop(PendingStop::Waits(Some(thread_id.into())), log));
         broadcasts
+    }
+
+    pub(super) fn drop_stopped_queue(&mut self, thread_id: &str, log: &mut Log) -> Vec<Broadcast> {
+        self.save_stop(PendingStop::Queue(thread_id.into()), log)
+    }
+
+    pub(super) fn retry_stops(&mut self, log: &mut Log) -> Vec<Broadcast> {
+        let mut events = Vec::new();
+        for stop in self.record().take_stops() {
+            events.extend(self.save_stop(stop, log));
+        }
+        events
+    }
+
+    fn save_stop(&mut self, stop: PendingStop, log: &mut Log) -> Vec<Broadcast> {
+        let result = match &stop {
+            PendingStop::Queue(thread) => self.drop_queued(thread),
+            PendingStop::Waits(thread) => self.hold_waits_for_stop(thread.as_deref(), log),
+            PendingStop::Tasks { thread, turn, .. } => {
+                self.record().stop_tasks(thread.as_deref(), *turn).map(|()| Vec::new())
+            }
+        };
+        match result {
+            Ok(events) => events,
+            Err(err) => {
+                store_failed(log, &err);
+                self.record().retry_stop(stop);
+                Vec::new()
+            }
+        }
     }
 }

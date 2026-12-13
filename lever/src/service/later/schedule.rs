@@ -1,8 +1,7 @@
 //! Later-wait specs, schedule grid math, RFC 3339 timestamps, and event state.
 
 use super::super::waits::EventMatcher;
-use super::super::wire::{Broadcast, WAITS_SUBSCRIPTION, store_failed, unix_now};
-use crate::log::Log;
+use super::super::wire::{Broadcast, WAITS_SUBSCRIPTION, unix_now};
 use crate::store::{Store, WaitRecord};
 use crate::sys::{self, PidFd};
 use crowbar_protocol::lever::{Event as WireEvent, WaitWire};
@@ -110,8 +109,7 @@ impl LaterWaits {
         &mut self,
         store: &Store,
         thread_id: Option<&str>,
-        log: &mut Log,
-    ) -> Vec<Broadcast> {
+    ) -> Result<Vec<Broadcast>, String> {
         match thread_id {
             Some(tid) => {
                 self.stopped.insert(tid.to_string());
@@ -121,22 +119,15 @@ impl LaterWaits {
                 self.stopped.extend(threads);
             }
         }
-        if let Err(err) = store.set_waits_stopped(thread_id, true) {
-            store_failed(log, &err);
-        }
-        match store.hold_waits(thread_id, HELD_FOR_STOP, unix_now()) {
-            Ok(held) => held
-                .iter()
-                .map(|record| {
-                    self.pending.remove(&record.id);
-                    wait_event(record, "held", None)
-                })
-                .collect(),
-            Err(err) => {
-                store_failed(log, &err);
-                Vec::new()
-            }
-        }
+        store.set_waits_stopped(thread_id, true)?;
+        let held = store.hold_waits(thread_id, HELD_FOR_STOP, unix_now())?;
+        Ok(held
+            .iter()
+            .map(|record| {
+                self.pending.remove(&record.id);
+                wait_event(record, "held", None)
+            })
+            .collect())
     }
 
     /// The threads with a wait on a file that outlasts its turn.
