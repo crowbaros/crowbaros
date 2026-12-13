@@ -105,7 +105,7 @@ fn object(store: &ThemeStore, prefix: &str) -> std::io::Result<std::path::PathBu
 }
 
 #[test]
-fn missing_and_tampered_assets_protect_every_edit_including_replace_and_restore() {
+fn missing_and_tampered_assets_protect_ordinary_edits_including_replace_and_restore() {
     for damage in ["missing", "header", "short", "payload", "link", "symlink"] {
         let root = tempfile::tempdir().unwrap();
         let store = store(&root);
@@ -537,4 +537,121 @@ fn simultaneous_first_writers_advance_one_history() {
     let saved = store.display_appearance().unwrap();
     assert_eq!(saved.revision(), 6);
     assert_eq!(saved.preferences(), AppearancePreferences::default());
+}
+
+#[test]
+fn recovery_preserves_motion_pins_and_history_and_ignores_broken_catalogs() {
+    let root = tempfile::tempdir().unwrap();
+    let store = store(&root);
+    let mut prefs = AppearancePreferences {
+        studio: true,
+        reduced_motion: false,
+        ..Default::default()
+    };
+    let mut writer = store.lock_appearance().unwrap();
+    writer.commit_builtin(&prefs, WallpaperEdit::Restore).unwrap();
+    writer.set_pinned(1, true).unwrap();
+    drop(writer);
+    let folder = store.user_themes_dir().join("nullkeel-dark");
+    fs::create_dir_all(&folder).unwrap();
+    let fake = folder.join("theme.json");
+    fs::write(&fake, b"broken personal theme").unwrap();
+    fs::write(root.path().join("system"), b"broken system folder").unwrap();
+    store.reset_appearance(false).unwrap();
+    let saved = store.display_appearance().unwrap();
+    assert_eq!(saved.revision(), 2);
+    prefs.studio = false;
+    assert_eq!(saved.preferences(), prefs);
+    assert_eq!(saved.colors(), &builtin::nullkeel_dark().colors);
+    assert_eq!(saved.wallpaper_info(), None);
+    assert_eq!(saved.background(), Some("signal-feather.png"));
+    assert!(!saved.personal_theme());
+    assert_eq!(fs::read(&fake).unwrap(), b"broken personal theme");
+    let changes = store.appearance_history().unwrap();
+    assert!(changes[1].pinned);
+    assert_eq!(serde_json::to_value(changes[0].source).unwrap(), "reset");
+    let mut writer = store.lock_appearance().unwrap();
+    let plan = writer.prepare_restore(1).unwrap();
+    writer.apply_history(plan).unwrap();
+    assert!(writer.current().preferences().studio);
+    assert_eq!(writer.current().last_reset(), 2);
+    writer.commit_builtin(&prefs, WallpaperEdit::Keep).unwrap();
+    assert_eq!(writer.current().last_reset(), 2);
+}
+
+#[test]
+fn recovery_on_a_fresh_account_leaves_a_marker_even_with_no_visual_difference() {
+    let root = tempfile::tempdir().unwrap();
+    let store = store(&root);
+    for revision in [1, 2] {
+        store.reset_appearance(false).unwrap();
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(saved.revision(), revision);
+        assert_eq!(saved.preferences(), AppearancePreferences::default());
+        assert!(saved.automation_paused());
+        assert_eq!(saved.last_reset(), revision);
+    }
+}
+
+#[test]
+fn recovery_leaves_damaged_pictures_alone_and_refuses_to_restore_them() {
+    for damage in ["missing", "payload", "symlink"] {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(&root);
+        let bytes = Origin::Personal.encode(1, 1, [1; 16], &[3; 4]).unwrap();
+        let external = root.path().join("unrelated");
+        fs::write(&external, &bytes).unwrap();
+        let (active, prefs) = store.prepare_selection("nord", None, None, None).unwrap();
+        store
+            .lock_appearance()
+            .unwrap()
+            .commit(&prefs, Some(active), WallpaperEdit::Replace(&bytes))
+            .unwrap();
+        let path = object(&store, "wallpaper-").unwrap();
+        match damage {
+            "missing" => fs::remove_file(&path).unwrap(),
+            "payload" => fs::write(&path, Origin::Personal.encode(1, 1, [1; 16], &[4; 4]).unwrap()).unwrap(),
+            "symlink" => {
+                fs::remove_file(&path).unwrap();
+                std::os::unix::fs::symlink(&external, &path).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let before = fs::read(&path).ok();
+        store.reset_appearance(false).unwrap();
+        assert_eq!(fs::read(&external).unwrap(), bytes);
+        assert_eq!(fs::read(&path).ok(), before);
+        assert_eq!(path.is_symlink(), damage == "symlink");
+        let writer = store.lock_appearance().unwrap();
+        assert_eq!(writer.current().revision(), 2);
+        assert_eq!(writer.current().theme_id(), "nullkeel-dark");
+        assert_eq!(writer.current().wallpaper_info(), None);
+        assert!(writer.prepare_restore(1).is_err());
+        assert!(writer.prepare_undo(2).is_err());
+        assert_eq!(store.appearance_history().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn recovery_never_replaces_an_unverifiable_history_head() {
+    for file in ["active", "record", "newer"] {
+        let root = tempfile::tempdir().unwrap();
+        let store = store(&root);
+        store.apply_theme("nord", None, None).unwrap();
+        let active = store.active_path();
+        let record = object(&store, "revision-").unwrap();
+        match file {
+            "active" => fs::write(&active, b"invalid").unwrap(),
+            "record" => fs::write(&record, b"invalid").unwrap(),
+            "newer" => {
+                let mut head: serde_json::Value = serde_json::from_slice(&fs::read(&active).unwrap()).unwrap();
+                head["schema_version"] = 42.into();
+                fs::write(&active, serde_json::to_vec(&head).unwrap()).unwrap();
+            }
+            _ => unreachable!(),
+        }
+        let before = (fs::read(&active).unwrap(), fs::read(&record).unwrap());
+        assert!(store.reset_appearance(false).is_err());
+        assert_eq!(before, (fs::read(active).unwrap(), fs::read(record).unwrap()));
+    }
 }

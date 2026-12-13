@@ -36,6 +36,7 @@ pub enum ChangeSource {
     Wallpaper,
     Restore,
     Undo,
+    Reset,
 }
 
 /// Local choices without source paths or picture data.

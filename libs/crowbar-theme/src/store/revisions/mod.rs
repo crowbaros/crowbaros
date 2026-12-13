@@ -54,6 +54,7 @@ pub struct SavedAppearance {
     previous: Option<String>,
     unix_seconds: u64,
     source: ChangeSource,
+    last_reset: u64,
     from_agent: bool,
     before: Before,
     generation: u64,
@@ -143,6 +144,7 @@ impl SavedAppearance {
             previous: None,
             unix_seconds: 0,
             source: ChangeSource::Appearance,
+            last_reset: 0,
             from_agent: false,
             before: Before::default(),
             generation: active.generation,
@@ -169,6 +171,16 @@ impl SavedAppearance {
     /// Zero denotes an empty account with no saved revision.
     pub fn revision(&self) -> u64 {
         self.revision
+    }
+
+    /// The most recent reset, retained across ordinary edits and history operations.
+    pub fn last_reset(&self) -> u64 {
+        self.last_reset
+    }
+
+    /// A reset pauses automatic appearance changes until the person resumes them.
+    pub fn automation_paused(&self) -> bool {
+        self.last_reset != 0
     }
 
     pub fn preferences(&self) -> AppearancePreferences {
@@ -288,6 +300,8 @@ impl SavedAppearance {
     fn validate(&self) -> io::Result<()> {
         if self.schema_version != VERSION
             || self.revision == 0
+            || self.last_reset > self.revision
+            || (self.last_reset == self.revision) != (self.source == ChangeSource::Reset)
             || self.previous.is_some() != (self.revision > 1)
             || self.previous.as_deref().is_some_and(|id| !valid_id(id))
         {
@@ -357,6 +371,14 @@ impl Picture {
 
 impl Head {
     fn load(&self, dir: &Path) -> io::Result<SavedAppearance> {
+        let saved = self.load_choice(dir)?;
+        if let Some(picture) = &saved.artwork.picture {
+            picture.verify_header(dir)?;
+        }
+        Ok(saved)
+    }
+
+    fn load_choice(&self, dir: &Path) -> io::Result<SavedAppearance> {
         if self.schema_version != VERSION
             || self.pins.len() > retention::MAX_PINS
             || self
@@ -368,11 +390,7 @@ impl Head {
                 "Unsupported or invalid active appearance. Saved files left unchanged.",
             ));
         }
-        let saved = Self::load_record(dir, self.revision, &self.record)?;
-        if let Some(picture) = &saved.artwork.picture {
-            picture.verify_header(dir)?;
-        }
-        Ok(saved)
+        Self::load_record(dir, self.revision, &self.record)
     }
 
     fn load_record(dir: &Path, revision: u64, record: &str) -> io::Result<SavedAppearance> {
@@ -400,6 +418,13 @@ pub(super) fn read(dir: &Path) -> io::Result<Option<SavedAppearance>> {
 }
 
 fn committed(dir: &Path) -> io::Result<Option<(Head, SavedAppearance)>> {
+    read_choice(dir, Head::load)
+}
+
+fn read_choice(
+    dir: &Path,
+    load: fn(&Head, &Path) -> io::Result<SavedAppearance>,
+) -> io::Result<Option<(Head, SavedAppearance)>> {
     match fs::symlink_metadata(dir) {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(e) => return Err(e),
@@ -409,7 +434,7 @@ fn committed(dir: &Path) -> io::Result<Option<(Head, SavedAppearance)>> {
     let bytes = files::read(&dir.join(ACTIVE_FILE_NAME), MAX_JSON_BYTES)?
         .ok_or_else(|| invalid("The active appearance reference is missing."))?;
     let head: Head = serde_json::from_slice(&bytes).map_err(|_| invalid("Invalid active appearance."))?;
-    let saved = head.load(dir)?;
+    let saved = load(&head, dir)?;
     Ok(Some((head, saved)))
 }
 
@@ -454,6 +479,28 @@ fn install(
     Ok(saved)
 }
 
+impl ThemeStore {
+    /// Publish embedded Nullkeel Dark and pause automation, even if the old picture is unreadable.
+    /// The returned writer holds the committed revision for application settings.
+    pub fn reset_appearance(&self, from_agent: bool) -> io::Result<AppearanceLock> {
+        let lock = files::lock(&self.config_dir().join(APPEARANCE_LOCK))?;
+        let current = read_choice(&self.appearance_directory(), Head::load_choice)?.map_or_default(|(_, saved)| saved);
+        let next = SavedAppearance {
+            reduced_motion: current.reduced_motion,
+            generation: current.generation.saturating_add(1),
+            ..SavedAppearance::default()
+        };
+        let mut writer = AppearanceLock {
+            store: self.clone(),
+            _lock: lock,
+            from_agent,
+            current,
+        };
+        writer.save(next, ChangeSource::Reset, None)?;
+        Ok(writer)
+    }
+}
+
 impl AppearanceLock {
     pub(super) fn acquire(store: &ThemeStore) -> io::Result<Self> {
         let lock = files::lock(&store.config_dir().join(APPEARANCE_LOCK))?;
@@ -480,7 +527,11 @@ impl AppearanceLock {
     }
 
     fn verify_current(&self) -> io::Result<Option<Head>> {
-        match committed(&self.store.appearance_directory())? {
+        self.verify_choice(Head::load)
+    }
+
+    fn verify_choice(&self, load: fn(&Head, &Path) -> io::Result<SavedAppearance>) -> io::Result<Option<Head>> {
+        match read_choice(&self.store.appearance_directory(), load)? {
             None if self.current.revision == 0 => Ok(None),
             Some((head, saved)) if saved == self.current => Ok(Some(head)),
             _ => Err(invalid(
@@ -631,8 +682,15 @@ impl AppearanceLock {
     }
 
     fn save(&mut self, mut next: SavedAppearance, source: ChangeSource, replacement: Option<&[u8]>) -> io::Result<()> {
-        let previous = self.verify_current()?;
-        self.current.wallpaper_bytes(&self.store)?;
+        let load = if source == ChangeSource::Reset {
+            Head::load_choice
+        } else {
+            Head::load
+        };
+        let previous = self.verify_choice(load)?;
+        if source != ChangeSource::Reset {
+            self.current.wallpaper_bytes(&self.store)?;
+        }
         if replacement.is_none() && next.artwork.picture != self.current.artwork.picture {
             next.wallpaper_bytes(&self.store)?;
         }
@@ -642,6 +700,11 @@ impl AppearanceLock {
             .checked_add(1)
             .ok_or_else(|| invalid("Appearance revision exhausted."))?;
         next.previous = previous.as_ref().map(|head| head.record.clone());
+        next.last_reset = if source == ChangeSource::Reset {
+            next.revision
+        } else {
+            self.current.last_reset
+        };
         next.source = source;
         next.from_agent = self.from_agent;
         next.unix_seconds = SystemTime::now()
@@ -659,7 +722,7 @@ impl AppearanceLock {
         self.current = if let Some(previous) = previous {
             let next = prepare(&dir)?;
             let head = next.stage(&dir, previous.pins.clone())?;
-            if self.verify_current()?.as_ref() != Some(&previous) {
+            if self.verify_choice(load)?.as_ref() != Some(&previous) {
                 return Err(invalid("The appearance changed before it could be saved."));
             }
             head.publish(&dir)?;

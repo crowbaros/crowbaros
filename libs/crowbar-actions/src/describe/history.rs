@@ -55,7 +55,7 @@ fn entry() -> Value {
             "revision": revision(),
             "pinned": { "type": "boolean" },
             "unix_seconds": { "type": "integer", "minimum": 0 },
-            "source": { "type": "string", "enum": ["appearance", "theme", "wallpaper", "restore", "undo"] },
+            "source": { "type": "string", "enum": ["appearance", "theme", "wallpaper", "restore", "undo", "reset"] },
             "from_agent": { "type": "boolean", "description": "Whether the change was marked as coming from an Agent thread." },
             "fields": fields(),
             "before": choices(),
