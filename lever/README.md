@@ -509,18 +509,39 @@ code of its own for this: the tool and its description come from
 
 ### Shipped OS skills
 
-Lever keeps symlinks from `/usr/share/crowbaros/skills/*` synchronized into the
-person's shared `~/.agents/skills/` directory (used until the Agent's home
-exists) and into each active or existing OpenCode and Claude Code harness
-instance's `skills/` directory (following the same `OPENCODE_CONFIG_DIR` /
-`CLAUDE_CONFIG_DIR` / `config_dir` precedence as harness launch, and creating
-missing harness directories as `0700`). A person-owned directory, file, or
-symlink of the same name always wins; when the person overrides a skill in
-`~/.agents/skills/<name>`, Lever also withholds and prunes its own managed
-symlinks for `<name>` in per-harness skill directories so harness-specific
-directories do not shadow the shared override. Sync runs once at startup and
-off the event loop on a background worker thread whenever an instance's
-path-affecting settings change.
+Base ships a [CrowbarOS guide](../base/desktop/skills/crowbaros/SKILL.md)
+and a [council skill](../base/desktop/skills/council/SKILL.md). Say
+“Run the council” in an eligible OpenCode or Codex thread. Name three
+reviewers in the request or in standing instructions. The skill asks
+for missing choices and checks the [review targets](#review-targets)
+for the current project. Only Codex sessions can take these reviews.
+Lever can run separate sessions of the same Model. A missing reviewer
+needs the person's decision.
+
+One [submission](#reviews-through-the-crowbar-bridge) gives all three
+the same change to review independently. Open the group in the drawer
+to inspect an answer, ask a follow-up or stop a reviewer. The parent
+gets one report and cites the child turns in its answer. The
+[council check](../docs/development/lever-council-2026-12-13.md)
+records what ran with each parent harness.
+
+Lever links skills from `/usr/share/crowbaros/skills/` into the shared
+`~/.agents/skills/` folder and the skills folders of active or existing
+OpenCode, Claude Code and Codex instances. It follows the same
+`OPENCODE_CONFIG_DIR`, `CLAUDE_CONFIG_DIR`, `CODEX_HOME` and `config_dir`
+choices as harness launch. New harness folders have mode `0700`.
+
+A personal file, folder or link stays in place. A personal entry in the
+shared folder takes precedence across harnesses. Lever removes its
+matching system links from the harness folders. If a harness has its own
+skill with the same name, Lever withholds the shared system link so that
+the harness sees only one version. A harness whose skills folder points
+to the shared folder also loses that system link. Other configured
+instances with separate folders still get their own links. A link back
+to the shipped skill counts as the same version.
+
+Lever synchronizes at startup and on a background worker when instance
+settings affecting these paths change.
 
 ## The harness
 

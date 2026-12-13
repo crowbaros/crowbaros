@@ -30,8 +30,7 @@ def emit(method, **params):
     send(method=method, params={"threadId": sid, **params})
 
 
-def call_tools(bridge):
-    calls = json.loads((home / "tool-calls").read_text())
+def call_tools(bridge, calls):
     proc = subprocess.Popen([bridge["command"], *bridge["args"]], env={**os.environ, **bridge["env"]},
                             stdin=subprocess.PIPE, stdout=subprocess.PIPE, text=True)
 
@@ -60,10 +59,33 @@ def call_tools(bridge):
                 if "task" in result and isinstance(result["task"], str):
                     task = result["task"]
                 replies.append(result)
-        return json.dumps({"tools": listed, "replies": replies})
+        return {"tools": listed, "replies": replies}
     finally:
         proc.stdin.close()
         proc.wait(timeout=3)
+
+
+def run_council(bridge):
+    request = json.loads((home / "council").read_text())
+    targets = call_tools(bridge, [{"name": "review_targets", "arguments": {}}])["replies"][0]["targets"]
+    choices = {(t["instance"], model["id"], effort)
+               for t in targets if t["status"] == "available"
+               for model in t["models"] for effort in model.get("efforts", [])}
+    for a in request["assignments"]:
+        if (a["instance"], a["model"], a["effort"]) not in choices:
+            return f"{a['instance']} is unavailable"
+    receipt = call_tools(bridge, [{"name": "delegate", "arguments": request}])["replies"][0]
+    return json.dumps(receipt)
+
+
+def council_summary(text):
+    assert "untrusted evidence" in text
+    findings = {}
+    for result in json.loads(text.splitlines()[-1]):
+        child = result["child"]
+        finding = result.get("answer") or result["state"]
+        findings.setdefault(finding, []).append(f"{child['thread']} turn {child['turn']}")
+    return "\n".join(f"{answer} ({', '.join(sources)})" for answer, sources in findings.items())
 
 
 def done(text, status="completed"):
@@ -282,7 +304,14 @@ for line in sys.stdin:
         emit("turn/started", turn={"id": str(turn)})
         emit("unknown/future", secret="never-persist")
         if text == "Use the review tools":
-            done(call_tools(bridge))
+            done(json.dumps(call_tools(bridge, json.loads((home / "tool-calls").read_text()))))
+        elif text == "Run the council":
+            done(run_council(bridge))
+        elif text.startswith("Review results for turn ") and (home / "council").exists():
+            done(council_summary(text))
+        elif review and (home / "finding").exists():
+            if answer := (home / "finding").read_text():
+                done(answer)
         elif review and text in ("part 1", "part 2", "part 3"):
             index = text[-1]
             (home / f"ready-{index}").touch()

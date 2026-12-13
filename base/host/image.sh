@@ -139,7 +139,10 @@ for skill in "$DESKTOP"/skills/*; do
   cp -a "$skill/." "$R/usr/share/crowbaros/skills/$skill_name/"
   find "$R/usr/share/crowbaros/skills/$skill_name" -type d -exec chmod 755 {} +
   find "$R/usr/share/crowbaros/skills/$skill_name" -type f -exec chmod 644 {} +
-  ln -sfn "/usr/share/crowbaros/skills/$skill_name" "$R/home/$PERSON/.agents/skills/$skill_name"
+  link="$R/home/$PERSON/.agents/skills/$skill_name"
+  if [ ! -e "$link" ] && [ ! -L "$link" ]; then
+    ln -s "/usr/share/crowbaros/skills/$skill_name" "$link"
+  fi
 done
 chroot "$R" chown -Rh "$PERSON:$PERSON" "/home/$PERSON/.agents"
 # Non-interactive SSH skips profile.d and sshd SetEnv lacks $HOME expansion, so expand $PERSON_HOME here.

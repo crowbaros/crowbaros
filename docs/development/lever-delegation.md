@@ -30,6 +30,12 @@ Start with independent reviews and explicit permission checks. Keep shared
 editing, isolated copies, persistent members, arbitrary dependency graphs,
 remote execution and live desktop previews off this path.
 
+The [council skill](../../base/desktop/skills/council/SKILL.md) uses
+the [four Crowbar tools](../../lever/README.md#reviews-through-the-crowbar-bridge).
+The [council check](lever-council-2026-12-13.md) covers OpenCode and
+Codex parents with three Codex reviewers and records the remaining
+limits on a live demonstration.
+
 ## First pieces
 
 Each row is a proposed pull request with its own proof. The numbers are
