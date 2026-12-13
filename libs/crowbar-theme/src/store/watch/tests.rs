@@ -173,3 +173,72 @@ fn an_unreadable_optional_catalog_cannot_silence_saved_appearance_changes() {
     assert_eq!(store.display_appearance().unwrap().revision(), 2);
     assert!(!watcher.drain_changed().unwrap());
 }
+
+#[test]
+fn a_refused_attempt_followed_by_a_complete_placement_keeps_delivering_saves() {
+    let (_root, store) = temp_store();
+    let mut subscription = ThemeSubscription::new(store.clone()).unwrap();
+    let prior = Unplaced {
+        path: store.appearance_directory(),
+        error: io::ErrorKind::NotFound.into(),
+    };
+    check_placement(&subscription.watcher.files, vec![prior], &store).unwrap();
+    store.apply_theme("nord", None, None).unwrap();
+    assert_eq!(subscription.drain().unwrap().unwrap().theme_id, "nord");
+    store.apply_theme("warm-paper", None, None).unwrap();
+    assert_eq!(subscription.drain().unwrap().unwrap().theme_id, "warm-paper");
+}
+
+#[test]
+fn an_interrupted_subscription_recovers_after_the_directory_is_readable_again() {
+    use std::os::unix::fs::DirBuilderExt;
+
+    let (root, store) = temp_store();
+    store.apply_theme("nord", None, None).unwrap();
+    let subscription = ThemeSubscription::new(store.clone()).unwrap();
+    let original = root.path().join("original");
+    let directory = store.appearance_directory();
+    fs::rename(&directory, &original).unwrap();
+    fs::DirBuilder::new().mode(0o000).create(&directory).unwrap();
+    if fs::read_dir(&directory).is_ok() {
+        return;
+    }
+    let (tx, rx) = mpsc::channel();
+    let _handle = subscription.spawn_with(move |theme| tx.send(theme).is_ok()).unwrap();
+    assert_eq!(
+        rx.recv_timeout(Duration::from_millis(180)),
+        Err(RecvTimeoutError::Timeout)
+    );
+    fs::rename(&original, &directory).unwrap();
+    store.apply_theme("warm-paper", None, None).unwrap();
+    assert_eq!(rx.recv_timeout(DEADLINE).unwrap().theme_id, "warm-paper");
+    store.apply_theme("tokyo-night", None, None).unwrap();
+    assert_eq!(rx.recv_timeout(DEADLINE).unwrap().theme_id, "tokyo-night");
+}
+
+#[test]
+fn a_visible_entry_gets_a_watch_before_unused_catalog_folders() {
+    let (_root, store) = temp_store();
+    let catalog = store.user_themes_dir();
+    for i in 0..CATALOG_LIMIT + 2 {
+        fs::create_dir_all(catalog.join(format!("fixture-{i:03}"))).unwrap();
+    }
+    let last = catalog.read_dir().unwrap().last().unwrap().unwrap();
+    let mut theme = builtin::nord();
+    theme.id = last.file_name().into_string().unwrap();
+    theme.name = "A visible design".into();
+    let path = last.path().join("theme.json");
+    fs::write(&path, serde_json::to_vec(&theme).unwrap()).unwrap();
+    assert!(
+        store
+            .list_themes()
+            .iter()
+            .take(CATALOG_LIMIT)
+            .any(|entry| entry.id == theme.id)
+    );
+    let mut watcher = ThemeWatcher::with_catalog(store.clone()).unwrap();
+    theme.name = "Edited design".into();
+    fs::write(&path, serde_json::to_vec(&theme).unwrap()).unwrap();
+    assert!(watcher.drain_changed().unwrap());
+    assert!(!watcher.drain_changed().unwrap());
+}

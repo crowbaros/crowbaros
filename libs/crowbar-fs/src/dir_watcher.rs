@@ -145,6 +145,13 @@ impl DirWatcher {
         self.inotify.raw_fd()
     }
 
+    /// Whether the last placement left the target or one of its ancestors watched.
+    pub fn is_placed(&self, index: usize) -> bool {
+        self.followed
+            .get(index)
+            .is_some_and(|followed| followed.watched_path.is_some())
+    }
+
     /// Whether the watch of the target at `index`, in the order the targets
     /// were given, is on its own directory and not on an ancestor.
     pub fn at_target(&self, index: usize) -> bool {

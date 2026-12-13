@@ -15,6 +15,12 @@ const COALESCE_WINDOW: Duration = Duration::from_millis(60);
 pub trait ChangeSource: AsFd {
     /// Drain queued events. Return true when a snapshot may have changed.
     fn drain_changed(&mut self) -> io::Result<bool>;
+
+    /// Restore an interrupted subscription. Return false if recovery is unsupported.
+    /// The worker retries errors with backoff until it succeeds or receives a stop signal.
+    fn reconnect(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
 }
 
 /// A reader that takes a fresh snapshot after a burst of directory changes.
@@ -42,17 +48,18 @@ pub trait SnapshotWatcher: Sized + Send + 'static {
         let (stop_read, stop_write) = rustix::pipe::pipe_with(PipeFlags::NONBLOCK | PipeFlags::CLOEXEC)?;
         let thread = thread::Builder::new().name(name.into()).spawn(move || {
             loop {
-                match self.wait_until_stopped(&stop_read) {
-                    Ok(Some(snapshot)) => {
-                        if !on_change(snapshot) {
-                            return;
-                        }
-                    }
+                let next = match self.wait_until_stopped(&stop_read) {
+                    Ok(Some(snapshot)) => Some(snapshot),
                     Ok(None) => return,
                     Err(error) => {
-                        eprintln!("Directory watch stopped: {error}");
-                        return;
+                        if !recover(self.watcher_mut(), &stop_read, error) {
+                            return;
+                        }
+                        self.capture_if_changed()
                     }
+                };
+                if next.is_some_and(|snapshot| !on_change(snapshot)) {
+                    return;
                 }
             }
         })?;
@@ -60,6 +67,25 @@ pub trait SnapshotWatcher: Sized + Send + 'static {
             stop_write: Some(stop_write),
             thread: Some(thread),
         })
+    }
+}
+
+fn recover(source: &mut impl ChangeSource, stop: &OwnedFd, error: io::Error) -> bool {
+    let mut delay = COALESCE_WINDOW;
+    loop {
+        match source.reconnect() {
+            Ok(true) => return true,
+            Ok(false) => {
+                eprintln!("Directory watch stopped: {error}");
+                return false;
+            }
+            Err(_) => {}
+        }
+        let timeout = Timespec::try_from(delay).ok();
+        match poll(&mut [PollFd::new(stop, PollFlags::IN)], timeout.as_ref()) {
+            Ok(0) | Err(Errno::INTR) => delay = (delay * 2).min(Duration::from_secs(2)),
+            _ => return false,
+        }
     }
 }
 

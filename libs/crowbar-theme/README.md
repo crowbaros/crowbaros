@@ -117,14 +117,19 @@ save retries cleanup.
 and the active reference before reading the initial choice. A worker waits
 on `inotify` while idle. After a burst of changes or a queue overflow it
 rereads the published choice. It skips duplicates and older revisions.
+The final placement of both required watches determines whether the
+subscription is usable. A worker that loses a watch reconnects with
+increasing delays up to two seconds, then reads the latest choice.
+A healthy subscription has no retry timer.
 A missing store returns to revision zero. A damaged reference gives the
 display its fallback until a readable revision returns.
 
 The launcher uses `ThemeWatcher::with_catalog` to include installed and
 personal themes. It watches the catalog roots before listing their
 entries. In each root it follows up to 128 bundle directories, including
-their manifests and artwork folders. A change to a personal override can
-therefore refresh the shell's catalog even when the saved revision stays
+their manifests and artwork folders. In a larger root it gives priority
+to the first 128 choices in the sorted catalog. A personal override can
+refresh the shell's catalog even when the saved revision stays
 the same.
 
 ## Recovery
