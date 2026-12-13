@@ -1006,6 +1006,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     let acp = make_inst("custom-acp", HarnessKind::Acp, "Custom ACP");
     state.apply(
         AgentEvent::Instances(InstancesSnapshot {
+            delegation: Default::default(),
             instances: vec![claude.clone(), opencode.clone(), acp.clone()],
             new_thread: Default::default(),
             last_pick: Default::default(),
@@ -1118,6 +1119,7 @@ fn picker_move_hint_predicts_mode_tightening_and_back_to_session_instance() {
     new_thread_state.set_connected_for_test(true);
     new_thread_state.apply(
         AgentEvent::Instances(InstancesSnapshot {
+            delegation: Default::default(),
             instances: vec![
                 make_inst("claude-code", HarnessKind::ClaudeCode, "Claude Code"),
                 make_inst("opencode", HarnessKind::OpenCode, "OpenCode"),

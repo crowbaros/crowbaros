@@ -1321,6 +1321,13 @@ fn only_the_person_can_change_delegation_and_the_choice_outlasts_a_restart() {
     assert_eq!(ask_lever(&mut p, save.clone())["reply"], "ok");
     let snapshot = ask_lever(&mut p, json!({"op":"instances"}));
     assert_eq!(snapshot["delegation"], ask);
+    assert!(
+        ask_lever(&mut surface, json!({"op":"instances"}))
+            .get("delegation")
+            .is_none()
+    );
+    let unknown = json!({"op":"set-delegation","expected":ask,"delegation":{"disabled":["missing"]}});
+    assert_eq!(ask_lever(&mut p, unknown)["code"], "no-instance");
     assert_eq!(find_instance(&snapshot, "alpha")["enabled"], true);
     let restricted = ask_lever(&mut surface, query.clone());
     assert_eq!(restricted["delegation"], "ask-before-delegating");
@@ -1328,6 +1335,8 @@ fn only_the_person_can_change_delegation_and_the_choice_outlasts_a_restart() {
     assert_eq!(restricted["targets"][0]["models"], json!([]));
     assert_eq!(ask_lever(&mut p, save.clone())["code"], "refused");
     for bad in [
+        json!([]),
+        json!(["whenever-useful"]),
         json!({"when":"always"}),
         json!({"unknown":true}),
         json!({"disabled":["bad id"]}),
@@ -1340,6 +1349,14 @@ fn only_the_person_can_change_delegation_and_the_choice_outlasts_a_restart() {
     let mut lever = start();
     let mut p = handshake(&lever.person);
     assert_eq!(ask_lever(&mut p, json!({"op":"instances"}))["delegation"], ask);
+    let removed = ask_lever(&mut p, json!({"op":"remove-instance","id":"alpha"}));
+    assert_eq!(removed["reply"], "ok", "{removed}");
+    let restored = ask_lever(&mut p, json!({"op":"add-instance","instance":cfg["instances"][0]}));
+    assert_eq!(restored["reply"], "instance", "{restored}");
+    assert_eq!(
+        ask_lever(&mut p, query.clone())["targets"][0]["status"],
+        "delegation-off"
+    );
     let only = json!({"when":"only-when-i-ask"});
     cfg["delegation"] = only.clone();
     write_atomic(&path, &serde_json::to_vec(&cfg).unwrap());
@@ -1347,11 +1364,13 @@ fn only_the_person_can_change_delegation_and_the_choice_outlasts_a_restart() {
     let latest = ask_lever(&mut p, query.clone());
     assert_eq!(latest["delegation"], "only-when-i-ask");
     assert_ne!(latest["targets"][0]["status"], "delegation-off");
-    cfg["delegation"] = json!({"when":"yes"});
+    cfg["delegation"] = json!([]);
     write_atomic(&path, &serde_json::to_vec(&cfg).unwrap());
     let broken = wait_for_instances(&mut p, |r| r["settings_error"].is_string());
     assert_eq!(broken["delegation"], only);
-    assert_eq!(ask_lever(&mut p, query)["targets"][0]["status"], "settings-error");
+    let blocked = ask_lever(&mut p, query);
+    assert!(blocked.get("delegation").is_none());
+    assert_eq!(blocked["targets"][0]["status"], "settings-error");
     assert_eq!(ask_lever(&mut p, save)["code"], "settings-error");
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));

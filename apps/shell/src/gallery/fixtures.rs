@@ -757,6 +757,7 @@ pub(super) fn instances() -> AgentEvent {
         keyring_locked: false,
     };
     AgentEvent::Instances(InstancesSnapshot {
+        delegation: Default::default(),
         instances: vec![
             instance("opencode", HarnessKind::OpenCode, "OpenCode", "#49D7E8", true),
             instance("claude-code", HarnessKind::ClaudeCode, "Claude Code", "#D97757", true),

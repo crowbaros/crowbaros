@@ -18,9 +18,9 @@ use crate::backend::{BackendError, LeverBackend};
 use crate::drawer_place::DrawerPlace;
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_protocol::lever::{
-    AddedModel, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind, InstanceModelsConfig,
-    InstanceState, InstancesSnapshot, LastPick, NewThreadStart, Offer, SecretValue, StatusInfo, TitleModel,
-    is_valid_instance_id,
+    AddedModel, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
+    HarnessKind, InstanceModelsConfig, InstanceState, InstancesSnapshot, NewThreadStart, Offer, SecretValue,
+    StatusInfo, TitleModel, is_valid_instance_id,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -152,15 +152,10 @@ pub(crate) struct LeverSettingsState {
     pub(crate) connected: bool,
     pub(crate) connection_error: Option<String>,
     pub(crate) lever_version: Option<String>,
-    pub(crate) settings_path: Option<String>,
-    pub(crate) settings_error: Option<String>,
-    pub(crate) instances: Vec<HarnessInstanceStatus>,
+    instances: InstancesSnapshot,
     pub(crate) selected_id: Option<String>,
     pub(crate) draft: Option<InstanceDraft>,
     pub(crate) draft_base: Option<HarnessInstanceConfig>,
-    pub(crate) new_thread: NewThreadStart,
-    pub(crate) last_pick: LastPick,
-    pub(crate) titles: TitleModel,
     pub(crate) offers: BTreeMap<String, Offer>,
     pub(crate) efforts: BTreeMap<(String, String), Vec<EffortInfo>>,
     pub(crate) drawer_place: DrawerPlace,
@@ -189,15 +184,10 @@ impl LeverSettingsState {
             connected: false,
             connection_error: None,
             lever_version: None,
-            settings_path: None,
-            settings_error: None,
-            instances: Vec::new(),
+            instances: InstancesSnapshot::default(),
             selected_id: None,
             draft: None,
             draft_base: None,
-            new_thread: NewThreadStart::default(),
-            last_pick: LastPick::default(),
-            titles: TitleModel::default(),
             offers: BTreeMap::new(),
             efforts: BTreeMap::new(),
             drawer_place: DrawerPlace::default(),
@@ -245,19 +235,14 @@ impl LeverSettingsState {
         let prev_selected_id = self.selected_id.clone();
         let prev_selected = self.selected_instance().cloned();
 
-        self.settings_path = snapshot.settings_path;
-        self.settings_error = snapshot.settings_error;
-        self.new_thread = snapshot.new_thread;
-        self.last_pick = snapshot.last_pick;
-        self.titles = snapshot.titles;
-        self.instances = snapshot.instances;
+        self.instances = snapshot;
 
         let still_present = self
             .selected_id
             .as_deref()
-            .is_some_and(|id| self.instances.iter().any(|i| i.config.id == id));
+            .is_some_and(|id| self.instance(id).is_some());
         let draft_changed = if !still_present {
-            self.selected_id = self.instances.first().map(|i| i.config.id.clone());
+            self.selected_id = self.snapshot().instances.first().map(|i| i.config.id.clone());
             self.reset_draft_from_selected();
             true
         } else if !was_dirty {
@@ -300,13 +285,39 @@ impl LeverSettingsState {
         self.drawer_place = place;
     }
 
+    pub(crate) fn snapshot(&self) -> &InstancesSnapshot {
+        &self.instances
+    }
+
     pub(crate) fn selected_instance(&self) -> Option<&HarnessInstanceStatus> {
-        let id = self.selected_id.as_deref()?;
-        self.instances.iter().find(|i| i.config.id == id)
+        self.instance(self.selected_id.as_deref()?)
     }
 
     pub(crate) fn instance(&self, id: &str) -> Option<&HarnessInstanceStatus> {
-        self.instances.iter().find(|i| i.config.id == id)
+        self.snapshot().instances.iter().find(|i| i.config.id == id)
+    }
+
+    fn instance_mut(&mut self, id: &str) -> Option<&mut HarnessInstanceStatus> {
+        let snapshot = &mut self.instances;
+        snapshot.instances.iter_mut().find(|i| i.config.id == id)
+    }
+
+    fn forget_instance(&mut self, id: &str) {
+        let snapshot = &mut self.instances;
+        snapshot.instances.retain(|i| i.config.id != id);
+        self.offers.remove(id);
+        if snapshot.new_thread.instance.as_deref() == Some(id) {
+            snapshot.new_thread.instance = None;
+            snapshot.new_thread.model = None;
+            snapshot.new_thread.effort = None;
+        }
+        if snapshot.titles.instance.as_deref() == Some(id) {
+            snapshot.titles = TitleModel::default();
+        }
+        if self.selected_id.as_deref() == Some(id) {
+            self.selected_id = snapshot.instances.first().map(|i| i.config.id.clone());
+            self.reset_draft_from_selected();
+        }
     }
 
     pub(crate) fn draft_is_dirty(&self) -> bool {
@@ -327,8 +338,8 @@ impl LeverSettingsState {
     /// instance that no longer exists reads as the thread's own harness, and
     /// so does a Model saved with no instance.
     pub(crate) fn effective_titles(&self) -> TitleModel {
-        match self.titles.instance.as_deref() {
-            Some(id) if self.instance(id).is_some() => self.titles.clone(),
+        match self.instances.titles.instance.as_deref() {
+            Some(id) if self.instance(id).is_some() => self.instances.titles.clone(),
             _ => TitleModel::default(),
         }
     }
@@ -399,7 +410,8 @@ impl LeverSettingsState {
         self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
         let is_selected = self.selected_id.as_deref() == Some(updated.config.id.as_str());
         let was_dirty = is_selected && self.draft_is_dirty();
-        if let Some(existing) = self.instances.iter_mut().find(|i| i.config.id == updated.config.id) {
+        let snapshot = &mut self.instances;
+        if let Some(existing) = snapshot.instances.iter_mut().find(|i| i.config.id == updated.config.id) {
             if was_dirty
                 && !reset_draft
                 && existing.config.program != updated.config.program
@@ -412,7 +424,7 @@ impl LeverSettingsState {
             }
             *existing = updated.clone();
         } else {
-            self.instances.push(updated.clone());
+            snapshot.instances.push(updated.clone());
         }
         if is_selected && (reset_draft || !was_dirty) {
             self.draft = Some(InstanceDraft::from_config(&updated.config));
@@ -485,7 +497,7 @@ impl LeverSettingsState {
         if !self.require_connected() {
             return false;
         }
-        let mut next = self.new_thread.clone();
+        let mut next = self.instances.new_thread.clone();
         if next.instance != instance {
             if [next.instance.as_deref(), instance.as_deref()]
                 .into_iter()
@@ -510,7 +522,7 @@ impl LeverSettingsState {
         if !self.require_connected() {
             return false;
         }
-        let mut next = self.new_thread.clone();
+        let mut next = self.instances.new_thread.clone();
         if next.model != model {
             next.model = model;
             next.effort = None;
@@ -522,7 +534,7 @@ impl LeverSettingsState {
         if !self.require_connected() {
             return false;
         }
-        let mut next = self.new_thread.clone();
+        let mut next = self.instances.new_thread.clone();
         next.effort = effort;
         self.save_new_thread(next, backend)
     }
@@ -531,7 +543,7 @@ impl LeverSettingsState {
         if !self.require_connected() {
             return false;
         }
-        let mut next = self.new_thread.clone();
+        let mut next = self.instances.new_thread.clone();
         next.mode = mode;
         self.save_new_thread(next, backend)
     }
@@ -541,8 +553,48 @@ impl LeverSettingsState {
         match backend.set_new_thread(next) {
             Ok(saved) => {
                 self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
-                self.new_thread = saved;
+                self.instances.new_thread = saved;
                 self.notice = Some("Saved new-thread defaults.".into());
+                true
+            }
+            Err(err) => {
+                self.handle_backend_error(err);
+                false
+            }
+        }
+    }
+
+    pub(crate) fn set_delegation_when(&mut self, when: DelegationWhen, backend: &dyn LeverBackend) -> bool {
+        let next = DelegationSettings {
+            when,
+            ..self.instances.delegation.clone()
+        };
+        self.save_delegation(next, backend)
+    }
+
+    pub(crate) fn allow_delegation(&mut self, id: &str, allow: bool, backend: &dyn LeverBackend) -> bool {
+        if self.instance(id).is_none() {
+            return false;
+        }
+        let mut next = self.instances.delegation.clone();
+        if allow {
+            next.disabled.remove(id);
+        } else {
+            next.disabled.insert(id.to_owned());
+        }
+        self.save_delegation(next, backend)
+    }
+
+    fn save_delegation(&mut self, next: DelegationSettings, backend: &dyn LeverBackend) -> bool {
+        if !self.require_connected() || self.instances.settings_error.is_some() {
+            return false;
+        }
+        self.refusal_error = None;
+        match backend.set_delegation(self.instances.delegation.clone(), next.clone()) {
+            Ok(()) => {
+                self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
+                self.instances.delegation = next;
+                self.notice = Some("Saved delegation settings.".into());
                 true
             }
             Err(err) => {
@@ -587,7 +639,7 @@ impl LeverSettingsState {
         match backend.set_title_model(next) {
             Ok(saved) => {
                 self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
-                self.titles = saved;
+                self.instances.titles = saved;
                 self.notice = Some("Saved thread title settings.".into());
                 true
             }

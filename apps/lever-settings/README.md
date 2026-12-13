@@ -56,6 +56,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   keyring through Lever (never `lever.json`), display only **Set in keyring**,
   **Not set**, or **Locked** (never the value), and delete their keyring entry
   when removed or when their instance is removed or reset.
+  **Allow delegation** lets other threads give tasks to this instance
+  when it is enabled. Switch it off to keep the instance for ordinary
+  threads. A saved restriction follows the instance ID across removal.
 - **Antigravity** starts off. Settings and the drawer show the same
   multicolour mark. With two Antigravity instances, a dot shows each
   one's accent. Choose different accents to tell them apart.
@@ -94,9 +97,13 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   of its own. An install made at a terminal shows at Lever's next look and
   switches nothing on.
 - **Threads**: sets the default harness instance, Model, effort, and mode that a
-  new thread starts on. Under **Titles**, it sets which harness instance and
-  Model write a thread's title: the thread's own harness, or one instance for
-  every thread.
+  new thread starts on. Under **Delegation**, choose **Whenever useful**
+  (the default), **Ask before delegating**, or **Only when I ask**.
+  The harness's own permission checks still apply. These choices appear
+  in [reviewer discovery](../../lever/README.md#review-targets). No
+  command gives a task yet. Under **Titles**, choose which harness and
+  Model write a thread's title. Use the thread's own harness or one
+  instance for every thread.
 - **General**: switches the Agent's surface between docked drawer and popped-out
   window, adjusts drawer width (`~/.config/crowbaros/drawer.json`, live-synced
   with the shell without restarting either), and shows Lever's version and

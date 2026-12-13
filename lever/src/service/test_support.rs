@@ -226,6 +226,7 @@ impl Service {
             instances: settings_list,
             new_thread: Default::default(),
             titles: Default::default(),
+            delegation: Default::default(),
         };
         if let Ok(legacy_mode) = store.default_mode()
             && legacy_mode != crate::harness::STARTING_MODE

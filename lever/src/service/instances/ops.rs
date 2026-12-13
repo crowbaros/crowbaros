@@ -9,7 +9,8 @@ use crate::log::{Event, Log};
 use crate::probe::ProbeRunner;
 use crate::settings;
 use crowbar_protocol::lever::{
-    ErrorCode, HarnessInstanceConfig, InstanceState, LastPick, NewThreadStart, Reply as WireReply, SecretValue,
+    DelegationSettings, ErrorCode, HarnessInstanceConfig, InstanceState, LastPick, NewThreadStart, Reply as WireReply,
+    SecretValue,
 };
 use std::collections::BTreeMap;
 
@@ -461,6 +462,37 @@ impl Service {
         let status = self.instance_status(cfg);
         RequestOutcome {
             reply: Some(WireReply::Instance { instance: status }.into()),
+            subscribe: None,
+            broadcasts: vec![self.instances_broadcast()],
+        }
+    }
+
+    pub(in super::super) fn handle_set_delegation(
+        &mut self,
+        expected: DelegationSettings,
+        delegation: DelegationSettings,
+    ) -> RequestOutcome {
+        let settings = &mut self.instances.settings;
+        if settings.settings().delegation != expected || !settings.backing_file_unchanged() {
+            return settings_changed();
+        }
+        if let Err(err) = settings::validate_delegation(&delegation) {
+            return error_outcome(ErrorCode::InvalidRequest, &err);
+        }
+        let mut next = settings.settings().clone();
+        if delegation
+            .disabled
+            .difference(&expected.disabled)
+            .any(|id| next.instance(id).is_none())
+        {
+            return error_outcome(ErrorCode::NoInstance, "Choose a configured harness instance.");
+        }
+        next.delegation = delegation;
+        if let Err(err) = settings.save(next) {
+            return error_outcome(ErrorCode::StorageError, &err);
+        }
+        RequestOutcome {
+            reply: Some(ok_reply()),
             subscribe: None,
             broadcasts: vec![self.instances_broadcast()],
         }

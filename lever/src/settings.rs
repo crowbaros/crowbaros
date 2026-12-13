@@ -14,8 +14,8 @@ use crowbar_fs::dir_watcher::Target;
 use crowbar_fs::{ReadError, crowbar_config_path, read_regular_bounded, write_private_atomic, xdg_config_dir};
 pub use crowbar_protocol::lever::is_valid_instance_id;
 use crowbar_protocol::lever::{
-    HarnessInstanceConfig, HarnessKind, NewThreadStart, SETTINGS_FILE_NAME, STARTING_MODES, SecretValue, TitleModel,
-    expand_tilde,
+    DelegationSettings, HarnessInstanceConfig, HarnessKind, NewThreadStart, SETTINGS_FILE_NAME, STARTING_MODES,
+    SecretValue, TitleModel, expand_tilde,
 };
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -164,6 +164,8 @@ pub struct LeverSettings {
     /// Which harness instance and Model write a thread's title.
     #[serde(default, skip_serializing_if = "TitleModel::is_empty")]
     pub titles: TitleModel,
+    #[serde(default, skip_serializing_if = "DelegationSettings::is_default")]
+    pub delegation: DelegationSettings,
 }
 
 impl Default for LeverSettings {
@@ -173,6 +175,7 @@ impl Default for LeverSettings {
             instances: default_instances(),
             new_thread: NewThreadStart::default(),
             titles: TitleModel::default(),
+            delegation: DelegationSettings::default(),
         }
     }
 }
@@ -350,6 +353,13 @@ pub fn validate_titles(titles: &TitleModel) -> Result<(), String> {
     Ok(())
 }
 
+pub(crate) fn validate_delegation(settings: &DelegationSettings) -> Result<(), String> {
+    if settings.disabled.iter().any(|id| !is_valid_instance_id(id)) {
+        return Err("Use a valid harness instance ID for delegation.".into());
+    }
+    Ok(())
+}
+
 /// Validates a complete `LeverSettings` document.
 pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
     if settings.version != SETTINGS_VERSION {
@@ -384,6 +394,7 @@ pub fn validate_settings(settings: &LeverSettings) -> Result<(), String> {
         }
     }
     validate_titles(&settings.titles)?;
+    validate_delegation(&settings.delegation)?;
     Ok(())
 }
 
@@ -433,7 +444,7 @@ fn ensure_builtins_present(instances: &mut Vec<HarnessInstanceConfig>) {
 #[derive(Debug)]
 pub enum ReadSettings {
     Missing,
-    Loaded(LeverSettings, Vec<u8>),
+    Loaded(Box<LeverSettings>, Vec<u8>),
     Error(String),
 }
 
@@ -467,7 +478,7 @@ pub fn read_settings_file(path: &Path) -> ReadSettings {
     if let Err(e) = validate_settings(&settings) {
         return ReadSettings::Error(format!("Settings file {} is invalid: {e}", path.display()));
     }
-    ReadSettings::Loaded(settings, raw)
+    ReadSettings::Loaded(Box::new(settings), raw)
 }
 
 /// Atomically writes `settings` to `path` with mode `0600` (whole or not at
@@ -516,7 +527,7 @@ impl SettingsManager {
     pub fn from_file(path: PathBuf) -> Self {
         let (settings, error, last_raw) = match read_settings_file(&path) {
             ReadSettings::Missing => (LeverSettings::default(), None, None),
-            ReadSettings::Loaded(s, raw) => (s, None, Some(raw)),
+            ReadSettings::Loaded(s, raw) => (*s, None, Some(raw)),
             ReadSettings::Error(err) => (LeverSettings::default(), Some(err), None),
         };
         let watcher = build_watcher(&path);
@@ -593,6 +604,7 @@ impl SettingsManager {
                 }
             }
             ReadSettings::Loaded(next, raw) => {
+                let next = *next;
                 if self.last_raw.as_deref() == Some(raw.as_slice()) && self.error.is_none() {
                     return ReloadOutcome::Unchanged;
                 }
@@ -644,7 +656,7 @@ impl SettingsManager {
         self.revisions.get(id).is_some_and(|current| current == revision) && self.backing_file_unchanged()
     }
 
-    fn backing_file_unchanged(&self) -> bool {
+    pub(crate) fn backing_file_unchanged(&self) -> bool {
         let Some(path) = self.path() else {
             return true;
         };

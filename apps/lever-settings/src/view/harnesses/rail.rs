@@ -23,7 +23,7 @@ pub(super) fn render_left_rail(
         .flex()
         .flex_col();
 
-    for (idx, inst) in state.instances.iter().enumerate() {
+    for (idx, inst) in state.snapshot().instances.iter().enumerate() {
         if idx > 0 {
             rail = rail.child(hairline(palette));
         }
@@ -65,7 +65,7 @@ pub(super) fn render_left_rail(
                     .child(div().pt(px(2.0)).child(harness_icon(
                         inst.config.kind,
                         &inst.config.accent,
-                        has_twin(inst, &state.instances),
+                        has_twin(inst, &state.snapshot().instances),
                         20.0,
                         if selected { palette.surface } else { palette.canvas },
                         palette,
@@ -145,7 +145,7 @@ pub(super) fn render_left_rail(
         ));
     }
 
-    if !state.instances.is_empty() {
+    if !state.snapshot().instances.is_empty() {
         rail = rail.child(hairline(palette));
     }
     let add_list_focus = view.focus_for("harness-list-add", cx);

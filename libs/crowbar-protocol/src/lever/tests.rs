@@ -605,6 +605,7 @@ fn harness_instance_requests_replies_and_events_roundtrip() {
     );
 
     let snap = InstancesSnapshot {
+        delegation: Default::default(),
         instances: vec![HarnessInstanceStatus {
             config: cfg,
             builtin: false,

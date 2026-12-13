@@ -7,9 +7,9 @@ use crate::drawer_place::DrawerPlace;
 use crate::state::{AddHarnessWizard, AddStep, LeverSettingsState, PageId};
 use crowbar_actions::vendor_apps::VendorAppDetails;
 use crowbar_protocol::lever::{
-    AddedModel, DEFAULT_OPENCODE_PROGRAM, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, HarnessKind,
-    InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer, SecretValue,
-    StatusInfo, TitleModel,
+    AddedModel, DEFAULT_OPENCODE_PROGRAM, DelegationSettings, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
+    HarnessKind, InstanceModelsConfig, InstanceState, InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, Offer,
+    SecretValue, StatusInfo, TitleModel,
 };
 use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
@@ -152,6 +152,14 @@ impl LeverBackend for GalleryBackend {
 
     fn set_new_thread(&self, new_thread: NewThreadStart) -> Result<NewThreadStart, BackendError> {
         Ok(new_thread)
+    }
+
+    fn set_delegation(
+        &self,
+        _expected: DelegationSettings,
+        _delegation: DelegationSettings,
+    ) -> Result<(), BackendError> {
+        Ok(())
     }
 
     fn set_title_model(&self, titles: TitleModel) -> Result<TitleModel, BackendError> {
@@ -319,6 +327,7 @@ fn sample_snapshot() -> InstancesSnapshot {
             effort: Some("medium".into()),
         },
         titles: TitleModel::default(),
+        delegation: DelegationSettings::default(),
         settings_path: Some(format!(
             "/home/crowbar/{}/{}",
             crowbar_fs::PERSON_CONFIG_DIR,

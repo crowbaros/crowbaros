@@ -9,8 +9,8 @@ use crate::probe::ProbeResult;
 use crate::settings;
 use crate::store::{PendingMoveSnapshot, PendingMoveTarget, ThreadMeta};
 use crowbar_protocol::lever::{
-    ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, InstanceState, InstancesSnapshot, LastPick,
-    ModelInfo, NewThreadStart, PendingMoveWire,
+    DelegationSettings, ErrorCode, HarnessInfo, HarnessInstanceConfig, HarnessInstanceStatus, InstanceState,
+    InstancesSnapshot, LastPick, ModelInfo, NewThreadStart, PendingMoveWire,
 };
 
 impl Service {
@@ -117,6 +117,7 @@ impl Service {
             new_thread: settings.new_thread.clone(),
             last_pick: self.instances.last_pick().clone(),
             titles: settings.titles.clone(),
+            delegation: settings.delegation.clone(),
             settings_path: self.instances.settings_path(),
             settings_error: self.instances.settings_error().map(str::to_string),
         }
@@ -138,6 +139,13 @@ impl Service {
                 }
             })
             .collect()
+    }
+
+    pub(super) fn delegation_settings(&self) -> Option<&DelegationSettings> {
+        if self.instances.settings_error().is_some() {
+            return None;
+        }
+        Some(&self.instances.settings().delegation)
     }
 
     pub(super) fn instances_for_query(&self, id: Option<&str>) -> Result<&[HarnessInstanceConfig], RequestOutcome> {

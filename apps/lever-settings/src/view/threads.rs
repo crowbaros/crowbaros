@@ -9,13 +9,87 @@ use crate::view::widgets::{
     settings_group, settings_row,
 };
 use crate::view::{Dropdown, LeverSettingsView};
-use crowbar_protocol::lever::InstanceState;
+use crowbar_protocol::lever::{DelegationWhen, InstanceState};
 use crowbar_ui::{TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
 const TITLES_OWN_HARNESS: &str = "The thread's own harness";
 const TITLES_SUPPORTING: &str = "The harness and Model that write a thread's title: a new thread's first title where \
                                  its harness writes none, and any thread's when you pick Regenerate title.";
+
+fn delegation_group(
+    view: &LeverSettingsView,
+    state: &LeverSettingsState,
+    palette: UiPalette,
+    window: &Window,
+    cx: &mut Context<LeverSettingsView>,
+) -> gpui::Div {
+    let enabled = state.connected && state.snapshot().settings_error.is_none();
+    let open = enabled && view.open_dropdown == Some(Dropdown::Delegation);
+    let focus = view.focus_for("threads-delegation", cx);
+    let when = state.snapshot().delegation.when;
+    let detail = match when {
+        DelegationWhen::WheneverUseful => {
+            "The Agent can give another thread a task. Each harness still applies its own permissions."
+        }
+        DelegationWhen::AskBeforeDelegating => "The Agent asks before giving another thread a task.",
+        DelegationWhen::OnlyWhenIAsk => {
+            "The Agent delegates only when you ask it to. If your intent is unclear, it asks you to confirm."
+        }
+    };
+    let mut group = settings_group(palette).child(settings_row(
+        "When to delegate",
+        Some(detail),
+        select_trigger(
+            "threads-delegation",
+            "When the Agent may delegate",
+            when.label(),
+            open,
+            enabled,
+            WidgetCtx::new(&focus, focus.is_focused(window), palette),
+            view.action_cb(cx, |this, _, cx| {
+                this.toggle_dropdown(Dropdown::Delegation);
+                cx.notify();
+            }),
+        ),
+        palette,
+    ));
+    if open {
+        let mut options = dropdown_box(palette);
+        for choice in [
+            DelegationWhen::WheneverUseful,
+            DelegationWhen::AskBeforeDelegating,
+            DelegationWhen::OnlyWhenIAsk,
+        ] {
+            let id = format!("threads-delegation-{choice:?}");
+            let opt = view.focus_for(&id, cx);
+            options = options.child(select_option(
+                id,
+                choice.label(),
+                when == choice,
+                WidgetCtx::new(&opt, opt.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.open_dropdown = None;
+                    this.state.set_delegation_when(choice, this.backend.as_ref());
+                    cx.notify();
+                }),
+            ));
+        }
+        group = group.child(dropdown_wrap(options));
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .child(
+            div()
+                .text_size(px(TEXT_SECTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(palette.text))
+                .child("Delegation"),
+        )
+        .child(group)
+}
 
 pub(crate) fn render_threads(
     view: &LeverSettingsView,
@@ -25,11 +99,12 @@ pub(crate) fn render_threads(
     cx: &mut Context<LeverSettingsView>,
 ) -> impl IntoElement {
     let enabled = state.connected;
-    let enabled_instances: Vec<_> = state.instances.iter().filter(|i| i.config.enabled).collect();
-    let chosen_instance = state.new_thread.instance.clone();
-    let chosen_model = state.new_thread.model.clone();
-    let chosen_effort = state.new_thread.effort.clone();
-    let chosen_mode = state.new_thread.mode.clone();
+    let snapshot = state.snapshot();
+    let enabled_instances: Vec<_> = snapshot.instances.iter().filter(|i| i.config.enabled).collect();
+    let chosen_instance = snapshot.new_thread.instance.clone();
+    let chosen_model = snapshot.new_thread.model.clone();
+    let chosen_effort = snapshot.new_thread.effort.clone();
+    let chosen_mode = snapshot.new_thread.mode.clone();
 
     let harness_label = chosen_instance
         .as_deref()
@@ -77,12 +152,12 @@ pub(crate) fn render_threads(
         },
     );
 
-    let last_pick_inst_name = state
+    let last_pick_inst_name = snapshot
         .last_pick
         .instance
         .as_deref()
         .map(|id| state.instance(id).map_or(id, |i| i.config.name.as_str()));
-    let last_pick_note = match (last_pick_inst_name, state.last_pick.model.as_deref()) {
+    let last_pick_note = match (last_pick_inst_name, snapshot.last_pick.model.as_deref()) {
         (Some(inst), Some(model)) => {
             format!("When left on Last picked, new threads currently start on {inst} · {model}.")
         }
@@ -225,7 +300,7 @@ pub(crate) fn render_threads(
                     if this
                         .state
                         .set_new_thread_model(Some(id_click.clone()), this.backend.as_ref())
-                        && let Some(inst) = this.state.new_thread.instance.clone()
+                        && let Some(inst) = this.state.snapshot().new_thread.instance.clone()
                     {
                         this.spawn_fetch_efforts(inst, id_click.clone(), cx);
                     }
@@ -445,6 +520,7 @@ pub(crate) fn render_threads(
         ));
         // Include the chosen instance even when off so the dropdown always shows the active pick.
         for inst in state
+            .snapshot()
             .instances
             .iter()
             .filter(|i| i.config.enabled || title_instance_id.as_deref() == Some(i.config.id.as_str()))
@@ -578,6 +654,7 @@ pub(crate) fn render_threads(
                         .child(last_pick_note),
                 ),
         )
+        .child(delegation_group(view, state, palette, window, cx))
         .child(
             div()
                 .flex()

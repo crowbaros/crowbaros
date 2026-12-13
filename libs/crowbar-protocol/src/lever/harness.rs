@@ -2,7 +2,7 @@
 
 use super::serde_helpers::{default_true, deserialize_lenient_vec, is_false};
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 
@@ -673,6 +673,64 @@ impl TitleModel {
     }
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum DelegationWhen {
+    #[default]
+    WheneverUseful,
+    AskBeforeDelegating,
+    OnlyWhenIAsk,
+}
+
+impl DelegationWhen {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::WheneverUseful => "Whenever useful",
+            Self::AskBeforeDelegating => "Ask before delegating",
+            Self::OnlyWhenIAsk => "Only when I ask",
+        }
+    }
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+pub struct DelegationSettings {
+    pub when: DelegationWhen,
+    #[serde(skip_serializing_if = "BTreeSet::is_empty")]
+    pub disabled: BTreeSet<String>,
+}
+
+impl<'de> Deserialize<'de> for DelegationSettings {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        #[derive(Default, Deserialize)]
+        #[serde(remote = "DelegationSettings", default, deny_unknown_fields)]
+        struct Fields {
+            when: DelegationWhen,
+            disabled: BTreeSet<String>,
+        }
+
+        struct Object;
+        impl<'de> serde::de::Visitor<'de> for Object {
+            type Value = DelegationSettings;
+
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a delegation settings object")
+            }
+
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<Self::Value, A::Error> {
+                Fields::deserialize(serde::de::value::MapAccessDeserializer::new(map))
+            }
+        }
+
+        deserializer.deserialize_map(Object)
+    }
+}
+
+impl DelegationSettings {
+    pub fn is_default(&self) -> bool {
+        self.when == DelegationWhen::WheneverUseful && self.disabled.is_empty()
+    }
+}
+
 /// Full harness-instance snapshot carried by `instances` replies and events.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct InstancesSnapshot {
@@ -685,6 +743,8 @@ pub struct InstancesSnapshot {
     /// Which harness instance and Model write a thread's title.
     #[serde(default, skip_serializing_if = "TitleModel::is_empty")]
     pub titles: TitleModel,
+    #[serde(default, skip_serializing_if = "DelegationSettings::is_default")]
+    pub delegation: DelegationSettings,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub settings_path: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -821,6 +881,8 @@ pub struct ReviewModel {
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum ReviewStatus {
+    DelegationOff,
+    SettingsError,
     Off,
     NotInstalled,
     UnsupportedVersion,
@@ -836,6 +898,8 @@ pub enum ReviewStatus {
 impl ReviewStatus {
     pub fn label(self) -> &'static str {
         match self {
+            Self::DelegationOff => "delegation is off for this harness",
+            Self::SettingsError => "check Lever Settings before delegating",
             Self::Off => "switched off",
             Self::NotInstalled => "not installed",
             Self::UnsupportedVersion => "unsupported version",

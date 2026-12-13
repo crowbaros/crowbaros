@@ -1258,6 +1258,7 @@ fn check_reviewers(free: bool) {
         "Read only",
         "opencode",
         "work/one",
+        "Delegation · Whenever useful",
         "unverified",
         "low, high",
     ] {

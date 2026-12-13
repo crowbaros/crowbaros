@@ -2,8 +2,8 @@
 
 use super::desktop::{DesktopContext, McpImageBlock, SendShare, ShareAudit, ShareRequestWire};
 use super::harness::{
-    CommandInfo, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus, InstancesSnapshot, LastPick, NewThreadStart,
-    Offer, ReviewTarget, SecretValue, StatusInfo, TitleModel,
+    CommandInfo, DelegationSettings, DelegationWhen, EffortInfo, HarnessInstanceConfig, HarnessInstanceStatus,
+    InstancesSnapshot, LastPick, NewThreadStart, Offer, ReviewTarget, SecretValue, StatusInfo, TitleModel,
 };
 use super::serde_helpers::{
     default_answer_role, default_error_code, default_error_message, default_failed_message, default_true,
@@ -237,6 +237,10 @@ pub enum ClientRequest {
     SetLastPick {
         last_pick: LastPick,
     },
+    SetDelegation {
+        expected: DelegationSettings,
+        delegation: DelegationSettings,
+    },
     SetTitleModel {
         titles: TitleModel,
     },
@@ -349,6 +353,8 @@ pub enum Reply {
     ReviewTargets {
         thread: String,
         parent_mode: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        delegation: Option<DelegationWhen>,
         required_access: String,
         targets: Vec<ReviewTarget>,
     },

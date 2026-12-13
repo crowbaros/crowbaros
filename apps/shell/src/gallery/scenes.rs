@@ -609,6 +609,7 @@ pub(super) fn scene(name: &str) -> Scene {
                 thread.mode = Some("full-access".into());
                 let mut events = with(thread);
                 events.push(AgentEvent::Instances(InstancesSnapshot {
+                    delegation: Default::default(),
                     instances: vec![
                         HarnessInstanceStatus {
                             config: HarnessInstanceConfig {
@@ -720,6 +721,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     home(),
                     threads("working"),
                     AgentEvent::Instances(InstancesSnapshot {
+                        delegation: Default::default(),
                         instances: vec![
                             HarnessInstanceStatus {
                                 config: HarnessInstanceConfig {
@@ -831,6 +833,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     home(),
                     threads("working"),
                     AgentEvent::Instances(InstancesSnapshot {
+                        delegation: Default::default(),
                         instances: vec![
                             HarnessInstanceStatus {
                                 config: HarnessInstanceConfig {
@@ -1141,6 +1144,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     home(),
                     threads("done"),
                     AgentEvent::Instances(InstancesSnapshot {
+                        delegation: Default::default(),
                         instances: vec![
                             HarnessInstanceStatus {
                                 config: HarnessInstanceConfig {
@@ -1281,6 +1285,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     home(),
                     threads("done"),
                     AgentEvent::Instances(InstancesSnapshot {
+                        delegation: Default::default(),
                         instances: vec![
                             inst("opencode", HarnessKind::OpenCode, "OpenCode", "#49D7E8"),
                             inst("claude-code", HarnessKind::ClaudeCode, "Claude Code", "#D97757"),
@@ -1402,6 +1407,7 @@ pub(super) fn scene(name: &str) -> Scene {
                     home(),
                     threads("done"),
                     AgentEvent::Instances(InstancesSnapshot {
+                        delegation: Default::default(),
                         instances: vec![HarnessInstanceStatus {
                             config: HarnessInstanceConfig {
                                 id: "opencode".into(),

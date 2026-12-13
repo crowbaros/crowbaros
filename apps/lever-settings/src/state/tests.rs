@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::{ANTIGRAVITY_INSTANCE_ID, ModelInfo, expand_tilde};
+use crowbar_protocol::lever::{ANTIGRAVITY_INSTANCE_ID, LastPick, ModelInfo, expand_tilde};
 use std::sync::Mutex;
 
 struct FakeBackend {
@@ -180,6 +180,7 @@ impl FakeBackend {
                     new_thread: NewThreadStart::default(),
                     last_pick: LastPick::default(),
                     titles: TitleModel::default(),
+                    delegation: DelegationSettings::default(),
                     settings_path: Some("/home/person/.config/crowbaros/lever.json".into()),
                     settings_error: None,
                 },
@@ -525,6 +526,20 @@ impl LeverBackend for FakeBackend {
         inner.writes += 1;
         inner.snapshot.new_thread = new_thread.clone();
         Ok(new_thread)
+    }
+
+    fn set_delegation(&self, expected: DelegationSettings, delegation: DelegationSettings) -> Result<(), BackendError> {
+        let mut inner = self.inner.lock().unwrap();
+        Self::take_refusal(&mut inner)?;
+        if inner.snapshot.delegation != expected {
+            return Err(BackendError::Refused {
+                code: "refused".into(),
+                message: "Settings changed.".into(),
+            });
+        }
+        inner.writes += 1;
+        inner.snapshot.delegation = delegation;
+        Ok(())
     }
 
     fn set_title_model(&self, titles: TitleModel) -> Result<TitleModel, BackendError> {
@@ -1220,12 +1235,7 @@ fn a_late_recipe_lookup_replaces_no_other_confirm() {
 
     state.cancel_confirm();
     let recipe = state.request_install("claude-code").unwrap();
-    state
-        .instances
-        .iter_mut()
-        .find(|i| i.config.id == "claude-code")
-        .unwrap()
-        .installed = true;
+    state.instance_mut("claude-code").unwrap().installed = true;
     state.apply_install_details("claude-code", backend.vendor_app(&recipe));
     assert_eq!(state.confirm, None);
 }
@@ -1312,12 +1322,7 @@ fn an_open_install_confirm_runs_nothing_once_there_is_nothing_to_install() {
     state.apply_install_details("claude-code", backend.vendor_app(&recipe));
     assert!(matches!(state.confirm, Some(PendingConfirm::Install { .. })));
 
-    state
-        .instances
-        .iter_mut()
-        .find(|i| i.config.id == "claude-code")
-        .unwrap()
-        .installed = true;
+    state.instance_mut("claude-code").unwrap().installed = true;
     assert!(!state.execute_confirm(&backend));
     assert_eq!(state.install, None);
     assert_eq!(state.notice.as_deref(), Some("Claude Code is already installed."));
@@ -1453,7 +1458,7 @@ fn antigravity_offers_terminal_sign_in_without_claiming_an_account() {
     assert!(state.set_new_thread_instance(Some("opencode".into()), &backend));
     assert!(state.set_new_thread_mode(Some("full-access".into()), &backend));
     assert!(state.set_new_thread_instance(Some("work".into()), &backend));
-    assert_eq!(state.new_thread.mode, None);
+    assert_eq!(state.snapshot().new_thread.mode, None);
 }
 
 #[test]
@@ -1496,7 +1501,7 @@ fn harnesses_page_edits_models_toggles_sign_in_and_check_again() {
     assert_eq!(state.selected_id.as_deref(), Some("opencode"));
     assert_eq!(state.lever_version.as_deref(), Some("0.4.2"));
     assert_eq!(
-        state.settings_path.as_deref(),
+        state.snapshot().settings_path.as_deref(),
         Some("/home/person/.config/crowbaros/lever.json")
     );
 
@@ -1603,10 +1608,10 @@ fn threads_and_general_pages_update_state_and_persist() {
     state.preload_threads_data(&backend);
     assert!(state.set_new_thread_effort(Some("high".into()), &backend));
     assert!(state.set_new_thread_mode(Some("full-access".into()), &backend));
-    assert_eq!(state.new_thread.instance.as_deref(), Some("opencode"));
-    assert_eq!(state.new_thread.model.as_deref(), Some("openai/gpt-5"));
-    assert_eq!(state.new_thread.effort.as_deref(), Some("high"));
-    assert_eq!(state.new_thread.mode.as_deref(), Some("full-access"));
+    assert_eq!(state.snapshot().new_thread.instance.as_deref(), Some("opencode"));
+    assert_eq!(state.snapshot().new_thread.model.as_deref(), Some("openai/gpt-5"));
+    assert_eq!(state.snapshot().new_thread.effort.as_deref(), Some("high"));
+    assert_eq!(state.snapshot().new_thread.mode.as_deref(), Some("full-access"));
     assert_eq!(
         state
             .efforts
@@ -1636,9 +1641,9 @@ fn snapshot_titles_reach_the_state() {
     };
     let mut state = LeverSettingsState::new(PageId::Threads);
     state.load_initial(&backend);
-    assert_eq!(state.titles.instance.as_deref(), Some("opencode"));
-    assert_eq!(state.titles.model.as_deref(), Some("openai/gpt-5"));
-    assert_eq!(state.effective_titles(), state.titles);
+    assert_eq!(state.snapshot().titles.instance.as_deref(), Some("opencode"));
+    assert_eq!(state.snapshot().titles.model.as_deref(), Some("openai/gpt-5"));
+    assert_eq!(state.effective_titles(), state.snapshot().titles);
     assert!(state.offers.contains_key("opencode"));
 
     let mut snap = backend.instances().unwrap();
@@ -1647,8 +1652,36 @@ fn snapshot_titles_reach_the_state() {
         model: None,
     };
     state.apply_snapshot(snap);
-    assert_eq!(state.titles.instance.as_deref(), Some("claude-code"));
-    assert_eq!(state.titles.model, None);
+    assert_eq!(state.snapshot().titles.instance.as_deref(), Some("claude-code"));
+    assert_eq!(state.snapshot().titles.model, None);
+}
+
+#[test]
+fn delegation_settings_keep_the_two_choices_independent_and_follow_live_changes() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Threads);
+    state.load_initial(&backend);
+    assert!(state.snapshot().delegation.is_default());
+    assert!(state.set_delegation_when(DelegationWhen::AskBeforeDelegating, &backend));
+    assert!(state.allow_delegation("opencode", false, &backend));
+    assert!(state.instance("opencode").unwrap().config.enabled);
+    assert!(state.snapshot().delegation.disabled.contains("opencode"));
+    assert_eq!(state.snapshot().delegation.when, DelegationWhen::AskBeforeDelegating);
+    assert_eq!(backend.instances().unwrap().delegation, state.snapshot().delegation);
+    backend.inner.lock().unwrap().snapshot.delegation.when = DelegationWhen::OnlyWhenIAsk;
+    assert!(!state.allow_delegation("opencode", true, &backend));
+    assert!(state.snapshot().delegation.disabled.contains("opencode"));
+    assert_eq!(state.refusal_error.as_deref(), Some("Settings changed."));
+    state.apply_snapshot(backend.instances().unwrap());
+    assert_eq!(state.snapshot().delegation.when, DelegationWhen::OnlyWhenIAsk);
+    assert!(state.allow_delegation("opencode", true, &backend));
+    assert!(!state.allow_delegation("removed", true, &backend));
+    let saved = backend.instances().unwrap().delegation;
+    assert!(saved.disabled.is_empty());
+    state.apply_disconnected("Stopped".into());
+    assert!(!state.set_delegation_when(DelegationWhen::WheneverUseful, &backend));
+    assert_eq!(state.snapshot().delegation, saved);
+    assert_eq!(backend.instances().unwrap().delegation, saved);
 }
 
 #[test]
@@ -1660,13 +1693,13 @@ fn titles_pickers_send_set_title_model() {
 
     assert!(state.set_titles_instance(Some("opencode".into()), &backend));
     assert!(state.set_titles_model(Some("openai/gpt-5".into()), &backend));
-    assert_eq!(state.titles.instance.as_deref(), Some("opencode"));
-    assert_eq!(state.titles.model.as_deref(), Some("openai/gpt-5"));
+    assert_eq!(state.snapshot().titles.instance.as_deref(), Some("opencode"));
+    assert_eq!(state.snapshot().titles.model.as_deref(), Some("openai/gpt-5"));
     assert!(state.set_titles_instance(Some("claude-code".into()), &backend));
-    assert_eq!(state.titles.model, None);
+    assert_eq!(state.snapshot().titles.model, None);
     assert!(state.set_titles_model(Some("haiku".into()), &backend));
     assert!(state.set_titles_instance(None, &backend));
-    assert!(state.titles.is_empty());
+    assert!(state.snapshot().titles.is_empty());
 
     let title = |instance: Option<&str>, model: Option<&str>| TitleModel {
         instance: instance.map(str::to_string),
@@ -1696,7 +1729,7 @@ fn removed_title_instance_reads_as_the_threads_own_harness() {
     };
     let mut state = LeverSettingsState::new(PageId::Threads);
     state.load_initial(&backend);
-    assert_eq!(state.titles.instance.as_deref(), Some("gone"));
+    assert_eq!(state.snapshot().titles.instance.as_deref(), Some("gone"));
     assert!(state.effective_titles().is_empty());
     assert_eq!(state.titles_fetch_target(), None);
 
@@ -1722,7 +1755,7 @@ fn title_refusals_and_a_stopped_lever_change_nothing() {
         state.refusal_error.as_deref(),
         Some("There is no harness instance 'opencode'.")
     );
-    assert!(state.titles.is_empty());
+    assert!(state.snapshot().titles.is_empty());
 
     backend.set_connected(false);
     state.apply_disconnected("Lever is not running.".into());
@@ -1989,7 +2022,10 @@ fn external_snapshot_updates_window_live_without_restart() {
 
     assert_eq!(state.instance("opencode").unwrap().config.name, "Edited On Disk");
     assert_eq!(state.draft.as_ref().unwrap().name, "Edited On Disk");
-    assert_eq!(state.settings_error.as_deref(), Some("invalid JSON at line 4"));
+    assert_eq!(
+        state.snapshot().settings_error.as_deref(),
+        Some("invalid JSON at line 4")
+    );
 }
 
 #[test]
@@ -2132,9 +2168,9 @@ fn sensitive_env_vars_show_set_not_set_and_locked_and_never_echo_values() {
         SensitiveVarState::Locked
     );
     assert_eq!(state.selected_models_fetch_target(), None);
-    state.titles.instance = Some("opencode".into());
+    state.instances.titles.instance = Some("opencode".into());
     assert_eq!(state.titles_fetch_target(), None);
-    state.titles.instance = None;
+    state.instances.titles.instance = None;
     assert!(!state.set_sensitive_env("OPENAI_API_KEY", SecretValue::new("new"), &backend));
     assert!(
         state
