@@ -37,15 +37,18 @@ Keep secrets, unrelated context and other reviewers' answers out.
 Call `delegate` **once** with one `key`, a short `purpose` such as
 “Reviewing the change”, and the ordered `assignments` array. Each entry
 has the exact `instance`, `model`, `effort` and `brief`. Give each a short
-`purpose` naming its work. Keep private details out of these visible
-labels. Respect any confirmation. For a retry on the same turn send the
-identical request, including the key and order.
+`purpose` naming its work. Keep each visible label to one line of at most
+96 characters and leave out private details. Respect any confirmation.
+For a retry on the same turn send the identical request, including the
+key and order.
 
-Keep the group ID and match the receipt's `tasks` to the reviewers in
+If Lever refuses the whole request, explain why and stop. Otherwise
+keep the group ID and match the receipt's `tasks` to the reviewers in
 order. Each has a `task` ID and a child or a refusal. For a single review
-the receipt has the task directly. Tell the person which reviews started
-and which were refused. Finish the parent turn. Lever returns one report
-when everyone has finished. Do not poll or submit the group again.
+the receipt has the task directly. Tell the person which assignments
+Lever accepted and which it refused. A launch can still fail. Finish
+the parent turn. Lever returns one report when everyone has finished.
+Do not poll or submit the group again.
 
 ## Follow the work
 

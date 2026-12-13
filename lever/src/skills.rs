@@ -2,12 +2,10 @@
 //! person's shared `~/.agents/skills` directory and every active or existing
 //! configured harness instance's skills directory.
 //!
-//! A person-owned folder, file, or symlink of the same name always wins. When
-//! the person overrides a skill name in `~/.agents/skills/<name>`, Lever also
-//! withholds (and prunes its own managed symlinks for) that OS skill in
-//! per-harness skill directories so harness-specific directories never shadow
-//! the shared override. Only direct symlinks into [`SYSTEM_SKILLS_DIR`] are
-//! managed or pruned.
+//! A personal folder, file or symlink keeps its place. A personal entry in
+//! the shared folder suppresses the matching system links in every harness.
+//! A personal skill in a harness folder suppresses the shared system link
+//! for that skill. Lever manages only direct links into [`SYSTEM_SKILLS_DIR`].
 
 use crate::factory;
 use crate::harness::canonicalize_best_effort;

@@ -535,9 +535,10 @@ A personal file, folder or link stays in place. A personal entry in the
 shared folder takes precedence across harnesses. Lever removes its
 matching system links from the harness folders. If a harness has its own
 skill with the same name, Lever withholds the shared system link so that
-the harness sees only one version. Other configured instances with
-separate folders still get their own links. A link back to the shipped
-skill counts as the same version.
+the harness sees only one version. A harness whose skills folder points
+to the shared folder also loses that system link. Other configured
+instances with separate folders still get their own links. A link back
+to the shipped skill counts as the same version.
 
 Lever synchronizes at startup and on a background worker when instance
 settings affecting these paths change.
