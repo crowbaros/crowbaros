@@ -53,6 +53,11 @@ fn only_a_matching_bundled_revision_outside_studio_mode_can_select_a_painter() {
     catalog.active.studio = true;
     assert!(selected(Some(&picture), Some(&catalog), false).is_none());
     catalog.active.studio = false;
+    for family in [None, Some("glacier".into())] {
+        catalog.original_family = family;
+        assert!(selected(Some(&picture), Some(&catalog), false).is_none());
+    }
+    catalog.original_family = Some(art.family.clone());
     for origin in [Origin::Ambiguous, Origin::Personal] {
         picture.info.origin = origin;
         assert!(selected(Some(&picture), Some(&catalog), false).is_none());
