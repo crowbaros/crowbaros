@@ -375,3 +375,176 @@ fn a_ready_return_never_follows_the_parent_to_another_folder_or_harness() {
         svc.shutdown(&mut log).unwrap();
     }
 }
+
+#[test]
+fn an_archived_parent_and_a_manual_review_never_start_a_return() {
+    for manual in [true, false] {
+        let dir = TempDir::new();
+        let (mut svc, handle, mut log, db, child) = collecting(&dir);
+        if manual {
+            db.execute_batch("UPDATE task_groups SET delivery='manual'").unwrap();
+        } else {
+            working_parent(&mut svc, &handle, &mut log);
+        }
+        finish_turn(&mut svc, &handle, &mut log, &child, 1);
+        assert!(returns(&mut svc, &mut log).is_empty());
+        if !manual {
+            assert_eq!(task_delivery(&db), "ready");
+            finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+            for archived in [true, false] {
+                let archive = svc
+                    .handle_request(
+                        1,
+                        true,
+                        false,
+                        &json!({"op":"archive","thread":"parent","archived":archived}),
+                        &mut log,
+                    )
+                    .reply
+                    .unwrap();
+                assert_eq!(archive["reply"], "archived", "{archive}");
+                assert_eq!(task_delivery(&db), "suppressed");
+                assert!(returns(&mut svc, &mut log).is_empty());
+            }
+        } else {
+            assert_eq!(task_delivery(&db), "manual");
+        }
+        assert_eq!(saved_returns(&db), 0);
+        svc.shutdown(&mut log).unwrap();
+    }
+}
+
+#[test]
+fn a_disabled_parent_keeps_the_return_without_busy_waiting() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    working_parent(&mut svc, &handle, &mut log);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+    let mut instance = svc
+        .handle_request(1, true, false, &json!({"op":"instances"}), &mut log)
+        .reply
+        .unwrap()["instances"][0]
+        .clone();
+    assert_eq!(instance["id"], "fake");
+    for enabled in [false, true] {
+        instance["enabled"] = json!(enabled);
+        let reply = svc
+            .handle_request(
+                1,
+                true,
+                false,
+                &json!({"op":"update-instance","instance":instance}),
+                &mut log,
+            )
+            .reply
+            .unwrap();
+        assert_eq!(reply["reply"], "instance", "{reply}");
+        let messages = returns(&mut svc, &mut log);
+        if enabled {
+            assert_eq!(messages.len(), 1);
+            assert_eq!(task_delivery(&db), "delivered");
+        } else {
+            assert!(messages.is_empty());
+            assert_eq!(task_delivery(&db), "ready");
+            assert_ne!(svc.poll_timeout_ms(), 0);
+        }
+    }
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_failed_parent_stop_blocks_a_ready_result_until_it_can_be_suppressed() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    working_parent(&mut svc, &handle, &mut log);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    db.execute_batch("CREATE TRIGGER deny_suppression BEFORE UPDATE OF delivery ON task_groups WHEN NEW.delivery='suppressed' BEGIN SELECT RAISE(ABORT,'full'); END;").unwrap();
+    let reply = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"stop","thread":"parent","turn":1}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(reply["code"], "storage-error", "{reply}");
+    finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert_eq!(task_delivery(&db), "ready");
+    assert!((1..=1000).contains(&svc.poll_timeout_ms()));
+    db.execute_batch("DROP TRIGGER deny_suppression;").unwrap();
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert_eq!(task_delivery(&db), "suppressed");
+    assert_eq!(saved_returns(&db), 0);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_new_review_cannot_keep_a_wait_from_getting_its_turn() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    working_parent(&mut svc, &handle, &mut log);
+    let (auth, session) = mcp_credentials(&handle, "parent");
+    let reply = svc
+        .handle_request(
+            2,
+            false,
+            true,
+            &json!({
+                "op":"mcp-call", "auth":auth, "session":session, "tool":"set_wait",
+                "arguments":{"on":"notification_arrived","repeat":true}
+            }),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(reply["ok"], true, "{reply}");
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    let other = svc
+        .handle_request(1, true, false, &json!({"op":"send","text":"Another brief"}), &mut log)
+        .reply
+        .unwrap()["thread"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    drive_init_and_session(&mut svc, &handle, &mut log, &other, "s-next", "ask-first");
+    db.execute_batch(
+        "INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,created_at,delivery)
+                      VALUES ('next','parent',2,'key','other',4,'collecting')",
+    )
+    .unwrap();
+    db.execute(
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
+                 VALUES ('second','next',0,'fake','example','/tmp','read-only','working',4,?1,1)",
+        [&other],
+    )
+    .unwrap();
+    finish_turn(&mut svc, &handle, &mut log, &other, 1);
+    notify(&mut svc, &mut log, "Editor");
+    assert!(returns(&mut svc, &mut log).is_empty());
+    finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+    for (turn, origin) in [(3, "task-result"), (4, "wait"), (5, "task-result")] {
+        let starts: Vec<_> = svc
+            .on_wake(&mut log)
+            .broadcasts
+            .into_iter()
+            .filter(|b| b.message["event"] == "message")
+            .collect();
+        assert_eq!(starts.len(), 1);
+        let event = &starts[0].message;
+        assert_eq!(event["turn"], turn);
+        assert_eq!(event["origin"], origin);
+        if turn == 4 {
+            notify(&mut svc, &mut log, "Viewer");
+        }
+        finish_turn(&mut svc, &handle, &mut log, "parent", turn);
+    }
+    assert_eq!(saved_returns(&db), 2);
+    svc.shutdown(&mut log).unwrap();
+}
