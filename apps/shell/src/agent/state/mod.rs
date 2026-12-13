@@ -1081,6 +1081,12 @@ impl AgentState {
         self.thread_instance.parent.as_deref()
     }
 
+    pub(crate) fn visible_parent(&self) -> Option<&TaskParent> {
+        self.task_parent().filter(|parent| {
+            !self.list_received || self.threads.iter().any(|t| t.thread == parent.thread && !t.archived)
+        })
+    }
+
     pub(crate) fn earlier_tasks(&self) -> &[TaskSummary] {
         &self.thread_instance.earlier_tasks
     }

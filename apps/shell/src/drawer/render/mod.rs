@@ -34,6 +34,7 @@ pub(crate) fn docked_ask_visible(picker_open: bool, share_menu_open: bool) -> bo
 }
 
 mod asks;
+mod beside;
 mod chrome;
 mod controls;
 mod markdown_view;
@@ -154,8 +155,6 @@ impl Render for AgentSurface {
         let needs_choice = state.needs_first_run_card();
         let draft = controller.draft.clone();
         let now = agent::unix_now();
-        let layout = style::layout_for(window.viewport_size().width.into());
-        let split = layout == Layout::Split;
         let showing_project_form = controller.project_form_open;
         let view = if controller.confirm_delete {
             View::Form
@@ -170,11 +169,24 @@ impl Render for AgentSurface {
 
         // Compute pixel column width explicitly because GPUI percentage widths do not respect max_w alone.
         let viewport_width: f32 = window.viewport_size().width.into();
-        let main_width = if split {
-            viewport_width - style::SIDEBAR_WIDTH
+        let parent = controller
+            .review_parent
+            .as_deref()
+            .filter(|_| in_thread && viewport_width >= style::WIDE_FROM);
+        let layout = style::layout_for(viewport_width);
+        let split = if parent.is_some() {
+            viewport_width >= style::SIDEBAR_WIDTH + style::WIDE_FROM
         } else {
-            viewport_width
+            layout == Layout::Split
         };
+        let room = viewport_width - if split { style::SIDEBAR_WIDTH } else { 0. };
+        let parent_width = if parent.is_some() {
+            (room * 0.45).clamp(drawer_place::MIN_WIDTH, style::COLUMN_MAX)
+        } else {
+            0.
+        };
+        let main_width = room - parent_width;
+        let layout = if parent.is_some() { Layout::Single } else { layout };
         let column = main_width.min(style::COLUMN_MAX);
         // The act's row less its gutters, its rule, its kind, and its state.
         self.act_chars = ((column - 2. * style::GUTTER - 14. - 60. - 16. - 56.) / 7.25).max(12.) as usize;
@@ -367,7 +379,7 @@ impl Render for AgentSurface {
                 palette: p,
                 sel: &sel_ctx,
             };
-            if let Some(parent) = state.task_parent() {
+            if let Some(parent) = state.visible_parent() {
                 let title = state
                     .threads()
                     .iter()
@@ -399,7 +411,7 @@ impl Render for AgentSurface {
                 body = body.children(self.earlier_review_links(&controller, before, p, cx));
             }
             for group in state.earlier_tasks().chunk_by(|a, b| a.group == b.group) {
-                body = body.child(self.review_group(&controller, group, &turn_view, cx));
+                body = body.child(self.review_group(&controller, group, p, now, cx));
             }
             for turn in state.turns() {
                 for moved in state.moves().iter().filter(|m| m.turn == turn.turn) {
@@ -1081,6 +1093,9 @@ impl Render for AgentSurface {
             .when(!self.popped, |root| root.border_l_1().border_color(rgb(p.line)))
             .when(split, |root| {
                 root.child(self.sidebar(&controller, mark(), p, window, cx))
+            })
+            .when_some(parent, |root, parent| {
+                root.child(self.beside(&controller, parent, parent_width, p, now, cx))
             })
             .child(main)
             .children(self.selection_pill(p, window, cx))

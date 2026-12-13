@@ -2099,3 +2099,79 @@ fn review_group_pages_keep_an_older_childs_follow_up_question_reachable(cx: &mut
             && node.label().is_some_and(|v| v.contains("Waiting for you")))
     );
 }
+
+fn open_review(cx: &mut gpui::TestAppContext) -> gpui::Entity<crate::model::Model> {
+    use crate::agent::{AgentIntent, ThreadAction, wire::parse_agent_event};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    model.update(cx, |m, _| {
+        let ctrl = &mut m.agent;
+        ctrl.handle_intent(AgentIntent::DraftChanged("Note in the parent".into()));
+        ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+        ctrl.handle_event(parse_agent_event(&json!({
+            "reply":"resumed","thread":"child","title":"Check the tests",
+            "parent":{"thread":"parent","turn":1,"group":"check","task":"test"},
+            "turns":[{"turn":1,"message":"Review brief","state":"done","answer":"Checked the tests."}]
+        })).unwrap());
+        ctrl.handle_event(parse_agent_event(&json!({
+            "reply":"review-parent","thread":"child","parent":{"thread":"parent","title":"Review the work",
+            "turns":[{"turn":1,"message":"Review the work","answer":"Looking at the change","state":"done",
+                "tasks":[{"id":"test","group":"check","turn":1,"position":0,"state":"done","purpose":"Check the tests",
+                    "instance":"work","model":"example","started":1,"ended":5,"child":{"thread":"child","turn":1}},
+                    {"id":"other","group":"check","turn":1,"position":1,"state":"working","purpose":"Check access",
+                    "instance":"work","model":"example","started":2,"child":{"thread":"other","turn":1}}]},
+                {"turn":2,"origin":"task-result","message":"Review results for turn 1.\nPrivate return data","state":"done","answer":"One finding"}]}
+        })).unwrap());
+        ctrl.handle_intent(AgentIntent::DraftChanged("Note in this review".into()));
+    });
+    model
+}
+
+#[gpui::test]
+fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_and_list(
+    cx: &mut gpui::TestAppContext,
+) {
+    use gpui::{px, size};
+    let model = open_review(cx);
+    let surface_model = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 1600., false, cx));
+    let control = |win: &mut gpui::VisualTestContext, id: &str| {
+        view.read_with(win, |view, _| {
+            view.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(name, _, _)| name == id)
+                .map(|(_, bounds, _)| *bounds)
+        })
+    };
+    for (width, beside, list) in [
+        (440., false, false),
+        (940., true, false),
+        (1400., true, true),
+        (440., false, false),
+    ] {
+        win.simulate_resize(size(px(width), px(900.)));
+        win.run_until_parked();
+        assert!(control(win, "review-back").is_some());
+        assert_eq!(control(win, "task:other").is_some(), beside);
+        assert_eq!(control(win, "thread:parent").is_some(), list);
+        if beside {
+            let sibling = control(win, "task:other").unwrap();
+            assert!(sibling.right() <= control(win, "review-back").unwrap().left());
+        }
+        model.read_with(win, |m, _| {
+            assert_eq!(m.agent.state().thread(), Some("child"));
+            assert_eq!(m.agent.current_draft(), "Note in this review");
+        });
+    }
+    let back = control(win, "review-back").unwrap();
+    win.simulate_click(back.center(), Default::default());
+    win.run_until_parked();
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().thread(), Some("parent"));
+        assert_eq!(m.agent.draft_for("child"), Some("Note in this review"));
+        assert_eq!(m.agent.current_draft(), "Note in the parent");
+    });
+}

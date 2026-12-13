@@ -157,7 +157,8 @@ impl AgentSurface {
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
-        let enabled = state.connected() && !state.is_busy();
+        let selected = state.thread() == Some(thread);
+        let enabled = state.connected() && !state.is_busy() && !selected;
         let target = ThreadAction::Open(thread.to_owned());
         let click = target.clone();
         div()
@@ -173,6 +174,9 @@ impl AgentSurface {
             .items_center()
             .gap(px(8.))
             .pr(px(12.))
+            .when(selected, |row| {
+                row.bg(rgb(style::hover_fill(p))).border_color(rgb(p.focus))
+            })
             .when(enabled, |row| {
                 row.cursor_pointer().hover(move |s| s.bg(rgb(style::hover_fill(p))))
             })
@@ -246,14 +250,18 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         tasks: &[TaskSummary],
-        view: &TurnView<'_>,
+        p: Palette,
+        now: i64,
         cx: &mut Context<Self>,
     ) -> Div {
-        let p = view.palette;
         let state = &controller.state;
         let id = &tasks[0].group;
-        let choice = controller.review_groups.get(id).copied();
-        let summary = ReviewGroup::new(tasks, state.threads(), state.connected(), choice, view.now);
+        let choice = controller
+            .review_groups
+            .get(id)
+            .copied()
+            .or_else(|| state.task_parent().filter(|link| link.group == *id).map(|_| true));
+        let summary = ReviewGroup::new(tasks, state.threads(), state.connected(), choice, now);
         let tone = summary.tone.colour(p);
         let colour = if summary.tone == Activity::Waiting {
             p.warning()
@@ -347,7 +355,7 @@ impl AgentSurface {
         };
         if summary.open {
             for task in tasks {
-                group = group.child(self.task_row(controller, task, view, cx));
+                group = group.child(self.task_row(controller, task, p, now, cx));
             }
         }
         group
@@ -357,10 +365,10 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         task: &TaskSummary,
-        view: &TurnView<'_>,
+        p: Palette,
+        now: i64,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let p = view.palette;
         let state = &controller.state;
         let mark = state
             .instances()
@@ -388,7 +396,7 @@ impl AgentSurface {
         let status = task_status(task, child.is_some_and(|c| c.waiting), state.connected());
         let mut info = vec![
             status.to_owned(),
-            agent::format_elapsed(task.ended.unwrap_or(view.now).saturating_sub(task.started)),
+            agent::format_elapsed(task.ended.unwrap_or(now).saturating_sub(task.started)),
         ];
         if let Some(link) = &task.child {
             info.push(format!("Turn {}", link.turn));

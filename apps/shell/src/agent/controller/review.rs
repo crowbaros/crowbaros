@@ -11,7 +11,7 @@ pub(super) struct Review {
 
 impl Review {
     pub(super) fn parent(&self, state: &AgentState) -> Option<Arc<AgentState>> {
-        let link = state.task_parent()?;
+        let link = state.visible_parent()?;
         self.parent
             .as_ref()
             .filter(|p| p.thread() == Some(&link.thread))
