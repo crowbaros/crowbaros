@@ -16360,24 +16360,27 @@ fn attached_work_stops_one_sibling_before_global_stop_reaches_the_rest() {
     svc.shutdown(&mut log).unwrap();
 }
 
-#[test]
-fn attached_work_stays_stopped_when_a_helper_finishes_and_an_answer_arrives_late() {
-    let dir = TempDir::new();
-    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
-    db.execute_batch("UPDATE task_groups SET delivery='collecting'")
-        .unwrap();
-    let worker = |state: &str| HarnessEvent::SubagentUpdated {
-        thread_id: child.clone(),
+fn task_helper(child: &str, state: &str) -> HarnessEvent {
+    HarnessEvent::SubagentUpdated {
+        thread_id: child.to_owned(),
         harness_subagent_id: "helper".into(),
         title: Some("Check".into()),
         state: Some(state.into()),
         error: None,
         from_launcher: state == "working",
-    };
+    }
+}
+
+fn ask_from_task_helper(
+    svc: &mut Service,
+    handle: &FakeHarnessHandle,
+    log: &mut Log,
+    child: &str,
+) -> serde_json::Value {
     handle.push_events([
-        worker("working"),
+        task_helper(child, "working"),
         HarnessEvent::PermissionRequested {
-            thread_id: child.clone(),
+            thread_id: child.to_owned(),
             harness_subagent_id: Some("helper".into()),
             subagent_title: None,
             handle: 77,
@@ -16390,14 +16393,22 @@ fn attached_work_stays_stopped_when_a_helper_finishes_and_an_answer_arrives_late
             questions: Vec::new(),
         },
     ]);
-    let requests = svc.on_harness_readable(&mut log);
-    let request = requests
+    svc.on_harness_readable(log)
         .broadcasts
         .iter()
         .find(|b| b.message["state"] == "waiting")
         .unwrap()
         .message["request"]
-        .clone();
+        .clone()
+}
+
+#[test]
+fn attached_work_stays_stopped_when_a_helper_finishes_and_an_answer_arrives_late() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+    db.execute_batch("UPDATE task_groups SET delivery='collecting'")
+        .unwrap();
+    let request = ask_from_task_helper(&mut svc, &handle, &mut log, &child);
     finish_turn(&mut svc, &handle, &mut log, &child, 1);
     assert!(task_events(&mut svc, &mut log).is_empty());
     handle.take_calls();
@@ -16429,7 +16440,7 @@ fn attached_work_stays_stopped_when_a_helper_finishes_and_an_answer_arrives_late
         &mut log,
     );
     assert_eq!(answer.reply.unwrap()["code"], "no-request");
-    handle.push_event(worker("done"));
+    handle.push_event(task_helper(&child, "done"));
     svc.on_harness_readable(&mut log);
     assert_eq!(task_events(&mut svc, &mut log)[0]["state"], "stopped");
     assert_eq!(task_delivery(&db), "suppressed");
@@ -16632,37 +16643,7 @@ fn attached_work_on_a_newer_turn_survives_a_stale_stop_while_its_record_is_unrea
         svc.handle_request(1, true, false, &send, &mut log).reply.unwrap()["turn"],
         2
     );
-    handle.push_events([
-        HarnessEvent::SubagentUpdated {
-            thread_id: child.clone(),
-            harness_subagent_id: "helper".into(),
-            title: Some("Check".into()),
-            state: Some("working".into()),
-            error: None,
-            from_launcher: true,
-        },
-        HarnessEvent::PermissionRequested {
-            thread_id: child.clone(),
-            harness_subagent_id: Some("helper".into()),
-            subagent_title: None,
-            handle: 77,
-            harness_call_id: "check".into(),
-            kind: Some("command".into()),
-            title: "Run check".into(),
-            detail: None,
-            path: None,
-            answers: vec![("once".into(), "Allow once".into())],
-            questions: Vec::new(),
-        },
-    ]);
-    let messages = svc.on_harness_readable(&mut log);
-    let ask = messages
-        .broadcasts
-        .iter()
-        .find(|b| b.message["state"] == "waiting")
-        .unwrap()
-        .message["request"]
-        .clone();
+    let ask = ask_from_task_helper(&mut svc, &handle, &mut log, &child);
     assert_eq!(
         svc.handle_request(1, true, false, &send, &mut log).reply.unwrap()["reply"],
         "queued"
