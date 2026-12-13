@@ -317,6 +317,46 @@ fn the_shell_draws_changed_appearances_and_leaves_the_wallpaper_asleep_while_idl
 }
 
 #[test]
+fn a_delayed_picture_cannot_publish_over_a_newer_trial_of_the_same_revision() {
+    use base64::{Engine, engine::general_purpose::STANDARD};
+    use crowbar_protocol::launcher::WallpaperData;
+    use crowbar_theme::wallpaper;
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let trial = |sequence: u8, theme| {
+        let bytes = wallpaper::encode(1, 1, [sequence; 16], &[sequence, 20, 30, 255]).unwrap();
+        let info = wallpaper::decode(&bytes).unwrap().0;
+        let mut selected = choice(7, theme);
+        selected.trial_sequence = Some(u64::from(sequence));
+        selected.wallpaper = Some(info.clone());
+        let reply = Reply::Accepted(WallpaperData::of(info.clone(), STANDARD.encode(bytes)));
+        let request = Request::WallpaperData {
+            revision: info.revision,
+        };
+        (selected, request, reply)
+    };
+    let (first, request, delayed) = trial(11, Theme::Light);
+    event(&mut stream, 1, 7);
+    service.reply(&first);
+    let mut waiting = service.request(request);
+    event(&mut stream, 2, 7);
+    write_json_line(&mut waiting, &delayed).unwrap();
+    let (last, request, ready) = trial(12, Theme::Dark);
+    service.reply(&last);
+    let mut download = service.request(request);
+    assert!(watcher.initial().is_none());
+    assert!(frames.try_recv().is_err());
+    write_json_line(&mut download, &ready).unwrap();
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), last.catalog.active.colors);
+    let update = take(&watcher);
+    assert_eq!(update.saved, last);
+    let picture = update.image.unwrap();
+    assert_eq!(Some(picture.info), last.wallpaper);
+    assert_eq!(picture.image.as_bytes(0).unwrap(), &[30, 20, 12, 255]);
+    assert!(frames.try_recv().is_err());
+}
+
+#[test]
 fn an_image_that_arrives_after_cancel_never_reaches_the_shell_or_the_frames() {
     use base64::Engine;
     use crowbar_protocol::launcher::WallpaperData;
