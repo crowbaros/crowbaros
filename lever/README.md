@@ -1765,9 +1765,8 @@ fails, Lever withholds the message. Pressing Stop during this final
 check also withholds the message. The idle process can remain until
 normal cleanup.
 
-OpenCode reviews need version 2.4.5, the usual `acp` argument alone and
-free hosted Models turned on. The [Base package](../base/config.json)
-ships 2.4.1, so select a 2.4.5 installation in Lever Settings for reviews.
+OpenCode reviews need version 2.4.5, which [Base bundles](../base/config.json).
+In Lever Settings, keep `acp` as the only argument and turn on **Free hosted Models**.
 Choose an offered `opencode/` Model ending in `-free` and an explicit
 effort. No sign-in is needed. The hosted Model receives the brief and
 anything OpenCode reads, including sensitive files in the project.
