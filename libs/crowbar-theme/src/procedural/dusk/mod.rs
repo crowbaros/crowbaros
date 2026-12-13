@@ -3,6 +3,7 @@
 mod clear_channel;
 mod district;
 mod drawing;
+mod hillside_local;
 mod lilac_exchange;
 mod ridge;
 mod river;
@@ -26,6 +27,7 @@ type Pixel = [u8; 4];
 pub(super) fn painter(file: &str) -> Option<Painter> {
     match file {
         "lilac-exchange.webp" => Some(lilac_exchange::paint),
+        "hillside-local.webp" => Some(hillside_local::paint),
         "rooftop-choir.webp" => Some(rooftop_choir::paint),
         "clear-channel.webp" => Some(clear_channel::paint),
         _ => None,

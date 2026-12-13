@@ -71,26 +71,33 @@ impl<'a> Drawing<'a> {
     pub(super) fn ellipse<T: Into<f64>>(&mut self, a: (T, T), b: (T, T), color: u32) -> Option<()> {
         let (x0, y0) = self.point(a);
         let (x1, y1) = self.point(b);
-        let cx = (x0 + x1) as f32 * 0.5;
-        let cy = (y0 + y1) as f32 * 0.5;
-        let radius = |d: i32| ((d as f32 * 0.5).powi(2) + if d % 2 == 0 { 1.0 } else { 0.25 }).sqrt();
-        let rx = radius(x1 - x0);
-        let ry = radius(y1 - y0);
-        for y in y0.max(0)..=y1.min(self.frame.height as i32 - 1) {
-            if y % 64 == 0 {
-                self.frame.check()?;
+        let (w, h) = (x1 - x0, y1 - y0);
+        let error =
+            |&(x, y): &(i32, i32)| (i64::from(x * h).pow(2) + i64::from(y * w).pow(2) - i64::from(w * h).pow(2)).abs();
+        let mut x = w;
+        let mut y = h % 2;
+        loop {
+            let left = x0 + (w - x) / 2;
+            let right = x1 - (w - x) / 2;
+            self.span(y0 + (h - y) / 2, left, right, color);
+            self.span(y1 - (h - y) / 2, left, right, color);
+            if y == h {
+                return Some(());
             }
-            let half = rx * (1.0 - ((y as f32 - cy) / ry).powi(2)).max(0.0).sqrt();
-            let start = ((cx - half - 0.0001).ceil() as i32).max(x0).max(0);
-            let end = ((cx + half + 0.0001).floor() as i32)
-                .min(x1)
-                .min(self.frame.width as i32 - 1);
-            if start <= end {
-                let offset = y as usize * self.frame.width;
-                self.pixels[offset + start as usize..=offset + end as usize].fill(hex(color).pixel(0.0));
-            }
+            (x, y) = [(x - 2, y + 2), (x - 2, y), (x, y + 2)]
+                .into_iter()
+                .filter(|p| p.0 >= 0)
+                .min_by_key(error)?;
         }
-        Some(())
+    }
+
+    fn span(&mut self, y: i32, left: i32, right: i32, color: u32) {
+        let start = left.max(0) as usize;
+        let end = (right + 1).clamp(0, self.frame.width as i32) as usize;
+        if start < end && (y as usize) < self.frame.height {
+            let row = y as usize * self.frame.width;
+            self.pixels[row + start..row + end].fill(hex(color).pixel(0.0));
+        }
     }
 
     pub(super) fn panel<T: Into<f64>, const N: usize>(&mut self, points: [(T, T); N], color: u32) -> Option<()> {
@@ -116,19 +123,16 @@ impl<'a> Drawing<'a> {
             for &(x, end) in &points {
                 let (x0, start) = previous;
                 previous = (x, end);
-                if (start > y) != (end > y) {
+                if start == y && end == y {
+                    self.span(y, x0.min(x), x0.max(x), color);
+                } else if (start > y) != (end > y) {
                     let slope = (x - x0) as f32 / (end - start) as f32;
                     crossings.push((x0 as f32 + slope * (y - start) as f32).round() as i32);
                 }
             }
             crossings.sort_unstable();
             for &[left, right] in crossings.as_chunks::<2>().0 {
-                let start = left.max(0) as usize;
-                let end = (right + 1).clamp(0, self.frame.width as i32) as usize;
-                if start < end {
-                    let row = y as usize * self.frame.width;
-                    self.pixels[row + start..row + end].fill(hex(color).pixel(0.0));
-                }
+                self.span(y, left, right, color);
             }
         }
         Some(())

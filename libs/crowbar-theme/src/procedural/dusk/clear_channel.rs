@@ -33,9 +33,9 @@ pub(super) fn paint(frame: &Frame<'_>) -> Option<Vec<u8>> {
         rng,
         picture,
         &[840.0, 811.0, 873.0, 919.0, 892.0, 833.0, 789.0, 843.0],
-        0x635985,
-        0x9581a4,
+        [0x635985, 0x9581a4],
         14.0,
+        |_, _, bank| bank,
     )?;
     let mut draw = Drawing::new(frame, picture);
     district(

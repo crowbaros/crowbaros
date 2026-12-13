@@ -94,3 +94,29 @@ fn clear_channel_frames_the_ice_and_frost_beacon_under_the_viaduct() {
         p[1] > 95 && p[2] > 125 && p[0] < p[1] / 2
     })));
 }
+
+#[test]
+fn hillside_local_suspends_two_lit_cars_above_a_wooded_valley() {
+    let pixels = study(
+        "hillside-local.webp",
+        &[
+            (74, 99, [186, 150, 186]),
+            (253, 110, [198, 156, 185]),
+            (453, 149, [254, 229, 204]),
+            (80, 300, [18, 23, 47]),
+        ],
+    );
+    for (x, y) in [(245, 126), (381, 131)] {
+        let range = &pixels.as_chunks::<4>().0[640 * y + x - 7..640 * y + x + 7];
+        assert!(
+            range.iter().any(|p| p[0] > 215 && p[1] > 165),
+            "missing lamp at ({x}, {y})"
+        );
+        assert!(
+            range.iter().any(|p| p[0] < 110 && p[1] < 100),
+            "missing car at ({x}, {y})"
+        );
+    }
+    let valley = &pixels.as_chunks::<4>().0[640 * 260..640 * 285];
+    assert!(valley.iter().filter(|p| p[0] > 135 && p[0] > p[2]).count() > 25);
+}
