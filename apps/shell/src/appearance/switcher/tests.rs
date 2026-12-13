@@ -176,3 +176,57 @@ fn neither_focus_nor_a_matching_filename_marks_an_unverified_selection(cx: &mut 
         cx.update(|cx| toggle(model, cx));
     }
 }
+
+#[gpui::test]
+fn a_palette_only_switch_shows_kept_pixels_on_the_saved_card_without_selecting_catalog_art(cx: &mut TestAppContext) {
+    use crowbar_theme::wallpaper::{Info, Origin};
+    let model = test_model(LauncherClient::default(), cx);
+    let mut current = theme_catalog::fallback(false, None);
+    current.saved.revision = 7;
+    current.saved.catalog.active_in_catalog = true;
+    current.saved.catalog.themes = vec![crowbar_theme::builtin::nullkeel_dark()];
+    let retained = crate::wallpaper::CustomWallpaper {
+        info: Info {
+            revision: "bc".repeat(16),
+            width: 1,
+            height: 1,
+            origin: Origin::Bundled,
+        },
+        original: None,
+        rgba: vec![200, 100, 10, 255],
+    };
+    current.saved.wallpaper = Some(retained.info.clone());
+    current.image = retained.into_render_image();
+    let kept = current.image.as_ref().unwrap().image.clone();
+    cx.update(|cx| {
+        crate::apply_appearance(&model, current, cx);
+        toggle(model.clone(), cx);
+    });
+    cx.run_until_parked();
+    let handle = model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+    let mut window = gpui::VisualTestContext::from_window(*handle, cx);
+    window.simulate_resize(gpui::size(gpui::px(800.), gpui::px(640.)));
+    let report = crowbar_ui::assert_window_tree(&mut window);
+    let choices = report
+        .controls
+        .iter()
+        .filter(|c| c.role == gpui::Role::RadioButton)
+        .collect::<Vec<_>>();
+    assert!(
+        choices
+            .iter()
+            .any(|c| c.name.ends_with("· Saved") && c.toggled == Some(gpui::Toggled::True))
+    );
+    assert!(choices.iter().any(|c| c.name.starts_with("Wallpaper:")));
+    assert!(
+        choices
+            .iter()
+            .filter(|c| c.name.starts_with("Wallpaper:"))
+            .all(|c| c.toggled == Some(gpui::Toggled::False))
+    );
+    window.update(|w, cx| {
+        w.refresh();
+        w.draw(cx).clear(cx);
+        assert!(w.has_image_atlas_entry(&kept));
+    });
+}
