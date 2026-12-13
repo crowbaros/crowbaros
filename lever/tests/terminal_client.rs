@@ -1215,6 +1215,18 @@ fn task_history_keeps_groups_together_and_points_at_the_assigned_turn() {
     assert!(work.contains("one · high · done · child turn 1"));
     assert_eq!(result.out.matches("Unavailable").count(), 18);
     assert!(!result.out.contains("Private"));
+    let history = lab.run(&["--resume", &parent], "");
+    assert_eq!(history.status, 0, "{history:?}");
+    assert_eq!(history.err.matches("first-task").count(), 1, "{history:?}");
+    assert!(history.err.contains("one · high · done · child turn 1"), "{history:?}");
+    assert!(!history.err.contains("Private") && !history.out.contains("Private"));
+    let child = lab.run(&["--resume", "child"], "");
+    assert!(
+        child
+            .err
+            .contains(&format!("first-task from {parent} · turn 1 · group-03")),
+        "{child:?}"
+    );
     let origin = tasks("child");
     assert_eq!(origin.out, format!("first-task from {parent} · turn 1 · group-03\n"));
     db.execute("DELETE FROM threads WHERE id='child'", []).unwrap();
