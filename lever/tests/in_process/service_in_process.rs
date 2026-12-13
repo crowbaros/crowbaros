@@ -16288,5 +16288,269 @@ fn attached_work_is_stopped_on_archive_and_the_parent_waits_for_the_child_before
         .reply
         .unwrap();
     assert_eq!(deleted["code"], "working");
+    let removed = svc.handle_request(1, true, false, &json!({"op":"delete","thread":child}), &mut log);
+    assert!(removed.reply.is_none());
+    handle.push_event(HarnessEvent::SessionDeleted {
+        thread_id: child,
+        result: Ok(()),
+    });
+    let effects = svc.on_harness_readable(&mut log);
+    assert!(effects.replies.iter().any(|r| r.message["reply"] == "deleted"));
+    let saved = task_in_parent(&mut svc, &mut log);
+    assert_eq!(saved["state"], "stopped");
+    assert!(saved.get("child").is_none());
+    let deleted = svc
+        .handle_request(1, true, false, &json!({"op":"delete","thread":"parent"}), &mut log)
+        .reply
+        .unwrap();
+    assert_eq!(deleted["reply"], "deleted", "{deleted}");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn attached_work_stops_one_sibling_before_global_stop_reaches_the_rest() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+    let [sibling, other] = ["s-sibling", "s-other"].map(|sid| {
+        let thread = svc
+            .handle_request(2, true, false, &json!({"op":"send","text":"Check"}), &mut log)
+            .reply
+            .unwrap()["thread"]
+            .as_str()
+            .unwrap()
+            .to_owned();
+        drive_init_and_session(&mut svc, &handle, &mut log, &thread, sid, "ask-first");
+        thread
+    });
+    db.execute_batch("UPDATE task_groups SET delivery='collecting'")
+        .unwrap();
+    db.execute(
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
+           VALUES ('second','group',1,'fake','example','/tmp','read-only','working',3,?1,1)",
+        [&sibling],
+    )
+    .unwrap();
+    handle.take_calls();
+    let stop = svc.handle_request(1, true, false, &json!({"op":"stop","thread":child}), &mut log);
+    assert_eq!(stop.reply.unwrap()["reply"], "ok");
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    let events = task_events(&mut svc, &mut log);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["id"], "check");
+    assert_eq!(events[0]["state"], "stopped");
+    assert_eq!(task_delivery(&db), "collecting");
+    let all = svc
+        .handle_request(1, false, false, &json!({"op":"stop-all"}), &mut log)
+        .reply
+        .unwrap();
+    let mut expected = [sibling.clone(), other.clone()];
+    expected.sort();
+    assert_eq!(all["stopped"], json!(expected));
+    let mut cancellations = task_cancellations(&handle);
+    cancellations.sort();
+    assert_eq!(cancellations, ["s-other", "s-sibling"]);
+    assert_eq!(task_delivery(&db), "suppressed");
+    finish_turn(&mut svc, &handle, &mut log, &sibling, 1);
+    finish_turn(&mut svc, &handle, &mut log, &other, 1);
+    let events = task_events(&mut svc, &mut log);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["state"], "stopped");
+    assert_eq!(events[0]["id"], "second");
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn attached_work_stays_stopped_when_a_helper_finishes_and_an_answer_arrives_late() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+    db.execute_batch("UPDATE task_groups SET delivery='collecting'")
+        .unwrap();
+    let worker = |state: &str| HarnessEvent::SubagentUpdated {
+        thread_id: child.clone(),
+        harness_subagent_id: "helper".into(),
+        title: Some("Check".into()),
+        state: Some(state.into()),
+        error: None,
+        from_launcher: state == "working",
+    };
+    handle.push_events([
+        worker("working"),
+        HarnessEvent::PermissionRequested {
+            thread_id: child.clone(),
+            harness_subagent_id: Some("helper".into()),
+            subagent_title: None,
+            handle: 77,
+            harness_call_id: "check".into(),
+            kind: Some("command".into()),
+            title: "Run check".into(),
+            detail: None,
+            path: None,
+            answers: vec![("once".into(), "Allow once".into())],
+            questions: Vec::new(),
+        },
+    ]);
+    let requests = svc.on_harness_readable(&mut log);
+    let request = requests
+        .broadcasts
+        .iter()
+        .find(|b| b.message["state"] == "waiting")
+        .unwrap()
+        .message["request"]
+        .clone();
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    handle.take_calls();
+    let stop = svc.handle_request(1, false, false, &json!({"op":"stop","thread":"parent"}), &mut log);
+    assert_eq!(stop.reply.unwrap()["reply"], "ok");
+    assert!(
+        stop.broadcasts
+            .iter()
+            .any(|b| b.message["request"] == request && b.message["state"] == "withdrawn")
+    );
+    let calls = handle.take_calls();
+    assert!(calls.iter().any(|c| matches!(
+        c,
+        RecordedCall::AnswerPermission {
+            handle: 77,
+            answer: None
+        }
+    )));
+    assert!(
+        calls
+            .iter()
+            .any(|c| matches!(c, RecordedCall::CancelSession { session_id } if session_id == "helper"))
+    );
+    let answer = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"answer","thread":child,"request":request,"answer":"once"}),
+        &mut log,
+    );
+    assert_eq!(answer.reply.unwrap()["code"], "no-request");
+    handle.push_event(worker("done"));
+    svc.on_harness_readable(&mut log);
+    assert_eq!(task_events(&mut svc, &mut log)[0]["state"], "stopped");
+    assert_eq!(task_delivery(&db), "suppressed");
+    assert!(!handle.take_calls().iter().any(|c| matches!(
+        c,
+        RecordedCall::AnswerPermission { answer: Some(_), .. } | RecordedCall::SendPrompt { .. }
+    )));
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn attached_work_can_be_stopped_when_the_parent_link_cannot_be_read() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    let saved = task_events(&mut svc, &mut log);
+    assert_eq!(saved[0]["state"], "done");
+    let sent = svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"send","thread":child,"text":"Follow up"}),
+        &mut log,
+    );
+    assert_eq!(sent.reply.unwrap()["turn"], 2);
+    handle.take_calls();
+    db.execute_batch("UPDATE task_groups SET delivery='ready'; ALTER TABLE tasks RENAME TO offline_tasks;")
+        .unwrap();
+    let stop = svc.handle_request(1, true, false, &json!({"op":"stop","thread":"parent"}), &mut log);
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    assert_eq!(stop.reply.unwrap()["code"], "storage-error");
+    db.execute_batch("ALTER TABLE offline_tasks RENAME TO tasks;").unwrap();
+    finish_turn(&mut svc, &handle, &mut log, &child, 2);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert_eq!(task_in_parent(&mut svc, &mut log), saved[0]);
+    assert_eq!(task_delivery(&db), "suppressed");
+    assert!(task_cancellations(&handle).is_empty());
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn attached_work_drops_its_queue_even_when_the_first_stop_write_fails() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = assigned_turn(&dir);
+    let send = json!({"op":"send","thread":child,"text":"Follow up"});
+    let queued = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+    assert_eq!(queued["reply"], "queued");
+    db.execute_batch(
+        "CREATE TRIGGER refuse_drop BEFORE UPDATE OF state ON queued WHEN NEW.state='dropped'
+         BEGIN SELECT RAISE(ABORT, 'full'); END;",
+    )
+    .unwrap();
+    handle.take_calls();
+    let stop = svc.handle_request(1, true, false, &json!({"op":"stop","thread":"parent"}), &mut log);
+    assert_eq!(task_cancellations(&handle), ["s-review"]);
+    assert_eq!(stop.reply.unwrap()["code"], "storage-error");
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    let _ = svc.on_wake(&mut log);
+    assert!((1..=250).contains(&svc.poll_timeout_ms()));
+    assert!(task_cancellations(&handle).is_empty());
+    let refused = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+    assert_eq!(refused["code"], "storage-error");
+    db.execute_batch("DROP TRIGGER refuse_drop").unwrap();
+    let wake = svc.on_wake(&mut log);
+    assert!(
+        wake.broadcasts
+            .iter()
+            .any(|b| b.thread_id == child && b.message["event"] == "queued" && b.message["state"] == "dropped")
+    );
+    assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "stopped");
+    assert!(task_cancellations(&handle).is_empty());
+    let sent = svc.handle_request(1, true, false, &send, &mut log).reply.unwrap();
+    assert_eq!(sent["turn"], 2, "{sent}");
+    finish_turn(&mut svc, &handle, &mut log, &child, 2);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert_eq!(
+        db.query_row("SELECT count(*) FROM turns WHERE thread_id=?1", [&child], |r| r
+            .get::<_, i64>(0))
+            .unwrap(),
+        2
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn attached_work_holds_a_wait_through_a_failed_write_and_restart() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, first) = assigned_turn(&dir);
+    finish_turn(&mut svc, &handle, &mut log, &first, 1);
+    assert_eq!(task_events(&mut svc, &mut log)[0]["state"], "done");
+    let child = set_wait_between_turns(
+        &mut svc,
+        &handle,
+        &mut log,
+        &dir.0,
+        json!({"on":"notification_arrived","repeat":true}),
+    );
+    db.execute(
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,ended_at,child_thread,child_turn)
+           VALUES ('other','group',1,'fake','example','/tmp','read-only','done',3,4,?1,1)",
+        [&child],
+    ).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER refuse_wait BEFORE UPDATE OF held ON waits BEGIN SELECT RAISE(ABORT, 'full'); END;",
+    )
+    .unwrap();
+    handle.take_calls();
+    let stop = svc.handle_request(1, true, false, &json!({"op":"stop","thread":"parent"}), &mut log);
+    assert_eq!(stop.reply.unwrap()["code"], "storage-error");
+    notify(&mut svc, &mut log, "Editor");
+    svc.on_wake(&mut log);
+    assert!(task_cancellations(&handle).is_empty());
+    assert!((1..=250).contains(&svc.poll_timeout_ms()));
+    db.execute_batch("DROP TRIGGER refuse_wait").unwrap();
+    svc.on_wake(&mut log);
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+    svc.shutdown(&mut log).unwrap();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    notify(&mut svc, &mut log, "Editor");
+    svc.on_wake(&mut log);
+    assert_eq!(first_wait_held(&mut svc, &mut log), "stop");
+    assert_eq!(handle.spawns(), 0);
     svc.shutdown(&mut log).unwrap();
 }

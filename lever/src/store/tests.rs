@@ -2768,3 +2768,52 @@ fn task_recovery_uses_the_assigned_turn_and_holds_unsent_returns_once() {
     }
     std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
 }
+
+#[test]
+fn task_recovery_keeps_saved_stops_after_upgrading_a_v15_record() {
+    let store = store_in_temp("stop");
+    let path = store.path().to_owned();
+    for id in ["parent", "one", "two"] {
+        begin_thread(&store, id, "Review");
+        store.finish_turn(id, 1, &TurnState::Done, None, 15).unwrap();
+    }
+    store
+        .conn
+        .execute_batch(
+            "ALTER TABLE tasks DROP COLUMN stop_requested;
+         UPDATE meta SET value='15' WHERE key='schema_version';
+         INSERT INTO task_groups (id,parent_thread,parent_turn,caller_key,request_hash,delivery,created_at)
+           VALUES ('group','parent',1,'key','hash','collecting',10);
+         INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
+           VALUES ('checked','group',0,'one','example','/tmp','read-only','working',10,'one',1);",
+        )
+        .unwrap();
+    store.close().unwrap();
+    let store = Store::open(&path, 20).unwrap();
+    assert_eq!(
+        store.task_history("parent", None).unwrap().tasks[0].state.as_str(),
+        "done"
+    );
+    store.conn.execute_batch(
+        "INSERT INTO tasks (id,group_id,position,instance,model,cwd,access,state,created_at,child_thread,child_turn)
+           VALUES ('stopping','group',1,'two','example','/tmp','read-only','working',10,'two',1);"
+    ).unwrap();
+    store.stop_tasks(Some("parent"), None).unwrap();
+    store.close().unwrap();
+    for now in [30, 40] {
+        let store = Store::open(&path, now).unwrap();
+        let tasks = store.task_history("parent", None).unwrap().tasks;
+        assert_eq!(tasks[0].state.as_str(), "done");
+        assert_eq!(tasks[1].state.as_str(), "stopped");
+        assert_eq!(tasks[1].ended, Some(30));
+        assert_eq!(
+            store
+                .conn
+                .query_row("SELECT delivery FROM task_groups", [], |r| r.get::<_, String>(0))
+                .unwrap(),
+            "suppressed"
+        );
+        store.close().unwrap();
+    }
+    std::fs::remove_dir_all(path.parent().unwrap()).unwrap();
+}
