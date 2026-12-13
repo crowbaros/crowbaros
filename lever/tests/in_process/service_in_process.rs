@@ -15969,3 +15969,112 @@ fn task_completion_waits_for_a_native_helper_and_its_saved_ending() {
     assert_eq!(events, [saved]);
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn task_completion_waits_for_a_harness_continuation_without_replacing_the_assigned_turn() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _db, thread) = assigned_turn(&dir);
+    let worker = |state: &str| HarnessEvent::SubagentUpdated {
+        thread_id: thread.clone(),
+        harness_subagent_id: "helper".into(),
+        title: Some("Check".into()),
+        state: Some(state.into()),
+        error: None,
+        from_launcher: false,
+    };
+    handle.push_event(worker("working"));
+    svc.on_harness_readable(&mut log);
+    finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    handle.push_events([
+        worker("done"),
+        HarnessEvent::TextChunk {
+            thread_id: thread.clone(),
+            text: "Private continuation".into(),
+        },
+    ]);
+    let effects = svc.on_harness_readable(&mut log);
+    assert!(
+        effects
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "message" && b.message["turn"] == 2 && b.message["origin"] == "harness")
+    );
+    let queued = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","thread":thread,"text":"Follow up"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "working");
+    let _ = handle.take_calls();
+    finish_turn(&mut svc, &handle, &mut log, &thread, 2);
+    let events = task_events(&mut svc, &mut log);
+    let saved = task_in_parent(&mut svc, &mut log);
+    assert_eq!(saved["child"], json!({"thread":thread,"turn":1}));
+    assert_eq!(saved["state"], "done");
+    assert_eq!(events, [saved]);
+    assert!(
+        handle
+            .take_calls()
+            .iter()
+            .any(|c| matches!(c, RecordedCall::SendPrompt { turn: 3, .. }))
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn task_completion_waits_for_a_request_and_its_saved_answer() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, thread) = assigned_turn(&dir);
+    handle.push_event(HarnessEvent::PermissionRequested {
+        thread_id: thread.clone(),
+        harness_subagent_id: None,
+        subagent_title: None,
+        handle: 77,
+        harness_call_id: "check".into(),
+        kind: Some("command".into()),
+        title: "Run check".into(),
+        detail: None,
+        path: None,
+        answers: vec![("once".into(), "Allow once".into())],
+        questions: Vec::new(),
+    });
+    let requests = svc.on_harness_readable(&mut log);
+    let request = requests
+        .broadcasts
+        .iter()
+        .find(|b| b.message["event"] == "request")
+        .unwrap()
+        .message["request"]
+        .clone();
+    finish_turn(&mut svc, &handle, &mut log, &thread, 1);
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    assert_eq!(task_in_parent(&mut svc, &mut log)["state"], "working");
+    db.execute_batch("CREATE TRIGGER deny_answer BEFORE UPDATE ON requests BEGIN SELECT RAISE(ABORT,'full'); END;")
+        .unwrap();
+    let answer = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"answer","thread":thread,"request":request,"answer":"once"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(answer["reply"], "ok", "{answer}");
+    assert!(task_events(&mut svc, &mut log).is_empty());
+    db.execute_batch("DROP TRIGGER deny_answer;").unwrap();
+    let events = task_events(&mut svc, &mut log);
+    let saved = task_in_parent(&mut svc, &mut log);
+    assert_eq!(saved["state"], "done");
+    assert_eq!(events, [saved]);
+    svc.shutdown(&mut log).unwrap();
+}
