@@ -44,6 +44,7 @@ crowbar-agent modes [--harness ID]     # list access choices for this folder
 crowbar-agent models [--harness ID]    # list the Models a harness offers
 crowbar-agent tasks THREAD             # list a thread’s assignments and its parent
 crowbar-agent reviewers THREAD [--harness ID]
+                                       # check which harnesses can review for this thread
 crowbar-agent efforts [--harness ID] M # list the effort levels of Model M
 crowbar-agent commands [--harness ID]  # list the commands and skills an instance offers
 crowbar-agent commands --resume ID     # list this thread’s controls and reported usage
@@ -89,8 +90,10 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   assignments given by a thread and shows who gave it work. Open the child
   with `--resume` to read its answer.
 - **Reviewers.** `crowbar-agent reviewers THREAD` shows the thread's mode,
-  the access a review requires, and each harness's cached Models, efforts
-  and reason it cannot review. Add `--harness ID` to check one instance.
+  when the Agent may delegate, the access a review requires, and each
+  harness's cached Models, efforts and reason it cannot review.
+  A harness excluded in Lever Settings offers no Models for review.
+  Add `--harness ID` to check one instance.
   This [query](../README.md#review-targets) starts no work.
 - **Effort.** `crowbar-agent efforts M` lists the effort levels of a Model,
   and says when it has none. `--resume ID --effort E` sets a thread's effort

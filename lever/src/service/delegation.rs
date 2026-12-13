@@ -50,6 +50,7 @@ impl Service {
         let reply = Reply::ReviewTargets {
             thread: thread.into(),
             parent_mode: parent.mode,
+            delegation: self.delegation_settings().map(|settings| settings.when),
             required_access: REVIEW_ACCESS.id(),
             targets,
         };
@@ -99,6 +100,10 @@ impl Service {
     fn review_models(&self, inst: &HarnessInstanceConfig, cwd: &str) -> Result<Vec<ReviewModel>, ReviewStatus> {
         if !inst.enabled {
             return Err(ReviewStatus::Off);
+        }
+        let delegation = self.delegation_settings().ok_or(ReviewStatus::SettingsError)?;
+        if delegation.disabled.contains(&inst.id) {
+            return Err(ReviewStatus::DelegationOff);
         }
         let instance = &inst.id;
         let dir = self.models_dir(instance, Some(cwd));

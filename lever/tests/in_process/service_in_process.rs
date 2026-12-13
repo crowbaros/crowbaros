@@ -14349,6 +14349,24 @@ fn one_model_catalog(id: &str) -> ModelCatalog {
 }
 
 #[test]
+fn a_thread_on_the_person_socket_cannot_change_delegation() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let sender = crowbar_lever::channel::PeerProcess {
+        pid: std::process::id(),
+        start_time: Some(1),
+    };
+    let request = json!({"op":"set-delegation","expected":{},"delegation":{"when":"only-when-i-ask"}});
+    let denied = svc.handle_request_from(1, true, false, Some(sender), &request, &mut log);
+    assert_eq!(denied.reply.unwrap()["code"], "unauthorized");
+    assert!(denied.broadcasts.is_empty());
+    let saved = svc.handle_request(2, true, false, &request, &mut log);
+    assert_eq!(saved.reply.unwrap()["reply"], "ok");
+    assert_eq!(saved.broadcasts.len(), 1);
+    assert_eq!(handle.spawns(), 0);
+}
+
+#[test]
 fn review_targets_read_the_parent_project_without_starting_work_or_changing_the_pick() {
     let dir = TempDir::new();
     let project = dir.0.to_str().unwrap();

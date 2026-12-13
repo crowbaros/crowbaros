@@ -5,7 +5,7 @@ use crate::state::{LeverSettingsState, SensitiveVarState, sensitive_var_state};
 use crate::view::LeverSettingsView;
 use crate::view::widgets::{
     WidgetCtx, accent_u32, attach_activation_custom_border, ghost_action, ghost_icon_action, hairline, harness_icon,
-    has_twin, status_line, subtle_button, switch,
+    has_twin, settings_row, status_line, subtle_button, switch,
 };
 use crowbar_protocol::lever::{HarnessInstanceStatus, SecretValue};
 use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
@@ -52,7 +52,7 @@ pub(super) fn render_instance_detail(
                     .child(harness_icon(
                         inst.config.kind,
                         accent,
-                        has_twin(inst, &state.instances),
+                        has_twin(inst, &state.snapshot().instances),
                         22.0,
                         palette.surface,
                         palette,
@@ -307,6 +307,31 @@ pub(super) fn render_instance_detail(
                 },
             ))
         });
+
+    let delegation_id = format!("harness-delegation-{id}");
+    let delegation_focus = view.focus_for(&delegation_id, cx);
+    let target = id.clone();
+    let allowed = !state.snapshot().delegation.disabled.contains(&id);
+    pane = pane.child(hairline(palette)).child(
+        settings_row(
+            "Allow delegation",
+            Some("Let other threads give tasks to this harness when it's enabled."),
+            switch(
+                delegation_id,
+                format!("Allow delegation to {}", inst.config.name),
+                allowed,
+                connected && state.snapshot().settings_error.is_none(),
+                WidgetCtx::new(&delegation_focus, delegation_focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.state.allow_delegation(&target, !allowed, this.backend.as_ref());
+                    cx.notify();
+                }),
+            ),
+            palette,
+        )
+        .px(px(20.0))
+        .py(px(10.0)),
+    );
 
     if inst.config.kind.supports_free_hosted_models() {
         let id_free = id.clone();

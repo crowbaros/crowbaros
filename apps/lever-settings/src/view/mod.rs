@@ -33,6 +33,7 @@ pub(crate) enum Dropdown {
     ThreadsModel,
     ThreadsEffort,
     ThreadsMode,
+    Delegation,
     TitlesHarness,
     TitlesModel,
     GeneralSurface,
@@ -470,7 +471,7 @@ impl LeverSettingsView {
     }
 
     fn render_error_band(&self, palette: UiPalette, window: &Window, cx: &mut Context<Self>) -> Option<gpui::Div> {
-        let (label, dismissible) = if let Some(err) = self.state.settings_error.as_deref() {
+        let (label, dismissible) = if let Some(err) = self.state.snapshot().settings_error.as_deref() {
             (format!("Settings file error: {err}"), false)
         } else {
             let err = self.state.refusal_error.as_deref()?;

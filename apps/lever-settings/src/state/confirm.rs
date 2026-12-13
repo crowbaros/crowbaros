@@ -13,7 +13,7 @@ impl LeverSettingsState {
             }
             PendingConfirm::StopInstallClose { .. } => true,
             PendingConfirm::DiscardUnsavedSwitch { target_id, .. } => {
-                if self.instances.iter().any(|i| i.config.id == target_id) {
+                if self.instance(&target_id).is_some() {
                     self.selected_id = Some(target_id);
                     self.reset_draft_from_selected();
                     self.add_wizard = None;
@@ -36,20 +36,7 @@ impl LeverSettingsState {
                 match backend.remove_instance(&id) {
                     Ok(()) => {
                         self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
-                        self.instances.retain(|i| i.config.id != id);
-                        self.offers.remove(&id);
-                        if self.new_thread.instance.as_deref() == Some(id.as_str()) {
-                            self.new_thread.instance = None;
-                            self.new_thread.model = None;
-                            self.new_thread.effort = None;
-                        }
-                        if self.titles.instance.as_deref() == Some(id.as_str()) {
-                            self.titles = TitleModel::default();
-                        }
-                        if self.selected_id.as_deref() == Some(id.as_str()) {
-                            self.selected_id = self.instances.first().map(|i| i.config.id.clone());
-                            self.reset_draft_from_selected();
-                        }
+                        self.forget_instance(&id);
                         self.notice = Some(format!("Removed harness '{name}'."));
                         true
                     }

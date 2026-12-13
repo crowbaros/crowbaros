@@ -21,7 +21,7 @@ impl LeverSettingsState {
 
     #[cfg(test)]
     pub(crate) fn select_instance(&mut self, id: &str, backend: &dyn LeverBackend) {
-        if self.instances.iter().any(|i| i.config.id == id) {
+        if self.instance(id).is_some() {
             self.selected_id = Some(id.to_string());
             self.reset_draft_from_selected();
             self.add_wizard = None;

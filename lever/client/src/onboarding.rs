@@ -559,6 +559,7 @@ mod tests {
     #[test]
     fn resolve_login_instance_finds_explicit_claude_or_falls_back_to_opencode() {
         let snap = InstancesSnapshot {
+            delegation: Default::default(),
             instances: vec![
                 HarnessInstanceStatus {
                     config: sample_instance("opencode", HarnessKind::OpenCode, None),

@@ -130,6 +130,7 @@ pub(super) fn writes_settings(request: &ClientRequest) -> bool {
         ClientRequest::SetFreeModels { .. }
         | ClientRequest::SetDefaultMode { .. }
         | ClientRequest::SetTitleModel { .. }
+        | ClientRequest::SetDelegation { .. }
         | ClientRequest::AddInstance { .. }
         | ClientRequest::UpdateInstance { .. }
         | ClientRequest::UpdateInstanceIfUnchanged { .. }
@@ -190,6 +191,7 @@ pub(super) fn unread_frame_writes_settings(op: &str) -> bool {
         "set-free-models"
             | "set-default-mode"
             | "set-title-model"
+            | "set-delegation"
             | "add-instance"
             | "update-instance"
             | "update-instance-if-unchanged"
@@ -609,6 +611,10 @@ fn decode(op: &str, value: &Value) -> Decoded<ClientRequest> {
                 Err(e) => return refused(&format!("Invalid last_pick: {e}")),
             }
         }
+        "set-delegation" => match serde_json::from_value::<ClientRequest>(value.clone()) {
+            Ok(request @ ClientRequest::SetDelegation { .. }) => request,
+            _ => return refused("Expected current and proposed delegation settings."),
+        },
         "set-title-model" => {
             let Some(raw) = value.get("titles") else {
                 return refused("Expected a titles object.");
@@ -1176,6 +1182,10 @@ mod tests {
                     model: some("a/model"),
                 },
             },
+            ClientRequest::SetDelegation {
+                expected: Default::default(),
+                delegation: Default::default(),
+            },
             ClientRequest::SetTitleModel {
                 titles: TitleModel::default(),
             },
@@ -1293,6 +1303,7 @@ mod tests {
                 "remove-instance-secret",
                 "reset-instance",
                 "set-default-mode",
+                "set-delegation",
                 "set-free-models",
                 "set-instance-secret",
                 "set-new-thread",

@@ -147,7 +147,7 @@ impl Service {
         };
         if !is_tool
             && writes_settings
-            && let Some(outcome) = self.refuse_if_settings_error()
+            && let Some(outcome) = self.refuse_if_settings_error(is_person)
         {
             return outcome;
         }
@@ -228,6 +228,15 @@ impl Service {
             ClientRequest::MarkUnread { thread } => self.handle_set_unread(&thread, true),
             ClientRequest::Seen { thread } => self.handle_set_unread(&thread, false),
             ClientRequest::Transcript { thread } => self.handle_transcript(&thread),
+            ClientRequest::SetDelegation { expected, delegation } => {
+                if from_thread {
+                    return error_outcome(
+                        ErrorCode::Unauthorized,
+                        "Only the person can choose delegation settings.",
+                    );
+                }
+                self.handle_set_delegation(expected, delegation, log)
+            }
             ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
             ClientRequest::MakeProject {
                 thread,
@@ -421,7 +430,8 @@ impl Service {
 /// requests are taken from neither.
 fn taken_from_a_client(op: &str, is_person: bool) -> bool {
     match op {
-        "set-title-model"
+        "set-delegation"
+        | "set-title-model"
         | "add-instance"
         | "update-instance"
         | "instance-revision"

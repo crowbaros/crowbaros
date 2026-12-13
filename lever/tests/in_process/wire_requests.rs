@@ -80,6 +80,7 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetInstanceSecret { .. }
         | ClientRequest::RemoveInstanceSecret { .. }
         | ClientRequest::SetNewThread { .. }
+        | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::TerminalText { .. } => PERSON,
         ClientRequest::Notified { .. } => SURFACE,
@@ -264,6 +265,10 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::SetLastPick {
             last_pick: LastPick::default(),
+        },
+        ClientRequest::SetDelegation {
+            expected: Default::default(),
+            delegation: Default::default(),
         },
         ClientRequest::SetTitleModel {
             titles: TitleModel::default(),

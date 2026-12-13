@@ -257,6 +257,7 @@ pub(super) const SURFACE_SETTINGS_ERROR: &str =
 /// socket.
 pub(crate) fn sanitize_snapshot_for_surface(mut snapshot: InstancesSnapshot) -> InstancesSnapshot {
     snapshot.settings_path = None;
+    snapshot.delegation = Default::default();
     if snapshot.settings_error.is_some() {
         snapshot.settings_error = Some(SURFACE_SETTINGS_ERROR.to_string());
     }

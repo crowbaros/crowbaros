@@ -431,6 +431,7 @@ pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&
     let Reply::ReviewTargets {
         thread,
         parent_mode,
+        delegation,
         required_access,
         targets,
     } = reply
@@ -444,6 +445,9 @@ pub(crate) fn reviewers(lever: &mut Connection, thread: &str, instance: Option<&
         mode_name(&parent_mode),
         mode_name(&required_access)
     );
+    if let Some(when) = delegation {
+        println!("Delegation · {}", when.label());
+    }
     if targets.is_empty() {
         println!("No harness instances are configured.");
     }

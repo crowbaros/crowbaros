@@ -111,13 +111,14 @@ impl LeverSettingsState {
         if !self.connected {
             return None;
         }
-        let id = self.new_thread.instance.clone().or_else(|| {
-            self.instances
+        let id = self.snapshot().new_thread.instance.clone().or_else(|| {
+            self.snapshot()
+                .instances
                 .iter()
                 .find(|i| i.config.enabled)
                 .map(|i| i.config.id.clone())
         })?;
-        Some((id, self.new_thread.model.clone()))
+        Some((id, self.snapshot().new_thread.model.clone()))
     }
 
     /// The instance whose Models the Titles group lists, when it can offer any.
@@ -181,7 +182,7 @@ impl LeverSettingsState {
         match backend.set_free_models(id, enabled) {
             Ok(()) => {
                 self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
-                if let Some(inst) = self.instances.iter_mut().find(|i| i.config.id == id) {
+                if let Some(inst) = self.instance_mut(id) {
                     inst.config.free_hosted_models = enabled;
                 }
                 self.notice = Some(if enabled {

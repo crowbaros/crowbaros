@@ -899,6 +899,7 @@ fn surface_socket_sanitizes_instances_reply_and_broadcast() {
     let settings_path = dir.0.join("lever.json");
     let cfg = json!({
         "version": 1,
+        "delegation": {"disabled":["private-id"]},
         "instances": [
             {
                 "id": "custom-acp",
@@ -925,6 +926,7 @@ fn surface_socket_sanitizes_instances_reply_and_broadcast() {
     write_frame(&mut person, &json!({ "op": "instances" })).unwrap();
     let p_reply = read_reply(&mut person);
     assert!(p_reply["settings_path"].is_string(), "{p_reply}");
+    assert_eq!(p_reply["delegation"]["disabled"], json!(["private-id"]));
     let p_inst = find_instance(&p_reply, "custom-acp");
     assert_eq!(p_inst["env"]["API_TOKEN"], "top-secret-token");
     assert_eq!(p_inst["config_dir"], "/tmp/private-config");
@@ -968,6 +970,7 @@ fn surface_socket_sanitizes_instances_reply_and_broadcast() {
         }
     };
     assert!(ev.get("settings_path").is_none(), "{ev}");
+    assert!(ev.get("delegation").is_none());
     let ev_inst = find_instance(&ev, "custom-acp");
     assert_eq!(ev_inst["name"], "Updated Secret ACP");
     assert_eq!(ev_inst["program"], "");
@@ -1285,6 +1288,124 @@ fn removing_instance_unblocks_pending_models_and_bad_settings_blocks_writes() {
     assert_eq!(refused["code"], "settings-error", "{refused}");
     assert_eq!(std::fs::read(&settings_path).unwrap(), b"{ broken");
 
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn malformed_delegation_details_stay_off_the_surface_socket() {
+    let dir = TempDir::new();
+    let path = dir.0.join("lever.json");
+    let cfg = json!({"version":1,"instances":[],"delegation":{"when":"private-choice"}});
+    write_atomic(&path, &serde_json::to_vec(&cfg).unwrap());
+    let extra = vec!["--settings".into(), path.to_str().unwrap().into()];
+    let mut lever = RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut person = handshake(&lever.person);
+    let mut surface = handshake(&lever.surface);
+    let change = json!({"op":"set-free-models","enabled":true});
+    let explained = ask_lever(&mut person, change.clone());
+    assert_eq!(explained["code"], "settings-error");
+    assert!(explained["message"].as_str().unwrap().contains("private-choice"));
+    let generic = ask_lever(&mut surface, json!({"op":"instances"}))["settings_error"].clone();
+    assert!(generic.is_string());
+    for request in [change, json!({"op":"set-free-models"})] {
+        let refusal = ask_lever(&mut surface, request);
+        assert_eq!(refusal["code"], "settings-error");
+        assert!(!refusal.to_string().contains("private-choice"));
+        assert!(!refusal.to_string().contains("lever.json"));
+        assert_eq!(refusal["message"], generic);
+    }
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+}
+
+#[test]
+fn only_the_person_can_change_delegation_and_the_choice_outlasts_a_restart() {
+    let dir = TempDir::new();
+    let script = write_script(
+        &dir.0,
+        &json!({
+            "models":[{"id":"one","name":"One"}],
+            "turns":[{"steps":[{"kind":"text","text":"done"}]}]
+        }),
+    );
+    let path = dir.0.join("lever.json");
+    let mut cfg = json!({"version":1,"instances":[
+        {"id":"alpha","kind":"acp","name":"Alpha","program":stub_bin(),"args":["--script",script]}
+    ]});
+    write_atomic(&path, &serde_json::to_vec(&cfg).unwrap());
+    let extra = vec!["--settings".into(), path.to_str().unwrap().into()];
+    let start = || RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[]);
+    let mut lever = start();
+    let mut p = handshake(&lever.person);
+    let mut surface = handshake(&lever.surface);
+    let (tid, turn) = send_on(&mut p, "alpha", "hello");
+    turn_events(&mut p, &tid, turn);
+    let query = json!({"op":"review-targets","thread":tid,"instance":"alpha"});
+    let first = ask_lever(&mut p, query.clone());
+    assert_eq!(first["delegation"], "whenever-useful", "{first}");
+    assert_eq!(first["targets"][0]["status"], "incompatible-access");
+    let ask = json!({"when":"ask-before-delegating","disabled":["alpha"]});
+    let save = json!({"op":"set-delegation","expected":{},"delegation":ask});
+    assert_eq!(ask_lever(&mut surface, save.clone())["code"], "unsupported");
+    assert_eq!(ask_lever(&mut p, save.clone())["reply"], "ok");
+    let snapshot = ask_lever(&mut p, json!({"op":"instances"}));
+    assert_eq!(snapshot["delegation"], ask);
+    assert!(
+        ask_lever(&mut surface, json!({"op":"instances"}))
+            .get("delegation")
+            .is_none()
+    );
+    let unknown = json!({"op":"set-delegation","expected":ask,"delegation":{"disabled":["missing"]}});
+    assert_eq!(ask_lever(&mut p, unknown)["code"], "no-instance");
+    assert_eq!(find_instance(&snapshot, "alpha")["enabled"], true);
+    let restricted = ask_lever(&mut surface, query.clone());
+    assert_eq!(restricted["delegation"], "ask-before-delegating");
+    assert_eq!(restricted["targets"][0]["status"], "delegation-off");
+    assert_eq!(restricted["targets"][0]["models"], json!([]));
+    assert_eq!(ask_lever(&mut p, save.clone())["code"], "refused");
+    for bad in [
+        json!([]),
+        json!(["whenever-useful"]),
+        json!({"when":"always"}),
+        json!({"unknown":true}),
+        json!({"disabled":["bad id"]}),
+    ] {
+        let reply = ask_lever(&mut p, json!({"op":"set-delegation","expected":ask,"delegation":bad}));
+        assert_eq!(reply["code"], "invalid-request", "{reply}");
+    }
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
+    let mut lever = start();
+    let mut p = handshake(&lever.person);
+    assert_eq!(ask_lever(&mut p, json!({"op":"instances"}))["delegation"], ask);
+    let removed = ask_lever(&mut p, json!({"op":"remove-instance","id":"alpha"}));
+    assert_eq!(removed["reply"], "ok", "{removed}");
+    let clear = json!({"op":"set-delegation","expected":ask,"delegation":{}});
+    assert_eq!(ask_lever(&mut p, clear)["code"], "no-instance");
+    let keep = json!({"op":"set-delegation","expected":ask,"delegation":{"disabled":["alpha"]}});
+    assert_eq!(ask_lever(&mut p, keep)["reply"], "ok");
+    let restored = ask_lever(&mut p, json!({"op":"add-instance","instance":cfg["instances"][0]}));
+    assert_eq!(restored["reply"], "instance", "{restored}");
+    assert_eq!(
+        ask_lever(&mut p, query.clone())["targets"][0]["status"],
+        "delegation-off"
+    );
+    let only = json!({"when":"only-when-i-ask"});
+    cfg["delegation"] = only.clone();
+    write_atomic(&path, &serde_json::to_vec(&cfg).unwrap());
+    wait_for_instances(&mut p, |r| r["delegation"] == only);
+    let latest = ask_lever(&mut p, query.clone());
+    assert_eq!(latest["delegation"], "only-when-i-ask");
+    assert_ne!(latest["targets"][0]["status"], "delegation-off");
+    cfg["delegation"] = json!([]);
+    write_atomic(&path, &serde_json::to_vec(&cfg).unwrap());
+    let broken = wait_for_instances(&mut p, |r| r["settings_error"].is_string());
+    assert_eq!(broken["delegation"], only);
+    let blocked = ask_lever(&mut p, query);
+    assert!(blocked.get("delegation").is_none());
+    assert_eq!(blocked["targets"][0]["status"], "settings-error");
+    assert_eq!(ask_lever(&mut p, save)["code"], "settings-error");
     lever.signal(libc::SIGTERM);
     assert_eq!(lever.wait().code(), Some(0));
 }

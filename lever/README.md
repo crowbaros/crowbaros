@@ -328,6 +328,15 @@ Harness instances are never passed on Lever's command line.
     it takes that way, rather than one asked for with `model`, gives way to
     the default of the thread's directory when that directory does not offer
     it. A thread that already has a Model keeps it.
+- **Delegation.** In Lever Settings, choose **When to delegate** under
+  **Threads**. `delegation.when` is `whenever-useful` by default. Choose
+  `ask-before-delegating` to require confirmation or `only-when-i-ask` to
+  require an explicit request. A skill cannot broaden those permissions.
+  Each instance's **Allow delegation** switch controls whether it may take
+  tasks. Turning it off puts its ID in `delegation.disabled`, where it
+  stays even if the instance is removed and added again. Ordinary threads and native
+  subagents are unaffected. The default settings omit `delegation`.
+  [Reviewer discovery](#review-targets) shows these choices. It starts no work.
 - **Titles.** `titles` names the harness instance and Model that write a
   thread's title, as `{instance, model}`. It is left out of the file while
   nothing is set, and is cleared when its instance is removed. See
@@ -1546,9 +1555,9 @@ Reply:
 - `settings_error`: omitted when `lever.json` is valid or absent; explains why
   the last read of `lever.json` failed while Lever keeps its last good settings.
 
-#### `instances`, `check-instances`, `add-instance`, `update-instance`, `instance-revision`, `update-instance-if-unchanged`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-title-model`
+#### `instances`, `check-instances`, `add-instance`, `update-instance`, `instance-revision`, `update-instance-if-unchanged`, `remove-instance`, `reset-instance`, `set-instance-secret`, `remove-instance-secret`, `set-new-thread`, `set-last-pick`, `set-delegation`, `set-title-model`
 
-- `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"titles":{...},"settings_path":"...","settings_error":...}`. `titles` is omitted while nothing is set. On the person socket each instance also reports `sensitive_env_set` (which declared `sensitive_env` names currently have values in the keyring, never the values) and `keyring_locked`; both are stripped on the surface socket.
+- `{"op":"instances"}` returns `{"reply":"instances","instances":[...],"new_thread":{...},"last_pick":{...},"titles":{...},"settings_path":"...","settings_error":...}`. `titles` is omitted while nothing is set. Only the person socket includes non-default `delegation` settings. On the person socket each instance also reports `sensitive_env_set` (which declared `sensitive_env` names currently have values in the keyring, never the values) and `keyring_locked`; both are stripped on the surface socket.
 - `{"op":"check-instances","id":"..."}` re-probes one instance (or all when `id` is omitted) and replies with `instances`.
 - `{"op":"add-instance","instance":{...},"secrets":{...}}` validates and adds an instance to `lever.json` (and stores any optional `secrets` in the keyring before writing `lever.json`, keeping only variable names in `sensitive_env`), replying `{"reply":"instance","instance":{...}}` and broadcasting an `instances` event. Refused with `locked` if `secrets` is non-empty while the keyring is locked.
 - `{"op":"update-instance","instance":{...}}` updates an instance by ID while preserving its existing `sensitive_env` list (sensitive variables are added or removed only through `set-instance-secret`, `remove-instance-secret`, `remove-instance`, `reset-instance`, or hand-editing `lever.json`), replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`.
@@ -1560,6 +1569,7 @@ Reply:
 - `{"op":"remove-instance-secret","instance":"...","name":"..."}` (person socket only) deletes `name` from the keyring and removes it from `sensitive_env`, replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`. Refused with `locked` while the keyring is locked.
 - `{"op":"set-new-thread","new_thread":{...}}` updates `new_thread` in `lever.json`, replying `{"reply":"new-thread","new_thread":{...}}` and broadcasting `instances`.
 - `{"op":"set-last-pick","last_pick":{...}}` persists the person's last picked `{instance, model, effort}` in SQLite, replying `{"reply":"last-pick","last_pick":{...}}`.
+- `{"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating","disabled":["work"]}}` replaces the delegation choices on the person socket. Both fields are objects. Send the current choices as `expected`, using `{}` for the defaults. A stale choice or pending file edit gives `refused`. Only a configured instance can have its switch changed. A thread cannot change these choices. Success gives `{"reply":"ok"}` and broadcasts `instances`.
 - `{"op":"set-title-model","titles":{"instance":"...","model":"..."}}` sets which harness instance and Model write a thread's title, in `lever.json`, replying `{"reply":"title-model","titles":{...}}` and broadcasting `instances`. A Model is named only with its instance, and `{}` goes back to the thread's own harness. Only the person socket takes it.
 
 #### `tasks`
@@ -1598,8 +1608,13 @@ to see all configured harnesses. An unknown or removed instance gives
 ```
 
 ```json
-{"reply":"review-targets","thread":"t-01a2b3c4d5e6","parent_mode":"full-access","required_access":"read-only+never","targets":[{"instance":"work","name":"Work","status":"unverified","models":[{"id":"work/one","efforts":["low","high"]}]}]}
+{"reply":"review-targets","thread":"t-01a2b3c4d5e6","parent_mode":"full-access","delegation":"whenever-useful","required_access":"read-only+never","targets":[{"instance":"work","name":"Work","status":"unverified","models":[{"id":"work/one","efforts":["low","high"]}]}]}
 ```
+
+Both sockets show when the Agent may delegate. A harness excluded by
+**Allow delegation** reports `delegation-off`. If Lever cannot read the
+settings, it omits `delegation` and reports `settings-error` for enabled
+harnesses. Neither status offers Models.
 
 The query reads the latest instance checks and cached catalogs. It starts
 no process and changes no choice. Use `models` in the project's folder and
@@ -2646,8 +2661,8 @@ which the examples below leave out:
   ```
 
 - **`instances`** — to connections that sent `watch`, when harness instances,
-  their probed states, `new_thread`, or `settings_error` change. On the person's
-  socket, `settings_path` and each instance's launch fields (`program`, `args`,
+  their probed states, `delegation`, `new_thread`, or `settings_error` change.
+  On the person's socket, non-default `delegation`, `settings_path` and each instance's launch fields (`program`, `args`,
   `config_dir`, `env`, `watch_paths`, `signed_in_as`) are included; on the
   surface socket they are omitted:
 
