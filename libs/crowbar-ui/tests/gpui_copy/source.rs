@@ -387,6 +387,30 @@ fn wayland_targets_the_layer_at_the_output_named_by_its_display_id() {
 }
 
 #[test]
+fn exact_layer_pixels_survive_wayland_resizes_and_keep_the_logical_destination() {
+    let wayland = source("gpui_linux/src/linux/wayland/window.rs");
+    let layer = between(&wayland, "fn set_layer_pixel_size(", "fn resize(");
+    for requirement in [
+        "WaylandSurfaceState::LayerShell",
+        "state.viewport.is_none()",
+        "state.globals.fractional_scale_manager.is_none()",
+        "wl_surface::EVT_PREFERRED_BUFFER_SCALE_SINCE",
+        "renderer.max_texture_size()",
+        "state.layer_pixels = size",
+        "renderer.update_drawable_size(pixels)",
+    ] {
+        assert!(layer.contains(requirement), "{requirement}");
+    }
+    let resize = between(&wayland, "pub fn set_size_and_scale(", "fn notify_resize(");
+    assert!(resize.contains("state.layer_pixels.unwrap_or_else("));
+    assert!(resize.contains("renderer.update_drawable_size(pixels)"));
+    assert!(resize.contains("(state.bounds.size, state.scale)"));
+    assert!(resize.contains("viewport.set_destination(f32::from(size.width)"));
+    let content = between(&wayland, "fn content_size(", "fn set_layer_pixel_size(");
+    assert!(content.contains("pixels.to_pixels(state.scale)"));
+}
+
+#[test]
 fn wayland_displays_keep_the_oriented_current_mode_in_device_pixels() {
     let client = source("gpui_linux/src/linux/wayland/client.rs");
     let geometry = between(&client, "wl_output::Event::Geometry", "wl_output::Event::Mode");
