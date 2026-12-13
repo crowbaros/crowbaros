@@ -14445,6 +14445,57 @@ fn project_delegation_checks_leave_the_loop_free_and_discard_stale_results() {
 }
 
 #[test]
+fn project_delegation_requires_a_fresh_choice_after_recreation_during_a_folder_check() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let add = json!({"op":"add-instance","instance":{"id":"alpha","name":"Alpha","kind":"acp","program":"example"}});
+    let remove = json!({"op":"remove-instance","id":"alpha"});
+    let rules = json!([{"folder":dir.0,"allowed":["alpha"]}]);
+    let set = json!({"op":"set-project-delegation","expected":[],"projects":rules});
+    assert_eq!(
+        svc.handle_request(1, true, false, &add, &mut log).reply.unwrap()["reply"],
+        "instance"
+    );
+    assert!(svc.handle_request(2, true, false, &set, &mut log).reply.is_none());
+    assert_eq!(
+        svc.handle_request(1, true, false, &remove, &mut log).reply.unwrap()["reply"],
+        "ok"
+    );
+    assert_eq!(
+        svc.handle_request(1, true, false, &add, &mut log).reply.unwrap()["reply"],
+        "instance"
+    );
+    let stale = project_reply(&mut svc, &mut log, 2);
+    assert_eq!(stale["code"], "refused", "{stale}");
+    let snapshot = svc
+        .handle_request(1, true, false, &json!({"op":"instances"}), &mut log)
+        .reply
+        .unwrap();
+    assert!(snapshot.get("project_delegation").is_none());
+    assert!(svc.handle_request(2, true, false, &set, &mut log).reply.is_none());
+    assert_eq!(project_reply(&mut svc, &mut log, 2)["reply"], "ok");
+}
+
+#[test]
+fn project_delegation_caps_folder_checks_until_disconnected_workers_finish() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let set = json!({"op":"set-project-delegation","expected":[],"projects":[{"folder":dir.0,"allowed":[]}]});
+    for peer in 1..=8 {
+        assert!(svc.handle_request(peer, true, false, &set, &mut log).reply.is_none());
+        assert_eq!(
+            svc.handle_request(peer, true, false, &set, &mut log).reply.unwrap()["code"],
+            "refused"
+        );
+        svc.on_peer_gone(peer);
+    }
+    assert_eq!(
+        svc.handle_request(9, true, false, &set, &mut log).reply.unwrap()["code"],
+        "refused"
+    );
+}
+
+#[test]
 fn project_delegation_does_not_save_disconnected_or_outdated_folder_checks() {
     let dir = TempDir::new();
     let (mut svc, _, mut log, _) = build_service(&dir, full_capabilities(), None);
