@@ -547,41 +547,32 @@ fn run() -> anyhow::Result<()> {
             model::reconcile_dock(m);
         });
 
-        #[expect(
-            clippy::expect_used,
-            reason = "startup layer window creation cannot recover on failure"
-        )]
-        cx.open_window(
-            layer(
-                "wallpaper",
-                Layer::Background,
-                Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-                0.,
-                0.,
-                Some(-1.),
-                KeyboardInteractivity::None,
-            ),
-            |_, cx| cx.new(|_| chrome::Background { model: model.clone() }),
-        )
-        .expect("Wallpaper layer");
+        chrome::open_backgrounds(&model, cx);
 
         #[expect(
             clippy::expect_used,
             reason = "startup layer window creation cannot recover on failure"
         )]
-        cx.open_window(
-            layer(
-                "bar",
-                Layer::Top,
-                Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
-                0.,
-                BAR_HEIGHT,
-                Some(BAR_HEIGHT),
-                KeyboardInteractivity::None,
-            ),
-            |_, cx| cx.new(|_| chrome::Bar { model: model.clone() }),
-        )
-        .expect("Bar layer");
+        let bar = cx
+            .open_window(
+                layer(
+                    "bar",
+                    Layer::Top,
+                    Anchor::TOP | Anchor::LEFT | Anchor::RIGHT,
+                    0.,
+                    BAR_HEIGHT,
+                    Some(BAR_HEIGHT),
+                    KeyboardInteractivity::None,
+                ),
+                |_, cx| cx.new(|_| chrome::Bar { model: model.clone() }),
+            )
+            .expect("Bar layer");
+        cx.on_window_closed(move |cx, id| {
+            if id == bar.window_id() {
+                cx.quit();
+            }
+        })
+        .detach();
 
         let dock_width = chrome::dock_layer_width(model.read(cx).dock.slots.len(), None);
         #[expect(

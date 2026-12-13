@@ -25,6 +25,21 @@ cover disjoint edits, overlapping fields, damaged artwork and recovery
 after a failed publication. An ordinary write failure can be rolled back.
 Surviving a crash between legacy writes requires the migration below.
 
+## Wallpaper on each display
+
+The [shell](../../apps/shell/src/chrome/background.rs) opens one background
+layer per connected display. The layers share the selected artwork and
+Studio Mode. The launcher still sends one set of bounded pixels for a
+custom wallpaper.
+
+Each layer targets the display ID on the current Wayland connection.
+Fulcrum stretches the layer to the whole output in logical units. For
+artwork at native resolution the shell keeps the oriented mode size in
+device pixels from [GPUI](../../third_party/gpui/patches/README.md#display-size).
+For example, at 150% a 2560-pixel output spans 1707 logical units. Scaling
+that rounded width back would give 2561 pixels. Moving a display leaves
+the target size alone. Reconnecting it creates a new layer.
+
 ## Ownership
 
 | Owner | Responsibility in the target design |
