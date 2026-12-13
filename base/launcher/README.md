@@ -58,26 +58,36 @@ only `launch`. When `gio launch` fails, the refusal carries the bounded line
 
 ## What it serves the shell
 
-The launcher reads the person's [saved appearance](../../libs/crowbar-theme/README.md#saved-revisions)
-when the shell asks. Starting a session writes no appearance files. Before
-the first save, `appearance` reports Nullkeel Dark with Signal Feather,
-Studio Mode off and reduced motion on. Once saved, the same reply gives
-the built-in preferences from the active revision. An unreadable revision
-causes the launcher to refuse the read.
+The shell opens one `watch_appearance` connection. The launcher arms a
+[watch](../../libs/crowbar-theme/src/store/watch.rs) on the published
+revision and both theme catalogs before sending its first line. It sends
+another after a burst of changes or a watch overflow. Each line fits in
+128 bytes and gives the connection's sequence number and the committed
+revision. A catalog edit can advance the sequence alone. An unreadable
+revision is reported as null. The watch has its own slot, sleeps while
+the desktop is still and ends when the shell disconnects.
+
+The shell reads `appearance` on a separate connection. The launcher takes
+preferences, palette and picture header from one [saved revision](../../libs/crowbar-theme/README.md#saved-revisions).
+The reply includes up to 128 installed themes within a 512 KiB limit.
+Before the first save, revision zero gives Nullkeel Dark with Signal
+Feather, Studio Mode off and reduced motion on. Starting a session writes
+no appearance files. The launcher refuses a damaged revision.
 
 Applying a theme and cycling its backgrounds report a committed choice
 even if an app configuration write fails. The shell receives a short
 diagnostic without the person's file paths.
 
-The `themes` reply includes the active catalog ID and palette and omits
+The `appearance` reply includes the active catalog ID and palette and omits
 background paths. Its optional `shipped_backgrounds`
 lists the active theme's background names that resolve to the artwork the
 shell ships. If this list is absent the switcher leaves built-in wallpaper
 choices unmarked.
 
-The launcher serves the committed wallpaper through `wallpaper_info` (revision,
-dimensions and origin when recorded) and `wallpaper_data` (pixels for that
-revision). Viewer marks personal pictures and catalog apply marks bundled
+The `wallpaper` field gives the picture revision, dimensions and origin
+when recorded. It is null for built-in artwork. The shell uses
+`wallpaper_data` to fetch pixels for that revision.
+Viewer marks personal pictures and catalog apply marks bundled
 backgrounds. An unmarked image has no `origin` in either reply.
 These requests retain the shell-only peer check. The launcher
 opens the fixed configuration directory without following symlinks, requires
@@ -94,8 +104,8 @@ system picture is decoded for comparison with the normalized RGBA pixels.
 If dimensions and bytes agree, the optional `original` field names the
 theme, family and file. Missing or overridden originals still get the
 bounded picture. The shell can [draw that study locally](../../apps/shell/README.md#native-wallpapers)
-without a decoder or personal path. Header polling skips this comparison.
-The `themes` reply also reports `original_family` from the current catalog
+without a decoder or personal path.
+The `appearance` reply also reports `original_family` from the current catalog
 without decoding artwork. A same-ID override clears that field.
 
 

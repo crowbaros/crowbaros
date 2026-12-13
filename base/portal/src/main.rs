@@ -25,10 +25,5 @@ fn run() -> Result<(), String> {
     let store = ThemeStore::for_user()?;
     let connection = zbus::blocking::Connection::session()
         .map_err(|e| format!("The backend could not reach the session bus: {e}"))?;
-    service::serve(
-        connection,
-        service::NAME,
-        appearance::Watcher::new(store),
-        service::INTERVAL,
-    )
+    service::serve(connection, service::NAME, appearance::Watcher::new(store)?)
 }

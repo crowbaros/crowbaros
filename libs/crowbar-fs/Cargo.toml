@@ -8,7 +8,7 @@ description = "Shared CrowbarOS filesystem helpers: private atomic XDG config wr
 
 [dependencies]
 libc = { workspace = true }
-rustix = { workspace = true, features = ["fs"] }
+rustix = { workspace = true, features = ["event", "fs", "pipe"] }
 
 [lints]
 workspace = true

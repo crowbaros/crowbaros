@@ -90,7 +90,7 @@ fn main() -> std::process::ExitCode {
     let path = first.map(PathBuf::from);
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
-        .run(move |cx| {
+        .run(crowbar_ui::with_user_theme(move |cx| {
             bootstrap_component_app(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-o", Open, Some("Viewer")),
@@ -136,7 +136,7 @@ fn main() -> std::process::ExitCode {
                 eprintln!("Could not open Viewer: {e}");
                 cx.quit();
             }
-        });
+        }));
     std::process::ExitCode::SUCCESS
 }
 

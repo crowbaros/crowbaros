@@ -553,7 +553,7 @@ fn main() {
     let paths = document::cli_paths(std::env::args_os().skip(1));
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
-        .run(move |cx| {
+        .run(crowbar_ui::with_user_theme(move |cx| {
             init(cx);
             let bounds = Bounds::centered(None, size(px(900.), px(600.)), cx);
             #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
@@ -569,7 +569,7 @@ fn main() {
                 },
             )
             .expect("open Editor window");
-        });
+        }));
 }
 
 #[cfg(test)]

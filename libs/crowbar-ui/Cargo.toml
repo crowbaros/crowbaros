@@ -13,6 +13,7 @@ gpui-component = ["dep:gpui-component"]
 test-support = ["gpui/test-support"]
 
 [dependencies]
+async-channel = { workspace = true }
 gpui = { workspace = true }
 crowbar-protocol = { path = "../crowbar-protocol" }
 crowbar-theme = { path = "../crowbar-theme" }

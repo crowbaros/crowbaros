@@ -83,7 +83,7 @@ struct Studio {
 impl Studio {
     fn new(store: ThemeStore, w: &mut Window, cx: &mut Context<Self>) -> Self {
         w.set_window_title("Theme Studio");
-        let (_, palette) = watch_component_theme(cx, |s, active, palette, cx| {
+        let (active, palette) = watch_component_theme(cx, |s, active, palette, cx| {
             s.active.clone_from(&active.theme_id);
             s.palette = palette;
             cx.notify();
@@ -109,7 +109,7 @@ impl Studio {
             _name_subscription: name_subscription,
             store,
             themes: vec![],
-            active: String::new(),
+            active: active.theme_id,
             path,
             name,
             appearance: Appearance::Dark,
@@ -298,14 +298,10 @@ impl Studio {
                 };
                 Ok(Outcome { message, loaded })
             })();
-            (
-                result,
-                store.list_themes().into_iter().take(128).collect::<Vec<_>>(),
-                store.load_active().theme_id,
-            )
+            (result, store.list_themes().into_iter().take(128).collect::<Vec<_>>())
         });
         cx.spawn(async move |entity, cx| {
-            let (result, themes, active) = task.await;
+            let (result, themes) = task.await;
             let _ = entity.update(cx, |s, cx| {
                 s.busy = false;
                 s.themes = themes;
@@ -315,7 +311,6 @@ impl Studio {
                     }
                     _ => true,
                 });
-                s.active = active;
                 match result {
                     Ok(out) => {
                         if let Some(revision) = saving_revision {
@@ -770,7 +765,7 @@ pub(crate) fn run() -> std::process::ExitCode {
     };
     gpui_platform::application()
         .with_assets(gpui_kit_assets::Assets)
-        .run(move |cx| {
+        .run(crowbar_ui::with_user_theme(move |cx| {
             bootstrap_component_app(cx);
             cx.bind_keys([
                 KeyBinding::new("ctrl-q", Quit, Some("ThemeStudio")),
@@ -793,6 +788,6 @@ pub(crate) fn run() -> std::process::ExitCode {
                 },
             )
             .expect("open Theme Studio window");
-        });
+        }));
     std::process::ExitCode::SUCCESS
 }

@@ -373,3 +373,26 @@ fn appearance_watcher_reports_a_damaged_reference_and_its_recovery() {
     assert_eq!(restored.revision.unwrap().choice().revision(), 1);
     fs::remove_dir_all(root).unwrap();
 }
+
+#[test]
+fn a_late_revision_never_moves_an_open_draft_backwards() {
+    let (root, paths) = temp_paths("old-event");
+    let store = paths.theme_store();
+    store.apply_theme("nord", None, None).unwrap();
+    let head = store.active_path();
+    let stale = fs::read(&head).unwrap();
+    store.apply_theme("tokyo-night", None, None).unwrap();
+    let mut watcher = AppearanceWatcher::new(paths).unwrap();
+    let current = fs::read(&head).unwrap();
+    fs::write(&head, &stale).unwrap();
+    assert!(watcher.wait_change(Duration::from_millis(200)).is_none());
+    fs::write(&head, "broken").unwrap();
+    assert!(watcher.wait_change(Duration::from_secs(2)).unwrap().revision.is_err());
+    fs::write(&head, stale).unwrap();
+    assert!(watcher.wait_change(Duration::from_millis(200)).is_none());
+    fs::write(&head, current).unwrap();
+    store.apply_theme("warm-paper", None, None).unwrap();
+    let change = watcher.wait_change(Duration::from_secs(2)).unwrap();
+    assert_eq!(change.revision.unwrap().choice().revision(), 3);
+    fs::remove_dir_all(root).unwrap();
+}

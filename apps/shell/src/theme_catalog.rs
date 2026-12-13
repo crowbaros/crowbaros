@@ -1,113 +1,193 @@
 // SPDX-License-Identifier: MIT
-//! Theme metadata crosses the launcher seam; no personal image path is opened.
 
-use crate::channel::{Closed, Sender};
-use crate::compositor::CompositorClient;
-use crate::launcher_client::LauncherClient;
-use crate::theme::ThemeCatalog;
-
+use crate::launcher_client::{AppearanceStream, LauncherClient};
+use crate::theme::Appearance;
+use crate::wallpaper::{self, RenderedWallpaper};
 use crowbar_theme::ThemeColors;
+use rustix::event::{PollFd, PollFlags, Timespec, poll};
+use rustix::io::Errno;
+use std::{io, os::unix::net::UnixStream, time::Duration};
 
-#[derive(Default)]
-struct Delivery {
-    sent: Option<ThemeCatalog>,
-    retry: bool,
+#[derive(Clone)]
+pub(crate) struct Update {
+    pub(crate) saved: Appearance,
+    pub(crate) image: Option<RenderedWallpaper>,
 }
 
-impl Delivery {
-    fn update(
-        &mut self,
-        catalog: ThemeCatalog,
-        sender: &Sender<ThemeCatalog>,
-        set_theme: impl FnOnce(&ThemeColors) -> anyhow::Result<()>,
-    ) -> Result<(), Closed> {
-        if self.sent.as_ref() != Some(&catalog) {
-            sender.send(catalog.clone())?;
-        } else if !self.retry {
+pub(crate) struct Watch {
+    updates: async_channel::Receiver<Update>,
+    _stop: UnixStream,
+}
+
+impl Watch {
+    pub(crate) fn initial(&self) -> Option<Update> {
+        self.updates.try_recv().ok()
+    }
+
+    pub(crate) async fn next(&self) -> Option<Update> {
+        self.updates.recv().await.ok()
+    }
+}
+
+pub(crate) fn watch(
+    launcher: LauncherClient,
+    set_theme: impl FnMut(&ThemeColors) -> anyhow::Result<()> + Send + 'static,
+) -> io::Result<Option<Watch>> {
+    if !launcher.is_configured() {
+        return Ok(None);
+    }
+    let (stop, worker) = UnixStream::pair()?;
+    let (sender, updates) = async_channel::bounded(1);
+    std::thread::Builder::new()
+        .name("shell-appearance".into())
+        .spawn(move || {
+            let mut delivery = Delivery {
+                sender,
+                set_theme,
+                sent: None,
+                retry_frame: false,
+                retry_picture: false,
+            };
+            let mut delay = Duration::from_millis(200);
+            while let Err(error) = delivery.follow(&launcher, &worker, &mut delay) {
+                log::warn!("Following the saved appearance: {error}");
+                if !matches!(wait(&worker, None, Some(delay)), Ok(Wake::Retry)) {
+                    break;
+                }
+                delay = (delay * 2).min(Duration::from_secs(5));
+            }
+        })?;
+    Ok(Some(Watch { updates, _stop: stop }))
+}
+
+enum Wake {
+    Changed,
+    Retry,
+    Stopped,
+}
+
+fn wait(stop: &UnixStream, stream: Option<&AppearanceStream>, retry: Option<Duration>) -> io::Result<Wake> {
+    if stream.is_some_and(AppearanceStream::buffered) {
+        return Ok(Wake::Changed);
+    }
+    let mut fds = vec![PollFd::new(stop, PollFlags::IN)];
+    if let Some(stream) = stream {
+        fds.push(PollFd::new(stream.socket(), PollFlags::IN));
+    }
+    let timeout = retry.map(Timespec::try_from).transpose().map_err(io::Error::other)?;
+    loop {
+        match poll(&mut fds, timeout.as_ref()) {
+            Err(Errno::INTR) => continue,
+            Err(error) => return Err(error.into()),
+            Ok(0) => return Ok(Wake::Retry),
+            Ok(_) if !fds[0].revents().is_empty() => return Ok(Wake::Stopped),
+            Ok(_) => return Ok(Wake::Changed),
+        }
+    }
+}
+
+struct Delivery<F> {
+    sender: async_channel::Sender<Update>,
+    set_theme: F,
+    sent: Option<Update>,
+    retry_frame: bool,
+    retry_picture: bool,
+}
+
+impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
+    fn follow(&mut self, launcher: &LauncherClient, stop: &UnixStream, delay: &mut Duration) -> anyhow::Result<()> {
+        let mut stream = launcher.watch_appearance()?;
+        let mut sequence = 0;
+        let mut wake = Wake::Changed;
+        loop {
+            match wake {
+                Wake::Stopped => return Ok(()),
+                Wake::Retry => self.retry(launcher)?,
+                Wake::Changed => {
+                    let event = stream.next()?;
+                    if event.sequence > sequence
+                        && let Some(revision) = event.revision
+                        && (sequence == 0 || !self.older(revision))
+                    {
+                        let saved = launcher.appearance()?;
+                        if saved.revision >= revision && !self.older(saved.revision) {
+                            self.update(launcher, saved)?;
+                        }
+                    }
+                    sequence = sequence.max(event.sequence);
+                    *delay = Duration::from_millis(200);
+                }
+            }
+            let retry = self.retry_frame || self.retry_picture;
+            wake = wait(stop, Some(&stream), retry.then_some(Duration::from_secs(1)))?;
+        }
+    }
+
+    fn older(&self, revision: u64) -> bool {
+        revision != 0 && self.sent.as_ref().is_some_and(|last| revision < last.saved.revision)
+    }
+
+    fn update(&mut self, launcher: &LauncherClient, saved: Appearance) -> anyhow::Result<()> {
+        let previous = self.sent.as_ref();
+        let frame = previous.is_none_or(|last| last.saved.catalog.active.colors != saved.catalog.active.colors);
+        let image = wallpaper::load(
+            launcher,
+            saved.wallpaper.as_ref(),
+            previous.and_then(|last| last.image.as_ref()),
+        );
+        self.retry_picture = image.is_err();
+        let image = image.unwrap_or_else(|error| {
+            log::warn!("Loading the wallpaper: {error}");
+            None
+        });
+        if let Some(last) = &mut self.sent
+            && last.saved.catalog == saved.catalog
+            && last.saved.preferences == saved.preferences
+            && last.saved.wallpaper == saved.wallpaper
+            && last.image.is_some() == image.is_some()
+        {
+            last.saved.revision = saved.revision;
             return Ok(());
         }
-        let result = set_theme(&catalog.active.colors);
-        self.sent = Some(catalog);
-        self.retry = result.is_err();
-        if let Err(error) = result {
-            log::warn!("Applying compositor theme: {error}");
+        self.send(Update { saved, image })?;
+        if frame || self.retry_frame {
+            self.frame();
         }
         Ok(())
     }
-}
 
-pub(crate) fn watch(sender: Sender<ThemeCatalog>, compositor: CompositorClient, launcher: LauncherClient) {
-    std::thread::spawn(move || {
-        let mut delivery = Delivery::default();
-        loop {
-            if let Ok(catalog) = launcher.themes()
-                && delivery
-                    .update(catalog, &sender, |colors| compositor.set_theme(colors))
-                    .is_err()
-            {
-                break;
-            }
-            std::thread::sleep(std::time::Duration::from_secs(1));
+    fn send(&mut self, update: Update) -> anyhow::Result<()> {
+        self.sender
+            .force_send(update.clone())
+            .map_err(|_| anyhow::anyhow!("Shell closed"))?;
+        self.sent = Some(update);
+        Ok(())
+    }
+
+    fn retry(&mut self, launcher: &LauncherClient) -> anyhow::Result<()> {
+        if self.retry_frame {
+            self.frame();
         }
-    });
+        if std::mem::take(&mut self.retry_picture)
+            && let Some(last) = &self.sent
+            && let Ok(Some(image)) = wallpaper::load(launcher, last.saved.wallpaper.as_ref(), None)
+        {
+            self.send(Update {
+                saved: last.saved.clone(),
+                image: Some(image),
+            })?;
+        }
+        Ok(())
+    }
+
+    fn frame(&mut self) {
+        if let Some(last) = &self.sent {
+            self.retry_frame = (self.set_theme)(&last.saved.catalog.active.colors)
+                .inspect_err(|error| log::warn!("Applying compositor theme: {error}"))
+                .is_err();
+        }
+    }
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::channel::channel;
-
-    fn selection() -> ThemeCatalog {
-        let mut active = crowbar_theme::ActiveTheme::fallback();
-        active.theme_id = "ember".into();
-        active.background = Some("open-vein.webp".into());
-        active.background_revision = Some("ab".repeat(16));
-        ThemeCatalog {
-            active,
-            themes: Vec::new(),
-            shipped_backgrounds: Vec::new(),
-            original_family: None,
-        }
-    }
-
-    #[test]
-    fn returning_to_an_override_after_a_compositor_failure_revokes_the_painter() {
-        let (tx, rx) = channel();
-        let mut delivery = Delivery::default();
-        let personal = selection();
-        let mut original = personal.clone();
-        original.original_family = Some("ember".into());
-        original.active.colors.canvas ^= 1;
-        delivery.update(personal.clone(), &tx, |_| Ok(())).unwrap();
-        delivery
-            .update(original.clone(), &tx, |_| anyhow::bail!("unavailable"))
-            .unwrap();
-        delivery.update(personal.clone(), &tx, |_| Ok(())).unwrap();
-        assert_eq!(rx.try_recv(), Ok(personal.clone()));
-        assert_eq!(rx.try_recv(), Ok(original));
-        assert_eq!(rx.try_recv(), Ok(personal));
-        assert!(rx.try_recv().is_err());
-    }
-
-    #[test]
-    fn retrying_the_compositor_does_not_repeat_catalog_events() {
-        let (tx, rx) = channel();
-        let mut delivery = Delivery::default();
-        let catalog = selection();
-        let mut calls = 0;
-        for _ in 0..4 {
-            delivery
-                .update(catalog.clone(), &tx, |_| {
-                    calls += 1;
-                    if calls < 3 {
-                        anyhow::bail!("unavailable");
-                    }
-                    Ok(())
-                })
-                .unwrap();
-        }
-        assert_eq!(calls, 3);
-        assert_eq!(rx.try_recv(), Ok(catalog));
-        assert!(rx.try_recv().is_err());
-    }
-}
+mod tests;

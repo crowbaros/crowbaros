@@ -9,6 +9,10 @@
 //! the directory appearing, or the directory being lost. What happens in an
 //! ancestor is never a change.
 
+mod snapshot;
+
+pub use snapshot::{ChangeSource, SnapshotWatcher, WatchHandle};
+
 use std::{
     collections::HashMap,
     io,
@@ -54,6 +58,16 @@ struct Followed {
     target: Target,
     watched_path: Option<PathBuf>,
     at_target: bool,
+}
+
+impl From<Target> for Followed {
+    fn from(target: Target) -> Self {
+        Self {
+            target,
+            watched_path: None,
+            at_target: false,
+        }
+    }
 }
 
 /// A non-blocking watcher of [`Target`]s, usable in `poll(2)`.
@@ -108,19 +122,22 @@ impl DirWatcher {
             inotify: Inotify::new()?,
             target_mask,
             keeping,
-            followed: targets
-                .into_iter()
-                .map(|target| Followed {
-                    target,
-                    watched_path: None,
-                    at_target: false,
-                })
-                .collect(),
+            followed: targets.into_iter().map(Followed::from).collect(),
             by_wd: HashMap::new(),
         };
         let mut unplaced = Vec::new();
         watcher.place(&mut unplaced);
         Ok((watcher, unplaced))
+    }
+
+    /// Change the set of targets while retaining the inotify instance and pending
+    /// events for directories that remain. Use the placement policy of [`Self::replacing`].
+    pub fn replace_targets(&mut self, targets: Vec<Target>) -> Vec<Unplaced> {
+        self.keeping = false;
+        self.followed = targets.into_iter().map(Followed::from).collect();
+        let mut unplaced = Vec::new();
+        self.place(&mut unplaced);
+        unplaced
     }
 
     /// The descriptor to wait on in `poll(2)`: readable when events wait.

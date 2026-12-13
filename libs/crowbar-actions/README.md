@@ -261,10 +261,11 @@ conventions:
    (`DirFileWatcher`, `AppearanceWatcher`, `InputWatcher`, and `PowerWatcher`)
    with automatic ancestor directory promotion (for fresh accounts whose config
    folder does not exist yet) and a fixed 60 ms coalescing window from the first
-   event. The appearance watcher follows the store directory and the active
-   reference inside it. Watchers can see a new revision as soon as the
-   writer publishes it, even while it still holds the lock. Idle windows
-   using these watchers do no polling.
+   event. Appearance uses the [theme store's watcher](../crowbar-theme/README.md#change-notifications)
+   and shares [snapshot delivery](../crowbar-fs/src/dir_watcher/snapshot.rs)
+   with the other settings. A published revision is visible even while the
+   writer still holds the lock. A duplicate or older revision leaves an
+   open draft alone. Idle windows do no polling.
 
 ## Acts as root off the desktop
 

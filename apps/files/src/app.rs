@@ -21,9 +21,7 @@ use crate::{
     transfer,
 };
 use crowbar_theme::ActiveTheme;
-use crowbar_ui::{
-    FONT_UI, TextInput, TextInputEvent, TextInputStyle, UiPalette, WindowControlFocus, spawn_theme_watcher,
-};
+use crowbar_ui::{FONT_UI, TextInput, TextInputEvent, TextInputStyle, UiPalette, WindowControlFocus, watch_user_theme};
 use gpui::{
     Context, Div, Entity, FocusHandle, Focusable, ImgResourceLoader, Resource, ScrollHandle, Subscription, Window, div,
     prelude::*, rgb,
@@ -66,7 +64,6 @@ impl FilesApp {
         initial_dir: PathBuf,
         open_archive: bool,
         picker: Option<crowbar_protocol::picker::Picker>,
-        active_theme: ActiveTheme,
         saved: SavedState,
         window: &mut Window,
         cx: &mut Context<Self>,
@@ -80,6 +77,13 @@ impl FilesApp {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         window.set_window_title("Files");
+
+        let active_theme = watch_user_theme(cx, |this, active, cx| {
+            let next_palette = UiPalette::from_active(&active);
+            this.active_theme = active;
+            this.prompt_input.update(cx, |i, _| i.palette = next_palette);
+            cx.notify();
+        });
 
         let palette = UiPalette::from_active(&active_theme);
         let prompt_input = cx.new(|cx| {
@@ -99,13 +103,6 @@ impl FilesApp {
                     TextInputEvent::Changed => {}
                 },
             );
-
-        spawn_theme_watcher(cx, |this, active, cx| {
-            let next_palette = UiPalette::from_active(&active);
-            this.active_theme = active;
-            this.prompt_input.update(cx, |i, _| i.palette = next_palette);
-            cx.notify();
-        });
 
         let mut app = Self {
             picker_output: picker.as_ref().map(|_| std::io::stdout()),

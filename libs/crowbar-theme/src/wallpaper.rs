@@ -2,8 +2,8 @@
 //! A bounded wallpaper image shared by Viewer, the launcher service, and the shell.
 //!
 //! Each committed image has an immutable file. Its header contains a fresh
-//! revision for each replacement. The shell polls that small
-//! header and requests pixels only when the revision changes. Pixels are straight
+//! revision for each replacement. The shell receives the header with the
+//! appearance and requests pixels only on a revision change. Pixels are straight
 //! (not premultiplied) RGBA8, in row-major order. No image decoder runs in the shell.
 
 use serde::{Deserialize, Serialize};
@@ -83,7 +83,7 @@ fn pixel_bytes(width: u32, height: u32) -> Result<usize, String> {
 }
 
 /// Validates exactly one header against the complete file length. This allows
-/// polling without reading or allocating the pixel payload.
+/// checking a snapshot without reading or allocating the pixel payload.
 pub fn read_header(header: &[u8], file_len: u64) -> Result<Info, String> {
     if header.len() != HEADER_LEN {
         return Err("Wallpaper has an invalid header".into());

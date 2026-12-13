@@ -424,3 +424,77 @@ fn targets_that_resolve_to_one_directory_share_its_watch_and_each_reports_its_ow
     fs::write(outer.join("outer.db"), "").unwrap();
     assert!(watcher.drain().changed, "the outer target kept its watch");
 }
+
+#[test]
+fn replacing_the_targets_keeps_pending_events_at_the_root_and_follows_new_children() {
+    let root = Scratch::new("targets");
+    let nested = root.path().join("child");
+    fs::create_dir(&nested).unwrap();
+    let mut watcher = watching(Way::Replacing, root.path());
+    let fd = watcher.raw_fd();
+    fs::write(root.path().join(WANTED), "").unwrap();
+    let unplaced = watcher.replace_targets(vec![wanted_in(root.path()), wanted_in(&nested)]);
+    assert!(unplaced.is_empty());
+    assert_eq!(watcher.raw_fd(), fd);
+    assert!(watcher.drain().changed);
+    assert!(!watcher.drain().changed);
+
+    fs::write(nested.join(WANTED), "").unwrap();
+    assert!(watcher.drain().changed);
+    assert!(watcher.replace_targets(vec![wanted_in(root.path())]).is_empty());
+    fs::remove_file(nested.join(WANTED)).unwrap();
+    assert!(!watcher.drain().changed);
+}
+
+#[test]
+fn an_idle_snapshot_reader_waits_once_until_shutdown() {
+    use std::sync::mpsc::{self, RecvTimeoutError};
+
+    struct IdleReader {
+        source: DirWatcher,
+        waiting: mpsc::Sender<()>,
+    }
+
+    impl AsFd for IdleReader {
+        fn as_fd(&self) -> BorrowedFd<'_> {
+            self.source.as_fd()
+        }
+    }
+
+    impl ChangeSource for IdleReader {
+        fn drain_changed(&mut self) -> io::Result<bool> {
+            Ok(self.source.drain().changed)
+        }
+    }
+
+    impl SnapshotWatcher for IdleReader {
+        type Snapshot = ();
+
+        fn watcher_mut(&mut self) -> &mut impl ChangeSource {
+            self.waiting.send(()).unwrap();
+            self
+        }
+
+        fn capture_if_changed(&mut self) -> Option<Self::Snapshot> {
+            Some(())
+        }
+    }
+
+    let root = Scratch::new("idle");
+    let (waiting, calls) = mpsc::channel();
+    let reader = IdleReader {
+        source: watching(Way::Replacing, root.path()),
+        waiting,
+    };
+    let handle = reader.watch_in_thread("idle-reader", |()| false).unwrap();
+    calls.recv_timeout(Duration::from_secs(3)).unwrap();
+    assert_eq!(
+        calls.recv_timeout(Duration::from_millis(700)),
+        Err(RecvTimeoutError::Timeout)
+    );
+    drop(handle);
+    assert_eq!(
+        calls.recv_timeout(Duration::from_secs(3)),
+        Err(RecvTimeoutError::Disconnected)
+    );
+}

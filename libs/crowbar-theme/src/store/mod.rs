@@ -5,6 +5,9 @@ mod backgrounds;
 mod collection;
 mod crud;
 mod revisions;
+mod watch;
+
+pub use watch::{ThemeSubscription, ThemeWatcher, WatchHandle};
 
 pub use revisions::{
     ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AppearanceLock, SavedAppearance, WallpaperEdit,

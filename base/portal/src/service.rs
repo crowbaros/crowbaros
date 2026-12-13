@@ -7,7 +7,6 @@ use crate::settings::{self, APPEARANCE, COLOR_SCHEME};
 use std::collections::HashMap;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::time::Duration;
 use zbus::blocking::{Connection, MessageIterator};
 use zbus::fdo::{RequestNameFlags, RequestNameReply};
 use zbus::names::BusName;
@@ -18,10 +17,6 @@ use zvariant::{OwnedValue, Value};
 pub(crate) const NAME: &str = "org.freedesktop.impl.portal.desktop.crowbar";
 const PATH: &str = "/org/freedesktop/portal/desktop";
 const INTERFACE: &str = "org.freedesktop.impl.portal.Settings";
-
-/// How often the saved appearance is looked at, as the desktop's own apps
-/// look at it.
-pub(crate) const INTERVAL: Duration = Duration::from_millis(600);
 
 #[derive(zbus::DBusError, Debug)]
 #[zbus(prefix = "org.freedesktop.portal.Error")]
@@ -64,12 +59,7 @@ impl Settings {
 /// Serves the backend on `connection` under `name`, and follows the saved
 /// appearance, until the bus closes the connection or the name is lost.
 /// A name another backend holds is an error.
-pub(crate) fn serve(
-    connection: Connection,
-    name: &str,
-    mut watcher: Watcher,
-    interval: Duration,
-) -> Result<(), String> {
+pub(crate) fn serve(connection: Connection, name: &str, watcher: Watcher) -> Result<(), String> {
     let scheme = Arc::new(AtomicU32::new(watcher.scheme()));
     connection
         .object_server()
@@ -95,18 +85,14 @@ pub(crate) fn serve(
     eprintln!("crowbar-portal: serving {name}, colour scheme {}", watcher.scheme());
 
     let emitter = connection.clone();
-    std::thread::spawn(move || {
-        loop {
-            std::thread::sleep(interval);
-            let Some(new) = watcher.poll() else { continue };
-            scheme.store(new, Ordering::Relaxed);
-            eprintln!("crowbar-portal: colour scheme {new}");
-            let body = (APPEARANCE, COLOR_SCHEME, Value::from(new));
-            if let Err(error) = emitter.emit_signal(None::<BusName<'_>>, PATH, INTERFACE, "SettingChanged", &body) {
-                eprintln!("crowbar-portal: the change could not be sent: {error}");
-            }
+    let _watch = watcher.follow(move |new| {
+        scheme.store(new, Ordering::Relaxed);
+        eprintln!("crowbar-portal: colour scheme {new}");
+        let body = (APPEARANCE, COLOR_SCHEME, Value::from(new));
+        if let Err(error) = emitter.emit_signal(None::<BusName<'_>>, PATH, INTERFACE, "SettingChanged", &body) {
+            eprintln!("crowbar-portal: the change could not be sent: {error}");
         }
-    });
+    })?;
 
     // Block until NameLost or the bus closes the connection, which ends the iterator.
     let _ = lost.into_iter().next();
@@ -120,7 +106,7 @@ mod tests {
     use crowbar_theme::ThemeStore;
     use std::path::{Path, PathBuf};
     use std::process::{Child, Command, Stdio};
-    use std::time::{Instant, SystemTime, UNIX_EPOCH};
+    use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
     const DAEMON: &str = "/usr/bin/dbus-daemon";
     /// Set to 1 where a test may start a bus of its own, as CI does. A
@@ -409,8 +395,8 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
     fn the_backend_answers_on_a_real_bus_and_signals_a_change_once() {
         let Some(bus) = Bus::start() else { return };
         let served = bus.connect();
-        let watcher = Watcher::new(bus.store());
-        let serving = std::thread::spawn(move || serve(served, NAME, watcher, QUICK));
+        let watcher = Watcher::new(bus.store()).unwrap();
+        let serving = std::thread::spawn(move || serve(served, NAME, watcher));
         let client = bus.connect();
         wait_for_name(&client);
 
@@ -490,7 +476,7 @@ printf '%s' '{"uris":["file:///tmp/a%20b","file:///tmp/c"]}'
         let first = bus.connect();
         first.request_name(NAME).unwrap();
         let second = bus.connect();
-        let error = serve(second, NAME, Watcher::new(bus.store()), QUICK).unwrap_err();
+        let error = serve(second, NAME, Watcher::new(bus.store()).unwrap()).unwrap_err();
         assert!(error.contains("could not take the name"), "{error}");
     }
 }

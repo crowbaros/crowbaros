@@ -222,8 +222,8 @@ fn duplicate_and_invalid_outputs_never_get_extra_layers_or_disturb_the_lock(cx: 
     assert!(cx.read(|cx| cx.windows().contains(&lock)));
 }
 
-fn ember_events(file: &str, revision: &str) -> (crate::Event, crate::Event) {
-    use crate::{Event, theme::ThemeCatalog, wallpaper::CustomWallpaper};
+fn ember(file: &str, revision: &str) -> crate::theme_catalog::Update {
+    use crate::{theme::ThemeCatalog, wallpaper::CustomWallpaper};
     use crowbar_protocol::launcher::OriginalArtwork;
     use crowbar_theme::{
         ActiveTheme,
@@ -233,33 +233,39 @@ fn ember_events(file: &str, revision: &str) -> (crate::Event, crate::Event) {
     active.theme_id = "ember".into();
     active.background = Some(file.into());
     active.background_revision = Some(revision.into());
-    (
-        Event::Themes(ThemeCatalog {
-            active,
-            themes: Vec::new(),
-            shipped_backgrounds: Vec::new(),
-            original_family: Some("ember".into()),
+    let picture = CustomWallpaper {
+        info: Info {
+            revision: revision.into(),
+            width: 1,
+            height: 1,
+            origin: Origin::Bundled,
+        },
+        original: Some(OriginalArtwork {
+            family: "ember".into(),
+            theme_id: "ember".into(),
+            file: file.into(),
         }),
-        Event::Wallpaper(Some(CustomWallpaper {
-            info: Info {
-                revision: revision.into(),
-                width: 1,
-                height: 1,
-                origin: Origin::Bundled,
+        rgba: vec![10, 15, 30, 255],
+    };
+    crate::theme_catalog::Update {
+        saved: crate::theme::Appearance {
+            revision: 1,
+            preferences: crate::theme::Preferences::default(),
+            catalog: ThemeCatalog {
+                active,
+                themes: Vec::new(),
+                shipped_backgrounds: Vec::new(),
+                original_family: Some("ember".into()),
             },
-            original: Some(OriginalArtwork {
-                family: "ember".into(),
-                theme_id: "ember".into(),
-                file: file.into(),
-            }),
-            rgba: vec![10, 15, 30, 255],
-        })),
-    )
+            wallpaper: Some(picture.info.clone()),
+        },
+        image: picture.into_render_image(),
+    }
 }
 
 #[gpui::test]
 fn the_wallpaper_layers_wait_for_matching_data_then_paint_once_per_native_size(cx: &mut TestAppContext) {
-    use crate::{apply_appearance, handle_events, wallpaper::native::Native};
+    use crate::{apply_appearance, wallpaper::native::Native};
     use gpui::AppContext;
     let model = test_model(LauncherClient::default(), cx);
     model.update(cx, |m, _| m.native = Native::default());
@@ -276,13 +282,15 @@ fn the_wallpaper_layers_wait_for_matching_data_then_paint_once_per_native_size(c
     for layer in layers.values() {
         cx.simulate_window_resize((*layer).into(), bounds.size);
     }
-    let (theme, picture) = ember_events("lava-glass.webp", &"a1".repeat(16));
-    cx.update(|cx| handle_events(&model, vec![picture], cx));
+    let mut choice = ember("lava-glass.webp", &"a1".repeat(16));
+    let mut unverified = choice.clone();
+    unverified.saved.catalog.original_family = None;
+    cx.update(|cx| apply_appearance(&model, unverified, cx));
     cx.run_until_parked();
     let fallback = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
     assert_eq!(fallback.size(0), pixels(1, 1));
     assert!(model.read_with(cx, |m, _| m.native.image(wide).is_none()));
-    cx.update(|cx| handle_events(&model, vec![theme], cx));
+    cx.update(|cx| apply_appearance(&model, choice.clone(), cx));
     assert!(model.read_with(cx, |m, _| m.native.image(wide).is_none()));
     cx.run_until_parked();
     let image = |cx: &TestAppContext, size| model.read_with(cx, |m, _| m.native.image(size));
@@ -304,23 +312,23 @@ fn the_wallpaper_layers_wait_for_matching_data_then_paint_once_per_native_size(c
     assert_eq!(cx.frame_wake_count(layers[&first].into()), wakes);
     assert!(image(cx, tall).is_none());
     assert!(std::sync::Arc::ptr_eq(&image(cx, wide).unwrap(), &landscape));
-    let mut preferences = model.read_with(cx, |m, _| m.preferences.clone());
-    preferences.studio = true;
-    cx.update(|cx| apply_appearance(&model, Some(preferences.clone()), cx));
+    choice.saved.preferences.studio = true;
+    cx.update(|cx| apply_appearance(&model, choice.clone(), cx));
     assert!(image(cx, wide).is_none());
     cx.update_window(layers[&first].into(), |_, window, _| {
         assert!(!window.has_image_atlas_entry(&landscape));
     })
     .unwrap();
-    preferences.studio = false;
-    cx.update(|cx| apply_appearance(&model, Some(preferences), cx));
+    choice.saved.preferences.studio = false;
+    cx.update(|cx| apply_appearance(&model, choice.clone(), cx));
     cx.run_until_parked();
     assert!(image(cx, wide).is_some());
-    let (theme, picture) = ember_events("open-vein.webp", &"b2".repeat(16));
-    cx.update(|cx| handle_events(&model, vec![theme], cx));
+    let next = ember("open-vein.webp", &"b2".repeat(16));
+    choice.saved.catalog = next.saved.catalog.clone();
+    cx.update(|cx| apply_appearance(&model, choice, cx));
     cx.run_until_parked();
     assert!(image(cx, wide).is_none());
-    cx.update(|cx| handle_events(&model, vec![picture], cx));
+    cx.update(|cx| apply_appearance(&model, next, cx));
     cx.simulate_display_removed(first);
     cx.simulate_display_removed(second);
     cx.run_until_parked();
@@ -333,24 +341,22 @@ fn the_wallpaper_layers_wait_for_matching_data_then_paint_once_per_native_size(c
 
 #[gpui::test]
 fn a_same_id_override_cannot_resume_the_original_after_studio_mode(cx: &mut TestAppContext) {
-    use crate::{Event, handle_events, wallpaper::native::Native};
+    use crate::{apply_appearance, wallpaper::native::Native};
     let model = test_model(LauncherClient::default(), cx);
     model.update(cx, |m, _| m.native = Native::default());
     let screen = pixels(64, 36);
     let bounds = Bounds::new(point(px(0.), px(0.)), size(px(64.), px(36.)));
     cx.simulate_display_geometry_change(DisplayId::new(1), bounds, Some(screen));
     cx.update(|cx| open_backgrounds(&model, cx));
-    let (Event::Themes(mut catalog), picture) = ember_events("lava-glass.webp", &"a1".repeat(16)) else {
-        unreachable!()
-    };
-    cx.update(|cx| handle_events(&model, vec![Event::Themes(catalog.clone()), picture], cx));
+    let mut choice = ember("lava-glass.webp", &"a1".repeat(16));
+    cx.update(|cx| apply_appearance(&model, choice.clone(), cx));
     cx.run_until_parked();
     let has_frame = |cx: &TestAppContext| model.read_with(cx, |m, _| m.native.image(screen).is_some());
     assert!(has_frame(cx));
-    catalog.original_family = None;
+    choice.saved.catalog.original_family = None;
     for studio in [true, false] {
-        catalog.active.studio = studio;
-        cx.update(|cx| handle_events(&model, vec![Event::Themes(catalog.clone())], cx));
+        choice.saved.catalog.active.studio = studio;
+        cx.update(|cx| apply_appearance(&model, choice.clone(), cx));
         cx.run_until_parked();
         assert!(!has_frame(cx));
     }
@@ -359,17 +365,15 @@ fn a_same_id_override_cannot_resume_the_original_after_studio_mode(cx: &mut Test
 
 #[gpui::test]
 fn a_studio_theme_hides_the_fallback_before_preferences_arrive(cx: &mut TestAppContext) {
-    use crate::{Event, handle_events};
+    use crate::apply_appearance;
     use gpui::AppContext;
     let model = test_model(LauncherClient::default(), cx);
     cx.update(|cx| open_backgrounds(&model, cx));
     let layer = backgrounds(cx)[&DisplayId::new(1)];
     cx.simulate_window_resize(layer.into(), size(px(64.), px(36.)));
-    let (Event::Themes(mut catalog), picture) = ember_events("open-vein.webp", &"a1".repeat(16)) else {
-        unreachable!()
-    };
-    catalog.active.studio = true;
-    cx.update(|cx| handle_events(&model, vec![Event::Themes(catalog), picture], cx));
+    let mut choice = ember("open-vein.webp", &"a1".repeat(16));
+    choice.saved.catalog.active.studio = true;
+    cx.update(|cx| apply_appearance(&model, choice, cx));
     cx.run_until_parked();
     let fallback = model.read_with(cx, |m, _| m.wallpaper.as_ref().unwrap().image.clone());
     cx.update_window(layer.into(), |_, window, cx| {

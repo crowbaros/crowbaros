@@ -40,7 +40,7 @@ use crowbar_person::account::PERSON_UID;
 use crowbar_protocol::launcher::{
     BrightnessReply, Done, MAX_LAUNCH_ARG_BYTES, MAX_PERSON_REQUEST_BYTES, MAX_SHELL_REQUEST_BYTES, PersonRequest,
     PickedFiles, Reply, Request, SHELL_SOCKET, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved,
-    WallpaperInfo, person_socket,
+    person_socket,
 };
 use serde_json::Value;
 use std::io::{self, Read, Write};
@@ -219,7 +219,6 @@ fn dispatch(
     runner: &mut dyn CommandRunner,
 ) -> Result<Value, String> {
     match request {
-        Request::Themes {} => Ok(person_state::list_themes(person)),
         Request::ApplyTheme { id, background } => {
             let _guard = WriteLocks::lock(&writes.theme);
             person_state::apply_theme(person, &id, background.as_deref())
@@ -228,14 +227,8 @@ fn dispatch(
             let _guard = WriteLocks::lock(&writes.theme);
             person_state::cycle_background(person)
         }
-        Request::Appearance {} => {
-            let preferences = person_state::appearance(&person.dir, person.uid)?;
-            Ok(saved_preferences(Some(preferences)))
-        }
-        Request::WallpaperInfo {} => {
-            let wallpaper = person_state::wallpaper_info(&person.dir, person.uid)?;
-            Ok(Reply::Accepted(WallpaperInfo::of(wallpaper)).to_value())
-        }
+        Request::WatchAppearance {} => Err("An appearance watch needs a connection".into()),
+        Request::Appearance {} => Ok(Reply::Accepted(person_state::appearance(&person.dir, person.uid)?).to_value()),
         Request::WallpaperData { revision } => person_state::wallpaper_data(&person.dir, person.uid, &revision),
         Request::InputPreferences {} => Ok(saved_preferences(person_state::preferences(
             &person.dir,
@@ -491,6 +484,7 @@ struct ShellServer {
     person: Account,
     backlight_root: PathBuf,
     picker_busy: AtomicBool,
+    appearance_watch: Arc<InFlight>,
     writes: Arc<WriteLocks>,
     in_flight: Arc<InFlight>,
 }
@@ -520,6 +514,19 @@ impl ShellServer {
                 return;
             }
         };
+        if let Request::WatchAppearance {} = parsed {
+            drop(reader);
+            let person = self.person.clone();
+            drop(spawn_bounded(
+                &self.appearance_watch,
+                connection,
+                "appearance-watch",
+                move |stream| {
+                    person_state::watch_appearance(&person, stream);
+                },
+            ));
+            return;
+        }
         if let Request::PickFiles { multiple } = parsed {
             drop(reader);
             if self
@@ -640,6 +647,7 @@ fn run(args: &[String]) -> Result<(), String> {
         person,
         backlight_root: PathBuf::from(quick_controls::BACKLIGHT_ROOT),
         picker_busy: AtomicBool::new(false),
+        appearance_watch: InFlight::new(1),
         writes,
         in_flight: InFlight::new(MAX_IN_FLIGHT),
     });
@@ -938,24 +946,67 @@ mod tests {
     }
 
     #[test]
+    fn one_appearance_read_includes_the_committed_preferences_catalog_and_picture_header() {
+        let home = Home::new();
+        let person = person(home.path());
+        let prefs = home.save_theme(Theme::Light);
+        home.save_wallpaper([0x23; 16]);
+        let (reply, ran) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person);
+        assert_eq!(reply["revision"], 2);
+        assert_eq!(reply["preferences"], json!(prefs));
+        assert_eq!(reply["active"]["theme_id"], "nullkeel-light");
+        assert_eq!(
+            reply["wallpaper"],
+            json!({"revision": "23".repeat(16), "width": 2, "height": 1})
+        );
+        assert!(reply["themes"].as_array().is_some_and(|themes| !themes.is_empty()));
+        assert!(reply.get("data").is_none());
+        assert!(!reply.to_string().contains(&*home.path().to_string_lossy()));
+        assert!(ran.is_empty());
+    }
+
+    #[test]
+    fn a_large_catalog_leaves_room_in_the_reply_for_the_active_appearance() {
+        let home = Home::new();
+        let prefs = home.save_theme(Theme::Light);
+        let mut theme = crowbar_theme::builtin::nord();
+        theme.backgrounds = (0..16).map(|n| format!("{}-{n}.png", "a".repeat(248))).collect();
+        for index in 0..128 {
+            theme.id = format!("example-{index}");
+            let path = home.store().user_themes_dir().join(&theme.id);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+        }
+        let (reply, _) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person(home.path()));
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["preferences"], json!(prefs));
+        assert_eq!(reply["active"]["theme_id"], "nullkeel-light");
+        let count = reply["themes"].as_array().unwrap().len();
+        assert!((crowbar_theme::BUILTIN_THEME_IDS.len() + 1..128).contains(&count));
+        assert!(reply.to_string().len() < crowbar_protocol::launcher::MAX_APPEARANCE_REPLY_BYTES);
+    }
+
+    #[test]
     fn the_shell_reads_defaults_without_creating_files_until_the_first_save() {
         let home = Home::new();
         std::fs::remove_dir(home.folder()).unwrap();
         let person = person(home.path());
         let request = b"{\"op\":\"appearance\"}\n";
         let (defaults, _) = ask(request, SHELL_UID, &person);
+        assert_eq!(defaults["ok"], true);
+        assert_eq!(defaults["revision"], 0);
         assert_eq!(
-            defaults,
-            json!({"ok": true, "preferences": {
+            defaults["preferences"],
+            json!({
                 "schema_version": 1, "theme": "dark", "wallpaper": "signal-feather", "studio": false, "reduced_motion": true
-            }})
+            })
         );
-        let (themes, _) = ask(b"{\"op\":\"themes\"}\n", SHELL_UID, &person);
-        assert_eq!(themes["active"]["theme_id"], "nullkeel-dark");
+        assert_eq!(defaults["active"]["theme_id"], "nullkeel-dark");
         assert!(!home.folder().exists());
         let prefs = home.save_theme(Theme::Light);
         let (reply, _) = ask(request, SHELL_UID, &person);
-        assert_eq!(reply, json!({"ok": true, "preferences": prefs}));
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["preferences"], json!(prefs));
     }
 
     #[test]
@@ -965,13 +1016,11 @@ mod tests {
         home.save_theme(Theme::Light);
         let active = home.store().active_path();
         std::fs::write(&active, b"damaged").unwrap();
-        for request in [json!({"op":"appearance"}), json!({"op":"wallpaper_info"})] {
-            let (reply, _) = ask(format!("{request}\n").as_bytes(), SHELL_UID, &person);
-            assert_eq!(
-                reply,
-                json!({"ok": false, "error": "Cannot read the saved appearance revision."})
-            );
-        }
+        let (reply, _) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person);
+        assert_eq!(
+            reply,
+            json!({"ok": false, "error": "Cannot read the saved appearance revision."})
+        );
         assert_eq!(std::fs::read(active).unwrap(), b"damaged");
     }
 
@@ -1126,20 +1175,14 @@ mod tests {
             let home = Home::new();
             let person = person(home.path());
             case.install(&home.store()).unwrap();
-            let (prefs, _) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person);
-            assert_eq!(
-                prefs,
-                json!({"ok": true, "preferences": case.preferences}),
-                "{}",
-                case.name
-            );
-            let (themes, _) = ask(b"{\"op\":\"themes\"}\n", SHELL_UID, &person);
-            assert_eq!(themes["active"], json!(case.active), "{}", case.name);
-            let (reply, _) = ask(b"{\"op\":\"wallpaper_info\"}\n", SHELL_UID, &person);
+            let (reply, _) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person);
+            assert_eq!(reply["ok"], true, "{}", case.name);
+            assert_eq!(reply["preferences"], json!(case.preferences), "{}", case.name);
+            assert_eq!(reply["active"], json!(case.active), "{}", case.name);
             let expected = match case.expected.wallpaper {
                 WallpaperSource::BuiltIn { choice, in_theme } => {
                     assert_eq!(
-                        themes["shipped_backgrounds"]
+                        reply["shipped_backgrounds"]
                             .as_array()
                             .is_some_and(|names| names.iter().any(|name| name == choice.background_filename())),
                         in_theme,
@@ -1150,7 +1193,7 @@ mod tests {
                 }
                 WallpaperSource::Pixels(info) => json!(info),
             };
-            assert_eq!(reply, json!({"ok": true, "wallpaper": expected}), "{}", case.name);
+            assert_eq!(reply.get("wallpaper"), Some(&expected), "{}", case.name);
             if let Some(bytes) = case.pixels {
                 let request = json!({"op": "wallpaper_data", "revision": expected["revision"]});
                 let (data, _) = ask(format!("{request}\n").as_bytes(), SHELL_UID, &person);
@@ -1172,16 +1215,16 @@ mod tests {
     fn the_shell_reads_wallpaper_metadata_then_the_same_revision_pixels() {
         let home = Home::new();
         let person = person(home.path());
-        let (reply, ran) = ask(b"{\"op\":\"wallpaper_info\"}\n", SHELL_UID, &person);
-        assert_eq!(reply, json!({"ok": true, "wallpaper": null}));
+        let (reply, ran) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person);
+        assert_eq!(reply.get("wallpaper"), Some(&Value::Null));
         assert!(ran.is_empty());
         let bytes = home.save_wallpaper([0xab; 16]);
-        let (reply, ran) = ask(b"{\"op\":\"wallpaper_info\"}\n", SHELL_UID, &person);
+        let (reply, ran) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person);
         assert_eq!(
-            reply,
-            json!({"ok": true, "wallpaper": {
+            reply["wallpaper"],
+            json!({
                 "revision": "abababababababababababababababab", "width": 2, "height": 1,
-            }})
+            })
         );
         assert!(ran.is_empty());
         let line = format!(
@@ -1346,7 +1389,8 @@ mod tests {
         let home = Home::new();
         let person = person(home.path());
         for request in [
-            json!({"op":"themes"}),
+            json!({"op":"appearance"}),
+            json!({"op":"watch_appearance"}),
             json!({"op":"apply_theme","id":"nord"}),
             json!({"op":"cycle_background"}),
         ] {
@@ -1354,7 +1398,8 @@ mod tests {
             assert_eq!(ask(line.as_bytes(), SHELL_UID + 1, &person).0["ok"], false);
         }
         for request in [
-            json!({"op":"themes","path":"/etc/shadow"}),
+            json!({"op":"appearance","path":"/etc/shadow"}),
+            json!({"op":"watch_appearance","path":"/etc/shadow"}),
             json!({"op":"apply_theme","id":"../escape"}),
             json!({"op":"apply_theme","id":"nord","background":"../escape.png"}),
             json!({"op":"apply_theme","id":"nord","path":"/etc/shadow"}),
@@ -1365,7 +1410,7 @@ mod tests {
             assert_eq!(reply["ok"], false);
             assert!(ran.is_empty());
         }
-        let (catalog, _) = ask(b"{\"op\":\"themes\"}\n", SHELL_UID, &person);
+        let (catalog, _) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person);
         assert_eq!(catalog["ok"], true);
         let ids: Vec<_> = catalog["themes"]
             .as_array()
@@ -1377,7 +1422,7 @@ mod tests {
         assert!(catalog["active"]["background_path"].is_null());
         let (applied, _) = ask(b"{\"op\":\"apply_theme\",\"id\":\"nord\"}\n", SHELL_UID, &person);
         assert_eq!(applied, json!({"ok": true}));
-        let (after, _) = ask(b"{\"op\":\"themes\"}\n", SHELL_UID, &person);
+        let (after, _) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person);
         assert_eq!(after["active"]["theme_id"], "nord");
         assert!(after["active"]["background_path"].is_null());
     }
@@ -1388,7 +1433,7 @@ mod tests {
         home.save_wallpaper([0xab; 16]);
         let person = person(home.path());
         for request in [
-            json!({"op": "wallpaper_info"}),
+            json!({"op": "appearance"}),
             json!({"op": "wallpaper_data", "revision": "abababababababababababababababab"}),
         ] {
             let line = format!("{request}\n");
@@ -1400,7 +1445,7 @@ mod tests {
             assert!(ran.is_empty());
         }
         for request in [
-            json!({"op": "wallpaper_info", "path": "/etc/shadow"}),
+            json!({"op": "appearance", "path": "/etc/shadow"}),
             json!({"op": "wallpaper_data", "revision": "abababababababababababababababab", "path": "/etc/shadow"}),
             json!({"op": "wallpaper_data"}),
             json!({"op": "wallpaper_data", "revision": 2}),
@@ -1437,6 +1482,7 @@ mod tests {
             person: person(home.path()),
             backlight_root: backlight.path().to_path_buf(),
             picker_busy: AtomicBool::new(false),
+            appearance_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -1960,6 +2006,7 @@ mod tests {
 
         for bad in [
             json!({"op": "appearance"}),
+            json!({"op": "watch_appearance"}),
             json!({"op": "drawer_place"}),
             json!({"op": "dock_pins"}),
             json!({"op": "save_dock_pins", "pins": []}),
@@ -2370,13 +2417,20 @@ mod tests {
             );
         }
 
-        let catalog = ask_with(json!({"op": "themes"}), &alex, backlight.path(), &mut runner);
+        let catalog = ask_with(json!({"op": "appearance"}), &alex, backlight.path(), &mut runner);
         let mut active = store.load_active();
         assert!(active.background_path.is_some());
         active.background_path = None;
         let themes = store.list_themes();
         assert_eq!(themes.len(), crowbar_theme::BUILTIN_THEME_IDS.len() + 2);
-        assert_eq!(catalog, json!({"ok": true, "active": active, "themes": themes}));
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(
+            catalog,
+            json!({
+                "ok": true, "revision": saved.revision(), "preferences": saved.preferences(),
+                "active": active, "themes": themes, "wallpaper": saved.wallpaper_info()
+            })
+        );
         assert_eq!(
             catalog["active"],
             json!({
@@ -2386,7 +2440,7 @@ mod tests {
                 "appearance": "dark",
                 "studio": false,
                 "background": "first.png",
-                "background_revision": person_state::wallpaper_info(&alex.dir, alex.uid).unwrap().unwrap().revision,
+                "background_revision": saved.wallpaper_info().unwrap().revision,
                 "background_path": null,
                 "colors": catalog["active"]["colors"],
                 "generation": catalog["active"]["generation"],
@@ -2425,7 +2479,7 @@ mod tests {
             ask_with(json!({"op": "cycle_background"}), &alex, backlight.path(), &mut runner),
             json!({"ok": false, "error": "This theme has no backgrounds."})
         );
-        let plain = ask_with(json!({"op": "themes"}), &alex, backlight.path(), &mut runner);
+        let plain = ask_with(json!({"op": "appearance"}), &alex, backlight.path(), &mut runner);
         assert_eq!(plain["active"]["background"], Value::Null);
         assert_eq!(plain["active"]["background_path"], Value::Null);
         assert_eq!(plain["active"].as_object().unwrap().len(), 9);
@@ -2557,6 +2611,7 @@ mod tests {
             person: person.clone(),
             backlight_root: backlight.path().to_path_buf(),
             picker_busy: AtomicBool::new(true),
+            appearance_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -2615,6 +2670,7 @@ mod tests {
             person: person.clone(),
             backlight_root: backlight.path().to_path_buf(),
             picker_busy: AtomicBool::new(false),
+            appearance_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         };
@@ -2720,9 +2776,53 @@ mod tests {
             person: person(home.path()),
             backlight_root: backlight.path().to_path_buf(),
             picker_busy: AtomicBool::new(false),
+            appearance_watch: InFlight::new(1),
             writes: Arc::new(WriteLocks::default()),
             in_flight: InFlight::new(limit),
         })
+    }
+
+    #[test]
+    fn appearance_watch_is_armed_before_the_first_save_and_leaves_the_only_request_slot_free() {
+        let home = Home::new();
+        std::fs::remove_dir(home.folder()).unwrap();
+        let backlight = TempDir::new().unwrap();
+        let socket = backlight.path().join("shell.sock");
+        let listener = UnixListener::bind(&socket).unwrap();
+        let server = test_shell_server(&home, &backlight, 1);
+        let accept = accept_shell_connections(Arc::clone(&server), listener, 3, FakeRunner::new);
+        let mut stream = UnixStream::connect(&socket).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+        line::write_json_line(&mut stream, &json!({"op": "watch_appearance"})).unwrap();
+        let mut events = io::BufReader::new(stream);
+        let mut next = || {
+            let line = line::read_buffered_bounded_bytes(
+                &mut events,
+                crowbar_protocol::launcher::MAX_APPEARANCE_EVENT_BYTES,
+                false,
+            )
+            .unwrap();
+            serde_json::from_slice::<Value>(&line).unwrap()
+        };
+        assert_eq!(next(), json!({"ok": true, "sequence": 1, "revision": 0}));
+        assert!(!home.folder().exists());
+        home.save_theme(Theme::Light);
+        assert_eq!(next(), json!({"ok": true, "sequence": 2, "revision": 1}));
+        let idle = || server.in_flight.active.load(Ordering::Acquire) == 0;
+        wait_until(idle, Duration::from_secs(2));
+        let snapshot = exchange_json(&socket, &json!({"op": "appearance"}));
+        assert_eq!(snapshot["revision"], 1);
+        assert_eq!(snapshot["active"]["theme_id"], "nullkeel-light");
+        wait_until(idle, Duration::from_secs(2));
+        assert_eq!(exchange_json(&socket, &json!({"op": "watch_appearance"}))["ok"], false);
+        accept.join().unwrap();
+        home.save_wallpaper([0x73; 16]);
+        assert_eq!(next(), json!({"ok": true, "sequence": 3, "revision": 2}));
+        drop(events);
+        wait_until(
+            || server.appearance_watch.active.load(Ordering::Acquire) == 0,
+            Duration::from_secs(2),
+        );
     }
 
     #[test]
@@ -2744,7 +2844,8 @@ mod tests {
 
         let started = std::time::Instant::now();
         let reply = exchange_json(&socket_path, &json!({"op": "appearance"}));
-        assert_eq!(reply, json!({"ok": true, "preferences": prefs}));
+        assert_eq!(reply["ok"], true);
+        assert_eq!(reply["preferences"], json!(prefs));
         assert!(started.elapsed() < Duration::from_secs(1));
         wait_until(
             || server.in_flight.active.load(Ordering::Acquire) == 1,
@@ -2811,7 +2912,8 @@ mod tests {
         entered_rx.recv_timeout(Duration::from_secs(2)).unwrap();
 
         let appearance = exchange_json(&socket_path, &json!({"op": "appearance"}));
-        assert_eq!(appearance, json!({"ok": true, "preferences": prefs}));
+        assert_eq!(appearance["ok"], true);
+        assert_eq!(appearance["preferences"], json!(prefs));
 
         release_tx.send(()).unwrap();
         let quick_reply = quick.join().unwrap();
@@ -2913,6 +3015,7 @@ mod tests {
             person: person(home.path()),
             backlight_root: backlight.path().to_path_buf(),
             picker_busy: AtomicBool::new(false),
+            appearance_watch: InFlight::new(1),
             writes: Arc::clone(&writes),
             in_flight: InFlight::new(MAX_IN_FLIGHT),
         });
@@ -3034,7 +3137,8 @@ mod tests {
         );
 
         let read_reply = exchange_json(&socket_path, &json!({"op": "appearance"}));
-        assert_eq!(read_reply, json!({"ok": true, "preferences": prefs}));
+        assert_eq!(read_reply["ok"], true);
+        assert_eq!(read_reply["preferences"], json!(prefs));
         assert_eq!(active.load(Ordering::Acquire), 1);
 
         release_tx.send(()).unwrap();
@@ -3131,7 +3235,8 @@ mod tests {
         );
 
         let recovered = exchange_json(&shell_path, &json!({"op": "appearance"}));
-        assert_eq!(recovered, json!({"ok": true, "preferences": prefs}));
+        assert_eq!(recovered["ok"], true);
+        assert_eq!(recovered["preferences"], json!(prefs));
 
         drop(stalled2);
         shell_accept.join().unwrap();

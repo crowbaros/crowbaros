@@ -7,17 +7,25 @@ use crowbar_actions::{
     ErrorKind,
     appearance::{AppearanceError, AppearancePaths},
 };
+use crowbar_fs::dir_watcher::{ChangeSource, SnapshotWatcher};
 use crowbar_fs::{
     PERSON_CONFIG_DIR, ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow, person_config_dir,
 };
-use crowbar_protocol::launcher::{MAX_DOCK_PINS, OriginalArtwork, Reply, Themes, WallpaperData, is_dock_pin_id};
+use crowbar_ipc::line::write_json_line;
+use crowbar_protocol::launcher::{
+    AppearanceChanged, AppearanceSnapshot, MAX_APPEARANCE_REPLY_BYTES, MAX_DOCK_PINS, OriginalArtwork, Reply, Themes,
+    WallpaperData, is_dock_pin_id,
+};
 use crowbar_protocol::lever::DrawerPlace;
-use crowbar_theme::{ThemeStore, store::SavedAppearance, wallpaper};
+use crowbar_theme::{
+    ActiveTheme, Theme, ThemeStore, ThemeWatcher, preferences::AppearancePreferences, store::SavedAppearance, wallpaper,
+};
 use serde_json::{Value, json};
 use std::fs::File;
 use std::io::Read;
 use std::os::fd::AsRawFd;
 use std::os::unix::fs::MetadataExt;
+use std::os::unix::net::UnixStream;
 use std::path::{Path, PathBuf};
 
 const MAX_PREFERENCES: usize = 64 << 10;
@@ -38,8 +46,66 @@ fn read_appearance(store: &ThemeStore, uid: u32) -> Result<SavedAppearance, Stri
         .map_err(|_| "Cannot read the saved appearance revision.".into())
 }
 
-pub(super) fn appearance(home: &Path, uid: u32) -> Result<Value, String> {
-    Ok(json!(read_appearance(&theme_store(home), uid)?.preferences()))
+struct AppearanceWatch {
+    store: ThemeStore,
+    uid: u32,
+    watcher: ThemeWatcher,
+    sequence: u64,
+}
+
+impl AppearanceWatch {
+    fn current(&mut self) -> AppearanceChanged {
+        self.sequence = self.sequence.saturating_add(1);
+        let revision = read_appearance(&self.store, self.uid)
+            .ok()
+            .map(|saved| saved.revision());
+        AppearanceChanged {
+            sequence: self.sequence,
+            revision,
+        }
+    }
+}
+
+impl SnapshotWatcher for AppearanceWatch {
+    type Snapshot = AppearanceChanged;
+
+    fn watcher_mut(&mut self) -> &mut impl ChangeSource {
+        &mut self.watcher
+    }
+
+    fn capture_if_changed(&mut self) -> Option<AppearanceChanged> {
+        Some(self.current())
+    }
+}
+
+pub(super) fn watch_appearance(person: &Account, mut stream: UnixStream) {
+    let store = theme_store(&person.dir);
+    let Ok(watcher) = ThemeWatcher::with_catalog(store.clone()) else {
+        let _ = write_json_line(
+            &mut stream,
+            &Reply::<AppearanceChanged>::refused("Cannot watch the saved appearance."),
+        );
+        return;
+    };
+    let mut watch = AppearanceWatch {
+        store,
+        uid: person.uid,
+        watcher,
+        sequence: 0,
+    };
+    let mut event = watch.current();
+    while write_json_line(&mut stream, &Reply::Accepted(event)).is_ok() {
+        let Ok(Some(next)) = watch.wait_until_stopped(&stream) else {
+            break;
+        };
+        event = next;
+    }
+}
+
+type Snapshot = AppearanceSnapshot<AppearancePreferences, Themes<ActiveTheme, Theme>, wallpaper::Info>;
+
+pub(super) fn appearance(home: &Path, uid: u32) -> Result<Snapshot, String> {
+    appearance_in(&theme_store(home), uid)
 }
 
 pub(super) fn preferences(home: &Path, uid: u32, filename: &str) -> Result<Option<Value>, String> {
@@ -158,12 +224,6 @@ fn person_file_with(
     Err("The saved file changed while being read".into())
 }
 
-pub(super) fn wallpaper_info(home: &Path, uid: u32) -> Result<Option<wallpaper::Info>, String> {
-    Ok(read_appearance(&theme_store(home), uid)?.wallpaper_info().cloned())
-}
-
-/// Reads the pixels only for the revision the shell observed. An atomic
-/// replacement between the two requests asks the shell to poll again.
 pub(super) fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<Value, String> {
     wallpaper_data_in(home, uid, revision, Path::new(crowbar_theme::store::SYSTEM_THEMES_DIR))
 }
@@ -207,40 +267,43 @@ fn appearance_paths(person: &Account) -> AppearancePaths {
     AppearancePaths::from(&theme_store(&person.dir))
 }
 
-/// Lists the person's active theme and theme catalog with filesystem paths stripped.
-pub(super) fn list_themes(person: &Account) -> Value {
-    list_themes_in(&theme_store(&person.dir))
-}
-
-fn list_themes_in(store: &ThemeStore) -> Value {
-    let saved = store.display_appearance().ok();
-    let mut active = saved
-        .as_ref()
-        .map_or_else(crowbar_theme::ActiveTheme::fallback, |choice| choice.active(store));
+fn appearance_in(store: &ThemeStore, uid: u32) -> Result<Snapshot, String> {
+    let saved = read_appearance(store, uid)?;
+    let mut active = saved.active(store);
     active.background_path = None;
     let catalog = store.list_themes();
-    let selected = saved
-        .as_ref()
-        .and_then(|choice| catalog.iter().find(|theme| choice.matches_theme(theme)));
+    let selected = catalog.iter().find(|theme| saved.matches_theme(theme));
     let shipped_backgrounds = selected.map_or_else(Vec::new, |theme| store.shipped_backgrounds(theme));
     let original_family = selected
         .and_then(|theme| store.collection_family(theme, active.background.as_deref()?))
         .map(str::to_owned);
-    let themes: Vec<_> = catalog
-        .into_iter()
-        .take(128)
-        .map(|mut theme| {
-            theme.root_dir = None;
-            theme
-        })
-        .collect();
-    Reply::Accepted(Themes {
-        active,
-        themes,
-        shipped_backgrounds,
-        original_family,
-    })
-    .to_value()
+    let mut snapshot = AppearanceSnapshot {
+        revision: saved.revision(),
+        preferences: saved.preferences(),
+        catalog: Themes {
+            active,
+            themes: Vec::new(),
+            shipped_backgrounds,
+            original_family,
+        },
+        wallpaper: saved.wallpaper_info().cloned(),
+    };
+    let mut bytes = Reply::Accepted(&snapshot).to_value().to_string().len() + 1;
+    if bytes > MAX_APPEARANCE_REPLY_BYTES {
+        return Err("The saved appearance exceeds its transfer limit.".into());
+    }
+    for mut theme in catalog.into_iter().take(128) {
+        theme.root_dir = None;
+        bytes += usize::from(!snapshot.catalog.themes.is_empty());
+        bytes += serde_json::to_vec(&theme)
+            .map_err(|_| "Cannot encode the theme catalog.")?
+            .len();
+        if bytes > MAX_APPEARANCE_REPLY_BYTES {
+            break;
+        }
+        snapshot.catalog.themes.push(theme);
+    }
+    Ok(snapshot)
 }
 
 fn theme_error(error: AppearanceError) -> String {
@@ -405,7 +468,7 @@ mod tests {
             let mut writer = store.lock_appearance().unwrap();
             let prefs = writer.current().preferences();
             writer.commit(&prefs, None, WallpaperEdit::Replace(data)).unwrap();
-            original(&wallpaper_info(home.path(), uid).unwrap().unwrap().revision)
+            original(&appearance(home.path(), uid).unwrap().wallpaper.unwrap().revision)
         };
         for origin in [wallpaper::Origin::Personal, wallpaper::Origin::Ambiguous] {
             let mut copy = bytes.clone();
@@ -419,16 +482,22 @@ mod tests {
         }
         assert_eq!(publish(&bytes)["family"], "ember");
         let theme = store.get_theme("ember-daylight").unwrap();
-        assert_eq!(list_themes_in(&store)["original_family"], "ember");
+        assert_eq!(
+            appearance_in(&store, uid).unwrap().catalog.original_family.as_deref(),
+            Some("ember")
+        );
         for root in [store.user_themes_dir(), system.clone()] {
             let folder = root.join("ember-daylight");
             fs::create_dir_all(folder.join("backgrounds")).unwrap();
             fs::copy(&art, folder.join("backgrounds/ash-isle.webp")).unwrap();
             fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
             assert!(original(&revision).is_null());
-            assert!(list_themes_in(&store)["original_family"].is_null());
+            assert!(appearance_in(&store, uid).unwrap().catalog.original_family.is_none());
             fs::remove_dir_all(folder).unwrap();
-            assert_eq!(list_themes_in(&store)["original_family"], "ember");
+            assert_eq!(
+                appearance_in(&store, uid).unwrap().catalog.original_family.as_deref(),
+                Some("ember")
+            );
         }
         let folder = store.user_themes_dir().join(&theme.id);
         fs::create_dir_all(folder.join("backgrounds")).unwrap();
@@ -440,7 +509,7 @@ mod tests {
             .unwrap();
         fs::remove_dir_all(folder).unwrap();
         assert!(original(&personal).is_null());
-        assert!(list_themes_in(&store)["original_family"].is_null());
+        assert!(appearance_in(&store, uid).unwrap().catalog.original_family.is_none());
         let revision = apply_theme(&paths, &theme.id, None)
             .unwrap()
             .background_revision
@@ -448,7 +517,7 @@ mod tests {
         assert_eq!(original(&revision)["family"], "ember");
         fs::remove_file(art).unwrap();
         assert!(original(&revision).is_null());
-        assert!(list_themes_in(&store)["original_family"].is_null());
+        assert!(appearance_in(&store, uid).unwrap().catalog.original_family.is_none());
     }
 
     #[test]
@@ -456,18 +525,17 @@ mod tests {
         let home = Home::new();
         let uid = crate::sys::uid();
         home.save_wallpaper([0xab; 16]);
-        let old = wallpaper_info(home.path(), uid).unwrap().unwrap();
+        let old = appearance(home.path(), uid).unwrap().wallpaper.unwrap();
         home.save_wallpaper([0xcd; 16]);
         assert!(wallpaper_data(home.path(), uid, &old.revision).is_err());
-        let next = wallpaper_info(home.path(), uid).unwrap().unwrap();
+        let next = appearance(home.path(), uid).unwrap().wallpaper.unwrap();
         home.commit_wallpaper(WallpaperEdit::Restore);
-        assert_eq!(wallpaper_info(home.path(), uid), Ok(None));
+        assert_eq!(appearance(home.path(), uid).unwrap().wallpaper, None);
         assert!(wallpaper_data(home.path(), uid, &next.revision).is_err());
     }
 
     fn assert_refused(home: &Home, uid: u32) {
         assert!(appearance(home.path(), uid).is_err());
-        assert!(wallpaper_info(home.path(), uid).is_err());
         assert!(wallpaper_data(home.path(), uid, &"00".repeat(16)).is_err());
     }
 
@@ -532,14 +600,14 @@ mod tests {
     }
 
     #[test]
-    fn polling_reads_the_header_but_only_verified_pixels_can_be_transferred() {
+    fn the_snapshot_reads_the_header_but_only_verified_pixels_can_be_transferred() {
         let home = Home::new();
         let uid = crate::sys::uid();
         let mut bytes = home.save_wallpaper([0; 16]);
-        let info = wallpaper_info(home.path(), uid).unwrap().unwrap();
+        let info = appearance(home.path(), uid).unwrap().wallpaper.unwrap();
         bytes[wallpaper::HEADER_LEN] ^= 1;
         std::fs::write(picture_file(&home), bytes).unwrap();
-        assert_eq!(wallpaper_info(home.path(), uid).unwrap().unwrap(), info);
+        assert_eq!(appearance(home.path(), uid).unwrap().wallpaper.unwrap(), info);
         assert_eq!(
             wallpaper_data(home.path(), uid, &info.revision),
             Err("The saved wallpaper is missing or damaged.".to_string())

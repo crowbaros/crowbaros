@@ -1,31 +1,15 @@
-use std::os::fd::OwnedFd;
 use std::sync::mpsc;
-use std::thread::{self, JoinHandle};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
-use crowbar_fs::dir_watcher::Target;
-use crowbar_theme::{
-    ActiveTheme,
-    store::{ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY},
-};
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
-use rustix::io::Errno;
-use rustix::pipe::PipeFlags;
+pub use crowbar_fs::dir_watcher::WatchHandle;
+use crowbar_fs::dir_watcher::{ChangeSource, SnapshotWatcher};
+use crowbar_theme::{ActiveTheme, ThemeWatcher};
 
 use super::inotify::DirFileWatcher;
 use crate::appearance::{self, Appearance, AppearancePaths, AppearancePreferences, AppearanceRevision};
 use crate::error::ActionError;
 use crate::input::{self, INPUT_FILE_NAME, InputPaths, InputSettings};
 use crate::power::{self, POWER_FILE_NAME, PowerPaths, PowerSettings};
-
-const COALESCE_WINDOW: Duration = Duration::from_millis(60);
-
-fn timespec_from_duration(d: Duration) -> Timespec {
-    Timespec {
-        tv_sec: d.as_secs().min(i64::MAX as u64) as i64,
-        tv_nsec: i64::from(d.subsec_nanos()),
-    }
-}
 
 /// Snapshot emitted by [`AppearanceWatcher`] when appearance files change on disk.
 #[derive(Clone, Debug)]
@@ -71,118 +55,40 @@ impl AppearanceSnapshot {
     }
 }
 
-/// Handle keeping a spawned settings watcher thread alive. Dropping the handle
-/// wakes and joins the background watcher cleanly.
-pub struct WatchHandle {
-    stop_write: Option<OwnedFd>,
-    thread: Option<JoinHandle<()>>,
-}
-
-impl Drop for WatchHandle {
-    fn drop(&mut self) {
-        if let Some(fd) = self.stop_write.take() {
-            let _ = rustix::io::write(&fd, &[1u8]);
-        }
-        if let Some(handle) = self.thread.take() {
-            let _ = handle.join();
-        }
-    }
-}
-
 /// Alias retained for callers of [`AppearanceWatcher::spawn`] and [`AppearanceWatcher::spawn_with`].
 pub type AppearanceWatchHandle = WatchHandle;
 
-/// Shared trait for file-backed setting watchers that block in `poll(2)` on a
-/// [`DirFileWatcher`] and emit typed snapshots when the observed state changes.
-trait SnapshotWatcher: Send + 'static {
-    type Snapshot: Clone + Send + 'static;
-
-    fn watcher_mut(&mut self) -> &mut DirFileWatcher;
-    fn capture_if_changed(&mut self) -> Option<Self::Snapshot>;
-}
-
-fn wait_change_generic<W: SnapshotWatcher>(instance: &mut W, timeout: Duration) -> Option<W::Snapshot> {
-    let deadline = Instant::now() + timeout;
-    loop {
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            return None;
-        }
-        let ts = timespec_from_duration(remaining);
-        let revents = {
-            let mut fds = [PollFd::new(instance.watcher_mut(), PollFlags::IN)];
-            match poll(&mut fds, Some(&ts)) {
-                Err(Errno::INTR) => continue,
-                Err(_) | Ok(0) => return None,
-                Ok(_) => fds[0].revents(),
-            }
-        };
-        if revents.intersects(PollFlags::ERR | PollFlags::NVAL | PollFlags::HUP) {
-            return None;
-        }
-        if !revents.contains(PollFlags::IN) {
-            continue;
-        }
-        if !instance.watcher_mut().drain_changed() {
-            continue;
-        }
-        let settle_until = Instant::now() + COALESCE_WINDOW;
-        while let Some(rem) = settle_until.checked_duration_since(Instant::now()) {
-            if rem < Duration::from_millis(1) {
-                break;
-            }
-            let ts = timespec_from_duration(rem);
-            let ready = {
-                let mut settle_fds = [PollFd::new(instance.watcher_mut(), PollFlags::IN)];
-                poll(&mut settle_fds, Some(&ts)).is_ok_and(|n| n > 0)
-            };
-            if ready {
-                let _ = instance.watcher_mut().drain_changed();
-            } else {
-                break;
-            }
-        }
-        if let Some(next) = instance.capture_if_changed() {
-            return Some(next);
-        }
-    }
-}
-
-fn spawn_watcher<W, F>(thread_name: &str, mut instance: W, on_change: F) -> Result<WatchHandle, ActionError>
+fn spawn_watcher<W, F>(thread_name: &str, instance: W, on_change: F) -> Result<WatchHandle, ActionError>
 where
     W: SnapshotWatcher,
     F: FnMut(W::Snapshot) -> bool + Send + 'static,
 {
-    let (stop_read, stop_write) = rustix::pipe::pipe_with(PipeFlags::NONBLOCK | PipeFlags::CLOEXEC)
-        .map_err(|e| ActionError::io(format!("Could not create watcher stop pipe: {e}")))?;
-    let thread = thread::Builder::new()
-        .name(thread_name.into())
-        .spawn(move || {
-            run_watch_loop(&mut instance, stop_read, on_change);
-        })
-        .map_err(|e| ActionError::io(format!("Could not spawn {thread_name} thread: {e}")))?;
-    Ok(WatchHandle {
-        stop_write: Some(stop_write),
-        thread: Some(thread),
-    })
+    instance
+        .watch_in_thread(thread_name, on_change)
+        .map_err(|e| ActionError::io(format!("Could not start {thread_name}: {e}")))
 }
 
 /// Watch the first installation and subsequent switches of the active revision.
 pub struct AppearanceWatcher {
     paths: AppearancePaths,
-    watcher: DirFileWatcher,
+    watcher: ThemeWatcher,
     last: AppearanceSnapshot,
 }
 
 impl SnapshotWatcher for AppearanceWatcher {
     type Snapshot = AppearanceSnapshot;
 
-    fn watcher_mut(&mut self) -> &mut DirFileWatcher {
+    fn watcher_mut(&mut self) -> &mut impl ChangeSource {
         &mut self.watcher
     }
 
     fn capture_if_changed(&mut self) -> Option<Self::Snapshot> {
         let next = AppearanceSnapshot::capture(&self.paths);
+        if let Ok(current) = &next.revision
+            && !self.watcher.observe(current.choice())
+        {
+            return None;
+        }
         if !next.matches_observed(&self.last) {
             self.last = next.clone();
             Some(next)
@@ -194,18 +100,12 @@ impl SnapshotWatcher for AppearanceWatcher {
 
 impl AppearanceWatcher {
     pub fn new(paths: AppearancePaths) -> Result<Self, ActionError> {
-        let watcher = DirFileWatcher::for_targets(vec![
-            Target {
-                dir: paths.config_dir().to_owned(),
-                filenames: vec![APPEARANCE_DIRECTORY.into()],
-            },
-            Target {
-                dir: paths.theme_store().appearance_directory(),
-                filenames: vec![ACTIVE_FILE_NAME.into()],
-            },
-        ])
-        .map_err(|e| ActionError::io(format!("Could not start appearance watcher: {e}")))?;
+        let mut watcher = ThemeWatcher::new(&paths.theme_store())
+            .map_err(|e| ActionError::io(format!("Could not start appearance watcher: {e}")))?;
         let last = AppearanceSnapshot::capture(&paths);
+        if let Ok(revision) = &last.revision {
+            watcher.observe(revision.choice());
+        }
         Ok(Self { paths, watcher, last })
     }
 
@@ -236,7 +136,7 @@ impl AppearanceWatcher {
 
     /// Block until an appearance change occurs or `timeout` elapses.
     pub fn wait_change(&mut self, timeout: Duration) -> Option<AppearanceSnapshot> {
-        wait_change_generic(self, timeout)
+        self.wait_for_change(timeout).ok().flatten()
     }
 }
 
@@ -265,7 +165,7 @@ pub struct InputWatcher {
 impl SnapshotWatcher for InputWatcher {
     type Snapshot = InputSnapshot;
 
-    fn watcher_mut(&mut self) -> &mut DirFileWatcher {
+    fn watcher_mut(&mut self) -> &mut impl ChangeSource {
         &mut self.watcher
     }
 
@@ -306,7 +206,7 @@ impl InputWatcher {
     }
 
     pub fn wait_change(&mut self, timeout: Duration) -> Option<InputSnapshot> {
-        wait_change_generic(self, timeout)
+        self.wait_for_change(timeout).ok().flatten()
     }
 }
 
@@ -335,7 +235,7 @@ pub struct PowerWatcher {
 impl SnapshotWatcher for PowerWatcher {
     type Snapshot = PowerSnapshot;
 
-    fn watcher_mut(&mut self) -> &mut DirFileWatcher {
+    fn watcher_mut(&mut self) -> &mut impl ChangeSource {
         &mut self.watcher
     }
 
@@ -376,72 +276,6 @@ impl PowerWatcher {
     }
 
     pub fn wait_change(&mut self, timeout: Duration) -> Option<PowerSnapshot> {
-        wait_change_generic(self, timeout)
-    }
-}
-
-fn run_watch_loop<W, F>(instance: &mut W, stop_read: OwnedFd, mut on_change: F)
-where
-    W: SnapshotWatcher,
-    F: FnMut(W::Snapshot) -> bool,
-{
-    loop {
-        let (stop_revents, watch_revents) = {
-            let mut pfds = [
-                PollFd::new(&stop_read, PollFlags::IN),
-                PollFd::new(instance.watcher_mut(), PollFlags::IN),
-            ];
-            match poll(&mut pfds, None) {
-                Err(Errno::INTR) => continue,
-                Err(_) => break,
-                Ok(_) => (pfds[0].revents(), pfds[1].revents()),
-            }
-        };
-        if stop_revents.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL) {
-            break;
-        }
-        if watch_revents.intersects(PollFlags::ERR | PollFlags::NVAL | PollFlags::HUP) {
-            break;
-        }
-        if !watch_revents.contains(PollFlags::IN) {
-            continue;
-        }
-        if !instance.watcher_mut().drain_changed() {
-            continue;
-        }
-        let settle_until = Instant::now() + COALESCE_WINDOW;
-        while let Some(rem) = settle_until.checked_duration_since(Instant::now()) {
-            if rem < Duration::from_millis(1) {
-                break;
-            }
-            let ts = timespec_from_duration(rem);
-            let settle_revents = {
-                let mut settle_pfds = [
-                    PollFd::new(&stop_read, PollFlags::IN),
-                    PollFd::new(instance.watcher_mut(), PollFlags::IN),
-                ];
-                match poll(&mut settle_pfds, Some(&ts)) {
-                    Ok(n) if n > 0 => Some((settle_pfds[0].revents(), settle_pfds[1].revents())),
-                    _ => None,
-                }
-            };
-            let Some((stop_r, watch_r)) = settle_revents else {
-                break;
-            };
-            if stop_r.intersects(PollFlags::IN | PollFlags::HUP | PollFlags::ERR | PollFlags::NVAL) {
-                return;
-            }
-            if watch_r.intersects(PollFlags::ERR | PollFlags::NVAL | PollFlags::HUP) {
-                return;
-            }
-            if watch_r.contains(PollFlags::IN) {
-                let _ = instance.watcher_mut().drain_changed();
-            }
-        }
-        if let Some(next) = instance.capture_if_changed()
-            && !on_change(next)
-        {
-            break;
-        }
+        self.wait_for_change(timeout).ok().flatten()
     }
 }
