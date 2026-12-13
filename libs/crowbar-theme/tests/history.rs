@@ -172,11 +172,10 @@ fn restoring_a_retained_choice_recovers_the_original_design_and_bundled_pixels_u
         .commit_builtin(&AppearancePreferences::default(), WallpaperEdit::Restore)
         .unwrap();
     let plan = writer.prepare_restore(1).unwrap();
-    assert_eq!(plan.builtin_wallpaper(), None);
-    assert_eq!(
-        writer.prepare_restore(2).unwrap().builtin_wallpaper(),
-        Some(AppearancePreferences::default().wallpaper)
-    );
+    let builtin = AppearancePreferences::default().wallpaper;
+    assert_eq!(plan.builtin_wallpapers(writer.current()).collect::<Vec<_>>(), [builtin]);
+    let same = writer.prepare_restore(2).unwrap();
+    assert_eq!(same.builtin_wallpapers(writer.current()).collect::<Vec<_>>(), [builtin]);
     assert_eq!(
         plan.fields(),
         [
@@ -670,4 +669,29 @@ fn invalid_history_gaps_never_hide_the_current_choice_pins_or_unknown_records() 
         assert!(first.appearance_history().is_err());
         assert_eq!(fs::read(first.active_path()).unwrap(), bad);
     }
+}
+
+#[test]
+fn restoring_a_photo_requires_the_outgoing_builtin_for_undo() {
+    let root = tempfile::tempdir().unwrap();
+    let catalog = store(&root);
+    let mut writer = catalog.lock_appearance().unwrap();
+    let photo = Origin::Personal.encode(1, 1, [7; 16], &[37; 4]).unwrap();
+    let mut prefs = AppearancePreferences::default();
+    writer.commit(&prefs, None, WallpaperEdit::Replace(&photo)).unwrap();
+    prefs.wallpaper = Wallpaper::Nightwatch;
+    writer.commit_builtin(&prefs, WallpaperEdit::Restore).unwrap();
+    let restore = writer.prepare_restore(1).unwrap();
+    let required = restore.builtin_wallpapers(writer.current()).collect::<Vec<_>>();
+    assert_eq!(required, [Wallpaper::Nightwatch]);
+    prefs.wallpaper = Wallpaper::QuietSignal;
+    writer.commit_builtin(&prefs, WallpaperEdit::Restore).unwrap();
+    let restore = writer.prepare_restore(2).unwrap();
+    let required = restore.builtin_wallpapers(writer.current()).collect::<Vec<_>>();
+    assert_eq!(required, [Wallpaper::Nightwatch, Wallpaper::QuietSignal]);
+    let undo = writer.prepare_undo(3).unwrap();
+    assert_eq!(
+        undo.builtin_wallpapers(writer.current()).collect::<Vec<_>>(),
+        [Wallpaper::Nightwatch]
+    );
 }

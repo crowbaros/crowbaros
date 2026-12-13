@@ -126,7 +126,7 @@ impl Comparison {
             Change::Pin => !entry.pinned,
             Change::Unpin => entry.pinned,
             Change::Remove => prior && !entry.pinned,
-            Change::Restore => prior && self.selected.scene.picture_available,
+            Change::Restore => prior && self.current.scene.picture_available && self.selected.scene.picture_available,
             Change::Undo => head.source == ChangeSource::Restore,
         };
         available.then_some(Reviewed {

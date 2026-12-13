@@ -101,13 +101,13 @@ impl HistoryPlan {
         &self.conflicts
     }
 
-    /// The installed image a client needs when the choice has no retained pixels.
-    pub fn builtin_wallpaper(&self) -> Option<Wallpaper> {
-        self.next
-            .artwork
-            .picture
-            .is_none()
-            .then_some(self.next.artwork.wallpaper)
+    /// Installed pictures needed to apply a choice and, for a restore, undo it.
+    pub fn builtin_wallpapers(&self, current: &SavedAppearance) -> impl Iterator<Item = Wallpaper> {
+        let installed = |choice: &SavedAppearance| choice.artwork.picture.is_none().then_some(choice.artwork.wallpaper);
+        let next = installed(&self.next);
+        let undo =
+            installed(current).filter(|&wallpaper| self.source == ChangeSource::Restore && Some(wallpaper) != next);
+        next.into_iter().chain(undo)
     }
 
     pub fn reduced_motion(&self) -> bool {

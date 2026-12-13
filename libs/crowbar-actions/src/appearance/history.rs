@@ -264,12 +264,13 @@ fn apply(
     } else if fields.is_empty() {
         HistoryStatus::Unchanged
     } else {
-        if let Some(wallpaper) = plan.builtin_wallpaper()
-            && !builtin_available(&shell_asset_path(wallpaper.asset_name()))
-        {
-            return Err(ActionError::unavailable(
-                "The saved wallpaper is missing or damaged. Repair it before restoring this appearance.",
-            ));
+        for wallpaper in plan.builtin_wallpapers(lock.current()) {
+            if !builtin_available(&shell_asset_path(wallpaper.asset_name())) {
+                return Err(ActionError::unavailable(format!(
+                    "{} is missing or damaged. Repair it before applying this change.",
+                    wallpaper.label()
+                )));
+            }
         }
         store::with_motion(&NoAnimations, plan.reduced_motion(), || lock.apply_history(plan))?;
         HistoryStatus::Applied
