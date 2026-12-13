@@ -71,7 +71,7 @@ impl AppearanceState {
         let Some(theme) = self.catalog.get(index).cloned() else {
             return false;
         };
-        if self.in_flight() {
+        if self.in_flight() || self.catalog_draft.as_ref().is_some_and(|draft| draft.theme == theme) {
             return false;
         }
         if let Some(preset) = preset(&theme) {

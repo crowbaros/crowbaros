@@ -58,9 +58,11 @@ Opening Settings and choosing **Reload saved** read the saved appearance
 and catalog in the background. You can leave the page or close the window
 as the controls load. A single worker decodes visible thumbnails at up to
 384 × 216 pixels. A missing preview leaves the name available. If a
-previewed image changes, choose the new picture before saving. An error
-keeps the draft open. **Reload saved** discards the draft after a
-successful read.
+catalog file changes after its thumbnail loads, choose the picture again
+before saving. The three built-in wallpaper choices on the presets use
+the shell's own artwork. Choosing the same theme again keeps the pending
+wallpaper. An error keeps the draft open. **Reload saved** discards the
+draft after a successful read.
 
 ## Storage & Snapshots
 

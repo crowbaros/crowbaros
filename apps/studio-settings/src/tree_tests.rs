@@ -609,6 +609,54 @@ mod tests {
     }
 
     #[gpui::test]
+    fn reactivating_the_selected_preset_keeps_its_pending_wallpaper_on_save_and_reload(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let store = paths.theme_store();
+        let before = store.display_appearance().unwrap();
+        let folder = dir.path().join("themes/nullkeel-light/backgrounds");
+        fs::create_dir_all(&folder).unwrap();
+        let pixels = [31, 67, 103, 255];
+        image::RgbaImage::from_pixel(2, 2, image::Rgba(pixels))
+            .save(folder.join("hoarfrost.png"))
+            .unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("right down home");
+        focused_radio(cx, "Wallpaper: hoarfrost.png");
+        cx.simulate_keystrokes("up");
+        focused_radio(cx, "Theme: Nullkeel Light");
+        keypress(cx, "space");
+        let tree = assert_window_tree(cx);
+        assert_eq!(
+            tree.find(Role::RadioButton, "Wallpaper: hoarfrost.png")
+                .unwrap()
+                .toggled,
+            Some(Toggled::True)
+        );
+        assert_eq!(store.display_appearance().unwrap(), before);
+        cx.simulate_keystrokes("ctrl-s");
+        cx.run_until_parked();
+        let saved = store.display_appearance().unwrap();
+        assert_eq!(saved.revision(), before.revision() + 1);
+        assert_eq!(saved.theme_id(), "nullkeel-light");
+        assert_eq!(saved.identity(&store).selected_background(), Some("hoarfrost.png"));
+        let bytes = saved.wallpaper_bytes(&store).unwrap().unwrap();
+        assert_eq!(crowbar_theme::wallpaper::decode(&bytes).unwrap().1, pixels.repeat(4));
+        cx.update(|_, cx| {
+            view.update(cx, |settings, cx| assert!(settings.pages.appearance.refresh(cx)));
+        });
+        cx.run_until_parked();
+        let tree = assert_window_tree(cx);
+        for name in ["Theme: Nullkeel Light", "Wallpaper: hoarfrost.png"] {
+            assert_eq!(tree.find(Role::RadioButton, name).unwrap().toggled, Some(Toggled::True));
+        }
+        assert_eq!(store.display_appearance().unwrap(), saved);
+    }
+
+    #[gpui::test]
     fn changing_designs_reveals_the_selected_picture_after_browsing_other_wallpapers(cx: &mut TestAppContext) {
         use crowbar_actions::appearance::{self, AppearanceSetArgs};
         let dir = tempfile::tempdir().unwrap();
