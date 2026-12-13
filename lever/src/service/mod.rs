@@ -447,7 +447,10 @@ impl Service {
             })
             || self.catalog.has_active_work_for(key)
             || self.discovery.has_active_work_for(key)
-            || self.harnesses.harness(key).is_some_and(Harness::probing_models)
+            || self
+                .harnesses
+                .harness(key)
+                .is_some_and(|h| h.probing_models() || h.has_pending_events())
     }
 
     /// Starts the idle clock of each harness nothing needs, and stops it for
@@ -552,6 +555,17 @@ impl Service {
     /// What writes a thread's record.
     fn record(&mut self) -> Recorder<'_> {
         Recorder::new(&self.store, &mut self.journal, &mut self.turns)
+    }
+
+    fn finish_tasks(&mut self, log: &mut Log) -> Vec<wire::Broadcast> {
+        Recorder::new(&self.store, &mut self.journal, &mut self.turns).finish_tasks(
+            |thread| {
+                self.harnesses
+                    .harness(&HarnessKey::Thread(thread.to_owned()))
+                    .is_some_and(Harness::has_pending_events)
+            },
+            log,
+        )
     }
 
     /// Configures per-thread control group management (called by `crowbar-lever`

@@ -168,7 +168,7 @@ impl Service {
         }
         effects.extend(self.kill_harnesses_overdue_to_change_mode(log));
         self.reap_stale_and_idle_harnesses(log);
-        effects.broadcasts.extend(self.record().finish_tasks(log));
+        effects.broadcasts.extend(self.finish_tasks(log));
         effects.broadcasts.extend(self.drain_queues(log));
         // Run later-waits after ended turns and drain_queues so queued user messages take precedence.
         effects.broadcasts.extend(self.run_later_waits(log));

@@ -455,10 +455,13 @@ impl<'a> Recorder<'a> {
         self.journal.flush(self.store);
     }
 
-    pub(super) fn finish_tasks(&mut self, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn finish_tasks(&mut self, buffered: impl Fn(&str) -> bool, log: &mut Log) -> Vec<Broadcast> {
         let mut events = Vec::new();
         for (thread, turn) in self.journal.take_task_endings() {
-            if self.turns.has_live_session_work(&thread) || self.journal.task_waits_for_writes(&thread) {
+            if self.turns.has_live_session_work(&thread)
+                || self.journal.task_waits_for_writes(&thread)
+                || buffered(&thread)
+            {
                 self.journal.keep_task_ending(thread, turn, false);
                 continue;
             }

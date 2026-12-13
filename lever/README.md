@@ -1614,6 +1614,17 @@ in the child's turn. Reading that thread's tasks gives the link back in
 `parent`, with the parent `thread`, `turn`, `group` and `task`. Ordinary
 threads have no `parent`. There is no command to give a task yet.
 
+A task takes its outcome from the assigned child turn. Lever waits for
+the child's requests, native subagents and any turn the harness began
+while they worked. It saves their endings and the outcome before telling
+the parent. If a write fails, Lever retries it. A new message waits in
+the child's queue until the outcome is saved. A later turn cannot replace it.
+
+When Lever starts, it recovers a saved ending for an unfinished task.
+If the assigned turn has no ending, its child is gone or related work
+was still in progress, the task is `interrupted`. Lever holds any unsent
+automatic return. It sends no prompt during recovery.
+
 A child's `list` entry and `resumed` reply carry the same `parent` link.
 A list watch carries only thread metadata. It never subscribes to the
 child's messages. On the parent, each turn in `resumed` and `turns` carries
