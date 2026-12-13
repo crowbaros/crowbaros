@@ -1102,6 +1102,26 @@ mod tests {
     }
 
     #[test]
+    fn a_review_return_contributes_its_heading_and_answer_to_the_title_and_copy() {
+        let mut review = turn(
+            2,
+            "Review results for turn 1.\nPrivate reviewer evidence",
+            "The two reports agree.",
+        );
+        review.origin = Some(crowbar_protocol::lever::TurnOrigin::TaskResult);
+        let person = turn(1, "Check the code.", "I will ask.");
+        let rec = record("Check", vec![person, review]);
+        for rendered in [thread_markdown(&rec), title_prompt(&rec, true)] {
+            assert!(rendered.contains("Check the code."), "{rendered}");
+            assert!(rendered.contains("Review results for turn 1"), "{rendered}");
+            assert!(rendered.contains("The two reports agree."), "{rendered}");
+            assert!(!rendered.contains("Private reviewer evidence"), "{rendered}");
+        }
+        assert_eq!(thread_markdown(&rec).matches("**You**").count(), 1);
+        assert_eq!(title_prompt(&rec, true).matches("The person:").count(), 1);
+    }
+
+    #[test]
     fn a_thread_copies_as_its_title_and_each_message_with_its_answer() {
         let rec = record(
             "Tidy the notes",

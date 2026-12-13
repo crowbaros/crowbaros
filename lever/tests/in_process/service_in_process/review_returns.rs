@@ -357,6 +357,77 @@ fn a_parent_stop_suppresses_an_unclaimed_return_even_on_an_earlier_turn() {
 }
 
 #[test]
+fn stopping_the_current_turn_suppresses_older_returns_after_the_next_send() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    working_parent(&mut svc, &handle, &mut log);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert_eq!(task_delivery(&db), "ready");
+    let stopped = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({"op":"stop","thread":"parent","turn":2}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    let sent = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","thread":"parent","text":"Start a different topic"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(sent["turn"], 3, "{sent}");
+    finish_turn(&mut svc, &handle, &mut log, "parent", 3);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    assert_eq!(task_delivery(&db), "suppressed");
+    assert_eq!(saved_returns(&db), 0);
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
+fn a_delayed_stop_of_an_older_turn_preserves_a_newer_return() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, db, child) = collecting(&dir);
+    working_parent(&mut svc, &handle, &mut log);
+    db.execute_batch("UPDATE task_groups SET parent_turn=2").unwrap();
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    let stopped = svc
+        .handle_request(
+            1,
+            false,
+            false,
+            &json!({"op":"stop","thread":"parent","turn":1}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(stopped["reply"], "ok", "{stopped}");
+    assert_eq!(task_delivery(&db), "ready");
+    finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+    let reviews = returns(&mut svc, &mut log);
+    assert_eq!(reviews.len(), 1);
+    assert!(
+        reviews[0]["text"]
+            .as_str()
+            .unwrap()
+            .starts_with("Review results for turn 2.")
+    );
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn a_ready_return_never_follows_the_parent_to_another_folder_or_harness() {
     for change in ["cwd='/var'", "harness_instance='other'", "mode='ask-first'"] {
         let dir = TempDir::new();
