@@ -767,12 +767,17 @@ impl Service {
                 Ok(assignment) => assignment,
                 Err(err) => return error_outcome(ErrorCode::StorageError, &err),
             };
-            if let Some((parent, _)) = &assignment {
+            if let Some((parent, task)) = &assignment {
                 if client.caller == SendCaller::Thread {
                     return error_outcome(
                         ErrorCode::Unauthorized,
                         "Only the person can send a reviewer a message.",
                     );
+                }
+                if let Some(instance) = self.instance_config(&task.instance)
+                    && let Err(message) = crate::factory::check_review_program(instance)
+                {
+                    return error_outcome(ErrorCode::Refused, message);
                 }
                 match self.recorded().review_count(parent, Some(thread)) {
                     Ok(n) if n >= MAX_ACTIVE_REVIEWS => {
@@ -2119,7 +2124,7 @@ impl Service {
         let mut launches = Vec::new();
         let mode = REVIEW_ACCESS.id();
         for (choice, plan) in request.assignments.iter().zip(&plans) {
-            let ReviewPlan::Launch { child, name } = plan else {
+            let ReviewPlan::Launch { child, name, .. } = plan else {
                 continue;
             };
             let mut message = match SendRequest::to_thread(child, &choice.brief) {

@@ -1,5 +1,6 @@
 mod antigravity;
 mod groups;
+mod opencode;
 
 use crate::common::{RunningLever, TempDir, handshake, my_uid, read_until, resume, text_of, turn_events, write_frame};
 use serde_json::{Value, json};
@@ -881,7 +882,7 @@ pub(super) fn review_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
     review_parent_with_instances(dir, Vec::new())
 }
 
-fn review_parent_with_instances(dir: &Path, instances: Vec<Value>) -> (RunningLever, UnixStream, String) {
+pub(super) fn review_parent_with_instances(dir: &Path, instances: Vec<Value>) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("full"), "").unwrap();
     std::fs::write(dir.join("workspace"), "example").unwrap();
     let lever = start_with_instances(dir, instances);
@@ -1729,4 +1730,18 @@ fn a_surface_can_follow_the_parent_beside_a_review_and_only_answer_the_asking_ch
         "archived"
     );
     assert!(call(&mut surface, context)["parent"].is_null());
+}
+
+#[test]
+fn deleting_a_codex_review_leaves_opencode_files_alone() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let receipt = call(&mut peer, review(&parent, "remove", "Review this"));
+    assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
+    let child = receipt["child"].as_str().unwrap();
+    let other = dir.0.join("state/review-homes").join(child);
+    std::fs::create_dir_all(&other).unwrap();
+    let reply = call(&mut peer, json!({"op":"delete","thread":child}));
+    assert_eq!(reply["reply"], "deleted", "{reply}");
+    assert!(other.exists());
 }

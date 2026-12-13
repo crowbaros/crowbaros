@@ -1765,6 +1765,26 @@ fails, Lever withholds the message. Pressing Stop during this final
 check also withholds the message. The idle process can remain until
 normal cleanup.
 
+OpenCode reviews need version 2.4.5, the usual `acp` argument alone and
+free hosted Models turned on. The [Base package](../base/config.json)
+ships 2.4.1, so select a 2.4.5 installation in Lever Settings for reviews.
+Choose an offered `opencode/` Model ending in `-free` and an explicit
+effort. No sign-in is needed. The hosted Model receives the brief and
+anything OpenCode reads, including sensitive files in the project.
+
+Each child has its own OpenCode home under `review-homes` in Lever's
+state directory. Lever resolves the program using the same search path as
+the version check. If the keyring sets `PATH`, use an absolute program
+path. The review omits project configuration and the instance
+environment, including proxy and certificate variables.
+Lever verifies the folder, the absence of tool servers and the session
+permissions that allow only `read`. It checks the selected
+Model, effort and agent on resume. Follow-ups queue and repeat every
+check. OpenCode enforces these tool limits within the person's account.
+If the first check ends before Lever saves the session, start a new review.
+Deleting the child removes its private home, including the session and
+CLI logs, even after a restart. Lever warns if it cannot remove the files.
+
 If Codex cannot verify the requested access or needs more
 than one page to list its tool servers, Lever withholds the message.
 The child keeps its folder, harness, Model, effort
@@ -1886,7 +1906,8 @@ move cannot transfer another instance's confirmation. For a harness
 with named modes alone, only Full access passes this comparison.
 An `available` entry offers only Models and efforts the adapter can check
 for a review. See the checks for
-[Codex](../docs/development/lever-codex-review-2026-12-13.md) and
+[Codex](../docs/development/lever-codex-review-2026-12-13.md),
+[OpenCode](../docs/development/lever-opencode-review-2026-12-13.md) and
 [Claude Code](../docs/development/lever-claude-review-2026-12-13.md).
 [Antigravity](../docs/development/lever-antigravity-review-2026-12-13.md)
 cannot confirm the folder and worker restrictions before the first

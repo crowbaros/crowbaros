@@ -55,13 +55,6 @@ impl<'a> Recorded<'a> {
         self.turns.known_children(thread, turn)
     }
 
-    pub(super) fn is_active_child(&self, thread: &str) -> Result<bool, String> {
-        Ok(self
-            .store
-            .task_for_child(thread)?
-            .is_some_and(|(_, t)| t.state.is_active()))
-    }
-
     pub(super) fn stop_pending(&self, thread: Option<&str>) -> bool {
         self.journal.stop_pending(thread)
     }
@@ -83,6 +76,15 @@ impl<'a> Recorded<'a> {
     }
 
     pub(super) fn attachments_dir(&self, thread: &str) -> Option<std::path::PathBuf> {
+        self.thread_dir("attachments", thread)
+    }
+
+    pub(super) fn review_home(&self, thread: &str) -> Option<std::path::PathBuf> {
+        let path = self.thread_dir("review-homes", thread)?;
+        std::path::absolute(path).ok()
+    }
+
+    fn thread_dir(&self, folder: &str, thread: &str) -> Option<std::path::PathBuf> {
         let valid = !thread.is_empty()
             && thread.len() <= 128
             && !thread.starts_with('.')
@@ -95,7 +97,7 @@ impl<'a> Recorded<'a> {
         self.store
             .path()
             .parent()
-            .map(|parent| parent.join("attachments").join(thread))
+            .map(|parent| parent.join(folder).join(thread))
     }
 
     /// How long until Lever tries again to save an end the store did not

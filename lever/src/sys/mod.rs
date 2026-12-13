@@ -38,8 +38,8 @@ pub use process::{
 pub use signals::{SignalPipe, signal_name};
 #[cfg(test)]
 pub(crate) use spawn::spawn_harness;
-pub(crate) use spawn::spawn_harness_command;
 pub use spawn::{
     BoundedOutput, SpawnHarnessError, TIMED_OUT, WorkerChild, bounded_output, harness_command, spawn_harness_in_cgroup,
     spawn_harness_in_cgroup_cwd,
 };
+pub(crate) use spawn::{bounded_output_until, spawn_harness_command};

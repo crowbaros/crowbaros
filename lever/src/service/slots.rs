@@ -19,6 +19,7 @@ const MAX_PROBE_IDLE_TIMEOUT: Duration = Duration::from_secs(30);
 
 struct ManagedHarness {
     review: Option<ReviewSession>,
+    review_store: Option<String>,
     instance_id: String,
     harness: Box<dyn Harness>,
     generation: u64,
@@ -134,7 +135,7 @@ impl HarnessSlots {
     /// What a slot's harness says of itself: whether it can take a message
     /// into a turn under way, and who is signed in to it.
     pub(super) fn steering_and_sign_in(&self, key: &HarnessKey) -> Option<(bool, Option<String>)> {
-        let slot = self.slots.get(key)?;
+        let slot = self.slots.get(key).filter(|s| s.review.is_none())?;
         let steering = slot.harness.capabilities().supports_steering;
         let who = slot.harness.signed_in_as().map(str::to_string);
         Some((steering, who))
@@ -159,7 +160,7 @@ impl HarnessSlots {
     fn any_supports_modes_for(&self, instance_id: &str) -> bool {
         self.slots
             .values()
-            .any(|s| s.instance_id == instance_id && s.harness.capabilities().supports_modes)
+            .any(|s| s.instance_id == instance_id && s.review.is_none() && s.harness.capabilities().supports_modes)
     }
 
     /// Whether `session_id` is currently owned or being loaded by any running
@@ -215,6 +216,7 @@ impl HarnessSlots {
             .or_else(|| {
                 self.slots.iter().find(|(_, s)| {
                     s.instance_id == instance_id
+                        && s.review.is_none()
                         && !s.env_stale
                         && s.harness.capabilities().supports_list_sessions
                         && !s.live_list_unanswered
@@ -461,6 +463,11 @@ impl Service {
         Some((&slot.instance_id, slot.review.as_ref()?, slot.env_stale))
     }
 
+    pub(super) fn session_store_key(&self, key: &HarnessKey) -> Option<&str> {
+        let slot = self.harnesses.slots.get(key)?;
+        slot.harness.session_continuation_key().or(slot.review_store.as_deref())
+    }
+
     pub(super) fn thread_harness(&self, thread_id: &str) -> Option<&dyn Harness> {
         self.harnesses.harness(&HarnessKey::Thread(thread_id.to_string()))
     }
@@ -697,6 +704,40 @@ impl Service {
             .map(|tid| self.recorded().review_session(tid, instance_id))
             .transpose()?
             .flatten();
+        let thread_id = key.thread_id().map(str::to_string);
+        let session_continuation_key = thread_id
+            .as_deref()
+            .map(|tid| self.recorded().meta(tid))
+            .transpose()?
+            .flatten()
+            .filter(|meta| self.resolve_session_instance(meta).as_deref() == Some(instance_id))
+            .and_then(|meta| meta.session_continuation_key);
+        let review_store = if review.is_some() {
+            let current = self
+                .continuation_key_for_instance(instance_id)
+                .ok_or("This review harness is no longer configured.")?;
+            let private = session_continuation_key
+                .as_deref()
+                .is_some_and(crate::factory::private_review_store);
+            if private != crate::factory::private_review_store(&current) {
+                return Err("The configured harness no longer matches the review store. Restore the original harness to continue.".into());
+            }
+            Some(session_continuation_key.clone().unwrap_or(current))
+        } else {
+            None
+        };
+        let pre_resolved = if review_store
+            .as_deref()
+            .is_some_and(crate::factory::private_review_store)
+        {
+            let instance = self
+                .instance_config(instance_id)
+                .ok_or("This review harness is no longer configured.")?;
+            crate::factory::check_review_program(instance)?;
+            Some(crate::settings::to_harness_config(instance))
+        } else {
+            pre_resolved
+        };
         let wayland_display = if let Some(tid) = key.thread_id() {
             let display = if self.harnesses.gather_departing_of(&key) {
                 Poll::Pending
@@ -731,14 +772,6 @@ impl Service {
         }
         let free_hosted_models = self.free_hosted_models_for(instance_id);
         self.refresh_actions();
-        let thread_id = key.thread_id().map(str::to_string);
-        let session_continuation_key = thread_id
-            .as_deref()
-            .map(|tid| self.recorded().meta(tid))
-            .transpose()?
-            .flatten()
-            .filter(|meta| self.resolve_session_instance(meta).as_deref() == Some(instance_id))
-            .and_then(|meta| meta.session_continuation_key);
         let cgroup_dir = thread_id
             .as_deref()
             .and_then(|tid| self.cgroups.prepare_thread_group(tid, log));
@@ -748,7 +781,12 @@ impl Service {
             None
         };
 
+        let review_home = review
+            .as_ref()
+            .and(thread_id.as_deref())
+            .and_then(|id| self.recorded().review_home(id));
         let spawn_opts = HarnessLaunchOptions {
+            review_home: review_home.clone(),
             review: review.clone(),
             session_continuation_key: session_continuation_key.clone(),
             free_hosted_models,
@@ -767,6 +805,7 @@ impl Service {
                 match self.harness_factory.spawn(
                     &cfg,
                     HarnessLaunchOptions {
+                        review_home,
                         review: review.clone(),
                         session_continuation_key,
                         free_hosted_models,
@@ -811,6 +850,7 @@ impl Service {
             key,
             ManagedHarness {
                 review,
+                review_store,
                 instance_id: instance_id.to_string(),
                 harness,
                 generation,

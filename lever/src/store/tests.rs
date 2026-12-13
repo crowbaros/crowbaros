@@ -3007,6 +3007,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
             .collect(),
     };
     let launch = |name: &str| ReviewPlan::Launch {
+        continuation_key: None,
         child: name.into(),
         name: name.into(),
     };

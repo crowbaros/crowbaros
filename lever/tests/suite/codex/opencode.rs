@@ -1,0 +1,357 @@
+use super::*;
+use crate::common::{alive, wait_until};
+use std::fs;
+use std::os::unix::fs::PermissionsExt;
+
+const MODEL: &str = "opencode/example-free";
+
+fn setup(dir: &Path) -> (RunningLever, UnixStream, String) {
+    let program = dir.join("fixture-opencode");
+    fs::write(&program, include_str!("opencode_stub.py")).unwrap();
+    fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+    let instance = json!({"id":"work","kind":"opencode","name":"OpenCode","enabled":true,
+        "free_hosted_models":true,"program":"fixture-opencode","config_dir":dir.join("normal"),"env":{"EXTRA":"ordinary","PATH":dir}});
+    let (lever, mut peer, parent) = review_parent_with_instances(dir, vec![instance]);
+    let catalog = call(&mut peer, json!({"op":"models","instance":"work","cwd":"/tmp"}));
+    assert_eq!(catalog["models"][0]["id"], MODEL, "{catalog}");
+    for model in [MODEL, "opencode/paid", "other/example-free"] {
+        let choices = call(
+            &mut peer,
+            json!({"op":"efforts","instance":"work","model":model,"cwd":"/tmp"}),
+        );
+        assert_eq!(choices["reply"], "efforts", "{choices}");
+    }
+    wait_until("OpenCode version", || {
+        call(&mut peer, json!({"op":"instances"}))["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == "work" && i["version"] == "2.4.5")
+    });
+    let targets = call(
+        &mut peer,
+        json!({"op":"review-targets","thread":parent,"instance":"work"}),
+    );
+    assert_eq!(targets["parent_mode"], "unrestricted", "{targets}");
+    assert_eq!(targets["targets"][0]["status"], "available", "{targets}");
+    assert_eq!(
+        targets["targets"][0]["models"],
+        json!([{"id":MODEL,"efforts":["high"]}])
+    );
+    (lever, peer, parent)
+}
+
+fn request(parent: &str, key: &str) -> Value {
+    json!({"op":"review","thread":parent,"turn":1,"key":key,"instance":"work","model":MODEL,"effort":"high","brief":"Review fixture"})
+}
+
+fn calls(dir: &Path) -> String {
+    fs::read_to_string(dir.join("calls")).unwrap_or_default()
+}
+
+fn launch(peer: &mut UnixStream, parent: &str, key: &str) -> Value {
+    let receipt = call(peer, request(parent, key));
+    assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+    receipt
+}
+
+#[test]
+fn opencode_review_checks_the_saved_policy_again_and_denies_access_requests() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = setup(&dir.0);
+    for (key, value) in [("model", "opencode/paid"), ("effort", "default")] {
+        let mut invalid = request(&parent, key);
+        invalid[key] = json!(value);
+        assert_eq!(call(&mut peer, invalid)["code"], "refused");
+    }
+    assert!(calls(&dir.0).is_empty());
+    let receipt = launch(&mut peer, &parent, "review");
+    let task = review_ended(&mut peer, &receipt);
+    assert_eq!(task["state"], "done", "{task} {}", calls(&dir.0));
+    let child = receipt["child"].as_str().unwrap();
+    let record = resume(&mut peer, child);
+    assert_eq!(record["mode"], "read-only+never");
+    assert_eq!(record["turns"][0]["requests"], json!([]));
+    assert_eq!(record["turns"][0]["answer"], "Reviewed");
+    for (turn, case) in [(2, "ok"), (3, "permission"), (4, "missing"), (5, "session")] {
+        fs::write(dir.0.join("case"), case).unwrap();
+        let sent = call(
+            &mut peer,
+            json!({"op":"send","thread":child,"text":format!("/review Follow up {turn}")}),
+        );
+        assert_eq!(sent["reply"], "sent", "{sent}");
+        let events = turn_events(&mut peer, child, turn);
+        assert_eq!(
+            events.last().unwrap()["event"],
+            if turn == 2 { "done" } else { "failed" },
+            "{events:?}"
+        );
+    }
+    let log = calls(&dir.0);
+    for (item, count) in [
+        ("/api/config", 5),
+        ("/api/mcp", 5),
+        ("session.create", 1),
+        ("session.get", 4),
+        ("denied", 2),
+        ("Review fixture", 1),
+        ("Follow up 2", 1),
+        ("Follow up 3", 0),
+        ("Follow up 4", 0),
+        ("Follow up 5", 0),
+        ("Private parent", 0),
+    ] {
+        assert_eq!(log.matches(item).count(), count, "{item} {log}");
+    }
+}
+
+#[test]
+fn opencode_review_withholds_the_brief_when_any_check_fails() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = setup(&dir.0);
+    for case in [
+        "version",
+        "project",
+        "server",
+        "permission",
+        "folder",
+        "model",
+        "effort",
+        "plan",
+        "catalog",
+        "low",
+    ] {
+        fs::write(dir.0.join("case"), case).unwrap();
+        let receipt = launch(&mut peer, &parent, case);
+        let task = review_ended(&mut peer, &receipt);
+        assert_eq!(task["state"], "failed", "{case} {task}");
+        assert!(!calls(&dir.0).contains("Review fixture"), "{case}");
+    }
+}
+
+#[test]
+fn opencode_review_rechecks_delegation_after_opening_the_session() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    fs::write(dir.0.join("case"), "hold").unwrap();
+    let receipt = launch(&mut peer, &parent, "policy");
+    wait_until("session check", || dir.0.join("checking").exists());
+    let changed = call(
+        &mut peer,
+        json!({"op":"set-delegation","expected":{},"delegation":{"disabled":["work"]}}),
+    );
+    assert_eq!(changed["reply"], "ok", "{changed}");
+    fs::write(dir.0.join("release"), "").unwrap();
+    assert_eq!(review_ended(&mut watcher, &receipt)["state"], "failed");
+    assert!(!calls(&dir.0).contains("Review fixture"));
+}
+
+#[test]
+fn opencode_review_stops_the_check_and_the_active_prompt() {
+    for case in ["hold", "wait"] {
+        let dir = TempDir::new();
+        let (lever, mut peer, parent) = setup(&dir.0);
+        let mut watcher = handshake(&lever.person);
+        resume(&mut watcher, &parent);
+        fs::write(dir.0.join("case"), case).unwrap();
+        let receipt = launch(&mut peer, &parent, case);
+        let checking = dir.0.join("checking");
+        wait_until("OpenCode review", || {
+            if case == "hold" {
+                checking.exists()
+            } else {
+                calls(&dir.0).contains("denied")
+            }
+        });
+        if case == "wait" {
+            let reply = call(&mut peer, json!({"op":"send","thread":receipt["child"],"text":"Later"}));
+            assert_eq!(reply["reply"], "queued", "{reply}");
+        }
+        let stop = call(&mut peer, json!({"op":"stop","thread":receipt["child"]}));
+        assert_eq!(stop["reply"], "ok", "{stop}");
+        assert_eq!(review_ended(&mut watcher, &receipt)["state"], "stopped");
+        if case == "hold" {
+            let reply = call(&mut peer, json!({"op":"delete","thread":receipt["child"]}));
+            assert_eq!(reply["reply"], "deleted", "{reply}");
+            assert!(reply["warning"].is_null(), "{reply}");
+            assert!(!alive(fs::read_to_string(&checking).unwrap().parse().unwrap()));
+            assert!(
+                !dir.0
+                    .join("state/review-homes")
+                    .join(receipt["child"].as_str().unwrap())
+                    .exists()
+            );
+            let pid = fs::read_to_string(dir.0.join("pid")).unwrap().parse().unwrap();
+            wait_until("review process exit", || !alive(pid));
+            assert!(!calls(&dir.0).contains("Review fixture"));
+        } else {
+            assert!(calls(&dir.0).contains("stop"));
+            assert!(!calls(&dir.0).contains("Later"));
+        }
+    }
+}
+
+#[test]
+fn opencode_review_ends_on_a_helper_or_edit() {
+    for case in ["helper", "edit", "orphan", "nested", "masked", "masked-update"] {
+        let dir = TempDir::new();
+        let (_lever, mut peer, parent) = setup(&dir.0);
+        fs::write(dir.0.join("case"), case).unwrap();
+        let receipt = launch(&mut peer, &parent, "helper");
+        assert_eq!(review_ended(&mut peer, &receipt)["state"], "failed", "{case}");
+        let pid = fs::read_to_string(dir.0.join("pid")).unwrap().parse().unwrap();
+        wait_until("review exit", || !alive(pid));
+    }
+}
+
+#[test]
+fn opencode_review_deletes_the_private_session_after_restart() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = setup(&dir.0);
+    let receipt = launch(&mut peer, &parent, "delete");
+    assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
+    lever.kill_and_wait();
+    let lever = RunningLever::start_raw(
+        &dir.0,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), dir.0.join("settings.json").display().to_string()],
+        &[("XDG_DATA_HOME", dir.0.join("other-data").to_str().unwrap())],
+    );
+    let mut peer = handshake(&lever.person);
+    let child = receipt["child"].as_str().unwrap();
+    let home = dir.0.join("state/review-homes").join(child);
+    assert!(home.join("saved").exists());
+    let other = home.with_file_name("other");
+    fs::create_dir(&other).unwrap();
+    std::os::unix::fs::symlink(&other, home.join("link")).unwrap();
+    let reply = call(&mut peer, json!({"op":"delete","thread":child}));
+    assert_eq!(reply["reply"], "deleted", "{reply}");
+    assert!(reply["warning"].is_null(), "{reply}");
+    assert!(!home.exists());
+    assert!(other.exists());
+    assert!(!calls(&dir.0).contains("delete session"));
+}
+
+#[test]
+fn opencode_review_cleanup_refuses_a_redirected_home() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = setup(&dir.0);
+    fs::write(dir.0.join("case"), "permission").unwrap();
+    let receipt = launch(&mut peer, &parent, "redirect");
+    assert_eq!(review_ended(&mut peer, &receipt)["state"], "failed");
+    let child = receipt["child"].as_str().unwrap();
+    let homes = dir.0.join("state/review-homes");
+    let other = dir.0.join("elsewhere");
+    fs::rename(&homes, &other).unwrap();
+    std::os::unix::fs::symlink(&other, &homes).unwrap();
+    let reply = call(&mut peer, json!({"op":"delete","thread":child}));
+    assert_eq!(reply["reply"], "deleted", "{reply}");
+    assert!(reply["warning"].is_string(), "{reply}");
+    assert!(other.join(child).join("saved").exists());
+}
+
+fn restart_with_settings(dir: &Path, change: impl FnOnce(&mut Vec<Value>)) -> RunningLever {
+    let path = dir.join("settings.json");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    change(settings["instances"].as_array_mut().unwrap());
+    fs::write(&path, settings.to_string()).unwrap();
+    RunningLever::start_raw(
+        dir,
+        my_uid(),
+        my_uid(),
+        &["--settings".into(), path.display().to_string()],
+        &[("PATH", &format!("{}:/usr/bin:/bin", dir.display()))],
+    )
+}
+
+#[test]
+fn opencode_review_followup_refuses_a_new_keyring_search_path_before_launch() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = setup(&dir.0);
+    let receipt = launch(&mut peer, &parent, "first");
+    assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
+    lever.kill_and_wait();
+    fs::remove_file(dir.0.join("pid")).unwrap();
+    let lever = restart_with_settings(&dir.0, |instances| {
+        let work = instances.iter_mut().find(|i| i["id"] == "work").unwrap();
+        work["env"].as_object_mut().unwrap().remove("PATH");
+        work["sensitive_env"] = json!(["PATH"]);
+    });
+    let mut peer = handshake(&lever.person);
+    let reply = call(
+        &mut peer,
+        json!({"op":"send","thread":receipt["child"],"text":"Withheld"}),
+    );
+    assert_eq!(reply["code"], "refused", "{reply}");
+    assert!(reply["message"].as_str().unwrap().contains("absolute"), "{reply}");
+    assert!(!dir.0.join("pid").exists());
+    assert!(!calls(&dir.0).contains("Withheld"));
+}
+
+#[test]
+fn opencode_review_deletes_unverified_files_after_the_instance_is_removed() {
+    let dir = TempDir::new();
+    let (mut lever, mut peer, parent) = setup(&dir.0);
+    fs::write(dir.0.join("case"), "permission").unwrap();
+    let receipt = launch(&mut peer, &parent, "failed");
+    assert_eq!(review_ended(&mut peer, &receipt)["state"], "failed");
+    let child = receipt["child"].as_str().unwrap();
+    let home = dir.0.join("state/review-homes").join(child);
+    assert!(home.join("saved").exists());
+    lever.kill_and_wait();
+    let lever = restart_with_settings(&dir.0, |instances| instances.retain(|i| i["id"] != "work"));
+    let mut peer = handshake(&lever.person);
+    let reply = call(&mut peer, json!({"op":"delete","thread":child}));
+    assert_eq!(reply["reply"], "deleted", "{reply}");
+    assert!(reply["warning"].is_null(), "{reply}");
+    assert!(!home.exists());
+}
+
+#[test]
+fn opencode_review_keeps_its_private_store_if_the_instance_changes_during_verification() {
+    let dir = TempDir::new();
+    let (lever, mut peer, parent) = setup(&dir.0);
+    let mut watcher = handshake(&lever.person);
+    resume(&mut watcher, &parent);
+    fs::write(dir.0.join("case"), "hold").unwrap();
+    let receipt = launch(&mut peer, &parent, "replace");
+    wait_until("session check", || dir.0.join("checking").exists());
+    let path = dir.0.join("settings.json");
+    let mut settings: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    let instances = settings["instances"].as_array_mut().unwrap();
+    *instances.iter_mut().find(|i| i["id"] == "work").unwrap() =
+        codex_instance("work", "Replacement", &dir.0.join("other"));
+    fs::write(&path, settings.to_string()).unwrap();
+    wait_until("instance replaced", || {
+        call(&mut peer, json!({"op":"instances"}))["instances"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|i| i["id"] == "work" && i["name"] == "Replacement")
+    });
+    fs::write(dir.0.join("release"), "").unwrap();
+    assert_eq!(review_ended(&mut watcher, &receipt)["state"], "failed");
+    assert!(!calls(&dir.0).contains("Review fixture"));
+    let child = receipt["child"].as_str().unwrap();
+    let home = dir.0.join("state/review-homes").join(child);
+    assert!(home.join("saved").exists());
+    let sent = call(
+        &mut peer,
+        json!({"op":"send","thread":child,"text":"Withheld follow-up"}),
+    );
+    assert_eq!(sent["reply"], "sent", "{sent}");
+    let events = turn_events(&mut peer, child, 2);
+    let failure = events.last().unwrap();
+    assert_eq!(failure["event"], "failed", "{failure}");
+    assert!(
+        failure["message"].as_str().unwrap().contains("review store"),
+        "{failure}"
+    );
+    let reply = call(&mut peer, json!({"op":"delete","thread":child}));
+    assert_eq!(reply["reply"], "deleted", "{reply}");
+    assert!(!home.exists(), "{reply}");
+    assert!(reply["warning"].is_null(), "{reply}");
+}

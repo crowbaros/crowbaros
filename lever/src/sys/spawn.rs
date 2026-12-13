@@ -289,7 +289,26 @@ pub struct BoundedOutput {
 /// Runs `cmd` as a worker's child with no stdin, reading its stdout until it
 /// closes. The child is ended when `timeout` passes or it prints more than
 /// `max_stdout` bytes, and the run is then an error.
-pub fn bounded_output(mut cmd: Command, timeout: Duration, max_stdout: usize) -> Result<BoundedOutput, String> {
+pub fn bounded_output(cmd: Command, timeout: Duration, max_stdout: usize) -> Result<BoundedOutput, String> {
+    bounded_output_until(cmd, timeout, max_stdout, None)
+}
+
+pub(crate) fn bounded_output_until(
+    mut cmd: Command,
+    timeout: Duration,
+    max_stdout: usize,
+    cancel: Option<std::os::fd::BorrowedFd<'_>>,
+) -> Result<BoundedOutput, String> {
+    let mut cancellation = libc::pollfd {
+        fd: cancel.map_or(-1, |fd| fd.as_raw_fd()),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    if cancel.is_some()
+        && poll(std::slice::from_mut(&mut cancellation), 0).map_err(|e| format!("poll failed: {e}"))? != 0
+    {
+        return Err("cancelled".into());
+    }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = WorkerChild::spawn(cmd).map_err(|e| format!("could not start: {e}"))?;
     let mut stdout = child.child().stdout.take().ok_or("no stdout pipe")?;
@@ -301,13 +320,20 @@ pub fn bounded_output(mut cmd: Command, timeout: Duration, max_stdout: usize) ->
         let Some(remaining) = deadline.checked_duration_since(Instant::now()) else {
             return Err(TIMED_OUT.to_string());
         };
-        let mut pfd = [libc::pollfd {
-            fd: stdout.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        }];
+        let mut pfd = [
+            libc::pollfd {
+                fd: stdout.as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            },
+            cancellation,
+        ];
         let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
         poll(&mut pfd, timeout_ms).map_err(|e| format!("poll failed: {e}"))?;
+        if pfd[1].revents != 0 {
+            child.finish(Duration::ZERO);
+            return Err("cancelled".into());
+        }
         match std::io::Read::read(&mut stdout, &mut chunk) {
             Ok(0) => break,
             Ok(n) => {

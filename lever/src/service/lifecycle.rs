@@ -23,6 +23,14 @@ fn is_plain_name(thread: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.'))
 }
 
+fn review_cleanup_warning(previous: Option<&str>) -> String {
+    let message = "Lever could not remove the private review home. Its files may remain.";
+    match previous {
+        Some(warning) => format!("{warning} {message}"),
+        None => message.to_owned(),
+    }
+}
+
 impl Service {
     pub(super) fn handle_lifecycle(
         &mut self,
@@ -116,12 +124,12 @@ impl Service {
         if !children.is_empty() {
             return error_outcome(ErrorCode::Working, "Delete the attached child threads first.");
         }
-        let active_child = match self.recorded().is_active_child(thread) {
-            Ok(active) => active,
+        let assignment = match self.recorded().task_for_child(thread) {
+            Ok(task) => task,
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         self.record().save_endings();
-        if active_child
+        if assignment.as_ref().is_some_and(|(_, task)| task.state.is_active())
             || self.thread_busy(thread)
             || self.turns.has_working_subagent(thread)
             || self.turns.has_waiting_request(thread)
@@ -162,13 +170,16 @@ impl Service {
         if let Some(session) = meta.harness_session_id.as_deref().filter(|s| !s.is_empty())
             && let Some(session_inst) = self.resolve_session_instance(&meta)
         {
+            let active_ck = self.effective_session_continuation_key(&meta);
+            let private_review =
+                assignment.is_some() && active_ck.as_deref().is_some_and(crate::factory::private_review_store);
             let owned_by_other = self.session_owned_by_other(&session_inst, thread, session);
-            if !owned_by_other
+            if !private_review
+                && !owned_by_other
                 && !sessions
                     .iter()
                     .any(|t| t.instance_id == session_inst && t.session_id == session)
             {
-                let active_ck = self.effective_session_continuation_key(&meta);
                 sessions.push_back(DeleteTarget {
                     instance_id: session_inst,
                     session_id: session.to_string(),
@@ -214,6 +225,14 @@ impl Service {
     }
 
     pub(super) fn delete_record(&mut self, thread: &str, warning: Option<&str>, log: &mut Log) -> RequestOutcome {
+        let private_store = match self.recorded().meta(thread) {
+            Ok(Some(meta)) => meta
+                .session_continuation_key
+                .as_deref()
+                .is_some_and(crate::factory::private_review_store),
+            Ok(None) => false,
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+        };
         let ended_waits = self.end_thread_waits(thread, log);
         let task = match self.record().thread_deleted(thread) {
             Ok(task) => task,
@@ -236,6 +255,18 @@ impl Service {
         let ended = self.end_thread_processes(thread, "on thread delete", log);
         self.reply_later_all(ended.replies);
         self.remove_thread_files(thread, log);
+        let warning = if private_store
+            && task.is_some()
+            && let Err(err) = self.remove_review_home(thread)
+        {
+            let _ = log.write(
+                Event::Error,
+                &format!("could not remove the private review home for {thread}: {err}"),
+            );
+            Some(review_cleanup_warning(warning))
+        } else {
+            warning.map(str::to_owned)
+        };
         if let Some(att_dir) = self.recorded().attachments_dir(thread) {
             match std::fs::remove_dir_all(&att_dir) {
                 Ok(()) => {}
@@ -260,7 +291,7 @@ impl Service {
             thread_id: thread.into(),
             message: WireEvent::Deleted {
                 thread: thread.to_string(),
-                warning: warning.map(str::to_string),
+                warning: warning.clone(),
             }
             .into(),
         });
@@ -268,12 +299,24 @@ impl Service {
             reply: Some(
                 WireReply::Deleted {
                     thread: thread.to_string(),
-                    warning: warning.map(str::to_string),
+                    warning,
                 }
                 .into(),
             ),
             subscribe: None,
             broadcasts,
+        }
+    }
+
+    fn remove_review_home(&self, thread: &str) -> std::io::Result<()> {
+        let home = self
+            .recorded()
+            .review_home(thread)
+            .ok_or(std::io::ErrorKind::InvalidInput)?;
+        crowbar_fs::refuse_symlink_ancestors(&home)?;
+        match std::fs::remove_dir_all(home) {
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+            result => result,
         }
     }
 
@@ -523,7 +566,15 @@ impl Service {
 
 #[cfg(test)]
 mod tests {
-    use super::is_plain_name;
+    use super::{is_plain_name, review_cleanup_warning};
+
+    #[test]
+    fn a_review_cleanup_failure_keeps_both_warnings() {
+        let original = "The harness has no Models.";
+        let combined = review_cleanup_warning(Some(original));
+        assert!(combined.starts_with(original));
+        assert!(combined.ends_with(&review_cleanup_warning(None)));
+    }
 
     #[test]
     fn only_a_plain_thread_id_names_a_directory() {

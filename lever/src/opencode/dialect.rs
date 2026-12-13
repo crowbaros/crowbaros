@@ -65,6 +65,18 @@ impl OpenCodeAcpDialect {
 }
 
 impl AcpDialect for OpenCodeAcpDialect {
+    fn review_read(&self, update: &Value) -> bool {
+        let meta = &update["_meta"];
+        [
+            &meta["toolName"],
+            &meta["opencode/toolName"],
+            &meta["opencode"]["toolName"],
+        ]
+        .iter()
+        .all(|name| name.is_null() || *name == "read")
+            && !self.is_launcher_placeholder_title(update["title"].as_str().unwrap_or_default().trim())
+    }
+
     fn prepare_spawn_env(
         &self,
         config: &HarnessConfig,

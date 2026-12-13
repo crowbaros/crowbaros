@@ -12,6 +12,7 @@ use crowbar_protocol::lever::{
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::os::fd::{OwnedFd, RawFd};
+use std::os::unix::fs::PermissionsExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
@@ -30,6 +31,32 @@ pub fn mode_name(lever_id: &str) -> Option<&'static str> {
 pub fn is_mode(id: &str) -> bool {
     crowbar_protocol::lever::canonical_mode_name(id).is_some()
         || crowbar_protocol::lever::AccessMode::parse(id).is_some()
+}
+
+/// Resolves `program` (expanding `~/` or searching `PATH`) and returns its
+/// path if it exists as an executable regular file.
+pub fn resolve_executable(program: &str, env: &[(String, String)]) -> Option<PathBuf> {
+    let expanded = crowbar_protocol::lever::expand_tilde(program);
+    if expanded.components().count() > 1 || expanded.is_absolute() {
+        return is_executable_file(&expanded).then_some(expanded);
+    }
+    let path_var = env
+        .iter()
+        .rev()
+        .find(|(k, _)| k == "PATH")
+        .map(|(_, v)| v.clone())
+        .or_else(|| std::env::var("PATH").ok())?;
+    for dir in std::env::split_paths(&path_var) {
+        let candidate = dir.join(&expanded);
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+fn is_executable_file(path: &Path) -> bool {
+    std::fs::metadata(path).is_ok_and(|m| m.is_file() && (m.permissions().mode() & 0o111 != 0))
 }
 
 /// Configuration for a harness Lever can start on demand.
@@ -100,6 +127,7 @@ pub struct ReviewSession {
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct HarnessLaunchOptions {
     pub review: Option<ReviewSession>,
+    pub review_home: Option<PathBuf>,
     pub session_continuation_key: Option<String>,
     /// Whether free hosted Models (when the harness offers them) are enabled.
     pub free_hosted_models: bool,

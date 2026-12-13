@@ -298,3 +298,13 @@ fn normalize_lexical_collapses_dot_and_parent_without_disk_access() {
     assert_eq!(normalize_lexical(Path::new("/a/./b/../c")), PathBuf::from("/a/c"));
     assert_eq!(normalize_lexical(Path::new("x/y/../z")), PathBuf::from("x/z"));
 }
+
+#[test]
+fn a_cancelled_check_starts_no_further_command() {
+    use std::os::fd::AsFd;
+    let (wake, cancel) = std::os::unix::net::UnixStream::pair().unwrap();
+    drop(wake);
+    let cmd = Command::new("/nonexistent/fixture");
+    let err = bounded_output_until(cmd, Duration::from_secs(1), 1024, Some(cancel.as_fd())).unwrap_err();
+    assert_eq!(err, "cancelled");
+}

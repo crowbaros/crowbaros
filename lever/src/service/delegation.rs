@@ -189,6 +189,9 @@ impl Service {
                 match self.review_choice(&choice.instance, &choice.model, &choice.effort, &parent.cwd, &limits)? {
                     ReviewChoice::Available(name) => ReviewPlan::Launch {
                         child: format!("t-{}", crate::sys::random_hex(6)),
+                        continuation_key: self
+                            .continuation_key_for_instance(&choice.instance)
+                            .filter(|key| factory::private_review_store(key)),
                         name,
                     },
                     ReviewChoice::Unavailable(reason) => {
@@ -472,7 +475,7 @@ impl Service {
         let models: Vec<_> = self
             .customized_models_for(instance, catalog, false)
             .into_iter()
-            .filter(|m| !m.added)
+            .filter(|m| !m.added && (supported.is_empty() || factory::review_model(inst.kind, &m.id)))
             .map(|m| ReviewModel {
                 efforts: self.effort_levels(instance, &m.id).map(|levels| {
                     levels
