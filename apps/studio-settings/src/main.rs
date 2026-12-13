@@ -52,39 +52,40 @@ pub(crate) struct Settings {
 impl Settings {
     fn new(paths: AppearancePaths, backends: Backends, window: &mut Window, cx: &mut Context<Self>) -> Self {
         window.set_window_title("Studio Settings");
-        let (tx, rx) = async_channel::unbounded();
+        let (tx, rx) = async_channel::bounded(1);
         let watch_settings = backends.watch_settings;
         let open_paths = paths.clone();
         let open = cx.background_executor().spawn(async move {
             let handle = watch_settings
                 .then(|| {
-                    AppearanceWatcher::spawn_with(open_paths.clone(), move |snapshot| {
-                        tx.send_blocking((snapshot.revision, snapshot.active_theme)).is_ok()
+                    let catalog_paths = open_paths.clone();
+                    AppearanceWatcher::spawn_with_catalog(open_paths.clone(), move |snapshot| {
+                        let themes = appearance::theme_catalog(&catalog_paths);
+                        tx.force_send((snapshot, themes)).is_ok()
                     })
                 })
                 .transpose();
             let state = pages::appearance::AppearanceState::load(open_paths);
-            let wallpapers = appearance::Wallpaper::ALL.map(pages::appearance::wallpaper_path);
-            (handle, state, wallpapers)
+            (handle, state)
         });
         cx.spawn(async move |this, cx| {
-            let (handle, state, wallpapers) = open.await;
+            let (handle, state) = open.await;
             if this
                 .update(cx, |this, cx| {
                     match handle {
                         Ok(handle) => this.appearance_watch = handle,
                         Err(err) => log::warn!("STUDIO event=appearance-watch-failed {err}"),
                     }
-                    this.pages.appearance.finish_open(state, wallpapers);
+                    this.pages.appearance.finish_open(state);
                     cx.notify();
                 })
                 .is_err()
             {
                 return;
             }
-            while let Ok((revision, active)) = rx.recv().await {
+            while let Ok((snapshot, themes)) = rx.recv().await {
                 let updated = this.update(cx, |this, cx| {
-                    this.pages.appearance.state.apply_external_snapshot(revision, active);
+                    this.pages.appearance.observe(snapshot, themes);
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -252,6 +253,9 @@ impl Settings {
 
 impl Render for Settings {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.page == PageId::Appearance {
+            self.pages.appearance.prepare_gallery(window, cx);
+        }
         let p = self.pages.appearance.active_palette();
         self.pages.active_mut(self.page).prepare_render(p, cx);
 
@@ -493,6 +497,17 @@ fn cli() -> Result<bool, String> {
     Ok(true)
 }
 
+fn bind_settings_keys(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("tab", Next, Some("StudioSettings")),
+        KeyBinding::new("shift-tab", Previous, Some("StudioSettings")),
+        KeyBinding::new("ctrl-s", Save, Some("StudioSettings")),
+        KeyBinding::new("ctrl-z", Undo, Some("StudioSettings")),
+        KeyBinding::new("ctrl-q", Quit, Some("StudioSettings")),
+        KeyBinding::new("escape", CancelClose, Some("StudioSettings")),
+    ]);
+}
+
 fn main() -> std::process::ExitCode {
     env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
     match cli() {
@@ -513,14 +528,7 @@ fn main() -> std::process::ExitCode {
     gpui_platform::application().run(move |cx: &mut App| {
         bootstrap_app(cx);
         bind_text_input_keys(cx);
-        cx.bind_keys([
-            KeyBinding::new("tab", Next, Some("StudioSettings")),
-            KeyBinding::new("shift-tab", Previous, Some("StudioSettings")),
-            KeyBinding::new("ctrl-s", Save, Some("StudioSettings")),
-            KeyBinding::new("ctrl-z", Undo, Some("StudioSettings")),
-            KeyBinding::new("ctrl-q", Quit, Some("StudioSettings")),
-            KeyBinding::new("escape", CancelClose, Some("StudioSettings")),
-        ]);
+        bind_settings_keys(cx);
         let bounds = Bounds::centered(None, size(px(980.), px(720.)), cx);
         #[expect(clippy::expect_used, reason = "startup window creation cannot recover on failure")]
         cx.open_window(

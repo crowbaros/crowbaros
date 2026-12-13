@@ -381,6 +381,114 @@ mod tests {
         cx.run_until_parked();
     }
 
+    fn keypress(cx: &mut VisualTestContext, key: &str) {
+        cx.simulate_keystrokes(key);
+        cx.update(|window, cx| {
+            let keystroke = gpui::Keystroke::parse_with_os(key, cx.platform_info().os).unwrap();
+            window.dispatch_event(gpui::PlatformInput::KeyUp(gpui::KeyUpEvent { keystroke }), cx);
+        });
+        cx.run_until_parked();
+    }
+
+    fn focused_radio(cx: &mut VisualTestContext, name: &str) {
+        let tree = capture_window_tree(cx).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let radio = report
+            .find(Role::RadioButton, name)
+            .unwrap_or_else(|| panic!("missing {name}"));
+        assert_eq!(radio.id, tree.focus, "focus on {name}");
+        assert_eq!(radio.toggled, Some(Toggled::True), "{name}");
+        assert!(!radio.hidden);
+        assert!(radio.bounds.is_some());
+    }
+
+    #[gpui::test]
+    fn keyboard_opens_the_whole_catalog_and_saves_a_personal_second_background(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        let initial = store.display_appearance().unwrap();
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(800.), px(640.)));
+        cx.run_until_parked();
+        focused_radio(cx, "Theme: Nullkeel Dark");
+        cx.simulate_keystrokes("tab");
+        keypress(cx, "space");
+        focused_radio(cx, "Theme: Nullkeel Light");
+        cx.simulate_keystrokes("tab");
+        keypress(cx, "enter");
+        focused_radio(cx, "Theme: Warm Paper");
+        cx.simulate_keystrokes("ctrl-z");
+        assert_eq!(store.display_appearance().unwrap(), initial);
+        cx.simulate_keystrokes("end");
+        focused_radio(cx, "Theme: Harbor");
+        cx.simulate_keystrokes("down");
+        focused_radio(cx, "Wallpaper: harbor-east.png");
+        cx.simulate_keystrokes("right");
+        focused_radio(cx, "Wallpaper: harbor-west.png");
+        let unsaved = assert_window_tree(cx);
+        assert!(unsaved.find(Role::Status, "Active theme: Nullkeel Dark").is_some());
+        assert_eq!(store.display_appearance().unwrap(), initial);
+        cx.simulate_keystrokes("ctrl-s");
+        assert_eq!(store.appearance_history().unwrap().len(), 2);
+        let saved = store.display_appearance().unwrap();
+        assert!(saved.matches_theme(&harbor));
+        assert_eq!(saved.identity(&store).selected_background(), Some("harbor-west.png"));
+        focused_radio(cx, "Wallpaper: harbor-west.png");
+        cx.simulate_keystrokes("up");
+        focused_radio(cx, "Theme: Harbor");
+        assert!(
+            assert_window_tree(cx)
+                .find(Role::Status, "Active theme: Harbor")
+                .is_some()
+        );
+        cx.simulate_keystrokes("home");
+        focused_radio(cx, "Theme: Nullkeel Dark");
+        cx.simulate_keystrokes("ctrl-z");
+        focused_radio(cx, "Theme: Harbor");
+        assert_eq!(store.display_appearance().unwrap(), saved);
+    }
+
+    #[gpui::test]
+    fn browsing_more_themes_is_read_only_and_studio_mode_exposes_the_underlying_choice(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        let harbor = super::add_harbor(&paths);
+        let store = paths.theme_store();
+        store
+            .apply_theme(&harbor.id, Some("harbor-west.png"), Some(true))
+            .unwrap();
+        crowbar_actions::appearance::set_background(&paths, "harbor-west.png").unwrap();
+        let initial = store.display_appearance().unwrap();
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        focused_radio(cx, "Theme: Harbor");
+        let report = assert_window_tree(cx);
+        assert_eq!(
+            report
+                .find(Role::RadioButton, "Wallpaper: harbor-west.png")
+                .unwrap()
+                .toggled,
+            Some(Toggled::True)
+        );
+        assert_eq!(
+            report.find(Role::Switch, "Studio Mode").unwrap().toggled,
+            Some(Toggled::True)
+        );
+        click_control(cx, Role::Button, "Previous themes");
+        let report = assert_window_tree(cx);
+        assert!(report.find(Role::RadioButton, "Theme: Nullkeel Dark").is_some());
+        assert!(report.find(Role::Button, "Save changes").unwrap().disabled);
+        assert!(report.find(Role::Status, "Active theme: Harbor").is_some());
+        click_control(cx, Role::Button, "Next themes");
+        click_control(cx, Role::RadioButton, "Wallpaper: harbor-east.png");
+        focused_radio(cx, "Wallpaper: harbor-east.png");
+        assert_eq!(store.display_appearance().unwrap(), initial);
+    }
+
     #[gpui::test]
     fn opening_and_reloading_studio_mode_return_before_catalog_resolution(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
@@ -437,7 +545,9 @@ mod tests {
             Some(true)
         );
         assert_eq!(
-            report.find(Role::RadioButton, "Theme: Dark").and_then(|n| n.toggled),
+            report
+                .find(Role::RadioButton, "Theme: Nullkeel Dark")
+                .and_then(|n| n.toggled),
             Some(Toggled::True)
         );
         assert_eq!(
@@ -462,12 +572,12 @@ mod tests {
         assert!(!report.find(Role::Button, "Maximize").unwrap().disabled);
         assert!(!report.find(Role::Button, "Close").unwrap().disabled);
 
-        click_control(cx, Role::RadioButton, "Theme: Light");
+        click_control(cx, Role::RadioButton, "Theme: Nullkeel Light");
         click_control(cx, Role::Switch, "Studio Mode");
         let after_edit = assert_window_tree(cx);
         assert_eq!(
             after_edit
-                .find(Role::RadioButton, "Theme: Light")
+                .find(Role::RadioButton, "Theme: Nullkeel Light")
                 .and_then(|n| n.toggled),
             Some(Toggled::True)
         );
@@ -486,7 +596,9 @@ mod tests {
         click_control(cx, Role::Button, "Undo");
         let reverted = assert_window_tree(cx);
         assert_eq!(
-            reverted.find(Role::RadioButton, "Theme: Dark").and_then(|n| n.toggled),
+            reverted
+                .find(Role::RadioButton, "Theme: Nullkeel Dark")
+                .and_then(|n| n.toggled),
             Some(Toggled::True)
         );
         assert!(reverted.find(Role::Button, "Undo").unwrap().disabled);

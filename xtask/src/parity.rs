@@ -183,6 +183,9 @@ const COVERED_SURFACES: &[ParityRule] = &[
             "AppearancePin",
             "AppearanceRestore",
             "ThemeUndo",
+            "ThemeList",
+            "ThemeApply",
+            "WallpaperSet",
         ],
         required_calls: &[
             (
@@ -190,11 +193,13 @@ const COVERED_SURFACES: &[ParityRule] = &[
                 &[
                     "crowbar_actions::appearance::load_for_edit",
                     "crowbar_actions::appearance::save_checked",
+                    "crowbar_actions::appearance::theme_catalog",
+                    "crowbar_actions::appearance::save_catalog_checked",
                 ],
             ),
             (
                 "apps/studio-settings/src/main.rs",
-                &["crowbar_actions::watch::AppearanceWatcher::spawn_with"],
+                &["crowbar_actions::watch::AppearanceWatcher::spawn_with_catalog"],
             ),
         ],
         forbidden_writes: &[
@@ -1351,11 +1356,13 @@ mod tests {
             "use crowbar_actions::appearance::{self, AppearancePaths, NoAnimations};\n",
             "fn load(paths: &AppearancePaths) { let _ = appearance::load_for_edit(paths); }\n",
             "fn save(paths: &AppearancePaths) { let _ = appearance::save_checked(paths, &NoAnimations); }\n",
+            "fn list(paths: &AppearancePaths) { let _ = appearance::theme_catalog(paths); }\n",
+            "fn apply(paths: &AppearancePaths) { let _ = appearance::save_catalog_checked(paths, &NoAnimations); }\n",
         );
         fake.write(page, delegating);
         fake.write(
             "apps/studio-settings/src/main.rs",
-            "use crowbar_actions::watch::{AppearanceWatcher, WatchHandle};\nfn watch() { let _ = AppearanceWatcher::spawn_with(paths, |_| true); }\n",
+            "use crowbar_actions::watch::{AppearanceWatcher, WatchHandle};\nfn watch() { let _ = AppearanceWatcher::spawn_with_catalog(paths, |_| true); }\n",
         );
         for app in &FAKE_APPS[1..] {
             fake.write(&format!("{app}/src/main.rs"), "fn main() {}\n");
@@ -1383,7 +1390,7 @@ mod tests {
         assert_eq!(
             fake.check(rule),
             [
-                "[Studio Settings — Appearance] apps/studio-settings/src/main.rs must delegate through crowbar-actions (missing 'crowbar_actions::watch::AppearanceWatcher::spawn_with')"
+                "[Studio Settings — Appearance] apps/studio-settings/src/main.rs must delegate through crowbar-actions (missing 'crowbar_actions::watch::AppearanceWatcher::spawn_with_catalog')"
             ]
         );
     }

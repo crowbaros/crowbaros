@@ -2,6 +2,7 @@
 //! Appearance page: theme, wallpaper, Studio Mode, and reduced motion.
 
 mod catalog;
+mod gallery;
 
 use crate::Settings;
 use crate::pages::common::{tab_focus, toggled};
@@ -12,14 +13,9 @@ use crowbar_actions::appearance::{
     self, AppearanceEdits, AppearancePaths, AppearancePreferences as Preferences, AppearanceRevision, NoAnimations,
     Theme, Wallpaper,
 };
-use crowbar_theme::store::{ShellAssetName, builtin_background_path};
-use crowbar_ui::{divider, toggle_pill};
-use gpui::{Context, Div, FocusHandle, FontWeight, ObjectFit, Role, Stateful, Window, div, img, prelude::*, px, rgb};
-use std::path::PathBuf;
 
-pub(crate) fn wallpaper_path(wallpaper: Wallpaper) -> Option<PathBuf> {
-    builtin_background_path(wallpaper.background_filename(), ShellAssetName::Shipped)
-}
+use crowbar_ui::{divider, toggle_pill};
+use gpui::{Context, Div, FocusHandle, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ReadState {
@@ -167,6 +163,7 @@ impl AppearanceState {
                 .is_none_or(AppearanceRevision::uses_builtin_theme)
     }
 
+    #[cfg(test)]
     fn theme_selected(&self, theme: Theme) -> bool {
         if let Some(draft) = &self.catalog_draft {
             return catalog::preset(&draft.theme) == Some(theme);
@@ -482,9 +479,7 @@ impl AppearanceState {
 
 pub(crate) struct AppearancePage {
     pub(crate) state: AppearanceState,
-    wallpaper_paths: [Option<PathBuf>; 3],
-    theme_handles: [FocusHandle; 3],
-    wallpaper_handles: [FocusHandle; 3],
+    gallery: gallery::Gallery,
     studio_handle: FocusHandle,
     reduced_motion_handle: FocusHandle,
 }
@@ -509,15 +504,13 @@ impl AppearancePage {
         let state = AppearanceState::new(paths, theme::LiveTheme::initial(), ReadState::Loading);
         Self {
             state,
-            wallpaper_paths: [None, None, None],
-            theme_handles: [tab_focus(cx), tab_focus(cx), tab_focus(cx)],
-            wallpaper_handles: [tab_focus(cx), tab_focus(cx), tab_focus(cx)],
+            gallery: gallery::Gallery::new(cx),
             studio_handle: tab_focus(cx),
             reduced_motion_handle: tab_focus(cx),
         }
     }
 
-    pub(crate) fn finish_open(&mut self, state: AppearanceState, wallpaper_paths: [Option<PathBuf>; 3]) {
+    pub(crate) fn finish_open(&mut self, state: AppearanceState) {
         log::info!(
             "STUDIO event=opened theme={:?} studio={} reduced_motion={} wallpaper={:?}",
             state.draft.theme,
@@ -526,11 +519,10 @@ impl AppearancePage {
             state.draft.wallpaper
         );
         self.state = state;
-        self.wallpaper_paths = wallpaper_paths;
     }
 
     pub(crate) fn initial_focus(&self) -> &FocusHandle {
-        &self.theme_handles[0]
+        self.gallery.initial_focus()
     }
 
     pub(crate) fn active_palette(&self) -> Palette {
@@ -548,170 +540,15 @@ impl AppearancePage {
         );
     }
 
-    fn theme_choice(
-        &self,
-        index: usize,
-        theme: Theme,
-        p: Palette,
-        window: &Window,
-        cx: &Context<Settings>,
-    ) -> Stateful<Div> {
-        let selected = self.state.theme_selected(theme);
-        let preview = theme::palette_for_preferences(&Preferences {
-            theme,
-            studio: self.state.displayed().studio,
-            ..Preferences::default()
-        });
-        let handle = &self.theme_handles[index];
-        let focus = handle.is_focused(window);
-        let focus_click = handle.clone();
-        div()
-            .id(("theme", index))
-            .role(Role::RadioButton)
-            .aria_label(format!("Theme: {}", theme.label()))
-            .aria_disabled(self.state.in_flight())
-            .aria_toggled(toggled(selected))
-            .track_focus(handle)
-            .flex_1()
-            .min_w(px(0.))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_3()
-            .rounded(px(12.))
-            .border_2()
-            .border_color(rgb(if focus || selected { p.focus } else { p.line }))
-            .when(focus, gpui::Styled::border_dashed)
-            .bg(rgb(p.surface))
-            .cursor_pointer()
-            .hover(choice_hover)
-            .child(
-                div()
-                    .h(px(72.))
-                    .rounded(px(6.))
-                    .bg(rgb(preview.canvas))
-                    .p_3()
-                    .flex()
-                    .gap_2()
-                    .child(div().w(px(18.)).rounded(px(3.)).bg(rgb(preview.surface)))
-                    .child(
-                        div()
-                            .flex_1()
-                            .flex()
-                            .flex_col()
-                            .justify_center()
-                            .gap_2()
-                            .child(div().h(px(5.)).w(px(42.)).rounded(px(2.)).bg(rgb(preview.text)))
-                            .child(div().h(px(4.)).w_full().rounded(px(2.)).bg(rgb(preview.line)))
-                            .child(div().h(px(12.)).w(px(32.)).rounded(px(3.)).bg(rgb(preview.accent))),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(theme.label())
-                    .child(div().text_size(px(10.)).text_color(rgb(p.muted)).child(if selected {
-                        "Selected"
-                    } else {
-                        ""
-                    })),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if this.pages.appearance.state.select_theme(theme) {
-                    window.focus(&focus_click, cx);
-                    this.close_guard.keep_editing();
-                    this.pages.appearance.log_preview();
-                    cx.notify();
-                }
-            }))
-    }
-
-    fn wallpaper_choice(
-        &self,
-        index: usize,
-        wallpaper: Wallpaper,
-        p: Palette,
-        window: &Window,
-        cx: &Context<Settings>,
-    ) -> Stateful<Div> {
-        let selected = self.state.wallpaper_selected(wallpaper);
-        let handle = &self.wallpaper_handles[index];
-        let focus = handle.is_focused(window);
-        let focus_click = handle.clone();
-        let preview = if self.state.displayed().studio {
-            div()
-                .h(px(72.))
-                .rounded(px(6.))
-                .bg(rgb(p.canvas))
-                .p_2()
-                .flex()
-                .flex_col()
-                .justify_between()
-                .items_center()
-                .child(div().w_full().h(px(5.)).rounded(px(2.)).bg(rgb(p.surface)))
-                .child(
-                    div()
-                        .text_size(px(10.))
-                        .text_color(rgb(p.muted))
-                        .child("Neutral canvas"),
-                )
-                .child(div().w(px(28.)).h(px(4.)).rounded_full().bg(rgb(p.line)))
-        } else {
-            let mut box_div = div().h(px(72.)).rounded(px(6.)).overflow_hidden().bg(rgb(0x080d12));
-            if let Some(path) = self.wallpaper_paths[index].clone() {
-                box_div = box_div.child(img(path).size_full().rounded(px(6.)).object_fit(ObjectFit::Cover));
-            }
-            box_div
-        };
-        div()
-            .id(("wallpaper", index))
-            .role(Role::RadioButton)
-            .aria_label(format!("Wallpaper: {}", wallpaper.label()))
-            .aria_disabled(self.state.in_flight())
-            .aria_toggled(toggled(selected))
-            .track_focus(handle)
-            .flex_1()
-            .min_w(px(0.))
-            .flex()
-            .flex_col()
-            .gap_3()
-            .p_3()
-            .rounded(px(12.))
-            .border_2()
-            .border_color(rgb(if focus || selected { p.focus } else { p.line }))
-            .when(focus, gpui::Styled::border_dashed)
-            .bg(rgb(p.surface))
-            .cursor_pointer()
-            .hover(choice_hover)
-            .child(preview)
-            .child(
-                div()
-                    .flex()
-                    .justify_between()
-                    .items_center()
-                    .gap_1()
-                    .text_size(px(13.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .child(wallpaper.label())
-                    .child(div().text_size(px(10.)).text_color(rgb(p.muted)).child(if selected {
-                        "Selected"
-                    } else {
-                        ""
-                    })),
-            )
-            .on_click(cx.listener(move |this, _, window, cx| {
-                if this.pages.appearance.state.select_wallpaper(wallpaper) {
-                    window.focus(&focus_click, cx);
-                    this.close_guard.keep_editing();
-                    this.pages.appearance.log_preview();
-                    cx.notify();
-                }
-            }))
+    pub(crate) fn observe(
+        &mut self,
+        snapshot: crowbar_actions::watch::AppearanceSnapshot,
+        catalog: Vec<crowbar_theme::Theme>,
+    ) {
+        self.state.catalog = catalog::ordered(catalog);
+        self.gallery.invalidate();
+        self.state
+            .apply_external_snapshot(snapshot.revision, snapshot.active_theme);
     }
 
     fn toggle_row(
@@ -734,7 +571,7 @@ impl AppearancePage {
             .flex()
             .items_center()
             .gap_5()
-            .py_4()
+            .py_2()
             .px_3()
             .rounded(px(10.))
             .border_2()
@@ -800,6 +637,7 @@ impl SettingsPage for AppearancePage {
             let loaded = task.await;
             let _ = this.update(cx, |this, cx| {
                 let page = &mut this.pages.appearance;
+                page.gallery.invalidate();
                 if !page.state.finish_reload(loaded) {
                     page.refresh(cx);
                 }
@@ -908,83 +746,8 @@ impl SettingsPage for AppearancePage {
         div()
             .flex()
             .flex_col()
-            .gap_5()
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(28.))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Make it yours."),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(13.))
-                            .text_color(rgb(p.muted))
-                            .child("A comfortable surface. A calmer workspace."),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Appearance"),
-                    )
-                    .child(
-                        div().flex().gap_3().children(
-                            Theme::ALL
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, t)| self.theme_choice(i, t, p, window, cx)),
-                        ),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(if displayed.studio {
-                                "Studio Mode is showing neutral grays. Your selected mode is kept for later."
-                            } else {
-                                "Previewed here immediately. Save to remember your choice."
-                            }),
-                    ),
-            )
-            .child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap_3()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child("Wallpaper"),
-                    )
-                    .child(
-                        div().flex().gap_3().children(
-                            Wallpaper::ALL
-                                .into_iter()
-                                .enumerate()
-                                .map(|(i, w)| self.wallpaper_choice(i, w, p, window, cx)),
-                        ),
-                    )
-                    .when(displayed.studio, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(12.))
-                                .text_color(rgb(p.muted))
-                                .child("Studio Mode uses a neutral canvas. Your selected wallpaper is kept for later."),
-                        )
-                    }),
-            )
+            .gap_3()
+            .child(self.gallery(p, window, cx))
             .child(
                 div()
                     .flex()
@@ -1020,15 +783,24 @@ impl SettingsPage for AppearancePage {
                         cx,
                     )),
             )
-            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(
-                "Saved appearance and wallpaper also apply to the shell. Other applications keep their own themes.",
-            ))
+            .child(
+                div()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.muted))
+                    .child("Some applications need to reopen to use new colors."),
+            )
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crowbar_theme::store::{ShellAssetName, builtin_background_path};
+    use std::path::PathBuf;
+    fn wallpaper_path(wallpaper: Wallpaper) -> Option<PathBuf> {
+        builtin_background_path(wallpaper.background_filename(), ShellAssetName::Shipped)
+    }
+
     use crowbar_actions::appearance::AppearanceSetArgs;
     use crowbar_actions::watch::AppearanceWatcher;
     use std::fs;
