@@ -127,6 +127,7 @@ impl ThemeSwitcher {
             _ => ButtonVariant::Secondary,
         };
         let handle = (enabled && !self.busy).then(|| self.controls.handle(control.clone(), cx));
+        self.focus_visible |= handle.as_ref().is_some_and(|handle| handle.is_focused(w));
         let id = SharedString::from(format!("switcher-{control:?}"));
         let el = button(id, handle.as_ref(), title, palette, w, variant, enabled && !self.busy)
             .h(px(34.))
@@ -162,6 +163,7 @@ impl ThemeSwitcher {
         let p = self.model.read(cx).palette();
         let focus = self.controls.handle(control.clone(), cx);
         let focused = focus.is_focused(w);
+        self.focus_visible |= focused;
         let el = div()
             .id(SharedString::from(format!("switcher-{control:?}")))
             .role(Role::RadioButton)
@@ -358,7 +360,6 @@ impl ThemeSwitcher {
         {
             let mut strip = row()
                 .id("theme-backgrounds")
-                .track_focus(&self.wallpaper_row)
                 .role(Role::RadioGroup)
                 .aria_label("Wallpapers")
                 .justify_center()
@@ -367,10 +368,17 @@ impl ThemeSwitcher {
                 strip = strip.child(self.picture_card(index, self.backgrounds()[i].clone(), w, cx));
             }
             content = content.child(strip.child(self.arrow(Control::NextBackground, w, cx)));
-        } else if self.browser.active.is_none() && self.live.is_none() {
-            content = content.child(label("Choose an installed theme to browse its wallpapers."));
         } else {
-            content = content.child(label("This design has no wallpapers."));
+            let hint = if self
+                .browser
+                .index()
+                .is_some_and(|i| self.browser.themes[i].backgrounds.is_empty())
+            {
+                "This design has no wallpapers."
+            } else {
+                "Preview this theme to browse its wallpapers."
+            };
+            content = content.child(label(hint).id("wallpaper-hint").role(Role::Status).aria_label(hint));
         }
         content
     }
@@ -401,6 +409,7 @@ impl ThemeSwitcher {
 impl Render for ThemeSwitcher {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.sync(w, cx);
+        self.focus_visible = self.input.focus_handle(cx).is_focused(w);
         let layout = Layout::new(self, w);
         self.prepare_tiles(&layout, w, cx);
         let p = self.model.read(cx).palette();
@@ -469,6 +478,12 @@ impl Render for ThemeSwitcher {
                     .child(self.action(Control::Cancel, "Cancel", true, w, cx))
                     .child(self.action(Control::Keep, "Keep", ready, w, cx)),
             );
+        if !self.focus_visible {
+            if self.backgrounds().is_empty() {
+                self.browser.wallpapers = false;
+            }
+            self.focus_cursor(w, cx);
+        }
         let height = f32::from(w.viewport_size().height);
         let panel = div()
             .id("theme-panel")

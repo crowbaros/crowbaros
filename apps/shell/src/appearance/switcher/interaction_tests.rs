@@ -833,6 +833,11 @@ fn a_refused_preview_keeps_the_theme_keyboard_reachable_when_its_wallpaper_row_d
         let report = crowbar_ui::assert_window_tree(&mut ui.window);
         assert!(report.find(gpui::Role::RadioGroup, "Wallpapers").is_none());
         assert!(report.find(gpui::Role::Button, "Keep").unwrap().disabled);
+        assert!(
+            report
+                .find(gpui::Role::Status, "Preview this theme to browse its wallpapers.")
+                .is_some()
+        );
         assert!(focus(&mut ui).is_some_and(|name| name.contains("Nullkeel Light")));
         ui.keys("escape");
         assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
@@ -919,4 +924,56 @@ fn an_empty_gallery_never_focuses_follow_or_strands_escape_with_a_pin(cx: &mut T
             assert!(ui.calls("follow_theme_wallpaper").is_empty());
         }
     }
+}
+
+#[gpui::test]
+fn a_narrower_gallery_keeps_focus_on_a_visible_choice(cx: &mut TestAppContext) {
+    use gpui::{px, size};
+    for keys in ["tab tab", "down tab tab"] {
+        let mut ui = Switcher::open(false, cx);
+        ui.window.simulate_resize(size(px(800.), px(640.)));
+        ui.keys(keys);
+        let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let focused = report.controls.iter().find(|c| c.id == tree.focus).unwrap();
+        assert!(
+            focused.name.contains("Nord") || focused.name.contains("Quiet Signal"),
+            "{focused:?}"
+        );
+        ui.window.simulate_resize(size(px(640.), px(560.)));
+        ui.window.run_until_parked();
+        let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        assert!(
+            report
+                .controls
+                .iter()
+                .any(|c| c.id == tree.focus && !c.hidden && c.role == gpui::Role::RadioButton)
+        );
+        ui.keys("escape");
+        assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
+        assert!(ui.trials().is_empty());
+    }
+}
+
+#[gpui::test]
+fn a_keep_warning_leaves_escape_reachable_before_the_save_notification(cx: &mut TestAppContext) {
+    let mut ui = Switcher::fixture(false, Reply::Warning, cx);
+    ui.keys("right");
+    ui.observe(1);
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        let focus = view
+            .read(cx)
+            .controls
+            .get(&super::SwitcherControl::Keep)
+            .unwrap()
+            .clone();
+        w.focus(&focus, cx);
+    });
+    ui.keys("enter");
+    assert_eq!(ui.trials()[1]["action"], "apply");
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_some()));
+    ui.keys("escape");
+    assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
