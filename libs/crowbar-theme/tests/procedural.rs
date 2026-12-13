@@ -2,8 +2,11 @@
 
 #![cfg(feature = "procedural")]
 
-use crowbar_theme::procedural::{render, supports};
-use std::cell::Cell;
+use crowbar_theme::{
+    ThemeStore,
+    procedural::{render, supports},
+};
+use std::{cell::Cell, path::Path};
 
 fn draw(file: &str, width: u32, height: u32) -> Vec<u8> {
     let Some(pixels) = render("ember", file, width, height, &|| false) else {
@@ -12,6 +15,21 @@ fn draw(file: &str, width: u32, height: u32) -> Vec<u8> {
     assert_eq!(pixels.len(), (width * height * 4) as usize);
     assert!(pixels.as_chunks::<4>().0.iter().all(|p| p[3] == 255), "{file} opacity");
     pixels
+}
+
+#[test]
+fn both_installed_ember_variants_have_painters_for_their_bundled_filenames() {
+    let config = tempfile::tempdir().unwrap();
+    let system = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let store = ThemeStore::new(config.path().to_owned(), system.to_owned());
+    for id in ["ember", "ember-daylight"] {
+        let entry = store.get_theme(id).unwrap();
+        assert_eq!(entry.backgrounds.len(), 5);
+        for file in entry.backgrounds {
+            assert!(supports("ember", &file), "{id} has no painter for {file}");
+        }
+    }
+    assert!(!supports("ember-daylight", "ash-isle.webp"));
 }
 
 #[test]
@@ -103,7 +121,7 @@ fn wide_and_portrait_keep_the_island_and_round_sun_in_place_under_fresh_grain() 
 
 #[test]
 fn a_single_scanline_or_column_can_crop_the_subject_away() {
-    draw("caldera.webp", 2048, 1);
+    draw("caldera.webp", 16_384, 1);
     draw("blue-vent.webp", 1, 2048);
     draw("open-vein.webp", 1, 1);
 }

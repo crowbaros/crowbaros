@@ -140,10 +140,10 @@ without reading an image, opening a file or running code from a theme.
    dimensions and a cheap `Fn() -> bool`. It returns opaque, row-major sRGB
    RGBA8. The caller owns the result and any cache.
 3. Keep the fallback if the painter is unavailable, the dimensions are
-   invalid or the frame allocation fails. Cancellation also returns `None`. The renderer
-   checks before allocation, while generating noise and geometry, during
-   shading and blur passes, and before returning. It never returns a
-   partial frame.
+   invalid or the frame allocation fails. Cancellation also returns `None`.
+   The renderer checks before allocation, while generating noise and
+   geometry, during shading and blur passes, and before returning. It
+   never returns a partial frame.
 
 Each edge must be in `1..=16_384` and the product at most 33,554,432
 pixels. The limits are `procedural::MAX_EDGE` and `procedural::MAX_PIXELS`.
