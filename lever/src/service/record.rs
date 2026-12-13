@@ -55,13 +55,6 @@ impl<'a> Recorded<'a> {
         self.turns.known_children(thread, turn)
     }
 
-    pub(super) fn is_active_child(&self, thread: &str) -> Result<bool, String> {
-        Ok(self
-            .store
-            .task_for_child(thread)?
-            .is_some_and(|(_, t)| t.state.is_active()))
-    }
-
     pub(super) fn stop_pending(&self, thread: Option<&str>) -> bool {
         self.journal.stop_pending(thread)
     }

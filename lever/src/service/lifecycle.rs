@@ -116,12 +116,12 @@ impl Service {
         if !children.is_empty() {
             return error_outcome(ErrorCode::Working, "Delete the attached child threads first.");
         }
-        let active_child = match self.recorded().is_active_child(thread) {
-            Ok(active) => active,
+        let assignment = match self.recorded().task_for_child(thread) {
+            Ok(task) => task,
             Err(err) => return error_outcome(ErrorCode::StorageError, &err),
         };
         self.record().save_endings();
-        if active_child
+        if assignment.as_ref().is_some_and(|(_, task)| task.state.is_active())
             || self.thread_busy(thread)
             || self.turns.has_working_subagent(thread)
             || self.turns.has_waiting_request(thread)
@@ -163,11 +163,8 @@ impl Service {
             && let Some(session_inst) = self.resolve_session_instance(&meta)
         {
             let active_ck = self.effective_session_continuation_key(&meta);
-            let private_review = active_ck.as_deref().is_some_and(crate::factory::private_review_store)
-                && match self.recorded().task_for_child(thread) {
-                    Ok(task) => task.is_some(),
-                    Err(err) => return error_outcome(ErrorCode::StorageError, &err),
-                };
+            let private_review =
+                assignment.is_some() && active_ck.as_deref().is_some_and(crate::factory::private_review_store);
             let owned_by_other = self.session_owned_by_other(&session_inst, thread, session);
             if !private_review
                 && !owned_by_other
@@ -220,6 +217,14 @@ impl Service {
     }
 
     pub(super) fn delete_record(&mut self, thread: &str, warning: Option<&str>, log: &mut Log) -> RequestOutcome {
+        let private_store = match self.recorded().meta(thread) {
+            Ok(Some(meta)) => self
+                .effective_session_continuation_key(&meta)
+                .as_deref()
+                .is_some_and(crate::factory::private_review_store),
+            Ok(None) => false,
+            Err(err) => return error_outcome(ErrorCode::StorageError, &err),
+        };
         let ended_waits = self.end_thread_waits(thread, log);
         let task = match self.record().thread_deleted(thread) {
             Ok(task) => task,
@@ -242,7 +247,8 @@ impl Service {
         let ended = self.end_thread_processes(thread, "on thread delete", log);
         self.reply_later_all(ended.replies);
         self.remove_thread_files(thread, log);
-        let warning = if task.is_some()
+        let warning = if private_store
+            && task.is_some()
             && let Err(err) = crate::factory::remove_review_home(thread)
         {
             let _ = log.write(

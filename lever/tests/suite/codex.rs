@@ -1731,3 +1731,20 @@ fn a_surface_can_follow_the_parent_beside_a_review_and_only_answer_the_asking_ch
     );
     assert!(call(&mut surface, context)["parent"].is_null());
 }
+
+#[test]
+fn deleting_a_codex_review_leaves_opencode_files_alone() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = review_parent(&dir.0);
+    let receipt = call(&mut peer, review(&parent, "remove", "Review this"));
+    assert_eq!(review_ended(&mut peer, &receipt)["state"], "done");
+    let child = receipt["child"].as_str().unwrap();
+    let other = dir
+        .0
+        .join("lever-home/.local/share/crowbaros/opencode-reviews")
+        .join(child);
+    std::fs::create_dir_all(&other).unwrap();
+    let reply = call(&mut peer, json!({"op":"delete","thread":child}));
+    assert_eq!(reply["reply"], "deleted", "{reply}");
+    assert!(other.exists());
+}
