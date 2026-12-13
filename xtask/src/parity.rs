@@ -545,7 +545,7 @@ const COVERED_SURFACES: &[ParityRule] = &[
     },
     ParityRule {
         surface: "Theme Studio catalog",
-        actions: &[],
+        actions: &["ThemeList", "ThemeApply"],
         required_calls: &[
             (
                 "apps/theme-studio/src/lib.rs",
@@ -577,12 +577,12 @@ const COVERED_SURFACES: &[ParityRule] = &[
     },
     ParityRule {
         surface: "The shell's theme switcher",
-        actions: &[],
+        actions: &["WallpaperSet", "WallpaperNext"],
         required_calls: &[(
             "base/launcher/src/person_state.rs",
             &[
-                "crowbar_actions::appearance::apply_theme",
-                "crowbar_actions::appearance::cycle_background",
+                "crowbar_actions::appearance::apply_theme_result",
+                "crowbar_actions::appearance::cycle_background_result",
             ],
         )],
         forbidden_writes: &[],
@@ -1596,8 +1596,8 @@ mod tests {
     fn parity_checker_fails_when_the_launcher_stops_applying_a_theme_through_crowbar_actions() {
         let mut fake = FakeRepo::new();
         let person_state = format!("{LAUNCHER_SOURCE}/person_state.rs");
-        let delegating = "pub fn apply(p: &P) { let _ = crowbar_actions::appearance::apply_theme(p, \"nord\", None); }\n\
-                          pub fn cycle(p: &P) { let _ = crowbar_actions::appearance::cycle_background(p); }\n";
+        let delegating = "pub fn apply(p: &P) { let _ = crowbar_actions::appearance::apply_theme_result(p, \"nord\", None); }\n\
+                          pub fn cycle(p: &P) { let _ = crowbar_actions::appearance::cycle_background_result(p); }\n";
         fake.write(&person_state, delegating);
         let rule = rule_named("The shell's theme switcher");
         assert_eq!(fake.check(rule), Vec::<String>::new());
@@ -1607,7 +1607,7 @@ mod tests {
         assert!(
             violations
                 .iter()
-                .any(|v| v.contains("crowbar_actions::appearance::apply_theme")),
+                .any(|v| v.contains("crowbar_actions::appearance::apply_theme_result")),
             "the theme rule must fail when the launcher stops calling crowbar-actions: {violations:?}"
         );
 

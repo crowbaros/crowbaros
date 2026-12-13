@@ -35,7 +35,7 @@ enum SwitcherControl {
 }
 
 impl SwitcherAction {
-    fn execute(self, launcher: &LauncherClient) -> Result<(), String> {
+    fn execute(self, launcher: &LauncherClient) -> Result<Option<String>, String> {
         match self {
             SwitcherAction::ApplyTheme { id, background } => launcher
                 .apply_theme(&id, background.as_deref())
@@ -43,6 +43,7 @@ impl SwitcherAction {
             SwitcherAction::CycleBackground => launcher.cycle_background().map_err(|e| e.to_string()),
             SwitcherAction::CreateTheme => launcher
                 .launch_desktop_sync(THEME_STUDIO_DESKTOP)
+                .map(|()| None)
                 .map_err(|e| e.to_string()),
         }
     }
@@ -56,7 +57,7 @@ pub(crate) struct ThemeSwitcher {
     model: Entity<Model>,
     focus: FocusHandle,
     busy: bool,
-    error: Option<String>,
+    message: Option<String>,
     controls: FocusPool<SwitcherControl>,
 }
 
@@ -74,7 +75,7 @@ impl ThemeSwitcher {
             return;
         }
         self.busy = true;
-        self.error = None;
+        self.message = None;
         cx.notify();
         let closes = action.closes_on_success();
         let launcher = self.model.read(cx).launcher_client.clone();
@@ -85,7 +86,7 @@ impl ThemeSwitcher {
             let launched = closes && result.is_ok();
             let _ = view.update(cx, |s, cx| {
                 s.busy = false;
-                s.error = result.err();
+                s.message = result.unwrap_or_else(Some);
                 cx.notify();
             });
             if launched {
@@ -256,8 +257,8 @@ impl Render for ThemeSwitcher {
             w,
             cx,
         ));
-        if let Some(error) = &self.error {
-            panel = panel.child(div().text_color(rgb(p.muted)).child(error.clone()));
+        if let Some(message) = &self.message {
+            panel = panel.child(div().text_color(rgb(p.muted)).child(message.clone()));
         }
         div()
             .id("theme-backdrop")
@@ -310,7 +311,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
                 model: shared,
                 focus,
                 busy: false,
-                error: None,
+                message: None,
                 controls: FocusPool::new(),
             })
         },

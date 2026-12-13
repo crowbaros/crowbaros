@@ -1,8 +1,98 @@
 // SPDX-License-Identifier: MIT
 
-use super::{ActionDescriptor, ActionId};
+use super::{ActionDescriptor, ActionId, settings};
+use crate::appearance::THEME_PAGE_LIMIT;
 use crowbar_theme::validation::{BUNDLE_SCHEMA_VERSION, LEGACY_BUNDLE_SCHEMA_VERSION};
-use serde_json::json;
+use serde_json::{Value, json};
+
+fn background_schema() -> Value {
+    json!({
+        "type": "string", "minLength": 1, "maxLength": 255,
+        "description": "A background filename listed for this theme, up to 255 bytes. Paths are refused."
+    })
+}
+
+pub(super) fn list(id: ActionId) -> ActionDescriptor {
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: "List available themes and their backgrounds.".into(),
+        description: "Read the saved appearance and a page of installed and personal themes. Pass next_offset as offset to read another page. A null next_offset ends the list.".into(),
+        mutates: false,
+        needs_root: false,
+        input_schema: json!({
+            "type": "object", "additionalProperties": false,
+            "properties": { "offset": { "type": "integer", "minimum": 0, "maximum": usize::MAX } }
+        }),
+        output_schema: json!({
+            "type": "object", "additionalProperties": false, "required": ["active", "themes", "next_offset"],
+            "properties": {
+                "active": settings::appearance_output_schema(),
+                "next_offset": { "type": ["integer", "null"], "minimum": 0, "maximum": usize::MAX },
+                "themes": {
+                    "type": "array", "maxItems": THEME_PAGE_LIMIT,
+                    "items": {
+                        "type": "object", "additionalProperties": false,
+                        "required": ["id", "name", "theme", "personal_theme", "backgrounds"],
+                        "properties": {
+                            "id": settings::theme_id_schema(),
+                            "name": { "type": "string", "maxLength": 128 },
+                            "theme": { "type": "string", "enum": settings::theme_slugs() },
+                            "personal_theme": { "type": "boolean" },
+                            "backgrounds": { "type": "array", "maxItems": 16, "items": background_schema() }
+                        }
+                    }
+                }
+            }
+        }),
+    }
+}
+
+fn change(id: ActionId, summary: &str, description: &str, input_schema: Value) -> ActionDescriptor {
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: summary.into(),
+        description: description.into(),
+        mutates: true,
+        needs_root: false,
+        input_schema,
+        output_schema: settings::appearance_set_output_schema(),
+    }
+}
+
+pub(super) fn apply(id: ActionId) -> ActionDescriptor {
+    change(
+        id,
+        "Apply a theme by catalog ID.",
+        "Choose an installed or personal theme and replace the wallpaper. Omit the filename to keep the same theme's background when available, otherwise use its first background. Studio Mode and motion preferences stay as saved.",
+        json!({
+            "type": "object", "additionalProperties": false, "required": ["id"],
+            "properties": { "id": settings::theme_id_schema(), "background": background_schema() }
+        }),
+    )
+}
+
+pub(super) fn wallpaper_set(id: ActionId) -> ActionDescriptor {
+    change(
+        id,
+        "Set a background from the saved theme.",
+        "Replace the wallpaper with a named background from the active theme, including while Studio Mode is on.",
+        json!({
+            "type": "object", "additionalProperties": false, "required": ["background"],
+            "properties": { "background": background_schema() }
+        }),
+    )
+}
+
+pub(super) fn wallpaper_next(id: ActionId) -> ActionDescriptor {
+    change(
+        id,
+        "Choose the next background from the saved theme.",
+        "Replace the wallpaper with the next background in catalog order, returning to the first after the last.",
+        json!({ "type": "object", "additionalProperties": false, "properties": {} }),
+    )
+}
 
 pub(super) fn validate(id: ActionId) -> ActionDescriptor {
     ActionDescriptor {

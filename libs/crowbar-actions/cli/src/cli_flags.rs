@@ -44,6 +44,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
     match id {
         ActionId::AppearanceGet
         | ActionId::AppearanceSync
+        | ActionId::WallpaperNext
         | ActionId::AppsList
         | ActionId::InputGet
         | ActionId::PowerGet
@@ -64,6 +65,29 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             Ok(json!({}))
         }
         ActionId::ThemeValidate => parse_theme_validate_flags(flags),
+        ActionId::ThemeList => {
+            let usage = || ActionError::invalid_input("Usage: crowbar theme list [--offset <number>]");
+            let offset = match flags {
+                [] => return Ok(json!({})),
+                [flag, offset] if flag == "--offset" => offset.as_str(),
+                [flag] => flag.strip_prefix("--offset=").ok_or_else(usage)?,
+                _ => return Err(usage()),
+            };
+            Ok(json!({"offset": offset.parse::<usize>().map_err(|_| usage())?}))
+        }
+        ActionId::ThemeApply => match flags {
+            [id] if !id.starts_with('-') => Ok(json!({"id": id})),
+            [id, background] if !id.starts_with('-') && !background.starts_with('-') => {
+                Ok(json!({"id": id, "background": background}))
+            }
+            _ => Err(ActionError::invalid_input(
+                "Usage: crowbar theme apply <id> [<background>]",
+            )),
+        },
+        ActionId::WallpaperSet => match flags {
+            [background] if !background.starts_with('-') => Ok(json!({"background": background})),
+            _ => Err(ActionError::invalid_input("Usage: crowbar wallpaper set <background>")),
+        },
         ActionId::WorkspacesShow => parse_window_flags(id, flags, false, true),
         ActionId::WindowsMove => parse_window_flags(id, flags, true, true),
         ActionId::WindowsFocus | ActionId::WindowsClose | ActionId::WindowsMinimize | ActionId::WindowsUnminimize => {

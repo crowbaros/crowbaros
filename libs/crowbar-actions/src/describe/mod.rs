@@ -61,11 +61,15 @@ pub enum ActionId {
     DiagnosticsCore,
     ThemeValidate,
     AppearanceSync,
+    ThemeList,
+    ThemeApply,
+    WallpaperSet,
+    WallpaperNext,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 40;
+    pub const COUNT: usize = 44;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -109,6 +113,10 @@ impl ActionId {
         Self::DiagnosticsCore,
         Self::ThemeValidate,
         Self::AppearanceSync,
+        Self::ThemeList,
+        Self::ThemeApply,
+        Self::WallpaperSet,
+        Self::WallpaperNext,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -154,6 +162,10 @@ impl ActionId {
             Self::DiagnosticsCore => 37,
             Self::ThemeValidate => 38,
             Self::AppearanceSync => 39,
+            Self::ThemeList => 40,
+            Self::ThemeApply => 41,
+            Self::WallpaperSet => 42,
+            Self::WallpaperNext => 43,
         }
     }
 
@@ -188,7 +200,8 @@ impl ActionId {
             | Self::VendorAppsRemove
             | Self::VendorAppsUpdate => "vendor-apps",
             Self::DiagnosticsCore => "diagnostics",
-            Self::ThemeValidate => "theme",
+            Self::ThemeValidate | Self::ThemeList | Self::ThemeApply => "theme",
+            Self::WallpaperSet | Self::WallpaperNext => "wallpaper",
             Self::AppearanceSync => "appearance",
         }
     }
@@ -196,10 +209,13 @@ impl ActionId {
     pub const fn act(self) -> &'static str {
         match self {
             Self::AppearanceGet | Self::InputGet | Self::PowerGet => "get",
-            Self::AppearanceSet | Self::InputSet | Self::PowerSet => "set",
-            Self::AppsList | Self::SnapshotsList | Self::WindowsList | Self::ServicesList | Self::VendorAppsList => {
-                "list"
-            }
+            Self::AppearanceSet | Self::InputSet | Self::PowerSet | Self::WallpaperSet => "set",
+            Self::AppsList
+            | Self::SnapshotsList
+            | Self::WindowsList
+            | Self::ServicesList
+            | Self::VendorAppsList
+            | Self::ThemeList => "list",
             Self::AppsStart | Self::ServicesStart => "start",
             Self::ServicesStop => "stop",
             Self::PowerRestart | Self::ServicesRestart => "restart",
@@ -221,6 +237,8 @@ impl ActionId {
             Self::DiagnosticsCore => "core",
             Self::ThemeValidate => "validate",
             Self::AppearanceSync => "sync",
+            Self::ThemeApply => "apply",
+            Self::WallpaperNext => "next",
         }
     }
 
@@ -292,6 +310,10 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::DiagnosticsCore => system::describe(id, system::Action::DiagnosticsCore),
         ActionId::ThemeValidate => theme::validate(id),
         ActionId::AppearanceSync => settings::describe(id, settings::Action::AppearanceSync),
+        ActionId::ThemeList => theme::list(id),
+        ActionId::ThemeApply => theme::apply(id),
+        ActionId::WallpaperSet => theme::wallpaper_set(id),
+        ActionId::WallpaperNext => theme::wallpaper_next(id),
     }
 }
 

@@ -196,9 +196,13 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
     };
 
     let appearance_paths = match id {
-        ActionId::AppearanceGet | ActionId::AppearanceSet | ActionId::AppearanceSync => {
-            Some(AppearancePaths::for_user().map_err(|e| (e, json_requested))?)
-        }
+        ActionId::AppearanceGet
+        | ActionId::AppearanceSet
+        | ActionId::AppearanceSync
+        | ActionId::ThemeList
+        | ActionId::ThemeApply
+        | ActionId::WallpaperSet
+        | ActionId::WallpaperNext => Some(AppearancePaths::for_user().map_err(|e| (e, json_requested))?),
         _ => None,
     };
     let input_paths = match id {

@@ -183,7 +183,7 @@ fn deserialize_power_act<'de, D: Deserializer<'de>>(deserializer: D) -> Result<P
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
-    /// Use an installed theme. Replies with [`Done`].
+    /// Use an installed theme. Replies with [`ThemeApplied`].
     ApplyTheme {
         /// The theme's ID.
         id: String,
@@ -196,7 +196,7 @@ pub enum Request {
         )]
         background: Option<String>,
     },
-    /// Use the next background of the theme in use. Replies with [`Done`].
+    /// Use the next background of the theme in use. Replies with [`ThemeApplied`].
     CycleBackground {},
     /// Follow the committed revision and catalog on this connection. Replies with
     /// [`AppearanceChanged`] when armed, then after each burst of changes.
@@ -473,6 +473,15 @@ fn is_no_path(path: &Path) -> bool {
 /// `"ok": true`.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Done {}
+
+/// The selection and saved appearance revision committed by a theme or background request.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThemeApplied {
+    pub theme_id: String,
+    pub revision: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub notice: Option<String>,
+}
 
 /// The catalog in an [`AppearanceSnapshot`].
 ///
@@ -1620,6 +1629,14 @@ mod tests {
                 json!({"ok": true, "sequence": 6, "revision": null}),
             ),
             (
+                accepted(ThemeApplied {
+                    theme_id: "nord".into(),
+                    revision: 42,
+                    notice: None,
+                }),
+                json!({"ok": true, "theme_id": "nord", "revision": 42}),
+            ),
+            (
                 Reply::<Done>::refused("Theme not found.").to_value(),
                 json!({"ok": false, "error": "Theme not found."}),
             ),
@@ -1818,6 +1835,11 @@ mod tests {
                 wallpaper,
             });
         }
+        back(ThemeApplied {
+            theme_id: "nord".into(),
+            revision: 42,
+            notice: Some("Theme applied. Check the personal configuration.".into()),
+        });
         back(SavedPreferences {
             preferences: Some(json!({"layout": "gb"})),
         });

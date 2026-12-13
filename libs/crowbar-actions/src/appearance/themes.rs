@@ -5,14 +5,48 @@ mod catalog;
 pub use catalog::{delete_custom_theme, save_custom_theme};
 
 use super::{
-    AppearanceError, AppearanceField, AppearanceIdentity, AppearancePaths, AppearanceRevision, WallpaperOrigin,
-    load_for_edit, pictures, revision,
+    Appearance, AppearanceError, AppearanceField, AppearanceIdentity, AppearancePaths, AppearanceRevision, SaveResult,
+    ThemeEntry, ThemeList, ThemeListArgs, WallpaperOrigin, get, load_for_edit, pictures, revision,
 };
 use crate::error::ActionError;
 use crowbar_theme::store::{AppearanceLock, WallpaperEdit};
 use crowbar_theme::{ActiveTheme, Theme, ThemeStore, images, wallpaper};
 use sha2::{Digest, Sha256};
 use std::path::PathBuf;
+
+pub(crate) const THEME_PAGE_LIMIT: usize = 128;
+const THEME_PAGE_BYTES: usize = 192 * 1024;
+
+/// Read a page of catalog entries and the saved choice without returning any filesystem paths.
+pub fn list_themes(paths: &AppearancePaths, args: &ThemeListArgs) -> Result<ThemeList, ActionError> {
+    let active = get(paths)?;
+    let mut themes = Vec::new();
+    let mut bytes = 0;
+    let mut next_offset = None;
+    let catalog = paths.theme_store().list_themes();
+    for (index, theme) in catalog.into_iter().enumerate().skip(args.offset) {
+        let entry = ThemeEntry {
+            id: theme.id,
+            name: theme.name,
+            theme: theme.appearance.into(),
+            personal_theme: !theme.builtin,
+            backgrounds: theme.backgrounds,
+        };
+        bytes += serde_json::to_vec_pretty(&entry)
+            .map_err(|e| ActionError::internal(e.to_string()))?
+            .len();
+        if themes.len() == THEME_PAGE_LIMIT || bytes > THEME_PAGE_BYTES {
+            next_offset = Some(index);
+            break;
+        }
+        themes.push(entry);
+    }
+    Ok(ThemeList {
+        active,
+        themes,
+        next_offset,
+    })
+}
 
 /// Read the full catalog selection and wallpaper origin from the active revision.
 pub fn load_identity(paths: &AppearancePaths) -> Result<AppearanceIdentity, ActionError> {
@@ -26,12 +60,38 @@ pub fn apply_theme(
     id: &str,
     background: Option<&str>,
 ) -> Result<ActiveTheme, AppearanceError> {
-    PreparedTheme::stage(paths, Some(id), background)?.commit(paths)
+    applied(apply_theme_result(paths, id, background)?)
 }
 
 /// Advance from the starting background and refuse to overwrite a concurrent choice.
 pub fn cycle_background(paths: &AppearancePaths) -> Result<ActiveTheme, AppearanceError> {
+    applied(cycle_background_result(paths)?)
+}
+
+/// Apply a catalog selection and report the exact revision committed by this write.
+pub fn apply_theme_result(
+    paths: &AppearancePaths,
+    id: &str,
+    background: Option<&str>,
+) -> Result<SaveResult, AppearanceError> {
+    PreparedTheme::stage(paths, Some(id), background)?.commit(paths)
+}
+
+/// Choose a named background from the active design.
+pub fn set_background(paths: &AppearancePaths, background: &str) -> Result<SaveResult, AppearanceError> {
+    PreparedTheme::stage(paths, None, Some(background))?.commit(paths)
+}
+
+/// Advance to the next background and report the exact revision committed by this write.
+pub fn cycle_background_result(paths: &AppearancePaths) -> Result<SaveResult, AppearanceError> {
     PreparedTheme::stage(paths, None, None)?.commit(paths)
+}
+
+fn applied(result: SaveResult) -> Result<ActiveTheme, AppearanceError> {
+    match result.applications.filter(|report| report.warning().is_some()) {
+        Some(report) => Err(AppearanceError::ApplicationSync(report)),
+        None => Ok(result.active_theme),
+    }
 }
 
 struct Background {
@@ -81,6 +141,9 @@ impl PreparedTheme {
         id: Option<&str>,
         background: Option<&str>,
     ) -> Result<Self, AppearanceError> {
+        if id.is_some_and(|id| crowbar_theme::validate_slug(id).is_err()) {
+            return Err(ActionError::invalid_input("Theme not found.").into());
+        }
         let (expected, active) = load_for_edit(paths)?;
         let store = paths.theme_store();
         let theme = store.get_theme(id.unwrap_or(&active.theme_id)).ok_or_else(|| {
@@ -90,42 +153,47 @@ impl PreparedTheme {
                 "Active theme is missing."
             })
         })?;
-        if id.is_none() && !expected.choice().matches_theme(&theme) {
-            return Err(
-                ActionError::conflict("The active design changed. Choose a theme before cycling backgrounds.").into(),
-            );
+        if background.is_some_and(|name| crowbar_theme::validate_filename(name).is_err()) {
+            return Err(ActionError::invalid_input("This background does not belong to the theme.").into());
         }
-        Self::prepare(&store, expected, active, theme, background, id.is_none())
+        if id.is_none() && !expected.choice().matches_theme(&theme) {
+            return Err(ActionError::conflict(
+                "The active design changed. Choose a theme before changing backgrounds.",
+            )
+            .into());
+        }
+        Self::prepare(
+            &store,
+            expected,
+            theme,
+            background,
+            id.is_none() && background.is_none(),
+        )
     }
 
     fn prepare(
         store: &ThemeStore,
         expected: AppearanceRevision,
-        active: ActiveTheme,
         theme: Theme,
         background: Option<&str>,
         cycle: bool,
     ) -> Result<Self, AppearanceError> {
-        let current = active
-            .background
-            .filter(|bg| theme.id == active.theme_id && theme.backgrounds.contains(bg));
+        let current = expected.choice().background_for(&theme);
         let selected = if !cycle {
             background
-                .map(str::to_owned)
                 .or(current)
-                .or_else(|| theme.backgrounds.first().cloned())
+                .or_else(|| theme.backgrounds.first().map(String::as_str))
         } else {
             if theme.backgrounds.is_empty() {
                 return Err(ActionError::invalid_input("This theme has no backgrounds.").into());
             }
             let next = current
-                .as_ref()
                 .and_then(|bg| theme.backgrounds.iter().position(|b| b == bg))
                 .map_or(0, |i| (i + 1) % theme.backgrounds.len());
-            Some(theme.backgrounds[next].clone())
+            Some(theme.backgrounds[next].as_str())
         };
         let background = selected
-            .map(|name| Background::stage(store, &theme, name))
+            .map(|name| Background::stage(store, &theme, name.to_owned()))
             .transpose()?;
         Ok(Self {
             expected,
@@ -134,11 +202,11 @@ impl PreparedTheme {
         })
     }
 
-    pub(super) fn commit(self, paths: &AppearancePaths) -> Result<ActiveTheme, AppearanceError> {
+    pub(super) fn commit(self, paths: &AppearancePaths) -> Result<SaveResult, AppearanceError> {
         let mut lock = revision::lock(paths)?;
         let (current, before) = revision::read_locked(paths, &lock);
-        let active = self.commit_locked(paths, &current, &mut lock)?;
-        finish(paths, lock, &before, active)
+        self.commit_locked(paths, &current, &mut lock)?;
+        Ok(finish(paths, lock, &before))
     }
 
     fn commit_locked(
@@ -146,7 +214,7 @@ impl PreparedTheme {
         paths: &AppearancePaths,
         current: &AppearanceRevision,
         lock: &mut AppearanceLock,
-    ) -> Result<ActiveTheme, AppearanceError> {
+    ) -> Result<(), AppearanceError> {
         self.expected
             .check(current, &[AppearanceField::Theme, AppearanceField::Wallpaper])?;
         let store = paths.theme_store();
@@ -173,19 +241,20 @@ impl PreparedTheme {
         let change = pixels.map_or(WallpaperEdit::Restore, WallpaperEdit::Replace);
         lock.commit(&saved, Some(active), change)
             .map_err(revision::store_error)?;
-        Ok(lock.current().active(&store))
+        Ok(())
     }
 }
 
-fn finish(
-    paths: &AppearancePaths,
-    lock: AppearanceLock,
-    before: &ActiveTheme,
-    active: ActiveTheme,
-) -> Result<ActiveTheme, AppearanceError> {
-    let report = super::projection::project(paths, lock, before.colors != active.colors);
-    if report.warning().is_some() {
-        return Err(AppearanceError::ApplicationSync(report));
+fn finish(paths: &AppearancePaths, lock: AppearanceLock, before: &ActiveTheme) -> SaveResult {
+    let store = paths.theme_store();
+    let (revision, active_theme) = revision::read_locked(paths, &lock);
+    let appearance = Appearance::from_saved(revision.choice(), &store);
+    let report = super::projection::project(paths, lock, before.colors != active_theme.colors);
+    SaveResult {
+        appearance,
+        revision,
+        active_theme,
+        theme_sync_warning: report.warning().map(|message| format!("Theme applied. {message}")),
+        applications: Some(report),
     }
-    Ok(active)
 }

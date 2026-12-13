@@ -17,18 +17,34 @@ pub(super) enum Action {
     PowerSet,
 }
 
-fn theme_slugs() -> Vec<&'static str> {
+pub(super) fn theme_slugs() -> Vec<&'static str> {
     Theme::ALL.iter().copied().map(Theme::slug).collect()
+}
+
+pub(super) fn theme_id_schema() -> Value {
+    json!({
+        "type": "string", "minLength": 1, "maxLength": 64, "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?$",
+        "description": "Catalog ID from theme list. It must start and end with a letter or digit."
+    })
 }
 
 fn wallpaper_slugs() -> Vec<&'static str> {
     Wallpaper::ALL.iter().copied().map(Wallpaper::slug).collect()
 }
 
-fn appearance_output_schema() -> Value {
+pub(super) fn appearance_output_schema() -> Value {
+    let pixels = json!({ "type": ["string", "null"], "pattern": "^[0-9a-f]{32}$" });
     json!({
         "type": "object",
         "properties": {
+            "revision": { "type": "integer", "minimum": 0, "maximum": u64::MAX, "description": "Saved revision, or zero for an empty account." },
+            "theme_id": theme_id_schema(),
+            "personal_theme": { "type": "boolean", "description": "Whether the saved design is a personal theme." },
+            "background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Saved background filename in the theme." },
+            "background_revision": pixels,
+            "selected_background": { "type": ["string", "null"], "minLength": 1, "maxLength": 255, "description": "Filename to mark in the theme when its artwork matches the saved wallpaper." },
+            "wallpaper_origin": { "type": "string", "enum": ["built-in", "bundled", "personal", "ambiguous"] },
+            "wallpaper_revision": pixels,
             "theme": {
                 "type": "string",
                 "enum": theme_slugs(),
@@ -52,7 +68,7 @@ fn appearance_output_schema() -> Value {
                 "description": "Whether the active revision has separate wallpaper pixels."
             }
         },
-        "required": ["theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper"],
+        "required": ["revision", "theme_id", "personal_theme", "background", "background_revision", "selected_background", "wallpaper_origin", "wallpaper_revision", "theme", "wallpaper", "studio", "reduced_motion", "custom_wallpaper"],
         "additionalProperties": false
     })
 }
@@ -73,7 +89,7 @@ pub(super) fn app_report_schema() -> Value {
     })
 }
 
-fn appearance_set_output_schema() -> Value {
+pub(super) fn appearance_set_output_schema() -> Value {
     let mut schema = appearance_output_schema();
     if let Some(props) = schema.get_mut("properties").and_then(Value::as_object_mut) {
         props.insert("applications".into(), app_report_schema());
@@ -164,7 +180,7 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
             thing: id.thing().to_string(),
             act: id.act().to_string(),
             summary: "Read the person's desktop appearance settings.".to_string(),
-            description: "Read the saved theme family (dark, light, warm-paper), built-in wallpaper (signal-feather, nightwatch, quiet-signal), Studio Mode, reduced motion and whether separate wallpaper pixels are present.".to_string(),
+            description: "Read the saved revision and theme ID, its family and background, the built-in wallpaper choice, the origin and revision of separate wallpaper pixels, Studio Mode and reduced motion. Studio Mode preserves the saved design.".to_string(),
             mutates: false,
             needs_root: false,
             input_schema: json!({

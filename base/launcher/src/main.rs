@@ -1422,7 +1422,7 @@ mod tests {
         assert_eq!(ids, crowbar_theme::BUILTIN_THEME_IDS);
         assert!(catalog["active"]["background_path"].is_null());
         let (applied, _) = ask(b"{\"op\":\"apply_theme\",\"id\":\"nord\"}\n", SHELL_UID, &person);
-        assert_eq!(applied, json!({"ok": true}));
+        assert_eq!(applied, json!({"ok": true, "theme_id":"nord", "revision":1}));
         let (after, _) = ask(b"{\"op\":\"appearance\"}\n", SHELL_UID, &person);
         assert_eq!(after["active"]["theme_id"], "nord");
         assert!(after["active"]["background_path"].is_null());
@@ -2382,11 +2382,17 @@ mod tests {
         store.save_custom_theme("Plain", colors, dark, &[]).unwrap();
 
         for (request, reply) in [
-            (json!({"op": "apply_theme", "id": "fixture"}), json!({"ok": true})),
-            (json!({"op": "cycle_background"}), json!({"ok": true})),
+            (
+                json!({"op": "apply_theme", "id": "fixture"}),
+                json!({"ok": true, "theme_id": "fixture", "revision":1}),
+            ),
+            (
+                json!({"op": "cycle_background"}),
+                json!({"ok": true, "theme_id":"fixture", "revision":2}),
+            ),
             (
                 json!({"op": "apply_theme", "id": "fixture", "background": "first.png"}),
-                json!({"ok": true}),
+                json!({"ok": true, "theme_id":"fixture", "revision":3}),
             ),
             (
                 json!({"op": "apply_theme", "id": "fixture", "background": "third.png"}),
@@ -2400,14 +2406,14 @@ mod tests {
                 json!({"op": "apply_theme", "id": "../escape"}),
                 json!({
                     "ok": false,
-                    "error": "Invalid theme id '../escape': only lowercase ASCII letters, digits, and '-' are allowed.",
+                    "error": "Invalid theme ID.",
                 }),
             ),
             (
                 json!({"op": "apply_theme", "id": "fixture", "background": "../escape.png"}),
                 json!({
                     "ok": false,
-                    "error": "Invalid filename '../escape.png': path traversal or separator characters are forbidden.",
+                    "error": "Invalid background filename.",
                 }),
             ),
         ] {
@@ -2474,7 +2480,7 @@ mod tests {
                 backlight.path(),
                 &mut runner
             ),
-            json!({"ok": true})
+            json!({"ok": true, "theme_id":"plain", "revision":4})
         );
         assert_eq!(
             ask_with(json!({"op": "cycle_background"}), &alex, backlight.path(), &mut runner),
@@ -3182,7 +3188,7 @@ mod tests {
 
         assert_eq!(
             exchange_json(&socket_path, &json!({"op": "apply_theme", "id": "cycle"})),
-            json!({"ok": true})
+            json!({"ok": true, "theme_id":"cycle", "revision":1})
         );
         let initial_gen = store.load_active().generation;
 
@@ -3197,9 +3203,15 @@ mod tests {
                 })
             })
             .collect();
-        for client in clients {
-            assert_eq!(client.join().unwrap(), json!({"ok": true}));
-        }
+        let mut replies: Vec<Value> = clients.into_iter().map(|client| client.join().unwrap()).collect();
+        replies.sort_by_key(|reply| reply["revision"].as_u64());
+        assert_eq!(
+            replies,
+            [
+                json!({"ok":true, "theme_id":"cycle", "revision":2}),
+                json!({"ok":true, "theme_id":"cycle", "revision":3})
+            ]
+        );
         accept.join().unwrap();
 
         let active = store.load_active();

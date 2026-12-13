@@ -31,6 +31,10 @@ The launcher sends the identity and bounded pixels without a personal
 path. The shell checks that the received picture still matches the
 expected revision. In `appearance get`, `custom_wallpaper` reports whether
 the record refers to stored pixels of any of the three origins.
+`wallpaper_origin` distinguishes them and reports `built-in` when there
+is no pixel file. The action compares `wallpaper_revision` with
+`background_revision` for bundled pixels and reports the switcher's mark
+in `selected_background`.
 
 `normalized_choice` compares saved choices and decoded pixels across
 independent accounts while excluding paths and random picture revisions.

@@ -25,6 +25,11 @@ conventions:
      - `appearance get` (`mutates: false`, `needs_root: false`)
      - `appearance set` (`mutates: true`, `needs_root: false`)
      - `appearance sync` (`mutates: true`, `needs_root: false`)
+     - [`theme list`](#themes-and-backgrounds) (`mutates: false`,
+       `needs_root: false`) reads the catalog and the saved selection.
+     - `theme apply`, `wallpaper set` and `wallpaper next`
+       (`mutates: true`, `needs_root: false`) choose a catalog design or
+       one of its backgrounds.
      - [`theme validate`](#theme-validation) (`mutates: false`,
        `needs_root: false`) checks a local bundle offline.
    - App actions:
@@ -676,11 +681,21 @@ An invalid active reference, record or wallpaper header blocks reads and
 saves. Programs drawing the desktop can use `load_active_theme` to fall
 back to Nullkeel Dark.
 
-`appearance get` and `appearance set` report the built-in theme family
-(`dark`, `light` or `warm-paper`), built-in wallpaper, Studio Mode and
-reduced motion. `custom_wallpaper` says whether the revision includes
-separate pixels. The library's `appearance::load_identity` reports the
-full catalog ID, background and [pixel origin](../crowbar-theme/tests/fixtures/saved-appearance/README.md).
+`appearance get` reads one saved revision. `appearance set`, `theme apply`,
+`wallpaper set` and `wallpaper next` return the revision each committed.
+These fields identify the saved choice even under Studio Mode.
+
+| Field | Meaning |
+| --- | --- |
+| `revision` | Saved appearance number, starting at 1. Zero means unsaved defaults. |
+| `theme_id`, `personal_theme` | Catalog ID and whether the selected design came from the person's catalog. |
+| `theme` | Tonal family, one of `dark`, `light` and `warm-paper`. Nord and Tokyo Night both report `dark`. |
+| `background`, `background_revision` | Filename chosen in the theme and the pixel revision published with that selection. Either can be null. |
+| `selected_background` | Filename to mark in the switcher, or null when the active picture has no matching entry. |
+| `wallpaper` | Built-in wallpaper choice, retained when separate pixels cover it. |
+| `wallpaper_origin`, `wallpaper_revision` | [Pixel origin](../crowbar-theme/tests/fixtures/saved-appearance/README.md) and revision. The origin is `built-in` with a null revision, or `bundled`, `personal` or `ambiguous` with a pixel revision. |
+| `custom_wallpaper` | Whether the revision includes separate pixels, including bundled artwork. |
+| `studio`, `reduced_motion` | Studio Mode and motion preferences. |
 
 A motion-only edit preserves the design and skips app configuration when
 there is already a revision. Studio Mode masks the saved palette. An
@@ -709,7 +724,8 @@ releases the lock before asking Ghostty to reload. A fresh account has
 revision zero and needs no files. No retry creates a history entry.
 
 The JSON result has `revision`, `foot`, `ghostty`, `gtk3` and `gtk4`.
-An `appearance set` that updates app settings returns the same report in
+`theme apply`, `wallpaper set`, `wallpaper next` and any `appearance set`
+that updates app settings return the same report in
 `applications`, with any problems in `warnings`. Each status has a specific
 meaning.
 
@@ -724,23 +740,47 @@ meaning.
 | `write-failed` | Check the app's settings directory and retry. |
 | `reload-failed` | Restart Ghostty or retry with the session bus available. |
 
-### Catalog choices
+### Themes and backgrounds
 
-`appearance set` names only the three built-in themes and wallpapers. Two
-library functions in `crowbar_actions::appearance` take what it cannot say,
-and neither is a named action:
+`appearance set` accepts the three built-in theme and wallpaper choices.
+Use the catalog ID and an exact filename from `theme list` to select any
+installed or personal design. With `--input`, the four catalog commands
+require a JSON object. Use `{}` for an empty argument list. Use JSON to
+select a background whose filename starts with a hyphen.
 
-- `apply_theme(paths, id, background)` applies any theme in the person's
-  catalog, a built-in one or one of their own, with one of its backgrounds or,
-  with none named, the one it already shows or its first.
-- `cycle_background(paths)` moves the active theme on to its next background.
-  If the visible catalog entry has a different origin, name, tone or palette,
-  the action reports a conflict and keeps the current picture.
+```sh
+crowbar theme list --json
+crowbar theme apply nord long-night.webp
+crowbar wallpaper set short-day.webp
+crowbar wallpaper next
+crowbar theme apply --input '{"id":"tokyo-night","background":"last-local.webp"}' --json
+crowbar appearance get --json
+```
 
-Base's launcher calls both functions for the shell's theme switcher.
-They preserve Studio Mode and reduced motion. A theme with a background
-publishes an immutable pixel file. A theme without one clears the active
-pixel reference.
+`theme list` returns `active`, `themes` and `next_offset`. Each page holds
+up to 128 entries and stops earlier for long names. If `next_offset` is
+an integer, pass it to `crowbar theme list --offset NUMBER`. For example,
+an offset of 128 in JSON is `{"offset":128}`. A null offset in the answer
+ends the list. Offsets refer to the current catalog. If an entry is
+added, renamed or removed while paging, start again at the first page.
+
+`theme apply ID [BACKGROUND]` keeps a listed background when the saved
+design matches the ID, origin, name, tone and underlying colors. Otherwise
+it uses the first background unless the command names one. A theme with no
+backgrounds clears the separate picture. `wallpaper set BACKGROUND`
+accepts `{"background":"short-day.webp"}` for the installed Nord family.
+`wallpaper next` wraps from the last background to the first. Both
+wallpaper commands check the saved design against the catalog and
+report a conflict if its origin, name, tone or palette has changed.
+Unknown IDs, paths and names outside the chosen theme are refused
+before saving. All three commands preserve Studio Mode and reduced motion.
+
+In `crowbar_actions::appearance`, `list_themes` reads a catalog page.
+`apply_theme_result`, `set_background` and `cycle_background_result`
+return the saved selection, revision and any app configuration warning.
+The shell's launcher uses the same writes and returns the committed
+theme ID and revision. An optional `notice` in that successful reply
+names apps that need attention without exposing personal paths.
 
 ### Concurrent edits
 

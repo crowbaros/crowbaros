@@ -84,6 +84,7 @@ fn describe_prints_valid_catalog_covering_every_action_id() {
     let home = TempHome::new("describe");
     let out = home.run(&["describe"], None);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    assert!(out.stdout.len() <= 256 * 1024, "catalog exceeds Lever's 256 KiB limit");
     let catalog: CatalogDescription = serde_json::from_slice(&out.stdout).expect("valid catalog JSON");
     assert_eq!(catalog.schema_version, DESCRIPTION_SCHEMA_VERSION);
     assert_eq!(catalog.actions.len(), ActionId::ALL.len());
@@ -199,6 +200,10 @@ fn a_cli_motion_edit_preserves_the_catalog_choice_and_personal_picture() {
     assert_eq!(
         answer,
         serde_json::json!({
+            "revision": before.revision() + 1, "theme_id": "nord", "personal_theme": false,
+            "background": identity.background, "background_revision": identity.background_revision,
+            "selected_background": null, "wallpaper_origin": "personal",
+            "wallpaper_revision": before.wallpaper_info().unwrap().revision,
             "theme": "dark", "wallpaper": "signal-feather", "studio": false,
             "reduced_motion": false, "custom_wallpaper": true
         })

@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: MIT
 
 use super::{
-    AppearanceError, AppearanceField, AppearancePaths, Background, PreparedTheme, finish, load_for_edit, revision,
+    AppearanceError, AppearanceField, AppearancePaths, Background, PreparedTheme, applied, finish, load_for_edit,
+    revision,
 };
 use crate::ActionError;
 use crowbar_theme::{Appearance, Theme, ThemeColors, ThemeStore, images};
@@ -136,10 +137,10 @@ impl PersonalDesign {
                 theme: theme.clone(),
                 background,
             };
-            let (active, _) = move_folder(staging, &source, &target, || {
+            move_folder(staging, &source, &target, || {
                 choice.commit_locked(paths, &current, &mut lock)
             })?;
-            finish(paths, lock, &before, active)?;
+            applied(finish(paths, lock, &before))?;
         } else {
             move_folder(staging, &source, &target, || Ok(()))?;
         }
@@ -156,14 +157,14 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
         .get_theme(id)
         .filter(|theme| !theme.builtin && theme.root_dir.as_ref() == Some(&folder))
         .ok_or_else(|| ActionError::invalid_input("Choose an installed custom theme."))?;
-    let (expected, active) = load_for_edit(paths)?;
+    let (expected, _) = load_for_edit(paths)?;
     let selected = |choice: &super::AppearanceRevision| choice.theme_id() == id && choice.choice().personal_theme();
     let replacement = if selected(&expected) {
         let theme = store
             .installed_theme(id)
             .or_else(|| store.get_theme("nullkeel-dark"))
             .ok_or_else(|| ActionError::invalid_input("Default theme missing."))?;
-        Some(PreparedTheme::prepare(&store, expected, active, theme, None, false)?)
+        Some(PreparedTheme::prepare(&store, expected, theme, None, false)?)
     } else {
         None
     };
@@ -179,10 +180,10 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
         crowbar_fs::refuse_symlink_ancestors(&folder).map_err(|e| ActionError::io(e.to_string()))?;
         let staging = staging(&store)?;
         let pending = staging.path().join(id);
-        let (active, removed) = move_folder(staging, &folder, &pending, || {
+        let ((), removed) = move_folder(staging, &folder, &pending, || {
             replacement.commit_locked(paths, &current, &mut lock)
         })?;
-        let applied = finish(paths, lock, &before, active);
+        let applied = applied(finish(paths, lock, &before));
         if let Err(error) = removed.close() {
             let status = applied
                 .err()

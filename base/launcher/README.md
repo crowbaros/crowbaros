@@ -83,9 +83,10 @@ Before the first save, revision zero gives Nullkeel Dark with Signal
 Feather, Studio Mode off and reduced motion on. Starting a session writes
 no appearance files. The launcher refuses a damaged revision.
 
-Applying a theme and cycling its backgrounds report a committed choice
-even if an app configuration write fails. The shell receives a short
-diagnostic without the person's file paths.
+Successful `apply_theme` and `cycle_background` replies include the
+`theme_id` and `revision` that request committed. If writing app
+configuration fails after the choice commits, the successful reply
+includes a short `notice` naming the app to check. Replies omit the person's file paths.
 
 The `appearance` reply includes the active catalog ID and palette and omits
 background paths. Its optional `shipped_backgrounds`

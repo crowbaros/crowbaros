@@ -13,7 +13,8 @@ use crowbar_protocol::launcher::{
     self as wire, AGENT_SIGN_IN_DESKTOP, AppearanceChanged, AttachmentInspected, AudioReply, BluetoothReply,
     BrightnessReply, Done, LauncherEntries, MAX_APPEARANCE_EVENT_BYTES, MAX_APPEARANCE_REPLY_BYTES,
     MAX_ATTACHMENT_INSPECT_REPLY_BYTES, MAX_ENTRIES_REPLY_BYTES, MAX_REPLY_BYTES, OriginalArtwork, PickedFiles, Reply,
-    Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, WallpaperData, WifiReply,
+    Request, SOCKET_ENV, SavedDockPins, SavedDrawerPlace, SavedPreferences, ScreenshotSaved, ThemeApplied,
+    WallpaperData, WifiReply,
 };
 use serde::de::DeserializeOwned;
 use serde_json::Value;
@@ -287,16 +288,30 @@ impl LauncherClient {
     }
 
     /// Applies an installed theme (and optional named background).
-    pub(crate) fn apply_theme(&self, id: &str, background: Option<&str>) -> Result<()> {
-        self.done(&Request::ApplyTheme {
-            id: id.to_owned(),
-            background: background.map(str::to_owned),
-        })
+    pub(crate) fn apply_theme(&self, id: &str, background: Option<&str>) -> Result<Option<String>> {
+        self.theme_applied(
+            &Request::ApplyTheme {
+                id: id.to_owned(),
+                background: background.map(str::to_owned),
+            },
+            Some(id),
+        )
     }
 
     /// Cycles to the next background of the active theme.
-    pub(crate) fn cycle_background(&self) -> Result<()> {
-        self.done(&Request::CycleBackground {})
+    pub(crate) fn cycle_background(&self) -> Result<Option<String>> {
+        self.theme_applied(&Request::CycleBackground {}, None)
+    }
+
+    fn theme_applied(&self, request: &Request, expected: Option<&str>) -> Result<Option<String>> {
+        let applied: ThemeApplied = self.request(request)?;
+        if applied.revision == 0
+            || crowbar_theme::validate_slug(&applied.theme_id).is_err()
+            || expected.is_some_and(|id| id != applied.theme_id)
+        {
+            bail!("Invalid theme selection in launcher service response");
+        }
+        Ok(applied.notice)
     }
 
     /// Launches a `.desktop` entry synchronously through Base's launcher
@@ -528,12 +543,18 @@ mod tests {
 
         let peer = std::thread::spawn(move || {
             let expectations = [
-                (json!({"op":"apply_theme","id":"dark"}), json!({"ok":true})),
+                (
+                    json!({"op":"apply_theme","id":"dark"}),
+                    json!({"ok":true,"theme_id":"dark","revision":1}),
+                ),
                 (
                     json!({"op":"apply_theme","id":"dark","background":"nightwatch.png"}),
-                    json!({"ok":true}),
+                    json!({"ok":true,"theme_id":"dark","revision":2}),
                 ),
-                (json!({"op":"cycle_background"}), json!({"ok":true})),
+                (
+                    json!({"op":"cycle_background"}),
+                    json!({"ok":true,"theme_id":"dark","revision":3,"notice":"Theme applied. Check Foot settings."}),
+                ),
                 (
                     json!({"op":"set_volume","percent":100}),
                     json!({"ok":true,"audio":{"available":true,"volume":100,"muted":false,"sink_name":"Speakers","mic_available":false,"mic_muted":false}}),
@@ -557,9 +578,12 @@ mod tests {
         });
 
         let client = LauncherClient::with_socket(path);
-        client.apply_theme("dark", None).unwrap();
-        client.apply_theme("dark", Some("nightwatch.png")).unwrap();
-        client.cycle_background().unwrap();
+        assert_eq!(client.apply_theme("dark", None).unwrap(), None);
+        assert_eq!(client.apply_theme("dark", Some("nightwatch.png")).unwrap(), None);
+        assert_eq!(
+            client.cycle_background().unwrap().as_deref(),
+            Some("Theme applied. Check Foot settings.")
+        );
         let audio = client.set_volume(140).unwrap();
         assert_eq!(audio.volume, 100);
         assert_eq!(audio.sink_name, "Speakers");
@@ -1413,6 +1437,21 @@ mod tests {
     }
 
     #[test]
+    fn theme_replies_require_the_committed_id_and_a_saved_revision() {
+        let (client, asked) = answering(vec![
+            line(json!({"ok":true})),
+            line(json!({"ok":true, "theme_id":"nord", "revision":0})),
+            line(json!({"ok":true, "theme_id":"tokyo-night", "revision":2})),
+            line(json!({"ok":true, "theme_id":"../private", "revision":3})),
+        ]);
+        assert!(client.apply_theme("nord", None).is_err());
+        assert!(client.cycle_background().is_err());
+        assert!(client.apply_theme("nord", None).is_err());
+        assert!(client.cycle_background().is_err());
+        assert_eq!(asked.join().unwrap().len(), 4);
+    }
+
+    #[test]
     fn the_switcher_can_pick_ember_from_the_complete_original_catalog() {
         let system = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../libs/crowbar-theme");
         let store = crowbar_theme::ThemeStore::new(system.join("empty-account"), system);
@@ -1430,7 +1469,10 @@ mod tests {
             wallpaper: None,
         })
         .to_value();
-        let (client, asked) = answering(vec![line(listing), line(json!({"ok": true}))]);
+        let (client, asked) = answering(vec![
+            line(listing),
+            line(json!({"ok": true, "theme_id":"ember", "revision":1})),
+        ]);
         let catalog = client.appearance().unwrap().catalog;
         let ember = catalog.themes.iter().find(|theme| theme.name == "Ember").unwrap();
         assert_eq!(ember.backgrounds.first().unwrap(), "open-vein.webp");

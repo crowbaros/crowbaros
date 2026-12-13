@@ -34,17 +34,21 @@ The top-bar palette button offers [44 choices in 16 families](collection.md#offl
 without a network, including seven other originals and eight community families.
 Choose **Ember** to apply its dark palette and Open Vein together.
 [Theme Studio](../../apps/theme-studio/README.md) extracts colors from
-an image and saves a theme. The [shell](../../apps/shell/README.md) can
-switch installed themes and cycle backgrounds. [Studio Settings](../../apps/studio-settings/README.md)
-and the [appearance actions](../../libs/crowbar-actions/src/describe/settings.rs)
-can name only Dark, Light and Warm Paper. Studio Settings keeps other
-installed themes through reduced motion edits and Studio Mode. A new
-account starts with Nullkeel Dark and Signal Feather. From the first
-save, every reader uses the [same published revision](architecture.md#storage-and-first-save).
+an image and saves a theme. The [shell](../../apps/shell/README.md) and
+[appearance actions](../../libs/crowbar-actions/README.md#themes-and-backgrounds)
+can switch installed themes and cycle backgrounds. Use `crowbar theme list`
+to find a theme and its pictures. `crowbar appearance get` shows the saved
+choice and revision, even in Studio Mode.
+
+[Studio Settings](../../apps/studio-settings/README.md) offers Dark,
+Light and Warm Paper. It keeps other installed themes through reduced
+motion edits and Studio Mode. A new account starts with Nullkeel Dark
+and Signal Feather. From the first save, every reader uses the
+[same published revision](architecture.md#storage-and-first-save).
 The shell, native apps, Settings and portal [subscribe to changes](architecture.md#apply-preview-and-recovery).
 They wait for an event while the desktop is still.
 
-The next steps are to make all callers agree on the theme's identity,
+The next steps are to offer the whole catalog in Studio Settings,
 allow a temporary preview and prove that Undo survives a restart.
 The [first acceptance journey](roadmap.md#1-foundation)
 ties those changes together. The rest of these pages describe the target.

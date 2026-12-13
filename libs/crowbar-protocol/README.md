@@ -47,7 +47,8 @@ links none of what is here (`xtask` checks it,
   The service writes its replies from the types here and the shell reads
   them, as Lever Settings reads the `Done` of its save: `Reply<T>`, which is `"ok": true` with the fields of `T` beside it or
   `"ok": false` with an `error`, and one `T` for each kind of reply: `Done`,
-  `AppearanceChanged`, `AppearanceSnapshot`, `SavedPreferences`, `WallpaperData`,
+  `AppearanceChanged`, `AppearanceSnapshot`, `ThemeApplied`, `SavedPreferences`,
+  `WallpaperData`,
   `SavedDrawerPlace`, `SavedDockPins`, `LauncherEntries` with `PersonEntry`
   and `WireIcon`, `ScreenshotSaved`, `QuickStatus` with `AudioStatus`,
   `WifiStatus`, `BluetoothStatus`, and `BrightnessStatus`, and `AudioReply`,
@@ -64,6 +65,9 @@ links none of what is here (`xtask` checks it,
   `WallpaperData` names the theme ID, family and file of a verified system
   picture. The optional `Themes.original_family` identifies its current
   catalog source. Readers can ignore both and use the same bounded pixels.
+  After `apply_theme` or `cycle_background`, `ThemeApplied` carries the
+  committed ID and revision. Its optional `notice` names any app that needs
+  attention without disclosing a personal path.
   Where the service passes a saved file's
   JSON through (`SavedPreferences`, `SavedDrawerPlace`, `SavedDockPins`), the
   reply holds it as a `serde_json::Value`. A reply type reads as leniently as

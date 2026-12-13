@@ -27,8 +27,9 @@ pub struct SaveResult {
 ///
 /// Defaults apply to an empty account. An invalid saved revision returns [`crate::error::ErrorKind::CorruptState`].
 pub fn get(paths: &AppearancePaths) -> Result<Appearance, ActionError> {
-    let saved = paths.theme_store().display_appearance().map_err(store_error)?;
-    Ok(Appearance::from(&saved))
+    let store = paths.theme_store();
+    let saved = store.display_appearance().map_err(store_error)?;
+    Ok(Appearance::from_saved(&saved, &store))
 }
 
 /// Load the active [`ActiveTheme`] from `paths`'s `ThemeStore`.
@@ -155,12 +156,13 @@ fn commit_preferences(
         return Err(failure);
     }
     let (revision, active_theme) = read_locked(paths, &lock);
+    let appearance = Appearance::from_saved(revision.choice(), &paths.theme_store());
     let applications = sync_apps.then(|| super::projection::project(paths, lock, false));
     let theme_sync_warning = applications
         .and_then(super::AppReport::warning)
         .map(|message| format!("Appearance saved. {message}"));
     Ok(SaveResult {
-        appearance: Appearance::from(revision.choice()),
+        appearance,
         revision,
         active_theme,
         theme_sync_warning,
