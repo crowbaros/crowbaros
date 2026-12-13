@@ -212,6 +212,9 @@ impl Browser {
                 self.wanted = next;
                 self.note = None;
                 self.load(paths, cx);
+                if self.controls.older.is_focused(window) || self.controls.newer.is_focused(window) {
+                    return None;
+                }
                 None
             }
             (None, Command::Edit(change)) if self.loading.is_none() => {

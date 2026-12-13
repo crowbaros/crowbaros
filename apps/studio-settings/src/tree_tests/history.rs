@@ -410,3 +410,37 @@ fn unpin_requires_the_reviewed_head_when_a_save_pushes_the_entry_out_of_retentio
     status(cx, "Selected · 2 · Harbor");
     assert!(assert_window_tree(cx).find(Role::Button, "Unpin").is_some());
 }
+
+#[gpui::test]
+fn repeated_navigation_never_turns_into_a_restore(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let store = paths.theme_store();
+    for _ in 0..3 {
+        let mut lock = store.lock_appearance().unwrap();
+        let mut prefs = lock.current().preferences();
+        prefs.studio = !prefs.studio;
+        lock.commit(&prefs, None, crowbar_theme::store::WallpaperEdit::Keep)
+            .unwrap();
+    }
+    let before = fs::read(store.active_path()).unwrap();
+    let cx = open(paths, backends, cx);
+    for (tabs, label, destination) in [
+        ("tab tab", "Older", "Selected · 1 · Nullkeel Dark"),
+        ("shift-tab", "Newer", "Selected · 6 · Nullkeel Dark"),
+    ] {
+        cx.simulate_keystrokes(tabs);
+        cx.run_until_parked();
+        let button = assert_window_tree(cx).find(Role::Button, label).unwrap().id;
+        assert_eq!(capture_window_tree(cx).unwrap().focus, button);
+        for _ in 0..7 {
+            keypress(cx, "enter");
+            assert_eq!(capture_window_tree(cx).unwrap().focus, button);
+            assert_eq!(fs::read(store.active_path()).unwrap(), before);
+        }
+        status(cx, destination);
+        assert!(assert_window_tree(cx).find(Role::Button, label).unwrap().disabled);
+    }
+    keypress(cx, "escape");
+    assert!(assert_window_tree(cx).find(Role::Button, "History").is_some());
+}
