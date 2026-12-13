@@ -40,6 +40,7 @@ struct RequestEnd {
 pub(super) enum PendingStop {
     Queue(String),
     Waits(Option<String>),
+    NewWaits(Option<String>),
     Tasks {
         thread: Option<String>,
         turn: Option<u64>,
@@ -51,7 +52,7 @@ impl PendingStop {
     fn covers(&self, id: &str) -> bool {
         match self {
             Self::Queue(thread) => thread == id,
-            Self::Waits(thread) => thread.as_deref().is_none_or(|t| t == id),
+            Self::Waits(thread) | Self::NewWaits(thread) => thread.as_deref().is_none_or(|t| t == id),
             Self::Tasks { thread, children, .. } => {
                 thread.as_deref().is_none_or(|t| t == id) || children.iter().any(|c| c == id)
             }
@@ -94,6 +95,12 @@ impl WriteBehindJournal {
 
     pub(super) fn stop_pending(&self, thread: Option<&str>) -> bool {
         self.stops.iter().any(|s| thread.is_none_or(|t| s.covers(t)))
+    }
+
+    pub(super) fn work_stop_pending(&self, thread: &str) -> bool {
+        self.stops
+            .iter()
+            .any(|s| !matches!(s, PendingStop::NewWaits(_)) && s.covers(thread))
     }
 
     pub(super) fn task_pending(&self, thread: &str) -> bool {

@@ -17,6 +17,7 @@ impl Service {
         for tid in &threads {
             broadcasts.extend(self.stop_thread(tid, None, log));
         }
+        broadcasts.extend(self.save_stop(PendingStop::NewWaits(None), log));
         broadcasts.extend(self.save_stop(PendingStop::Waits(None), log));
         broadcasts.extend(self.save_stop(
             PendingStop::Tasks {
@@ -53,7 +54,7 @@ impl Service {
                     return error_outcome(ErrorCode::StorageError, &err);
                 }
                 Ok(Some(meta)) => current = meta.latest_turn,
-                Err(_) => current = requested_turn,
+                Err(err) => store_failed(log, &err),
             }
         }
         if requested_turn.is_some() && requested_turn != current {
@@ -83,7 +84,7 @@ impl Service {
             },
             log,
         ));
-        let reply = if read && children_saved && !self.recorded().stop_pending(Some(thread_id)) {
+        let reply = if read && children_saved && !self.recorded().work_stop_pending(thread_id) {
             ok_reply()
         } else {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
@@ -107,6 +108,7 @@ impl Service {
         let mut broadcasts = self.withdraw_stopped_work(thread_id, requested_turn, true, log);
         broadcasts.extend(self.stop_turn(thread_id, requested_turn, true, log));
         broadcasts.extend(self.drop_stopped_queue(thread_id, log));
+        broadcasts.extend(self.save_stop(PendingStop::NewWaits(Some(thread_id.into())), log));
         broadcasts.extend(self.save_stop(PendingStop::Waits(Some(thread_id.into())), log));
         broadcasts
     }
@@ -127,6 +129,7 @@ impl Service {
         let result = match &stop {
             PendingStop::Queue(thread) => self.drop_queued(thread),
             PendingStop::Waits(thread) => self.hold_waits_for_stop(thread.as_deref(), log),
+            PendingStop::NewWaits(thread) => self.record().stop_new_waits(thread.as_deref()).map(|()| Vec::new()),
             PendingStop::Tasks { thread, turn, .. } => {
                 self.record().stop_tasks(thread.as_deref(), *turn).map(|()| Vec::new())
             }

@@ -65,6 +65,10 @@ impl<'a> Recorded<'a> {
         self.journal.stop_pending(thread)
     }
 
+    pub(super) fn work_stop_pending(&self, thread: &str) -> bool {
+        self.journal.work_stop_pending(thread)
+    }
+
     pub(super) fn task_pending(&self, thread: &str) -> bool {
         self.journal.task_pending(thread)
     }
@@ -480,6 +484,10 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn take_stops(&mut self) -> Vec<PendingStop> {
         self.journal.take_stops()
+    }
+
+    pub(super) fn stop_new_waits(&mut self, thread: Option<&str>) -> Result<(), String> {
+        self.store.set_waits_stopped(thread, true)
     }
 
     pub(super) fn stop_tasks(&mut self, thread: Option<&str>, turn: Option<u64>) -> Result<(), String> {

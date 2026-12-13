@@ -399,18 +399,17 @@ impl Service {
                 self.turns.drain_done(&thread_id);
                 continue;
             }
-            if self.recorded().archived(&thread_id).unwrap_or(false) {
-                self.turns.drain_done(&thread_id);
-                continue;
-            }
-            if !self.is_thread_instance_runnable(&thread_id) {
-                self.turns.drain_done(&thread_id);
-                continue;
-            }
             if self.session_change_pending(&thread_id)
                 || self.turns.has_pending_steer(&thread_id)
                 || self.turns.has_waiting_subagent_request(&thread_id)
             {
+                continue;
+            }
+            let Ok(archived) = self.recorded().archived(&thread_id) else {
+                continue;
+            };
+            if archived || !self.is_thread_instance_runnable(&thread_id) {
+                self.turns.drain_done(&thread_id);
                 continue;
             }
             let next = match self.recorded().next_queued(&thread_id) {

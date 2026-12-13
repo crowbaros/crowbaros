@@ -119,7 +119,6 @@ impl LaterWaits {
                 self.stopped.extend(threads);
             }
         }
-        store.set_waits_stopped(thread_id, true)?;
         let held = store.hold_waits(thread_id, HELD_FOR_STOP, unix_now())?;
         Ok(held
             .iter()
