@@ -255,7 +255,7 @@ fn a_notification_event_says_which_app_and_when_and_never_its_text() {
             ] }]
         }),
     );
-    let project_dir = project(&dir.0, "p");
+    let project_dir = project(&dir.0, "project-4821");
     let mut lever = start_lever(&dir.0, &script, &report);
     let mut peer = handshake(&lever.person);
 
