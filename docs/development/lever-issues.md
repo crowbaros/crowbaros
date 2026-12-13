@@ -85,6 +85,8 @@ little.
 
 [#1050](https://github.com/crowbaros/crowbaros/issues/1050) · **Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
 
+[OpenCode checks and limits](lever-opencode-review-2026-12-13.md)
+
 OpenCode can already request reviews. Establish separately what an OpenCode
 child can do in a project with its own configuration.
 
