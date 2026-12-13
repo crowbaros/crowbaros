@@ -40,10 +40,11 @@ can switch installed themes and cycle backgrounds. Use `crowbar theme list`
 to find a theme and its pictures. `crowbar appearance get` shows the saved
 choice and revision, even in Studio Mode.
 
-[Studio Settings](../../apps/studio-settings/README.md) offers Dark,
-Light and Warm Paper. It keeps other installed themes through reduced
-motion edits and Studio Mode. A new account starts with Nullkeel Dark
-and Signal Feather. From the first save, every reader uses the
+[Studio Settings](../../apps/studio-settings/README.md#appearance) lets you
+try any installed or personal theme and choose its wallpaper by keyboard
+or pointer. The preview stays in Settings until you save. Studio Mode
+keeps the underlying choice visible by name. A new account starts with
+Nullkeel Dark and Signal Feather. From the first save, every reader uses the
 [same published revision](architecture.md#storage-and-first-save).
 The shell, native apps, Settings and portal [subscribe to changes](architecture.md#apply-preview-and-recovery).
 They wait for an event while the desktop is still.
@@ -53,8 +54,8 @@ to find a saved change. `crowbar theme undo` reverses the latest edit.
 Give it a revision number to undo an earlier edit and keep unrelated work.
 The last 30 choices and any pinned revisions stay on this account.
 
-The next steps are to offer the whole catalog in Studio Settings and
-allow a temporary desktop preview. The [first acceptance journey](roadmap.md#1-foundation)
+Temporary desktop previews and a known-good reset are next.
+The [first acceptance journey](roadmap.md#1-foundation)
 ties these changes together. The rest of these pages describe the target.
 Proposed commands, manifest fields and shortcuts need implementation before use.
 

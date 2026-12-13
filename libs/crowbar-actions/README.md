@@ -802,10 +802,20 @@ switch reports that some personal files remain.
 
 `load_for_edit` returns the active theme and an `AppearanceRevision`.
 Keep that revision with the draft. It distinguishes catalog IDs within
-the same tone and tracks the chosen background and wallpaper header.
+the same tone and checks the design's origin, name, tone and unmasked
+palette. It also tracks the chosen background and wallpaper header.
 `save_checked` applies only edited fields to the latest preferences.
 An explicit choice counts even when the category or wallpaper name
 matches the saved one, such as choosing Dark while using Tokyo Night.
+The [local editor](src/appearance/themes/editor.rs) uses `theme_catalog`
+to list designs and `preview_background` to get a bounded thumbnail
+with the source digest. `save_catalog_checked` verifies the design and
+picture, merges untouched switches and publishes the draft once. Leave
+the background out to keep a personal picture. An explicit background
+replaces it. A picture edit within the current design records a wallpaper
+change. A replaced source cannot silently stand in for a picture the
+person previewed.
+
 Viewer calls `set_personal_wallpaper` or `restore_wallpaper` with the
 revision from before conversion. An overlapping edit returns
 `AppearanceError::Conflict` with the affected fields and latest revision.

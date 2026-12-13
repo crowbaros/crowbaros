@@ -1,7 +1,8 @@
 # Nullkeel
 
-Choose a variant by name in the shell or Theme Studio. The default is
-Nullkeel Dark with Signal Feather. Each [installed bundle](../../base/desktop/themes/)
+Choose a variant by name in the shell, Studio Settings or Theme Studio.
+The default is Nullkeel Dark with Signal Feather.
+Each [installed bundle](../../base/desktop/themes/)
 has a standalone v1 ID. The [embedded catalog](../../libs/crowbar-theme/src/builtin.rs)
 has the same IDs, colors and ordered lists of artwork. The tone column
 shows the setting apps can use for light and dark controls.
@@ -15,11 +16,12 @@ shows the setting apps can use for light and dark controls.
 | Nullkeel Mono | `nullkeel-mono` | dark | Silverpoint | `#ffffff` |
 | Warm Paper | `warm-paper` | warm-paper | Signal Feather | `#243934` |
 
-Studio Settings still offers Dark, Light and Warm Paper. A saved Warm Paper
-choice keeps its name, ID and background order. Paper has a separate ink
-and ivory palette. Black pairs Ice with a pure black canvas and a solid black default.
-Choose Quiet Signal for a restrained cyan slash. Mono uses
-grays for every role and has its own wallpaper. Studio Mode covers any
+[Studio Settings](../../apps/studio-settings/README.md#appearance) shows
+all six choices. Warm Paper keeps its name, ID and background order.
+Nullkeel Paper has a separate ink and ivory palette. Black pairs Ice with
+a pure black canvas and a solid black default. Choose Quiet Signal for a
+restrained cyan slash. Mono uses grays for every role and has its own
+wallpaper. Studio Mode covers any
 choice with the same gray chrome and plain canvas. Muted terminal and
 status hues preserve error, warning, success and diff cues. Switching it off
 restores the catalog ID, palette and background revision.
@@ -27,9 +29,10 @@ restores the catalog ID, palette and background revision.
 A personal design that shares a catalog ID takes precedence. Deleting it
 in Theme Studio reveals the built-in design. When the personal design
 is active, the switch restores the installed palette and wallpaper together.
-If the replacement image cannot be read, the personal design stays available. The three wallpaper controls
-in Studio Settings belong to its three theme choices. To change artwork
-and stay on Black, Paper or Mono, use the shell’s Quick Theme Switcher.
+If the replacement image cannot be read, the personal design stays available.
+Studio Settings keeps explicit cards for Dark, Light and Warm Paper even
+beside a personal copy. Choose a design and press Down to browse its own
+wallpapers. Press Up to return to the design.
 
 ## Color roles
 
