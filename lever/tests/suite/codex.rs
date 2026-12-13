@@ -1474,14 +1474,14 @@ fn bridge_assignment(key: &str, brief: &str) -> Value {
     }]}})
 }
 
-fn send_calls(dir: &Path, peer: &mut UnixStream, thread: &str, calls: Value) -> u64 {
+pub(super) fn send_calls(dir: &Path, peer: &mut UnixStream, thread: &str, calls: Value) -> u64 {
     std::fs::write(dir.join("tool-calls"), calls.to_string()).unwrap();
     let sent = call(peer, json!({"op":"send","thread":thread,"text":"Use the review tools"}));
     assert_eq!(sent["reply"], "sent", "{sent}");
     sent["turn"].as_u64().unwrap()
 }
 
-fn tool_results(peer: &mut UnixStream, thread: &str, n: u64) -> Value {
+pub(super) fn tool_results(peer: &mut UnixStream, thread: &str, n: u64) -> Value {
     let events = turn_events(peer, thread, n);
     assert_eq!(events.last().unwrap()["event"], "done", "{events:?}");
     serde_json::from_str(&text_of(&events)).unwrap()
