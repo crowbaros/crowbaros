@@ -2133,6 +2133,11 @@ impl Store {
         self.all_or_none("archive thread", || {
             if archived {
                 self.mark_tasks_stopped(Some(thread), None)?;
+                self.conn.execute(
+                    "UPDATE threads SET waits_stopped=1 WHERE id IN
+                     (SELECT t.child_thread FROM tasks t JOIN task_groups g ON g.id=t.group_id WHERE g.parent_thread=?1)",
+                    [thread],
+                ).map_err(|e| format!("could not stop the children's waits: {e}"))?;
             }
             self.conn
                 .execute(

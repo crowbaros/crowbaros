@@ -1939,7 +1939,9 @@ archiving (`archived: true`), ends that thread's harness and every process in
 its control group (interrupting any turn still running and withdrawing any
 waiting request). It keeps all turns in SQLite so the record remains readable
 with `resume`. Archiving a parent also stops attached work and suppresses
-outstanding returns. Its children remain readable in their own threads.
+outstanding returns. It saves the hold on the children's waits with the
+archive so a restart cannot wake them. Its children remain readable in
+their own threads.
 If Lever saves the archive but cannot yet drop a queue or hold a wait,
 it broadcasts `archived`, replies `storage-error` and retries the failed write.
 Use `archive` with `archived: false` to restore visibility. This starts no work.
@@ -2355,7 +2357,8 @@ just one child, use its thread ID. The other children can finish.
 With the current `turn`, Stop reaches active tasks assigned on that turn.
 A delayed Stop for an older turn can still withdraw its requests and stop
 its native subagents. It leaves newer turns, queued messages and steers alone.
-Lever keeps that limit if it cannot read which turn is the latest.
+If Lever cannot read which turn is latest, it reports `storage-error`
+and asks only the work it can match to the requested turn to stop.
 
 Request:
 

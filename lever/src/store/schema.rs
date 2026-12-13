@@ -443,6 +443,12 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     let failed = |e| format!("could not recover tasks: {e}");
     let tx = conn.unchecked_transaction().map_err(failed)?;
     tx.execute(
+        "UPDATE waits SET held='stop',held_at=?1,pending=NULL WHERE held IS NULL AND thread_id IN
+            (SELECT id FROM threads WHERE waits_stopped=1)",
+        [now],
+    )
+    .map_err(failed)?;
+    tx.execute(
         "UPDATE queued SET state='dropped' WHERE state IN ('queued','steering') AND thread_id IN
             (SELECT child_thread FROM tasks WHERE ended_at IS NULL AND stop_requested=1)",
         [],

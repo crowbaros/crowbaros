@@ -46,26 +46,34 @@ impl Service {
         log: &mut Log,
     ) -> RequestOutcome {
         let mut current = self.recorded().working_turn_number(thread_id);
+        let mut unreadable = false;
         let known = self.recorded().known_children(thread_id, requested_turn);
         if current.is_none() && (requested_turn.is_some() || (!self.has_work_to_stop(thread_id) && known.is_empty())) {
             match self.recorded().meta(thread_id) {
                 Ok(None) => return error_outcome(ErrorCode::NoThread, &format!("There is no thread {thread_id}.")),
-                Err(err) if !self.has_work_to_stop(thread_id) && known.is_empty() => {
-                    return error_outcome(ErrorCode::StorageError, &err);
-                }
                 Ok(Some(meta)) => current = meta.latest_turn,
-                Err(err) => store_failed(log, &err),
+                Err(err) if requested_turn.is_none() => return error_outcome(ErrorCode::StorageError, &err),
+                Err(err) => {
+                    store_failed(log, &err);
+                    unreadable = true;
+                }
             }
         }
-        if requested_turn.is_some() && requested_turn != current {
-            let mut broadcasts = self.withdraw_stopped_work(thread_id, requested_turn, false, log);
-            broadcasts.extend(self.stop_turn(thread_id, requested_turn, false, log));
-            return RequestOutcome {
-                reply: Some(ok_reply()),
-                subscribe: None,
-                broadcasts,
-            };
-        }
+        let scoped = requested_turn.is_some() && requested_turn != current;
+        let mut broadcasts = if scoped {
+            let mut events = self.withdraw_stopped_work(thread_id, requested_turn, false, log);
+            events.extend(self.stop_turn(thread_id, requested_turn, false, log));
+            if !unreadable {
+                return RequestOutcome {
+                    reply: Some(ok_reply()),
+                    subscribe: None,
+                    broadcasts: events,
+                };
+            }
+            events
+        } else {
+            Vec::new()
+        };
         let (children, read) = match self.recorded().attached_children(thread_id, requested_turn) {
             Ok(children) => (children, true),
             Err(err) => {
@@ -73,19 +81,28 @@ impl Service {
                 (known, false)
             }
         };
-        let mut broadcasts = self.stop_attached(&children, log);
-        broadcasts.extend(self.stop_thread(thread_id, requested_turn, log));
+        broadcasts.extend(self.stop_attached(&children, log));
+        if !scoped {
+            broadcasts.extend(self.stop_thread(thread_id, requested_turn, log));
+        }
         let children_saved = !children.iter().any(|id| self.recorded().stop_pending(Some(id)));
-        broadcasts.extend(self.save_stop(
-            PendingStop::Tasks {
-                thread: Some(thread_id.into()),
-                turn: requested_turn,
-                children,
-            },
-            log,
-        ));
+        if !scoped || !children.is_empty() {
+            broadcasts.extend(self.save_stop(
+                PendingStop::Tasks {
+                    thread: Some(thread_id.into()),
+                    turn: requested_turn,
+                    children,
+                },
+                log,
+            ));
+        }
         let reply = if !children_saved || self.recorded().work_stop_pending(thread_id) {
             error_reply(ErrorCode::StorageError, STOP_UNSAVED)
+        } else if unreadable {
+            error_reply(
+                ErrorCode::StorageError,
+                "Lever could not check the latest turn. It only asked work on the requested turn to stop.",
+            )
         } else if !read {
             error_reply(
                 ErrorCode::StorageError,
