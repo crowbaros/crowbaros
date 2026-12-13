@@ -137,10 +137,15 @@ impl Desktop {
         self.shell_line(serde_json::to_value(request).unwrap())
     }
 
-    fn shell_line(&self, request: Value) -> Stream {
-        let (mut client, server) = pair();
+    fn shell_socket(&self) -> UnixStream {
+        let (client, server) = pair();
         let shell = self.shell.clone();
         std::thread::spawn(move || shell.serve_shell_connection(server, Path::new("/no-picker"), &mut SystemRunner));
+        client
+    }
+
+    fn shell_line(&self, request: Value) -> Stream {
+        let mut client = self.shell_socket();
         write_json_line(&mut client, &request).unwrap();
         BufReader::new(client)
     }
@@ -294,6 +299,32 @@ fn applying_a_trial_publishes_the_transferred_pixels_once_and_rejects_replay() {
     assert_eq!(d.home.store().appearance_history().unwrap().len(), 1);
     assert_eq!(next(&mut d.shell(Request::WallpaperData { revision })), before);
     assert!(d.home.folder().join("ghostty.conf").is_file());
+}
+
+#[test]
+fn the_switcher_cannot_preview_a_replacement_for_a_pinned_picture() {
+    let d = Desktop::new();
+    let _watch = d.watch();
+    let paths = d.paths();
+    let (base, _) = appearance::load_for_edit(&paths).unwrap();
+    appearance::set_personal_wallpaper(&paths, &base, 1, 1, &[37; 4]).unwrap();
+    let pinned = d.snapshot();
+    let mut stale = d.shell(Request::ThemeTrial { command: preview(true) });
+    assert_eq!(next(&mut stale)["ok"], false);
+    assert_eq!(d.snapshot(), pinned);
+    let mut owner = d.shell(Request::ThemeTrial {
+        command: TrialCommand::Preview {
+            id: "harbor".into(),
+            background: None,
+            connected: true,
+        },
+    });
+    let shown = next(&mut owner);
+    assert_eq!(shown["keeps_photo"], true);
+    let visible = d.snapshot();
+    assert_eq!(visible["trial_sequence"], shown["sequence"]);
+    assert_eq!(visible["wallpaper"], pinned["wallpaper"]);
+    assert_eq!(visible["revision"], pinned["revision"]);
 }
 
 #[test]

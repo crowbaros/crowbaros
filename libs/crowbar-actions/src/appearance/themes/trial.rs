@@ -39,6 +39,11 @@ impl ThemeTrial {
         self.prepared.selection == Selection::KeepPhoto
     }
 
+    /// Whether the requested preview would hide a personal or unverified picture.
+    pub fn replaces_pin(&self) -> bool {
+        self.prepared.expected.choice().wallpaper_pinned() && !self.keeps_photo()
+    }
+
     /// Resolve the staged design against the most recent Studio Mode setting.
     pub fn active(&self, studio: bool) -> ActiveTheme {
         let background = self.prepared.background.as_ref().map(|bg| bg.name.clone()).or_else(|| {

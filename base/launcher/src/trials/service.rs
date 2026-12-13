@@ -219,7 +219,16 @@ impl Trials {
         if !self.with(|s, _| s.preparing(&ticket)) {
             return Err(stale());
         }
-        let result = ThemeTrial::stage(paths, id, background).map_err(safe_error);
+        let result = ThemeTrial::stage(paths, id, background)
+            .map_err(safe_error)
+            .and_then(|choice| {
+                if *client == Client::Shell && choice.replaces_pin() {
+                    return Err(ActionError::conflict(
+                        "Follow the theme wallpaper before previewing a different picture.",
+                    ));
+                }
+                Ok(choice)
+            });
         self.with(|s, now| {
             if result.is_err() || disconnected(stream) {
                 s.abort(&ticket);
