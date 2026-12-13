@@ -32,6 +32,13 @@ pub fn get(paths: &AppearancePaths) -> Result<Appearance, ActionError> {
     Ok(Appearance::from_saved(&saved, &store))
 }
 
+/// Restore the embedded design without a catalog, GUI or running launcher.
+pub fn reset(paths: &AppearancePaths) -> Result<SaveResult, ActionError> {
+    let from_agent = crate::root_helper::thread_id_from_env().is_some();
+    let lock = paths.theme_store().reset_appearance(from_agent).map_err(store_error)?;
+    Ok(saved(paths, lock, Some(true)))
+}
+
 /// Load the active [`ActiveTheme`] from `paths`'s `ThemeStore`.
 pub fn load_active_theme(paths: &AppearancePaths) -> ActiveTheme {
     paths.theme_store().load_active()
@@ -138,19 +145,23 @@ fn commit_preferences(
             lock.commit(&draft, None, picture)
         }
     })?;
+    Ok(saved(paths, lock, sync_apps.then_some(false)))
+}
+
+fn saved(paths: &AppearancePaths, lock: AppearanceLock, retry: Option<bool>) -> SaveResult {
     let (revision, active_theme) = read_locked(paths, &lock);
     let appearance = Appearance::from_saved(revision.choice(), &paths.theme_store());
-    let applications = sync_apps.then(|| super::projection::project(paths, lock, false));
+    let applications = retry.map(|retry| super::projection::project(paths, lock, retry));
     let theme_sync_warning = applications
         .and_then(super::AppReport::warning)
         .map(|message| format!("Appearance saved. {message}"));
-    Ok(SaveResult {
+    SaveResult {
         appearance,
         revision,
         active_theme,
         theme_sync_warning,
         applications,
-    })
+    }
 }
 
 pub(super) fn with_motion(

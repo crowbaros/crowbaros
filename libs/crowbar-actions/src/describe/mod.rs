@@ -72,11 +72,12 @@ pub enum ActionId {
     ThemeUndo,
     ThemePreview,
     ThemeCancel,
+    AppearanceReset,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 50;
+    pub const COUNT: usize = 51;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -130,6 +131,7 @@ impl ActionId {
         Self::ThemeUndo,
         Self::ThemePreview,
         Self::ThemeCancel,
+        Self::AppearanceReset,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -185,6 +187,7 @@ impl ActionId {
             Self::ThemeUndo => 47,
             Self::ThemePreview => 48,
             Self::ThemeCancel => 49,
+            Self::AppearanceReset => 50,
         }
     }
 
@@ -193,6 +196,7 @@ impl ActionId {
             Self::AppearanceGet
             | Self::AppearanceSet
             | Self::AppearanceSync
+            | Self::AppearanceReset
             | Self::AppearanceHistory
             | Self::AppearancePin
             | Self::AppearanceRestore => "appearance",
@@ -265,6 +269,7 @@ impl ActionId {
             Self::DiagnosticsCore => "core",
             Self::ThemeValidate => "validate",
             Self::AppearanceSync => "sync",
+            Self::AppearanceReset => "reset",
             Self::ThemeApply => "apply",
             Self::WallpaperNext => "next",
             Self::AppearanceHistory => "history",
@@ -343,6 +348,7 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::DiagnosticsCore => system::describe(id, system::Action::DiagnosticsCore),
         ActionId::ThemeValidate => theme::validate(id),
         ActionId::AppearanceSync => settings::describe(id, settings::Action::AppearanceSync),
+        ActionId::AppearanceReset => settings::describe(id, settings::Action::AppearanceReset),
         ActionId::ThemeList => theme::list(id),
         ActionId::ThemeApply => theme::apply(id),
         ActionId::WallpaperSet => theme::wallpaper_set(id),

@@ -43,6 +43,7 @@ pub struct Appearance {
     pub studio: bool,
     pub reduced_motion: bool,
     pub custom_wallpaper: bool,
+    pub automation_paused: bool,
 }
 
 impl Appearance {
@@ -70,6 +71,7 @@ impl Appearance {
             studio: prefs.studio,
             reduced_motion: prefs.reduced_motion,
             custom_wallpaper: pixels.is_some(),
+            automation_paused: saved.automation_paused(),
         }
     }
 }
@@ -78,6 +80,10 @@ impl Appearance {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct AppearanceGetArgs {}
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AppearanceResetArgs {}
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]

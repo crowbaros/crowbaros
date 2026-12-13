@@ -85,6 +85,10 @@ impl Desktop {
     }
 
     fn shell(&self, request: Request) -> Stream {
+        self.shell_line(serde_json::to_value(request).unwrap())
+    }
+
+    fn shell_line(&self, request: Value) -> Stream {
         let (mut client, server) = pair();
         let shell = self.shell.clone();
         std::thread::spawn(move || shell.serve_shell_connection(server, Path::new("/no-picker"), &mut SystemRunner));
@@ -442,4 +446,171 @@ fn implicit_apply_keeps_the_preview_and_a_different_choice_resolves_fresh() {
     assert_eq!(replaced.appearance.selected_background.as_deref(), Some("west.png"));
     assert_ne!(d.snapshot()["wallpaper"], other);
     assert!(d.snapshot()["trial_sequence"].is_null());
+}
+
+#[test]
+fn recovery_refusal_names_the_revision_visible_before_a_later_save() {
+    let d = Desktop::new();
+    let paths = d.paths();
+    appearance::reset(&paths).unwrap();
+    let store = d.home.store();
+    let lock = store.lock_appearance().unwrap();
+    let refusal = next(&mut d.shell(Request::ResetAppearance {}));
+    assert_eq!(refusal["ok"], false);
+    assert_eq!(refusal["error"]["revision"], 1);
+    assert!(
+        refusal["error"]["message"]
+            .as_str()
+            .is_some_and(|text| !text.is_empty())
+    );
+    assert!(!refusal.to_string().contains(d.home.path().to_str().unwrap()));
+    drop(lock);
+    assert_eq!(appearance::reset(&paths).unwrap().appearance.revision, 2);
+}
+
+#[test]
+fn recovery_refusal_omits_a_boundary_it_cannot_verify() {
+    let d = Desktop::new();
+    appearance::reset(&d.paths()).unwrap();
+    let active = d.home.store().active_path();
+    std::fs::write(&active, b"invalid").unwrap();
+    let refusal = next(&mut d.shell(Request::ResetAppearance {}));
+    assert_eq!(refusal["ok"], false);
+    assert!(refusal["error"]["message"].is_string());
+    assert!(refusal["error"]["revision"].is_null());
+    assert_eq!(std::fs::read(active).unwrap(), b"invalid");
+}
+
+#[test]
+fn recovery_refresh_reports_the_saved_revision_even_when_the_lock_state_is_unchanged() {
+    let d = Desktop::new();
+    assert_eq!(next(&mut d.shell(Request::ResetAppearance {}))["revision"], 1);
+    let mut watch = d.watch();
+    write_json_line(watch.get_mut(), &TrialLock { locked: false }).unwrap();
+    let update = next(&mut watch);
+    assert_eq!(update["sequence"], 3);
+    assert_eq!(update["revision"], 1);
+}
+
+#[test]
+fn recovery_rechecks_the_design_before_a_named_shell_background_edit() {
+    let d = Desktop::new();
+    let store = d.home.store();
+    let choose = || {
+        next(&mut d.shell_line(serde_json::json!({
+            "op":"set_background","id":"nullkeel-dark","background":"nightwatch.png"
+        })))
+    };
+    assert_eq!(next(&mut d.shell(Request::ResetAppearance {}))["revision"], 1);
+    assert_eq!(choose()["revision"], 2);
+    assert_eq!(d.snapshot()["active"]["background"], "nightwatch.png");
+    assert_eq!(next(&mut d.shell(Request::ResetAppearance {}))["revision"], 3);
+    assert_eq!(d.snapshot()["active_in_catalog"], true);
+    let theme = crowbar_theme::builtin::nullkeel_dark();
+    let folder = store.user_themes_dir().join(&theme.id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+    assert!(!store.get_theme(&theme.id).unwrap().builtin);
+    assert_eq!(d.snapshot()["active_in_catalog"], false);
+    assert_eq!(choose()["ok"], false);
+    assert_eq!(d.snapshot()["revision"], 3);
+    assert_eq!(d.snapshot()["active"]["background"], "signal-feather.png");
+    assert!(!appearance::get(&d.paths()).unwrap().personal_theme);
+    appearance::apply_theme_result(&d.paths(), "harbor", None).unwrap();
+    let foreign = next(&mut d.shell_line(serde_json::json!({
+        "op":"set_background","id":"nullkeel-dark","background":"west.png"
+    })));
+    assert_eq!(foreign["ok"], false);
+    assert_eq!(d.snapshot()["revision"], 4);
+}
+
+#[test]
+fn recovery_allows_a_new_wallpaper_from_the_shell() {
+    let d = Desktop::new();
+    assert_eq!(next(&mut d.shell(Request::ResetAppearance {}))["revision"], 1);
+    let reply = next(&mut d.shell(Request::CycleBackground {}));
+    assert_eq!(reply["ok"], true);
+    assert_eq!(reply["revision"], 2);
+    let shown = d.snapshot();
+    assert_eq!(shown["revision"], 2);
+    assert_eq!(shown["active"]["background"], "nightwatch.png");
+    assert!(shown["wallpaper"].is_object());
+    assert!(appearance::get(&d.paths()).unwrap().automation_paused);
+}
+
+#[test]
+fn recovery_marks_the_embedded_background_even_when_a_personal_theme_shadows_dark() {
+    let d = Desktop::new();
+    let store = d.home.store();
+    let mut theme = crowbar_theme::builtin::nullkeel_dark();
+    theme.name = "Midnight".into();
+    let folder = store.user_themes_dir().join(&theme.id);
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+    assert_eq!(store.get_theme(&theme.id).unwrap().name, "Midnight");
+    let receipt = next(&mut d.shell(Request::ResetAppearance {}));
+    assert_eq!(receipt["ok"], true);
+    let saved = appearance::get(&d.paths()).unwrap();
+    let snapshot = d.snapshot();
+    assert_eq!(snapshot["active"]["theme_name"], "Nullkeel Dark");
+    assert_eq!(snapshot["active_in_catalog"], false);
+    assert_eq!(saved.selected_background.as_deref(), Some("signal-feather.png"));
+    assert_eq!(
+        snapshot["shipped_backgrounds"],
+        serde_json::json!(["signal-feather.png"])
+    );
+}
+
+#[test]
+fn both_recovery_paths_discard_a_connected_preview_and_disable_its_receipt() {
+    for from_shell in [false, true] {
+        let d = Desktop::new();
+        let mut watch = d.watch();
+        let mut native = d.person(PersonRequest::WatchThemeTrial {});
+        assert!(next(&mut native)["active"].is_null());
+        let mut owner = d.person(PersonRequest::ThemeTrial { command: preview(true) });
+        let opened = next(&mut owner);
+        let id = opened["trial_id"].as_str().unwrap();
+        assert_eq!(next(&mut native)["active"]["theme_id"], "harbor");
+        assert_eq!(next(&mut watch)["revision"], 0);
+        let revision = d.snapshot()["wallpaper"]["revision"].as_str().unwrap().to_owned();
+        if from_shell {
+            let request = Request::ResetAppearance {};
+            let receipt = next(&mut d.shell(request));
+            assert_eq!(receipt["ok"], true, "{receipt}");
+            assert_eq!(receipt["revision"], 1);
+            assert_eq!(receipt["theme_id"], "nullkeel-dark");
+            assert!(!receipt.to_string().contains(d.home.path().to_str().unwrap()));
+        } else {
+            appearance::reset(&d.paths()).unwrap();
+            appearance::set(
+                &d.paths(),
+                &AppearanceSetArgs {
+                    reduced_motion: Some(false),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        }
+        assert!(next(&mut native)["active"].is_null());
+        let snapshot = d.snapshot();
+        assert!(snapshot.get("trial_sequence").is_none());
+        assert_eq!(snapshot["active"]["theme_id"], "nullkeel-dark");
+        assert!(snapshot["wallpaper"].is_null());
+        assert_eq!(next(&mut d.shell(Request::WallpaperData { revision }))["ok"], false);
+        assert_eq!(
+            d.command(TrialCommand::Apply {
+                id: "harbor".into(),
+                background: None,
+                trial_id: Some(id.to_owned())
+            })["ok"],
+            false
+        );
+        let saved = appearance::get(&d.paths()).unwrap();
+        assert!(saved.automation_paused);
+        assert_eq!(saved.revision, if from_shell { 1 } else { 2 });
+        let fresh = d.command(preview(false));
+        assert_eq!(fresh["base_revision"], saved.revision);
+        assert_eq!(next(&mut native)["active"]["theme_id"], "harbor");
+    }
 }

@@ -596,8 +596,17 @@ const COVERED_SURFACES: &[ParityRule] = &[
             &[
                 "crowbar_actions::appearance::apply_theme_result",
                 "crowbar_actions::appearance::cycle_background_result",
+                "crowbar_actions::appearance::set_background_for",
             ],
         )],
+        forbidden_writes: &[],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
+        surface: "Desktop appearance recovery",
+        actions: &["AppearanceReset"],
+        required_calls: &[("base/launcher/src/main.rs", &["crowbar_actions::appearance::reset"])],
         forbidden_writes: &[],
         forbidden_files: &[],
         only_options: &[],
@@ -1626,10 +1635,19 @@ mod tests {
         let mut fake = FakeRepo::new();
         let person_state = format!("{LAUNCHER_SOURCE}/person_state.rs");
         let delegating = "pub fn apply(p: &P) { let _ = crowbar_actions::appearance::apply_theme_result(p, \"nord\", None); }\n\
-                          pub fn cycle(p: &P) { let _ = crowbar_actions::appearance::cycle_background_result(p); }\n";
+                          pub fn cycle(p: &P) { let _ = crowbar_actions::appearance::cycle_background_result(p); }\n\
+                          pub fn set(p: &P) { let _ = crowbar_actions::appearance::set_background_for(p, \"nord\", \"quiet-signal.png\"); }\n";
         fake.write(&person_state, delegating);
         let rule = rule_named("The shell's theme switcher");
         assert_eq!(fake.check(rule), Vec::<String>::new());
+
+        fake.write(
+            &person_state,
+            &delegating.replace("set_background_for", "apply_theme_result"),
+        );
+        let violations = fake.check(rule);
+        assert_eq!(violations.len(), 1, "{violations:?}");
+        assert!(violations[0].contains("crowbar_actions::appearance::set_background_for"));
 
         fake.write(&person_state, "pub fn apply() {}\n");
         let violations = fake.check(rule);

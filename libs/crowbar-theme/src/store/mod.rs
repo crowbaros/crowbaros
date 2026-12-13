@@ -123,6 +123,12 @@ impl ThemeStore {
         revisions::read(&self.appearance_directory())
     }
 
+    /// Publish embedded Nullkeel Dark and pause automation, even if the old picture is unreadable.
+    /// The returned writer holds the committed revision for application settings.
+    pub fn reset_appearance(&self, from_agent: bool) -> io::Result<AppearanceLock> {
+        AppearanceLock::reset(self, from_agent)
+    }
+
     /// Lock the person's appearance and catalog for one edit.
     pub fn lock_appearance(&self) -> io::Result<AppearanceLock> {
         AppearanceLock::acquire(self)

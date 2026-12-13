@@ -181,6 +181,10 @@ terminal, and Void's own `foot` and `wayland-info` run on it. What is built:
   the thread's windows that has closed, comes to the person's workspace.
   Super tapped alone sends the shell a `launcher` event on its control
   channel.
+- Super+Ctrl+Shift+R returns the frames and background to their default
+  colors immediately and sends the shell `reset_appearance` to recover the
+  saved appearance. Press the whole chord on a physical keyboard. Either
+  side works. The gesture is inactive while locked or an ask is showing.
 - Super+Enter sends the shell a `terminal` event, for it to open the
   person's default terminal. Locked, it is taken and nothing is sent.
 - **The summon gesture and the Agent's surface**:
@@ -586,6 +590,7 @@ Clipboard history adds shell-only messages on the existing control channel:
 | `{"event":"clipboard"}` | Super+V, while unlocked |
 | `{"event":"characters"}` | Super+., while unlocked |
 | `{"event":"terminal"}` | Super+Enter, while unlocked |
+| `{"event":"reset_appearance"}` | The person pressed Super+Ctrl+Shift+R while unlocked with no ask showing. Fulcrum has restored its frame and background colors |
 | `{"event":"quote","output":"DP-1","x":120,"y":90,...}` | Super+Q, while unlocked: either `in_agent: true` when the Agent's surface has focus, or the focused client's UTF-8 primary selection (≤ 64 KiB) with window metadata (`window_id`, `app_id`, `title`, `workspace`), falling back to clipboard UTF-8 text or `image/png` (≤ 2 MiB, `from_clipboard: true`), or `empty` / `too_large` |
 
 The clipboard history (`src/model/clipboard.rs`, `src/clipboard.rs`) holds up

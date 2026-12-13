@@ -178,3 +178,23 @@ fn a_personal_apply_can_overtake_an_unattended_decode_but_no_one_can_keep_an_old
     assert!(s.matches(&agent, "one", None, None).is_err());
     assert!(s.preparing(&personal));
 }
+
+#[test]
+fn recovery_discards_both_the_visible_picture_and_a_slow_replacement() {
+    let mut s = unlocked();
+    let now = Instant::now();
+    let owner = terminal(7);
+    let old = s.reserve(&owner, false, now, trial_id().unwrap()).unwrap();
+    s.publish(&old, preview("First"), now).unwrap();
+    let pending = s.reserve(&owner, false, now, trial_id().unwrap()).unwrap();
+    let staged = preview("Second");
+    s.observe_reset(1);
+    assert!(s.visible().is_none());
+    assert!(!s.preparing(&pending));
+    assert!(s.publish(&pending, staged, now).is_err());
+    let fresh = s.reserve(&owner, false, now, trial_id().unwrap()).unwrap();
+    s.observe_reset(1);
+    s.observe_reset(0);
+    assert!(s.preparing(&fresh));
+    assert!(s.publish(&fresh, preview("Old"), now).is_err());
+}

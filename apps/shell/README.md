@@ -234,6 +234,15 @@ historical behavior evidence, not a current Fedora workflow.
 - Super tapped alone toggles the launcher, an app the shell launches takes the
   keyboard with its first window, and the bar and dock mark a window that
   wants attention.
+- Super+Ctrl+Shift+R restores the embedded desktop on Fulcrum's
+  `reset_appearance` event. The shell discards temporary artwork and
+  asks the launcher to [reset the saved choice](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+  in the background. Older snapshot replies, pictures and frame commands
+  cannot replace the fallback. On failure, the launcher reports the
+  saved revision it can verify. If that is unavailable the shell uses
+  observed revisions, including notices waiting behind a transfer.
+  A later save takes effect even if an old request reads it first.
+  Use the terminal action to make the recovery permanent.
 - Super+Enter opens the person's default terminal: the app Studio Settings
   saved for Terminal in Default Applications (`x-scheme-handler/terminal` in
   `mimeapps.list`), or foot, which Base ships, when none is chosen or the one
@@ -909,6 +918,9 @@ with swatches, the active theme’s backgrounds, Next background, and Create
 theme… . Escape or a click outside dismisses it; Tab and Enter operate its
 controls. Theme metadata and bounded wallpaper pixels come from Base’s
 launcher as the person, without granting the shell access to their home.
+The active mark and background controls require a matching catalog
+design. A personal copy of Dark stays available as a separate choice
+after recovery. A background button can change only the picture.
 
 Scroll to **Ember** for the dark palette and Open Vein, or **Ember
 Daylight** for Ash Isle. The choice takes effect without a separate Save.

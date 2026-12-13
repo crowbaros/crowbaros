@@ -28,18 +28,18 @@ pub use pictures::{restore_wallpaper, set_personal_wallpaper};
 pub use projection::{AppearanceSyncArgs, sync_apps};
 pub use report::{AppReport, AppStatus};
 pub use revision::{AppearanceError, AppearanceField, AppearanceRevision, load_for_edit, load_preferences};
-pub use store::{SaveResult, get, load_active_theme, save_checked, set, set_with_motion};
+pub use store::{SaveResult, get, load_active_theme, reset, save_checked, set, set_with_motion};
 pub(crate) use themes::THEME_PAGE_LIMIT;
 pub use themes::{
     BackgroundPreview, CatalogEdit, ThemeTrial, apply_theme, apply_theme_result, cycle_background,
     cycle_background_result, delete_custom_theme, list_themes, load_identity, preview_background, save_catalog_checked,
-    save_custom_theme, set_background, theme_catalog,
+    save_custom_theme, set_background, set_background_for, theme_catalog,
 };
 pub use trials::{
     ConnectedTrial, ThemeApplied, apply_named_theme, cancel_trial, connected_trial, current_trial, preview_theme,
 };
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths, AppearancePreferences,
-    AppearanceSetArgs, Motion, NoAnimations, Theme, ThemeApplyArgs, ThemeCancelArgs, ThemeEntry, ThemeList,
-    ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperKind, WallpaperNextArgs, WallpaperSetArgs,
+    AppearanceResetArgs, AppearanceSetArgs, Motion, NoAnimations, Theme, ThemeApplyArgs, ThemeCancelArgs, ThemeEntry,
+    ThemeList, ThemeListArgs, ThemePreviewArgs, Wallpaper, WallpaperKind, WallpaperNextArgs, WallpaperSetArgs,
 };

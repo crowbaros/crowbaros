@@ -77,6 +77,17 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             }
             Event::Picker(kind) => clipboard_picker::toggle(model.clone(), kind, cx),
             Event::Screenshot => screenshot::start(model, cx),
+            Event::ResetAppearance => {
+                close_active_popover(model, cx);
+                let current = model.read(cx);
+                let safe = theme_catalog::fallback(current.preferences.reduced_motion, current.themes.as_ref());
+                let recovery = cx.try_global::<theme_catalog::Recovery>().cloned().unwrap_or_default();
+                recovery.request(
+                    current.launcher_client.clone(),
+                    cx.try_global::<theme_catalog::LockReporter>().cloned(),
+                );
+                refresh |= apply_appearance(model, safe, cx);
+            }
             Event::Toggle => launcher::toggle(model.clone(), cx),
             Event::Terminal => {
                 close_active_popover(model, cx);
@@ -338,6 +349,7 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
 
 fn follow_appearance(model: Entity<Model>, watch: theme_catalog::Watch, cx: &mut App) {
     cx.set_global(watch.locks.clone());
+    cx.set_global(watch.recovery.clone());
     if let Some(initial) = watch.initial() {
         apply_appearance(&model, initial, cx);
     }
@@ -746,6 +758,7 @@ mod tests {
                 revision: 1,
                 preferences: updated.clone(),
                 catalog: theme::ThemeCatalog {
+                    active_in_catalog: false,
                     active: crowbar_theme::ActiveTheme::from_theme(updated.theme.builtin(), false, None),
                     themes: Vec::new(),
                     shipped_backgrounds: Vec::new(),

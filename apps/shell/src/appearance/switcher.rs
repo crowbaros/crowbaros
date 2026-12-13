@@ -13,7 +13,8 @@ use crate::{
 
 #[derive(Clone)]
 enum SwitcherAction {
-    ApplyTheme { id: String, background: Option<String> },
+    ApplyTheme(String),
+    SetBackground { id: String, background: String },
     CycleBackground,
     CreateTheme,
 }
@@ -37,9 +38,10 @@ enum SwitcherControl {
 impl SwitcherAction {
     fn execute(self, launcher: &LauncherClient) -> Result<Option<String>, String> {
         match self {
-            SwitcherAction::ApplyTheme { id, background } => launcher
-                .apply_theme(&id, background.as_deref())
-                .map_err(|e| e.to_string()),
+            SwitcherAction::ApplyTheme(id) => launcher.apply_theme(&id, None).map_err(|e| e.to_string()),
+            SwitcherAction::SetBackground { id, background } => {
+                launcher.set_background(&id, &background).map_err(|e| e.to_string())
+            }
             SwitcherAction::CycleBackground => launcher.cycle_background().map_err(|e| e.to_string()),
             SwitcherAction::CreateTheme => launcher
                 .launch_desktop_sync(THEME_STUDIO_DESKTOP)
@@ -159,6 +161,10 @@ impl Render for ThemeSwitcher {
                 m.wallpaper.as_ref().map(|w| &w.info),
                 &catalog.shipped_backgrounds,
             );
+            let active = catalog
+                .themes
+                .iter()
+                .find(|theme| catalog.active_in_catalog && theme.id == identity.theme_id);
             let mut list = div()
                 .id("theme-list")
                 .max_h(px(380.))
@@ -173,11 +179,8 @@ impl Render for ThemeSwitcher {
                             id: ("theme", i).into(),
                             control: SwitcherControl::Theme(theme.id.clone()),
                             label: theme.name.clone(),
-                            action: SwitcherAction::ApplyTheme {
-                                id: theme.id.clone(),
-                                background: None,
-                            },
-                            selected: theme.id == identity.theme_id,
+                            action: SwitcherAction::ApplyTheme(theme.id.clone()),
+                            selected: active == Some(theme),
                         },
                         w,
                         cx,
@@ -202,7 +205,7 @@ impl Render for ThemeSwitcher {
                 );
             }
             panel = panel.child(list);
-            if let Some(active) = catalog.themes.iter().find(|t| t.id == identity.theme_id) {
+            if let Some(active) = active {
                 let mut backgrounds = div()
                     .id("theme-backgrounds")
                     .max_h(px(130.))
@@ -216,9 +219,9 @@ impl Render for ThemeSwitcher {
                             id: ("bg", i).into(),
                             control: SwitcherControl::Background(bg.clone()),
                             label: bg.clone(),
-                            action: SwitcherAction::ApplyTheme {
+                            action: SwitcherAction::SetBackground {
                                 id: active.id.clone(),
-                                background: Some(bg.clone()),
+                                background: bg.clone(),
                             },
                             selected: identity.selected_background() == Some(bg.as_str()),
                         },
@@ -323,5 +326,53 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
             log::info!("SHELL theme-switcher open=true");
         }
         Err(e) => log::error!("Opening theme switcher: {e}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{LauncherClient, SwitcherControl, ThemeSwitcher, toggle};
+    use crate::{tests::test_model, theme::ThemeCatalog, theme_catalog};
+    use gpui::TestAppContext;
+
+    #[gpui::test]
+    fn recovery_switcher_only_offers_backgrounds_for_a_verified_design(cx: &mut TestAppContext) {
+        for (verified, local) in [(true, false), (false, false), (true, true)] {
+            let model = test_model(LauncherClient::default(), cx);
+            let catalog: ThemeCatalog = serde_json::from_value(serde_json::json!({
+                "active": crowbar_theme::ActiveTheme::fallback(),
+                "themes":[crowbar_theme::builtin::nullkeel_dark()],
+                "active_in_catalog": verified
+            }))
+            .unwrap();
+            model.update(cx, |m, _| {
+                m.themes = Some(if local {
+                    theme_catalog::fallback(true, Some(&catalog)).saved.catalog
+                } else {
+                    catalog
+                });
+            });
+            cx.update(|cx| toggle(model.clone(), cx));
+            cx.run_until_parked();
+            let handle = model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+            cx.update(|cx| {
+                handle
+                    .update(cx, |view, _, _| {
+                        assert!(
+                            view.controls
+                                .get(&SwitcherControl::Theme("nullkeel-dark".into()))
+                                .is_some()
+                        );
+                        for key in [
+                            SwitcherControl::NextBackground,
+                            SwitcherControl::Background("nightwatch.png".into()),
+                        ] {
+                            assert_eq!(view.controls.get(&key).is_some(), verified && !local);
+                        }
+                    })
+                    .unwrap();
+            });
+            cx.update(|cx| toggle(model.clone(), cx));
+        }
     }
 }

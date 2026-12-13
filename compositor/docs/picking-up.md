@@ -2,9 +2,10 @@
 
 Where the buildout paused, how to run everything, what trips people up, and how to start each next piece. [The plan](PLAN.md) has where each milestone stands. This page is how to get moving again. Keep it current when the work pauses.
 
-The shell can now apply frame and background colors through `set_theme`; its
-geometry and lock colors remain fixed. Theme Studio and the shell switcher
-use this alongside Base’s bounded wallpaper transfer.
+The shell applies frame and background colors through `set_theme`.
+Geometry and lock colors remain fixed. Super+Ctrl+Shift+R restores
+Fulcrum's default colors immediately and asks the shell to recover
+[the saved appearance](../../docs/appearance/architecture.md#apply-preview-and-recovery).
 
 The shell also owns a bounded, volatile clipboard history through its
 control connection.

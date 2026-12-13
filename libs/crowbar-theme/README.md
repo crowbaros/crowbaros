@@ -178,12 +178,24 @@ the same.
 ## Recovery
 
 A missing reference in an existing store, an unsupported schema, a
-damaged active record or a missing active picture blocks edits. A display
+damaged active record or a missing active picture blocks ordinary edits. A display
 that cannot read the active revision can fall back to embedded Nullkeel
 Dark. A strict query such as `crowbar appearance get` reports an error.
-A failed pixel digest check prevents transfer or replacement. A missing
+A failed pixel digest check prevents transfer or ordinary replacement. A missing
 or damaged historical picture blocks restoring that picture. The person
 can still list changes, remove a pin and make unrelated edits.
+
+[`crowbar appearance reset`](../crowbar-actions/README.md#recover-a-readable-desktop)
+can replace the displayed picture with built-in Signal Feather even when
+the previous pixels are unreadable. It checks the reference and active
+record before publishing embedded Nullkeel Dark. It leaves damaged objects
+in place. `last_reset` holds the latest reset revision, or zero. A later
+save, Restore or Undo keeps that number and the pause on automation.
+
+Displaying the reset revision needs no catalog lookup. The person can
+choose another wallpaper immediately. That edit checks that the catalog
+still lists the saved design and wallpaper. If a personal theme shadows
+Nullkeel Dark, choose a design explicitly before changing its wallpaper.
 
 If an older pinned record is missing or damaged, the page containing it
 reports its revision and stops. Other pages, Undo and Restore of healthy

@@ -460,6 +460,16 @@ colors to Fulcrum through its existing `set_theme` request. Protected asks
 keep their own palette. The portal and generated app settings follow
 only published revisions.
 
+Fulcrum owns [Super+Ctrl+Shift+R](../compositor/README.md). The entire
+chord must come from the person on an unlocked desktop with no live ask.
+Fulcrum immediately restores its frame and background colors. The
+`reset_appearance` event tells the shell to draw the embedded defaults
+and ask the launcher for the same [recovery action](../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+the person can run from a terminal. The action verifies the head and
+retains history without needing the previous picture or the catalog.
+Each later record keeps the latest reset number. A preview or draft
+from before that revision cannot overwrite recovery.
+
 The catalog ID and background identify the selected design. The
 [wallpaper header](../libs/crowbar-theme/README.md) identifies the source
 of the displayed pixels. Viewer marks a personal picture and the catalog
@@ -1142,7 +1152,7 @@ feature on, as CI does.
   `apps/shell/src/drawer` and at `render` inside it; and `LeverSettingsState`
   in Lever Settings. `FIELD_REACH_CEILINGS` in
   [`xtask/src/structs.rs`](../xtask/src/structs.rs) also pins the row count
-  for Fulcrum's `State` at `compositor/src` (216) and Lever's `Service` at
+  for Fulcrum's `State` at `compositor/src` (213) and Lever's `Service` at
   `lever/src/service` (108), failing if a change exceeds either ceiling or
   shrinks the table without lowering the ceiling.
 - **The lists are printed from the code** (`cargo run -p xtask -- knots`,

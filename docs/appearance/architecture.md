@@ -130,7 +130,8 @@ No source image path goes in the record.
 
 1. One writer holds `appearance.lock` across the edit. It reads the
    published choice, checks for conflicting edits and verifies the
-   current picture before saving.
+   current picture before saving. An explicit reset can leave an unreadable
+   picture in history.
 2. Stage the immutable record and any new pixels under their SHA-256
    digests. Each committed record gets an increasing revision number and
    links to its predecessor. Verify the objects before publication.
@@ -139,11 +140,9 @@ No source image path goes in the record.
    by atomically replacing `appearance/active.json`. Readers take no lock.
    They see a complete choice across a restart or interrupted save.
 4. Keep the latest 30 revisions plus pins and the pixels needed to
-   restore or undo each change. If the active reference or a required
-   object is damaged or unsupported, report it and leave the saved files
-   alone. A display can fall back to embedded Nullkeel Dark.
-   [Recovery](../../libs/crowbar-theme/README.md#recovery)
-   needs a complete, verified set of files.
+   restore or undo each change. An unreadable reference or active record
+   blocks publication, including recovery. A display can fall back to
+   embedded Nullkeel Dark while the person [repairs the store](../../libs/crowbar-theme/README.md#recovery).
 
 As variants, style, placement, adjustments, locks, app choices, profiles,
 rules and accessibility settings arrive, extend the record of intent.
@@ -242,10 +241,44 @@ undoing a theme or Studio Mode change updates the same managed files.
 failures and restart needs. History stays local and includes no
 screenshots. Render thumbnails from fixtures.
 
-**Recovery.** Use built-in defaults independently of the installed
-catalog, pause rules and retain personal work. Fulcrum
-can draw safe frames immediately and request the account-side reset through
-the shell and launcher. The terminal action must work without a healthy GUI.
+**Recovery.** Fulcrum handles a physical Super+Ctrl+Shift+R while
+unlocked and outside a live ask. It restores Fulcrum's own colors before
+sending the shell [`reset_appearance`](../../compositor/tests/fixtures/shell-control/reset_appearance.event.json).
+The shell switches to the embedded appearance immediately, then asks the
+launcher to reset the account. A reset retires outstanding snapshot
+requests and pictures. The shell records each revision before loading
+its artwork and tracks notifications while a reset is pending. After any
+outstanding frame command, the shell sends Nullkeel Dark's frame and
+canvas colors before waiting for the launcher. If Fulcrum refuses them,
+the shell retries once.
+
+The launcher checks the saved design against the catalog, including
+its origin and unmasked palette. The switcher marks a design and
+offers its background controls only on a match. Choosing a picture
+rechecks the design without applying a theme, even if a personal copy
+appears between opening the switcher and choosing the picture.
+
+When a reset fails, the launcher reports the saved revision it can
+verify at refusal. The shell keeps the embedded appearance through that
+revision. If the launcher is unreachable or cannot verify the record,
+the shell uses the latest revision it has observed when recovery ends.
+The worker includes notices waiting in the watch socket and its reader,
+taking the same lock as the appearance worker. Neither worker holds that
+lock during snapshot or picture transfers.
+
+An old snapshot request can read a subsequent save. The shell discards
+that reply without extending the range of rejected revisions. After
+recovery the shell reports the current lock state again. Each report
+prompts a fresh notice, so the shell can pick up a newer save or a reset
+whose notice arrived before the reply.
+
+[`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop)
+calls the action directly and works without a GUI. A reset saves a fresh
+revision, retains reduced motion and pauses appearance rules. The record's
+`last_reset` is zero until recovery. It survives further saves, Restore
+and Undo. The launcher drops older trials and the editor refuses older
+drafts, even if the visible design is unchanged. Personal themes, pins
+and history remain available.
 
 ## Action contracts
 

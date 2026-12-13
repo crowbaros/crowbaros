@@ -199,6 +199,7 @@ fn run(raw_args: &[String]) -> Result<(String, bool), (ActionError, bool)> {
         ActionId::AppearanceGet
         | ActionId::AppearanceSet
         | ActionId::AppearanceSync
+        | ActionId::AppearanceReset
         | ActionId::ThemeList
         | ActionId::ThemeApply
         | ActionId::ThemePreview

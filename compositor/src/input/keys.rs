@@ -5,7 +5,7 @@ use crate::{
     model::{human_holds::HumanInput, shares::InputSource},
     seat::{
         ALT, CTRL, ENTER, KEY_0, KEY_1, KEY_9, KEY_C, KEY_DOWN, KEY_ESC, KEY_F, KEY_L, KEY_LEFT, KEY_M, KEY_PRINT,
-        KEY_Q, KEY_RIGHT, KEY_S, KEY_SPACE, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER, media_key_event,
+        KEY_Q, KEY_R, KEY_RIGHT, KEY_S, KEY_SPACE, KEY_UP, KEY_W, MODIFIERS, SHIFT, SUPER, media_key_event,
     },
 };
 
@@ -27,6 +27,9 @@ impl State {
         if source == InputSource::Human {
             crate::timing::note_input();
             self.input_seen();
+            if MODIFIERS.contains(&key) {
+                self.seat.physical_modifier(key, pressed);
+            }
             // Record human key release before any early return below can drop it.
             if !pressed {
                 self.note_human_release(HumanInput::Key(key));
@@ -89,6 +92,21 @@ impl State {
                 return;
             }
             self.seat.withhold_key(key);
+            return;
+        }
+        if pressed && key == KEY_R && held(&SUPER) && held(&CTRL) && held(&SHIFT) && !held(&ALT) {
+            if self.seat.withhold_key(key)
+                && source == InputSource::Human
+                && !self.locked()
+                && !self.ask_live()
+                && [SUPER, CTRL, SHIFT]
+                    .iter()
+                    .all(|keys| self.seat.physical_modifier_held(keys))
+                && !self.seat.physical_modifier_held(&ALT)
+            {
+                self.set_theme_colors(Self::DEFAULT_THEME_COLORS);
+                self.control_event("reset_appearance");
+            }
             return;
         }
         if pressed

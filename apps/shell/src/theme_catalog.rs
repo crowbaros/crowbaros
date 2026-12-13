@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 
 mod locks;
+mod recovery;
 pub(crate) use locks::LockReporter;
+pub(crate) use recovery::{Recovery, fallback};
 
 use crate::launcher_client::{AppearanceStream, LauncherClient};
 use crate::theme::Appearance;
@@ -9,7 +11,12 @@ use crate::wallpaper::{self, RenderedWallpaper};
 use crowbar_theme::ThemeColors;
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
-use std::{io, os::unix::net::UnixStream, time::Duration};
+use std::{
+    io,
+    os::unix::net::UnixStream,
+    sync::{Arc, Mutex, PoisonError},
+    time::Duration,
+};
 
 #[derive(Clone)]
 pub(crate) struct Update {
@@ -19,17 +26,26 @@ pub(crate) struct Update {
 
 pub(crate) struct Watch {
     pub(crate) locks: LockReporter,
+    pub(crate) recovery: Recovery,
     updates: async_channel::Receiver<Update>,
     _stop: UnixStream,
 }
 
 impl Watch {
     pub(crate) fn initial(&self) -> Option<Update> {
-        self.updates.try_recv().ok()
+        self.updates
+            .try_recv()
+            .ok()
+            .filter(|update| self.recovery.accepts(update.saved.revision))
     }
 
     pub(crate) async fn next(&self) -> Option<Update> {
-        self.updates.recv().await.ok()
+        while let Ok(update) = self.updates.recv().await {
+            if self.recovery.accepts(update.saved.revision) {
+                return Some(update);
+            }
+        }
+        None
     }
 }
 
@@ -41,6 +57,8 @@ pub(crate) fn watch(
         return Ok(None);
     }
     let locks = LockReporter::start()?;
+    let recovery = Recovery::new(set_theme);
+    let guard = recovery.clone();
     let lock_writer = locks.clone();
     let (stop, worker) = UnixStream::pair()?;
     let (sender, updates) = async_channel::bounded(1);
@@ -49,10 +67,10 @@ pub(crate) fn watch(
         .spawn(move || {
             let mut delivery = Delivery {
                 sender,
-                set_theme,
                 sent: None,
                 committed: None,
                 locks: lock_writer,
+                recovery: guard,
                 retry_frame: false,
                 retry_picture: false,
             };
@@ -68,9 +86,34 @@ pub(crate) fn watch(
         })?;
     Ok(Some(Watch {
         locks,
+        recovery,
         updates,
         _stop: stop,
     }))
+}
+
+struct Subscription {
+    socket: Arc<UnixStream>,
+    reader: Mutex<AppearanceStream>,
+}
+
+impl Subscription {
+    fn buffered(&self) -> bool {
+        self.reader.lock().unwrap_or_else(PoisonError::into_inner).buffered()
+    }
+
+    fn next(&self, stop: &UnixStream) -> anyhow::Result<Option<crowbar_protocol::launcher::AppearanceChanged>> {
+        let mut stream = self.reader.lock().unwrap_or_else(PoisonError::into_inner);
+        if stream.buffered()
+            || matches!(
+                poll_sockets(stop, Some(&self.socket), Some(Duration::ZERO))?,
+                Wake::Changed
+            )
+        {
+            return stream.next().map(Some);
+        }
+        Ok(None)
+    }
 }
 
 enum Wake {
@@ -79,13 +122,17 @@ enum Wake {
     Stopped,
 }
 
-fn wait(stop: &UnixStream, stream: Option<&AppearanceStream>, retry: Option<Duration>) -> io::Result<Wake> {
-    if stream.is_some_and(AppearanceStream::buffered) {
+fn wait(stop: &UnixStream, stream: Option<&Subscription>, retry: Option<Duration>) -> io::Result<Wake> {
+    if stream.is_some_and(Subscription::buffered) {
         return Ok(Wake::Changed);
     }
+    poll_sockets(stop, stream.map(|watch| watch.socket.as_ref()), retry)
+}
+
+fn poll_sockets(stop: &UnixStream, stream: Option<&UnixStream>, retry: Option<Duration>) -> io::Result<Wake> {
     let mut fds = vec![PollFd::new(stop, PollFlags::IN)];
     if let Some(stream) = stream {
-        fds.push(PollFd::new(stream.socket(), PollFlags::IN));
+        fds.push(PollFd::new(stream, PollFlags::IN));
     }
     let timeout = retry.map(Timespec::try_from).transpose().map_err(io::Error::other)?;
     loop {
@@ -99,28 +146,35 @@ fn wait(stop: &UnixStream, stream: Option<&AppearanceStream>, retry: Option<Dura
     }
 }
 
-struct Delivery<F> {
+struct Delivery {
     sender: async_channel::Sender<Update>,
-    set_theme: F,
     sent: Option<Update>,
     committed: Option<Update>,
     locks: LockReporter,
+    recovery: Recovery,
     retry_frame: bool,
     retry_picture: bool,
 }
 
-impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
+impl Delivery {
     fn follow(&mut self, launcher: &LauncherClient, stop: &UnixStream, delay: &mut Duration) -> anyhow::Result<()> {
-        let mut stream = launcher.watch_appearance()?;
-        let _lock_writer = self.locks.attach(stream.socket())?;
+        let reader = launcher.watch_appearance()?;
+        let stream = Arc::new(Subscription {
+            socket: self.locks.attach(reader.socket())?,
+            reader: Mutex::new(reader),
+        });
+        self.recovery.attach(&stream);
         let mut sequence = 0;
-        let mut wake = Wake::Changed;
+        let mut wake = wait(stop, Some(&stream), Some(Duration::from_secs(2)))?;
+        if matches!(wake, Wake::Retry) {
+            anyhow::bail!("No initial appearance notification");
+        }
         loop {
             match wake {
                 Wake::Stopped => return Ok(()),
                 Wake::Retry => self.retry(launcher, stop, &stream)?,
                 Wake::Changed => {
-                    self.refresh(launcher, stop, &mut stream, &mut sequence)?;
+                    self.refresh(launcher, stop, &stream, &mut sequence)?;
                     *delay = Duration::from_millis(200);
                 }
             }
@@ -137,10 +191,12 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
         &mut self,
         launcher: &LauncherClient,
         stop: &UnixStream,
-        stream: &mut AppearanceStream,
+        stream: &Subscription,
         sequence: &mut u64,
     ) -> anyhow::Result<()> {
-        let mut event = stream.next()?;
+        let Some(mut event) = stream.next(stop)? else {
+            return Ok(());
+        };
         'read: loop {
             if event.sequence <= *sequence {
                 return Ok(());
@@ -155,7 +211,13 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
                 self.clear_trial();
                 return Ok(());
             }
+            let Some(generation) = self.recovery.start_read(revision) else {
+                return Ok(());
+            };
             let saved = launcher.appearance()?;
+            if !self.recovery.start_transfer(generation, saved.revision) {
+                return Ok(());
+            }
             if saved.revision < revision || self.older(saved.revision) {
                 self.clear_trial();
                 return Ok(());
@@ -170,7 +232,8 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
                     Wake::Stopped => return Ok(()),
                     Wake::Retry => return self.update(saved, image),
                     Wake::Changed => {
-                        event = stream.next()?;
+                        let Some(next) = stream.next(stop)? else { return Ok(()) };
+                        event = next;
                         if event.sequence <= *sequence {
                             continue;
                         }
@@ -206,6 +269,7 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
                 saved.preferences.reduced_motion = motion;
                 saved.catalog.active =
                     crowbar_theme::ActiveTheme::from_theme(saved.preferences.theme.builtin(), studio, None);
+                saved.catalog.active_in_catalog = false;
                 saved.catalog.original_family = None;
                 saved.catalog.shipped_backgrounds.clear();
                 saved.wallpaper = None;
@@ -218,7 +282,13 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
     }
 
     fn update(&mut self, saved: Appearance, image: anyhow::Result<Option<RenderedWallpaper>>) -> anyhow::Result<()> {
-        let previous = self.sent.as_ref();
+        if !self.recovery.accepts(saved.revision) {
+            return Ok(());
+        }
+        let previous = self
+            .sent
+            .as_ref()
+            .filter(|last| self.recovery.accepts(last.saved.revision));
         let frame = previous.is_none_or(|last| last.saved.catalog.active.colors != saved.catalog.active.colors);
         self.retry_picture = image.is_err();
         let image = image.unwrap_or_else(|error| {
@@ -226,6 +296,7 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
             None
         });
         if let Some(last) = &mut self.sent
+            && self.recovery.accepts(last.saved.revision)
             && last.saved.trial_sequence == saved.trial_sequence
             && last.saved.catalog == saved.catalog
             && last.saved.preferences == saved.preferences
@@ -246,6 +317,9 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
     }
 
     fn send(&mut self, update: Update) -> anyhow::Result<()> {
+        if !self.recovery.accepts(update.saved.revision) {
+            return Ok(());
+        }
         self.sender
             .force_send(update.clone())
             .map_err(|_| anyhow::anyhow!("Shell closed"))?;
@@ -256,7 +330,7 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
         Ok(())
     }
 
-    fn retry(&mut self, launcher: &LauncherClient, stop: &UnixStream, stream: &AppearanceStream) -> anyhow::Result<()> {
+    fn retry(&mut self, launcher: &LauncherClient, stop: &UnixStream, stream: &Subscription) -> anyhow::Result<()> {
         if self.retry_frame {
             self.frame();
         }
@@ -274,8 +348,11 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
     }
 
     fn frame(&mut self) {
+        self.retry_frame = false;
         if let Some(last) = &self.sent {
-            self.retry_frame = (self.set_theme)(&last.saved.catalog.active.colors)
+            self.retry_frame = self
+                .recovery
+                .frame(Some(last.saved.revision), &last.saved.catalog.active.colors)
                 .inspect_err(|error| log::warn!("Applying compositor theme: {error}"))
                 .is_err();
         }

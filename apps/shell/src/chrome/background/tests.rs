@@ -253,6 +253,7 @@ fn ember(file: &str, revision: &str) -> crate::theme_catalog::Update {
             revision: 1,
             preferences: crate::theme::Preferences::default(),
             catalog: ThemeCatalog {
+                active_in_catalog: false,
                 active,
                 themes: Vec::new(),
                 shipped_backgrounds: Vec::new(),

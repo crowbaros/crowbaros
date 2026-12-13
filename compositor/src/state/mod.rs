@@ -182,6 +182,12 @@ impl Drop for State {
 }
 
 impl State {
+    pub(crate) const DEFAULT_THEME_COLORS: [u32; 3] = [
+        crate::model::scene::FRAME_FOCUSED,
+        crate::model::scene::FRAME_UNFOCUSED,
+        crate::model::windows::BACKGROUND,
+    ];
+
     /// Makes the compositor. It accepts no client until [`State::listen`].
     pub fn new() -> io::Result<Self> {
         let event_loop = EventLoop::new()?;
@@ -224,11 +230,7 @@ impl State {
             workspace: 1,
             agent_workspaces: crate::model::agent_workspaces::AgentWorkspaces::default(),
             controls: crate::model::control::Controls::default(),
-            theme_colors: [
-                crate::model::scene::FRAME_FOCUSED,
-                crate::model::scene::FRAME_UNFOCUSED,
-                crate::model::windows::BACKGROUND,
-            ],
+            theme_colors: Self::DEFAULT_THEME_COLORS,
             explicit_sync: crate::model::explicit_sync::ExplicitSync::default(),
             layout: crate::layout::Layout::default(),
             primary: crate::model::primary_selection::PrimarySelections::default(),

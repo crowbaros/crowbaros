@@ -82,6 +82,7 @@ pub(super) fn page(page: &HistoryPage) -> String {
             ChangeSource::Wallpaper => "wallpaper",
             ChangeSource::Restore => "restore",
             ChangeSource::Undo => "undo",
+            ChangeSource::Reset => "reset",
         };
         lines.push(format!(
             "{}{pin}\t{}\t{actor}{source}\t{}",

@@ -49,6 +49,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
     match id {
         ActionId::AppearanceGet
         | ActionId::AppearanceSet
+        | ActionId::AppearanceReset
         | ActionId::ThemeApply
         | ActionId::WallpaperSet
         | ActionId::WallpaperNext => {
@@ -73,6 +74,7 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                     ),
                     format!("studio: {}", app.studio),
                     format!("reduced-motion: {}", app.reduced_motion),
+                    format!("automation-paused: {}", app.automation_paused),
                 ];
                 if let Some(revision) = app.background_revision {
                     lines.push(format!("background-revision: {revision}"));

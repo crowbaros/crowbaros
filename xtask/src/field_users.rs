@@ -671,7 +671,6 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("compositor/src", "State", "surfaces", "surface"),
     ("compositor/src", "State", "surfaces", "windows"),
     ("compositor/src", "State", "surfaces", "xdg"),
-    ("compositor/src", "State", "theme_colors", "control"),
     ("compositor/src", "State", "theme_colors", "scene"),
     ("compositor/src", "State", "thread_sockets", "capture"),
     ("compositor/src", "State", "thread_sockets", "connections"),

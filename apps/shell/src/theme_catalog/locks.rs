@@ -68,6 +68,12 @@ impl LockReporter {
         Ok(socket)
     }
 
+    pub(super) fn refresh(&self) {
+        let mut state = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
+        state.changed = true;
+        let _ = self.signal.try_send(());
+    }
+
     pub(crate) fn set(&self, locked: bool) {
         let mut state = self.pending.lock().unwrap_or_else(PoisonError::into_inner);
         if state.locked != Some(locked) {

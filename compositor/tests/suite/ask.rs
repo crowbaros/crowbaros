@@ -1381,6 +1381,36 @@ fn rect_inside(inner: crowbar_compositor::geometry::Rect, outer: crowbar_composi
 }
 
 #[test]
+fn recovery_does_not_disturb_a_person_or_thread_ask() {
+    for thread in [false, true] {
+        let (compositor, socket) = start_with_root_helper(own_uid());
+        let mut rh = RootHelperClient::connect(&socket);
+        let _shell = thread.then(|| open_drawer_beside_work(&compositor));
+        let mut control = Control::connect(&compositor);
+        let act = if thread {
+            THREAD_ACT.to_owned()
+        } else {
+            install_act("ripgrep")
+        };
+        if thread {
+            send_thread_ask(&mut rh, "recover-test", THREAD, &act);
+            next_asks_event(&mut control);
+        } else {
+            rh.send(&person_ask("recover-test", &act));
+        }
+        assert!(shows_act(&wait_for_ask(&compositor), &act));
+        compositor.chord(&[125, KEY_CTRL, 42, 19]);
+        assert!(
+            control
+                .ask(r#"{"op":"snapshot"}"#)
+                .starts_with(r#"{"reply":"snapshot""#)
+        );
+        assert!(shows_act(&wait_for_ask(&compositor), &act));
+        assert!(rh.try_recv(Duration::from_millis(50)).is_none());
+    }
+}
+
+#[test]
 fn a_threads_ask_waits_for_the_agents_surface_never_brings_it_up_and_shows_in_the_mark() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut control = Control::connect(&compositor);

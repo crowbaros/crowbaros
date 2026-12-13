@@ -233,8 +233,12 @@ pub enum Request {
         )]
         background: Option<String>,
     },
+    /// Choose a named background only while this design is in use. Replies with [`ThemeApplied`].
+    SetBackground { id: String, background: String },
     /// Use the next background of the theme in use. Replies with [`ThemeApplied`].
     CycleBackground {},
+    /// Restore the embedded appearance. A save returns [`ThemeApplied`], a failed write [`ResetRefusal`].
+    ResetAppearance {},
     /// Follow commits, catalog edits and trials. Send [`TrialLock`] on the same
     /// connection. Receive [`AppearanceChanged`] when armed and after changes.
     WatchAppearance {},
@@ -414,7 +418,7 @@ pub enum Reply<T> {
     /// The request was carried out, and this is what it asked for.
     Accepted(T),
     /// The request was refused or failed. The launcher service writes its
-    /// reason as a string. A client keeps whatever `error` held, and null
+    /// reason as a string or structured error. A client keeps whatever `error` held, and null
     /// when the reply named none.
     Refused(Value),
 }
@@ -524,6 +528,13 @@ pub struct ThemeApplied {
     pub notice: Option<String>,
 }
 
+/// A reset that could not publish. A known revision bounds the shell's local fallback.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ResetRefusal {
+    pub message: String,
+    pub revision: Option<u64>,
+}
+
 /// The catalog in an [`AppearanceSnapshot`].
 ///
 /// `Active` and `Theme` are the theme library's active theme and theme,
@@ -533,6 +544,9 @@ pub struct ThemeApplied {
 pub struct Themes<Active, Theme> {
     /// The theme in use, with no path to its background.
     pub active: Active,
+    /// Whether the catalog matches the active design, including its origin and unmasked colors.
+    #[serde(default)]
+    pub active_in_catalog: bool,
     /// The installed themes, built-in ones first.
     pub themes: Vec<Theme>,
     /// Background names in the active theme that resolve to the shell's own artwork.
@@ -977,7 +991,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 30;
+    const REQUEST_VARIANTS: usize = 32;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -1010,6 +1024,8 @@ mod tests {
             Request::SetBluetoothPower { .. } => 27,
             Request::Power { .. } => 28,
             Request::ThemeTrial { .. } => 29,
+            Request::ResetAppearance {} => 30,
+            Request::SetBackground { .. } => 31,
             Request::OpenTerminal {} => 0,
         }
     }
@@ -1039,7 +1055,15 @@ mod tests {
                 },
                 json!({"op": "apply_theme", "id": "dark", "background": "nightwatch.png"}),
             ),
+            (
+                Request::SetBackground {
+                    id: "dark".into(),
+                    background: "nightwatch.png".into(),
+                },
+                json!({"op": "set_background", "id": "dark", "background":"nightwatch.png"}),
+            ),
             (Request::CycleBackground {}, json!({"op": "cycle_background"})),
+            (Request::ResetAppearance {}, json!({"op": "reset_appearance"})),
             (Request::Appearance {}, json!({"op": "appearance"})),
             (Request::WatchAppearance {}, json!({"op": "watch_appearance"})),
             (
@@ -1565,6 +1589,7 @@ mod tests {
     fn zero_arg_requests_use_struct_variants_and_reject_extra_fields() {
         for op in [
             "cycle_background",
+            "reset_appearance",
             "appearance",
             "watch_appearance",
             "input_preferences",
@@ -1760,6 +1785,7 @@ mod tests {
                     preferences: json!({"theme":"dark"}),
                     catalog: Themes {
                         active: json!({"theme_id": "nord", "background_path": null}),
+                        active_in_catalog: true,
                         themes: vec![json!({"id": "nord"}), json!({"id": "fixture"})],
                         shipped_backgrounds: vec![],
                         original_family: None,
@@ -1772,6 +1798,7 @@ mod tests {
                     "preferences": {"theme":"dark"},
                     "wallpaper": {"revision": REVISION, "width": 2, "height": 1},
                     "active": {"theme_id": "nord", "background_path": null},
+                    "active_in_catalog": true,
                     "themes": [{"id": "nord"}, {"id": "fixture"}],
                 }),
             ),
@@ -1943,6 +1970,7 @@ mod tests {
                 preferences: json!({"theme": "dark"}),
                 catalog: Themes {
                     active: json!({"theme_id": "nord"}),
+                    active_in_catalog: true,
                     themes: vec![json!({"id": "nord"})],
                     shipped_backgrounds: vec!["signal-feather.png".into()],
                     original_family: Some("ember".into()),

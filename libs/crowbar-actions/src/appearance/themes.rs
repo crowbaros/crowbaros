@@ -88,6 +88,15 @@ pub fn set_background(paths: &AppearancePaths, background: &str) -> Result<SaveR
     PreparedTheme::stage(paths, None, Some(background))?.commit(paths)
 }
 
+/// Change only the picture, provided the switcher still shows the current design.
+pub fn set_background_for(paths: &AppearancePaths, id: &str, background: &str) -> Result<SaveResult, AppearanceError> {
+    let choice = PreparedTheme::stage(paths, None, Some(background))?;
+    if choice.theme.id != id {
+        return Err(ActionError::conflict("The active design changed. Choose its wallpaper again.").into());
+    }
+    choice.commit(paths)
+}
+
 /// Advance to the next background and report the exact revision committed by this write.
 pub fn cycle_background_result(paths: &AppearancePaths) -> Result<SaveResult, AppearanceError> {
     PreparedTheme::stage(paths, None, None)?.commit(paths)

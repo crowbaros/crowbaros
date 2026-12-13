@@ -157,6 +157,14 @@ impl Trials {
         self.with(|s, _| s.set_locked(locked));
     }
 
+    pub(crate) fn discard(&self) {
+        self.with(|s, _| s.discard());
+    }
+
+    pub(crate) fn observe_reset(&self, revision: u64) {
+        self.with(|s, _| s.observe_reset(revision));
+    }
+
     pub(crate) fn current(&self) -> Option<(u64, Arc<ThemeTrial>)> {
         self.with(|s, _| s.visible().map(|v| (v.ticket.sequence, v.choice.clone())))
     }
@@ -199,7 +207,14 @@ impl Trials {
         connected: bool,
     ) -> Result<(Value, Option<Ticket>), ActionError> {
         let token = super::trial_id()?;
-        let ticket = self.with(|s, now| s.reserve(client, connected, now, token))?;
+        let saved = paths
+            .theme_store()
+            .display_appearance()
+            .map_err(|_| ActionError::corrupt_state("Cannot read the saved appearance revision."))?;
+        let ticket = self.with(|s, now| {
+            s.observe_reset(saved.last_reset());
+            s.reserve(client, connected, now, token)
+        })?;
         let _staging = WriteLocks::lock(&self.staging);
         if !self.with(|s, _| s.preparing(&ticket)) {
             return Err(stale());
@@ -278,6 +293,12 @@ impl Trials {
         stream: &UnixStream,
         command: TrialCommand,
     ) -> Result<(Value, Option<Ticket>), ActionError> {
+        if !matches!(command, TrialCommand::Preview { .. })
+            && self.with(|s, _| s.visible().is_some() || s.pending.is_some())
+            && let Ok(saved) = paths.theme_store().display_appearance()
+        {
+            self.observe_reset(saved.last_reset());
+        }
         let response = match command {
             TrialCommand::Preview {
                 id,
@@ -345,6 +366,37 @@ impl Trials {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn status_and_cancel_observe_recovery_before_the_watch_notification() {
+        let home = crate::tests::Home::new();
+        let paths = AppearancePaths::from(&home.store());
+        let service = Trials::default();
+        service.set_locked(false);
+        let (_peer, socket) = UnixStream::pair().unwrap();
+        let ask = |command| {
+            service
+                .command(&paths, &Client::Shell, &socket, command)
+                .map(|(reply, _)| reply)
+        };
+        for cancel in [true, false] {
+            let shown = ask(TrialCommand::Preview {
+                id: "nord".into(),
+                background: None,
+                connected: false,
+            })
+            .unwrap();
+            let trial_id = shown["trial_id"].as_str().unwrap().to_owned();
+            assert_eq!(ask(TrialCommand::Current {}).unwrap()["trial"]["trial_id"], trial_id);
+            appearance::reset(&paths).unwrap();
+            if cancel {
+                assert!(ask(TrialCommand::Cancel { trial_id }).is_err());
+            } else {
+                assert!(ask(TrialCommand::Current {}).unwrap()["trial"].is_null());
+            }
+            assert!(service.current().is_none());
+        }
+    }
 
     #[test]
     fn an_unidentified_caller_can_check_for_a_trial_but_cannot_change_one() {

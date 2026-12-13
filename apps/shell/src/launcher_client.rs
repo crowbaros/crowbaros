@@ -87,34 +87,58 @@ pub(crate) struct LauncherClient {
     socket: Option<PathBuf>,
 }
 
-pub(crate) struct AppearanceStream(BufReader<UnixStream>);
+pub(crate) struct AppearanceStream {
+    reader: BufReader<UnixStream>,
+    highest: u64,
+}
 
 impl AppearanceStream {
     pub(crate) fn socket(&self) -> &UnixStream {
-        self.0.get_ref()
+        self.reader.get_ref()
     }
 
     pub(crate) fn buffered(&self) -> bool {
-        !self.0.buffer().is_empty()
+        !self.reader.buffer().is_empty()
     }
 
-    fn read(&mut self) -> Result<AppearanceChanged> {
-        let line = read_buffered_bounded_bytes(&mut self.0, MAX_APPEARANCE_EVENT_BYTES, false)?;
+    fn read(&mut self) -> Result<(AppearanceChanged, usize)> {
+        let line = read_buffered_bounded_bytes(&mut self.reader, MAX_APPEARANCE_EVENT_BYTES, false)?;
         match serde_json::from_slice::<Reply<AppearanceChanged>>(&line)? {
             Reply::Refused(error) => bail!("Launcher service: {error}"),
-            Reply::Accepted(event) => Ok(event),
+            Reply::Accepted(event) => {
+                self.highest = self.highest.max(event.revision.unwrap_or(0));
+                Ok((event, line.len() + 1))
+            }
         }
     }
 
     pub(crate) fn next(&mut self) -> Result<AppearanceChanged> {
-        let mut latest = self.read()?;
-        while self.0.buffer().contains(&b'\n') {
-            let event = self.read()?;
+        let (mut latest, _) = self.read()?;
+        while self.reader.buffer().contains(&b'\n') {
+            let (event, _) = self.read()?;
             if event.sequence > latest.sequence {
                 latest = event;
             }
         }
         Ok(latest)
+    }
+
+    pub(crate) fn retire_pending(&mut self) -> u64 {
+        if let Err(error) = self.consume_pending() {
+            log::warn!("Reading pending appearance changes: {error}");
+            let _ = self.socket().shutdown(std::net::Shutdown::Both);
+        }
+        self.highest
+    }
+
+    fn consume_pending(&mut self) -> Result<()> {
+        let queued = rustix::io::ioctl_fionread(self.socket())?;
+        let mut remaining = queued + self.reader.buffer().len() as u64;
+        while remaining > 0 {
+            let (_, bytes) = self.read()?;
+            remaining = remaining.saturating_sub(bytes as u64);
+        }
+        Ok(())
     }
 }
 
@@ -135,6 +159,13 @@ impl LauncherClient {
     }
 
     fn request_bounded<T: DeserializeOwned>(&self, request: &Request, max_bytes: usize) -> Result<T> {
+        match self.exchange(request, max_bytes)? {
+            Reply::Accepted(body) => Ok(body),
+            Reply::Refused(error) => bail!("Launcher service: {error}"),
+        }
+    }
+
+    fn exchange<T: DeserializeOwned>(&self, request: &Request, max_bytes: usize) -> Result<Reply<T>> {
         let path = self.socket.as_deref().context("No launcher service")?;
         let reply: Value = line_exchange_with_timeouts(
             path,
@@ -149,10 +180,7 @@ impl LauncherClient {
             }
             other => other.into(),
         })?;
-        match serde_json::from_value(reply)? {
-            Reply::Accepted(body) => Ok(body),
-            Reply::Refused(error) => bail!("Launcher service: {error}"),
-        }
+        Ok(serde_json::from_value(reply)?)
     }
 
     fn done(&self, request: &Request) -> Result<()> {
@@ -256,7 +284,10 @@ impl LauncherClient {
         socket.set_read_timeout(Some(Duration::from_secs(2)))?;
         socket.set_write_timeout(Some(Duration::from_secs(2)))?;
         write_json_line(&mut socket, &Request::WatchAppearance {})?;
-        Ok(AppearanceStream(BufReader::new(socket)))
+        Ok(AppearanceStream {
+            reader: BufReader::new(socket),
+            highest: 0,
+        })
     }
 
     pub(crate) fn appearance(&self) -> Result<Appearance> {
@@ -296,14 +327,42 @@ impl LauncherClient {
             },
             Some(id),
         )
+        .map(|saved| saved.notice)
+    }
+
+    pub(crate) fn set_background(&self, id: &str, background: &str) -> Result<Option<String>> {
+        self.theme_applied(
+            &Request::SetBackground {
+                id: id.to_owned(),
+                background: background.to_owned(),
+            },
+            Some(id),
+        )
+        .map(|saved| saved.notice)
     }
 
     /// Cycles to the next background of the active theme.
     pub(crate) fn cycle_background(&self) -> Result<Option<String>> {
         self.theme_applied(&Request::CycleBackground {}, None)
+            .map(|saved| saved.notice)
     }
 
-    fn theme_applied(&self, request: &Request, expected: Option<&str>) -> Result<Option<String>> {
+    pub(crate) fn reset_appearance(&self) -> Result<ThemeApplied, wire::ResetRefusal> {
+        let unknown = |message| wire::ResetRefusal {
+            message,
+            revision: None,
+        };
+        match self.exchange::<ThemeApplied>(&Request::ResetAppearance {}, MAX_REPLY_BYTES) {
+            Ok(Reply::Accepted(saved)) if saved.revision > 0 && saved.theme_id == "nullkeel-dark" => Ok(saved),
+            Ok(Reply::Accepted(_)) => Err(unknown("Invalid recovery receipt.".into())),
+            Ok(Reply::Refused(error)) => {
+                Err(serde_json::from_value(error).unwrap_or_else(|_| unknown("The launcher refused recovery.".into())))
+            }
+            Err(error) => Err(unknown(error.to_string())),
+        }
+    }
+
+    fn theme_applied(&self, request: &Request, expected: Option<&str>) -> Result<ThemeApplied> {
         let applied: ThemeApplied = self.request(request)?;
         if applied.revision == 0
             || crowbar_theme::validate_slug(&applied.theme_id).is_err()
@@ -311,7 +370,7 @@ impl LauncherClient {
         {
             bail!("Invalid theme selection in launcher service response");
         }
-        Ok(applied.notice)
+        Ok(applied)
     }
 
     /// Launches a `.desktop` entry synchronously through Base's launcher
@@ -552,6 +611,10 @@ mod tests {
                     json!({"ok":true,"theme_id":"dark","revision":2}),
                 ),
                 (
+                    json!({"op":"set_background","id":"dark","background":"nightwatch.png"}),
+                    json!({"ok":true,"theme_id":"dark","revision":3}),
+                ),
+                (
                     json!({"op":"cycle_background"}),
                     json!({"ok":true,"theme_id":"dark","revision":3,"notice":"Theme applied. Check Foot settings."}),
                 ),
@@ -580,6 +643,7 @@ mod tests {
         let client = LauncherClient::with_socket(path);
         assert_eq!(client.apply_theme("dark", None).unwrap(), None);
         assert_eq!(client.apply_theme("dark", Some("nightwatch.png")).unwrap(), None);
+        assert_eq!(client.set_background("dark", "nightwatch.png").unwrap(), None);
         assert_eq!(
             client.cycle_background().unwrap().as_deref(),
             Some("Theme applied. Check Foot settings.")
@@ -1279,6 +1343,7 @@ mod tests {
         assert_eq!(
             told(client.appearance().map(|s| s.catalog)),
             Ok(ThemeCatalog {
+                active_in_catalog: false,
                 active,
                 themes: vec![crowbar_theme::Theme { builtin: false, ..nord }],
                 shipped_backgrounds: Vec::new(),
@@ -1437,6 +1502,28 @@ mod tests {
     }
 
     #[test]
+    fn recovery_accepts_only_a_committed_embedded_dark_receipt() {
+        let (client, asked) = answering(vec![
+            line(json!({"ok":true, "theme_id":"nullkeel-dark", "revision":0})),
+            line(json!({"ok":true, "theme_id":"nord", "revision":4})),
+            line(json!({"ok":false, "error":"cannot save"})),
+            line(json!({"ok":false, "error":{"revision":"4","message":"unverified"}})),
+            line(json!({"ok":false, "error":{"revision":4,"message":"Locked."}})),
+            line(json!({"ok":true, "theme_id":"nullkeel-dark", "revision":5, "notice":"Check Foot."})),
+        ]);
+        for _ in 0..4 {
+            assert_eq!(client.reset_appearance().unwrap_err().revision, None);
+        }
+        let refusal = client.reset_appearance().unwrap_err();
+        assert_eq!(refusal.message, "Locked.");
+        assert_eq!(refusal.revision, Some(4));
+        let saved = client.reset_appearance().unwrap();
+        assert_eq!(saved.revision, 5);
+        assert_eq!(saved.notice.as_deref(), Some("Check Foot."));
+        assert_eq!(asked.join().unwrap().len(), 6);
+    }
+
+    #[test]
     fn theme_replies_require_the_committed_id_and_a_saved_revision() {
         let (client, asked) = answering(vec![
             line(json!({"ok":true})),
@@ -1462,6 +1549,7 @@ mod tests {
             revision: 0,
             preferences: Preferences::default(),
             catalog: ThemeCatalog {
+                active_in_catalog: true,
                 active,
                 themes: store.list_themes(),
                 shipped_backgrounds: Vec::new(),

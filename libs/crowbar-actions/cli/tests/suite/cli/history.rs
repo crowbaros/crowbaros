@@ -502,3 +502,61 @@ fn undo_and_restore_report_the_named_choice_and_only_the_app_updates_they_made()
         7
     );
 }
+
+#[test]
+fn reset_works_offline_with_a_broken_personal_theme_and_a_blocked_app_file() {
+    let home = TempHome::new("reset");
+    result(
+        &home,
+        &[
+            "appearance",
+            "set",
+            "--theme",
+            "light",
+            "--studio",
+            "true",
+            "--reduced-motion",
+            "false",
+        ],
+    );
+    result(&home, &["appearance", "pin", "1"]);
+    let catalog = home.xdg_config.join("crowbaros/themes/nullkeel-dark");
+    fs::create_dir_all(&catalog).unwrap();
+    let broken = catalog.join("theme.json");
+    fs::write(&broken, b"unfinished").unwrap();
+    let foot = home.xdg_config.join("foot/theme.ini");
+    fs::remove_file(&foot).unwrap();
+    fs::create_dir(&foot).unwrap();
+    for input in ["null", "[]", r#"{"theme":"light"}"#] {
+        refused(
+            &home,
+            &["appearance", "reset", "--input", input],
+            ErrorKind::InvalidInput,
+        );
+    }
+    refused(&home, &["appearance", "reset", "dark"], ErrorKind::InvalidInput);
+    assert_eq!(result(&home, &["appearance", "get"])["revision"], 1);
+    let reset = result(&home, &["appearance", "reset"]);
+    assert_eq!(reset["revision"], 2);
+    assert_eq!(reset["automation_paused"], true);
+    assert_eq!(reset["theme_id"], "nullkeel-dark");
+    assert_eq!(reset["personal_theme"], false);
+    assert_eq!(reset["studio"], false);
+    assert_eq!(reset["reduced_motion"], false);
+    assert_eq!(reset["background"], "signal-feather.png");
+    assert_eq!(reset["wallpaper_origin"], "built-in");
+    assert_eq!(reset["applications"]["revision"], 2);
+    assert_eq!(reset["applications"]["foot"], "write-failed");
+    assert!(reset["warnings"].as_array().is_some_and(|items| !items.is_empty()));
+    assert!(!reset.to_string().contains(home.root.to_str().unwrap()));
+    let changes = result(&home, &["appearance", "history"]);
+    assert_eq!(changes["entries"][0]["source"], "reset");
+    assert_eq!(changes["entries"][1]["pinned"], true);
+    assert_eq!(fs::read(broken).unwrap(), b"unfinished");
+    let restored = result(&home, &["appearance", "restore", "1"]);
+    assert_eq!(restored["status"], "applied");
+    let current = result(&home, &["appearance", "get"]);
+    assert_eq!(current["theme_id"], "nullkeel-light");
+    assert_eq!(current["automation_paused"], true);
+    assert!(run(&home, &["appearance", "reset"], None).contains("automation-paused: true"));
+}

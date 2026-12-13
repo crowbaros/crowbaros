@@ -78,6 +78,7 @@ fn every_reader_returns_unsaved_defaults_without_creating_files() {
             studio: false,
             reduced_motion: true,
             custom_wallpaper: false,
+            automation_paused: false,
         }
     );
     let (draft, active) = load_for_edit(&fx.paths).unwrap();
@@ -122,6 +123,7 @@ fn set_publishes_one_revision_and_writes_the_app_files() {
             studio: false,
             reduced_motion: false,
             custom_wallpaper: false,
+            automation_paused: false,
         }
     );
     assert_eq!(get(&fx.paths).unwrap(), updated);
@@ -1807,7 +1809,7 @@ fn the_action_reports_catalog_selection_and_displayed_pixels_from_one_committed_
                 "background": case.expected.background, "background_revision": case.expected.background_revision,
                 "selected_background": case.selected, "wallpaper_origin": origin, "wallpaper_revision": pixels,
                 "theme": "dark", "wallpaper": "signal-feather", "studio": false,
-                "reduced_motion": true, "custom_wallpaper": case.pixels.is_some()
+                "reduced_motion": true, "custom_wallpaper": case.pixels.is_some(), "automation_paused": false
             }),
             "{}",
             case.name
@@ -2533,4 +2535,89 @@ fn history_subscribers_receive_restore_and_undo_once_and_skip_pins_and_overlap_r
     assert_eq!(undone.appearance.theme_id, question.appearance.theme_id);
     assert_eq!(subscription.revision(), Some(4));
     assert!(subscription.drain().unwrap().is_none());
+}
+
+#[test]
+fn reset_blocks_an_old_trial_and_a_draft_even_when_the_same_design_was_saved() {
+    let fx = Fixture::new("reset-stale");
+    let (base, _) = load_for_edit(&fx.paths).unwrap();
+    let mut draft = base.preferences().clone();
+    draft.studio = true;
+    let preview = ThemeTrial::stage(&fx.paths, "nord", None).unwrap();
+    fx.paths.theme_store().reset_appearance(false).unwrap();
+    let edit = save_checked(&fx.paths, &draft, &base, AppearanceEdits::default(), &NoAnimations);
+    assert!(matches!(edit, Err(AppearanceError::Conflict { .. })));
+    let applied = preview.apply(&fx.paths, false, || true);
+    assert!(matches!(applied, Err(AppearanceError::Conflict { .. })));
+    assert_eq!(get(&fx.paths).unwrap().revision, 1);
+}
+
+#[test]
+fn recovery_allows_a_new_wallpaper_immediately_after_reset() {
+    let fx = Fixture::new("recovery-wallpaper");
+    let folder = fx.paths.system_themes_dir().join("nullkeel-dark/backgrounds");
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("nightwatch.png"), ONE_BLUE_PIXEL_PNG).unwrap();
+    for (act, args) in [("next", json!({})), ("set", json!({"background":"nightwatch.png"}))] {
+        let safe = reset(&fx.paths).unwrap();
+        assert_eq!(safe.active_theme.background_path, None);
+        let (_, answer) = run_json("wallpaper", act, args, &fx.paths).unwrap();
+        assert_eq!(answer["revision"], safe.appearance.revision + 1);
+        assert_eq!(answer["selected_background"], "nightwatch.png");
+        assert_eq!(answer["automation_paused"], true);
+        assert_eq!(revision(&fx).choice().last_reset(), safe.appearance.revision);
+        assert_eq!(wallpaper_pixels(&fx).unwrap(), [10, 100, 200, 255]);
+    }
+}
+
+#[test]
+fn recovery_restores_the_embedded_palette_and_retains_a_shadowing_design_and_its_pixels() {
+    let fx = Fixture::new("recovery-shadow");
+    let store = fx.paths.theme_store();
+    let builtin = Theme::Dark.builtin();
+    let mut copy = builtin.clone();
+    copy.colors = crowbar_theme::builtin::nord().colors;
+    let folder = store.user_themes_dir().join(&copy.id);
+    let picture = folder.join("backgrounds/signal-feather.png");
+    fs::create_dir_all(folder.join("backgrounds")).unwrap();
+    let json = serde_json::to_vec(&copy).unwrap();
+    fs::write(folder.join("theme.json"), &json).unwrap();
+    fs::write(&picture, ONE_BLUE_PIXEL_PNG).unwrap();
+    let first = apply_theme_result(&fx.paths, &copy.id, Some("signal-feather.png")).unwrap();
+    assert!(first.appearance.personal_theme);
+    assert!(first.appearance.custom_wallpaper);
+    let before = wallpaper_bytes(&fx.paths);
+    let safe = reset(&fx.paths).unwrap();
+    assert_eq!(safe.appearance.revision, 2);
+    assert_eq!(safe.revision.choice().last_reset(), 2);
+    assert!(safe.appearance.automation_paused);
+    assert_eq!(safe.active_theme.colors, builtin.colors);
+    assert_eq!(safe.active_theme.background_path, None);
+    assert!(!safe.appearance.personal_theme);
+    assert_eq!(
+        safe.appearance.selected_background.as_deref(),
+        Some("signal-feather.png")
+    );
+    assert_eq!(cycle_background(&fx.paths).unwrap_err().kind(), ErrorKind::Conflict);
+    assert_eq!(
+        set_background(&fx.paths, "nightwatch.png").unwrap_err().kind(),
+        ErrorKind::Conflict
+    );
+    assert_eq!(revision(&fx), safe.revision);
+    assert_eq!(wallpaper_bytes(&fx.paths), None);
+    assert_eq!(fs::read(&picture).unwrap(), ONE_BLUE_PIXEL_PNG);
+    assert_eq!(fs::read(folder.join("theme.json")).unwrap(), json);
+    fs::write(folder.join("theme.json"), b"damaged").unwrap();
+    fs::remove_file(&picture).unwrap();
+    let mut writer = store.lock_appearance().unwrap();
+    let plan = writer.prepare_restore(1).unwrap();
+    writer.apply_history(plan).unwrap();
+    drop(writer);
+    assert_eq!(wallpaper_bytes(&fx.paths), before);
+    assert!(get(&fx.paths).unwrap().personal_theme);
+    let safe = reset(&fx.paths).unwrap();
+    assert_eq!(safe.appearance.revision, 4);
+    assert_eq!(safe.active_theme.colors, builtin.colors);
+    assert_eq!(fs::read(folder.join("theme.json")).unwrap(), b"damaged");
+    assert_eq!(store.appearance_history().unwrap().len(), 4);
 }

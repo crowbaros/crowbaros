@@ -44,6 +44,7 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
     match id {
         ActionId::AppearanceGet
         | ActionId::AppearanceSync
+        | ActionId::AppearanceReset
         | ActionId::WallpaperNext
         | ActionId::AppsList
         | ActionId::InputGet

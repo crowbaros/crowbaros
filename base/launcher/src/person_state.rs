@@ -174,12 +174,16 @@ pub(super) fn desktop_picture(home: &Path, uid: u32, revision: &str, trial: Over
     if uid != crate::sys::uid() {
         return Err("The saved appearance must belong to the person.".into());
     }
+    let store = theme_store(home);
+    if choice.base_revision() < read_appearance(&store, uid)?.last_reset() {
+        return Err("The preview ended during recovery.".into());
+    }
     let info = choice
         .wallpaper()
         .filter(|info| info.revision == revision)
         .ok_or("The preview changed. Read the wallpaper again.")?;
     let bytes = choice.pixels().ok_or("No wallpaper in this preview.")?;
-    encode_wallpaper(&theme_store(home), choice.active(false), info, bytes)
+    encode_wallpaper(&store, choice.active(false), info, bytes)
 }
 
 pub(super) fn wallpaper_data(home: &Path, uid: u32, revision: &str) -> Result<Value, String> {
@@ -246,6 +250,7 @@ pub(super) fn recover_applications(person: &Account) {
 
 fn appearance_in(store: &ThemeStore, uid: u32, trial: Overlay) -> Result<Snapshot, String> {
     let saved = read_appearance(store, uid)?;
+    let trial = trial.filter(|(_, choice)| choice.base_revision() >= saved.last_reset());
     let mut preferences = saved.preferences();
     let mut wallpaper = saved.wallpaper_info().cloned();
     let mut active = if let Some((_, choice)) = &trial {
@@ -264,7 +269,11 @@ fn appearance_in(store: &ThemeStore, uid: u32, trial: Overlay) -> Result<Snapsho
         Some((_, choice)) => *theme == choice.design(),
         None => saved.matches_theme(theme),
     });
-    let shipped_backgrounds = selected.map_or_else(Vec::new, |theme| store.shipped_backgrounds(theme));
+    let shipped_backgrounds = if trial.is_some() {
+        selected.map_or_else(Vec::new, |theme| store.shipped_backgrounds(theme))
+    } else {
+        saved.shipped_backgrounds(store)
+    };
     let original_family = selected
         .and_then(|theme| store.collection_family(theme, active.background.as_deref()?))
         .map(str::to_owned);
@@ -274,6 +283,7 @@ fn appearance_in(store: &ThemeStore, uid: u32, trial: Overlay) -> Result<Snapsho
         preferences,
         catalog: Themes {
             active,
+            active_in_catalog: selected.is_some(),
             themes: Vec::new(),
             shipped_backgrounds,
             original_family,
@@ -314,7 +324,7 @@ pub(crate) fn theme_error(error: AppearanceError) -> String {
     }
 }
 
-fn theme_applied(result: Result<SaveResult, AppearanceError>) -> Result<Value, String> {
+pub(super) fn theme_applied(result: Result<SaveResult, AppearanceError>) -> Result<Value, String> {
     let saved = result.map_err(theme_error)?;
     Ok(Reply::Accepted(ThemeApplied {
         theme_id: saved.appearance.theme_id,
@@ -334,6 +344,16 @@ pub(super) fn apply_theme(person: &Account, id: &str, background: Option<&str>) 
         crowbar_theme::validate_filename(background).map_err(|_| "Invalid background filename.")?;
     }
     theme_applied(crowbar_actions::appearance::apply_theme_result(
+        &appearance_paths(person),
+        id,
+        background,
+    ))
+}
+
+pub(super) fn set_background(person: &Account, id: &str, background: &str) -> Result<Value, String> {
+    crowbar_theme::validate_slug(id).map_err(|_| "Invalid theme ID.")?;
+    crowbar_theme::validate_filename(background).map_err(|_| "Invalid background filename.")?;
+    theme_applied(crowbar_actions::appearance::set_background_for(
         &appearance_paths(person),
         id,
         background,

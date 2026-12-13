@@ -46,6 +46,7 @@ pub(crate) struct Seat {
     pointer_focus: Option<(SurfaceId, (f64, f64))>,
     /// Keys held, as evdev codes.
     keys: Vec<u32>,
+    physical_modifiers: Vec<u32>,
     /// Buttons held. While any is, the pointer stays with its surface.
     buttons: Vec<u32>,
     /// The first press of the current implicit grab, as sent to the client.
@@ -80,6 +81,7 @@ impl Seat {
             keyboard_history: Vec::new(),
             pointer_focus: None,
             keys: Vec::new(),
+            physical_modifiers: Vec::new(),
             withheld: Vec::new(),
             withheld_buttons: Vec::new(),
             super_alone: false,
@@ -189,6 +191,17 @@ impl Seat {
         self.drag_press == Some((origin, serial))
             && self.pointer_focus.is_some_and(|(surface, _)| surface == origin)
             && !self.buttons.is_empty()
+    }
+
+    pub(crate) fn physical_modifier(&mut self, key: u32, pressed: bool) {
+        self.physical_modifiers.retain(|held| *held != key);
+        if pressed {
+            self.physical_modifiers.push(key);
+        }
+    }
+
+    pub(crate) fn physical_modifier_held(&self, keys: &[u32]) -> bool {
+        self.physical_modifiers.iter().any(|held| keys.contains(held))
     }
 
     pub(crate) fn any_key_held(&self, keys: &[u32]) -> bool {

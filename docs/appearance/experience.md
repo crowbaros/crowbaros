@@ -26,8 +26,8 @@ Appearance with the current trial intact.
 Proposed shortcuts are **Super+Shift+T** for themes, **Super+Shift+B** for
 backgrounds and **Super+Shift+A** for Appearance. Preserve the
 [existing close gesture](../../compositor/src/input/keys.rs) on Super+W
-with any modifiers, including Shift. Test these and the separate recovery
-gesture in Fulcrum before publishing them as working shortcuts.
+with any modifiers, including Shift. Test the proposed shortcuts in
+Fulcrum before publishing them.
 
 ## Customize
 
@@ -150,8 +150,10 @@ thumbnails from sample scenes, never screenshots of the person's windows.
 Restore as a fresh change. Offer a comparison when a later edit overlaps
 an Agent change being undone. Show unavailable assets before substitution.
 
-If the desktop becomes unreadable, a Fulcrum-owned gesture or
-`crowbar appearance reset` restores Nullkeel Dark, default fonts and sizes,
+If the desktop becomes unreadable, press **Super+Ctrl+Shift+R** while
+unlocked and outside a protected ask, or run
+[`crowbar appearance reset`](../../libs/crowbar-actions/README.md#recover-a-readable-desktop).
+Recovery restores Nullkeel Dark, default fonts and sizes,
 icons, cursor, opaque surfaces and standard frames. Pause appearance rules
 until resumed. Keep accessibility protections, custom themes, profiles and
 history. Bypass incompatible overrides in recovery and let the person

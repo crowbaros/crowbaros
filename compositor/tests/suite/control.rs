@@ -461,6 +461,80 @@ fn shell_theme_updates_frames_and_background_atomically() {
     assert!(Control::at(&path).ask(request).contains("error"));
 }
 
+const RECOVERY: [u32; 4] = [KEY_LEFTMETA, 29, KEY_LEFTSHIFT, 19];
+
+#[test]
+fn recovery_restores_the_default_frames_before_the_shell_replies() {
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    let mut app = compositor.app();
+    app.listen_to_keyboard().unwrap();
+    app.open_toplevel("one", "test.one", (100, 60), 0xffff0000).unwrap();
+    app.open_toplevel("two", "test.two", (100, 60), 0xff0000ff).unwrap();
+    let request = r##"{"op":"set_theme","focused":"#112233","unfocused":"#445566","background":"#778899"}"##;
+    assert_eq!(control.ask(request), r#"{"reply":"ok"}"#);
+    let (x, y) = crowbar_compositor::NEW_WINDOW_OFFSET;
+    compositor.wait_until_still();
+    assert_eq!(compositor.screen(0).pixel(0, 0), Some(0xff778899));
+    for key in RECOVERY {
+        compositor.key(key, true);
+    }
+    compositor.key(19, true);
+    for key in RECOVERY.into_iter().rev() {
+        compositor.key(key, false);
+    }
+    compositor.wait_until_still();
+    let screen = compositor.screen(0);
+    assert_eq!(screen.pixel(0, 0), Some(crowbar_compositor::BACKGROUND));
+    assert_eq!(screen.pixel(x - 1, y), Some(crowbar_compositor::FRAME_UNFOCUSED));
+    assert_eq!(screen.pixel(x + 31, y + 32), Some(crowbar_compositor::FRAME_FOCUSED));
+    assert_eq!(control.message(), r#"{"event":"reset_appearance"}"#);
+    assert!(
+        control
+            .ask(r#"{"op":"snapshot"}"#)
+            .starts_with(r#"{"reply":"snapshot""#)
+    );
+    assert!(!common::keys_heard(&mut app).contains(&19));
+    compositor.chord(&[126, 97, 54, 19]);
+    assert_eq!(control.message(), r#"{"event":"reset_appearance"}"#);
+}
+
+#[test]
+fn recovery_requires_the_persons_whole_chord_on_an_unlocked_desktop() {
+    use crowbar_compositor::InputSource;
+    let compositor = Compositor::start();
+    let mut control = Control::connect(&compositor);
+    for chord in [&[125, 29, 19][..], &[125, 42, 19], &[125, 29, 42, 56, 19], &[125, 19]] {
+        compositor.chord(chord);
+    }
+    for artificial in [InputSource::Agent, InputSource::Virtual] {
+        for index in 0..RECOVERY.len() {
+            compositor.with(move |state| {
+                let source = |i| if index == i { artificial } else { InputSource::Human };
+                for (i, key) in RECOVERY.into_iter().enumerate() {
+                    state.handle_key_from(source(i), key, true, 1);
+                }
+                for (i, key) in RECOVERY.into_iter().enumerate().rev() {
+                    state.handle_key_from(source(i), key, false, 2);
+                }
+            });
+        }
+    }
+    assert!(
+        control
+            .ask(r#"{"op":"snapshot"}"#)
+            .starts_with(r#"{"reply":"snapshot""#)
+    );
+    compositor.with(|state| state.lock("test"));
+    assert_eq!(control.message(), r#"{"event":"locked"}"#);
+    compositor.chord(&RECOVERY);
+    assert!(
+        control
+            .ask(r#"{"op":"snapshot"}"#)
+            .starts_with(r#"{"reply":"snapshot""#)
+    );
+}
+
 #[test]
 fn clipboard_character_and_terminal_chords_reach_only_the_unlocked_shell() {
     let compositor = Compositor::start();
