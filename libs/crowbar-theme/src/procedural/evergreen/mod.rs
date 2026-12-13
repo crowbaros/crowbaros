@@ -6,6 +6,7 @@ mod forest;
 mod heartwood;
 mod hemlock;
 mod mask;
+mod stillwater;
 
 use super::{
     ASPECT, Frame, Painter,
@@ -22,6 +23,7 @@ pub(super) fn painter(file: &str) -> Option<Painter> {
         "cloudbreak.webp" => Some(cloudbreak::paint),
         "heartwood.webp" => Some(heartwood::paint),
         "hemlock.webp" => Some(hemlock::paint),
+        "stillwater.webp" => Some(stillwater::paint),
         _ => None,
     }
 }

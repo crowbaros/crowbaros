@@ -43,6 +43,15 @@ fn the_center_of_each_study_keeps_its_authored_landmarks_and_repeats_its_grain()
                 (1249, 1271, [7, 26, 24]),
             ],
         ),
+        (
+            "stillwater.webp",
+            [
+                (1260, 200, [229, 228, 206]),
+                (1270, 808, [138, 157, 143]),
+                (1260, 939, [174, 183, 165]),
+                (1249, 1271, [141, 164, 147]),
+            ],
+        ),
     ] {
         assert!(supports("evergreen", file), "{file} is unavailable");
         let pixels = draw(file, 64, 1440);
