@@ -125,7 +125,11 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   Exit status 0 means Lever saved the assignment. Check `tasks` for the
   outcome and open the child with the printed `--resume` command to
   read the answer. Text follow-ups keep the same choices and access.
-  The result does not start a new turn on the parent.
+  When the parent is free, it gets one turn to sum up the outcome.
+  `--resume` shows `[Review results for turn 1]` above that answer.
+  Open the child for the full review. The parent gets up to 4,096 bytes
+  of a successful answer. A parent Stop or archive cancels a pending
+  return. A restart holds any result still waiting.
 - **Effort.** `crowbar-agent efforts M` lists the effort levels of a Model,
   and says when it has none. `--resume ID --effort E` sets a thread's effort
   from its next turn. A new thread starts at its Model's own effort: the

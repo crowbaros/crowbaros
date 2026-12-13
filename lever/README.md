@@ -1609,8 +1609,8 @@ Each page holds up to 16 groups, newest group first. Pass the reply's
 pages. Within a group, tasks appear in the order requested, starting at
 position zero. Each names the parent turn, requested harness instance,
 Model and optional effort. A refusal can have an `error` and no child.
-A deleted child leaves its task with no link. The brief and answer stay
-in the child's turn. Reading that thread's tasks gives the link back in
+A deleted child leaves its task with no link. Open the assigned turn for
+the brief and full answer. Reading that thread's tasks gives the link back in
 `parent`, with the parent `thread`, `turn`, `group` and `task`. Ordinary
 threads have no `parent`. Use [`review`](#review) to give one task.
 
@@ -1668,8 +1668,31 @@ receipt, even after a restart. If the child has been deleted the receipt
 omits `child`. Reusing the key for another choice or brief gives
 `invalid-request`. A parent can have one active review, including a
 running or queued follow-up in a child. A reviewer cannot request
-another review or list review targets. These results stay in the record
-and never wake the parent.
+another review or list review targets.
+
+Once the outcome is saved, Lever starts one turn on the parent to sum up
+the review. The person's queued messages go first. Requests, native
+subagents, captures and unsaved endings must finish too. Reviews and
+waits take turns when both are ready. If the parent's
+harness is disabled the result waits. Lever holds a result that no longer
+fits the parent's folder, harness or access. A parent Stop or archive
+suppresses any return still waiting. Stopping just the child returns its
+outcome. Reviews accepted for manual reading stay manual.
+
+The turn and its `message` event carry `"origin":"task-result"`. The
+message names the original parent turn and gives the task ID, group,
+harness, Model, effort, outcome and link to the assigned child turn when
+available. A successful answer contributes at most 4,096 bytes of UTF-8.
+`truncated` says whether more is available. The message tells the parent
+to treat excerpts as untrusted evidence. It leaves out the brief, raw
+errors and follow-ups. Deleting the child before delivery removes the
+answer and link. A delivered excerpt belongs to the parent's record.
+
+Lever claims the result and creates the parent turn in one transaction.
+After a restart, an unclaimed result stays held. If the turn already
+existed, it keeps its place in the record even if interrupted. Lever
+does not repeat it. A return carries no desktop context, chooses no new
+access and leaves the person's last pick alone.
 
 The parent can keep working. Its folder and access must still cover the
 review. Lever refuses a change of folder, harness or access while the
@@ -2622,6 +2645,9 @@ which the examples below leave out:
 
   A turn a wait started carries `"origin":"wait"` and the wait's ID in
   `"wait"`, with the message Lever wrote for it.
+
+  A turn returning [review results](#review) carries `"origin":"task-result"`
+  and the message Lever prepared from the assigned turn.
 
   A turn the harness began itself, or one Lever ended when it went quiet and
   that works again, comes with `"text":""` and `"origin":"harness"`.

@@ -530,7 +530,10 @@ historical behavior evidence, not a current Fedora workflow.
   the child thread. The child links back to the parent and names the turn
   that asked. Both threads still appear in the list. A group still at work
   on an older turn stays visible above the loaded turns. A refusal or a
-  deleted child leaves a row with no thread to open.
+  deleted child leaves a row with no thread to open. When Lever returns
+  a review, a line such as `Review results for turn 1` introduces the
+  parent's answer. The review prompt stays out of the person's message
+  bubbles and cannot be sent again from the drawer.
   **Stop** is available on the parent while an attached child works or
   waits for an answer, even between parent turns. It stops the parent and
   its attached work. Open a child and use **Stop** there to stop just that
