@@ -874,7 +874,7 @@ fn a_new_terminal_turn_refreshes_the_readable_record_without_a_second_session() 
     assert!(!dir.0.join("opened").exists());
 }
 
-fn review_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
+pub(super) fn review_parent(dir: &Path) -> (RunningLever, UnixStream, String) {
     std::fs::write(dir.join("full"), "").unwrap();
     std::fs::write(dir.join("workspace"), "example").unwrap();
     let lever = start(dir);
