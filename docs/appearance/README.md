@@ -48,10 +48,14 @@ and Signal Feather. From the first save, every reader uses the
 The shell, native apps, Settings and portal [subscribe to changes](architecture.md#apply-preview-and-recovery).
 They wait for an event while the desktop is still.
 
-The next steps are to offer the whole catalog in Studio Settings,
-allow a temporary preview and prove that Undo survives a restart.
-The [first acceptance journey](roadmap.md#1-foundation)
-ties those changes together. The rest of these pages describe the target.
+Use [`crowbar appearance history`](../../libs/crowbar-actions/README.md#history-and-undo)
+to find a saved change. `crowbar theme undo` reverses the latest edit.
+Give it a revision number to undo an earlier edit and keep unrelated work.
+The last 30 choices and any pinned revisions stay on this account.
+
+The next steps are to offer the whole catalog in Studio Settings and
+allow a temporary desktop preview. The [first acceptance journey](roadmap.md#1-foundation)
+ties these changes together. The rest of these pages describe the target.
 Proposed commands, manifest fields and shortcuts need implementation before use.
 
 ## Boundaries

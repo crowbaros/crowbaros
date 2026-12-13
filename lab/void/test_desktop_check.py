@@ -211,20 +211,35 @@ class ViewerAcceptanceFixturesAndConfigBackup(unittest.TestCase):
             folder = Path(directory) / '.config/crowbaros/appearance'
             folder.mkdir(mode=0o700, parents=True)
             active = folder / 'active.json'
-            theme = {'theme_id': 'nord', 'background': 'first.png', 'colors': {'canvas': '#123456'}}
-            data = json.dumps({**theme, 'revision': 2, 'schema_version': 1}).encode()
-            record = hashlib.sha256(data).hexdigest()
-            published = folder / f'revision-{record}.json'
-            published.write_bytes(data)
-            head = {'record': record, 'revision': 2, 'schema_version': 1}
-            active.write_text(json.dumps(head))
+            design = {'theme_id': 'nord', 'colors': {'canvas': '#123456'}}
+
+            def publish(background, version=2):
+                choice = {'revision': 2, 'schema_version': version, 'design': design,
+                          'background': {'filename': background, 'revision': None},
+                          'before': {'design': {'theme_id': 'nullkeel-light'}}}
+                data = json.dumps(choice).encode()
+                record = hashlib.sha256(data).hexdigest()
+                published = folder / f'revision-{record}.json'
+                published.write_bytes(data)
+                head = {'record': record, 'revision': 2, 'schema_version': 2, 'pins': {}}
+                active.write_text(json.dumps(head))
+                return published, head
+
             with patch.object(session, 'python', side_effect=as_person):
-                self.assertEqual(session.published_theme(), theme)
+                publish(None)
+                self.assertEqual(session.published_theme(), {**design, 'background': None})
+                for version in (1, 3):
+                    publish('first.png', version)
+                    with self.assertRaisesRegex(ValueError, 'Unsupported appearance version'):
+                        session.published_theme()
+                published, head = publish('first.png')
+                self.assertEqual(session.published_theme(), {**design, 'background': 'first.png'})
+                data = published.read_bytes()
                 published.write_bytes(data + b' ')
                 with self.assertRaisesRegex(ValueError, 'Damaged appearance record'):
                     session.published_theme()
                 published.write_bytes(data)
-                active.write_text(json.dumps({**head, 'schema_version': 2}))
+                active.write_text(json.dumps({**head, 'schema_version': 3}))
                 with self.assertRaisesRegex(ValueError, 'Unsupported appearance version'):
                     session.published_theme()
                 active.write_text(json.dumps({**head, 'revision': 3}))

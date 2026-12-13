@@ -1,0 +1,178 @@
+// SPDX-License-Identifier: MIT
+
+use super::{ActionDescriptor, ActionId, settings};
+use crowbar_theme::wallpaper::MAX_EDGE;
+use serde_json::{Value, json};
+
+fn revision() -> Value {
+    json!({ "type": "integer", "minimum": 1, "maximum": u64::MAX })
+}
+
+fn fields() -> Value {
+    json!({
+        "type": "array",
+        "items": { "type": "string", "enum": ["theme", "wallpaper", "studio", "reduced-motion"] }
+    })
+}
+
+fn choices() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+            "theme_id", "personal_theme", "background", "background_revision",
+            "wallpaper", "picture", "studio", "reduced_motion"
+        ],
+        "properties": {
+            "theme_id": { "type": "string" },
+            "personal_theme": { "type": "boolean" },
+            "background": { "type": ["string", "null"] },
+            "background_revision": { "type": ["string", "null"] },
+            "wallpaper": { "type": "string", "enum": settings::wallpaper_slugs() },
+            "picture": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": ["revision", "width", "height"],
+                "properties": {
+                    "revision": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+                    "width": { "type": "integer", "minimum": 1, "maximum": MAX_EDGE },
+                    "height": { "type": "integer", "minimum": 1, "maximum": MAX_EDGE },
+                    "origin": { "type": "string", "enum": ["bundled", "personal"], "description": "Omitted when unknown." }
+                }
+            },
+            "studio": { "type": "boolean" },
+            "reduced_motion": { "type": "boolean" }
+        }
+    })
+}
+
+fn entry() -> Value {
+    json!({
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["revision", "pinned", "unix_seconds", "source", "from_agent", "fields", "before", "after"],
+        "properties": {
+            "revision": revision(),
+            "pinned": { "type": "boolean" },
+            "unix_seconds": { "type": "integer", "minimum": 0 },
+            "source": { "type": "string", "enum": ["appearance", "theme", "wallpaper", "restore", "undo"] },
+            "from_agent": { "type": "boolean", "description": "Whether the change was marked as coming from an Agent thread." },
+            "fields": fields(),
+            "before": choices(),
+            "after": choices()
+        }
+    })
+}
+
+pub(super) fn history(id: ActionId) -> ActionDescriptor {
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: "List saved appearances, newest first.".into(),
+        description: "Read the 30 most recent local changes and any older pins, up to 30 at a time. Each entry shows the time, source and choices before and after the change. Pictures have metadata only. Use before to see only changes older than a given revision. In JSON, next_before gives the cursor for the next page.".into(),
+        mutates: false,
+        needs_root: false,
+        input_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": { "before": revision() }
+        }),
+        output_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["entries", "next_before"],
+            "properties": {
+                "entries": { "type": "array", "maxItems": crate::appearance::HISTORY_PAGE_SIZE, "items": entry() },
+                "next_before": { "type": ["integer", "null"], "minimum": 1 }
+            }
+        }),
+    }
+}
+
+pub(super) fn pin(id: ActionId) -> ActionDescriptor {
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: "Pin a saved appearance or remove its pin.".into(),
+        description: "Keep a revision beyond the last 30 changes without changing the desktop. Removing its pin can release an older revision and its unused pictures.".into(),
+        mutates: true,
+        needs_root: false,
+        input_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["revision"],
+            "properties": {
+                "revision": revision(),
+                "remove": { "type": "boolean", "description": "Use true to unpin. Omit to pin." }
+            }
+        }),
+        output_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["revision", "pinned"],
+            "properties": { "revision": revision(), "pinned": { "type": "boolean" } }
+        }),
+    }
+}
+
+fn outcome(statuses: &[&str]) -> Value {
+    let mut schema = settings::appearance_set_output_schema();
+    let props = &mut schema["properties"];
+    props["status"] = json!({ "type": "string", "enum": statuses });
+    props["source_revision"] = revision();
+    props["revision"] = revision();
+    props["fields"] = fields();
+    props["conflicts"] = fields();
+    props["warnings"]["description"] =
+        json!("Application settings that need attention or a restart after the change was saved.");
+    if let Some(required) = schema["required"].as_array_mut() {
+        required.extend(["status", "source_revision", "fields", "conflicts", "warnings"].map(Value::from));
+    }
+    schema
+}
+
+pub(super) fn restore(id: ActionId) -> ActionDescriptor {
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: "Restore a saved appearance as a new revision.".into(),
+        description: "Restore the complete saved theme, wallpaper, Studio Mode and reduced motion choices. If they already match, nothing changes. Supply the current revision you reviewed as expected_revision to reject a stale restore.".into(),
+        mutates: true,
+        needs_root: false,
+        input_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["revision"],
+            "properties": {
+                "revision": revision(),
+                "expected_revision": revision()
+            }
+        }),
+        output_schema: outcome(&["applied", "unchanged"]),
+    }
+}
+
+pub(super) fn undo(id: ActionId) -> ActionDescriptor {
+    ActionDescriptor {
+        thing: id.thing().into(),
+        act: id.act().into(),
+        summary: "Undo one appearance change and preserve later unrelated edits.".into(),
+        description: "Undo a retained revision or the latest change by default. If later edits overlap, needs-decision leaves the desktop unchanged. Review conflicts and the fields that can be undone separately. To decide, pass source_revision as revision and the current revision you reviewed as expected_revision. Use keep to preserve the later edits or replace to undo the overlapping fields too.".into(),
+        mutates: true,
+        needs_root: false,
+        input_schema: json!({
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+                "revision": revision(),
+                "expected_revision": revision(),
+                "overlap": {
+                    "type": "string",
+                    "enum": ["keep", "replace"],
+                    "description": "Requires both revision and expected_revision."
+                }
+            }
+        }),
+        output_schema: outcome(&["applied", "unchanged", "needs-decision"]),
+    }
+}

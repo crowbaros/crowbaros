@@ -1,4 +1,6 @@
-use crate::appearance::{AppReport, Appearance, ThemeList};
+mod history;
+
+use crate::appearance::{AppReport, Appearance, HistoryPage, HistoryResult, PinResult, ThemeList};
 use crate::apps::{self, AppList, AppStartResult};
 use crate::describe::ActionId;
 use crate::diagnostics::CoreCopy;
@@ -100,6 +102,23 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
             }
             Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
         },
+        ActionId::AppearanceHistory => match serde_json::from_value::<HistoryPage>(output.clone()) {
+            Ok(page) => history::page(&page),
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::AppearancePin => match serde_json::from_value::<PinResult>(output.clone()) {
+            Ok(pin) => {
+                let action = if pin.pinned { "Pinned" } else { "Unpinned" };
+                format!("{action} appearance revision {}.", pin.revision)
+            }
+            Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+        },
+        ActionId::AppearanceRestore | ActionId::ThemeUndo => {
+            match serde_json::from_value::<HistoryResult>(output.clone()) {
+                Ok(result) => history::outcome(id, &result),
+                Err(_) => serde_json::to_string_pretty(output).unwrap_or_default(),
+            }
+        }
         ActionId::ThemeValidate => match serde_json::from_value::<ValidationReport>(output.clone()) {
             Ok(report) => {
                 let version = report.version.map_or_else(String::new, |v| format!("@{v}"));

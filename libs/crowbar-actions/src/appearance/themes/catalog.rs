@@ -133,6 +133,7 @@ impl PersonalDesign {
         if let Some((expected, background)) = selection {
             let (current, before) = revision::read_locked(paths, &lock);
             let choice = PreparedTheme {
+                selection: super::Selection::Theme,
                 expected,
                 theme: theme.clone(),
                 background,
@@ -164,7 +165,13 @@ pub fn delete_custom_theme(paths: &AppearancePaths, id: &str) -> Result<(), Appe
             .installed_theme(id)
             .or_else(|| store.get_theme("nullkeel-dark"))
             .ok_or_else(|| ActionError::invalid_input("Default theme missing."))?;
-        Some(PreparedTheme::prepare(&store, expected, theme, None, false)?)
+        Some(PreparedTheme::prepare(
+            &store,
+            expected,
+            theme,
+            None,
+            super::Selection::Theme,
+        )?)
     } else {
         None
     };

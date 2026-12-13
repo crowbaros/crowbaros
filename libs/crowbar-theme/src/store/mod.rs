@@ -12,7 +12,8 @@ pub use watch::{ThemeSubscription, ThemeWatcher, WatchHandle};
 
 pub use applications::{AppFiles, FileStatus};
 pub use revisions::{
-    ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AppearanceLock, SavedAppearance, WallpaperEdit,
+    ACTIVE_FILE_NAME, APPEARANCE_DIRECTORY, APPEARANCE_LOCK, AppearanceField, AppearanceLock, ChangeSource,
+    HistoryEntry, HistoryPlan, HistoryValues, SavedAppearance, WallpaperEdit,
 };
 
 pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path};

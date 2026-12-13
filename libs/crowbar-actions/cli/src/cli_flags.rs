@@ -64,6 +64,9 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             }
             Ok(json!({}))
         }
+        ActionId::AppearanceHistory | ActionId::AppearancePin | ActionId::AppearanceRestore | ActionId::ThemeUndo => {
+            parse_history_flags(id, flags)
+        }
         ActionId::ThemeValidate => parse_theme_validate_flags(flags),
         ActionId::ThemeList => {
             let usage = || ActionError::invalid_input("Usage: crowbar theme list [--offset <number>]");
@@ -424,6 +427,42 @@ pub(crate) fn parse_action_flags(id: ActionId, flags: &[String]) -> Result<Value
             Ok(Value::Object(map))
         }
     }
+}
+
+fn parse_history_flags(id: ActionId, flags: &[String]) -> Result<Value, ActionError> {
+    let usage = || ActionError::invalid_input(super::action_help(id).trim_end());
+    let revision = |word: &str| {
+        word.parse::<u64>()
+            .map(Value::from)
+            .map_err(|_| ActionError::invalid_input("Expected a revision number from 'crowbar appearance history'."))
+    };
+    let mut args = Map::new();
+    let mut words = flags.iter().map(String::as_str);
+    while let Some(word) = words.next() {
+        let (flag, inline) = split_flag(word);
+        let mut value = || inline.or_else(|| words.next()).ok_or_else(usage);
+        let (key, argument) = match (id, flag) {
+            (ActionId::AppearanceHistory, "--before") => ("before", revision(value()?)?),
+            (ActionId::AppearancePin, "--remove") if inline.is_none() => ("remove", Value::Bool(true)),
+            (ActionId::AppearanceRestore | ActionId::ThemeUndo, "--expected-revision") => {
+                ("expected_revision", revision(value()?)?)
+            }
+            (ActionId::ThemeUndo, "--overlap") => ("overlap", Value::from(value()?)),
+            (ActionId::AppearancePin | ActionId::AppearanceRestore | ActionId::ThemeUndo, _)
+                if !word.starts_with('-') =>
+            {
+                ("revision", revision(word)?)
+            }
+            _ => return Err(usage()),
+        };
+        if args.insert(key.to_string(), argument).is_some() {
+            return Err(usage());
+        }
+    }
+    if matches!(id, ActionId::AppearancePin | ActionId::AppearanceRestore) && !args.contains_key("revision") {
+        return Err(usage());
+    }
+    Ok(Value::Object(args))
 }
 
 fn parse_theme_validate_flags(flags: &[String]) -> Result<Value, ActionError> {

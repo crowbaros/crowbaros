@@ -28,7 +28,7 @@ pub(super) fn theme_id_schema() -> Value {
     })
 }
 
-fn wallpaper_slugs() -> Vec<&'static str> {
+pub(super) fn wallpaper_slugs() -> Vec<&'static str> {
     Wallpaper::ALL.iter().copied().map(Wallpaper::slug).collect()
 }
 

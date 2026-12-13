@@ -4,6 +4,7 @@
 mod apps_windows;
 #[cfg(test)]
 mod argument_tests;
+mod history;
 mod settings;
 mod system;
 #[cfg(test)]
@@ -65,11 +66,15 @@ pub enum ActionId {
     ThemeApply,
     WallpaperSet,
     WallpaperNext,
+    AppearanceHistory,
+    AppearancePin,
+    AppearanceRestore,
+    ThemeUndo,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 44;
+    pub const COUNT: usize = 48;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -117,6 +122,10 @@ impl ActionId {
         Self::ThemeApply,
         Self::WallpaperSet,
         Self::WallpaperNext,
+        Self::AppearanceHistory,
+        Self::AppearancePin,
+        Self::AppearanceRestore,
+        Self::ThemeUndo,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -166,12 +175,21 @@ impl ActionId {
             Self::ThemeApply => 41,
             Self::WallpaperSet => 42,
             Self::WallpaperNext => 43,
+            Self::AppearanceHistory => 44,
+            Self::AppearancePin => 45,
+            Self::AppearanceRestore => 46,
+            Self::ThemeUndo => 47,
         }
     }
 
     pub const fn thing(self) -> &'static str {
         match self {
-            Self::AppearanceGet | Self::AppearanceSet => "appearance",
+            Self::AppearanceGet
+            | Self::AppearanceSet
+            | Self::AppearanceSync
+            | Self::AppearanceHistory
+            | Self::AppearancePin
+            | Self::AppearanceRestore => "appearance",
             Self::AppsList | Self::AppsStart => "apps",
             Self::InputGet | Self::InputSet => "input",
             Self::PowerGet | Self::PowerSet | Self::PowerRestart | Self::PowerOff | Self::PowerSleep => "power",
@@ -200,9 +218,8 @@ impl ActionId {
             | Self::VendorAppsRemove
             | Self::VendorAppsUpdate => "vendor-apps",
             Self::DiagnosticsCore => "diagnostics",
-            Self::ThemeValidate | Self::ThemeList | Self::ThemeApply => "theme",
+            Self::ThemeValidate | Self::ThemeList | Self::ThemeApply | Self::ThemeUndo => "theme",
             Self::WallpaperSet | Self::WallpaperNext => "wallpaper",
-            Self::AppearanceSync => "appearance",
         }
     }
 
@@ -222,7 +239,7 @@ impl ActionId {
             Self::PowerOff => "off",
             Self::PowerSleep => "sleep",
             Self::SnapshotsCreate => "create",
-            Self::SnapshotsRestore => "restore",
+            Self::SnapshotsRestore | Self::AppearanceRestore => "restore",
             Self::SoftwareSearch => "search",
             Self::SoftwareShow | Self::WorkspacesShow | Self::ServicesShow | Self::VendorAppsShow => "show",
             Self::VendorAppsSave => "save",
@@ -239,6 +256,9 @@ impl ActionId {
             Self::AppearanceSync => "sync",
             Self::ThemeApply => "apply",
             Self::WallpaperNext => "next",
+            Self::AppearanceHistory => "history",
+            Self::AppearancePin => "pin",
+            Self::ThemeUndo => "undo",
         }
     }
 
@@ -314,6 +334,10 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::ThemeApply => theme::apply(id),
         ActionId::WallpaperSet => theme::wallpaper_set(id),
         ActionId::WallpaperNext => theme::wallpaper_next(id),
+        ActionId::AppearanceHistory => history::history(id),
+        ActionId::AppearancePin => history::pin(id),
+        ActionId::AppearanceRestore => history::restore(id),
+        ActionId::ThemeUndo => history::undo(id),
     }
 }
 

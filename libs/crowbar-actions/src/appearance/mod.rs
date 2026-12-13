@@ -2,6 +2,7 @@
 //! Shared actions for theme, wallpaper, Studio Mode and reduced motion.
 
 mod ghostty;
+mod history;
 mod pictures;
 mod projection;
 mod report;
@@ -14,7 +15,13 @@ mod types;
 mod tests;
 
 pub use crowbar_theme::preferences::{AppearanceIdentity, WallpaperSource};
+pub use crowbar_theme::store::{ChangeSource, HistoryEntry, HistoryValues};
 pub use crowbar_theme::wallpaper::Origin as WallpaperOrigin;
+pub(crate) use history::HISTORY_PAGE_SIZE;
+pub use history::{
+    AppearanceHistoryArgs, AppearancePinArgs, AppearanceRestoreArgs, HistoryPage, HistoryResult, HistoryStatus,
+    Overlap, PinResult, ThemeUndoArgs, history, pin, restore, undo,
+};
 pub use pictures::{restore_wallpaper, set_personal_wallpaper};
 pub use projection::{AppearanceSyncArgs, sync_apps};
 pub use report::{AppReport, AppStatus};

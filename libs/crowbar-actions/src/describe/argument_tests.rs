@@ -1,7 +1,7 @@
 use super::*;
 use crate::appearance::{
-    AppearanceGetArgs, AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeListArgs, WallpaperNextArgs,
-    WallpaperSetArgs,
+    AppearanceGetArgs, AppearanceHistoryArgs, AppearancePinArgs, AppearanceRestoreArgs, AppearanceSetArgs,
+    AppearanceSyncArgs, ThemeApplyArgs, ThemeListArgs, ThemeUndoArgs, WallpaperNextArgs, WallpaperSetArgs,
 };
 use crate::apps::{AppsListArgs, AppsStartArgs};
 use crate::diagnostics::CoreNameArgs;
@@ -42,6 +42,10 @@ fn args_type_of(id: ActionId) -> ArgsType {
     match id {
         ActionId::AppearanceGet => args_type::<AppearanceGetArgs>(),
         ActionId::AppearanceSet => args_type::<AppearanceSetArgs>(),
+        ActionId::AppearanceHistory => args_type::<AppearanceHistoryArgs>(),
+        ActionId::AppearancePin => args_type::<AppearancePinArgs>(),
+        ActionId::AppearanceRestore => args_type::<AppearanceRestoreArgs>(),
+        ActionId::ThemeUndo => args_type::<ThemeUndoArgs>(),
         ActionId::AppsList => args_type::<AppsListArgs>(),
         ActionId::AppsStart => args_type::<AppsStartArgs>(),
         ActionId::InputGet => args_type::<InputGetArgs>(),

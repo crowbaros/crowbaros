@@ -451,11 +451,13 @@ data = (folder / f'revision-{{record}}.json').read_bytes()
 if hashlib.sha256(data).hexdigest() != record:
     raise ValueError('Damaged appearance record')
 choice = json.loads(data)
-if active.get('schema_version') != 1 or choice.get('schema_version') != 1:
+if active.get('schema_version') != 2 or choice.get('schema_version') != 2:
     raise ValueError('Unsupported appearance version')
 if choice['revision'] != active['revision']:
     raise ValueError('The appearance revision does not match its reference')
-print(json.dumps({{key: choice[key] for key in ('theme_id', 'colors', 'background')}}))
+design = choice['design']
+print(json.dumps({{'theme_id': design['theme_id'], 'colors': design['colors'],
+                  'background': choice['background']['filename']}}))
 """, person))
 
     def displays(self, request):

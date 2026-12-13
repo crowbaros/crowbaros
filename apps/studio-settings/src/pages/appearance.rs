@@ -1656,9 +1656,16 @@ mod tests {
         )
         .unwrap();
 
-        let ui_choice = fx_ui.paths.theme_store().saved_appearance().unwrap().unwrap();
-        let cli_choice = fx_cli.paths.theme_store().saved_appearance().unwrap().unwrap();
-        assert_eq!(ui_choice, cli_choice);
+        let snapshot = |fx: &TempAppearance| {
+            let store = fx.paths.theme_store();
+            let saved = store.saved_appearance().unwrap().unwrap();
+            let mut edits = store.appearance_history().unwrap();
+            assert_eq!(edits.len(), 1);
+            assert!(edits[0].unix_seconds > 0);
+            edits[0].unix_seconds = 0;
+            (appearance::get(&fx.paths).unwrap(), saved.active(&store), edits)
+        };
+        assert_eq!(snapshot(&fx_ui), snapshot(&fx_cli));
         for rel in [
             "foot/theme.ini",
             "gtk-3.0/colors.css",

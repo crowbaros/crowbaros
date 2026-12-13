@@ -426,6 +426,13 @@ publishes the complete private directory with one rename. Each later
 save atomically replaces `appearance/active.json`. Reads take no lock.
 An interrupted save leaves the last published choice in effect.
 
+[Local history](../libs/crowbar-theme/README.md#local-history) keeps the
+last 30 choices plus pins in that same store. Each record carries the
+previous values needed to reverse its edit, even after its predecessor
+expires. Pinning updates the active reference without changing the
+selection. Restore and selective Undo publish through the usual writer.
+A decision about overlapping fields applies only to the revision reviewed.
+
 Clients subscribe before reading the initial choice. On the person's
 account the [theme watcher](../libs/crowbar-theme/src/store/watch.rs)
 uses directory notifications to follow the first publication and later

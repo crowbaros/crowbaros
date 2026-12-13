@@ -651,3 +651,31 @@ fn software_search_and_show_reject_bad_json_inputs_and_format_human_output() {
     assert!(show_human.contains("installed-size: 5388KB\n"), "{show_human}");
     assert!(!show_human.contains("homepage:"), "{show_human}");
 }
+
+#[test]
+fn history_labels_the_time_and_next_page_and_escapes_terminal_controls() {
+    let (root, paths) = fixture("history");
+    run_json("appearance", "set", json!({"theme":"light"}), &paths).unwrap();
+    let (id, mut page) = run_json("appearance", "history", json!({}), &paths).unwrap();
+    page["next_before"] = json!(2);
+    page["entries"][0]["after"]["theme_id"] = json!("two\nlines\u{1b}[2J");
+    for (seconds, date) in [
+        (0, "1970-01-01 00:00:00 UTC"),
+        (951_868_799, "2000-02-29 23:59:59 UTC"),
+        (951_868_800, "2000-03-01 00:00:00 UTC"),
+    ] {
+        page["entries"][0]["unix_seconds"] = json!(seconds);
+        let human = format_human(id, &page);
+        assert!(human.contains(date), "{human}");
+        assert!(human.contains("two\\nlines\\u{1b}[2J"), "{human:?}");
+        assert!(human.contains("crowbar appearance history --before 2"), "{human}");
+    }
+    let (_, mut outcome) = run_json("theme", "undo", json!({}), &paths).unwrap();
+    outcome["warnings"] = json!(["sync\nfailed"]);
+    let human = format_human(ActionId::ThemeUndo, &outcome);
+    assert!(
+        human.contains("revision 1") && human.contains("sync\\nfailed"),
+        "{human}"
+    );
+    fs::remove_dir_all(root).unwrap();
+}
