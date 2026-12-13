@@ -373,3 +373,91 @@ fn misleading_or_excessive_review_labels_are_refused_before_launch() {
     assert!(tasks["tasks"].as_array().unwrap().is_empty());
     assert!(!dir.0.join("review-opened").exists());
 }
+
+#[test]
+fn the_council_uses_the_chosen_reviewers_and_cites_one_report_even_if_one_is_stopped() {
+    for cancel in [false, true] {
+        let dir = TempDir::new();
+        let choices = ["first", "middle", "last"];
+        let mut instances = Vec::new();
+        std::fs::write(dir.0.join("full"), "").unwrap();
+        for (name, finding) in choices.into_iter().zip(["Allow three", "Keep two", "Allow three"]) {
+            let home = dir.0.join(name);
+            std::fs::create_dir(&home).unwrap();
+            std::fs::write(home.join("workspace"), name).unwrap();
+            let answer = if cancel && name == "middle" { "" } else { finding };
+            std::fs::write(home.join("finding"), answer).unwrap();
+            instances.push(codex_instance(name, name, &home));
+        }
+        let lever = start_with_instances(&dir.0, instances);
+        let mut peer = handshake(&lever.person);
+        let (parent, first) = send(&mut peer, None, "Prepare the review");
+        turn_events(&mut peer, &parent, first);
+        call(&mut peer, json!({"op":"instances"}));
+        for name in choices {
+            call(&mut peer, json!({"op":"models","instance":name,"cwd":"/tmp"}));
+        }
+        let brief = "Independently review e6161eb..68785d8. Check limits.py line 2.";
+        let mut request = give("council", &[brief; 3])["arguments"].clone();
+        request["purpose"] = json!("Reviewing the change");
+        for (i, name) in choices.iter().enumerate() {
+            request["assignments"][i]["instance"] = json!(name);
+        }
+        let run = |peer: &mut UnixStream, request: &Value| {
+            std::fs::write(dir.0.join("council"), request.to_string()).unwrap();
+            let (_, turn) = send(peer, Some(&parent), "Run the council");
+            (turn, text_of(&turn_events(peer, &parent, turn)))
+        };
+        for field in ["instance", "model", "effort"] {
+            let mut missing = request.clone();
+            missing["assignments"][1][field] = json!("absent");
+            let who = if field == "instance" { "absent" } else { "middle" };
+            assert_eq!(run(&mut peer, &missing).1, format!("{who} is unavailable"));
+        }
+        let tasks = call(&mut peer, json!({"op":"tasks","thread":parent}));
+        assert_eq!(tasks["tasks"], json!([]));
+
+        let (mut n, answer) = run(&mut peer, &request);
+        let receipt: Value = serde_json::from_str(&answer).unwrap();
+        assert_eq!(receipt["reply"], "review-accepted", "{receipt}");
+        let tasks = receipt["tasks"].as_array().unwrap();
+        assert_eq!(tasks.len(), 3);
+        assert_eq!(receipt["turn"], n);
+        if cancel {
+            crate::common::wait_until("the second review", || dir.0.join("middle/reviews").is_file());
+            let stop = json!({"name":"cancel_task","arguments":{"task":tasks[1]["task"]}});
+            n = send_calls(&dir.0, &mut peer, &parent, json!([stop]));
+            assert_eq!(tool_results(&mut peer, &parent, n)["replies"][0]["reply"], "ok");
+        }
+        let events = turn_events(&mut peer, &parent, n + 1);
+        let cite = |i: usize| format!("{} turn 1", tasks[i]["child"].as_str().unwrap());
+        let dissent = if cancel { "stopped" } else { "Keep two" };
+        assert_eq!(
+            text_of(&events),
+            format!("Allow three ({}, {})\n{dissent} ({})", cite(0), cite(2), cite(1))
+        );
+        expect_delivery(&store(&lever), "delivered");
+        for (i, name) in choices.iter().enumerate() {
+            let message = std::fs::read_to_string(dir.0.join(name).join("reviews")).unwrap();
+            assert_eq!(message, format!("{brief}\n"));
+            let read = json!({"name":"task_result","arguments":{"task":tasks[i]["task"]}});
+            let turn = send_calls(&dir.0, &mut peer, &parent, json!([read]));
+            let result = tool_results(&mut peer, &parent, turn);
+            let review = &result["replies"][0];
+            assert_eq!(review["instance"], *name);
+            assert_eq!(review["child"]["thread"], tasks[i]["child"]);
+            assert_eq!(review["child"]["turn"], 1);
+            assert!(!result.to_string().contains(brief));
+            if cancel && i == 1 {
+                assert_eq!(review["state"], "stopped");
+                assert!(review["answer"].is_null());
+            } else {
+                assert_eq!(review["answer"], if i == 1 { "Keep two" } else { "Allow three" });
+            }
+        }
+        let record = resume(&mut peer, &parent);
+        let turns = record["turns"].as_array().unwrap();
+        assert_eq!(turns.iter().filter(|t| t["origin"] == "task-result").count(), 1);
+        assert!(!record.to_string().contains(brief));
+    }
+}
