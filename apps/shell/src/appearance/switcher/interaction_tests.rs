@@ -1133,6 +1133,22 @@ fn an_external_pin_cannot_replace_wallpaper_focus_with_follow(cx: &mut TestAppCo
     }
 }
 
+fn wallpaper_layer(cx: &TestAppContext) -> gpui::AnyWindowHandle {
+    cx.read(|cx| {
+        cx.windows()
+            .into_iter()
+            .find(|w| w.downcast::<ThemeSwitcher>().is_none())
+            .unwrap()
+    })
+}
+
+fn ready_picture(picture: crate::theme::Wallpaper, cx: &mut TestAppContext) -> Arc<gpui::RenderImage> {
+    let resource = crate::ui::asset(picture.asset_name()).into();
+    cx.update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource))
+        .unwrap()
+        .unwrap()
+}
+
 fn open_ready_backgrounds(ui: &Switcher, cx: &mut TestAppContext) {
     let resource = crate::ui::asset(crate::theme::Wallpaper::Nightwatch.asset_name()).into();
     cx.update(|cx| {
@@ -1141,13 +1157,8 @@ fn open_ready_backgrounds(ui: &Switcher, cx: &mut TestAppContext) {
     });
     cx.run_until_parked();
     let saved = ui.model.read_with(cx, |m, _| m.preferences.wallpaper);
-    for picture in [saved, crate::theme::Wallpaper::Nightwatch] {
-        let resource = crate::ui::asset(picture.asset_name()).into();
-        assert!(
-            cx.update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource))
-                .is_some_and(|image| image.is_ok())
-        );
-    }
+    ready_picture(saved, cx);
+    ready_picture(crate::theme::Wallpaper::Nightwatch, cx);
 }
 
 #[gpui::test]
@@ -1337,23 +1348,14 @@ fn assert_saved_after_queued_picture(ui: &Switcher, earlier: theme_catalog::Upda
         assert!(m.wallpaper_info.is_none());
         (m.themes.clone(), m.preferences.clone())
     });
-    let resource = crate::ui::asset(preferences.wallpaper.asset_name()).into();
-    let original = cx
-        .update(|cx| cx.fetch_asset::<gpui::ImgResourceLoader>(&resource))
-        .unwrap()
-        .unwrap();
+    let original = ready_picture(preferences.wallpaper, cx);
     let changed = cx.update(|cx| {
         let changed = crate::apply_appearance(&ui.model, earlier, cx);
         cx.refresh_windows();
         changed
     });
     cx.run_until_parked();
-    let layer = cx.read(|cx| {
-        cx.windows()
-            .into_iter()
-            .find(|w| w.downcast::<ThemeSwitcher>().is_none())
-            .unwrap()
-    });
+    let layer = wallpaper_layer(cx);
     cx.update_window(layer, |_, w, cx| {
         w.refresh();
         w.draw(cx).clear(cx);
@@ -1545,12 +1547,7 @@ fn cancel_before_draw(
     use gpui::AppContext;
     let image = trial.image.as_ref().unwrap().image.clone();
     let initial = ui.model.read_with(cx, |m, _| (m.preferences.clone(), m.themes.clone()));
-    let layer = cx.read(|cx| {
-        cx.windows()
-            .into_iter()
-            .find(|w| w.downcast::<ThemeSwitcher>().is_none())
-            .unwrap()
-    });
+    let layer = wallpaper_layer(cx);
     assert!(cx.update(|cx| crate::apply_appearance(&ui.model, trial.clone(), cx)));
     assert!(ui.model.read_with(cx, |m, _| m.trial_sequence == Some(1)));
     cx.update_window(layer, |_, w, _| assert!(!w.has_image_atlas_entry(&image)))
@@ -1955,4 +1952,39 @@ fn a_catalog_refresh_ending_an_arrow_burst_restores_the_saved_choice_before_anot
             view.update(cx, |this, cx| this.sync(w, cx));
         });
     });
+}
+
+#[gpui::test]
+fn an_arrow_burst_replacing_a_live_trial_before_its_first_draw_never_paints_its_pixels(cx: &mut TestAppContext) {
+    use gpui::AppContext;
+    let mut ui = Switcher::open(false, cx);
+    open_ready_backgrounds(&ui, cx);
+    ui.keys("right");
+    let mut earlier = first_arrow_picture(&ui, cx);
+    earlier.saved.preferences.reduced_motion = true;
+    let image = earlier.image.as_ref().unwrap().image.clone();
+    let layer = wallpaper_layer(cx);
+    let saved = ui.model.read_with(cx, |m, _| m.preferences.wallpaper);
+    let original = ready_picture(saved, cx);
+    assert!(cx.update(|cx| crate::apply_appearance(&ui.model, earlier.clone(), cx)));
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        assert!(view.read(cx).displayed(cx).is_some());
+    });
+    cx.update_window(layer, |_, w, _| assert!(!w.has_image_atlas_entry(&image)))
+        .unwrap();
+    ui.keys("right");
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        assert_eq!(view.read(cx).live.as_ref().unwrap().owner.info().sequence, 2);
+    });
+    cx.update_window(layer, |_, w, cx| {
+        assert!(!w.has_image_atlas_entry(&image));
+        w.refresh();
+        w.draw(cx).clear(cx);
+        assert!(!w.has_image_atlas_entry(&image));
+        assert!(w.has_image_atlas_entry(&original));
+    })
+    .unwrap();
+    assert!(!cx.update(|cx| crate::apply_appearance(&ui.model, earlier, cx)));
 }

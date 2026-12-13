@@ -971,3 +971,143 @@ fn only_the_display_that_drew_the_decoded_picture_fades_it_out(cx: &mut TestAppC
     assert!(displayed(second, &current, cx));
     assert!(!displayed(second, &ready, cx));
 }
+
+#[gpui::test]
+fn a_replaced_preview_only_stays_on_the_display_that_already_drew_it(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, install_appearance, theme::Theme, theme_catalog::Recovery};
+    let model = connected_model(cx);
+    let gate = Recovery::default();
+    let original = picture(1, Theme::Dark);
+    let saved = original.image.as_ref().unwrap().image.clone();
+    let extra = DisplayId::new(29);
+    cx.simulate_display_added(extra, None);
+    cx.update(|cx| {
+        install_appearance(&model, gate.clone(), cx);
+        apply_appearance(&model, original, cx);
+        open_backgrounds(&model, cx);
+    });
+    let layers = backgrounds(cx);
+    let first = layers[&DisplayId::new(1)];
+    let second = layers[&extra];
+    for layer in [first, second] {
+        cx.simulate_window_resize(layer.into(), size(px(80.), px(60.)));
+        assert_eq!(draw(layer, cx), 0);
+    }
+    let preview = |sequence: u8| {
+        let mut update = picture(sequence + 1, Theme::Light);
+        update.saved.revision = 1;
+        update.saved.trial_sequence = Some(u64::from(sequence));
+        update.saved.requires_receipt = true;
+        update.saved.preferences.reduced_motion = true;
+        update
+    };
+    let live = gate.preview();
+    live.recorder().record(1);
+    let earlier = preview(1);
+    let old = earlier.image.as_ref().unwrap().image.clone();
+    assert!(cx.update(|cx| apply_appearance(&model, earlier, cx)));
+    assert_eq!(draw(first, cx), 0);
+    assert!(displayed(first, &old, cx));
+    assert!(!displayed(second, &old, cx));
+
+    let replacement = gate.preview();
+    replacement.recorder().record(2);
+    assert!(!live.current());
+    for layer in [first, second] {
+        assert_eq!(draw(layer, cx), 0);
+    }
+    assert_eq!(first.read_with(cx, |layer, _| layer.shown).unwrap(), Some(old.id));
+    assert_eq!(second.read_with(cx, |layer, _| layer.shown).unwrap(), Some(saved.id));
+    assert!(!displayed(second, &old, cx));
+    assert!(displayed(second, &saved, cx));
+
+    let next = preview(2);
+    let current = next.image.as_ref().unwrap().image.clone();
+    assert!(cx.update(|cx| apply_appearance(&model, next, cx)));
+    for layer in [first, second] {
+        assert_eq!(draw(layer, cx), 0);
+        assert!(displayed(layer, &current, cx));
+        assert!(!displayed(layer, &old, cx));
+        assert!(!displayed(layer, &saved, cx));
+    }
+}
+
+#[gpui::test]
+fn a_replaced_preview_cannot_animate_an_undrawn_builtin_after_decoding(cx: &mut TestAppContext) {
+    use crate::{apply_appearance, install_appearance, theme::Theme, theme_catalog};
+    let model = connected_model(cx);
+    let gate = theme_catalog::Recovery::default();
+    let original = picture(1, Theme::Dark);
+    let saved = original.image.as_ref().unwrap().image.clone();
+    let mut earlier = theme_catalog::fallback(false, None);
+    let wallpaper = earlier.saved.preferences.wallpaper;
+    earlier.saved.revision = 1;
+    earlier.saved.trial_sequence = Some(1);
+    earlier.saved.requires_receipt = true;
+    cx.update(|cx| {
+        install_appearance(&model, gate.clone(), cx);
+        apply_appearance(&model, original, cx);
+        open_backgrounds(&model, cx);
+        super::builtin(wallpaper, cx);
+    });
+    let layer = backgrounds(cx)[&DisplayId::new(1)];
+    cx.simulate_window_resize(layer.into(), size(px(80.), px(60.)));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    let decoded = cx.update(|cx| super::builtin(wallpaper, cx)).unwrap();
+    assert_eq!(draw(layer, cx), 0);
+    let live = gate.preview();
+    live.recorder().record(1);
+    assert!(cx.update(|cx| apply_appearance(&model, earlier, cx)));
+    assert!(model.read_with(cx, |m, _| m.motion.fading.is_some()));
+    let replacement = gate.preview();
+    replacement.recorder().record(2);
+    cx.executor().advance_clock(Duration::from_millis(120));
+    assert_eq!(draw(layer, cx), 0);
+    assert!(displayed(layer, &saved, cx));
+    assert!(!displayed(layer, &decoded, cx));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert_eq!(draw(layer, cx), 0);
+    assert!(displayed(layer, &saved, cx));
+    assert!(!displayed(layer, &decoded, cx));
+}
+
+#[gpui::test]
+fn a_replaced_preview_cannot_swap_in_a_late_native_frame(cx: &mut TestAppContext) {
+    use crate::{
+        apply_appearance, install_appearance, theme::Theme, theme_catalog::Recovery, wallpaper::native::Native,
+    };
+    let model = connected_model(cx);
+    model.update(cx, |m, _| m.native = Native::default());
+    let gate = Recovery::default();
+    let id = DisplayId::new(1);
+    let screen = pixels(144, 90);
+    let bounds = Bounds::new(point(px(0.), px(0.)), size(px(144.), px(90.)));
+    cx.simulate_display_geometry_change(id, bounds, Some(screen));
+    cx.update(|cx| {
+        install_appearance(&model, gate.clone(), cx);
+        apply_appearance(&model, picture(1, Theme::Dark), cx);
+        open_backgrounds(&model, cx);
+    });
+    let layer = backgrounds(cx)[&id];
+    cx.simulate_window_resize(layer.into(), bounds.size);
+    assert_eq!(draw(layer, cx), 0);
+    let live = gate.preview();
+    live.recorder().record(1);
+    let mut earlier = ember("lava-glass.webp", &"a1".repeat(16));
+    earlier.saved.trial_sequence = Some(1);
+    earlier.saved.requires_receipt = true;
+    earlier.saved.preferences.reduced_motion = true;
+    let ordinary = earlier.image.as_ref().unwrap().image.clone();
+    assert!(cx.update(|cx| apply_appearance(&model, earlier, cx)));
+    assert_eq!(draw(layer, cx), 0);
+    assert!(displayed(layer, &ordinary, cx));
+    let replacement = gate.preview();
+    replacement.recorder().record(2);
+    cx.run_until_parked();
+    let late = model.read_with(cx, |m, _| m.native.image(screen)).unwrap();
+    assert_eq!(draw(layer, cx), 0);
+    assert_eq!(layer.read_with(cx, |bg, _| bg.shown).unwrap(), Some(ordinary.id));
+    assert!(!displayed(layer, &late, cx));
+}

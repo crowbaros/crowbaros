@@ -268,6 +268,21 @@ impl Model {
         }
     }
 
+    pub(crate) fn retired_preview(&self, cx: &App) -> bool {
+        self.cancellable_preview
+            && self
+                .trial_sequence
+                .is_some_and(|seq| !cx.global::<crate::theme_catalog::Recovery>().accepts_trial(seq, true))
+    }
+
+    pub(crate) fn committed_appearance(&self, cx: &App) -> crate::theme_catalog::Update {
+        cx.global::<crate::theme_catalog::Recovery>().committed(
+            self.appearance_revision,
+            &self.preferences,
+            self.themes.as_ref(),
+        )
+    }
+
     pub(crate) fn palette(&self) -> theme::Palette {
         self.themes.as_ref().map_or_else(
             || theme::Palette::for_preferences(&self.preferences),

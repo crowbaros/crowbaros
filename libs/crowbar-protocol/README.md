@@ -73,7 +73,7 @@ links none of what is here (`xtask` checks it,
   design and picture. A connected shell trial also sets the optional
   `requires_receipt` flag. The shell matches the sequence to the switcher
   reply before displaying the snapshot. Omission means false. The flag
-  reveals only whether a receipt is required. Trial IDs stay private.
+  identifies a shell preview. Trial IDs stay private.
   The shell's `browse_themes` and `theme_thumbnail`
   return a bounded `ThemeGuide` and `ThemePicture`. `favorite_theme`
   verifies the displayed design. `TrialCommand` supports preview, current,

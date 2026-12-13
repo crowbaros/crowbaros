@@ -266,7 +266,7 @@ save uses the same protected fallback as a lost subscription. The counter
 resets on disconnect, before the wait to reconnect. A fresh launcher can
 reuse a sequence even when a previous request is still finishing.
 A preview worker checks the subscription before opening the socket and
-again before sending the request.
+again after connecting, before sending the request.
 
 Keep and Customize hold the receipt and owner connection until the
 launcher answers. Success leaves the installed choice in place until
@@ -275,10 +275,16 @@ application does not undo the save. If the request fails, an open
 switcher retains its live preview. A closed one releases it and
 restores the saved desktop.
 
-Each layer records the image it rendered. Only a matching image can fade out
-on that layer. Built-in pictures load through GPUI. A fade requires both
-images to be ready and holds the decoded outgoing image for its duration.
-A late decode can refresh a layer, which always draws the current choice.
+Each layer records the image it rendered. Only a matching image can fade
+out on that layer. A layer checks the receipt again when it draws. If a
+replacement retired an installed preview, the layer can keep the exact
+image it already drew while the replacement loads. A layer that never
+drew the preview uses the committed wallpaper. Neither a late native
+frame nor a built-in image completing its decode can introduce a retired
+picture. The layer releases its temporary image when the selection arrives.
+
+Built-in pictures load through GPUI. A fade requires both images to be
+ready and holds the decoded outgoing image for its duration.
 
 **Preview.** The [launcher](../../base/launcher/README.md#desktop-previews)
 keeps one temporary overlay per desktop. It verifies the caller, reserves

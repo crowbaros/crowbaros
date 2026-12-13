@@ -362,20 +362,8 @@ fn install_appearance(model: &Entity<Model>, recovery: theme_catalog::Recovery, 
     cx.set_global(recovery);
     cx.subscribe(model, |model, _: &model::motion::ReturnToSaved, cx| {
         let installed = model.read(cx);
-        let gate = cx.global::<theme_catalog::Recovery>();
-        if installed.cancellable_preview
-            && installed
-                .trial_sequence
-                .is_some_and(|seq| !gate.accepts_trial(seq, true))
-        {
-            let saved = gate.committed(
-                installed.appearance_revision,
-                &installed.preferences,
-                installed.themes.as_ref(),
-            );
-            if apply_appearance(&model, saved, cx) {
-                cx.refresh_windows();
-            }
+        if installed.retired_preview(cx) && apply_appearance(&model, installed.committed_appearance(cx), cx) {
+            cx.refresh_windows();
         }
     })
     .detach();

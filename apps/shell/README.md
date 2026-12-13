@@ -886,8 +886,12 @@ starts. A palette change that keeps the same picture needs no fade.
 Rapid arrow presses, a return from a preview, the shell recovery shortcut
 and Studio Mode take effect immediately. An outgoing picture with transparent
 pixels also switches immediately so the next picture cannot show through.
-A display only fades a picture it has drawn. If the next built-in picture
-is still loading, the shell shows it directly when ready.
+A display only fades a picture it has drawn. While a replacement loads,
+a display can keep showing the previous preview. A screen that never
+drew that preview shows the saved wallpaper instead. A late native
+frame cannot change the picture during the wait. If the next built-in
+picture is still loading, the shell shows it directly when ready.
+
 A second rapid arrow press ends a fade even if you return to the live
 tile before the next preview starts. Changing the picture again ends
 the previous fade. Locking the desktop, losing the compositor or enabling

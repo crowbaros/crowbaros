@@ -60,6 +60,7 @@ fn sync_backgrounds(model: &Entity<Model>, cx: &mut App) {
                 physical_size,
                 exact,
                 shown: None,
+                restored: None,
                 frame_pending: false,
             })
         }) {
@@ -255,6 +256,7 @@ struct Background {
     physical_size: Size<DevicePixels>,
     exact: bool,
     shown: Option<ImageId>,
+    restored: Option<Arc<RenderImage>>,
     frame_pending: bool,
 }
 
@@ -293,28 +295,70 @@ fn artwork(picture: &Picture, exact: Option<Arc<RenderImage>>, window: &Window) 
     layer.child(image.size_full().object_fit(ObjectFit::Cover))
 }
 
+impl Background {
+    fn retain_restored(&mut self, image: Option<Arc<RenderImage>>, window: &mut Window) {
+        if let Some(old) = std::mem::replace(&mut self.restored, image)
+            && self.restored.as_ref().is_none_or(|current| current.id != old.id)
+        {
+            let _ = window.drop_image(old);
+        }
+    }
+}
+
+fn picture_for_layer(
+    wallpaper: theme::Wallpaper,
+    supplied: Option<Arc<RenderImage>>,
+    window: &mut Window,
+    cx: &mut App,
+) -> Option<Picture> {
+    if let Some(image) = supplied {
+        return Some(Picture::Supplied(image));
+    }
+    let image = window
+        .use_asset::<ImgResourceLoader>(&asset(wallpaper.asset_name()).into(), cx)?
+        .ok()?;
+    Some(Picture::Builtin(wallpaper, image))
+}
+
 impl Render for Background {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self.shown.take();
         let m = self.model.read(cx);
-        self.shown = None;
-        let Some(fallback) = background_asset(&m.preferences, m.themes.as_ref()) else {
+        if background_asset(&m.preferences, m.themes.as_ref()).is_none() {
+            self.retain_restored(None, window);
             return div().size_full().bg(rgb(m.palette().canvas));
-        };
+        }
         let desktop = div().relative().size_full().overflow_hidden().bg(rgb(lock::LOCK_VOID));
-        let picture = match &m.wallpaper {
-            Some(current) => Picture::Supplied(current.image.clone()),
-            None => {
-                let wallpaper = m.preferences.wallpaper;
-                let Some(Ok(image)) = window.use_asset::<ImgResourceLoader>(&asset(fallback).into(), cx) else {
-                    return desktop;
-                };
-                Picture::Builtin(wallpaper, image)
-            }
-        };
+        let mut picture = picture_for_layer(
+            m.preferences.wallpaper,
+            m.wallpaper.as_ref().map(|current| current.image.clone()),
+            window,
+            cx,
+        );
         let m = self.model.read(cx);
-        let native = self.exact.then(|| m.native.image(self.physical_size)).flatten();
+        let mut native = self.exact.then(|| m.native.image(self.physical_size)).flatten();
+        let retired = m.retired_preview(cx);
+        let mut restored = None;
+        if retired {
+            native = native.filter(|frame| shown == Some(frame.id));
+            if native.is_none() && picture.as_ref().is_none_or(|p| shown != Some(p.image().id)) {
+                let crate::theme_catalog::Update { saved, image } = m.committed_appearance(cx);
+                if native::in_studio(Some(&saved.catalog), saved.preferences.studio) {
+                    self.retain_restored(None, window);
+                    return div().size_full().bg(rgb(saved.catalog.active.colors.canvas));
+                }
+                restored = image.map(|image| image.image);
+                picture = picture_for_layer(saved.preferences.wallpaper, restored.clone(), window, cx);
+            }
+        }
+        self.retain_restored(restored, window);
+        let Some(picture) = picture else { return desktop };
         self.shown = Some(native.as_ref().unwrap_or_else(|| picture.image()).id);
         let desktop = desktop.child(artwork(&picture, native, window));
+        if retired {
+            return desktop;
+        }
+        let m = self.model.read(cx);
         if cx.reduce_motion() && m.motion.fading.is_some() {
             let model = self.model.clone();
             cx.defer(move |cx| finish_transition(&model, cx));
