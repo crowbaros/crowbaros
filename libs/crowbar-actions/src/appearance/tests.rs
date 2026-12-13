@@ -3178,3 +3178,123 @@ fn queries_explain_adjustments_and_locks_while_named_trials_match_their_commit()
         assert_eq!(get(), reviewed);
     }
 }
+
+#[test]
+fn a_trial_rechecks_its_own_accent_but_preserves_an_edit_to_another_design() {
+    let fx = Fixture::new("accent-trial");
+    save_own_themes(&fx);
+    let store = fx.paths.theme_store();
+    let stage = || ThemeTrial::stage(&fx.paths, "fixture", Some("first.png")).unwrap();
+    let change = |id: &str| {
+        let base = revision(&fx);
+        let mut draft = base.choice().personalization().draft();
+        draft
+            .values
+            .set_accent(&store.get_theme(id).unwrap(), Some("#ff8c42".parse().unwrap()));
+        save_checked(
+            &fx.paths,
+            base.preferences(),
+            &base,
+            AppearanceEdits {
+                personalization: Some(draft),
+                ..Default::default()
+            },
+            &NoAnimations,
+        )
+        .unwrap()
+    };
+    let earlier = stage();
+    let reviewed = change("fixture");
+    assert_eq!(reviewed.appearance.theme_id, "nullkeel-dark");
+    assert_eq!(
+        earlier.apply(&fx.paths, false, || true).unwrap_err().kind(),
+        ErrorKind::Conflict
+    );
+    assert_eq!(get(&fx.paths).unwrap(), reviewed.appearance);
+    let next = stage();
+    assert_eq!(next.active(false).colors.accent, 0xff9149);
+    let other = change("plain");
+    let applied = next.apply(&fx.paths, false, || true).unwrap();
+    assert_eq!(applied.appearance.revision, other.appearance.revision + 1);
+    assert_eq!(applied.active_theme.colors, next.active(false).colors);
+    let plain = store.get_theme("plain").unwrap();
+    assert_eq!(
+        applied
+            .revision
+            .choice()
+            .personalization()
+            .accents(&plain)
+            .adjustment
+            .unwrap()
+            .rgb(),
+        0xff8c42
+    );
+}
+
+#[test]
+fn a_personal_accent_stays_with_its_saved_design_after_removal_and_a_same_id_preset_is_separate() {
+    let fx = Fixture::new("accent-override");
+    let store = fx.paths.theme_store();
+    let builtin = Theme::Dark.builtin();
+    let mut other = builtin.clone();
+    other.colors = crowbar_theme::builtin::nord().colors;
+    other.name = "Personal Dark".into();
+    let folder = store.user_themes_dir().join(&other.id);
+    fs::create_dir_all(&folder).unwrap();
+    fs::write(folder.join("theme.json"), serde_json::to_vec(&other).unwrap()).unwrap();
+    let edit = |args| run_json("appearance", "set", args, &fx.paths).unwrap().1;
+    let embedded = edit(json!({"theme": "dark", "accent":"#46c992"}));
+    assert_eq!(embedded["personal_theme"], false);
+    assert_eq!(embedded["theme_accent"], "#46c992");
+    store.apply_theme(&other.id, None, None).unwrap();
+    let local = edit(json!({"accent":"#ff8c42"}));
+    assert_eq!(local["personal_theme"], true);
+    assert_eq!(local["accent"]["value"], "#ff9149");
+    fs::remove_dir_all(folder).unwrap();
+    assert!(store.get_theme(&other.id).unwrap().builtin);
+    let locked = edit(json!({"studio":true, "lock_accent":true}));
+    assert_eq!(locked["accent"]["choice"], "#ff8c42");
+    assert_eq!(locked["accent"]["source"], "studio");
+    assert_eq!(revision(&fx).choice().colors(), &other.colors);
+    let again = edit(json!({"theme":"dark","studio":false,"lock_accent":false}));
+    assert_eq!(again["personal_theme"], false);
+    assert_eq!(again["accent"], embedded["accent"]);
+    let back = restore(
+        &fx.paths,
+        &AppearanceRestoreArgs {
+            revision: local["revision"].as_u64().unwrap(),
+            expected_revision: again["revision"].as_u64(),
+        },
+    )
+    .unwrap();
+    assert!(back.appearance.personal_theme);
+    assert_eq!(back.appearance.accent.value.rgb(), 0xff9149);
+    assert_eq!(revision(&fx).choice().colors(), &other.colors);
+    assert_eq!(
+        edit(json!({"accent":"inherit"}))["accent"]["value"],
+        crowbar_theme::hex(other.colors.accent)
+    );
+    assert_eq!(edit(json!({"theme":"dark"}))["accent"], embedded["accent"]);
+}
+
+#[test]
+fn a_remembered_picture_and_an_accent_use_one_reviewed_preset_save() {
+    let fx = Fixture::new("accent-preset-picture");
+    let pictures = fx.paths.theme_store().system_dir().join("nullkeel-light/backgrounds");
+    fs::create_dir_all(&pictures).unwrap();
+    fs::write(pictures.join("hoarfrost.png"), ONE_ORANGE_PIXEL_PNG).unwrap();
+    apply_theme_result(&fx.paths, "nullkeel-light", Some("hoarfrost.png")).unwrap();
+    let run = |args| run_json("appearance", "set", args, &fx.paths);
+    run(json!({"theme":"dark","accent":"#ff8c42"})).unwrap();
+    let earlier = revision(&fx);
+    let edit = |expected| run(json!({"theme":"light","accent":"#2255aa","expected_revision":expected}));
+    assert_eq!(edit(1).unwrap_err().kind, ErrorKind::Conflict);
+    assert_eq!(revision(&fx), earlier);
+    let saved = edit(2).unwrap().1;
+    assert_eq!(saved["revision"], 3);
+    assert_eq!(saved["theme_accent"], "#2255aa");
+    assert_eq!(saved["selected_background"], "hoarfrost.png");
+    assert_eq!(wallpaper_pixels(&fx).unwrap(), [200, 100, 10, 255]);
+    let dark = run(json!({"theme":"dark"})).unwrap().1;
+    assert_eq!(dark["theme_accent"], "#ff8c42");
+}
