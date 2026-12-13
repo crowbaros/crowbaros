@@ -1,0 +1,101 @@
+{
+  "schema_version": 2,
+  "id": "tokyo-night",
+  "name": "Tokyo Night",
+  "version": "1.0.0",
+  "author": "Enkia and CrowbarOS",
+  "license": "MIT",
+  "credits": "Enkia 1.1.2 · LICENSE-Enkia.txt + LICENSE-CrowbarOS.txt",
+  "default_variant": "night",
+  "variants": {
+    "night": {
+      "appearance": "dark",
+      "default_wallpaper": "last-local",
+      "wallpapers": ["last-local", "first-local"],
+      "colors": {
+        "canvas": "#1a1b26",
+        "surface": "#1e202e",
+        "surface_elevated": "#202330",
+        "text": "#c0caf5",
+        "muted": "#a9b1d6",
+        "line": "#646e9c",
+        "accent": "#7aa2f7",
+        "on_accent": "#16161e",
+        "focus": "#b4f9f8",
+        "danger": "#f88b9f",
+        "warning": "#ff9e64",
+        "success": "#9ece6a",
+        "ansi": [
+          "#9699a8", "#f7768e", "#73daca", "#e0af68",
+          "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
+          "#9699a8", "#f7768e", "#73daca", "#e0af68",
+          "#7aa2f7", "#bb9af7", "#7dcfff", "#acb0d0"
+        ]
+      }
+    },
+    "storm": {
+      "appearance": "dark",
+      "default_wallpaper": "last-local",
+      "wallpapers": ["last-local", "first-local"],
+      "colors": {
+        "canvas": "#24283b",
+        "surface": "#1b1e2e",
+        "surface_elevated": "#1f2335",
+        "text": "#c0caf5",
+        "muted": "#a9b1d6",
+        "line": "#6f7bb0",
+        "accent": "#7aa2f7",
+        "on_accent": "#1b1e2e",
+        "focus": "#b4f9f8",
+        "danger": "#f998aa",
+        "warning": "#ff9e64",
+        "success": "#9ece6a",
+        "ansi": [
+          "#9aa5ce", "#f7768e", "#73daca", "#e0af68",
+          "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6",
+          "#9aa5ce", "#f7768e", "#73daca", "#e0af68",
+          "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6"
+        ]
+      }
+    },
+    "light": {
+      "appearance": "light",
+      "default_wallpaper": "first-local",
+      "wallpapers": ["first-local", "last-local"],
+      "colors": {
+        "canvas": "#e6e7ed",
+        "surface": "#f4f5f8",
+        "surface_elevated": "#ffffff",
+        "text": "#343b59",
+        "muted": "#484c61",
+        "line": "#7d7f8f",
+        "accent": "#2959aa",
+        "on_accent": "#ffffff",
+        "focus": "#35166d",
+        "danger": "#85353e",
+        "warning": "#634f30",
+        "success": "#385f0d",
+        "ansi": [
+          "#343b58", "#8c4351", "#33635c", "#8f5e15",
+          "#2959aa", "#7b43ba", "#006c86", "#606269",
+          "#343b58", "#8c4351", "#33635c", "#8f5e15",
+          "#2959aa", "#7b43ba", "#006c86", "#606269"
+        ]
+      }
+    }
+  },
+  "wallpapers": {
+    "last-local": {
+      "file": "last-local.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Last Local · Original Tokyo Night platform study by CrowbarOS contributors · Include LICENSE-CrowbarOS.txt"
+    },
+    "first-local": {
+      "file": "first-local.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "First Local · Original Tokyo Night morning study by CrowbarOS contributors · Include LICENSE-CrowbarOS.txt"
+    }
+  }
+}

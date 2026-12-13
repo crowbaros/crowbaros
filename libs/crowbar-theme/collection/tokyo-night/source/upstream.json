@@ -1,0 +1,213 @@
+{
+  "repository": "https://github.com/tokyo-night/tokyo-night-vscode-theme",
+  "commit": "7c0f11eaef322f293621ca7befe462214b7ea468",
+  "version": "1.1.2",
+  "author": "Enkia",
+  "license": "MIT",
+  "blobs": {
+    "package.json": "9e6028de9978455fb44b7d407c5bfdc8caad52cd",
+    "CHANGELOG.md": "f2fd61d03679ec7e7b9f9b03af6388ba809a39a5",
+    "LICENSE.txt": "c89cbda467899735e73d6f5b69d3395113101054",
+    "README.md": "8d33bb6632e6b22813421fb6743110b4d9ca70d2",
+    "tokyo-night.itermcolors": "004f959c37f0a00d912dc3f0a27ae6735dbad936",
+    "themes/tokyo-night-color-theme.json": "b663cb050c1278a5a81b428a9dea0fee9e24b0f4",
+    "themes/tokyo-night-storm-color-theme.json": "d579b0bf0bce1453df20fabecce35cc00e2dee56",
+    "themes/tokyo-night-light-color-theme.json": "ff41c78231e9477095c76c13b187db77d7acd01d"
+  },
+  "README.md": {
+    "Tokyo Night and Tokyo Night Storm": {
+      "this": "#f7768e",
+      "number": "#ff9e64",
+      "parameter": "#e0af68",
+      "semanticParameter": "#cfc9c2",
+      "string": "#9ece6a",
+      "key": "#73daca",
+      "regexLiteral": "#b4f9f8",
+      "support": "#2ac3de",
+      "property": "#7dcfff",
+      "function": "#7aa2f7",
+      "keyword": "#bb9af7",
+      "variable": "#c0caf5",
+      "foreground": "#a9b1d6",
+      "prose": "#9aa5ce",
+      "comment": "#565f89",
+      "terminalBlack": "#414868",
+      "storm": "#24283b",
+      "night": "#1a1b26"
+    },
+    "Tokyo Night Light": {
+      "this": "#8c4351",
+      "number": "#965027",
+      "parameter": "#8f5e15",
+      "semanticParameter": "#634f30",
+      "string": "#385f0d",
+      "keyAndRegexLiteral": "#33635c",
+      "support": "#006c86",
+      "property": "#0f4b6e",
+      "function": "#2959aa",
+      "keyword": "#5a3e8e",
+      "foregroundAndVariable": "#343b58",
+      "prose": "#40434f",
+      "terminalBlack": "#343B58",
+      "comment": "#6c6e75",
+      "light": "#e6e7ed"
+    }
+  },
+  "tokyo-night.itermcolors": [
+    "#414868", "#f7768e", "#41b59b", "#e0af68", "#7ba2f3", "#bb9af7", "#2ccee9", "#c0caf5",
+    "#414868", "#f7768e", "#41b59c", "#e0af68", "#7ba2f3", "#bb9af7", "#2ac4df", "#c0caf5"
+  ],
+  "variants": {
+    "night": {
+      "name": "Tokyo Night",
+      "file": "themes/tokyo-night-color-theme.json",
+      "uiTheme": "vs-dark",
+      "colors": {
+        "editor.background": "#1a1b26",
+        "editor.foreground": "#a9b1d6",
+        "editor.lineHighlightBackground": "#1e202e",
+        "terminal.background": "#16161e",
+        "terminal.foreground": "#787c99",
+        "terminal.selectionBackground": "#515c7e4d",
+        "focusBorder": "#545c7e33",
+        "widget.shadow": "#ffffff00",
+        "toolbar.activeBackground": "#202330",
+        "editorInlayHint.foreground": "#646e9c",
+        "textPreformat.foreground": "#9699a8",
+        "sideBar.background": "#16161e",
+        "button.foreground": "#ffffff"
+      },
+      "terminal.ansi": [
+        "#363b54", "#f7768e", "#73daca", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#787c99",
+        "#363b54", "#f7768e", "#73daca", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#acb0d0"
+      ],
+      "tokenColors": {
+        "Variables": "#c0caf5",
+        "Comment": "#51597d",
+        "Keyword": "#bb9af7",
+        "String, Symbols": "#9ece6a",
+        "Number, Boolean, Undefined, Null": "#ff9e64",
+        "Operator, Misc": "#89ddff",
+        "Plain Punctuation": "#9abdf5",
+        "Regular Expressions": "#b4f9f8"
+      },
+      "otherSwatches": [
+        "#000000", "#00000033", "#007a7544", "#0d0f17", "#0da0ba", "#0db9d7", "#0f0f14", "#101014",
+        "#1111174a", "#13131a", "#14141b", "#164846", "#1abc9c", "#1b1e2e", "#1c1d29", "#1c5957",
+        "#1f202e", "#20222c", "#222333", "#232433", "#25aac2", "#282a3b66", "#292e42", "#29355a",
+        "#2ac3de", "#2b2b3b", "#394b70", "#3b3e52", "#3d59a1", "#3d59a133", "#3d59a144", "#3d59a15c",
+        "#3d59a166", "#3d59a1aa", "#3d59a1dd", "#414761", "#41a6b5", "#41a6b520", "#41a6b525", "#41a6b540",
+        "#41a6b565", "#42465d", "#425882", "#449dab", "#4e5579", "#506fca", "#515670", "#515c7e20",
+        "#515c7e25", "#515c7e33", "#515c7e40", "#515c7e44", "#515c7e55", "#545c7e", "#5a638c", "#6183bb",
+        "#61bdf2", "#668ac4", "#68b3de", "#698cd6", "#6d91de", "#703438", "#73daca20", "#747ca1",
+        "#787c998a", "#7e83b230", "#80a856", "#823c41", "#85353e", "#868bc410", "#868bc415", "#868bc422",
+        "#914c54", "#944449", "#963c47", "#9a7ecc", "#9aa5ce", "#9d7cd8", "#a6333f", "#a9b1d622",
+        "#a9b1d644", "#b267e6", "#ba3c97", "#bb616b", "#bb9af755", "#bb9af766", "#bba461", "#bbc2e0",
+        "#c0cefc", "#c24242", "#c2985b", "#c49a5a", "#c97018", "#d9d4cd", "#db4b4b", "#db4b4b22",
+        "#db4b4b42", "#de5971", "#e0af6888", "#e0af68b0", "#e0af68cc", "#e2bd3a20", "#fc7b7b", "#ff5370",
+        "#ffdb69", "#fff"
+      ]
+    },
+    "storm": {
+      "name": "Tokyo Night Storm",
+      "file": "themes/tokyo-night-storm-color-theme.json",
+      "uiTheme": "vs-dark",
+      "colors": {
+        "editor.background": "#24283b",
+        "editor.foreground": "#a9b1d6",
+        "editor.lineHighlightBackground": "#292e42",
+        "terminal.background": "#1f2335",
+        "terminal.foreground": "#8089b3",
+        "terminal.selectionBackground": "#6f7bb640",
+        "focusBorder": "#545c7e33",
+        "widget.shadow": "#ffffff00",
+        "input.background": "#1b1e2e",
+        "debugTokenExpression.value": "#9aa5ce",
+        "sideBar.background": "#1f2335",
+        "button.foreground": "#ffffff"
+      },
+      "terminal.ansi": [
+        "#414868", "#f7768e", "#73daca", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#8089b3",
+        "#414868", "#f7768e", "#73daca", "#e0af68", "#7aa2f7", "#bb9af7", "#7dcfff", "#a9b1d6"
+      ],
+      "tokenColors": {
+        "Variables": "#c0caf5",
+        "Comment": "#5f6996",
+        "Keyword": "#bb9af7",
+        "String, Symbols": "#9ece6a",
+        "Number, Boolean, Undefined, Null": "#ff9e64",
+        "Operator, Misc": "#89ddff",
+        "Plain Punctuation": "#9abdf5",
+        "Regular Expressions": "#b4f9f8",
+        "Comment Doc": "#6f7bb0"
+      },
+      "otherSwatches": [
+        "#000000", "#00000033", "#007a7544", "#0d0f17", "#0da0ba", "#0db9d7", "#164846", "#181b294a",
+        "#1abc9c", "#1c5957", "#1e2233", "#25aac2", "#282d42", "#282e44", "#29355a", "#2ac3de",
+        "#2c3147", "#2c324a", "#2d324a", "#2e344f", "#2f344d66", "#2f3549", "#3b4261", "#3d547a",
+        "#3d59a1", "#3d59a133", "#3d59a144", "#3d59a15c", "#3d59a166", "#3d59a1aa", "#3d59a1cc", "#3d59a1dd",
+        "#41496b", "#41a6b5", "#41a6b520", "#41a6b525", "#41a6b540", "#41a6b565", "#449dab", "#4a5272",
+        "#4e5579", "#506fca", "#545c7e", "#5a607d", "#6183bb", "#61bdf2", "#668ac4", "#68b3de",
+        "#698cd6", "#6d91de", "#6f7bb615", "#6f7bb620", "#6f7bb625", "#6f7bb633", "#6f7bb635", "#6f7bb644",
+        "#703438", "#73daca20", "#747ca1", "#7582ba", "#7e83b233", "#80a856", "#823c41", "#85353e",
+        "#914c54", "#944449", "#963c47", "#9a7ecc", "#9cacff10", "#9cacff15", "#9cacff22", "#9d7cd8",
+        "#a6333f", "#a9b1d622", "#a9b1d644", "#b267e6", "#ba3c97", "#bb616b", "#bb9af755", "#bb9af766",
+        "#bba461", "#bbc2e0", "#c0cefc", "#c24242", "#c2985b", "#c49a5a", "#c97018", "#cfa25f",
+        "#cfc9c2", "#db4b4b", "#db4b4b22", "#db4b4b42", "#de5971", "#e0af6888", "#e0af68cc", "#e0af68d9",
+        "#e2bd3a20", "#fc7b7b", "#ff5370", "#ffdb69", "#ffdb69aa", "#fff"
+      ]
+    },
+    "light": {
+      "name": "Tokyo Night Light",
+      "file": "themes/tokyo-night-light-color-theme.json",
+      "uiTheme": "vs",
+      "colors": {
+        "editor.background": "#e6e7ed",
+        "editor.foreground": "#343b59",
+        "editor.lineHighlightBackground": "#dcdee3",
+        "terminal.background": "#d6d8df",
+        "terminal.foreground": "#343B58",
+        "terminal.selectionBackground": "#acb0bf40",
+        "focusBorder": "#70728033",
+        "widget.shadow": "#ffffff00",
+        "list.hoverBackground": "#e1e2e8",
+        "charts.lines": "#f4f5f8",
+        "activityBar.inactiveForeground": "#7d7f8f",
+        "editorInlayHint.foreground": "#606269",
+        "inputValidation.infoForeground": "#000000",
+        "sideBar.background": "#d6d8df",
+        "button.foreground": "#ffffff"
+      },
+      "terminal.ansi": [
+        "#343B58", "#8c4351", "#33635c", "#8f5e15", "#2959aa", "#7b43ba", "#006c86", "#707280",
+        "#343B58", "#8c4351", "#33635c", "#8f5e15", "#2959aa", "#7b43ba", "#006c86", "#707280"
+      ],
+      "tokenColors": {
+        "Variables": "#343b58",
+        "Comment": "#888b94",
+        "Keyword": "#65359d",
+        "String, Symbols": "#385f0d",
+        "Number, Boolean, Undefined, Null": "#965027",
+        "Operator, Misc": "#006C86",
+        "Plain Punctuation": "#484c61"
+      },
+      "tokenColorCustomizations.property.readonly": "#35166d",
+      "semanticTokenColors.parameter": "#634f30",
+      "otherSwatches": [
+        "#00000033", "#007a75", "#007a7522", "#007a7525", "#007a7544", "#007a75aa", "#0da0ba", "#0db9d7",
+        "#0f4b6e", "#166775", "#1abc9c", "#1f222b", "#1f2335", "#25aac2", "#2959aa15", "#2959aa22",
+        "#2959aa33", "#2959aa44", "#2959aaaa", "#2959aadd", "#296973", "#2d9c9120", "#2d9c9130", "#363c4d",
+        "#363c4d22", "#363c4d44", "#395b96", "#3d59a1", "#3d59a15c", "#3e6396", "#3e6968", "#40434f",
+        "#41a6b5", "#449dab", "#4a5272", "#4e5579", "#4f4168", "#506fca", "#5a3e8e", "#5a3e8e55",
+        "#5a3e8e66", "#5a607d", "#637dbf", "#68b3de", "#69323d", "#698cd6", "#6c6e75", "#71b6bd",
+        "#73767d", "#747ca1", "#7a85a8", "#80a856", "#85353e", "#868891", "#90929620", "#90929625",
+        "#90929632", "#914c54", "#942f2f", "#979db833", "#9a7ecc", "#9aa5ce33", "#9aa5ce55", "#9aa5ce66",
+        "#9da0ab", "#a6333f", "#a8626a", "#acb0bf33", "#acb0bf55", "#b05467", "#b267e6", "#b2b3b833",
+        "#b3b6c320", "#bb616b", "#bb7a61", "#bb7a6188", "#bba461", "#bd4040", "#bdc1cf", "#c0cefc",
+        "#c1c2c7", "#c24242", "#c2985b", "#c5e3d0", "#c7c9d425", "#c97018", "#cacbcf", "#cdced1",
+        "#cfa25f", "#d0d4e3", "#d7d9de", "#dadbe0", "#dadce3", "#db4b4b", "#e7e8c8", "#e8686812",
+        "#e8686842", "#e8e9ed", "#ffdb69", "#fff"
+      ]
+    }
+  }
+}
