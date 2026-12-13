@@ -1266,7 +1266,7 @@ impl Service {
                 && self.turns.working_turn(thread_id).is_none_or(|active| {
                     active.stop_asked.is_some() || requested_turn.is_none_or(|t| active.turn == t)
                 });
-        if current && leaves_nothing {
+        if leaves_nothing && (current || !child_sessions_to_cancel.is_empty()) {
             self.turns.hold_stop(thread_id.to_string());
         }
         let has_working_turn = self.turns.has_working_turn(thread_id);
@@ -1276,7 +1276,7 @@ impl Service {
             for child_sid in child_sessions_to_cancel {
                 harness.cancel_session(&child_sid);
             }
-            if current
+            if (current || leaves_nothing)
                 && !has_working_turn
                 && let Some(parent_sid) = harness.session_for_thread(thread_id).map(str::to_string)
             {
