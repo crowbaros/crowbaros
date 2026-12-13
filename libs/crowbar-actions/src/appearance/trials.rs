@@ -2,6 +2,7 @@
 
 use super::{
     AppReport, Appearance, AppearancePaths, ThemeApplyArgs, ThemeCancelArgs, ThemePreviewArgs, apply_theme_result,
+    catalog_fingerprint,
 };
 use crate::ActionError;
 use crowbar_ipc::{current_euid, line::line_exchange_stream, peer_uid};
@@ -62,14 +63,6 @@ pub struct EditorTrial {
     pub owner: ConnectedTrial,
     pub design: crowbar_theme::Theme,
     pub digest: Option<[u8; 32]>,
-}
-
-/// Fingerprint a catalog entry including its origin and excluding its filesystem location.
-pub fn catalog_fingerprint(design: &crowbar_theme::Theme) -> Result<[u8; 32], ActionError> {
-    use sha2::{Digest, Sha256};
-    let data = serde_json::to_vec(&(design.builtin, design))
-        .map_err(|_| ActionError::internal("Cannot identify the selected theme."))?;
-    Ok(Sha256::digest(data).into())
 }
 
 /// Accept a single invitation on the editor's connection and verify the reviewed design and artwork.

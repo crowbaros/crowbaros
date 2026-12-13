@@ -5,6 +5,8 @@
 //! defines, which the launcher service reads, and reads the replies that
 //! module defines, which the launcher service writes.
 
+pub(crate) mod switcher;
+
 use anyhow::{Context, Result, bail};
 use crowbar_actions::power::PowerAct;
 use crowbar_ipc::line::{LineError, line_exchange_with_timeouts, read_buffered_bounded_bytes, write_json_line};
@@ -318,6 +320,7 @@ impl LauncherClient {
         Ok((reply.data.context("Missing wallpaper pixels")?, reply.original))
     }
 
+    #[cfg(test)]
     /// Applies an installed theme (and optional named background).
     pub(crate) fn apply_theme(&self, id: &str, background: Option<&str>) -> Result<Option<String>> {
         self.theme_applied(
@@ -330,6 +333,7 @@ impl LauncherClient {
         .map(|saved| saved.notice)
     }
 
+    #[cfg(test)]
     pub(crate) fn set_background(&self, id: &str, background: &str) -> Result<Option<String>> {
         self.theme_applied(
             &Request::SetBackground {
@@ -358,6 +362,7 @@ impl LauncherClient {
         .map(|saved| saved.notice)
     }
 
+    #[cfg(test)]
     /// Cycles to the next background of the active theme.
     pub(crate) fn cycle_background(&self) -> Result<Option<String>> {
         self.theme_applied(&Request::CycleBackground {}, None)

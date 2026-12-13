@@ -32,7 +32,8 @@ pub use preferences::{save_checked, set, set_with_motion};
 pub use projection::{AppearanceSyncArgs, sync_apps};
 pub use report::{AppReport, AppStatus};
 pub use revision::{
-    AppearanceError, AppearanceField, AppearanceRevision, load_for_edit, load_preferences, load_wallpaper_for_edit,
+    AppearanceError, AppearanceField, AppearanceRevision, catalog_fingerprint, load_for_edit, load_preferences,
+    load_wallpaper_for_edit,
 };
 pub use store::{SaveResult, get, load_active_theme, reset};
 pub(crate) use themes::THEME_PAGE_LIMIT;
@@ -43,8 +44,8 @@ pub use themes::{
     theme_catalog,
 };
 pub use trials::{
-    ConnectedTrial, EditorTrial, ThemeApplied, accept_trial, apply_named_theme, cancel_trial, catalog_fingerprint,
-    connected_trial, current_trial, preview_theme,
+    ConnectedTrial, EditorTrial, ThemeApplied, accept_trial, apply_named_theme, cancel_trial, connected_trial,
+    current_trial, preview_theme,
 };
 pub use types::{
     APPEARANCE_SCHEMA_VERSION, Appearance, AppearanceEdits, AppearanceGetArgs, AppearancePaths, AppearancePreferences,

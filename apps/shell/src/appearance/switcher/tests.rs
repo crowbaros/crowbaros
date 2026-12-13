@@ -1,0 +1,139 @@
+// SPDX-License-Identifier: MIT
+
+use super::{LauncherClient, SwitcherControl, ThemeSwitcher, toggle};
+use crate::{tests::test_model, theme::ThemeCatalog, theme_catalog};
+use gpui::TestAppContext;
+
+fn open_switcher(
+    client: LauncherClient,
+    pin: Option<crowbar_theme::wallpaper::Origin>,
+    cx: &mut TestAppContext,
+) -> gpui::VisualTestContext {
+    let model = test_model(client, cx);
+    let design = crowbar_theme::builtin::nullkeel_dark();
+    let saved = crate::theme::Appearance {
+        trial_sequence: None,
+        revision: 3,
+        preferences: Default::default(),
+        catalog: ThemeCatalog {
+            active: crowbar_theme::ActiveTheme::fallback(),
+            active_in_catalog: true,
+            themes: vec![design],
+            shipped_backgrounds: vec![],
+            original_family: None,
+        },
+        wallpaper: pin.map(|origin| crowbar_theme::wallpaper::Info {
+            revision: "ab".repeat(16),
+            width: 3,
+            height: 1,
+            origin,
+        }),
+    };
+    cx.update(|cx| {
+        crate::apply_appearance(&model, theme_catalog::Update { saved, image: None }, cx);
+        toggle(model.clone(), cx);
+    });
+    cx.run_until_parked();
+    let handle = model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+    gpui::VisualTestContext::from_window(*handle, cx)
+}
+
+#[gpui::test]
+fn background_shortcut_focuses_the_saved_picture_or_the_pinned_choice(cx: &mut TestAppContext) {
+    use crowbar_theme::wallpaper::Origin;
+
+    for (pin, control) in [
+        (None, SwitcherControl::Background("nightwatch.png".into())),
+        (Some(Origin::Personal), SwitcherControl::Follow),
+        (Some(Origin::Ambiguous), SwitcherControl::Follow),
+    ] {
+        let model = test_model(LauncherClient::default(), cx);
+        let mut current = theme_catalog::fallback(false, None);
+        current.saved.catalog.active_in_catalog = true;
+        current.saved.catalog.themes = vec![crowbar_theme::builtin::nullkeel_dark()];
+        current.saved.catalog.active.background = Some("nightwatch.png".into());
+        current.saved.wallpaper = pin.map(|origin| crowbar_theme::wallpaper::Info {
+            revision: "ab".repeat(16),
+            width: 3,
+            height: 1,
+            origin,
+        });
+        cx.update(|cx| {
+            crate::apply_appearance(&model, current, cx);
+            crate::handle_events(&model, vec![crate::Event::BackgroundSwitcher], cx);
+        });
+        cx.run_until_parked();
+        let handle = model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+        cx.update(|cx| {
+            handle
+                .update(cx, |view, window, _| {
+                    assert!(view.controls.get(&control).unwrap().is_focused(window));
+                })
+                .unwrap();
+            crate::handle_events(&model, vec![crate::Event::ThemeSwitcher], cx);
+            assert!(model.read(cx).popover::<ThemeSwitcher>().is_none());
+        });
+    }
+}
+
+#[gpui::test]
+fn pinned_pictures_hide_replacement_controls_even_when_the_pixels_are_unavailable(cx: &mut TestAppContext) {
+    use crowbar_theme::wallpaper::Origin;
+    for origin in [Origin::Personal, Origin::Ambiguous] {
+        let mut window = open_switcher(LauncherClient::default(), Some(origin), cx);
+        window.update(|w, cx| {
+            let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+            let controls = &view.read(cx).controls;
+            assert!(controls.get(&SwitcherControl::Theme("nullkeel-dark".into())).is_some());
+            assert!(
+                controls
+                    .get(&SwitcherControl::Background("nightwatch.png".into()))
+                    .is_none()
+            );
+            assert!(controls.get(&SwitcherControl::NextBackground).is_none());
+            assert!(controls.get(&SwitcherControl::Follow).is_some());
+            w.remove_window();
+        });
+    }
+}
+
+#[gpui::test]
+fn recovery_switcher_only_offers_backgrounds_for_a_verified_design(cx: &mut TestAppContext) {
+    for (verified, local) in [(true, false), (false, false), (true, true)] {
+        let model = test_model(LauncherClient::default(), cx);
+        let catalog: ThemeCatalog = serde_json::from_value(serde_json::json!({
+            "active": crowbar_theme::ActiveTheme::fallback(),
+            "themes":[crowbar_theme::builtin::nullkeel_dark()],
+            "active_in_catalog": verified
+        }))
+        .unwrap();
+        model.update(cx, |m, _| {
+            m.themes = Some(if local {
+                theme_catalog::fallback(true, Some(&catalog)).saved.catalog
+            } else {
+                catalog
+            });
+        });
+        cx.update(|cx| toggle(model.clone(), cx));
+        cx.run_until_parked();
+        let handle = model.read_with(cx, |m, _| m.popover::<ThemeSwitcher>().unwrap());
+        cx.update(|cx| {
+            handle
+                .update(cx, |view, _, _| {
+                    assert!(
+                        view.controls
+                            .get(&SwitcherControl::Theme("nullkeel-dark".into()))
+                            .is_some()
+                    );
+                    for key in [
+                        SwitcherControl::NextBackground,
+                        SwitcherControl::Background("nightwatch.png".into()),
+                    ] {
+                        assert_eq!(view.controls.get(&key).is_some(), verified && !local);
+                    }
+                })
+                .unwrap();
+        });
+        cx.update(|cx| toggle(model.clone(), cx));
+    }
+}
