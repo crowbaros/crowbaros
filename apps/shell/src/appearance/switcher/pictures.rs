@@ -2,10 +2,12 @@
 
 use super::ThemeSwitcher;
 use crate::launcher_client::switcher::{PictureKey, Thumbnail};
-use gpui::{Context, Window};
+use gpui::{Context, RenderImage, Window};
+use std::sync::Arc;
 
 #[derive(Default)]
 pub(super) struct Pictures {
+    pub saved: Option<Arc<RenderImage>>,
     visible: Vec<PictureKey>,
     loaded: Vec<(PictureKey, Option<Thumbnail>)>,
     epoch: u64,
@@ -13,6 +15,13 @@ pub(super) struct Pictures {
 }
 
 impl Pictures {
+    pub(super) fn clear(&mut self, w: &mut Window) {
+        self.retain(Vec::new(), w);
+        if let Some(image) = self.saved.take() {
+            let _ = w.drop_image(image);
+        }
+    }
+
     fn lookup(&self, key: &PictureKey) -> Option<&Option<Thumbnail>> {
         self.loaded.iter().find(|(k, _)| k == key).map(|(_, tile)| tile)
     }

@@ -105,7 +105,7 @@ impl Popover for ThemeSwitcher {
         self.pending = None;
         self.loading = None;
         self.live = None;
-        self.pictures.retain(Vec::new(), w);
+        self.pictures.clear(w);
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         w.remove_window();
         cx.refresh_windows();
@@ -196,7 +196,7 @@ impl ThemeSwitcher {
             self.pending = None;
             self.live = None;
             self.browser = Browser::new(model, self.browser.wallpapers);
-            self.pictures.retain(Vec::new(), w);
+            self.pictures.clear(w);
             self.input.update(cx, TextInput::clear);
             self.message = Some("The desktop changed. Review the current choice.".into());
             self.load_guide(w, cx);

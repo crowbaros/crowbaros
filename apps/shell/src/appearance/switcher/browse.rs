@@ -33,7 +33,7 @@ pub(super) struct Browser {
     pub saved_id: String,
     pub saved_name: Option<String>,
     pub active: Option<usize>,
-    saved_picture: Option<String>,
+    pub saved_picture: Option<String>,
     pub pin: Option<Info>,
     pub filter: Filter,
     pub query: String,

@@ -566,3 +566,48 @@ fn choosing_favorites_while_the_catalog_loads_keeps_the_row_navigable(cx: &mut T
     assert_eq!(ui.trials().len(), 1);
     assert_eq!(ui.trials()[0]["id"], "nord");
 }
+
+#[gpui::test]
+fn the_saved_choice_uses_its_committed_pixels_until_the_person_compares_author_art(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    let handle = cx.update(|cx| {
+        toggle(ui.model.clone(), cx);
+        ui.requests.lock().unwrap().clear();
+        ui.model.update(cx, |m, _| {
+            let picture = crate::wallpaper::CustomWallpaper {
+                info: crowbar_theme::wallpaper::Info {
+                    revision: "ab".repeat(16),
+                    width: 1,
+                    height: 1,
+                    origin: crowbar_theme::wallpaper::Origin::Bundled,
+                },
+                original: None,
+                rgba: vec![38, 56, 12, 255],
+            }
+            .into_render_image()
+            .unwrap();
+            m.themes.as_mut().unwrap().active.background_revision = Some(picture.info.revision.clone());
+            m.wallpaper_info = Some(picture.info.clone());
+            m.wallpaper = Some(picture);
+        });
+        toggle(ui.model.clone(), cx);
+        ui.model.read(cx).popover::<ThemeSwitcher>().unwrap()
+    });
+    cx.run_until_parked();
+    ui.window = VisualTestContext::from_window(*handle, cx);
+    ui.window.simulate_resize(gpui::size(gpui::px(800.), gpui::px(640.)));
+    ui.window.run_until_parked();
+    let authored = |request: &Value| request["id"] == "nullkeel-dark" && request["background"] == "signal-feather.png";
+    assert!(!ui.calls("theme_thumbnail").iter().any(authored));
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    let scale = ui.window.update(|w, _| w.scale_factor());
+    let at = report
+        .find(gpui::Role::Button, "See theme defaults")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    ui.window.simulate_click(at, gpui::Modifiers::none());
+    ui.window.run_until_parked();
+    assert!(ui.calls("theme_thumbnail").iter().any(authored));
+    assert!(ui.trials().is_empty());
+}

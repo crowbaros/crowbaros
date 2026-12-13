@@ -5,7 +5,7 @@ use crate::{model::Popover, theme::Wallpaper, ui::Close};
 use crowbar_theme::wallpaper::Status;
 use crowbar_ui::{ButtonVariant, UiPalette, bind_activate, button, desktop_scene, wallpaper_label};
 use gpui::{prelude::*, *};
-use std::ops::Range;
+use std::{ops::Range, sync::Arc};
 
 struct Layout {
     width: f32,
@@ -57,17 +57,40 @@ fn label(text: impl Into<SharedString>) -> Div {
 }
 
 impl ThemeSwitcher {
+    fn desktop_picture(&self, index: usize, name: Option<&str>, cx: &App) -> Option<Arc<RenderImage>> {
+        if self.browser.defaults {
+            return None;
+        }
+        if self.browser.pin.is_some()
+            || self.browser.active == Some(index) && name == self.browser.saved_picture.as_deref()
+        {
+            return self.pictures.saved.clone();
+        }
+        let preview = self.displayed(cx)?;
+        if preview.choice.index == index && preview.owner.info().background.as_deref() == name {
+            return self.model.read(cx).wallpaper.as_ref().map(|p| p.image.clone());
+        }
+        None
+    }
+
     fn prepare_tiles(&mut self, layout: &Layout, w: &mut Window, cx: &mut Context<Self>) {
         let mut keys = Vec::new();
-        if self.browser.defaults || !self.model.read(cx).preferences.studio {
+        let model = self.model.read(cx);
+        if model.trial_sequence.is_none() {
+            self.pictures.saved = model.wallpaper.as_ref().map(|p| p.image.clone());
+        }
+        if self.browser.defaults || !model.preferences.studio {
             for &index in &layout.themes {
-                if let Some(key) = self.browser.tile_key(index) {
+                if let Some(key) = self.browser.tile_key(index)
+                    && self.desktop_picture(index, Some(&key.background), cx).is_none()
+                {
                     keys.push(key);
                 }
             }
             if let Some(index) = self.browser.index() {
                 for name in &self.backgrounds()[layout.pictures.clone()] {
                     if let Some(key) = self.browser.key(index, name)
+                        && self.desktop_picture(index, Some(name), cx).is_none()
                         && !keys.contains(&key)
                     {
                         keys.push(key);
@@ -171,6 +194,8 @@ impl ThemeSwitcher {
         let studio = m.preferences.studio && !self.browser.defaults;
         let image = if studio {
             None
+        } else if let Some(image) = self.desktop_picture(index, self.browser.background(index), cx) {
+            Some(image)
         } else if pinned {
             m.wallpaper
                 .as_ref()
@@ -243,6 +268,8 @@ impl ThemeSwitcher {
             .text_color(rgb(m.palette().muted));
         if m.preferences.studio && !self.browser.defaults {
             picture = picture.child("Studio Mode");
+        } else if let Some(image) = self.desktop_picture(index, Some(&name), cx) {
+            picture = picture.child(img(image).size_full().object_fit(ObjectFit::Cover));
         } else if let Some(tile) = key.as_ref().and_then(|k| self.pictures.get(k)) {
             picture = picture.child(img(tile.image.clone()).size_full().object_fit(ObjectFit::Cover));
         } else if key.is_none() && self.loading.is_none() || key.as_ref().is_some_and(|k| self.pictures.failed(k)) {
