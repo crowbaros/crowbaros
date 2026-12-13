@@ -69,6 +69,8 @@ qualify the session.
 
 [#1049](https://github.com/crowbaros/crowbaros/issues/1049) · **Needs** [B6](lever-plan.md#one-local-assignment) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q12](lever-plan.md#q7-to-q13-who-can-take-a-task)
 
+[Antigravity checks and missing guarantees](lever-antigravity-review-2026-12-13.md)
+
 Use the official `agy` CLI for every Model call. Verify the session and its
 workers before sharing a brief or follow-up. Plan mode alone proves too
 little.

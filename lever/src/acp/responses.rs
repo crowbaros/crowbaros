@@ -69,21 +69,28 @@ impl AcpHarness {
         }
         if let PendingRpc::Prompt {
             thread_id,
-            workers: Some(workers),
+            workers,
+            worker_calls,
             ..
         } = &mut pending
         {
-            let stopped = prompt_stop(&value) == Some(StopReason::Cancelled)
+            let stopped = worker_calls.stopping
+                || prompt_stop(&value) == Some(StopReason::Cancelled)
                 || AcpError::deserialize(&value["error"]).is_ok_and(|error| error.code == ErrorCode::RequestCancelled);
-            for handle in workers.requests.drain(..) {
-                self.withdraw_permission(handle, events);
+            if stopped {
+                self.stop_worker_calls(thread_id, &worker_calls.statuses, workers.as_deref(), events);
             }
-            if !stopped && workers.read_reports() {
-                self.pending.insert(id, pending);
-                self.transport.inbox.push_front(value);
-                return;
+            if let Some(workers) = workers {
+                for handle in workers.requests.drain(..) {
+                    self.withdraw_permission(handle, events);
+                }
+                if !stopped && workers.read_reports() {
+                    self.pending.insert(id, pending);
+                    self.transport.inbox.push_front(value);
+                    return;
+                }
+                self.finish_workers(thread_id, workers, stopped, events);
             }
-            self.finish_workers(thread_id, workers, stopped, events);
         }
         if let PendingRpc::SetModel { session_id, .. }
         | PendingRpc::SetMode { session_id, .. }

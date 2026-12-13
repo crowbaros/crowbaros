@@ -77,6 +77,15 @@ fn ask_worker() -> Value {
         "raw_input":{"CommandLine":"printf oak"},"output":"oak"})
 }
 
+fn assert_coordinator_cancelled(dir: &TempDir) {
+    let cancels: Vec<_> = rpc_sent(&dir.0.join("stub.log"))
+        .into_iter()
+        .filter(|rpc| rpc["method"] == "session/cancel")
+        .map(|rpc| rpc["params"]["sessionId"].clone())
+        .collect();
+    assert_eq!(cancels, [ROOT]);
+}
+
 #[test]
 fn antigravity_links_a_workers_command_and_request_only_to_its_own_row() {
     for stop in [false, true] {
@@ -144,6 +153,11 @@ fn antigravity_links_a_workers_command_and_request_only_to_its_own_row() {
         assert_eq!(turn["subagents"][0]["state"], state);
         if stop {
             assert_eq!(turn["requests"][0]["state"], "withdrawn");
+            assert_eq!(turn["subagents"][0]["acts"][0]["state"], "failed");
+            assert_eq!(
+                turn["subagents"][0]["acts"][0]["detail"],
+                "The user declined this tool call"
+            );
         } else {
             assert_eq!(
                 turn["subagents"][0]["messages"][1],
@@ -158,16 +172,88 @@ fn antigravity_links_a_workers_command_and_request_only_to_its_own_row() {
         let (_, turn) = send(&mut peer, Some(&thread), "again");
         assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Ready.");
         if stop {
-            let cancels: Vec<_> = rpc_sent(&dir.0.join("stub.log"))
-                .into_iter()
-                .filter(|rpc| rpc["method"] == "session/cancel")
-                .map(|rpc| rpc["params"]["sessionId"].clone())
-                .collect();
-            assert_eq!(cancels, [ROOT]);
+            assert_coordinator_cancelled(&dir);
         }
         lever.signal(libc::SIGTERM);
         assert_eq!(lever.wait().code(), Some(0));
     }
+}
+
+#[test]
+fn antigravity_stop_rejects_late_swarm_requests_and_keeps_the_worker_stopped() {
+    let dir = TempDir::new();
+    let args = json!({"action":"add","name":"oak","tasks":["Check."]});
+    worker(&dir, OAK, "Swarm Worker (oak)", "swarm", &args);
+    record(
+        &dir,
+        ROOT,
+        "swarm/members.json",
+        &json!({"members":{
+            "coordinator":{"conversation_id":ROOT},"oak":{"conversation_id":OAK}
+        }}),
+    );
+    write_atomic(&generated(&dir, ROOT).join("swarm/board.jsonl"), b"");
+    let mut steps = launch("swarm", &args);
+    steps.push(json!({"kind":"unknown","update":{
+        "sessionUpdate":"tool_call","kind":"read","toolCallId":format!("{OAK}:call_788"),
+        "title":"Read fixture","status":"completed"
+    }}));
+    let call = format!("{OAK}:call_789");
+    steps.push(json!({"kind":"unknown","update":{
+        "sessionUpdate":"tool_call","kind":"execute","toolCallId":call,"title":"Run command","status":"in_progress"
+    }}));
+    steps.push(json!({"kind":"text","text":"Running."}));
+    let mut setup = script(steps);
+    setup["turns"][0]["stall"] = json!(true);
+    let mut during_stop = ask_worker();
+    during_stop["id"] = json!(format!("{OAK}:call_790"));
+    during_stop["request_without_call"] = json!(true);
+    setup["turns"][0]["ask_on_cancel"] = during_stop;
+    setup["turns"][0]["after"] = json!([
+        {"kind":"unknown","update":{"sessionUpdate":"tool_call_update","toolCallId":call,"kind":"execute","status":"failed"}},
+        {"kind":"unknown","update":{
+            "sessionUpdate":"tool_call","toolCallId":format!("{OAK}:call_456"),
+            "kind":"execute","title":"Print a word","status":"pending"
+        }},
+        ask_worker()
+    ]);
+    setup["turns"][1]["steps"] = json!([
+        setup["turns"][0]["after"][0],
+        {"kind":"unknown","update":{
+            "sessionUpdate":"tool_call_update","toolCallId":format!("{OAK}:call_456"),
+            "kind":"execute","status":"failed"
+        }},
+        {"kind":"text","text":"Ready."}
+    ]);
+    let (mut lever, mut peer, thread) = start(&dir, &setup);
+    read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Running.");
+    let stop = ask_lever(&mut peer, json!({"op":"stop","thread":thread}));
+    assert_eq!(stop["reply"], "ok", "{stop}");
+    assert_eq!(turn_events(&mut peer, &thread, 1).last().unwrap()["event"], "stopped");
+    let log = dir.0.join("stub.log");
+    wait_until("worker requests cancelled during and after Stop", || {
+        stub_heard(&log) == ["cancelled", "cancelled"]
+    });
+    assert_coordinator_cancelled(&dir);
+    let saved = resume(&mut peer, &thread);
+    assert_eq!(saved["working"], false, "{saved}");
+    assert_eq!(saved["turns"].as_array().unwrap().len(), 1);
+    let stopped = &saved["turns"][0];
+    assert_eq!(stopped["acts"].as_array().unwrap().len(), 1, "{stopped}");
+    assert_eq!(stopped["subagents"][0]["state"], "stopped", "{stopped}");
+    let acts = stopped["subagents"][0]["acts"].as_array().unwrap();
+    assert_eq!(acts.len(), 2);
+    assert_eq!(acts[0]["state"], "done");
+    assert_eq!(acts[1]["state"], "failed");
+    assert_eq!(stopped["requests"], json!([]));
+    let (_, turn) = send(&mut peer, Some(&thread), "again");
+    assert_eq!(text_of(&turn_events(&mut peer, &thread, turn)), "Ready.");
+    let resumed = resume(&mut peer, &thread);
+    assert_eq!(resumed["turns"][0], *stopped);
+    assert_eq!(resumed["turns"][1]["acts"], json!([]));
+    assert!(resumed["turns"][1]["requests"].as_array().is_none_or(Vec::is_empty));
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
 }
 
 #[test]
@@ -491,9 +577,12 @@ fn antigravity_shows_an_earlier_workers_activity_on_the_live_parent_even_after_r
         let mut setup = script(launch.clone());
         let act = json!({"kind":"unknown","update":{
             "sessionUpdate":"tool_call","kind":"execute","toolCallId":format!("{OAK}:call_125"),
-            "title":"Read a word","status":"completed"
+            "title":"Read a word","status":"in_progress"
         }});
-        setup["turns"][1]["steps"] = json!([launch[1], launch[2], act, ask_worker()]);
+        let done = json!({"kind":"unknown","update":{
+            "sessionUpdate":"tool_call_update","toolCallId":format!("{OAK}:call_125"),"status":"completed"
+        }});
+        setup["turns"][1]["steps"] = json!([launch[1], launch[2], act, done, ask_worker()]);
         let (mut lever, mut peer, thread) = start(&dir, &setup);
         assert_eq!(turn_events(&mut peer, &thread, 1).last().unwrap()["event"], "done");
         let first = resume(&mut peer, &thread)["turns"][0]["subagents"][0].clone();

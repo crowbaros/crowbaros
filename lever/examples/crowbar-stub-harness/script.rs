@@ -311,6 +311,7 @@ pub(super) struct TurnScript {
     /// If true, returns a JSON-RPC request-cancelled error when cancelled instead of `StopReason::Cancelled`.
     #[serde(default)]
     pub(super) cancel_with_error: bool,
+    pub(super) ask_on_cancel: Option<AskStep>,
     /// Updates emitted after `PromptResponse` has been sent.
     #[serde(default)]
     pub(super) after: Vec<Step>,
@@ -662,6 +663,7 @@ impl ScriptPicker {
             stop_reason: "end_turn".to_string(),
             error: None,
             cancel_with_error: false,
+            ask_on_cancel: None,
             after: Vec::new(),
             crash: false,
             stderr: None,

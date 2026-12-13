@@ -53,6 +53,84 @@ impl AcpHarness {
             .then(|| (id.to_owned(), self.child_titles.get(id).cloned()))
     }
 
+    pub(super) fn worker_calls(&mut self, thread: &str) -> Option<&mut super::WorkerCalls> {
+        self.pending.values_mut().find_map(|rpc| match rpc {
+            PendingRpc::Prompt {
+                thread_id,
+                worker_calls,
+                ..
+            } if thread_id == thread => Some(worker_calls),
+            _ => None,
+        })
+    }
+
+    fn accept_worker_call(&mut self, thread: &str, session: &str, call: &str, update: bool) -> bool {
+        if self.dialect.worker_caller(call).is_none() {
+            return true;
+        }
+        if self.thread_to_session.get(thread).is_none_or(|root| root != session) {
+            return false;
+        }
+        self.worker_calls(thread).is_some_and(|calls| {
+            if update {
+                calls.statuses.contains_key(call)
+            } else {
+                !calls.stopping
+            }
+        })
+    }
+
+    fn note_worker_call(&mut self, thread: &str, call: &str, status: Option<ToolCallStatus>) {
+        if self.dialect.worker_caller(call).is_some()
+            && let Some(calls) = self.worker_calls(thread)
+        {
+            let current = calls.statuses.entry(call.to_owned()).or_insert(ToolCallStatus::Pending);
+            if let Some(status) = status {
+                *current = status;
+            }
+        }
+    }
+
+    pub(super) fn stop_worker_calls(
+        &self,
+        thread: &str,
+        calls: &HashMap<String, ToolCallStatus>,
+        workers: Option<&super::WorkerTurn>,
+        events: &mut Vec<HarnessEvent>,
+    ) {
+        for (call, status) in calls {
+            if !matches!(status, ToolCallStatus::Pending | ToolCallStatus::InProgress) {
+                continue;
+            }
+            let child = self
+                .dialect
+                .worker_caller(call)
+                .filter(|id| workers.is_some_and(|w| w.contains(id)));
+            events.push(if let Some(id) = child {
+                HarnessEvent::SubagentAct {
+                    thread_id: thread.to_owned(),
+                    harness_subagent_id: id.to_owned(),
+                    subagent_title: None,
+                    harness_call_id: call.clone(),
+                    kind: None,
+                    title: None,
+                    state: Some("failed".into()),
+                    detail: None,
+                }
+            } else {
+                HarnessEvent::Act {
+                    thread_id: thread.to_owned(),
+                    harness_call_id: call.clone(),
+                    is_new: false,
+                    kind: None,
+                    title: None,
+                    state: Some("failed".into()),
+                    detail: None,
+                }
+            });
+        }
+    }
+
     fn earlier_worker(&self, thread: &str, call: &str) -> bool {
         self.dialect.worker_caller(call).is_some_and(|id| {
             self.thread_subagent_ids.get(thread).is_some_and(|ids| ids.contains(id))
@@ -163,13 +241,7 @@ impl AcpHarness {
             }
             let owner = self.session_to_thread.get(sid).cloned()?;
             let call = r.tool_call.tool_call_id.0.as_ref();
-            if self.dialect.worker_caller(call).is_some()
-                && (self.thread_to_session.get(&owner)?.as_str() != sid
-                    || !self
-                        .pending
-                        .values()
-                        .any(|rpc| matches!(rpc, PendingRpc::Prompt { thread_id, .. } if thread_id == &owner)))
-            {
+            if !self.accept_worker_call(&owner, sid, call, false) {
                 return None;
             }
             if let Some((child_sid, child_title)) = self.child_for_tool(&owner, &params?["toolCall"]) {
@@ -272,6 +344,7 @@ impl AcpHarness {
         {
             workers.requests.push(handle);
         }
+        self.note_worker_call(&thread_id, &call_id, None);
         events.push(HarnessEvent::PermissionRequested {
             thread_id,
             harness_subagent_id,
@@ -770,6 +843,7 @@ impl AcpHarness {
                 let detail = (!is_share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
                     .flatten();
+                self.note_worker_call(thread_id, &call_id, Some(tc.status));
                 events.push(HarnessEvent::SubagentAct {
                     thread_id: thread_id.to_string(),
                     harness_subagent_id: child_sid.to_string(),
@@ -811,6 +885,7 @@ impl AcpHarness {
                         )
                     })
                     .flatten();
+                self.note_worker_call(thread_id, &call_id, tcu.fields.status);
                 events.push(HarnessEvent::SubagentAct {
                     thread_id: thread_id.to_string(),
                     harness_subagent_id: child_sid.to_string(),
@@ -909,6 +984,17 @@ impl AcpHarness {
             raw_update["sessionUpdate"].as_str(),
             Some("tool_call" | "tool_call_update")
         );
+        if is_tool
+            && let Some(call) = raw_update["toolCallId"].as_str()
+            && !self.accept_worker_call(
+                &thread_id,
+                session_id,
+                call,
+                raw_update["sessionUpdate"] == "tool_call_update",
+            )
+        {
+            return;
+        }
         let child = if is_tool {
             self.child_for_tool(&thread_id, raw_update)
         } else {
@@ -981,6 +1067,7 @@ impl AcpHarness {
                 let detail = (!is_share)
                     .then(|| tool_detail(&tc.content, tc.raw_output.as_ref(), tc.raw_input.as_ref()))
                     .flatten();
+                self.note_worker_call(&thread_id, &call_id, Some(tc.status));
                 events.push(HarnessEvent::Act {
                     thread_id,
                     harness_call_id: call_id,
@@ -1019,6 +1106,7 @@ impl AcpHarness {
                         )
                     })
                     .flatten();
+                self.note_worker_call(&thread_id, &call_id, tcu.fields.status);
                 events.push(HarnessEvent::Act {
                     thread_id,
                     harness_call_id: call_id,

@@ -1792,32 +1792,36 @@ fn off_instance_says_whether_its_program_is_installed_and_a_terminal_install_swi
     assert_eq!(lever.wait().code(), Some(0));
 }
 
-fn start_antigravity_stub(dir: &TempDir, script: &Path) -> RunningLever {
+pub(super) fn antigravity_stub_instance(dir: &TempDir, script: &Path) -> Value {
     let log = dir.0.join("stub.log");
     let program = dir.0.join("agy");
     std::fs::write(
         &program,
         r#"#!/bin/sh
 if [ "$1" = "--version" ]; then echo "1.5.28"; exit 0; fi
-[ "$#" = 3 ] && [ "$1" = acp ] && [ "$2" = --gemini-dir ] && [ "$3" = "$PROFILE" ] || exit 1
+[ "$1" = acp ] || exit 1
+shift
+if [ "$EXPECT_SANDBOX" = 1 ]; then [ "$1" = --sandbox ] || exit 1; shift; fi
+[ "$#" = 2 ] && [ "$1" = --gemini-dir ] && [ "$2" = "$PROFILE" ] || exit 1
 exec "$STUB" --script "$SCRIPT" --log "$LOG"
 "#,
     )
     .unwrap();
     std::fs::set_permissions(&program, std::fs::Permissions::from_mode(0o700)).unwrap();
     let profile = dir.0.join("work profile");
+    json!({
+        "id": "work", "name": "Work", "kind": "antigravity", "program": program,
+        "enabled": true, "config_dir": profile,
+        "env": {"PROFILE": profile, "STUB": stub_bin(), "SCRIPT": script, "LOG": log}
+    })
+}
+
+fn start_antigravity_stub(dir: &TempDir, script: &Path) -> RunningLever {
     let settings = dir.0.join("lever.json");
+    let instance = antigravity_stub_instance(dir, script);
     write_atomic(
         &settings,
-        &serde_json::to_vec(&json!({
-            "version": 1,
-            "instances": [{
-                "id": "work", "name": "Work", "kind": "antigravity", "program": program,
-                "enabled": true, "config_dir": profile,
-                "env": {"PROFILE": profile, "STUB": stub_bin(), "SCRIPT": script, "LOG": log}
-            }]
-        }))
-        .unwrap(),
+        &serde_json::to_vec(&json!({"version": 1, "instances": [instance]})).unwrap(),
     );
     let extra = vec!["--settings".into(), settings.to_str().unwrap().into()];
     RunningLever::start_raw(&dir.0, my_uid(), my_uid(), &extra, &[])

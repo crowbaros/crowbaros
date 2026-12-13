@@ -55,7 +55,7 @@ use agent_client_protocol_schema::v1::{
     ElicitationFormCapabilities, Error as AcpError, Implementation, InitializeRequest, ListSessionsRequest,
     LoadSessionRequest, NewSessionRequest, PROTOCOL_LEVEL_METHOD_NAMES, PromptRequest, RequestId,
     RequestPermissionOutcome, RequestPermissionResponse, SelectedPermissionOutcome, SessionConfigId, SessionId,
-    SetSessionConfigOptionRequest, SubagentCapabilities,
+    SetSessionConfigOptionRequest, SubagentCapabilities, ToolCallStatus,
 };
 use crowbar_fs::dir_watcher::Target;
 use crowbar_protocol::lever::{HarnessInstanceConfig, HarnessKind, RequestQuestion};
@@ -164,6 +164,12 @@ pub(super) struct LoadSessionContext {
     pub(super) epoch: u64,
 }
 
+#[derive(Default)]
+pub(super) struct WorkerCalls {
+    stopping: bool,
+    statuses: HashMap<String, ToolCallStatus>,
+}
+
 pub(super) enum PendingRpc {
     DeleteSession {
         thread_id: String,
@@ -224,6 +230,7 @@ pub(super) enum PendingRpc {
         turn: u64,
         mode: Option<String>,
         question_calls: HashMap<String, QuestionCall>,
+        worker_calls: WorkerCalls,
         workers: Option<Box<WorkerTurn>>,
         steer: Option<PromptSteer>,
     },
@@ -939,6 +946,7 @@ impl Harness for AcpHarness {
                 turn,
                 mode: self.session_current_mode(session_id).map(str::to_owned),
                 question_calls: HashMap::new(),
+                worker_calls: WorkerCalls::default(),
                 workers: self
                     .dialect
                     .worker_links(session_id)
@@ -1023,6 +1031,9 @@ impl Harness for AcpHarness {
         }
         if let Some(thread_id) = self.session_to_thread.get(session_id).cloned() {
             self.transport_failures.remove(&thread_id);
+            if let Some(calls) = self.worker_calls(&thread_id) {
+                calls.stopping = true;
+            }
         }
         let cancel = CancelNotification::new(SessionId::new(session_id.to_string()));
         self.transport
