@@ -280,6 +280,12 @@ for line in sys.stdin:
         emit("unknown/future", secret="never-persist")
         if text == "Use the review tools":
             done(call_tools(bridge))
+        elif review and text in ("part 1", "part 2", "part 3"):
+            index = text[-1]
+            (home / f"ready-{index}").touch()
+            while not (home / f"release-{index}").exists():
+                time.sleep(.01)
+            done(f"Finding {index}")
         elif text == "Private review":
             done("Independent answer")
         elif text == "Use $check":
