@@ -30,6 +30,9 @@ The substrate vision before it is archived, and its code is at the
 | Brand and design system | Approved. [Brand kit](docs/branding/), [DESIGN.md](DESIGN.md) |
 | The Agent | Super+Space brings up the Agent's surface, a drawer the [shell](apps/shell/README.md) draws, and Fulcrum serves desktop context on its agent socket. Base bundles OpenCode, and [Lever](lever/README.md) (`crowbar-lever`) runs from boot as the person, drives `opencode acp` on demand over ACP v1, attaches desktop context from Fulcrum on drawer messages, keeps the record of every thread in SQLite, and serves the drawer on its surface socket and [`crowbar-agent`](lever/client/README.md) on its person socket. See the [vision](docs/VISION.md#the-agent) |
 
+[Hone](docs/development/hone-plan.md) is the plan for testing what helps
+the Agent do its work. The first investigation is code review.
+
 ## Repository map
 
 | Path | Contents |

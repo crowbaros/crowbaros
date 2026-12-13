@@ -276,6 +276,30 @@ _Avoid_: Linking, enrolling
 The one who uses the machine and is in charge of it.
 _Avoid_: User, owner
 
+## Hone
+
+**Hone** is the planned research facility for testing what helps the Agent
+accomplish a person's goals. It starts as a development tool.
+
+**Research domain** means the people, work, evidence and resources governed
+together for one research purpose. A person's research, a group's research
+and research for CrowbarOS have separate rules.
+
+**Case** means a problem with a starting state, a brief, a required result
+and a way to check it. A **workload** selects cases. A **benchmark** is a
+versioned collection of cases and the rules for evaluating them.
+
+**Strategy** means the choices under test, such as which skills the
+harness offers or when to delegate. An **experiment** says what to compare,
+on which workload, under what conditions and how to judge the difference.
+
+**Run** means one execution of an experiment. A **trial** is one attempt
+at one case with one strategy in that run. A **campaign** groups experiments
+that inform the same decision.
+
+**Evaluator** means the procedure that checks the outcome against the case.
+A **baseline** is a reference against which we measure a candidate.
+
 ## History
 
 **The Fedora blueprint**:
