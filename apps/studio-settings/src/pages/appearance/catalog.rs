@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AppearanceRevision, AppearanceState, Palette, Theme, Wallpaper, appearance};
+use super::{AppearanceState, Theme, Wallpaper, appearance};
 use crowbar_theme::Theme as Design;
 
 #[derive(Clone)]
@@ -33,18 +33,6 @@ pub(super) fn ordered(mut catalog: Vec<Design>) -> Vec<Design> {
 }
 
 impl AppearanceState {
-    pub(super) fn swatch_palette(&self, theme: &Design) -> Palette {
-        if self.displayed().studio {
-            Palette::studio_neutral()
-        } else {
-            Palette::from_theme(theme)
-        }
-    }
-
-    pub(super) fn latest_revision(&self) -> Option<&AppearanceRevision> {
-        self.external.as_ref().or(self.revision.as_ref())
-    }
-
     pub(super) fn chosen_design(&self) -> Option<&Design> {
         if let Some(choice) = &self.catalog_draft {
             return Some(&choice.theme);

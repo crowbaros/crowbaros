@@ -281,7 +281,7 @@ impl AppearancePage {
         };
         window.focus(self.gallery.strip_mut(row).reveal(index), cx);
         if changed {
-            self.log_preview();
+            self.state.log_preview();
         }
         cx.notify();
         changed

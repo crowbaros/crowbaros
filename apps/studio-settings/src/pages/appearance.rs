@@ -175,6 +175,29 @@ impl AppearanceState {
         }
     }
 
+    fn log_preview(&self) {
+        let preview = self.displayed();
+        log::info!(
+            "STUDIO event=preview theme={:?} studio={} reduced_motion={} wallpaper={:?}",
+            preview.theme,
+            preview.studio,
+            preview.reduced_motion,
+            preview.wallpaper
+        );
+    }
+
+    fn swatch_palette(&self, theme: &crowbar_theme::Theme) -> Palette {
+        if self.displayed().studio {
+            Palette::studio_neutral()
+        } else {
+            Palette::from_theme(theme)
+        }
+    }
+
+    fn latest_revision(&self) -> Option<&AppearanceRevision> {
+        self.external.as_ref().or(self.revision.as_ref())
+    }
+
     pub(crate) fn active_palette(&self) -> Palette {
         if let Some(draft) = &self.catalog_draft {
             return self.swatch_palette(&draft.theme);
@@ -527,17 +550,6 @@ impl AppearancePage {
         self.state.active_palette()
     }
 
-    fn log_preview(&self) {
-        let preview = self.state.displayed();
-        log::info!(
-            "STUDIO event=preview theme={:?} studio={} reduced_motion={} wallpaper={:?}",
-            preview.theme,
-            preview.studio,
-            preview.reduced_motion,
-            preview.wallpaper
-        );
-    }
-
     pub(crate) fn observe(
         &mut self,
         snapshot: crowbar_actions::watch::AppearanceSnapshot,
@@ -615,7 +627,7 @@ impl AppearancePage {
                 if changed {
                     window.focus(&focus_click, cx);
                     this.close_guard.keep_editing();
-                    this.pages.appearance.log_preview();
+                    this.pages.appearance.state.log_preview();
                     cx.notify();
                 }
             }))
