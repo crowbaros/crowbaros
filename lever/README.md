@@ -1769,15 +1769,20 @@ OpenCode reviews need version 2.4.5, the usual `acp` argument alone and
 free hosted Models turned on. The [Base package](../base/config.json)
 ships 2.4.1, so select a 2.4.5 installation in Lever Settings for reviews.
 Choose an offered `opencode/` Model ending in `-free` and an explicit
-effort. No sign-in is needed. Each child has
-its own OpenCode home under `crowbaros/opencode-reviews` in the person's
-data directory. The review omits project configuration and the instance
-environment. Lever verifies the folder, the absence of tool servers and
-the session permissions that allow only `read`. It checks the selected
+effort. No sign-in is needed. The hosted Model receives the brief and
+anything OpenCode reads, including sensitive files in the project.
+
+Each child has its own OpenCode home under `crowbaros/opencode-reviews` in the
+person's data directory. Lever resolves the program using the same search
+path as the version check. The review omits project configuration and
+the instance environment, including proxy and certificate variables.
+Lever verifies the folder, the absence of tool servers and the session
+permissions that allow only `read`. It checks the selected
 Model, effort and agent on resume. Follow-ups queue and repeat every
 check. OpenCode enforces these tool limits within the person's account.
-Deleting the child asks OpenCode to delete the session from its private
-store, even after a restart. The home and CLI logs can remain on disk.
+If the first check ends before Lever saves the session, start a new review.
+Deleting the child removes its private home, including the session and
+CLI logs, even after a restart. Lever warns if it cannot remove the files.
 
 If Codex cannot verify the requested access or needs more
 than one page to list its tool servers, Lever withholds the message.

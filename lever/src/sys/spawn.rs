@@ -299,6 +299,16 @@ pub(crate) fn bounded_output_until(
     max_stdout: usize,
     cancel: Option<std::os::fd::BorrowedFd<'_>>,
 ) -> Result<BoundedOutput, String> {
+    let mut cancellation = libc::pollfd {
+        fd: cancel.map_or(-1, |fd| fd.as_raw_fd()),
+        events: libc::POLLIN,
+        revents: 0,
+    };
+    if cancel.is_some()
+        && poll(std::slice::from_mut(&mut cancellation), 0).map_err(|e| format!("poll failed: {e}"))? != 0
+    {
+        return Err("cancelled".into());
+    }
     cmd.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::null());
     let mut child = WorkerChild::spawn(cmd).map_err(|e| format!("could not start: {e}"))?;
     let mut stdout = child.child().stdout.take().ok_or("no stdout pipe")?;
@@ -316,11 +326,7 @@ pub(crate) fn bounded_output_until(
                 events: libc::POLLIN,
                 revents: 0,
             },
-            libc::pollfd {
-                fd: cancel.map_or(-1, |fd| fd.as_raw_fd()),
-                events: libc::POLLIN,
-                revents: 0,
-            },
+            cancellation,
         ];
         let timeout_ms = remaining.as_millis().clamp(1, i32::MAX as u128) as libc::c_int;
         poll(&mut pfd, timeout_ms).map_err(|e| format!("poll failed: {e}"))?;
