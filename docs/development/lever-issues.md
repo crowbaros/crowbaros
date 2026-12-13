@@ -115,6 +115,8 @@ reviewer restrictions.
 
 [#1052](https://github.com/crowbaros/crowbaros/issues/1052) · **Needs** [C2](lever-plan.md#the-first-council) · [Q10](lever-plan.md#q7-to-q13-who-can-take-a-task), [Q47](lever-plan.md#q45-to-q52-limits-trust-and-recovery)
 
+[Antigravity caller checks and limits](lever-antigravity-caller-2026-12-13.md)
+
 Check caller identity through the official `agy` CLI. A thread token, worker
 name or local record cannot establish who issued a tool call.
 

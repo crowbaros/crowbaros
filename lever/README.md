@@ -1818,6 +1818,12 @@ prompt. If the recorded references or call IDs cannot be read, review
 tools stay unavailable. Lever retires calls on conflicting evidence,
 withdrawal or refusal. Ordinary tools and native tasks keep working.
 
+Antigravity keeps its ordinary Crowbar tools and Swarm workers. Lever
+withholds all four review tools. In the [caller checks](../docs/development/lever-antigravity-caller-2026-12-13.md),
+the coordinator's call carried the expected session ID. No worker call
+reached the tool for comparison. The records used to display a worker's questions
+and report cannot authorize a review.
+
 1. Call `review_targets` with `{}` or an `instance` to get
    [the choices for this project](#review-targets). Use an available
    instance, Model and effort exactly as listed.
