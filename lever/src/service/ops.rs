@@ -1757,6 +1757,16 @@ impl Service {
             } else {
                 match self.recorded().access_config(&target.thread_id) {
                     Ok(Some((baseline, cwd))) if cwd == target.cwd => format!("{baseline}/{}", target.mode),
+                    Ok(None)
+                        if target.mode == REVIEW_ACCESS.id()
+                            && self
+                                .recorded()
+                                .review_session(&target.thread_id, &target.instance_id)
+                                .map_err(|err| error_outcome(ErrorCode::StorageError, &err))?
+                                .is_some_and(|review| review.cwd == target.cwd) =>
+                    {
+                        target.mode.clone()
+                    }
                     Ok(None) if origin.can_choose_access() => format!("choose:{}", target.mode),
                     Err(err) => return Err(error_outcome(ErrorCode::StorageError, &err)),
                     _ => {

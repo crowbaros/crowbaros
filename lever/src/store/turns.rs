@@ -63,6 +63,16 @@ impl Store {
         Ok(())
     }
 
+    fn choose_turn_mode(&self, thread: &str, mode: &str) -> Result<(), String> {
+        self.conn
+            .execute(
+                "UPDATE threads SET mode=?1, pending_mode_tightened=0, access_config=NULL, access_cwd=NULL WHERE id=?2",
+                params![mode, thread],
+            )
+            .map(|_| ())
+            .map_err(|e| format!("could not set thread mode: {e}"))
+    }
+
     /// Begins a turn with the person's message, in a new thread when
     /// `new_thread` is given. The turn, and the thread from it on, is in
     /// `mode` when one is given. All of it is saved or none of it: a thread is
@@ -85,12 +95,7 @@ impl Store {
             self.create_thread(thread_id, &thread, now)?;
         }
         if let Some(mode) = mode {
-            self.conn
-                .execute(
-                    "UPDATE threads SET mode = ?1, pending_mode_tightened = 0 WHERE id = ?2",
-                    params![mode, thread_id],
-                )
-                .map_err(|e| format!("could not set thread mode: {e}"))?;
+            self.choose_turn_mode(thread_id, mode)?;
         }
         let turn = self.create_turn(thread_id, message, context, None, now)?;
         all.commit().map_err(|e| format!("could not begin a turn: {e}"))?;
@@ -116,12 +121,7 @@ impl Store {
             self.create_thread(thread_id, &thread, now)?;
         }
         if let Some(mode) = mode {
-            self.conn
-                .execute(
-                    "UPDATE threads SET mode = ?1, pending_mode_tightened = 0 WHERE id = ?2",
-                    params![mode, thread_id],
-                )
-                .map_err(|e| format!("could not set thread mode: {e}"))?;
+            self.choose_turn_mode(thread_id, mode)?;
         }
         let turn = self.create_turn(thread_id, message, None, None, now)?;
         if let Some(images) = attachments.images {
