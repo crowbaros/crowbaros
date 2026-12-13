@@ -217,7 +217,7 @@ fn antigravity_stop_rejects_late_swarm_requests_and_keeps_the_worker_stopped() {
         setup["turns"][0]["after"][0],
         {"kind":"text","text":"Ready."}
     ]);
-    let (_lever, mut peer, thread) = start(&dir, &setup);
+    let (mut lever, mut peer, thread) = start(&dir, &setup);
     read_until(&mut peer, |v| v["event"] == "text" && v["text"] == "Running.");
     let stop = ask_lever(&mut peer, json!({"op":"stop","thread":thread}));
     assert_eq!(stop["reply"], "ok", "{stop}");
@@ -242,6 +242,8 @@ fn antigravity_stop_rejects_late_swarm_requests_and_keeps_the_worker_stopped() {
     assert_eq!(resumed["turns"][0], *stopped);
     assert_eq!(resumed["turns"][1]["acts"], json!([]));
     assert!(resumed["turns"][1]["requests"].as_array().is_none_or(Vec::is_empty));
+    lever.signal(libc::SIGTERM);
+    assert_eq!(lever.wait().code(), Some(0));
 }
 
 #[test]

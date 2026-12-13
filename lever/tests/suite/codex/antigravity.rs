@@ -15,6 +15,18 @@ fn reviewer(dir: &TempDir, model: &str) -> Value {
     instance
 }
 
+fn session_starts(log: &Path) -> usize {
+    crate::common::rpc_sent(log)
+        .iter()
+        .filter(|r| {
+            matches!(
+                r["method"].as_str(),
+                Some("session/new" | "session/load" | "session/resume")
+            )
+        })
+        .count()
+}
+
 #[test]
 fn antigravity_plan_and_terminal_sandbox_cannot_qualify_a_reviewer_or_its_workers() {
     let dir = TempDir::new();
@@ -39,13 +51,7 @@ fn antigravity_plan_and_terminal_sandbox_cannot_qualify_a_reviewer_or_its_worker
     );
     assert_eq!(targets["targets"][0]["status"], "unverified", "{targets}");
     let log = dir.0.join("stub.log");
-    let sessions = || {
-        crate::common::rpc_sent(&log)
-            .iter()
-            .filter(|r| r["method"] == "session/new")
-            .count()
-    };
-    let before = sessions();
+    let before = session_starts(&log);
     assert!(before > 0);
     for (key, model, effort) in [
         ("matching", model, "high"),
@@ -64,7 +70,7 @@ fn antigravity_plan_and_terminal_sandbox_cannot_qualify_a_reviewer_or_its_worker
         call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"],
         json!([])
     );
-    assert_eq!(sessions(), before);
+    assert_eq!(session_starts(&log), before);
     assert!(crate::common::stub_prompts(&log).is_empty());
 }
 
@@ -94,6 +100,9 @@ fn antigravity_cannot_receive_a_review_followup_when_it_replaces_a_verified_inst
         &mut peer,
         json!({"op":"efforts","instance":"fixture","model":"fixture"}),
     );
+    let log = dir.0.join("stub.log");
+    let before = session_starts(&log);
+    assert!(before > 0);
     let reply = call(
         &mut peer,
         json!({"op":"send","thread":child,"text":"Withheld follow-up"}),
@@ -109,5 +118,6 @@ fn antigravity_cannot_receive_a_review_followup_when_it_replaces_a_verified_inst
             .contains("cannot verify a read-only review"),
         "{events:?}"
     );
-    assert!(crate::common::stub_prompts(&dir.0.join("stub.log")).is_empty());
+    assert_eq!(session_starts(&log), before);
+    assert!(crate::common::stub_prompts(&log).is_empty());
 }
