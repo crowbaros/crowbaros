@@ -495,11 +495,17 @@ impl Service {
         broadcasts
     }
 
-    pub(super) fn return_reviews(&mut self, log: &mut Log) -> Vec<Broadcast> {
-        let mut broadcasts = Vec::new();
-        for target in self.record().take_returns() {
+    fn return_reviews(
+        &mut self,
+        ready: Vec<ReviewReturn>,
+        started: &mut HashSet<String>,
+        broadcasts: &mut Vec<Broadcast>,
+        log: &mut Log,
+    ) {
+        for target in ready {
             let parent = &target.parent;
-            if self.recorded().return_waits_for_work(parent)
+            if started.contains(parent)
+                || self.recorded().return_waits_for_work(parent)
                 || self.thread_harness(parent).is_some_and(|h| h.has_pending_events())
                 || !self.free_for_machine_turn(parent)
             {
@@ -526,18 +532,27 @@ impl Service {
                 Err(outcome) => outcome,
             };
             let reply = outcome.reply.as_ref();
-            if reply.and_then(ReplyFrame::sent_turn).is_none() {
+            if reply.and_then(ReplyFrame::sent_turn).is_some() {
+                started.insert(target.parent);
+            } else {
                 let retry = matches!(reply.and_then(ReplyFrame::refusal_code), Some(ErrorCode::StorageError));
                 self.record().keep_return(target, retry);
             }
             broadcasts.extend(outcome.broadcasts);
         }
-        broadcasts
     }
 
-    pub(super) fn run_later_waits(&mut self, log: &mut Log) -> Vec<Broadcast> {
+    pub(super) fn run_machine_turns(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let (mut broadcasts, due) = self.look_at_later_waits(log);
         let mut started_threads = HashSet::new();
+        let (after, before) = self.record().take_returns().into_iter().partition(|target| {
+            !due.is_empty()
+                && matches!(
+                    self.recorded().latest_turn(&target.parent),
+                    Ok(Some((_, _, Some(TurnOrigin::TaskResult))))
+                )
+        });
+        self.return_reviews(before, &mut started_threads, &mut broadcasts, log);
         for id in due {
             let Some(start) = self.prepare_later_turn(&id, &started_threads, &mut broadcasts, log) else {
                 continue;
@@ -550,6 +565,7 @@ impl Service {
                 started_threads.insert(thread_id);
             }
         }
+        self.return_reviews(after, &mut started_threads, &mut broadcasts, log);
         broadcasts
     }
 

@@ -19,7 +19,7 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, QueuedState, RequestState, ReviewReceipt, ReviewRequest, SubagentState, TaskHistory,
-    TaskSummary, TurnState,
+    TaskSummary, TurnOrigin, TurnState,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -393,9 +393,7 @@ impl<'a> Recorded<'a> {
         self.store.is_thread_archived(thread_id)
     }
 
-    /// A thread's newest turn: its number, how it stands, and whether the
-    /// harness began it.
-    pub(super) fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, bool)>, String> {
+    pub(super) fn latest_turn(&self, thread_id: &str) -> Result<Option<(u64, TurnState, Option<TurnOrigin>)>, String> {
         self.store.latest_turn(thread_id)
     }
 
@@ -629,7 +627,7 @@ impl<'a> Recorder<'a> {
         log: &mut Log,
     ) -> Result<u64, ()> {
         let reopened = match self.store.latest_turn(thread_id) {
-            Ok(Some((turn, TurnState::Done, true))) if !afresh => {
+            Ok(Some((turn, TurnState::Done, Some(TurnOrigin::Harness)))) if !afresh => {
                 match self.store.reopen_harness_turn(thread_id, turn, now) {
                     Ok(true) => Some(turn),
                     Ok(false) => None,

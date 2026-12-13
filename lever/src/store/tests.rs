@@ -269,10 +269,16 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
 
     let woke = store.begin_harness_turn("t-v6", 103).unwrap();
     assert_eq!(woke, 2);
-    assert_eq!(store.latest_turn("t-v6").unwrap(), Some((2, TurnState::Working, true)));
+    assert_eq!(
+        store.latest_turn("t-v6").unwrap(),
+        Some((2, TurnState::Working, Some(TurnOrigin::Harness)))
+    );
     store.finish_turn("t-v6", 2, &TurnState::Done, None, 104).unwrap();
     assert!(store.reopen_harness_turn("t-v6", 2, 105).unwrap());
-    assert_eq!(store.latest_turn("t-v6").unwrap(), Some((2, TurnState::Working, true)));
+    assert_eq!(
+        store.latest_turn("t-v6").unwrap(),
+        Some((2, TurnState::Working, Some(TurnOrigin::Harness)))
+    );
     store.finish_turn("t-v6", 2, &TurnState::Done, None, 106).unwrap();
     store.begin_turn("t-v6", None, "next", None, None, 107).unwrap();
     assert!(
@@ -308,7 +314,7 @@ fn a_v6_database_takes_subagents_and_harness_turns_and_keeps_no_half_subagent() 
     assert!(store.reopen_harness_turn("t-v6", woke_again, 113).is_err());
     assert_eq!(
         store.latest_turn("t-v6").unwrap(),
-        Some((woke_again, TurnState::Done, true)),
+        Some((woke_again, TurnState::Done, Some(TurnOrigin::Harness))),
         "a reopen the database takes only part of leaves the turn ended"
     );
     let partial = SubagentPatch {
