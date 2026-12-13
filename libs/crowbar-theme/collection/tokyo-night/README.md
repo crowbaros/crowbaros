@@ -95,13 +95,13 @@ art, logos, fonts or photographs. No upstream icon or screenshot ships.
 
 | File | Content | Bytes |
 | --- | --- | ---: |
-| [theme.json](theme.json) | Three palettes and credits | 3,196 |
+| [theme.json](theme.json) | Three palettes and credits | 3,132 |
 | [LICENSE-Enkia.txt](LICENSE-Enkia.txt) | Verbatim upstream MIT notice | 1,080 |
 | [LICENSE-CrowbarOS.txt](LICENSE-CrowbarOS.txt) | CrowbarOS MIT notice | 1,079 |
 | [wallpapers/last-local.webp](wallpapers/last-local.webp) | Last Local · seed 23157 | 319,128 |
 | [wallpapers/first-local.webp](wallpapers/first-local.webp) | First Local · seed 51107 | 362,392 |
 
-The five files total **686,875 bytes** before packaging. This guide and
+The five files total **686,811 bytes** before packaging. This guide and
 `source/` stay with the source. Base image cost is unmeasured.
 
 Enkia licenses Tokyo Night under MIT. CrowbarOS contributors license the

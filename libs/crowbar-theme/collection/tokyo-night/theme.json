@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "Enkia and CrowbarOS contributors",
   "license": "MIT",
-  "credits": "Tokyo Night 1.1.2 by Enkia · Desktop roles by CrowbarOS contributors · Include LICENSE-Enkia.txt and LICENSE-CrowbarOS.txt",
+  "credits": "1.1.2 · Include LICENSE-Enkia.txt and LICENSE-CrowbarOS.txt",
   "default_variant": "night",
   "variants": {
     "night": {
