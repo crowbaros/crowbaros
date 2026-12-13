@@ -98,7 +98,7 @@ impl AppearanceRevision {
         &self,
         lock: &mut AppearanceLock,
         current: &Self,
-        edits: Option<&crowbar_theme::store::Personalization>,
+        edits: Option<&crowbar_theme::store::PersonalizationDraft>,
     ) -> Result<(), AppearanceError> {
         let Some(draft) = edits else { return Ok(()) };
         lock.stage_personalization(self.choice(), draft).map_err(|error| {

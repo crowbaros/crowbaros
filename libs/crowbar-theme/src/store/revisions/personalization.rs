@@ -28,7 +28,35 @@ pub struct Personalization {
     accents: BTreeMap<String, Accent>,
 }
 
+/// A draft follows other writers on untouched fields and keeps the reviewed values of edited fields.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PersonalizationDraft {
+    reviewed: Personalization,
+    pub values: Personalization,
+}
+
+impl PersonalizationDraft {
+    pub fn changed(&self) -> bool {
+        self.reviewed != self.values
+    }
+
+    pub fn follow(&mut self, latest: &Personalization) {
+        let edits = AccentChanges::between(&self.reviewed, &self.values);
+        let mut updates = AccentChanges::between(&self.reviewed, latest);
+        updates.exclude_overlaps(&edits);
+        updates.apply(&mut self.reviewed);
+        updates.apply(&mut self.values);
+    }
+}
+
 impl Personalization {
+    pub fn draft(&self) -> PersonalizationDraft {
+        PersonalizationDraft {
+            reviewed: self.clone(),
+            values: self.clone(),
+        }
+    }
+
     pub(super) fn is_empty(&self) -> bool {
         self.locked_accent.is_none() && self.accents.is_empty()
     }
@@ -152,10 +180,10 @@ impl AccentChanges {
 
 impl AppearanceLock {
     /// Merge the reviewed adjustments into the next publication under the writer lock.
-    pub fn stage_personalization(&mut self, base: &SavedAppearance, draft: &Personalization) -> io::Result<()> {
+    pub fn stage_personalization(&mut self, base: &SavedAppearance, draft: &PersonalizationDraft) -> io::Result<()> {
         self.staged = None;
-        let mut edits = AccentChanges::between(base.personalization(), draft);
-        let concurrent = AccentChanges::between(base.personalization(), self.current.personalization());
+        let mut edits = AccentChanges::between(&draft.reviewed, &draft.values);
+        let concurrent = AccentChanges::between(&draft.reviewed, self.current.personalization());
         if base.last_reset() != self.current.last_reset() || edits.exclude_overlaps(&concurrent) {
             return Err(io::Error::new(
                 io::ErrorKind::WouldBlock,

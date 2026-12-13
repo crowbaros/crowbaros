@@ -14,22 +14,15 @@ impl AppearanceState {
         let Some(latest) = self.latest_revision() else {
             return Accents::default();
         };
-        let for_theme = |settings: &Personalization| match theme {
+        let settings = self
+            .selection
+            .personalization
+            .as_ref()
+            .map_or_else(|| latest.choice().personalization(), |draft| &draft.values);
+        match theme {
             Some(design) => settings.accents(design),
             None => settings.saved_accents(latest.choice()),
-        };
-        let mut current = for_theme(latest.choice().personalization());
-        if let (Some(base), Some(draft)) = (&self.revision, &self.selection.personalization) {
-            let original = for_theme(base.choice().personalization());
-            let edited = for_theme(draft);
-            if edited.adjustment != original.adjustment {
-                current.adjustment = edited.adjustment;
-            }
-            if edited.locked != original.locked {
-                current.locked = edited.locked;
-            }
         }
-        current
     }
 
     fn accent(&self) -> Option<Resolved<Accent>> {
@@ -42,15 +35,13 @@ impl AppearanceState {
     }
 
     fn change_accents(&mut self, edit: impl FnOnce(&mut Personalization)) {
-        let Some(base) = &self.revision else { return };
-        let original = base.choice().personalization();
-        let mut draft = self
-            .selection
-            .personalization
-            .take()
-            .unwrap_or_else(|| original.clone());
-        edit(&mut draft);
-        self.selection.personalization = (draft != *original).then_some(draft);
+        let draft = self.selection.personalization.take();
+        let Some(latest) = self.latest_revision() else { return };
+        let settings = latest.choice().personalization();
+        let mut draft = draft.unwrap_or_else(|| settings.draft());
+        edit(&mut draft.values);
+        draft.follow(settings);
+        self.selection.personalization = draft.changed().then_some(draft);
     }
 
     pub(super) fn set_theme_accent(&mut self, value: Option<Accent>) {

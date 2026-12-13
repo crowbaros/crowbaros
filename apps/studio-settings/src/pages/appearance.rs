@@ -520,6 +520,9 @@ impl AppearanceState {
         }
         self.load_error = false;
         if keep_draft {
+            if let Some(draft) = &mut self.selection.personalization {
+                draft.follow(latest.choice().personalization());
+            }
             self.external = Some(latest);
         } else {
             self.adopt(latest);
@@ -1775,6 +1778,34 @@ mod tests {
         reload(&mut state);
         assert_eq!(state.live_theme.name, "Harbor");
         assert_eq!(state.selected_picture(), Some("harbor-east.png"));
+        assert!(!state.displayed().reduced_motion);
+    }
+
+    #[test]
+    fn inheriting_a_new_external_accent_keeps_the_open_motion_draft() {
+        let fx = TempAppearance::new("inherit-during-motion");
+        let mut state = AppearanceState::load(fx.paths.clone());
+        assert!(state.toggle_reduced_motion());
+        let other = appearance::set(
+            &fx.paths,
+            &AppearanceSetArgs {
+                accent: Some(appearance::AccentEdit::Set("#ff8c42".parse().unwrap())),
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        let (revision, active) = appearance::load_for_edit(&fx.paths).unwrap();
+        state.apply_external_snapshot(Ok(revision), active);
+        assert_eq!(state.active_palette().accent, 0xff8c42);
+        state.set_theme_accent(None);
+        state.mark_changed();
+        assert_eq!(state.active_palette().accent, 0x49d7e8);
+        let save = state.begin_save().unwrap();
+        assert_eq!(state.finish_save(save.run()), SaveOutcome::Refresh);
+        reload(&mut state);
+        let saved = appearance::get(&fx.paths).unwrap();
+        assert_eq!(saved.revision, other.revision + 1);
+        assert!(saved.theme_accent.is_none());
         assert!(!state.displayed().reduced_motion);
     }
 

@@ -7,7 +7,7 @@ pub use crowbar_theme::preferences::{AppearancePreferences, Theme, Wallpaper};
 use crowbar_theme::{
     ThemeStore,
     personalization::{Accent, Resolved},
-    store::{Personalization, SavedAppearance},
+    store::{PersonalizationDraft, SavedAppearance},
     wallpaper::Origin,
 };
 use serde::{Deserialize, Serialize};
@@ -358,7 +358,7 @@ impl From<&ThemeStore> for AppearancePaths {
 /// starting revision but differ from a more recent change.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct AppearanceEdits {
-    pub personalization: Option<Personalization>,
+    pub personalization: Option<PersonalizationDraft>,
     pub theme: bool,
     pub wallpaper: bool,
     pub studio: bool,

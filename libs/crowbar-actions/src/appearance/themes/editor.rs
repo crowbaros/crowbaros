@@ -95,7 +95,7 @@ pub fn preview_wallpaper(
 #[derive(Clone, Copy)]
 pub struct CatalogEdit<'a> {
     pub theme: &'a Theme,
-    pub personalization: Option<&'a crowbar_theme::store::Personalization>,
+    pub personalization: Option<&'a crowbar_theme::store::PersonalizationDraft>,
     pub expected_revision: Option<u64>,
     pub background: Option<&'a str>,
     pub digest: Option<[u8; 32]>,

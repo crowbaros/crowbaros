@@ -144,8 +144,8 @@ fn edits_follow_the_selected_theme_across_restarts_and_locks_survive_a_local_res
     assert_eq!(start.accent().source, Source::Author);
     assert!(!store.config_dir().exists());
 
-    let mut draft = start.personalization().clone();
-    draft.set_accent(&dark, Some(orange));
+    let mut draft = start.personalization().draft();
+    draft.values.set_accent(&dark, Some(orange));
     let mut writer = store.lock_appearance().unwrap();
     writer.stage_personalization(&start, &draft).unwrap();
     writer.commit(&start.preferences(), None, WallpaperEdit::Keep).unwrap();
@@ -164,9 +164,9 @@ fn edits_follow_the_selected_theme_across_restarts_and_locks_survive_a_local_res
     let saved = open().display_appearance().unwrap();
     assert_eq!(saved.accent().source, Source::Author);
     assert_eq!(saved.effective_colors(), light.colors);
-    let mut draft = saved.personalization().clone();
-    draft.set_accent(&light, Some(blue));
-    draft.locked_accent = Some(orange);
+    let mut draft = saved.personalization().draft();
+    draft.values.set_accent(&light, Some(blue));
+    draft.values.locked_accent = Some(orange);
     let mut writer = store.lock_appearance().unwrap();
     writer.stage_personalization(&saved, &draft).unwrap();
     writer.commit(&saved.preferences(), None, WallpaperEdit::Keep).unwrap();
@@ -176,15 +176,16 @@ fn edits_follow_the_selected_theme_across_restarts_and_locks_survive_a_local_res
     assert_eq!(saved.revision(), 4);
     assert_eq!(saved.accents().adjustment, Some(orange));
     assert_eq!(saved.accent().choice_source, Source::Locked);
-    let mut draft = saved.personalization().clone();
-    draft.set_accent(&dark, None);
+    let mut draft = saved.personalization().draft();
+    draft.values.set_accent(&dark, None);
     let mut writer = store.lock_appearance().unwrap();
     writer.stage_personalization(&saved, &draft).unwrap();
     writer.commit(&saved.preferences(), None, WallpaperEdit::Keep).unwrap();
     assert_eq!(writer.current().accents().adjustment, None);
     assert_eq!(writer.current().accent().choice_source, Source::Locked);
     let saved = writer.current().clone();
-    draft.locked_accent = None;
+    let mut draft = saved.personalization().draft();
+    draft.values.locked_accent = None;
     writer.stage_personalization(&saved, &draft).unwrap();
     writer.commit(&saved.preferences(), None, WallpaperEdit::Keep).unwrap();
     assert_eq!(writer.current().effective_colors(), dark.colors);
@@ -210,15 +211,15 @@ fn undo_merges_other_themes_and_a_new_lock_and_restore_can_be_reversed() {
     let blue = "#2255aa".parse().unwrap();
     let mut writer = store.lock_appearance().unwrap();
     let start = writer.current().clone();
-    let mut draft = start.personalization().clone();
-    draft.set_accent(&dark, Some(orange));
+    let mut draft = start.personalization().draft();
+    draft.values.set_accent(&dark, Some(orange));
     writer.stage_personalization(&start, &draft).unwrap();
     writer.commit(&start.preferences(), None, WallpaperEdit::Keep).unwrap();
     let first = writer.current().clone();
     assert_eq!(store.appearance_history().unwrap()[0].fields, [AppearanceField::Accent]);
-    let mut concurrent = start.personalization().clone();
-    concurrent.set_accent(&light, Some(blue));
-    concurrent.locked_accent = Some(blue);
+    let mut concurrent = start.personalization().draft();
+    concurrent.values.set_accent(&light, Some(blue));
+    concurrent.values.locked_accent = Some(blue);
     writer.stage_personalization(&start, &concurrent).unwrap();
     writer.commit(&start.preferences(), None, WallpaperEdit::Keep).unwrap();
     assert_eq!(writer.current().accents().adjustment, Some(orange));
@@ -231,7 +232,7 @@ fn undo_merges_other_themes_and_a_new_lock_and_restore_can_be_reversed() {
     let plan = writer.prepare_undo(first.revision()).unwrap();
     assert!(plan.conflicts().is_empty());
     writer.apply_history(plan).unwrap();
-    assert_eq!(writer.current().personalization(), &concurrent);
+    assert_eq!(writer.current().personalization(), &concurrent.values);
     let before_restore = writer.current().clone();
     let restore = writer.prepare_restore(first.revision()).unwrap();
     writer.apply_history(restore).unwrap();
@@ -243,8 +244,8 @@ fn undo_merges_other_themes_and_a_new_lock_and_restore_can_be_reversed() {
     let undo = writer.prepare_undo(writer.current().revision()).unwrap();
     writer.apply_history(undo).unwrap();
     assert_eq!(writer.current().personalization(), before_restore.personalization());
-    let mut stale = second.personalization().clone();
-    stale.set_accent(&dark, Some(blue));
+    let mut stale = second.personalization().draft();
+    stale.values.set_accent(&dark, Some(blue));
     assert_eq!(
         writer.stage_personalization(&second, &stale).unwrap_err().kind(),
         std::io::ErrorKind::WouldBlock
@@ -266,8 +267,10 @@ fn overlapping_accent_edits_require_the_reviewed_revision_even_when_they_are_hid
     writer.commit(&neutral, None, WallpaperEdit::Keep).unwrap();
     for requested in ["#ff8c42", "#3355bb"] {
         let base = writer.current().clone();
-        let mut draft = base.personalization().clone();
-        draft.set_accent(&builtin::nullkeel_dark(), Some(requested.parse().unwrap()));
+        let mut draft = base.personalization().draft();
+        draft
+            .values
+            .set_accent(&builtin::nullkeel_dark(), Some(requested.parse().unwrap()));
         writer.stage_personalization(&base, &draft).unwrap();
         writer.commit(&neutral, None, WallpaperEdit::Keep).unwrap();
         assert_eq!(writer.current().accent().source, Source::Studio);

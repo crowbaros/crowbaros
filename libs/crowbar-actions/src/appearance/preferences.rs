@@ -7,7 +7,7 @@ use super::types::{
     AppearanceSetArgs, Motion, NoAnimations,
 };
 use crate::error::ActionError;
-use crowbar_theme::store::{AppearanceLock, Personalization, SavedAppearance, WallpaperEdit};
+use crowbar_theme::store::{AppearanceLock, PersonalizationDraft, SavedAppearance, WallpaperEdit};
 
 /// Apply a partial appearance update (`appearance set`) using CrowbarOS's
 /// default [`NoAnimations`] motion adapter.
@@ -43,7 +43,7 @@ pub fn set_with_motion(
 }
 
 impl AppearanceSetArgs {
-    fn adjustments(&self, base: &SavedAppearance) -> Option<Personalization> {
+    fn adjustments(&self, base: &SavedAppearance) -> Option<PersonalizationDraft> {
         if self.accent.is_none() && self.lock_accent.is_none() {
             return None;
         }
@@ -51,7 +51,8 @@ impl AppearanceSetArgs {
             .theme
             .or_else(|| self.wallpaper.map(|_| base.preferences().theme))
             .map(super::Theme::builtin);
-        let mut next = base.personalization().clone();
+        let mut draft = base.personalization().draft();
+        let next = &mut draft.values;
         if let Some(edit) = self.accent {
             let value = match edit {
                 AccentEdit::Set(color) => Some(color),
@@ -75,7 +76,7 @@ impl AppearanceSetArgs {
                 next.locked_accent = Some(local.choice);
             }
         }
-        Some(next)
+        Some(draft)
     }
 }
 
@@ -121,7 +122,7 @@ fn save_changes(
     paths: &AppearancePaths,
     expected: &AppearanceRevision,
     mut changes: AppearanceSetArgs,
-    personalization: Option<&Personalization>,
+    personalization: Option<&PersonalizationDraft>,
     motion: &(impl Motion + ?Sized),
 ) -> Result<SaveResult, AppearanceError> {
     if let Some(preset) = changes.theme
