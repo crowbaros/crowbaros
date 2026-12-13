@@ -1,0 +1,349 @@
+// SPDX-License-Identifier: MIT
+
+use super::{
+    AppearanceLock, Artwork, CatalogBackground, Design, Head, SavedAppearance, ThemeStore, Wallpaper, committed,
+    retention, wallpaper,
+};
+use serde::{Deserialize, Serialize};
+use std::io;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum AppearanceField {
+    Theme,
+    Wallpaper,
+    Studio,
+    ReducedMotion,
+}
+
+impl AppearanceField {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Theme => "theme",
+            Self::Wallpaper => "wallpaper",
+            Self::Studio => "Studio Mode",
+            Self::ReducedMotion => "reduced motion",
+        }
+    }
+}
+
+/// Which operation committed this change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum ChangeSource {
+    Appearance,
+    Theme,
+    Wallpaper,
+    Restore,
+    Undo,
+}
+
+/// Local choices without source paths or picture data.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryValues {
+    pub theme_id: String,
+    pub personal_theme: bool,
+    pub background: Option<String>,
+    pub background_revision: Option<String>,
+    pub wallpaper: Wallpaper,
+    pub picture: Option<wallpaper::Info>,
+    pub studio: bool,
+    pub reduced_motion: bool,
+}
+
+impl From<&SavedAppearance> for HistoryValues {
+    fn from(saved: &SavedAppearance) -> Self {
+        Self {
+            theme_id: saved.design.theme_id.clone(),
+            personal_theme: saved.design.personal_theme,
+            background: saved.background.filename.clone(),
+            background_revision: saved.background.revision.clone(),
+            wallpaper: saved.artwork.wallpaper,
+            picture: saved.wallpaper_info().cloned(),
+            studio: saved.studio,
+            reduced_motion: saved.reduced_motion,
+        }
+    }
+}
+
+/// A committed change that the person can restore or undo.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HistoryEntry {
+    pub revision: u64,
+    pub pinned: bool,
+    pub unix_seconds: u64,
+    pub source: ChangeSource,
+    pub fields: Vec<AppearanceField>,
+    pub before: HistoryValues,
+    pub after: HistoryValues,
+}
+
+/// A proposed history change tied to its starting revision and retained record.
+#[derive(Debug)]
+pub struct HistoryPlan {
+    base: String,
+    revision: u64,
+    record: String,
+    source: ChangeSource,
+    next: SavedAppearance,
+    fields: Vec<AppearanceField>,
+    conflicts: Vec<AppearanceField>,
+}
+
+impl HistoryPlan {
+    pub fn fields(&self) -> &[AppearanceField] {
+        &self.fields
+    }
+
+    pub fn conflicts(&self) -> &[AppearanceField] {
+        &self.conflicts
+    }
+
+    pub fn reduced_motion(&self) -> bool {
+        self.next.reduced_motion
+    }
+}
+
+fn stale() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::WouldBlock,
+        "The appearance changed. Review the latest revision.",
+    )
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub(super) struct Before {
+    design: Option<Design>,
+    background: Option<CatalogBackground>,
+    pub(super) artwork: Option<Artwork>,
+    studio: Option<bool>,
+    reduced_motion: Option<bool>,
+}
+
+impl Before {
+    pub(super) fn validate(&self) -> io::Result<()> {
+        if let Some(design) = &self.design {
+            design.validate()?;
+        }
+        if let Some(background) = &self.background {
+            background.validate()?;
+        }
+        if let Some(artwork) = &self.artwork {
+            artwork.validate()?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn between(old: &SavedAppearance, new: &SavedAppearance) -> Self {
+        let theme = old.design != new.design;
+        let background = old.background != new.background;
+        let wallpaper = old.artwork != new.artwork || (!theme && background);
+        Self {
+            design: theme.then(|| old.design.clone()),
+            background: (theme || background).then(|| old.background.clone()),
+            artwork: wallpaper.then(|| old.artwork.clone()),
+            studio: (old.studio != new.studio).then_some(old.studio),
+            reduced_motion: (old.reduced_motion != new.reduced_motion).then_some(old.reduced_motion),
+        }
+    }
+
+    fn fields(&self) -> Vec<AppearanceField> {
+        [
+            self.design.as_ref().map(|_| AppearanceField::Theme),
+            self.artwork.as_ref().map(|_| AppearanceField::Wallpaper),
+            self.studio.map(|_| AppearanceField::Studio),
+            self.reduced_motion.map(|_| AppearanceField::ReducedMotion),
+        ]
+        .into_iter()
+        .flatten()
+        .collect()
+    }
+
+    fn apply(&self, choice: &mut SavedAppearance) {
+        if let Some(design) = &self.design {
+            choice.design.clone_from(design);
+        }
+        if let Some(background) = &self.background {
+            choice.background.clone_from(background);
+        }
+        if let Some(artwork) = &self.artwork {
+            choice.artwork.clone_from(artwork);
+        }
+        if let Some(studio) = self.studio {
+            choice.studio = studio;
+        }
+        if let Some(reduced_motion) = self.reduced_motion {
+            choice.reduced_motion = reduced_motion;
+        }
+    }
+
+    fn exclude_overlaps(&mut self, saved: &SavedAppearance, current: &SavedAppearance) -> Vec<AppearanceField> {
+        let mut conflicts = Vec::new();
+        let theme = self.design.is_some();
+        let changed_background = self.background.is_some() && saved.background != current.background;
+        if saved.design != current.design && theme {
+            self.design = None;
+            self.background = None;
+            conflicts.push(AppearanceField::Theme);
+        }
+        if self.artwork.is_some() && (saved.artwork != current.artwork || changed_background) {
+            self.artwork = None;
+            if !theme {
+                self.background = None;
+            }
+            conflicts.push(AppearanceField::Wallpaper);
+        }
+        if saved.studio != current.studio && self.studio.take().is_some() {
+            conflicts.push(AppearanceField::Studio);
+        }
+        if saved.reduced_motion != current.reduced_motion && self.reduced_motion.take().is_some() {
+            conflicts.push(AppearanceField::ReducedMotion);
+        }
+        conflicts
+    }
+}
+
+impl SavedAppearance {
+    fn summary(&self, pinned: bool) -> HistoryEntry {
+        let mut prior = self.clone();
+        self.before.apply(&mut prior);
+        HistoryEntry {
+            revision: self.revision,
+            pinned,
+            unix_seconds: self.unix_seconds,
+            source: self.source,
+            fields: self.before.fields(),
+            before: HistoryValues::from(&prior),
+            after: HistoryValues::from(self),
+        }
+    }
+}
+
+impl ThemeStore {
+    /// List committed changes from newest to oldest without taking the writer lock.
+    pub fn appearance_history(&self) -> io::Result<Vec<HistoryEntry>> {
+        let dir = self.appearance_directory();
+        for _ in 0..8 {
+            let Some((head, _)) = committed(&dir)? else {
+                return Ok(Vec::new());
+            };
+            match retention::retained(&dir, &head) {
+                Ok(entries) => {
+                    return Ok(entries
+                        .into_iter()
+                        .map(|(_, saved)| saved.summary(head.pins.contains_key(&saved.revision)))
+                        .collect());
+                }
+                Err(error) if committed(&dir)?.is_some_and(|(latest, _)| latest == head) => return Err(error),
+                Err(_) => (),
+            }
+        }
+        Err(stale())
+    }
+}
+
+impl AppearanceLock {
+    fn retained_change(&self, revision: u64) -> io::Result<(Head, String, SavedAppearance)> {
+        let missing = || io::Error::new(io::ErrorKind::NotFound, "That appearance revision is not retained.");
+        let head = self.verify_current()?.ok_or_else(missing)?;
+        let (record, saved) = retention::retained(&self.store.appearance_directory(), &head)?
+            .into_iter()
+            .find(|(_, saved)| saved.revision == revision)
+            .ok_or_else(missing)?;
+        Ok((head, record, saved))
+    }
+
+    /// Keep a committed change past the most recent thirty, or release that pin.
+    pub fn set_pinned(&mut self, revision: u64, pinned: bool) -> io::Result<()> {
+        let (head, record, _) = self.retained_change(revision)?;
+        if head.pins.contains_key(&revision) == pinned {
+            return Ok(());
+        }
+        let mut updated = head.clone();
+        if pinned {
+            if updated.pins.len() >= retention::MAX_PINS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "Unpin a saved appearance before pinning another.",
+                ));
+            }
+            updated.pins.insert(revision, record);
+        } else {
+            updated.pins.remove(&revision);
+        }
+        if self.verify_current()?.as_ref() != Some(&head) {
+            return Err(super::invalid("The appearance changed before the pin could be saved."));
+        }
+        let dir = self.store.appearance_directory();
+        updated.publish(&dir)?;
+        if !pinned {
+            let _ = retention::prune(&dir, &updated);
+        }
+        Ok(())
+    }
+
+    /// Prepare the exact saved design and artwork, independent of the current catalog.
+    pub fn prepare_restore(&self, revision: u64) -> io::Result<HistoryPlan> {
+        let (head, record, next) = self.retained_change(revision)?;
+        next.wallpaper_bytes(&self.store)?;
+        Ok(HistoryPlan {
+            base: head.record,
+            revision,
+            record,
+            source: ChangeSource::Restore,
+            fields: Before::between(&self.current, &next).fields(),
+            conflicts: Vec::new(),
+            next,
+        })
+    }
+
+    /// Reverse the fields changed by a retained edit while preserving later unrelated choices.
+    pub fn prepare_undo(&self, revision: u64) -> io::Result<HistoryPlan> {
+        self.undo(revision, None)
+    }
+
+    /// Include overlapping fields only if the active revision is the one the person reviewed.
+    pub fn prepare_undo_including_conflicts(&self, revision: u64, expected_revision: u64) -> io::Result<HistoryPlan> {
+        self.undo(revision, Some(expected_revision))
+    }
+
+    fn undo(&self, revision: u64, reviewed: Option<u64>) -> io::Result<HistoryPlan> {
+        let (head, record, saved) = self.retained_change(revision)?;
+        let mut next = self.current.clone();
+        let mut undo = saved.before.clone();
+        let conflicts = match reviewed {
+            Some(expected) if expected != head.revision => return Err(stale()),
+            Some(_) => Vec::new(),
+            None => undo.exclude_overlaps(&saved, &self.current),
+        };
+        if saved.before.design.is_none() && saved.design != self.current.design {
+            undo.background = None;
+        }
+        undo.apply(&mut next);
+        next.wallpaper_bytes(&self.store)?;
+        Ok(HistoryPlan {
+            base: head.record,
+            revision,
+            record,
+            source: ChangeSource::Undo,
+            fields: Before::between(&self.current, &next).fields(),
+            conflicts,
+            next,
+        })
+    }
+
+    /// Publish only the planned changes as one new revision. An empty plan leaves the store unchanged.
+    pub fn apply_history(&mut self, plan: HistoryPlan) -> io::Result<()> {
+        let (head, record, _) = self.retained_change(plan.revision)?;
+        if head.record != plan.base || record != plan.record {
+            return Err(stale());
+        }
+        if plan.fields.is_empty() {
+            return Ok(());
+        }
+        let mut next = plan.next;
+        next.generation = self.current.generation.saturating_add(1);
+        self.save(next, plan.source, None)
+    }
+}

@@ -60,7 +60,7 @@ impl AppearanceLock {
     /// Project only the current committed choice. A retry never publishes a revision.
     pub fn project_app_files(&self) -> AppFiles {
         let revision = self.current().revision();
-        if revision == 0 || self.verify_current().is_err() {
+        if !self.is_committed() {
             let status = if revision == 0 {
                 FileStatus::Unchanged
             } else {

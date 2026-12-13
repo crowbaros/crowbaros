@@ -84,8 +84,8 @@ symbolic links.
 
 | File in `appearance/` | Purpose |
 | --- | --- |
-| `active.json` | Schema version, revision number and SHA-256 of the committed record |
-| `revision-<sha256>.json` | Immutable selection, previous record ID, theme ID, name, tone, personal or installed origin, unmasked palette, selected background, wallpaper choice and pixel metadata, Studio Mode and reduced motion |
+| `active.json` | Store schema version 2, revision number, SHA-256 of the committed record and a map of pinned revisions to their record digests |
+| `revision-<sha256>.json` | Immutable selection, previous record ID, time, operation, prior values for changed fields, theme ID, name, tone, personal or installed origin, unmasked palette, selected background, wallpaper choice and pixel metadata, Studio Mode and reduced motion |
 | `wallpaper-<sha256>.rgba` | Immutable header and pixels for a personal or bundled image |
 
 The [actions](../crowbar-actions/README.md#concurrent-edits) take
@@ -104,12 +104,37 @@ and its `personal_theme` flag before using an installed path. A personal
 copy can share an ID with an installed theme. Applying the built-in
 explicitly still selects its embedded palette.
 
-After publication the writer keeps the latest 30 revisions, including
-the active one, and all distinct pictures they reference. Each picture
-can hold up to 16 MiB of pixels. [Cleanup](src/store/revisions/retention.rs)
-skips unknown files, links and objects with a mismatched digest. If it
-cannot verify the retained chain, it leaves the files in place. A later
-save retries cleanup.
+### Local history
+
+[`ThemeStore::appearance_history`](src/store/revisions/history.rs) follows
+the active record back through the latest 30 committed appearances and
+includes older pins, newest first. It reports the revision, time in Unix
+seconds, operation, pin state, affected fields and choices before and after.
+The operation identifies an appearance edit, theme selection, wallpaper
+edit, restore or Undo. History stays in the person's account. It contains
+no source image paths, window contents or screenshots. Unpublished objects,
+drafts and previews never appear in this list.
+
+`AppearanceLock::set_pinned` updates the active reference atomically
+without committing a new choice. Up to 2,048 pins fit within the 256 KiB
+reference limit even with the longest revision numbers. Removing an older
+pin releases the record and any pictures used only by that change.
+Each record keeps prior values for its changed fields so even the oldest
+entry can be undone. Pictures before and after the edit share the same
+digest store. Each distinct picture can hold up to 16 MiB of pixels.
+[Cleanup](src/store/revisions/retention.rs) skips unknown files, links and
+objects with a mismatched digest. If it cannot verify the retained chain,
+it leaves the files in place. A later save retries cleanup.
+
+`prepare_restore` selects the recorded design and pixels even if the
+catalog has changed. `prepare_undo` reverses only fields that still match
+the named change and reports overlaps separately. To include those fields,
+`prepare_undo_including_conflicts` requires the active revision the person
+reviewed. A later picture keeps its own origin when the design changes.
+`apply_history` verifies the plan and commits one new revision under the
+writer lock. An empty plan leaves the revision unchanged. The
+[history tests](tests/history.rs) cover both paths across restart and
+eviction.
 
 ## Change notifications
 
@@ -135,10 +160,12 @@ the same.
 ## Recovery
 
 A missing reference in an existing store, an unsupported schema, a
-damaged record or a missing referenced picture blocks edits. A display
+damaged active record or a missing active picture blocks edits. A display
 that cannot read the active revision can fall back to embedded Nullkeel
 Dark. A strict query such as `crowbar appearance get` reports an error.
-A failed pixel digest check prevents transfer or replacement.
+A failed pixel digest check prevents transfer or replacement. A missing
+or damaged historical picture blocks restoring that picture. The person
+can still list changes, remove a pin and make unrelated edits.
 
 For a damaged store, stop desktop clients and writers. Keep a private
 copy of the entire configuration directory. Restore a complete known-good

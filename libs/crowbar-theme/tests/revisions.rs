@@ -308,13 +308,14 @@ fn unpublished_objects_are_invisible_and_reusable_only_when_their_bytes_match() 
     let reopened = store(&root);
     assert_eq!(reopened.saved_appearance().unwrap().as_ref(), Some(&before));
     assert!(reopened.wallpaper_info().unwrap().is_none());
-    fs::write(&path, b"partial").unwrap();
+    fs::write(&image, b"partial").unwrap();
     assert!(edit(&reopened).is_err());
-    assert_eq!(fs::read(&path).unwrap(), b"partial");
+    assert_eq!(fs::read(&image).unwrap(), b"partial");
     assert_eq!(fs::read(&head).unwrap(), previous);
-    fs::write(&path, &record).unwrap();
+    fs::write(&image, &pixels).unwrap();
     edit(&reopened).unwrap();
-    assert_eq!(fs::read(&head).unwrap(), published);
+    assert_eq!(reopened.display_appearance().unwrap().revision(), 2);
+    assert_eq!(reopened.appearance_history().unwrap().len(), 2);
     assert_eq!(image.metadata().unwrap().ino(), inode);
     assert_eq!(fs::read(image).unwrap(), pixels);
     for entry in fs::read_dir(reopened.appearance_directory()).unwrap() {
@@ -430,7 +431,7 @@ fn readers_can_finish_an_older_revision_while_writers_switch_the_palette_and_pix
 }
 
 #[test]
-fn repeated_picture_changes_keep_only_thirty_revisions_and_their_distinct_pixels() {
+fn thirty_revisions_keep_their_distinct_pixels_and_the_picture_needed_to_undo_the_oldest_change() {
     use sha2::{Digest, Sha256};
 
     let root = tempfile::tempdir().unwrap();
@@ -473,7 +474,7 @@ fn repeated_picture_changes_keep_only_thirty_revisions_and_their_distinct_pixels
             .count()
     };
     assert_eq!(count("revision-"), 30);
-    assert_eq!(count("wallpaper-"), 29);
+    assert_eq!(count("wallpaper-"), 30);
     assert!(!lost.exists());
     assert_eq!(fs::read(&other).unwrap(), b"unrelated");
     assert!(link.is_symlink());

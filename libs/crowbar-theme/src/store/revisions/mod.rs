@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 mod files;
+mod history;
 mod retention;
 
 use super::{MAX_JSON_BYTES, ThemeStore};
@@ -10,26 +11,31 @@ use crate::{
     validate_filename, validate_slug, wallpaper,
 };
 use files::invalid;
+use history::Before;
+pub use history::{AppearanceField, ChangeSource, HistoryEntry, HistoryPlan, HistoryValues};
 use rustix::fs::{CWD, RenameFlags, renameat_with};
 use serde::{Deserialize, Serialize};
 use std::{
+    collections::BTreeMap,
     fs,
     io::{self, Read},
     os::unix::fs::PermissionsExt,
     path::{Path, PathBuf},
+    time::SystemTime,
 };
 
-const VERSION: u32 = 1;
+const VERSION: u32 = 2;
 pub const APPEARANCE_DIRECTORY: &str = "appearance";
 pub const ACTIVE_FILE_NAME: &str = "active.json";
 pub const APPEARANCE_LOCK: &str = "appearance.lock";
 
-#[derive(Serialize, Deserialize)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct Head {
     schema_version: u32,
     revision: u64,
     record: String,
+    pins: BTreeMap<u64, String>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,36 +52,80 @@ pub struct SavedAppearance {
     schema_version: u32,
     revision: u64,
     previous: Option<String>,
+    unix_seconds: u64,
+    source: ChangeSource,
+    before: Before,
+    generation: u64,
+    design: Design,
+    background: CatalogBackground,
+    artwork: Artwork,
+    studio: bool,
+    reduced_motion: bool,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Design {
     theme_id: String,
     personal_theme: bool,
     theme_name: String,
     appearance: Appearance,
     colors: ThemeColors,
-    generation: u64,
-    background: Option<String>,
-    background_revision: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct CatalogBackground {
+    filename: Option<String>,
+    revision: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Artwork {
     wallpaper: Wallpaper,
     picture: Option<Picture>,
-    studio: bool,
-    reduced_motion: bool,
 }
 
 fn valid_id(id: &str) -> bool {
     id.len() == 64 && id.bytes().all(|b| b.is_ascii_digit() || (b'a'..=b'f').contains(&b))
 }
 
-fn validate_selection(id: &str, name: &str, background: Option<&str>, revision: Option<&str>) -> io::Result<()> {
-    validate_slug(id).map_err(invalid)?;
-    if name.trim().is_empty() || name.len() > 128 {
-        return Err(invalid("The saved theme has an invalid name."));
+impl Design {
+    fn validate(&self) -> io::Result<()> {
+        if validate_slug(&self.theme_id).is_err() || self.theme_name.trim().is_empty() || self.theme_name.len() > 128 {
+            return Err(invalid("The saved theme has an invalid ID or name."));
+        }
+        Ok(())
     }
-    if let Some(bg) = background {
-        validate_filename(bg).map_err(invalid)?;
+}
+
+impl CatalogBackground {
+    fn validate(&self) -> io::Result<()> {
+        if self
+            .filename
+            .as_deref()
+            .is_some_and(|name| validate_filename(name).is_err())
+            || self
+                .revision
+                .as_deref()
+                .is_some_and(|r| !wallpaper::valid_revision(r) || self.filename.is_none())
+        {
+            return Err(invalid("The saved background name or revision is invalid."));
+        }
+        Ok(())
     }
-    if revision.is_some_and(|r| !wallpaper::valid_revision(r) || background.is_none()) {
-        return Err(invalid("The saved background revision is invalid."));
+}
+
+impl Artwork {
+    fn validate(&self) -> io::Result<()> {
+        if let Some(picture) = &self.picture
+            && (!valid_id(&picture.id) || !wallpaper::valid_revision(&picture.info.revision))
+        {
+            return Err(invalid("Invalid saved wallpaper ID or revision."));
+        }
+        Ok(())
     }
-    Ok(())
 }
 
 impl Default for SavedAppearance {
@@ -90,16 +140,25 @@ impl SavedAppearance {
             schema_version: VERSION,
             revision: 0,
             previous: None,
-            theme_id: active.theme_id,
-            personal_theme,
-            theme_name: active.theme_name,
-            appearance: active.appearance,
-            colors: active.colors,
+            unix_seconds: 0,
+            source: ChangeSource::Appearance,
+            before: Before::default(),
             generation: active.generation,
-            background: active.background,
-            background_revision: active.background_revision,
-            wallpaper: prefs.wallpaper,
-            picture: None,
+            design: Design {
+                theme_id: active.theme_id,
+                personal_theme,
+                theme_name: active.theme_name,
+                appearance: active.appearance,
+                colors: active.colors,
+            },
+            background: CatalogBackground {
+                filename: active.background,
+                revision: active.background_revision,
+            },
+            artwork: Artwork {
+                wallpaper: prefs.wallpaper,
+                picture: None,
+            },
             studio: prefs.studio,
             reduced_motion: prefs.reduced_motion,
         }
@@ -113,62 +172,62 @@ impl SavedAppearance {
     pub fn preferences(&self) -> AppearancePreferences {
         AppearancePreferences {
             schema_version: SCHEMA_VERSION,
-            theme: self.appearance.into(),
-            wallpaper: self.wallpaper,
+            theme: self.design.appearance.into(),
+            wallpaper: self.artwork.wallpaper,
             studio: self.studio,
             reduced_motion: self.reduced_motion,
         }
     }
 
     pub fn active(&self, store: &ThemeStore) -> ActiveTheme {
-        let background_path = self.background.as_deref().and_then(|name| {
+        let background_path = self.background.filename.as_deref().and_then(|name| {
             let theme = self.selected_theme(store)?;
             store.resolve_background_path(&theme, Some(name))
         });
         ActiveTheme {
             schema_version: SCHEMA_VERSION,
-            theme_id: self.theme_id.clone(),
-            theme_name: self.theme_name.clone(),
-            appearance: self.appearance,
+            theme_id: self.design.theme_id.clone(),
+            theme_name: self.design.theme_name.clone(),
+            appearance: self.design.appearance,
             studio: self.studio,
-            background: self.background.clone(),
+            background: self.background.filename.clone(),
             background_path,
-            background_revision: self.background_revision.clone(),
+            background_revision: self.background.revision.clone(),
             colors: if self.studio {
                 ThemeColors::studio_neutral()
             } else {
-                self.colors.clone()
+                self.design.colors.clone()
             },
             generation: self.generation,
         }
     }
 
     pub fn theme_id(&self) -> &str {
-        &self.theme_id
+        &self.design.theme_id
     }
 
     /// Whether the person chose an entry from their own catalog.
     pub fn personal_theme(&self) -> bool {
-        self.personal_theme
+        self.design.personal_theme
     }
 
     /// Match the recorded design before attaching catalog artwork, even under Studio Mode.
     pub fn matches_theme(&self, theme: &crate::Theme) -> bool {
-        self.personal_theme != theme.builtin
-            && self.theme_id == theme.id
-            && self.theme_name == theme.name
-            && self.appearance == theme.appearance
-            && self.colors == theme.colors
+        self.design.personal_theme != theme.builtin
+            && self.design.theme_id == theme.id
+            && self.design.theme_name == theme.name
+            && self.design.appearance == theme.appearance
+            && self.design.colors == theme.colors
     }
 
     fn selected_theme(&self, store: &ThemeStore) -> Option<crate::Theme> {
         store
-            .get_theme(&self.theme_id)
+            .get_theme(&self.design.theme_id)
             .filter(|theme| self.matches_theme(theme))
     }
 
     pub fn background(&self) -> Option<&str> {
-        self.background.as_deref()
+        self.background.filename.as_deref()
     }
 
     /// The saved background if this is still the same design and it still lists that file.
@@ -178,24 +237,24 @@ impl SavedAppearance {
     }
 
     pub fn colors(&self) -> &ThemeColors {
-        &self.colors
+        &self.design.colors
     }
 
     pub fn wallpaper_info(&self) -> Option<&wallpaper::Info> {
-        self.picture.as_ref().map(|p| &p.info)
+        self.artwork.picture.as_ref().map(|p| &p.info)
     }
 
     pub(super) fn matches_bundled(&self, theme: &crate::Theme, file: Option<&str>, revision: &str) -> bool {
         self.matches_theme(theme)
-            && self.background.as_deref() == file
-            && self.background_revision.as_deref() == Some(revision)
+            && self.background.filename.as_deref() == file
+            && self.background.revision.as_deref() == Some(revision)
             && self
                 .wallpaper_info()
                 .is_some_and(|info| info.origin == wallpaper::Origin::Bundled && info.revision == revision)
     }
 
     pub fn identity(&self, store: &ThemeStore) -> AppearanceIdentity {
-        let shipped = if self.picture.is_none() {
+        let shipped = if self.artwork.picture.is_none() {
             self.selected_theme(store)
                 .map_or_else(Vec::new, |theme| store.shipped_backgrounds(&theme))
         } else {
@@ -207,13 +266,14 @@ impl SavedAppearance {
 
     /// Read and verify the exact header and pixels this revision references.
     pub fn wallpaper_bytes(&self, store: &ThemeStore) -> io::Result<Option<Vec<u8>>> {
-        self.picture
+        self.artwork
+            .picture
             .as_ref()
             .map(|picture| picture.bytes(&store.appearance_directory()))
             .transpose()
     }
 
-    fn validate(&self, dir: &Path) -> io::Result<()> {
+    fn validate(&self) -> io::Result<()> {
         if self.schema_version != VERSION
             || self.revision == 0
             || self.previous.is_some() != (self.revision > 1)
@@ -221,20 +281,14 @@ impl SavedAppearance {
         {
             return Err(invalid("Invalid or unsupported saved appearance revision."));
         }
-        validate_selection(
-            &self.theme_id,
-            &self.theme_name,
-            self.background.as_deref(),
-            self.background_revision.as_deref(),
-        )?;
-        if let Some(picture) = &self.picture {
-            picture.verify_header(dir)?;
-        }
-        Ok(())
+        self.design.validate()?;
+        self.background.validate()?;
+        self.artwork.validate()?;
+        self.before.validate()
     }
 
-    fn stage(&self, dir: &Path) -> io::Result<Head> {
-        self.validate(dir)?;
+    fn stage(&self, dir: &Path, pins: BTreeMap<u64, String>) -> io::Result<Head> {
+        self.validate()?;
         let bytes = serde_json::to_vec(self)?;
         let record = files::digest(&bytes);
         files::immutable(&dir.join(format!("revision-{record}.json")), &bytes)?;
@@ -242,6 +296,7 @@ impl SavedAppearance {
             schema_version: VERSION,
             revision: self.revision,
             record,
+            pins,
         };
         if head.load(dir)? != *self {
             return Err(invalid("The staged appearance could not be verified."));
@@ -290,18 +345,36 @@ impl Picture {
 
 impl Head {
     fn load(&self, dir: &Path) -> io::Result<SavedAppearance> {
-        if self.schema_version != VERSION || !valid_id(&self.record) {
+        if self.schema_version != VERSION
+            || self.pins.len() > retention::MAX_PINS
+            || self
+                .pins
+                .iter()
+                .any(|(&revision, record)| revision == 0 || revision > self.revision || !valid_id(record))
+        {
             return Err(invalid(
                 "Unsupported or invalid active appearance. Saved files left unchanged.",
             ));
         }
-        let path = dir.join(format!("revision-{}.json", self.record));
-        let data = files::checked(&path, &self.record, MAX_JSON_BYTES)?;
-        let saved: SavedAppearance = serde_json::from_slice(&data).map_err(|e| invalid(e.to_string()))?;
-        if saved.revision != self.revision {
+        let saved = Self::load_record(dir, self.revision, &self.record)?;
+        if let Some(picture) = &saved.artwork.picture {
+            picture.verify_header(dir)?;
+        }
+        Ok(saved)
+    }
+
+    fn load_record(dir: &Path, revision: u64, record: &str) -> io::Result<SavedAppearance> {
+        if !valid_id(record) {
+            return Err(invalid("Invalid appearance record ID."));
+        }
+        let path = dir.join(format!("revision-{record}.json"));
+        let data = files::checked(&path, record, MAX_JSON_BYTES)?;
+        let saved: SavedAppearance =
+            serde_json::from_slice(&data).map_err(|_| invalid("Invalid saved appearance record."))?;
+        if saved.revision != revision {
             return Err(invalid("The saved appearance does not match the active revision."));
         }
-        saved.validate(dir)?;
+        saved.validate()?;
         Ok(saved)
     }
 
@@ -323,7 +396,7 @@ fn committed(dir: &Path) -> io::Result<Option<(Head, SavedAppearance)>> {
     }
     let bytes = files::read(&dir.join(ACTIVE_FILE_NAME), MAX_JSON_BYTES)?
         .ok_or_else(|| invalid("The active appearance reference is missing."))?;
-    let head: Head = serde_json::from_slice(&bytes).map_err(|e| invalid(format!("Invalid active appearance: {e}")))?;
+    let head: Head = serde_json::from_slice(&bytes).map_err(|_| invalid("Invalid active appearance."))?;
     let saved = head.load(dir)?;
     Ok(Some((head, saved)))
 }
@@ -351,7 +424,7 @@ fn install(
         .permissions(fs::Permissions::from_mode(0o700))
         .tempdir_in(store.config_dir())?;
     let saved = prepare(staging.path())?;
-    saved.stage(staging.path())?.publish(staging.path())?;
+    saved.stage(staging.path(), BTreeMap::new())?.publish(staging.path())?;
     if read(staging.path())?.as_ref() != Some(&saved) {
         return Err(invalid("The staged appearance could not be verified."));
     }
@@ -382,10 +455,14 @@ impl AppearanceLock {
         &self.current
     }
 
-    pub(super) fn verify_current(&self) -> io::Result<Option<String>> {
+    pub(super) fn is_committed(&self) -> bool {
+        matches!(self.verify_current(), Ok(Some(_)))
+    }
+
+    fn verify_current(&self) -> io::Result<Option<Head>> {
         match committed(&self.store.appearance_directory())? {
             None if self.current.revision == 0 => Ok(None),
-            Some((head, saved)) if saved == self.current => Ok(Some(head.record)),
+            Some((head, saved)) if saved == self.current => Ok(Some(head)),
             _ => Err(invalid(
                 "The active appearance changed during this edit. Reload before saving.",
             )),
@@ -398,13 +475,14 @@ impl AppearanceLock {
         let keep = matches!(wallpaper, WallpaperEdit::Keep) && self.current.matches_theme(&builtin);
         let mut active = ActiveTheme::from_theme(builtin, false, Some(prefs.wallpaper.background_filename().into()));
         active.generation = self.current.generation.saturating_add(1);
-        if keep && self.current.background == active.background {
-            active.background_revision.clone_from(&self.current.background_revision);
+        if keep && self.current.background.filename == active.background {
+            active.background_revision.clone_from(&self.current.background.revision);
         }
         self.publish(
             prefs,
             Some(SavedAppearance::from_active(active, prefs, false)),
             wallpaper,
+            ChangeSource::Appearance,
         )
     }
 
@@ -428,7 +506,12 @@ impl AppearanceLock {
         } else {
             None
         };
-        self.publish(prefs, choice, wallpaper)
+        let source = match (&choice, &wallpaper) {
+            (Some(_), _) => ChangeSource::Theme,
+            (None, WallpaperEdit::Keep) => ChangeSource::Appearance,
+            (None, _) => ChangeSource::Wallpaper,
+        };
+        self.publish(prefs, choice, wallpaper, source)
     }
 
     fn publish(
@@ -436,12 +519,11 @@ impl AppearanceLock {
         prefs: &AppearancePreferences,
         selection: Option<SavedAppearance>,
         wallpaper: WallpaperEdit<'_>,
+        source: ChangeSource,
     ) -> io::Result<()> {
         if prefs.schema_version != SCHEMA_VERSION {
             return Err(invalid("Unsupported appearance selection version."));
         }
-        let previous = self.verify_current()?;
-        self.current.wallpaper_bytes(&self.store)?;
         let mut next = if let Some(choice) = selection {
             choice
         } else {
@@ -453,34 +535,57 @@ impl AppearanceLock {
             next.reduced_motion = prefs.reduced_motion;
             next
         };
-        next.wallpaper = prefs.wallpaper;
+        next.artwork.wallpaper = prefs.wallpaper;
+        let replacement = match wallpaper {
+            WallpaperEdit::Keep => {
+                next.artwork.picture.clone_from(&self.current.artwork.picture);
+                None
+            }
+            WallpaperEdit::Restore => {
+                next.artwork.picture = None;
+                None
+            }
+            WallpaperEdit::Replace(bytes) => Some(bytes),
+        };
+        self.save(next, source, replacement)
+    }
+
+    fn save(&mut self, mut next: SavedAppearance, source: ChangeSource, replacement: Option<&[u8]>) -> io::Result<()> {
+        let previous = self.verify_current()?;
+        self.current.wallpaper_bytes(&self.store)?;
+        if replacement.is_none() && next.artwork.picture != self.current.artwork.picture {
+            next.wallpaper_bytes(&self.store)?;
+        }
         next.revision = self
             .current
             .revision
             .checked_add(1)
             .ok_or_else(|| invalid("Appearance revision exhausted."))?;
-        let first = self.current.revision == 0;
-        next.previous = previous;
+        next.previous = previous.as_ref().map(|head| head.record.clone());
+        next.source = source;
+        next.unix_seconds = SystemTime::now()
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .map_err(io::Error::other)?
+            .as_secs();
         let prepare = |dir: &Path| {
-            next.picture = match wallpaper {
-                WallpaperEdit::Keep => self.current.picture.clone(),
-                WallpaperEdit::Restore => None,
-                WallpaperEdit::Replace(bytes) => Some(Picture::stage(dir, bytes)?),
-            };
+            if let Some(bytes) = replacement {
+                next.artwork.picture = Some(Picture::stage(dir, bytes)?);
+            }
+            next.before = Before::between(&self.current, &next);
             Ok(next)
         };
         let dir = self.store.appearance_directory();
-        self.current = if first {
-            install(&self.store, prepare)?
-        } else {
+        self.current = if let Some(previous) = previous {
             let next = prepare(&dir)?;
-            let head = next.stage(&dir)?;
-            if self.verify_current()? != next.previous {
+            let head = next.stage(&dir, previous.pins.clone())?;
+            if self.verify_current()?.as_ref() != Some(&previous) {
                 return Err(invalid("The appearance changed before it could be saved."));
             }
             head.publish(&dir)?;
-            let _ = retention::prune(&dir, head);
+            let _ = retention::prune(&dir, &head);
             next
+        } else {
+            install(&self.store, prepare)?
         };
         Ok(())
     }

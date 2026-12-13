@@ -5,20 +5,43 @@ use rustix::fs::{AtFlags, unlinkat};
 use std::{collections::BTreeSet, fs, io, path::Path};
 
 const RETAINED: usize = 30;
+pub(super) const MAX_PINS: usize = 2048;
 
-fn reachable(dir: &Path, mut current: Head) -> io::Result<BTreeSet<String>> {
-    let mut keep = BTreeSet::new();
+pub(super) fn retained(dir: &Path, head: &Head) -> io::Result<Vec<(String, SavedAppearance)>> {
+    let mut entries = Vec::new();
+    let mut record = head.record.clone();
+    let mut revision = head.revision;
     for _ in 0..RETAINED {
-        let saved = current.load(dir)?;
-        keep.insert(format!("revision-{}.json", current.record));
-        if let Some(image) = saved.picture {
-            keep.insert(format!("wallpaper-{}.rgba", image.id));
+        if head.pins.get(&revision).is_some_and(|pin| pin != &record) {
+            return Err(files::invalid(
+                "The pinned appearance does not match the committed change.",
+            ));
         }
-        let Some(previous) = saved.previous else {
+        let saved = Head::load_record(dir, revision, &record)?;
+        let previous = saved.previous.clone();
+        entries.push((record, saved));
+        let Some(previous) = previous else {
             break;
         };
-        current.record = previous;
-        current.revision -= 1;
+        revision -= 1;
+        record = previous;
+    }
+    for (&number, id) in head.pins.range(..=head.revision.saturating_sub(RETAINED as u64)).rev() {
+        entries.push((id.clone(), Head::load_record(dir, number, id)?));
+    }
+    Ok(entries)
+}
+
+fn reachable(dir: &Path, head: &Head) -> io::Result<BTreeSet<String>> {
+    let mut keep = BTreeSet::new();
+    for (record, saved) in retained(dir, head)? {
+        keep.insert(format!("revision-{record}.json"));
+        if let Some(image) = saved.artwork.picture {
+            keep.insert(format!("wallpaper-{}.rgba", image.id));
+        }
+        if let Some(image) = saved.before.artwork.and_then(|artwork| artwork.picture) {
+            keep.insert(format!("wallpaper-{}.rgba", image.id));
+        }
     }
     Ok(keep)
 }
@@ -46,7 +69,7 @@ fn is_object(dir: &Path, name: &str) -> bool {
     false
 }
 
-pub(super) fn prune(dir: &Path, head: Head) -> io::Result<()> {
+pub(super) fn prune(dir: &Path, head: &Head) -> io::Result<()> {
     let keep = reachable(dir, head)?;
     let handle = fs::File::open(dir)?;
     for entry in fs::read_dir(dir)? {
