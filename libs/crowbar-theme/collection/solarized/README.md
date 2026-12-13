@@ -113,13 +113,13 @@ noise. It uses no outside artwork, logos or fonts.
 
 | Offline file | Contents | Bytes |
 | --- | --- | ---: |
-| [theme.json](theme.json) | Both palettes, wallpaper order and credits | 2,345 |
+| [theme.json](theme.json) | Both palettes, wallpaper order and credits | 2,284 |
 | [NOTICES](NOTICES) | Both copyright and permission notices | 2,245 |
 | [totality.webp](wallpapers/totality.webp) | 2560 × 1440 eclipse, seed 91901 | 164,604 |
 | [photosphere.webp](wallpapers/photosphere.webp) | 2560 × 1440 sun, seed 91902 | 185,374 |
 
 The static art takes **349,978 bytes**. One copy of each file above takes
-**354,568 bytes** before packaging. A folder with only these four files
+**354,507 bytes** before packaging. A folder with only these four files
 resolved to the same palettes and review results as the source tree.
 Base image impact remains unmeasured.
 

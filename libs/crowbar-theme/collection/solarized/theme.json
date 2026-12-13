@@ -5,7 +5,7 @@
   "version": "1.0.0",
   "author": "Ethan Schoonover",
   "license": "MIT",
-  "credits": "Solarized v1.0.0beta2 © 2011 Ethan Schoonover. Role mappings © 2026 CrowbarOS contributors. Include NOTICES.",
+  "credits": "v1.0.0beta2 · CrowbarOS roles · Include NOTICES",
   "default_variant": "dark",
   "variants": {
     "dark": {
