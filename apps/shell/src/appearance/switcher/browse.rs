@@ -44,6 +44,25 @@ pub(super) struct Browser {
 }
 
 impl Browser {
+    fn saved_index(model: &Model) -> Option<usize> {
+        let catalog = model
+            .themes
+            .as_ref()
+            .filter(|c| c.active_in_catalog && model.trial_sequence.is_none())?;
+        catalog.themes.iter().position(|t| t.id == catalog.active.theme_id)
+    }
+
+    pub(super) fn changed(&self, model: &Model) -> bool {
+        model.appearance_revision != self.revision
+            || model.themes.as_ref().is_some_and(|catalog| {
+                catalog.themes != self.themes
+                    || model.trial_sequence.is_none()
+                        && (self.saved_name.is_none()
+                            || self.saved_id != catalog.active.theme_id
+                            || self.active != Self::saved_index(model))
+            })
+    }
+
     pub(super) fn new(model: &Model, wallpapers: bool) -> Self {
         let catalog = model.themes.as_ref();
         let themes = catalog.map_or_default(|c| c.themes.clone());
@@ -58,9 +77,7 @@ impl Browser {
                 .selected_background()
                 .map(str::to_owned)
         });
-        let active = catalog
-            .filter(|c| c.active_in_catalog && model.trial_sequence.is_none())
-            .and_then(|_| themes.iter().position(|t| t.id == saved_id));
+        let active = Self::saved_index(model);
         let pin = model
             .wallpaper_info
             .as_ref()

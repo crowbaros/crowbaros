@@ -185,14 +185,7 @@ impl ThemeSwitcher {
 
     fn sync(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.read(cx);
-        if !self.busy
-            && (model.appearance_revision != self.browser.revision
-                || model.trial_sequence.is_none() && self.browser.saved_name.is_none() && model.themes.is_some()
-                || model
-                    .themes
-                    .as_ref()
-                    .is_some_and(|catalog| catalog.themes != self.browser.themes))
-        {
+        if !self.busy && self.browser.changed(model) {
             self.pending = None;
             self.live = None;
             self.browser = Browser::new(model, self.browser.wallpapers);

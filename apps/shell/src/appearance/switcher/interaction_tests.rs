@@ -611,3 +611,25 @@ fn the_saved_choice_uses_its_committed_pixels_until_the_person_compares_author_a
     assert!(ui.calls("theme_thumbnail").iter().any(authored));
     assert!(ui.trials().is_empty());
 }
+
+#[gpui::test]
+fn an_unapplied_copy_of_the_same_design_retires_the_saved_wallpaper_controls(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("down");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut ui.window)
+            .find(gpui::Role::RadioGroup, "Wallpapers")
+            .is_some()
+    );
+    ui.window.update(|_, cx| {
+        ui.model
+            .update(cx, |m, _| m.themes.as_mut().unwrap().active_in_catalog = false);
+        cx.refresh_windows();
+    });
+    ui.window.run_until_parked();
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(report.find(gpui::Role::RadioGroup, "Wallpapers").is_none());
+    assert!(!report.controls.iter().any(|c| c.name.ends_with("· Saved")));
+    ui.keys("escape");
+    assert!(ui.trials().is_empty());
+}
