@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::Frame;
+use super::{Frame, field::filled};
 
 const PRECISION: u32 = 1 << 24;
 const STRIP: usize = 32;
@@ -47,13 +47,13 @@ impl BoxFilter {
 
 pub(super) fn bloom(frame: &Frame<'_>, mask: &mut [u8], radius: f32) -> Option<()> {
     let filter = BoxFilter::new(radius * frame.full_height);
-    let mut scratch = vec![0; frame.width.max(frame.height)];
+    let mut scratch = filled(frame.width.max(frame.height), 0)?;
     for row in mask.chunks_exact_mut(frame.width) {
         frame.check()?;
         filter.blur(row, &mut scratch);
     }
 
-    let mut strip = vec![0; STRIP * frame.height];
+    let mut strip = filled(STRIP * frame.height, 0)?;
     for start in (0..frame.width).step_by(STRIP) {
         frame.check()?;
         let count = STRIP.min(frame.width - start);

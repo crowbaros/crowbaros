@@ -15,6 +15,10 @@ impl<'a> Study<'a> {
         }
     }
 
+    pub(super) fn on_frame<'b>(self, frame: &'b Frame<'b>) -> Study<'b> {
+        Study { frame, rng: self.rng }
+    }
+
     pub(super) fn finish(
         mut self,
         mut pixels: Vec<u8>,
@@ -92,12 +96,14 @@ impl<'a> Study<'a> {
         width: usize,
         extent: f32,
     ) -> Option<Vec<f32>> {
-        let mut sum = vec![0.0; width];
-        let mut line = vec![0.0; width];
+        let mut sum = filled(width, 0.0)?;
+        let mut line = filled(width, 0.0)?;
         for i in 0..octaves {
             self.frame.check()?;
             let cols = scale << i;
-            let grid: Vec<_> = (0..cols).map(|_| self.rng.normal()).collect();
+            let mut grid = Vec::new();
+            grid.try_reserve_exact(cols).ok()?;
+            grid.extend((0..cols).map(|_| self.rng.normal()));
             Axis::new(self.frame, cols, width, extent, false)?.sample(&grid, &mut line);
             add(&mut sum, &line, falloff.powi(i as i32) as f32);
         }
@@ -119,6 +125,21 @@ pub(super) struct Field<'a> {
 }
 
 impl Field<'_> {
+    pub(super) fn sample(&self, col: usize, row: usize) -> f32 {
+        let mut sum = 0.0;
+        for layer in &self.layers {
+            let (left, x) = layer.x.kernel(col);
+            let (top, y) = layer.y.kernel(row);
+            for (i, weight) in y.iter().enumerate() {
+                let start = (top + i) * layer.cols + left;
+                let values = &layer.grid[start..start + x.len()];
+                let sample: f32 = values.iter().zip(x).map(|(p, w)| p * w).sum();
+                sum += sample * (layer.amplitude * weight);
+            }
+        }
+        sum
+    }
+
     pub(super) fn row(&mut self, row: usize) -> Option<&[f32]> {
         self.line.fill(0.0);
         for layer in &mut self.layers {
@@ -146,10 +167,9 @@ struct Octave {
 
 impl Octave {
     fn accumulate(&mut self, frame: &Frame<'_>, row: usize, sum: &mut [f32]) -> Option<()> {
-        let offset = self.y.taps * row;
-        let weights = &self.y.weights[offset..offset + self.y.taps];
+        let (top, weights) = self.y.kernel(row);
         for (i, &weight) in weights.iter().enumerate() {
-            let index = self.y.starts[row] + i;
+            let index = top + i;
             let slot = index % self.y.taps;
             let first = slot * sum.len();
             let line = &mut self.cache[first..first + sum.len()];
@@ -198,6 +218,11 @@ impl Axis {
             weights.extend((start..start + taps).map(|n| (kernel(n) / total) as f32));
         }
         Some(Self { taps, starts, weights })
+    }
+
+    fn kernel(&self, index: usize) -> (usize, &[f32]) {
+        let offset = self.taps * index;
+        (self.starts[index], &self.weights[offset..offset + self.taps])
     }
 
     fn sample(&self, grid: &[f32], line: &mut [f32]) {

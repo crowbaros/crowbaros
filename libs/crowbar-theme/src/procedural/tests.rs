@@ -62,6 +62,14 @@ fn frame_budget_precedes_work_and_includes_hidpi_and_ultrawide_outputs() {
 }
 
 #[test]
+fn an_unallocatable_profile_returns_no_frame() {
+    let frame = Frame::new(64, 36, &|| false).unwrap();
+    let mut study = super::field::Study::new(&frame, 1);
+    assert!(study.profile_at(1, 1, 0.5, usize::MAX, frame.full_width).is_none());
+    assert!(study.profile(usize::MAX, 1, 0.5).is_none());
+}
+
+#[test]
 fn cover_preserves_physical_pixel_centers() {
     let full = Frame::new(3840, 2160, &|| false).unwrap();
     let wide = Frame::new(3840, 1200, &|| false).unwrap();
