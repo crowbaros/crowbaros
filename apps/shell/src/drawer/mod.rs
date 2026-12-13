@@ -567,7 +567,9 @@ impl AgentSurface {
     }
 
     fn remember_place(&self, window: Option<&Window>, cx: &mut App) {
-        let composer = window.is_none_or(|w| self.input.focus_handle(cx).is_focused(w));
+        let composer = window.map_or(self.scroll.composer_focused, |w| {
+            self.input.focus_handle(cx).is_focused(w)
+        });
         if let Some((thread, place)) = self.scroll.active.position(composer) {
             self.model.update(cx, |m, _| {
                 m.agent.handle_intent(AgentIntent::RememberPlace { thread, place });
@@ -582,8 +584,12 @@ impl AgentSurface {
             intent,
             AgentIntent::Action(
                 ThreadAction::Open(_) | ThreadAction::OpenDraft(_) | ThreadAction::New | ThreadAction::List
-            )
-        ) {
+            ) | AgentIntent::Pick(agent::slash::Run::New | agent::slash::Run::Threads)
+        ) || matches!(
+            intent,
+            AgentIntent::Enter | AgentIntent::TakeMenuRow | AgentIntent::ClickMenuRow(_)
+        ) && self.model.read(cx).agent.current_draft().starts_with('/')
+        {
             self.remember_place(Some(window), cx);
         }
         let effects = self.model.update(cx, |m, _| m.agent.handle_intent(intent));

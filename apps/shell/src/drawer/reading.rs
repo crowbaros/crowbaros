@@ -9,6 +9,7 @@ type TurnBounds = Vec<(u64, Bounds<Pixels>)>;
 pub(super) struct Transcripts {
     pub(super) active: Reading,
     pub(super) beside: Reading,
+    pub(super) composer_focused: bool,
 }
 
 #[derive(Default, Clone)]

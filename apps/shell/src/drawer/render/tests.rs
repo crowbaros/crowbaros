@@ -2178,6 +2178,61 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
 }
 
 #[gpui::test]
+fn leaving_a_review_with_a_slash_command_keeps_its_place(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, ThreadAction};
+    use gpui::Focusable;
+    for command in ["/new", "/threads"] {
+        let model = open_review(cx);
+        let surface = model.clone();
+        let (view, win) =
+            cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1280., true, cx));
+        win.run_until_parked();
+        win.update(|w, cx| {
+            view.update(cx, |v, cx| {
+                w.focus(&v.input.focus_handle(cx), cx);
+                let before = v.scroll.active.position(true).unwrap().1;
+                v.dispatch_intent(AgentIntent::DraftChanged(command.into()), w, cx);
+                v.dispatch_intent(AgentIntent::Enter, w, cx);
+                let state = model.read(cx).agent.state();
+                assert!(state.list_view() || state.thread().is_none());
+                v.action(ThreadAction::Open("child".into()), w, cx);
+                assert_eq!(model.read(cx).agent.render_snapshot().place, Some(before));
+            })
+        });
+    }
+}
+
+#[gpui::test]
+fn closing_a_review_externally_remembers_which_part_had_focus(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, VisualContext};
+    for composer in [false, true] {
+        let model = open_review(cx);
+        let surface = model.clone();
+        let (view, win) =
+            cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1280., true, cx));
+        let window = win.window_handle();
+        model.update(win, |m, _| m.agent_window = Some(window));
+        win.update(|w, cx| {
+            let focus = if composer {
+                view.read(cx).input.focus_handle(cx)
+            } else {
+                view.read(cx).focus.clone()
+            };
+            w.focus(&focus, cx);
+            w.refresh();
+        });
+        win.run_until_parked();
+        drop(view);
+        win.update(|w, _| w.remove_window());
+        cx.run_until_parked();
+        model.read_with(cx, |m, _| {
+            assert!(m.agent_window.is_none());
+            assert_eq!(m.agent.render_snapshot().place.unwrap().composer, composer);
+        });
+    }
+}
+
+#[gpui::test]
 fn going_back_from_a_review_restores_the_parent_and_keeps_the_child_place_separate(cx: &mut gpui::TestAppContext) {
     use crate::agent::{ThreadAction, wire::parse_agent_event};
     use gpui::{Focusable, point, px, size};

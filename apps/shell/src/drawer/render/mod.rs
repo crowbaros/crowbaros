@@ -619,6 +619,7 @@ impl Render for AgentSurface {
             })
         };
         let composer_focused = self.input.focus_handle(cx).is_focused(window);
+        self.scroll.composer_focused = composer_focused;
         let resizing = self.resize_grab.is_some();
         let this = cx.entity().downgrade();
 
