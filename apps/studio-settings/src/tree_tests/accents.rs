@@ -141,3 +141,54 @@ fn competing_theme_accents_show_both_values_and_keep_the_draft_until_undo(cx: &m
     source(cx, &other.accent.explanation());
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_none());
 }
+
+#[gpui::test]
+fn studio_masks_the_locked_accent_and_preserves_the_local_choice_through_save(cx: &mut TestAppContext) {
+    use crowbar_theme::personalization::Source;
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = fake_backends(&root);
+    let original = appearance::get(&paths).unwrap();
+    cx.update(crate::bind_settings_keys);
+    let (settings, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(800.), px(640.)));
+    cx.run_until_parked();
+    click_control(cx, Role::Switch, "Studio Mode");
+    keypress(cx, "ctrl-i");
+    click_control(cx, Role::RadioButton, "Accent: Orange");
+    click_control(cx, Role::Button, "Lock across themes");
+    click_control(cx, Role::RadioButton, "Accent: Green");
+    focused(cx, Role::RadioButton, "Accent: Green");
+    source(cx, "#e5e5e5 · Studio Mode (keeps #ff8c42 · Locked across themes)");
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Status, "This theme: #46c992")
+            .is_some()
+    );
+    assert_eq!(appearance::get(&paths).unwrap(), original);
+    keypress(cx, "ctrl-s");
+    let saved = appearance::get(&paths).unwrap();
+    assert_eq!(saved.revision, original.revision + 1);
+    assert_eq!(saved.accent.source, Source::Studio);
+    assert_eq!(saved.accent.choice_source, Source::Locked);
+    assert_eq!(saved.accent.choice.rgb(), 0xff8c42);
+    assert_eq!(saved.theme_accent.unwrap().rgb(), 0x46c992);
+    source(cx, &saved.accent.explanation());
+    let palette = |cx: &VisualTestContext| cx.read(|cx| settings.read(cx).pages.appearance.active_palette());
+    assert_eq!(palette(cx), crate::theme::Palette::studio_neutral());
+
+    keypress(cx, "escape");
+    focused(cx, Role::Button, "Inspect");
+    click_control(cx, Role::Switch, "Studio Mode");
+    keypress(cx, "ctrl-i");
+    source(cx, "#ff8c42 · Locked across themes");
+    assert_eq!(palette(cx).accent, 0xff8c42);
+    click_control(cx, Role::Button, "Unlock accent");
+    source(cx, "#46c992 · This theme");
+    assert_eq!(palette(cx).accent, 0x46c992);
+    keypress(cx, "ctrl-s");
+    let unlocked = appearance::get(&paths).unwrap();
+    assert_eq!(unlocked.revision, saved.revision + 1);
+    assert_eq!(unlocked.accent.source, Source::Adjustment);
+    assert_eq!(unlocked.theme_accent, saved.theme_accent);
+    source(cx, &unlocked.accent.explanation());
+}
