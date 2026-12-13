@@ -2197,7 +2197,7 @@ fn leaving_a_review_with_a_slash_command_keeps_its_place(cx: &mut gpui::TestAppC
                 assert!(state.list_view() || state.thread().is_none());
                 v.action(ThreadAction::Open("child".into()), w, cx);
                 assert_eq!(model.read(cx).agent.render_snapshot().place, Some(before));
-            })
+            });
         });
     }
 }
