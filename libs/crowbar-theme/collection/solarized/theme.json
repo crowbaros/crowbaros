@@ -1,0 +1,76 @@
+{
+  "schema_version": 2,
+  "id": "solarized",
+  "name": "Solarized",
+  "version": "1.0.0",
+  "author": "Ethan Schoonover",
+  "license": "MIT",
+  "credits": "v1.0.0beta2 · CrowbarOS roles · Include NOTICES",
+  "default_variant": "dark",
+  "variants": {
+    "dark": {
+      "appearance": "dark",
+      "colors": {
+        "canvas": "#002b36",
+        "surface": "#073642",
+        "surface_elevated": "#0f3c47",
+        "text": "#eee8d5",
+        "muted": "#c5c8be",
+        "line": "#71858b",
+        "accent": "#67aee0",
+        "on_accent": "#002b36",
+        "focus": "#d4ecea",
+        "danger": "#f2b8be",
+        "warning": "#dac480",
+        "success": "#b0ce9e",
+        "ansi": [
+          "#93a1a1", "#e7706d", "#859900", "#b58900",
+          "#3c97d7", "#de68a1", "#2aa198", "#eee8d5",
+          "#839496", "#d87850", "#a5afab", "#b7bdb6",
+          "#caccc0", "#898dd0", "#dcdacb", "#fdf6e3"
+        ]
+      },
+      "wallpapers": ["totality", "photosphere"],
+      "default_wallpaper": "totality"
+    },
+    "light": {
+      "appearance": "light",
+      "colors": {
+        "canvas": "#fdf6e3",
+        "surface": "#eee8d5",
+        "surface_elevated": "#e5e1d0",
+        "text": "#073642",
+        "muted": "#30525c",
+        "line": "#657b83",
+        "accent": "#1b6193",
+        "on_accent": "#fdf6e3",
+        "focus": "#0d302e",
+        "danger": "#992430",
+        "warning": "#644b00",
+        "success": "#2c461b",
+        "ansi": [
+          "#073642", "#d1302d", "#647300", "#886700",
+          "#1e6fa8", "#c8337c", "#207972", "#586e75",
+          "#002b36", "#c14715", "#17414c", "#274c56",
+          "#385861", "#6166b0", "#48636b", "#5b7179"
+        ]
+      },
+      "wallpapers": ["photosphere", "totality"],
+      "default_wallpaper": "photosphere"
+    }
+  },
+  "wallpapers": {
+    "totality": {
+      "file": "totality.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Totality · an eclipse in teal and gold · © 2026 CrowbarOS contributors. Include NOTICES."
+    },
+    "photosphere": {
+      "file": "photosphere.webp",
+      "author": "CrowbarOS contributors",
+      "license": "MIT",
+      "credits": "Photosphere · a solar study on ivory · © 2026 CrowbarOS contributors. Include NOTICES."
+    }
+  }
+}
