@@ -126,8 +126,12 @@ pub(crate) fn task_line(task: &TaskSummary) -> String {
         None if task.state == TaskState::Refused => String::new(),
         None => " · child unavailable".into(),
     };
+    let purpose = task
+        .purpose
+        .as_deref()
+        .map_or_else(String::new, |label| format!("{} · ", plain(label)));
     let mut line = format!(
-        "{}  {} · {} · {}{result}",
+        "{purpose}{}  {} · {} · {}{result}",
         plain(&task.id),
         plain(&task.instance),
         target,
