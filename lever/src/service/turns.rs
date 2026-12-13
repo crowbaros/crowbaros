@@ -15,7 +15,7 @@ use crowbar_protocol::lever::{
     ActState, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit, ShareRequestState, SubagentState,
     TaskSummary, TurnOrigin, TurnState,
 };
-use std::collections::{HashMap, HashSet, VecDeque, hash_map, hash_set};
+use std::collections::{HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
 
 /// Computed ambient desktop context for one surface turn or steer.
@@ -266,7 +266,7 @@ pub(super) struct TurnTracker {
     /// Threads whose next queued message may go as its own turn once the
     /// thread is free: its turn ended done or failed, or the person sent
     /// another message.
-    drain_wanted: HashSet<String>,
+    drain_wanted: HashMap<String, Duration>,
     /// Last confirmed desktop context snapshot (with its monotonic sequence
     /// number) sent to or pulled via MCP by each active harness session
     /// `(thread_id, harness_session_id)`. Cleared in memory on harness
@@ -591,15 +591,21 @@ impl TurnTracker {
     }
 
     /// Has a thread's next queued message go once the thread is free.
-    pub(super) fn want_drain(&mut self, thread_id: String) -> bool {
-        self.drain_wanted.insert(thread_id)
+    pub(super) fn want_drain(&mut self, thread_id: String) {
+        self.drain_wanted.insert(thread_id, Duration::ZERO);
     }
 
-    pub(super) fn drain_done(&mut self, thread_id: &str) -> bool {
-        self.drain_wanted.remove(thread_id)
+    pub(super) fn retry_drain(&mut self, thread_id: &str, after: Duration) {
+        if let Some(delay) = self.drain_wanted.get_mut(thread_id) {
+            *delay = after;
+        }
     }
 
-    pub(super) fn threads_wanting_drain(&self) -> hash_set::Iter<'_, String> {
+    pub(super) fn drain_done(&mut self, thread_id: &str) {
+        self.drain_wanted.remove(thread_id);
+    }
+
+    pub(super) fn threads_wanting_drain(&self) -> hash_map::Iter<'_, String, Duration> {
         self.drain_wanted.iter()
     }
 
@@ -1177,7 +1183,7 @@ impl Service {
             .chain(self.terminal_reads.thread_ids())
             .chain(self.captures.pending_thread_ids())
             .chain(self.waits.active_thread_ids())
-            .chain(self.turns.threads_wanting_drain().cloned())
+            .chain(self.turns.threads_wanting_drain().map(|(tid, _)| tid.clone()))
             .chain(self.turns.shares().queued_shares().map(|s| s.thread_id.clone()))
             .chain(self.turns.pending_steers().map(|s| s.thread_id.clone()))
             .chain(self.discovery.pending_send_thread_ids())

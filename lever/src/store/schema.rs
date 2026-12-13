@@ -450,7 +450,10 @@ pub(super) fn recover_tasks(conn: &Connection, now: i64) -> Result<(), String> {
     .map_err(failed)?;
     tx.execute(
         "UPDATE queued SET state='dropped' WHERE state IN ('queued','steering') AND thread_id IN
-            (SELECT child_thread FROM tasks WHERE ended_at IS NULL AND stop_requested=1)",
+            (SELECT child_thread FROM tasks WHERE ended_at IS NULL AND stop_requested=1
+             UNION ALL SELECT t.child_thread FROM tasks t JOIN threads c ON c.id=t.child_thread
+                       JOIN task_groups g ON g.id=t.group_id JOIN threads p ON p.id=g.parent_thread
+                       WHERE p.archived=1 AND c.waits_stopped=1)",
         [],
     )
     .map_err(failed)?;

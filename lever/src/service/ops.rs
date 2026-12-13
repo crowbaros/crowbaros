@@ -2,6 +2,7 @@
 //! decomposed turn-initiation flow.
 
 use super::decode::SendRequest;
+use super::journal::UNSAVED_RETRY;
 use super::record_parts::{PART_BYTES, Part, TURNS_READ_AT_ONCE, can_change, slice_from};
 use super::shares::AttachedSharePayload;
 use super::turns::{PendingMoveCommit, TurnDispatch, Wanted, WorkingTurn};
@@ -375,16 +376,25 @@ impl Service {
     pub(super) fn queue_drain_next_timeout(&self) -> Option<std::time::Duration> {
         self.turns
             .threads_wanting_drain()
-            .any(|tid| {
-                !self.turns.is_drain_stuck(tid)
-                    && !self.turns.has_working_turn(tid)
-                    && !self.turns.has_pending_steer(tid)
-                    && !self.turns.has_waiting_subagent_request(tid)
-                    && !self.session_change_pending(tid)
-                    && !self.recorded().archived(tid).unwrap_or(false)
-                    && self.is_thread_instance_runnable(tid)
+            .filter_map(|(tid, delay)| {
+                if self.turns.is_drain_stuck(tid)
+                    || self.turns.has_working_turn(tid)
+                    || self.turns.has_pending_steer(tid)
+                    || self.turns.has_waiting_subagent_request(tid)
+                    || self.session_change_pending(tid)
+                {
+                    return None;
+                }
+                if !delay.is_zero() {
+                    return Some(*delay);
+                }
+                match self.recorded().archived(tid) {
+                    Ok(false) if self.is_thread_instance_runnable(tid) => Some(*delay),
+                    Err(_) => Some(UNSAVED_RETRY),
+                    _ => None,
+                }
             })
-            .then_some(std::time::Duration::ZERO)
+            .min()
     }
 
     /// Sends the next message that waits on each thread that may go on, as
@@ -393,7 +403,7 @@ impl Service {
     /// Lever cannot begin now is tried again at the next pass.
     pub(super) fn drain_queues(&mut self, log: &mut Log) -> Vec<Broadcast> {
         let mut broadcasts = Vec::new();
-        let wanted: Vec<String> = self.turns.threads_wanting_drain().cloned().collect();
+        let wanted: Vec<String> = self.turns.threads_wanting_drain().map(|(tid, _)| tid.clone()).collect();
         for thread_id in wanted {
             if self.turns.has_working_turn(&thread_id) {
                 self.turns.drain_done(&thread_id);
@@ -406,6 +416,7 @@ impl Service {
                 continue;
             }
             let Ok(archived) = self.recorded().archived(&thread_id) else {
+                self.turns.retry_drain(&thread_id, UNSAVED_RETRY);
                 continue;
             };
             if archived || !self.is_thread_instance_runnable(&thread_id) {
@@ -415,6 +426,7 @@ impl Service {
             let next = match self.recorded().next_queued(&thread_id) {
                 Ok(next) => next,
                 Err(err) => {
+                    self.turns.retry_drain(&thread_id, UNSAVED_RETRY);
                     store_failed(log, &err);
                     continue;
                 }
@@ -428,6 +440,7 @@ impl Service {
                 Ok(true) => {}
                 Ok(false) => continue,
                 Err(err) => {
+                    self.turns.retry_drain(&thread_id, UNSAVED_RETRY);
                     store_failed(log, &err);
                     continue;
                 }
