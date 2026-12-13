@@ -856,7 +856,10 @@ A later notice during a picture transfer displaces the stale result.
 The shell rejects queued pictures and colors after replacement, dismissal
 or expiry. Escape and a return to the saved tile restore the committed
 desktop even if the preview was ready for its first draw. Keep and
-Customize leave the choice in place for the save or handoff.
+Customize hold the preview until the launcher answers, even if you
+close the switcher. A saved choice stays on screen while you dismiss
+an application warning. If the launcher refuses the request after
+you close the switcher, the desktop returns to the saved choice.
 
 A lost subscription retires its receipts immediately. The next launcher
 can start again at sequence one. On disconnect or a stale saved revision

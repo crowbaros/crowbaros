@@ -57,7 +57,7 @@ struct Pending {
 
 struct Live {
     choice: Choice,
-    preview: Preview,
+    preview: Arc<Preview>,
     rapid: bool,
     owner: Arc<ConnectedTrial>,
     visibility: Visibility,
@@ -95,7 +95,6 @@ impl Live {
                         live.visibility = Visibility::Shown;
                     } else {
                         this.end_preview(w, cx);
-                        this.restore_desktop(cx);
                     }
                     cx.notify();
                 }
@@ -103,7 +102,7 @@ impl Live {
         });
         Self {
             choice: pending.choice,
-            preview: pending.preview,
+            preview: Arc::new(pending.preview),
             rapid: pending.rapid,
             owner: Arc::new(owner),
             visibility: Visibility::Waiting { _timeout: timeout },
@@ -114,7 +113,7 @@ impl Live {
 enum Operation {
     Favorite(ThemeHint, bool),
     Follow { id: String, revision: u64, picture: String },
-    Customize(Option<String>),
+    Customize(Option<Arc<ConnectedTrial>>),
     Create,
     Keep(Arc<ConnectedTrial>),
 }
@@ -126,7 +125,7 @@ impl Operation {
             Self::Follow { id, revision, picture } => {
                 return client.follow_theme_wallpaper(id, *revision, picture).map(Some);
             }
-            Self::Customize(id) => client.customize(id.clone())?,
+            Self::Customize(owner) => client.customize(owner.as_ref().map(|trial| trial.info().trial_id.clone()))?,
             Self::Create => client.launch_desktop_sync(THEME_STUDIO_DESKTOP)?,
             Self::Keep(owner) => return client.keep_preview(owner).map(Some),
         }
@@ -172,7 +171,7 @@ impl Popover for ThemeSwitcher {
 impl ThemeSwitcher {
     fn restore_desktop(&self, cx: &mut Context<Self>) {
         self.model.update(cx, |m, cx| {
-            if m.requires_receipt {
+            if m.cancellable_preview {
                 cx.emit(crate::model::motion::ReturnToSaved);
             }
         });
@@ -314,6 +313,7 @@ impl ThemeSwitcher {
                 self.warning = None;
                 self.message = Some("The desktop changed. Review the current choice.".into());
             }
+            self.restore_desktop(cx);
             self.load_guide(w, cx);
             if focused {
                 self.focus_cursor(w, cx);
@@ -335,6 +335,7 @@ impl ThemeSwitcher {
     fn end_preview(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let focused = self.cursor_focused(w);
         self.live = None;
+        self.restore_desktop(cx);
         if self.pending.is_some() || self.busy {
             return;
         }
@@ -385,6 +386,9 @@ impl ThemeSwitcher {
             return;
         }
         let in_flight = self.pending.take().is_some_and(|pending| pending.connection.cancel());
+        if in_flight {
+            self.restore_desktop(cx);
+        }
         self.message = None;
         self.warning = None;
         let now = cx.background_executor().now();
@@ -450,6 +454,10 @@ impl ThemeSwitcher {
                         this.live = Some(Live::waiting(pending, owner, w, cx));
                         this.message = None;
                     }
+                    _ if !pending.preview.current() => {
+                        this.restore_desktop(cx);
+                        this.message = Some("The desktop reconnected. Choose a theme to preview it.".into());
+                    }
                     _ => {
                         this.message = Some("Could not preview this choice. Check the design and its artwork.".into());
                     }
@@ -490,8 +498,7 @@ impl ThemeSwitcher {
         let start = pending.connection.start(client, args, review);
         let recorder = pending.preview.recorder();
         Some(move || {
-            anyhow::ensure!(recorder.active(), "Preview ended");
-            let owner = start()?;
+            let owner = start(&|| recorder.active())?;
             recorder.record(owner.info().sequence);
             Ok(owner)
         })
@@ -501,17 +508,34 @@ impl ThemeSwitcher {
         if self.busy {
             return;
         }
+        let handoff = match action {
+            Operation::Keep(_) | Operation::Customize(Some(_)) => self.live.as_ref().map(|live| live.preview.clone()),
+            _ => None,
+        };
         self.busy = true;
         self.warning = None;
         self.message = None;
         cx.notify();
-        let client = self.model.read(cx).launcher_client.clone();
+        let model = self.model.clone();
+        let client = model.read(cx).launcher_client.clone();
         let work = cx.background_executor().spawn(async move {
             let result = action.execute(&client);
             (action, result)
         });
         cx.spawn_in(w, async move |view, cx| {
             let (action, result) = work.await;
+            if let Some(preview) = handoff {
+                model.update(cx, |m, cx| {
+                    if m.cancellable_preview && m.trial_sequence.is_some_and(|seq| preview.matches(seq)) {
+                        if result.is_ok() {
+                            m.cancellable_preview = false;
+                        } else {
+                            drop(preview);
+                            cx.emit(crate::model::motion::ReturnToSaved);
+                        }
+                    }
+                });
+            }
             let _ = view.update_in(cx, |this, w, cx| {
                 this.busy = false;
                 match (action, result) {

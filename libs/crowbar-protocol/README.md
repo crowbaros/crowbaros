@@ -72,8 +72,8 @@ links none of what is here (`xtask` checks it,
   adds `trial_sequence` to the snapshot and supplies the displayed
   design and picture. A connected shell trial also sets the optional
   `requires_receipt` flag. The shell matches the sequence to the switcher
-  reply before displaying the snapshot. Omission means false. Neither
-  the trial ID nor the caller's identity appears in the snapshot.
+  reply before displaying the snapshot. Omission means false. The flag
+  reveals only whether a receipt is required. Trial IDs stay private.
   The shell's `browse_themes` and `theme_thumbnail`
   return a bounded `ThemeGuide` and `ThemePicture`. `favorite_theme`
   verifies the displayed design. `TrialCommand` supports preview, current,

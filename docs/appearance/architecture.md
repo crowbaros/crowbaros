@@ -265,6 +265,15 @@ committed desktop it has for that revision or a newer one. A missing
 save uses the same protected fallback as a lost subscription. The counter
 resets on disconnect, before the wait to reconnect. A fresh launcher can
 reuse a sequence even when a previous request is still finishing.
+A preview worker checks the subscription before opening the socket and
+again before sending the request.
+
+Keep and Customize hold the receipt and owner connection until the
+launcher answers. Success leaves the installed choice in place until
+the save or handoff arrives through the watch. A warning about an
+application does not undo the save. If the request fails, an open
+switcher retains its live preview. A closed one releases it and
+restores the saved desktop.
 
 Each layer records the image it rendered. Only a matching image can fade out
 on that layer. Built-in pictures load through GPUI. A fade requires both

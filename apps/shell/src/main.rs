@@ -363,7 +363,7 @@ fn install_appearance(model: &Entity<Model>, recovery: theme_catalog::Recovery, 
     cx.subscribe(model, |model, _: &model::motion::ReturnToSaved, cx| {
         let installed = model.read(cx);
         let gate = cx.global::<theme_catalog::Recovery>();
-        if installed.requires_receipt
+        if installed.cancellable_preview
             && installed
                 .trial_sequence
                 .is_some_and(|seq| !gate.accepts_trial(seq, true))
@@ -424,7 +424,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         && current.wallpaper_info == saved.wallpaper
         && current.appearance_revision == saved.revision
         && current.trial_sequence == saved.trial_sequence
-        && current.requires_receipt == saved.requires_receipt
+        && current.cancellable_preview == saved.requires_receipt
     {
         return false;
     }
@@ -448,7 +448,7 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
         m.themes = Some(saved.catalog);
         m.appearance_revision = saved.revision;
         m.trial_sequence = saved.trial_sequence;
-        m.requires_receipt = saved.requires_receipt;
+        m.cancellable_preview = saved.requires_receipt;
         m.wallpaper_info = saved.wallpaper;
         if picture_changed {
             log::info!("SHELL wallpaper={}", if image.is_some() { "custom" } else { "builtin" });

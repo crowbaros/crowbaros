@@ -1079,6 +1079,7 @@ fn a_retired_trial_and_pending_request_expire_as_soon_as_the_watch_disconnects()
     assert!(replacement.current());
     let mut fresh = service.request(Request::WatchAppearance {});
     shown.trial_sequence = Some(1);
+    shown.requires_receipt = true;
     event(&mut fresh, 1, 3);
     service.reply(&shown);
     assert_eq!(take(&watcher).saved, shown);

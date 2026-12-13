@@ -160,9 +160,9 @@ impl ThemeSwitcher {
             Control::CreateTheme => self.operate(Operation::Create, w, cx),
             Control::Cancel => self.close(w, cx),
             Control::Customize => {
-                let id = self.displayed(cx).map(|live| live.owner.info().trial_id.clone());
-                if self.pending.is_none() && (self.live.is_none() || id.is_some()) {
-                    self.operate(Operation::Customize(id), w, cx);
+                let owner = self.displayed(cx).map(|live| live.owner.clone());
+                if self.pending.is_none() && (self.live.is_none() || owner.is_some()) {
+                    self.operate(Operation::Customize(owner), w, cx);
                 }
             }
         }
