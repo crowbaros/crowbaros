@@ -2,6 +2,7 @@
 //! Theme discovery, persistence, atomic activation, and multi-background management.
 
 mod backgrounds;
+mod collection;
 mod crud;
 
 pub use backgrounds::{SHELL_ASSETS_DIR, ShellAssetName, builtin_background_path};
@@ -125,7 +126,10 @@ impl ThemeStore {
     fn installed(&self) -> BTreeMap<String, Theme> {
         let mut by_id: BTreeMap<String, Theme> = BTreeMap::new();
 
-        for theme in builtin_themes() {
+        for theme in builtin_themes()
+            .into_iter()
+            .chain(collection::installed(&self.system_dir))
+        {
             by_id.insert(theme.id.clone(), theme);
         }
 

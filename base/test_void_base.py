@@ -3678,6 +3678,31 @@ class LocaleCheck(unittest.TestCase):
 
 
 class DesktopArtwork(unittest.TestCase):
+    def test_original_themes_install_one_copy_of_each_credited_wallpaper(self):
+        script = (rootfs.HERE / 'host/image.sh').read_text()
+        self.assertIn('sh "$REPO_ROOT/base/host/install-originals.sh" "$REPO_ROOT" "$R"', script)
+        source = rootfs.ROOT / 'libs/crowbar-theme/collection'
+        families = (source / 'originals.txt').read_text().splitlines()
+        with tempfile.TemporaryDirectory() as tmp:
+            subprocess.run(['sh', rootfs.HERE / 'host/install-originals.sh', rootfs.ROOT, tmp], check=True)
+            root = Path(tmp) / 'usr/share'
+            installed = root / 'crowbaros/themes/collection'
+            self.assertEqual(sorted(p.name for p in installed.iterdir()), families)
+            self.assertEqual((root / 'licenses/crowbaros/themes.LICENSE').read_bytes(),
+                             (rootfs.ROOT / 'LICENSE').read_bytes())
+            for family in families:
+                manifest = source / family / 'theme.json'
+                data = json.loads(manifest.read_text())
+                expected = [Path('theme.json')]
+                for artwork in data['wallpapers'].values():
+                    self.assertEqual(artwork['license'], 'MIT')
+                    expected.append(Path('wallpapers') / artwork['file'])
+                folder = installed / family
+                files = [p.relative_to(folder) for p in folder.rglob('*') if p.is_file()]
+                self.assertCountEqual(files, expected)
+                for name in files:
+                    self.assertEqual((folder / name).read_bytes(), (source / family / name).read_bytes())
+
     def test_themes_share_the_shell_wallpapers(self):
         script = (rootfs.HERE / 'host/image.sh').read_text()
         self.assertIn('cp -a "$DESKTOP/themes/." "$R/usr/share/crowbaros/themes/"', script)

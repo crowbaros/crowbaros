@@ -4,8 +4,8 @@ Evergreen 1.0.0 is a standalone [v2 family](theme.json) for the offline
 collection. Dark opens on Cloudbreak, looking down a wooded valley into
 mist. Daylight opens on Stillwater, with an island reflected in a lake.
 Both variants offer all five wallpapers. The family has no parent or
-runtime dependencies on the renderer. It is not registered in the desktop
-catalog.
+runtime dependencies on the renderer. The [installed entries](../../README.md#installed-originals)
+share the art.
 
 Dark lifts near-black pine surfaces toward sage. Daylight starts with a
 mist-green canvas and raises panels toward warm white. Green marks actions,

@@ -39,8 +39,8 @@ catch the light on the shelves. It uses no logo or brand master.
 
 The art totals **1,704,608 bytes**. With the 3,055-byte manifest, the offline
 family totals **1,707,663 bytes**. This counts file contents only. The
-authoring script, documentation and tests are separate. The family is
-unregistered. Base image impact remains unmeasured.
+authoring script, documentation and tests are separate. The
+[installed entries](../../README.md#installed-originals) share the art.
 
 ## Reproduce offline
 

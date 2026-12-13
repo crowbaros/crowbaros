@@ -181,6 +181,7 @@ impl Render for ThemeSwitcher {
                         w,
                         cx,
                     )
+                    .flex_shrink_0()
                     .flex()
                     .items_center()
                     .justify_between()

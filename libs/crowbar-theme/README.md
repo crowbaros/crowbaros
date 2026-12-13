@@ -14,6 +14,43 @@ Pure Rust theming library for CrowbarOS with zero GPUI or Wayland dependencies.
 - **Wallpaper** (`src/wallpaper.rs`) stores bounded RGBA pixels in `wallpaper.rgba`. The 32-byte header holds an eight-byte signature, two little-endian 32-bit dimensions and a fresh 16-byte revision. Catalog apply uses `CBWPBG02` and Viewer uses `CBWPPH02`. The reader accepts the original `CBWPRG01` as ambiguous. Removing the file restores the built-in selection.
 - **Per-app config renderers** (`src/generators.rs`): `render_ghostty` (`crowbaros/ghostty.conf`), `render_foot_ini` (`foot/theme.ini`), `render_gtk_css` (`gtk-3.0/colors.css`, `gtk-4.0/colors.css`), and `render_gtk_settings`, which sets GTK 3's dark preference, `gtk-application-prefer-dark-theme`, in `gtk-3.0/settings.ini` and keeps the person's other GTK settings.
 
+## Installed originals
+
+The shell's top-bar palette button opens the Quick Theme Switcher.
+Pick a name to apply its palette and first wallpaper together. Picking
+the active entry again keeps the current picture. Each entry offers five
+backgrounds. Studio Mode keeps the choice behind its neutral canvas.
+
+| Default entry | First wallpaper | Other entry | First wallpaper |
+| --- | --- | --- | --- |
+| [Afterglow](collection/afterglow/README.md) | Last Light | Afterglow Daylight | Salt |
+| [Dusk](collection/dusk/README.md) | Lilac Exchange | Dusk Daylight | Rooftop Choir |
+| [Ember](collection/ember/README.md) | Open Vein | Ember Daylight | Ash Isle |
+| [Evergreen](collection/evergreen/README.md) | Cloudbreak | Evergreen Daylight | Stillwater |
+| [Glacier](collection/glacier/README.md) | Soundings | Glacier Daylight | First Light |
+| [Graphite](collection/graphite/README.md) | Lightwell | Graphite Daylight | Quarry |
+| [Porcelain](collection/porcelain/README.md) | Sunlit Clay | Porcelain Dark | Inlay |
+
+The default variant uses the family ID. The other uses its suffix,
+such as `ember-daylight` or `porcelain-dark`. A v1 system entry with
+the same ID takes precedence. A personal entry wins over both.
+
+[Base](../../base/host/install-originals.sh) and the
+[store](src/store/collection.rs) share the [list of originals](collection/originals.txt).
+Each folder in `/usr/share/crowbaros/themes/collection` contains its
+credited manifest and one copy of the art. The seven manifests and 35
+WebPs total 9,103,587 bytes. With the MIT notice in
+`/usr/share/licenses/crowbaros/themes.LICENSE` the installed files total
+9,104,666 bytes, before filesystem overhead or compression.
+
+Discovery reads inline palettes and local wallpaper names for those
+system families only. It starts each cycle at the variant's default,
+skips missing files and leaves an empty list if all the pictures are
+unavailable. It does no decoding. The [catalog test](tests/installed.rs)
+compares every palette, order and picture with the offline resolver.
+The launcher checks and decodes a selected image before publication.
+Personal folders still use v1. This path does not install arbitrary v2 bundles.
+
 ## Theme bundles
 
 The [v2 JSON Schema](schema/theme-v2.schema.json) and
@@ -21,7 +58,7 @@ The [v2 JSON Schema](schema/theme-v2.schema.json) and
 authoring format. The `validation` feature enables
 `validation::validate_bundle(path, parent)` and the bounded image decoder.
 The validator reads a folder containing `theme.json` or an individual JSON
-file. The theme store still installs and activates v1. The version in the
+file. The version in the
 bundle is independent of the person's saved appearance.
 
 - Give every v2 theme a slug, a name, an exact semantic version and a

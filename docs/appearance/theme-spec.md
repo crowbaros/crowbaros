@@ -8,9 +8,11 @@ cover local palettes, artwork and family defaults.
 Use `crowbar theme validate` to check a bundle offline with at most one
 explicitly supplied standalone parent. The
 [theme library](../../libs/crowbar-theme/README.md#resolve-a-local-family)
-also resolves chains of local releases and flattens private v2 drafts. The installed
-[theme types](../../libs/crowbar-theme/src/lib.rs) and
-[Nord bundle](../../base/desktop/themes/nord/theme.json) use version 1.
+also resolves chains of local releases and flattens private v2 drafts.
+Base installs the [originals](../../libs/crowbar-theme/README.md#installed-originals)
+as v2 families. The catalog presents their variants through the same
+[theme type](../../libs/crowbar-theme/src/lib.rs) as v1 bundles such as
+[Nord](../../base/desktop/themes/nord/theme.json).
 Saved personal preferences have a separate version history. The sections
 below also describe planned capabilities. The schema lists the fields
 the validator accepts today.

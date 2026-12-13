@@ -35,7 +35,7 @@ seeded noise. It reads no input artwork. Clear Channel uses CrowbarOS Ice
 The five static 2560 × 1440 WebP images total **1,123,886 bytes**.
 The local bundle takes **1,126,869 bytes** for the manifest and one copy
 of each image. The renderer and this note stay outside that payload.
-The impact on a built Base image remains unmeasured.
+The [installed entries](../../README.md#installed-originals) share the art.
 
 ## Reproduction
 
