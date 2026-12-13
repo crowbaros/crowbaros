@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 
+import sys
 from pathlib import Path
 
 import numpy as np
@@ -303,7 +304,7 @@ def render(seed, dawn):
 
 
 if __name__ == "__main__":
-    output = Path(__file__).resolve().parents[1] / "wallpapers"
-    output.mkdir(exist_ok=True)
+    output = Path(sys.argv[1]) if len(sys.argv) > 1 else Path(__file__).resolve().parents[1] / "wallpapers"
+    output.mkdir(parents=True, exist_ok=True)
     for filename, seed, dawn in [("moonrise", 91701, False), ("first-bell", 91702, True)]:
         render(seed, dawn).save(output / f"{filename}.webp", quality=89, method=6)

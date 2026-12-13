@@ -116,8 +116,10 @@ The source directory and this README stay outside the offline payload.
 From the repository root with the Python packages cached, run
 
 ```sh
+family=libs/crowbar-theme/collection/dracula
 uv run --offline --no-project --with pillow==12.3.0 --with numpy==2.5.5 --python 3.14 \
-  python libs/crowbar-theme/collection/dracula/source/cloister.py
+  python "$family/source/cloister.py" target/dracula/rebuild
+diff -qr "$family/wallpapers" target/dracula/rebuild
 cargo test --locked --all-features -p crowbar-theme --test dracula
 ```
 
