@@ -205,7 +205,7 @@ on Base. `<uid>` is the person's user ID.
 | `/run/crowbar-unlock/socket` | The unlock helper, for the shell's account | The shell's lock screen | `crowbar_ipc::unlock`, with its messages in [`libs/crowbar-ipc/fixtures/unlock/`](../libs/crowbar-ipc/fixtures/unlock/README.md) |
 | `/run/crowbar-root-helper/socket` | The root helper, for the person's account | `crowbar-actions`, in an app, the launcher service, or the `crowbar` command, and Lever | `crowbar_ipc::root_helper` |
 | `/run/crowbar-launch/socket` | The launcher service, for the shell's account | The shell | `crowbar_protocol::launcher` |
-| `/run/user/<uid>/crowbar-launcher/socket` | The launcher service, for the person's account | `crowbar-actions`, to start an app, and Lever Settings | `crowbar_protocol::launcher` |
+| `/run/user/<uid>/crowbar-launcher/socket` | The launcher service, for the person's account | `crowbar-actions` for apps and theme trials, `crowbar-ui` for trial palettes, and Lever Settings | `crowbar_protocol::launcher` |
 | `/run/crowbar-displays/socket` | The shell, for the person's account. It passes each request to Fulcrum over the control channel | `crowbar_actions::{displays, fulcrum}`, in an app or the `crowbar` command | The settings bridge: `crowbar_protocol::settings_bridge`, with the socket's place in `crowbar_ipc::settings_bridge`, held by the fixtures [`settings-bridge/`](../compositor/tests/fixtures/settings-bridge/README.md) |
 | `/run/crowbar-notify/socket` | The shell, for the person's account | The notification service | `crowbar_protocol::notifications` |
 | `/run/crowbar-quote/socket` | The shell, for the person's account | Apps, extensions (via `crowbar quote --native-messaging`), and `crowbar quote` | `crowbar_protocol::quote` |
@@ -228,9 +228,11 @@ the version stated first. On Lever's sockets alone, a message longer than
 message. `crowbar_ipc::frames` holds the framing for the root
 workspace, and Fulcrum holds its own in
 [`compositor/src/frames.rs`](../compositor/src/frames.rs). The launcher's
-sockets and the unlock helper's take one line of JSON
+sockets and the unlock helper's take an initial JSON line
 (`crowbar_ipc::line`). The shell's [appearance subscription](../base/launcher/README.md#what-it-serves-the-shell)
-receives a stream of bounded JSON lines. Every other request gets one reply.
+and native apps' [palette subscriptions](../base/launcher/README.md#desktop-previews)
+receive bounded streams of JSON lines. The shell reports lock changes on
+its open subscription. Every other request gets one reply.
 
 ## The trust model
 
@@ -448,6 +450,15 @@ for appearance and catalog changes. It fetches preferences, active colors,
 catalog and wallpaper header together on a separate request. The launcher
 reserves a separate slot for the subscription. A sequence gap or reconnect
 prompts a new snapshot. Idle clients do no timed checks of the saved theme.
+
+The launcher holds [desktop previews](appearance/architecture.md#apply-preview-and-recovery)
+in memory. It identifies the owner from the socket peer and reserves a
+sequence before staging pixels. Only that choice can be kept with its
+trial ID. A lock, loss of the shell connection, expiry or loss of a
+connected owner clears the overlay. The shell sends the current frame
+colors to Fulcrum through its existing `set_theme` request. Protected asks
+keep their own palette. The portal and generated app settings follow
+only published revisions.
 
 The catalog ID and background identify the selected design. The
 [wallpaper header](../libs/crowbar-theme/README.md) identifies the source

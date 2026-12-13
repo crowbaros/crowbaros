@@ -603,6 +603,20 @@ const COVERED_SURFACES: &[ParityRule] = &[
         only_options: &[],
     },
     ParityRule {
+        surface: "Desktop appearance trials",
+        actions: &["ThemePreview", "ThemeCancel", "ThemeApply"],
+        required_calls: &[(
+            "base/launcher/src/trials/service.rs",
+            &[
+                "crowbar_actions::appearance::ThemeTrial::stage",
+                "crowbar_actions::appearance::ThemeTrial::apply_fresh",
+            ],
+        )],
+        forbidden_writes: &[],
+        forbidden_files: &[],
+        only_options: &[],
+    },
+    ParityRule {
         surface: "Windows and workspaces",
         actions: &[
             "WindowsList",

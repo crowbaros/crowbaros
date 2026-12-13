@@ -191,22 +191,36 @@ the shell asks for one path-free `appearance` snapshot within 512 KiB.
 A separate transfer carries the bounded pixels for the observed picture
 revision. Duplicate notices and older revisions cannot redraw a newer
 choice. The [launcher contract](../../base/launcher/README.md#what-it-serves-the-shell)
-describes the limits and the behavior on damage. A client starting
-during a future trial will need both the saved revision and the trial.
+describes the limits and the behavior on damage. During a trial the
+snapshot gives the committed revision alongside the temporary sequence,
+effective palette and picture. A native app subscribes separately to
+the saved choice and to the current trial palette. A failed read keeps
+the last verified native palette, including Studio Mode. The shell can
+discard a trial on a newer notification even if the saved revision in
+that notification is stale.
 
-**Preview.** The launcher service maintains a temporary desktop trial with
-an owner, base revision and increasing sequence. Share it with participating
-clients, including apps running as the person. Provide a bounded lifetime
-for a one-shot CLI or Agent trial with explicit keep and cancel controls.
-Drop a connected owner's trial on disconnect, expiry, lock or service
-restart. A personal preview takes precedence over an Agent request. A
-second owner cannot silently replace an active personal trial.
+**Preview.** The [launcher](../../base/launcher/README.md#desktop-previews)
+keeps one temporary overlay per desktop. It verifies the caller, reserves
+a sequence before decoding, and holds the [selected design and pixels](../../libs/crowbar-actions/src/appearance/themes/trial.rs)
+in memory with their base revision. Only the newest pending choice can
+replace the displayed one. If staging fails, the last good preview stays
+until canceled or expired. A person can interrupt an unattended trial.
+A different client cannot take over a personal trial.
 
-A preview changes no durable preferences, history, portal settings or
-external app files. Sequence numbers prevent slow work arriving late.
-Enter commits the exact validated choice through Apply. Escape discards
-the overlay and reveals the latest commit, including unrelated changes.
-Cancellation must never reapply an old snapshot as a new write.
+A terminal or Agent thread gets up to 30 seconds. A connected editor
+gets up to two minutes and loses its preview on disconnect. Locking,
+losing the shell's subscription or restarting the launcher ends all trials.
+Studio Mode and reduced motion always follow the latest saved switches.
+Cancel reveals the latest committed choice, including intervening edits.
+A preview and its cancellation leave preferences, history, portal
+settings and external app files untouched.
+
+[`theme apply ID --trial TRIAL_ID`](../../libs/crowbar-actions/README.md#desktop-previews)
+checks ownership and the current preview, then rechecks the catalog,
+the picture and the fields that would change under the writer lock.
+It commits the staged choice once. A stale ID fails even if the same
+theme has been previewed again. The planned switcher binds Enter to
+Apply and Escape to dismissal.
 
 **Project.** After publication, verify the active revision and write
 [managed files](../../libs/crowbar-theme/README.md#application-settings)
@@ -239,6 +253,9 @@ The [appearance commands](../../libs/crowbar-actions/README.md#themes-and-backgr
 read and edit built-in preferences with `appearance get` and `appearance set`.
 `theme list` pages through the catalog, `theme validate` checks a local
 bundle and `theme apply ID [BACKGROUND]` chooses a catalog design.
+`theme preview ID [BACKGROUND]` tries a choice, `theme cancel TRIAL_ID`
+drops it and `theme apply ID --trial TRIAL_ID` keeps that exact selection.
+`appearance get` includes the caller's trial when one is active.
 `wallpaper set BACKGROUND` and `wallpaper next` use the active design.
 The `appearance sync` action retries app settings for the latest save.
 `appearance history` lists local changes and `appearance pin` retains one.

@@ -2,6 +2,9 @@
 
 mod catalog;
 mod editor;
+mod trial;
+
+pub use trial::ThemeTrial;
 
 pub use editor::{BackgroundPreview, CatalogEdit, preview_background, save_catalog_checked, theme_catalog};
 
@@ -135,6 +138,7 @@ impl Background {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Selection {
     Theme,
+    KeepPhoto,
     Wallpaper,
 }
 
@@ -150,6 +154,15 @@ impl PreparedTheme {
         paths: &AppearancePaths,
         id: Option<&str>,
         background: Option<&str>,
+    ) -> Result<Self, AppearanceError> {
+        Self::resolve(paths, id, background, false)
+    }
+
+    fn resolve(
+        paths: &AppearancePaths,
+        id: Option<&str>,
+        background: Option<&str>,
+        keep_photo: bool,
     ) -> Result<Self, AppearanceError> {
         if id.is_some_and(|id| crowbar_theme::validate_slug(id).is_err()) {
             return Err(ActionError::invalid_input("Theme not found.").into());
@@ -171,6 +184,20 @@ impl PreparedTheme {
                 "The active design changed. Choose a theme before changing backgrounds.",
             )
             .into());
+        }
+        if keep_photo
+            && background.is_none()
+            && expected
+                .choice()
+                .wallpaper_info()
+                .is_some_and(|info| info.origin != WallpaperOrigin::Bundled)
+        {
+            return Ok(Self {
+                selection: Selection::KeepPhoto,
+                expected,
+                theme,
+                background: None,
+            });
         }
         let selection = if id.is_some() {
             Selection::Theme
@@ -220,7 +247,7 @@ impl PreparedTheme {
     }
 
     fn commit_locked(
-        self,
+        &self,
         paths: &AppearancePaths,
         current: &AppearanceRevision,
         lock: &mut AppearanceLock,
@@ -260,6 +287,9 @@ impl PreparedTheme {
     }
 
     fn picture(&self) -> WallpaperEdit<'_> {
+        if self.selection == Selection::KeepPhoto {
+            return WallpaperEdit::Keep;
+        }
         self.background
             .as_ref()
             .map_or(WallpaperEdit::Restore, |bg| WallpaperEdit::Replace(&bg.pixels))

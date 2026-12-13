@@ -27,6 +27,8 @@ conventions:
      - `appearance sync` (`mutates: true`, `needs_root: false`)
      - [`theme list`](#themes-and-backgrounds) (`mutates: false`,
        `needs_root: false`) reads the catalog and the saved selection.
+     - [`theme preview` and `theme cancel`](#desktop-previews)
+       (`mutates: true`, `needs_root: false`) start and end a desktop trial.
      - `theme apply`, `wallpaper set` and `wallpaper next`
        (`mutates: true`, `needs_root: false`) choose a catalog design or
        one of its backgrounds.
@@ -749,7 +751,7 @@ when they update app settings. The `warnings` field lists any problems.
 
 `appearance set` accepts the three built-in theme and wallpaper choices.
 Use the catalog ID and an exact filename from `theme list` to select any
-installed or personal design. With `--input`, the four catalog commands
+installed or personal design. With `--input`, the catalog commands
 require a JSON object. Use `{}` for an empty argument list. Use JSON to
 select a background whose filename starts with a hyphen.
 
@@ -769,8 +771,9 @@ an offset of 128 in JSON is `{"offset":128}`. A null offset in the answer
 ends the list. Offsets refer to the current catalog. If an entry is
 added, renamed or removed while paging, start again at the first page.
 
-`theme apply ID [BACKGROUND]` keeps a listed background when the saved
-design matches the ID, origin, name, tone and underlying colors. Otherwise
+Without a matching preview, `theme apply ID [BACKGROUND]` keeps a listed
+background when the saved design matches the ID, origin, name, tone and
+underlying colors. Otherwise
 it uses the first background unless the command names one. A theme with no
 backgrounds clears the separate picture. `wallpaper set BACKGROUND`
 accepts `{"background":"short-day.webp"}` for the installed Nord family.
@@ -786,6 +789,51 @@ return the saved selection, revision and any app configuration warning.
 The shell's launcher uses the same writes and returns the committed
 theme ID and revision. An optional `notice` in that successful reply
 names apps that need attention without exposing personal paths.
+
+### Desktop previews
+
+In an unlocked CrowbarOS session, try a theme for up to 30 seconds.
+The shell, window frames and participating native apps follow the trial.
+Studio Mode stays neutral. A personal photo stays in place unless you
+name a background. Foot, Ghostty, GTK and the desktop portal keep their
+saved settings. A preview creates no account files or history entries.
+
+```sh
+crowbar theme preview nord short-day.webp
+crowbar appearance get --json
+```
+
+The first command prints the commands to keep or cancel this selection.
+Use the same terminal or Agent thread. With JSON, the receipt gives
+`trial_id`, `base_revision`, `sequence`, `theme_id`, `background`,
+`keeps_photo` and `expires_in_seconds`. The `trial` field in
+`appearance get` shows only the caller's current receipt. If the launcher
+is busy, reconnecting or unable to identify the caller, the command still
+returns the saved choice and omits `trial`. The other fields and
+`theme list`'s `active` describe the saved choice.
+
+- `crowbar theme apply nord --trial TRIAL_ID` commits exactly the
+  previewed selection, including its picture. Supply the receipt's
+  `trial_id` in JSON alongside `id`. A replaced, canceled, expired or
+  already used ID fails. A changed design or image needs a fresh preview.
+- `crowbar theme cancel TRIAL_ID` discards the preview and reports the
+  latest saved `revision`. Motion and other edits made during the trial
+  survive. Another preview by the same owner replaces the first and
+  returns a new ID.
+- `crowbar theme apply nord` keeps a matching trial, including the
+  chosen background. A different ID or an explicitly different background
+  selects a fresh choice. Without a trial ID and with no launcher running,
+  Apply can still select a theme locally.
+
+Call `preview_theme`, `current_trial`, `cancel_trial` and `apply_named_theme`
+from Rust. An editor can hold the handle from `connected_trial` for up
+to two minutes. Dropping the handle dismisses its preview. Locking or
+losing the [launcher session](../../base/launcher/README.md#desktop-previews)
+also ends it. The launcher serves `.config/crowbaros` under the home
+directory recorded for the login account. Changing `HOME` or
+`XDG_CONFIG_HOME` to use a different configuration directory keeps
+the command local unless you supply `CROWBAR_LAUNCH_SOCKET` explicitly.
+Set the variable to an empty string to disable the preview connection.
 
 ### Concurrent edits
 

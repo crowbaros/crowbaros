@@ -37,8 +37,16 @@ pub(crate) fn action_help(id: ActionId) -> String {
             "Usage: crowbar theme list [--offset <number>] [--json]\n       crowbar theme list --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
+        ActionId::ThemePreview => format!(
+            "Usage: crowbar theme preview <id> [<background>] [--json]\n       crowbar theme preview --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
+        ActionId::ThemeCancel => format!(
+            "Usage: crowbar theme cancel <trial-id> [--json]\n       crowbar theme cancel --input <json|-> [--json]\n\n{}\n",
+            desc.description
+        ),
         ActionId::ThemeApply => format!(
-            "Usage: crowbar theme apply <id> [<background>] [--json]\n       crowbar theme apply --input <json|-> [--json]\n\n{}\n",
+            "Usage: crowbar theme apply <id> [<background>] [--trial <trial-id>] [--json]\n       crowbar theme apply --input <json|-> [--json]\n\n{}\n",
             desc.description
         ),
         ActionId::WallpaperSet => format!(

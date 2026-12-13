@@ -255,6 +255,29 @@ impl ThemeSubscription {
     {
         self.watch_in_thread("crowbar-theme-watch", on_change)
     }
+
+    /// Pair each palette with the revision from the same read. Damage has no revision.
+    pub fn spawn_with_revision<F>(self, on_change: F) -> io::Result<WatchHandle>
+    where
+        F: FnMut((Option<u64>, ActiveTheme)) -> bool + Send + 'static,
+    {
+        Revisioned(self).watch_in_thread("crowbar-theme-watch", on_change)
+    }
+}
+
+struct Revisioned(ThemeSubscription);
+
+impl SnapshotWatcher for Revisioned {
+    type Snapshot = (Option<u64>, ActiveTheme);
+
+    fn watcher_mut(&mut self) -> &mut impl ChangeSource {
+        self.0.watcher_mut()
+    }
+
+    fn capture_if_changed(&mut self) -> Option<Self::Snapshot> {
+        let active = self.0.capture_if_changed()?;
+        Some((self.0.revision(), active))
+    }
 }
 
 impl SnapshotWatcher for ThemeSubscription {

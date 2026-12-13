@@ -70,11 +70,13 @@ pub enum ActionId {
     AppearancePin,
     AppearanceRestore,
     ThemeUndo,
+    ThemePreview,
+    ThemeCancel,
 }
 
 impl ActionId {
     /// Number of actions in [`ActionId`]; kept equal to the highest [`Self::index`] + 1.
-    pub const COUNT: usize = 48;
+    pub const COUNT: usize = 50;
 
     /// Every action offered by this crate, in canonical display order.
     pub const ALL: &'static [Self] = &[
@@ -126,6 +128,8 @@ impl ActionId {
         Self::AppearancePin,
         Self::AppearanceRestore,
         Self::ThemeUndo,
+        Self::ThemePreview,
+        Self::ThemeCancel,
     ];
 
     /// Exhaustive 0-based index for compile-time coverage checks against [`Self::ALL`].
@@ -179,6 +183,8 @@ impl ActionId {
             Self::AppearancePin => 45,
             Self::AppearanceRestore => 46,
             Self::ThemeUndo => 47,
+            Self::ThemePreview => 48,
+            Self::ThemeCancel => 49,
         }
     }
 
@@ -218,7 +224,12 @@ impl ActionId {
             | Self::VendorAppsRemove
             | Self::VendorAppsUpdate => "vendor-apps",
             Self::DiagnosticsCore => "diagnostics",
-            Self::ThemeValidate | Self::ThemeList | Self::ThemeApply | Self::ThemeUndo => "theme",
+            Self::ThemeValidate
+            | Self::ThemeList
+            | Self::ThemeApply
+            | Self::ThemeUndo
+            | Self::ThemePreview
+            | Self::ThemeCancel => "theme",
             Self::WallpaperSet | Self::WallpaperNext => "wallpaper",
         }
     }
@@ -259,6 +270,8 @@ impl ActionId {
             Self::AppearanceHistory => "history",
             Self::AppearancePin => "pin",
             Self::ThemeUndo => "undo",
+            Self::ThemePreview => "preview",
+            Self::ThemeCancel => "cancel",
         }
     }
 
@@ -338,6 +351,8 @@ pub fn descriptor_for(id: ActionId) -> ActionDescriptor {
         ActionId::AppearancePin => history::pin(id),
         ActionId::AppearanceRestore => history::restore(id),
         ActionId::ThemeUndo => history::undo(id),
+        ActionId::ThemePreview => theme::preview(id),
+        ActionId::ThemeCancel => theme::cancel(id),
     }
 }
 

@@ -3,9 +3,10 @@
 //! its two sockets are, the request each one reads, the reply it writes to
 //! each, and the limits both ends hold to.
 //!
-//! A client writes one request as a line of JSON. [`Request::WatchAppearance`]
-//! returns a stream of lines. Other requests return one line
-//! ([`crowbar_ipc::line`]). The shell's socket reads a
+//! A client starts with one JSON line. [`Request::WatchAppearance`] also
+//! accepts [`TrialLock`] lines from the shell. That subscription and
+//! [`PersonRequest::WatchThemeTrial`] return streams. Other requests return
+//! one line ([`crowbar_ipc::line`]). The shell's socket reads a
 //! [`Request`] from the shell's user ID alone. The person's socket reads a
 //! [`PersonRequest`] from the person's user ID alone. The launcher service
 //! deserializes these types and its clients serialize them, so an op or a
@@ -22,6 +23,9 @@
 //! here, and no reply type refuses a field it does not name. Where a field's
 //! presence on the wire carries meaning, its type keeps left out, null, and
 //! a value apart.
+
+mod trial;
+pub use trial::{TrialApplied, TrialCanceled, TrialCommand, TrialInfo, TrialLock, TrialPalette, TrialStatus};
 
 use crowbar_ipc::root_helper::PowerAct;
 use serde::de::DeserializeOwned;
@@ -65,6 +69,28 @@ pub fn socket_for_caller(explicit: Option<OsString>, runtime_dir: Option<OsStrin
     }
 }
 
+/// Resolve the socket for appearance commands and native palette subscriptions.
+pub fn trial_socket(uses_account_config: impl FnOnce() -> bool) -> Option<PathBuf> {
+    trial_socket_in(
+        std::env::var_os(SOCKET_ENV),
+        std::env::var_os("XDG_RUNTIME_DIR"),
+        crowbar_ipc::current_euid(),
+        uses_account_config,
+    )
+}
+
+fn trial_socket_in(
+    explicit: Option<OsString>,
+    runtime_dir: Option<OsString>,
+    euid: u32,
+    uses_account_config: impl FnOnce() -> bool,
+) -> Option<PathBuf> {
+    match explicit {
+        Some(value) => (!value.is_empty()).then(|| PathBuf::from(value)),
+        None => uses_account_config().then(|| socket_for_caller(None, runtime_dir, euid)),
+    }
+}
+
 /// The longest request line the shell's socket reads, newline included.
 pub const MAX_SHELL_REQUEST_BYTES: usize = crowbar_ipc::line::MAX_REQUEST;
 
@@ -80,6 +106,15 @@ pub const MAX_APPEARANCE_REPLY_BYTES: usize = 512 * 1024;
 
 /// The longest line of [`Request::WatchAppearance`], newline included.
 pub const MAX_APPEARANCE_EVENT_BYTES: usize = 128;
+
+/// The largest palette notification a native app accepts, including the newline.
+pub const MAX_TRIAL_PALETTE_BYTES: usize = 8192;
+
+/// A terminal or Agent thread can keep a preview for this long.
+pub const ONE_SHOT_TRIAL: Duration = Duration::from_secs(30);
+
+/// A connected editor's preview ends by this deadline even if the editor hangs.
+pub const CONNECTED_TRIAL: Duration = Duration::from_secs(120);
 
 /// The longest reply to [`Request::LauncherEntries`], newline included. The
 /// launcher service writes no more and the shell reads no more.
@@ -183,6 +218,8 @@ fn deserialize_power_act<'de, D: Deserializer<'de>>(deserializer: D) -> Result<P
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Request {
+    /// Try, keep or drop a selection owned by the shell.
+    ThemeTrial { command: TrialCommand },
     /// Use an installed theme. Replies with [`ThemeApplied`].
     ApplyTheme {
         /// The theme's ID.
@@ -198,10 +235,10 @@ pub enum Request {
     },
     /// Use the next background of the theme in use. Replies with [`ThemeApplied`].
     CycleBackground {},
-    /// Follow the committed revision and catalog on this connection. Replies with
-    /// [`AppearanceChanged`] when armed, then after each burst of changes.
+    /// Follow commits, catalog edits and trials. Send [`TrialLock`] on the same
+    /// connection. Receive [`AppearanceChanged`] when armed and after changes.
     WatchAppearance {},
-    /// The committed appearance and catalog. Replies with [`AppearanceSnapshot`].
+    /// The saved revision, current trial if any and catalog. Replies with [`AppearanceSnapshot`].
     Appearance {},
     /// The pixels of the person's own wallpaper, if it is still at this
     /// revision. Replies with [`WallpaperData`].
@@ -336,11 +373,15 @@ pub enum Request {
 /// One request on the person's socket. `op` names it, and a field it does
 /// not name is refused.
 ///
-/// Each one is written as the [`Request`] of the same name is, so a client
-/// that only launches sends the same line to either socket.
+/// Shared operations have the same JSON form on both sockets. Only the
+/// person's socket accepts [`PersonRequest::WatchThemeTrial`].
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "op", rename_all = "snake_case", deny_unknown_fields)]
 pub enum PersonRequest {
+    /// Try, keep, inspect or cancel a desktop appearance.
+    ThemeTrial { command: TrialCommand },
+    /// Receive the current trial palette and its changes on this connection.
+    WatchThemeTrial {},
     /// Start the app of a desktop entry, as the person. Replies with
     /// [`Done`].
     Launch {
@@ -528,6 +569,9 @@ pub struct AppearanceChanged {
 pub struct AppearanceSnapshot<Preferences, Catalog, Info> {
     /// The saved revision, zero before the first save.
     pub revision: u64,
+    /// The temporary overlay on this revision. Its owner and trial ID stay private.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub trial_sequence: Option<u64>,
     #[serde(deserialize_with = "object")]
     pub preferences: Preferences,
     /// The installed [`Themes`] and the active palette.
@@ -933,7 +977,7 @@ mod tests {
     use serde_json::json;
     use std::collections::BTreeSet;
 
-    const REQUEST_VARIANTS: usize = 29;
+    const REQUEST_VARIANTS: usize = 30;
 
     fn variant(request: &Request) -> usize {
         match request {
@@ -965,6 +1009,7 @@ mod tests {
             Request::SetWifiPower { .. } => 26,
             Request::SetBluetoothPower { .. } => 27,
             Request::Power { .. } => 28,
+            Request::ThemeTrial { .. } => 29,
             Request::OpenTerminal {} => 0,
         }
     }
@@ -974,6 +1019,12 @@ mod tests {
 
     fn requests_and_their_lines() -> Vec<(Request, Value)> {
         vec![
+            (
+                Request::ThemeTrial {
+                    command: TrialCommand::Current {},
+                },
+                json!({"op":"theme_trial","command":{"action":"current"}}),
+            ),
             (
                 Request::ApplyTheme {
                     id: "dark".into(),
@@ -1119,6 +1170,13 @@ mod tests {
     fn person_requests_and_their_lines() -> Vec<(PersonRequest, Value)> {
         vec![
             (
+                PersonRequest::ThemeTrial {
+                    command: TrialCommand::Current {},
+                },
+                json!({"op":"theme_trial","command":{"action":"current"}}),
+            ),
+            (PersonRequest::WatchThemeTrial {}, json!({"op":"watch_theme_trial"})),
+            (
                 PersonRequest::Launch {
                     desktop: FOOT.into(),
                     args: Vec::new(),
@@ -1168,16 +1226,49 @@ mod tests {
     }
 
     #[test]
-    fn every_person_request_is_written_as_the_request_of_the_same_name() {
+    fn requests_shared_by_both_sockets_have_identical_lines() {
         for (request, line) in person_requests_and_their_lines() {
             assert_eq!(serde_json::to_value(&request).unwrap(), line, "{request:?}");
             assert_eq!(serde_json::from_value::<PersonRequest>(line.clone()).unwrap(), request);
             let of_the_same_name = match request {
+                PersonRequest::ThemeTrial { command } => Request::ThemeTrial { command },
+                PersonRequest::WatchThemeTrial {} => continue,
                 PersonRequest::Launch { desktop, args } => Request::Launch { desktop, args },
                 PersonRequest::SaveDrawerPlace { fraction, popped } => Request::SaveDrawerPlace { fraction, popped },
             };
             assert_eq!(serde_json::to_value(of_the_same_name).unwrap(), line);
         }
+    }
+
+    #[test]
+    fn desktop_trials_share_strict_commands_and_keep_lock_updates_on_the_shell_stream() {
+        let preview = json!({"op":"theme_trial","command":{"action":"preview","id":"nord","background":"sea.png","connected":true}});
+        let apply = json!({"op":"theme_trial","command":{"action":"apply","id":"nord","trial_id":REVISION}});
+        let cancel = json!({"op":"theme_trial","command":{"action":"cancel","trial_id":REVISION}});
+        let current = json!({"op":"theme_trial","command":{"action":"current"}});
+        for request in [preview.clone(), apply, cancel, current] {
+            let person = serde_json::from_value::<PersonRequest>(request.clone()).unwrap();
+            let shell = serde_json::from_value::<Request>(request.clone()).unwrap();
+            assert_eq!(serde_json::to_value(person).unwrap(), request);
+            assert_eq!(serde_json::to_value(shell).unwrap(), request);
+        }
+        for (field, value) in [
+            ("background", Value::Null),
+            ("owner", json!(0)),
+            ("locked", json!(false)),
+            ("priority", json!(1)),
+        ] {
+            let mut invalid = preview.clone();
+            invalid["command"][field] = value;
+            assert!(serde_json::from_value::<PersonRequest>(invalid.clone()).is_err());
+            assert!(serde_json::from_value::<Request>(invalid).is_err());
+        }
+        let watch = json!({"op":"watch_theme_trial"});
+        assert!(serde_json::from_value::<PersonRequest>(watch.clone()).is_ok());
+        assert!(serde_json::from_value::<Request>(watch).is_err());
+        let lock = json!({"locked":true});
+        assert!(serde_json::from_value::<PersonRequest>(lock.clone()).is_err());
+        assert!(serde_json::from_value::<Request>(lock).is_err());
     }
 
     #[test]
@@ -1324,12 +1415,15 @@ mod tests {
     }
 
     #[test]
-    fn the_persons_socket_reads_a_launch_and_a_drawer_place_to_save_and_nothing_else_the_shells_socket_reads() {
+    fn the_persons_socket_shares_only_launch_drawer_place_and_theme_trials_with_the_shell() {
         for (request, line) in requests_and_their_lines() {
             let read = serde_json::from_value::<PersonRequest>(line.clone());
             assert_eq!(
                 read.is_ok(),
-                matches!(request, Request::Launch { .. } | Request::SaveDrawerPlace { .. }),
+                matches!(
+                    request,
+                    Request::Launch { .. } | Request::SaveDrawerPlace { .. } | Request::ThemeTrial { .. }
+                ),
                 "{line}"
             );
         }
@@ -1382,6 +1476,25 @@ mod tests {
                     .unwrap_err()
                     .to_string(),
                 refusal
+            );
+        }
+    }
+
+    #[test]
+    fn trial_sockets_respect_an_empty_override_and_an_isolated_config_directory() {
+        let resolve = |path: Option<&str>, account| {
+            trial_socket_in(path.map(OsString::from), Some("/run/example".into()), 42, || account)
+        };
+        assert_eq!(resolve(None, false), None);
+        assert_eq!(
+            resolve(None, true),
+            Some(PathBuf::from("/run/example/crowbar-launcher/socket"))
+        );
+        for account in [false, true] {
+            assert_eq!(resolve(Some(""), account), None);
+            assert_eq!(
+                resolve(Some("/tmp/example.sock"), account),
+                Some(PathBuf::from("/tmp/example.sock"))
             );
         }
     }
@@ -1642,6 +1755,7 @@ mod tests {
             ),
             (
                 accepted(AppearanceSnapshot {
+                    trial_sequence: None,
                     revision: 7,
                     preferences: json!({"theme":"dark"}),
                     catalog: Themes {
@@ -1824,6 +1938,7 @@ mod tests {
         assert!(read::<AppearanceChanged>(json!({"ok": true, "revision": 12})).is_err());
         for wallpaper in [None, Some(header())] {
             back(AppearanceSnapshot {
+                trial_sequence: Some(4),
                 revision: 2,
                 preferences: json!({"theme": "dark"}),
                 catalog: Themes {

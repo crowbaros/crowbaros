@@ -24,18 +24,20 @@ links none of what is here (`xtask` checks it,
   `"writeOnly": true`.
 - **`launcher`**: The wire contract of Base's launcher service
   (`base/launcher`), which the service reads and the shell,
-  `crowbar-actions`, and Lever Settings write: `Request` for the shell's
+  `crowbar-actions`, `crowbar-ui` and Lever Settings write: `Request` for the shell's
   socket and `PersonRequest` for the person's, each one line of JSON named by
   `op`; a power request carries the root helper's `PowerAct` under the
-  launcher's own words. The person's socket reads two requests, each
-  written as the shell's of the same name: `launch`, and `save_drawer_place`,
-  by which Lever Settings has the service save where the Agent's surface
-  shows, so `drawer.json` has one writer. It also gives where the sockets are
-  (`SHELL_SOCKET`, `person_socket`, `SOCKET_ENV`, `socket_for_caller`), and
-  the limits both ends hold to: the
+  launcher's own words. Both sockets read `launch`, `save_drawer_place`
+  and `theme_trial`. Lever Settings saves where the Agent's surface shows
+  through the launcher, so `drawer.json` has one writer. Only the person's
+  socket reads `watch_theme_trial`. The module also gives where the sockets are
+  (`SHELL_SOCKET`, `person_socket`, `SOCKET_ENV`, `socket_for_caller`).
+  For previews, `trial_socket` honors an empty override as an opt-out
+  and restricts the default socket to the login account's configuration.
+  Both ends observe the wire limits, including the
   longest request each socket reads (`MAX_SHELL_REQUEST_BYTES`,
   `MAX_PERSON_REQUEST_BYTES`), the longest replies (`MAX_REPLY_BYTES`,
-  `MAX_APPEARANCE_REPLY_BYTES`, `MAX_APPEARANCE_EVENT_BYTES`,
+  `MAX_APPEARANCE_REPLY_BYTES`, `MAX_APPEARANCE_EVENT_BYTES`, `MAX_TRIAL_PALETTE_BYTES`,
   `MAX_ENTRIES_REPLY_BYTES`), the icon square
   (`ICON_EDGE`), a launch's arguments and time (`MAX_LAUNCH_ARGS`,
   `MAX_LAUNCH_ARG_BYTES`, `LAUNCH_TIMEOUT`), and the dock's pins
@@ -48,8 +50,8 @@ links none of what is here (`xtask` checks it,
   them, as Lever Settings reads the `Done` of its save: `Reply<T>`, which is `"ok": true` with the fields of `T` beside it or
   `"ok": false` with an `error`, and one `T` for each kind of reply: `Done`,
   `AppearanceChanged`, `AppearanceSnapshot`, `ThemeApplied`, `SavedPreferences`,
-  `WallpaperData`,
-  `SavedDrawerPlace`, `SavedDockPins`, `LauncherEntries` with `PersonEntry`
+  `WallpaperData`, `TrialInfo`, `TrialCanceled`, `TrialStatus`, `TrialApplied`,
+  `TrialPalette`, `SavedDrawerPlace`, `SavedDockPins`, `LauncherEntries` with `PersonEntry`
   and `WireIcon`, `ScreenshotSaved`, `QuickStatus` with `AudioStatus`,
   `WifiStatus`, `BluetoothStatus`, and `BrightnessStatus`, and `AudioReply`,
   `BrightnessReply`, `WifiReply`, and `BluetoothReply`. Each `Request` names
@@ -58,13 +60,20 @@ links none of what is here (`xtask` checks it,
   On the shell's socket, `watch_appearance` returns a stream of
   `Reply<AppearanceChanged>` lines, at most 128 bytes each. The first
   confirms that the watch is armed. Each carries a connection sequence and
-  the saved revision. The shell reads `appearance` on a separate connection
+  the saved revision. The shell sends `TrialLock` lines on the open watch
+  as Fulcrum reports the lock state. The shell reads `appearance` on a separate connection
   to get an `AppearanceSnapshot` with preferences, the `Themes` catalog
   and a picture header. These types and `WallpaperData` take the theme
   library's types as parameters. An optional `OriginalArtwork` in
   `WallpaperData` names the theme ID, family and file of a verified system
   picture. The optional `Themes.original_family` identifies its current
   catalog source. Readers can ignore both and use the same bounded pixels.
+  A [desktop trial](../../base/launcher/README.md#desktop-previews)
+  adds `trial_sequence` to the snapshot and supplies the displayed
+  design and picture. `TrialCommand` selects the preview, current, apply
+  or cancel operation. `ONE_SHOT_TRIAL` and `CONNECTED_TRIAL` bound the
+  lifetime. A native palette watch streams `Reply<TrialPalette<Active>>`
+  lines up to 8 KiB with a sequence and a required nullable palette.
   After `apply_theme` or `cycle_background`, `ThemeApplied` carries the
   committed ID and revision. Its optional `notice` names any app that needs
   attention without disclosing a personal path.

@@ -85,6 +85,15 @@ impl ThemeStore {
         })
     }
 
+    /// Whether the login account's launcher serves this configuration directory.
+    pub fn uses_account_config(&self) -> bool {
+        use nix::unistd::{Uid, User};
+        User::from_uid(Uid::effective())
+            .ok()
+            .flatten()
+            .is_some_and(|user| user.dir.is_absolute() && crowbar_fs::person_config_dir(&user.dir) == self.config_dir)
+    }
+
     /// Directory holding the person's saved appearance and themes.
     pub fn config_dir(&self) -> &Path {
         &self.config_dir

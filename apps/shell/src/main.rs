@@ -105,6 +105,9 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
             Event::Osd { kind, percent, muted } => quick_settings::show_osd(model, kind, percent, muted, cx),
             Event::Quit => cx.quit(),
             Event::Snapshot(s) => {
+                if let Some(locks) = cx.try_global::<theme_catalog::LockReporter>() {
+                    locks.set(!s.connected || s.locked);
+                }
                 if drawer::reconcile_drawer_window(model, cx) {
                     refresh = true;
                 }
@@ -141,6 +144,9 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 }
             }
             Event::Lock(locked) => {
+                if let Some(locks) = cx.try_global::<theme_catalog::LockReporter>() {
+                    locks.set(locked);
+                }
                 if drawer::reconcile_drawer_window(model, cx) {
                     refresh = true;
                 }
@@ -330,12 +336,13 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
     refresh
 }
 
-fn follow_appearance(model: Entity<Model>, appearance: theme_catalog::Watch, cx: &mut App) {
-    if let Some(initial) = appearance.initial() {
+fn follow_appearance(model: Entity<Model>, watch: theme_catalog::Watch, cx: &mut App) {
+    cx.set_global(watch.locks.clone());
+    if let Some(initial) = watch.initial() {
         apply_appearance(&model, initial, cx);
     }
     cx.spawn(async move |cx| {
-        while let Some(update) = appearance.next().await {
+        while let Some(update) = watch.next().await {
             cx.update(|cx| {
                 if apply_appearance(&model, update, cx) {
                     cx.refresh_windows();
@@ -735,6 +742,7 @@ mod tests {
         };
         let update = theme_catalog::Update {
             saved: theme::Appearance {
+                trial_sequence: None,
                 revision: 1,
                 preferences: updated.clone(),
                 catalog: theme::ThemeCatalog {

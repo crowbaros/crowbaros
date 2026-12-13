@@ -1,6 +1,8 @@
 mod history;
 
-use crate::appearance::{AppReport, Appearance, HistoryPage, HistoryResult, PinResult, ThemeList};
+use crate::appearance::{
+    AppReport, Appearance, HistoryPage, HistoryResult, PinResult, ThemeList, TrialCanceled, TrialInfo,
+};
 use crate::apps::{self, AppList, AppStartResult};
 use crate::describe::ActionId;
 use crate::diagnostics::CoreCopy;
@@ -18,6 +20,29 @@ use crate::windows::{
     WindowCloseAnswer, WindowFocused, WindowList, WindowMinimized, WindowMoved, WindowUnminimized, WorkspaceShown,
 };
 use serde_json::Value;
+
+fn preview(info: &TrialInfo) -> String {
+    let picture = if info.keeps_photo {
+        "your photo".to_owned()
+    } else {
+        info.background
+            .as_deref()
+            .unwrap_or("built-in wallpaper")
+            .escape_debug()
+            .to_string()
+    };
+    format!(
+        "Trying {} with {} for up to {} seconds (saved revision {}, preview {}).\nKeep with crowbar theme apply {} --trial {}\nCancel with crowbar theme cancel {}",
+        info.theme_id,
+        picture,
+        info.expires_in_seconds,
+        info.base_revision,
+        info.sequence,
+        info.theme_id,
+        info.trial_id,
+        info.trial_id
+    )
+}
 
 /// Format an action's typed JSON output for a person at a terminal.
 pub fn format_human(id: ActionId, output: &Value) -> String {
@@ -55,6 +80,9 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 if let Some(revision) = app.wallpaper_revision {
                     lines.push(format!("wallpaper-revision: {revision}"));
                 }
+                if let Ok(info) = serde_json::from_value::<TrialInfo>(output["trial"].clone()) {
+                    lines.push(preview(&info));
+                }
                 if app.custom_wallpaper {
                     lines.push("custom-wallpaper: true".to_string());
                 }
@@ -73,6 +101,12 @@ pub fn format_human(id: ActionId, output: &Value) -> String {
                 serde_json::to_string_pretty(output).unwrap_or_default()
             }
         }
+        ActionId::ThemePreview => serde_json::from_value::<TrialInfo>(output.clone())
+            .map_or_else(|_| output.to_string(), |info| preview(&info)),
+        ActionId::ThemeCancel => serde_json::from_value::<TrialCanceled>(output.clone()).map_or_else(
+            |_| output.to_string(),
+            |canceled| format!("Preview canceled. Showing saved revision {}.", canceled.revision),
+        ),
         ActionId::AppearanceSync => {
             serde_json::from_value::<AppReport>(output.clone()).map_or_else(|_| output.to_string(), AppReport::summary)
         }

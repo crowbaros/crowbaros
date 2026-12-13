@@ -1458,6 +1458,7 @@ mod tests {
         let mut active = store.load_active();
         active.background_path = None;
         let listing = Reply::Accepted(Appearance {
+            trial_sequence: None,
             revision: 0,
             preferences: Preferences::default(),
             catalog: ThemeCatalog {

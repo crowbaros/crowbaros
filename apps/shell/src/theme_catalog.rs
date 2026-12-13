@@ -1,5 +1,8 @@
 // SPDX-License-Identifier: MIT
 
+mod locks;
+pub(crate) use locks::LockReporter;
+
 use crate::launcher_client::{AppearanceStream, LauncherClient};
 use crate::theme::Appearance;
 use crate::wallpaper::{self, RenderedWallpaper};
@@ -15,6 +18,7 @@ pub(crate) struct Update {
 }
 
 pub(crate) struct Watch {
+    pub(crate) locks: LockReporter,
     updates: async_channel::Receiver<Update>,
     _stop: UnixStream,
 }
@@ -36,6 +40,8 @@ pub(crate) fn watch(
     if !launcher.is_configured() {
         return Ok(None);
     }
+    let locks = LockReporter::start()?;
+    let lock_writer = locks.clone();
     let (stop, worker) = UnixStream::pair()?;
     let (sender, updates) = async_channel::bounded(1);
     std::thread::Builder::new()
@@ -45,11 +51,14 @@ pub(crate) fn watch(
                 sender,
                 set_theme,
                 sent: None,
+                committed: None,
+                locks: lock_writer,
                 retry_frame: false,
                 retry_picture: false,
             };
             let mut delay = Duration::from_millis(200);
             while let Err(error) = delivery.follow(&launcher, &worker, &mut delay) {
+                delivery.clear_trial();
                 log::warn!("Following the saved appearance: {error}");
                 if !matches!(wait(&worker, None, Some(delay)), Ok(Wake::Retry)) {
                     break;
@@ -57,7 +66,11 @@ pub(crate) fn watch(
                 delay = (delay * 2).min(Duration::from_secs(5));
             }
         })?;
-    Ok(Some(Watch { updates, _stop: stop }))
+    Ok(Some(Watch {
+        locks,
+        updates,
+        _stop: stop,
+    }))
 }
 
 enum Wake {
@@ -90,6 +103,8 @@ struct Delivery<F> {
     sender: async_channel::Sender<Update>,
     set_theme: F,
     sent: Option<Update>,
+    committed: Option<Update>,
+    locks: LockReporter,
     retry_frame: bool,
     retry_picture: bool,
 }
@@ -97,24 +112,15 @@ struct Delivery<F> {
 impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
     fn follow(&mut self, launcher: &LauncherClient, stop: &UnixStream, delay: &mut Duration) -> anyhow::Result<()> {
         let mut stream = launcher.watch_appearance()?;
+        let _lock_writer = self.locks.attach(stream.socket())?;
         let mut sequence = 0;
         let mut wake = Wake::Changed;
         loop {
             match wake {
                 Wake::Stopped => return Ok(()),
-                Wake::Retry => self.retry(launcher)?,
+                Wake::Retry => self.retry(launcher, stop, &stream)?,
                 Wake::Changed => {
-                    let event = stream.next()?;
-                    if event.sequence > sequence
-                        && let Some(revision) = event.revision
-                        && (sequence == 0 || !self.older(revision))
-                    {
-                        let saved = launcher.appearance()?;
-                        if saved.revision >= revision && !self.older(saved.revision) {
-                            self.update(launcher, saved)?;
-                        }
-                    }
-                    sequence = sequence.max(event.sequence);
+                    self.refresh(launcher, stop, &mut stream, &mut sequence)?;
                     *delay = Duration::from_millis(200);
                 }
             }
@@ -127,26 +133,109 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
         revision != 0 && self.sent.as_ref().is_some_and(|last| revision < last.saved.revision)
     }
 
-    fn update(&mut self, launcher: &LauncherClient, saved: Appearance) -> anyhow::Result<()> {
+    fn refresh(
+        &mut self,
+        launcher: &LauncherClient,
+        stop: &UnixStream,
+        stream: &mut AppearanceStream,
+        sequence: &mut u64,
+    ) -> anyhow::Result<()> {
+        let mut event = stream.next()?;
+        'read: loop {
+            if event.sequence <= *sequence {
+                return Ok(());
+            }
+            let first = *sequence == 0;
+            *sequence = event.sequence;
+            let Some(revision) = event.revision else {
+                self.clear_trial();
+                return Ok(());
+            };
+            if !first && self.older(revision) {
+                self.clear_trial();
+                return Ok(());
+            }
+            let saved = launcher.appearance()?;
+            if saved.revision < revision || self.older(saved.revision) {
+                self.clear_trial();
+                return Ok(());
+            }
+            let image = wallpaper::load(
+                launcher,
+                saved.wallpaper.as_ref(),
+                self.sent.as_ref().and_then(|last| last.image.as_ref()),
+            );
+            loop {
+                match wait(stop, Some(stream), Some(Duration::ZERO))? {
+                    Wake::Stopped => return Ok(()),
+                    Wake::Retry => return self.update(saved, image),
+                    Wake::Changed => {
+                        event = stream.next()?;
+                        if event.sequence <= *sequence {
+                            continue;
+                        }
+                        if event.revision.is_none_or(|n| n == 0 || n >= saved.revision) {
+                            continue 'read;
+                        }
+                        *sequence = event.sequence;
+                        if saved.trial_sequence.is_some() {
+                            self.clear_trial();
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn clear_trial(&mut self) {
+        let Some(last) = self.sent.as_ref().filter(|last| last.saved.trial_sequence.is_some()) else {
+            return;
+        };
+        let restored = self
+            .committed
+            .take()
+            .filter(|cache| cache.saved.revision == last.saved.revision)
+            .unwrap_or_else(|| {
+                let mut saved = last.saved.clone();
+                let studio = saved.preferences.studio;
+                let motion = saved.preferences.reduced_motion;
+                saved.trial_sequence = None;
+                saved.preferences = crate::theme::before_any_is_read();
+                saved.preferences.studio = studio;
+                saved.preferences.reduced_motion = motion;
+                saved.catalog.active =
+                    crowbar_theme::ActiveTheme::from_theme(saved.preferences.theme.builtin(), studio, None);
+                saved.catalog.original_family = None;
+                saved.catalog.shipped_backgrounds.clear();
+                saved.wallpaper = None;
+                Update { saved, image: None }
+            });
+        self.retry_picture = false;
+        if self.send(restored).is_ok() {
+            self.frame();
+        }
+    }
+
+    fn update(&mut self, saved: Appearance, image: anyhow::Result<Option<RenderedWallpaper>>) -> anyhow::Result<()> {
         let previous = self.sent.as_ref();
         let frame = previous.is_none_or(|last| last.saved.catalog.active.colors != saved.catalog.active.colors);
-        let image = wallpaper::load(
-            launcher,
-            saved.wallpaper.as_ref(),
-            previous.and_then(|last| last.image.as_ref()),
-        );
         self.retry_picture = image.is_err();
         let image = image.unwrap_or_else(|error| {
             log::warn!("Loading the wallpaper: {error}");
             None
         });
         if let Some(last) = &mut self.sent
+            && last.saved.trial_sequence == saved.trial_sequence
             && last.saved.catalog == saved.catalog
             && last.saved.preferences == saved.preferences
             && last.saved.wallpaper == saved.wallpaper
             && last.image.is_some() == image.is_some()
         {
             last.saved.revision = saved.revision;
+            if let Some(committed) = self.committed.as_mut().filter(|_| saved.trial_sequence.is_none()) {
+                committed.saved.revision = saved.revision;
+            }
             return Ok(());
         }
         self.send(Update { saved, image })?;
@@ -160,17 +249,21 @@ impl<F: FnMut(&ThemeColors) -> anyhow::Result<()>> Delivery<F> {
         self.sender
             .force_send(update.clone())
             .map_err(|_| anyhow::anyhow!("Shell closed"))?;
+        if update.saved.trial_sequence.is_none() {
+            self.committed = Some(update.clone());
+        }
         self.sent = Some(update);
         Ok(())
     }
 
-    fn retry(&mut self, launcher: &LauncherClient) -> anyhow::Result<()> {
+    fn retry(&mut self, launcher: &LauncherClient, stop: &UnixStream, stream: &AppearanceStream) -> anyhow::Result<()> {
         if self.retry_frame {
             self.frame();
         }
         if std::mem::take(&mut self.retry_picture)
             && let Some(last) = &self.sent
             && let Ok(Some(image)) = wallpaper::load(launcher, last.saved.wallpaper.as_ref(), None)
+            && matches!(wait(stop, Some(stream), Some(Duration::ZERO))?, Wake::Retry)
         {
             self.send(Update {
                 saved: last.saved.clone(),

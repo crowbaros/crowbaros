@@ -11,8 +11,8 @@ use human::format_window_list;
 
 use crate::appearance::{
     self, AppearanceGetArgs, AppearanceHistoryArgs, AppearancePaths, AppearancePinArgs, AppearanceRestoreArgs,
-    AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeListArgs, ThemeUndoArgs, WallpaperNextArgs,
-    WallpaperSetArgs,
+    AppearanceSetArgs, AppearanceSyncArgs, ThemeApplyArgs, ThemeCancelArgs, ThemeListArgs, ThemePreviewArgs,
+    ThemeUndoArgs, WallpaperNextArgs, WallpaperSetArgs,
 };
 use crate::apps::{self, AppsListArgs, AppsStartArgs};
 use crate::describe::ActionId;
@@ -120,6 +120,8 @@ pub fn run_json_streaming_in(
     let requires_object = matches!(
         id,
         ActionId::ThemeList
+            | ActionId::ThemePreview
+            | ActionId::ThemeCancel
             | ActionId::ThemeApply
             | ActionId::WallpaperSet
             | ActionId::WallpaperNext
@@ -145,7 +147,14 @@ pub fn run_json_streaming_in(
             let _: AppearanceGetArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for appearance get: {e}")))?;
             let result = appearance::get(paths)?;
-            serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
+            let mut value = serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?;
+            match appearance::current_trial(paths) {
+                Ok(Some(trial)) => value["trial"] = serde_json::json!(trial),
+                Ok(None) => {}
+                Err(error) if matches!(error.kind, crate::ErrorKind::Unavailable | crate::ErrorKind::IoError) => {}
+                Err(error) => return Err(error),
+            }
+            value
         }
         ActionId::AppearanceSet => {
             let paths = appearance_paths()?;
@@ -159,11 +168,26 @@ pub fn run_json_streaming_in(
             let result = appearance::list_themes(appearance_paths()?, &parsed)?;
             serde_json::to_value(result).map_err(|e| ActionError::internal(e.to_string()))?
         }
+        ActionId::ThemePreview => {
+            let args: ThemePreviewArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme preview: {e}")))?;
+            serde_json::json!(appearance::preview_theme(appearance_paths()?, &args)?)
+        }
+        ActionId::ThemeCancel => {
+            let args: ThemeCancelArgs = serde_json::from_value(args)
+                .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme cancel: {e}")))?;
+            serde_json::json!(appearance::cancel_trial(appearance_paths()?, &args)?)
+        }
         ActionId::ThemeApply => {
             let parsed: ThemeApplyArgs = serde_json::from_value(args)
                 .map_err(|e| ActionError::invalid_input(format!("Invalid arguments for theme apply: {e}")))?;
-            let result = appearance::apply_theme_result(appearance_paths()?, &parsed.id, parsed.background.as_deref());
-            saved_appearance(result.map_err(theme_error)?)?
+            let saved = appearance::apply_named_theme(appearance_paths()?, &parsed)?;
+            let mut value = serde_json::json!(saved.appearance);
+            value["applications"] = serde_json::json!(saved.applications);
+            if let Some(warning) = saved.applications.warning() {
+                value["warnings"] = serde_json::json!([format!("Theme applied. {warning}")]);
+            }
+            value
         }
         ActionId::WallpaperSet => {
             let parsed: WallpaperSetArgs = serde_json::from_value(args)

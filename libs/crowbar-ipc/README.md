@@ -53,11 +53,13 @@ both, [the layers](../../docs/architecture.md)).
 - **`line`**: Bounded newline-delimited JSON request/reply exchange over Unix
   stream sockets (`line_exchange_with_timeouts`, `line_exchange_stream`, `write_json_line`,
   `read_bounded_line`, `read_buffered_bounded_bytes`), with best-effort zeroing of serialized request buffers
-  before drop. The unlock helper and launcher take one JSON request of up
-  to 4096 bytes (`MAX_REQUEST`) through `read_request_line` or
-  `read_buffered_request_line`. The module supplies `parse_request_object`
-  and the `refusal` reply. The launcher's [appearance watch](../../base/launcher/README.md#what-it-serves-the-shell)
-  replies with a stream of lines. Other requests receive one line.
+  before drop. The unlock helper and launcher's shell socket accept an
+  initial JSON request up to 4096 bytes (`MAX_REQUEST`). The person's
+  launch socket accepts up to 64 KiB (`MAX_LAUNCH_REQUEST_BYTES`).
+  The module supplies `parse_request_object` and the `refusal` reply.
+  The launcher's [appearance watch](../../base/launcher/README.md#what-it-serves-the-shell)
+  and native palette watches reply with streams of lines. The shell sends
+  lock updates on its watch. Other requests receive one line.
 - **`login`**: Whether a peer came from a login, a text console or SSH, by
   the kernel's login user ID (`peer_login_uid`, `login_uid_from`,
   `NO_LOGIN_UID`), which the root helper reads to tell an act off the desktop.
@@ -67,7 +69,9 @@ both, [the layers](../../docs/architecture.md)).
   from the 22nd field of `/proc/<pid>/stat` (`start_time`, and
   `start_time_from` for the text), so a process ID kept with it is not taken
   for a later process with the same ID. Lever and the vendor-app installer
-  read it here.
+  read it here. `peer_invocation` identifies the terminal session or
+  detached parent shared by successive desktop preview commands. It
+  reads the peer's process record with the socket's pidfd when available.
 - **`root_helper`**: Strongly typed version-1 framed wire contract for Base's
   root helper (`/run/crowbar-root-helper/socket`): `RootRequest`
   (`status`, `act`, `batch`), `RootAct` (`action`, `command`), `CallerIdentity`,

@@ -99,10 +99,26 @@ fn named_appearance_actions_describe_the_same_revision_as_the_settings_commands(
     };
     let list = action("theme", "list");
     assert!(!list.mutates && !list.needs_root);
-    assert_eq!(
-        list.output_schema["properties"]["active"],
-        action("appearance", "get").output_schema
-    );
+    let mut committed = action("appearance", "get").output_schema.clone();
+    let trial = committed["properties"]
+        .as_object_mut()
+        .unwrap()
+        .remove("trial")
+        .unwrap();
+    assert_eq!(list.output_schema["properties"]["active"], committed);
+    let preview = action("theme", "preview");
+    let cancel = action("theme", "cancel");
+    for command in [preview, cancel] {
+        assert!(command.mutates && !command.needs_root);
+        assert_eq!(command.input_schema["additionalProperties"], false);
+        assert_eq!(command.output_schema["additionalProperties"], false);
+    }
+    let mut short = trial;
+    short["properties"]["expires_in_seconds"]["maximum"] = json!(30);
+    assert_eq!(preview.output_schema, short);
+    assert_eq!(preview.input_schema["required"], json!(["id"]));
+    assert_eq!(cancel.input_schema["required"], json!(["trial_id"]));
+    assert_eq!(cancel.output_schema["required"], json!(["revision"]));
     let entries = &list.output_schema["properties"]["themes"];
     assert_eq!(entries["maxItems"], crate::appearance::THEME_PAGE_LIMIT);
     let fields = &entries["items"]["properties"];

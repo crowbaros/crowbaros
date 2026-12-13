@@ -63,6 +63,7 @@ impl Service {
 
 fn choice(revision: u64, theme: Theme) -> Appearance {
     Appearance {
+        trial_sequence: None,
         revision,
         preferences: Preferences {
             theme,
@@ -304,5 +305,209 @@ fn the_shell_draws_changed_appearances_and_leaves_the_wallpaper_asleep_while_idl
     assert!(!service.ready(Duration::from_millis(100)));
     assert_eq!(cx.frame_wake_count(background), wakes);
     assert!(worker.try_recv().is_err());
+    assert!(frames.try_recv().is_err());
+}
+
+#[test]
+fn an_image_that_arrives_after_cancel_never_reaches_the_shell_or_the_frames() {
+    use base64::Engine;
+    use crowbar_protocol::launcher::WallpaperData;
+    use crowbar_theme::wallpaper;
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let bytes = wallpaper::encode(1, 1, [0x08; 16], &[42, 43, 44, 255]).unwrap();
+    let info = wallpaper::decode(&bytes).unwrap().0;
+    let mut trial = choice(9, Theme::Light);
+    trial.trial_sequence = Some(10);
+    trial.wallpaper = Some(info.clone());
+    event(&mut stream, 1, 9);
+    service.reply(&trial);
+    let mut download = service.request(Request::WallpaperData {
+        revision: info.revision.clone(),
+    });
+    event(&mut stream, 2, 9);
+    write_json_line(
+        &mut download,
+        &Reply::Accepted(WallpaperData::of(
+            info,
+            base64::engine::general_purpose::STANDARD.encode(bytes),
+        )),
+    )
+    .unwrap();
+    let committed = choice(9, Theme::Dark);
+    service.reply(&committed);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), committed.catalog.active.colors);
+    let update = take(&watcher);
+    assert_eq!(update.saved, committed);
+    assert!(update.image.is_none());
+    assert!(frames.try_recv().is_err());
+}
+
+#[test]
+fn losing_the_launcher_drops_a_trial_before_reconnecting_and_reading_the_new_save() {
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let saved = choice(3, Theme::WarmPaper);
+    event(&mut stream, 1, 3);
+    service.reply(&saved);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, saved);
+    let mut trial = choice(3, Theme::Light);
+    trial.trial_sequence = Some(27);
+    event(&mut stream, 2, 3);
+    service.reply(&trial);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), trial.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, trial);
+    drop(stream);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, saved);
+    let mut stream = service.request(Request::WatchAppearance {});
+    let latest = choice(4, Theme::Dark);
+    event(&mut stream, 1, 4);
+    service.reply(&latest);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), latest.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, latest);
+}
+
+#[test]
+fn a_blocked_snapshot_cannot_hide_lock_and_unlock_or_lose_the_state_on_reconnect() {
+    use crowbar_protocol::launcher::TrialLock;
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let read = |reader: &mut std::io::BufReader<UnixStream>| {
+        let bytes = crowbar_ipc::line::read_buffered_request_line(reader, 128).unwrap();
+        serde_json::from_slice::<TrialLock>(&bytes).unwrap().locked
+    };
+    event(&mut stream, 1, 2);
+    let mut reader = std::io::BufReader::new(stream.try_clone().unwrap());
+    let mut slow = service.request(Request::Appearance {});
+    watcher.locks.set(false);
+    assert!(!read(&mut reader));
+    watcher.locks.set(false);
+    watcher.locks.set(true);
+    watcher.locks.set(false);
+    assert!(read(&mut reader));
+    assert!(!read(&mut reader));
+    let saved = choice(2, Theme::Dark);
+    write_json_line(&mut slow, &Reply::Accepted(saved.clone())).unwrap();
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+    drop(reader);
+    drop(stream);
+    let next = service.request(Request::WatchAppearance {});
+    assert!(!read(&mut std::io::BufReader::new(next)));
+}
+
+#[gpui::test]
+fn compositor_liveness_and_lock_events_reach_the_shared_watch(cx: &mut gpui::TestAppContext) {
+    use crate::{compositor::Snapshot, events::Event, follow_appearance, handle_events, tests::test_model};
+    use crowbar_protocol::launcher::TrialLock;
+    let service = Service::new();
+    let (watcher, stream, _frames) = service.start();
+    let model = test_model(service.client.clone(), cx);
+    cx.update(|cx| follow_appearance(model.clone(), watcher, cx));
+    let mut reader = std::io::BufReader::new(stream);
+    let mut check = |event: Event, locked| {
+        cx.update(|cx| {
+            handle_events(&model, vec![event], cx);
+        });
+        let bytes = crowbar_ipc::line::read_buffered_request_line(&mut reader, 128).unwrap();
+        assert_eq!(
+            serde_json::from_slice::<TrialLock>(&bytes).unwrap(),
+            TrialLock { locked }
+        );
+    };
+    check(Event::Snapshot(Snapshot::default()), true);
+    check(
+        Event::Snapshot(Snapshot {
+            connected: true,
+            ..Default::default()
+        }),
+        false,
+    );
+    check(Event::Lock(true), true);
+    check(Event::Lock(false), false);
+    check(Event::Snapshot(Snapshot::default()), true);
+}
+
+#[test]
+fn losing_the_launcher_during_a_trial_preserves_the_latest_studio_and_motion_protections() {
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let mut saved = choice(1, Theme::WarmPaper);
+    saved.preferences.reduced_motion = false;
+    event(&mut stream, 1, 1);
+    service.reply(&saved);
+    frames.recv_timeout(TIMEOUT).unwrap();
+    take(&watcher);
+    let mut trial = choice(2, Theme::Light);
+    trial.trial_sequence = Some(1);
+    trial.preferences.studio = true;
+    trial.preferences.reduced_motion = true;
+    trial.catalog.active.studio = true;
+    trial.catalog.active.colors = ThemeColors::studio_neutral();
+    event(&mut stream, 2, 2);
+    service.reply(&trial);
+    frames.recv_timeout(TIMEOUT).unwrap();
+    take(&watcher);
+    drop(stream);
+    let fallback = take(&watcher);
+    assert!(fallback.saved.preferences.studio && fallback.saved.preferences.reduced_motion);
+    assert_eq!(fallback.saved.catalog.active.colors, ThemeColors::studio_neutral());
+    assert!(fallback.saved.trial_sequence.is_none());
+}
+
+#[test]
+fn a_stale_reference_on_cancel_drops_the_trial_without_rolling_back_the_desktop() {
+    for (event_revision, snapshot_revision) in [(3, None), (6, Some(3)), (7, Some(6))] {
+        let service = Service::new();
+        let (watcher, mut stream, frames) = service.start();
+        let saved = choice(6, Theme::WarmPaper);
+        event(&mut stream, 1, 6);
+        service.reply(&saved);
+        assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+        assert_eq!(take(&watcher).saved, saved);
+        let mut trial = choice(6, Theme::Light);
+        trial.trial_sequence = Some(8);
+        event(&mut stream, 2, 6);
+        service.reply(&trial);
+        assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), trial.catalog.active.colors);
+        assert_eq!(take(&watcher).saved, trial);
+        event(&mut stream, 3, event_revision);
+        if let Some(revision) = snapshot_revision {
+            service.reply(&choice(revision, Theme::Dark));
+        }
+        assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), saved.catalog.active.colors);
+        assert_eq!(take(&watcher).saved, saved);
+    }
+}
+
+#[test]
+fn a_stale_reference_during_a_wallpaper_transfer_also_discards_the_pending_trial() {
+    use crowbar_theme::wallpaper;
+    let service = Service::new();
+    let (watcher, mut stream, frames) = service.start();
+    let saved = choice(5, Theme::WarmPaper);
+    event(&mut stream, 1, 5);
+    service.reply(&saved);
+    frames.recv_timeout(TIMEOUT).unwrap();
+    assert_eq!(take(&watcher).saved, saved);
+    let mut trial = choice(5, Theme::Light);
+    trial.trial_sequence = Some(9);
+    let bytes = wallpaper::encode(1, 1, [0x08; 16], &[42, 43, 44, 255]).unwrap();
+    let info = wallpaper::decode(&bytes).unwrap().0;
+    trial.wallpaper = Some(info.clone());
+    event(&mut stream, 2, 5);
+    service.reply(&trial);
+    let mut download = service.request(Request::WallpaperData {
+        revision: info.revision,
+    });
+    event(&mut stream, 3, 4);
+    write_json_line(&mut download, &json!({"ok":false, "error":"Expired"})).unwrap();
+    assert!(frames.recv_timeout(Duration::from_millis(200)).is_err());
+    event(&mut stream, 4, 6);
+    let latest = choice(6, Theme::Dark);
+    service.reply(&latest);
+    assert_eq!(frames.recv_timeout(TIMEOUT).unwrap(), latest.catalog.active.colors);
+    assert_eq!(take(&watcher).saved, latest);
     assert!(frames.try_recv().is_err());
 }

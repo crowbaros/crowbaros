@@ -32,6 +32,38 @@ pub fn start_time_from(stat: &str) -> Option<u64> {
     stat.rsplit_once(')')?.1.split_whitespace().nth(19)?.parse().ok()
 }
 
+/// The calling terminal or the parent of a command without a controlling terminal.
+/// A start time separates successive owners of a reused process ID.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Invocation {
+    Terminal { leader: u32, started: u64 },
+    Parent { parent: u32, started: u64 },
+}
+
+fn invocation_leader(stat: &[u8]) -> Option<(u32, bool)> {
+    let end = stat.iter().rposition(|byte| *byte == b')')?;
+    let mut fields = std::str::from_utf8(&stat[end + 1..]).ok()?.split_ascii_whitespace();
+    let parent = fields.nth(1)?.parse::<u32>().ok()?;
+    let session = fields.nth(1)?.parse::<u32>().ok()?;
+    let terminal = fields.next()?.parse::<i32>().ok()? != 0;
+    let leader = if terminal { session } else { parent };
+    (leader != 0).then_some((leader, terminal))
+}
+
+/// Identify the invocation shared by successive commands from the same terminal.
+pub fn peer_invocation(socket: &impl std::os::fd::AsRawFd) -> std::io::Result<Invocation> {
+    let peer = crate::peer_cred(socket)?;
+    let stat = crate::cgroup::read_peer_proc_file(socket, peer.pid, "stat")?;
+    let (pid, terminal) =
+        invocation_leader(&stat).ok_or_else(|| std::io::Error::other("Cannot identify the invoking session."))?;
+    let started = start_time(pid).ok_or_else(|| std::io::Error::other("Invoking session has ended."))?;
+    Ok(if terminal {
+        Invocation::Terminal { leader: pid, started }
+    } else {
+        Invocation::Parent { parent: pid, started }
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,6 +116,27 @@ mod tests {
         for (line, start) in lines {
             assert_eq!(start_time_from(&line), start, "{line:?}");
         }
+    }
+
+    #[test]
+    fn invocations_share_a_terminal_or_the_process_that_ran_the_commands() {
+        let terminal = b"31 (sh) command) S 41 2 72 34819 -1 0";
+        assert_eq!(invocation_leader(terminal), Some((72, true)));
+        let detached = b"31 (command) S 41 2 72 0 -1 0";
+        assert_eq!(invocation_leader(detached), Some((41, false)));
+        assert_eq!(invocation_leader(b"31 (\xff) S 47 2 3 0"), Some((47, false)));
+        for damaged in [
+            "",
+            "31 (bad) S 41",
+            "31 (x) S 0 2 3 0",
+            "31 (x) S 1 2 0 9",
+            "31 (x) S 1 2 3 invalid",
+        ] {
+            assert_eq!(invocation_leader(damaged.as_bytes()), None);
+        }
+        let (client, server) = std::os::unix::net::UnixStream::pair().unwrap();
+        let left = peer_invocation(&client).unwrap();
+        assert_eq!(left, peer_invocation(&server).unwrap());
     }
 
     #[test]

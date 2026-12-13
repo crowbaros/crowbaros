@@ -8,6 +8,7 @@ description = "CrowbarOS native theming model, palette tokens, WCAG contrast hel
 
 [dependencies]
 libc = { workspace = true }
+nix = { version = "0.31", default-features = false, features = ["user"] }
 crowbar-fs = { path = "../crowbar-fs" }
 rustix = { workspace = true, features = ["fs", "process"] }
 semver = { version = "1", optional = true }
