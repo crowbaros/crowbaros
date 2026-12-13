@@ -14,8 +14,11 @@ use crowbar_protocol::lever::{
 };
 
 impl Service {
-    pub(super) fn refuse_if_settings_error(&self) -> Option<RequestOutcome> {
+    pub(super) fn refuse_if_settings_error(&self, is_person: bool) -> Option<RequestOutcome> {
         self.instances.settings_error().map(|err| {
+            if !is_person {
+                return error_outcome(ErrorCode::SettingsError, super::instances::SURFACE_SETTINGS_ERROR);
+            }
             error_outcome(
                 ErrorCode::SettingsError,
                 &format!("Fix Lever's settings file before changing settings: {err}"),

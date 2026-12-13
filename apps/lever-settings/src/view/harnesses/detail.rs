@@ -312,22 +312,26 @@ pub(super) fn render_instance_detail(
     let delegation_focus = view.focus_for(&delegation_id, cx);
     let target = id.clone();
     let allowed = !state.snapshot().delegation.disabled.contains(&id);
-    pane = pane.child(hairline(palette)).child(settings_row(
-        "Allow delegation",
-        Some("Let other threads give tasks to this harness when it’s enabled."),
-        switch(
-            delegation_id,
-            format!("Allow delegation to {}", inst.config.name),
-            allowed,
-            connected && state.snapshot().settings_error.is_none(),
-            WidgetCtx::new(&delegation_focus, delegation_focus.is_focused(window), palette),
-            view.action_cb(cx, move |this, _, cx| {
-                this.state.allow_delegation(&target, !allowed, this.backend.as_ref());
-                cx.notify();
-            }),
-        ),
-        palette,
-    ));
+    pane = pane.child(hairline(palette)).child(
+        settings_row(
+            "Allow delegation",
+            Some("Let other threads give tasks to this harness when it's enabled."),
+            switch(
+                delegation_id,
+                format!("Allow delegation to {}", inst.config.name),
+                allowed,
+                connected && state.snapshot().settings_error.is_none(),
+                WidgetCtx::new(&delegation_focus, delegation_focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.state.allow_delegation(&target, !allowed, this.backend.as_ref());
+                    cx.notify();
+                }),
+            ),
+            palette,
+        )
+        .px(px(20.0))
+        .py(px(10.0)),
+    );
 
     if inst.config.kind.supports_free_hosted_models() {
         let id_free = id.clone();

@@ -147,7 +147,7 @@ impl Service {
         };
         if !is_tool
             && writes_settings
-            && let Some(outcome) = self.refuse_if_settings_error()
+            && let Some(outcome) = self.refuse_if_settings_error(is_person)
         {
             return outcome;
         }
@@ -235,7 +235,7 @@ impl Service {
                         "Only the person can choose delegation settings.",
                     );
                 }
-                self.handle_set_delegation(expected, delegation)
+                self.handle_set_delegation(expected, delegation, log)
             }
             ClientRequest::SetTitleModel { titles } => self.handle_set_title_model(titles, log),
             ClientRequest::MakeProject {

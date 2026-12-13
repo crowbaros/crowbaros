@@ -333,8 +333,8 @@ Harness instances are never passed on Lever's command line.
   `ask-before-delegating` to require confirmation or `only-when-i-ask` to
   require an explicit request. A skill cannot broaden those permissions.
   Each instance's **Allow delegation** switch controls whether it may take
-  tasks. Turning it off puts its ID in `delegation.disabled`, even if the
-  instance is later removed and added again. Ordinary threads and native
+  tasks. Turning it off puts its ID in `delegation.disabled`, where it
+  stays even if the instance is removed and added again. Ordinary threads and native
   subagents are unaffected. The default settings omit `delegation`.
   [Reviewer discovery](#review-targets) shows these choices. It starts no work.
 - **Titles.** `titles` names the harness instance and Model that write a
@@ -1569,7 +1569,7 @@ Reply:
 - `{"op":"remove-instance-secret","instance":"...","name":"..."}` (person socket only) deletes `name` from the keyring and removes it from `sensitive_env`, replying `{"reply":"instance","instance":{...}}` and broadcasting `instances`. Refused with `locked` while the keyring is locked.
 - `{"op":"set-new-thread","new_thread":{...}}` updates `new_thread` in `lever.json`, replying `{"reply":"new-thread","new_thread":{...}}` and broadcasting `instances`.
 - `{"op":"set-last-pick","last_pick":{...}}` persists the person's last picked `{instance, model, effort}` in SQLite, replying `{"reply":"last-pick","last_pick":{...}}`.
-- `{"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating","disabled":["work"]}}` replaces the delegation choices on the person socket. Both fields are objects. Send the current choices as `expected`, using `{}` for the defaults. A stale choice or pending file edit gives `refused`. A thread cannot change these choices. Success gives `{"reply":"ok"}` and broadcasts `instances`.
+- `{"op":"set-delegation","expected":{},"delegation":{"when":"ask-before-delegating","disabled":["work"]}}` replaces the delegation choices on the person socket. Both fields are objects. Send the current choices as `expected`, using `{}` for the defaults. A stale choice or pending file edit gives `refused`. Only a configured instance can have its switch changed. A thread cannot change these choices. Success gives `{"reply":"ok"}` and broadcasts `instances`.
 - `{"op":"set-title-model","titles":{"instance":"...","model":"..."}}` sets which harness instance and Model write a thread's title, in `lever.json`, replying `{"reply":"title-model","titles":{...}}` and broadcasting `instances`. A Model is named only with its instance, and `{}` goes back to the thread's own harness. Only the person socket takes it.
 
 #### `tasks`

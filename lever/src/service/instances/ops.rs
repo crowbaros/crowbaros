@@ -198,7 +198,7 @@ impl Service {
     }
 
     pub(in super::super) fn handle_instance_revision(&mut self, instance: &HarnessInstanceConfig) -> RequestOutcome {
-        if let Some(outcome) = self.refuse_if_settings_error() {
+        if let Some(outcome) = self.refuse_if_settings_error(true) {
             return outcome;
         }
         let Some(revision) = self.instances.settings.instance_revision(instance) else {
@@ -471,6 +471,7 @@ impl Service {
         &mut self,
         expected: DelegationSettings,
         delegation: DelegationSettings,
+        log: &mut Log,
     ) -> RequestOutcome {
         let settings = &mut self.instances.settings;
         if settings.settings().delegation != expected || !settings.backing_file_unchanged() {
@@ -482,7 +483,7 @@ impl Service {
         let mut next = settings.settings().clone();
         if delegation
             .disabled
-            .difference(&expected.disabled)
+            .symmetric_difference(&expected.disabled)
             .any(|id| next.instance(id).is_none())
         {
             return error_outcome(ErrorCode::NoInstance, "Choose a configured harness instance.");
@@ -491,6 +492,7 @@ impl Service {
         if let Err(err) = settings.save(next) {
             return error_outcome(ErrorCode::StorageError, &err);
         }
+        let _ = log.write(Event::Harness, "updated delegation settings");
         RequestOutcome {
             reply: Some(ok_reply()),
             subscribe: None,
