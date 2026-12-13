@@ -9,10 +9,10 @@ Use `crowbar theme validate` to check a bundle offline with at most one
 explicitly supplied standalone parent. The
 [theme library](../../libs/crowbar-theme/README.md#resolve-a-local-family)
 also resolves chains of local releases and flattens private v2 drafts.
-Base installs the [originals](../../libs/crowbar-theme/README.md#installed-originals)
-as v2 families. The catalog presents their variants through the same
+Base installs [seven original and eight community families](collection.md#offline-installation)
+as v2 bundles. The catalog presents their variants through the same
 [theme type](../../libs/crowbar-theme/src/lib.rs) as v1 bundles such as
-[Nord](../../base/desktop/themes/nord/theme.json).
+[Nullkeel Dark](../../base/desktop/themes/nullkeel-dark/theme.json).
 Saved personal preferences have a separate version history. The sections
 below also describe planned capabilities. The schema lists the fields
 the validator accepts today.

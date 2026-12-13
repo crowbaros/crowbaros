@@ -1,0 +1,8 @@
+catppuccin notices/Catppuccin.txt notices/CrowbarOS.txt
+dracula NOTICES.txt
+gruvbox NOTICES.txt
+nord NOTICES
+one-dark LICENSES.txt
+rose-pine NOTICES
+solarized NOTICES
+tokyo-night LICENSE-CrowbarOS.txt LICENSE-Enkia.txt

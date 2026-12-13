@@ -32,14 +32,9 @@ medium suffix in each mode.
 | Light mode | hard | `#f9f5d7` | `light-hard` | `gruvbox-light-hard` |
 | Light mode | soft | `#f2e5bc` | `light-soft` | `gruvbox-light-soft` |
 
-Catalog registration belongs to [#877](https://github.com/crowbaros/crowbaros/issues/877).
-Group the [v1 selection](../../../../base/desktop/themes/gruvbox-dark/theme.json)
-under `gruvbox` / `dark` and keep its existing ID, label, colors and
-background choice. Its ordered backgrounds remain `nightwatch.png` and
-`quiet-signal.png`. Neither filename aliases a fox print. Only an explicit
-choice of the new release should apply its remapped colors or new default.
-The standalone family writes no preferences and installs nothing.
-The unchanged v1 palette still falls short on 19 of the 76 review pairs.
+The [embedded fallback](../../src/builtin.rs) for `gruvbox-dark` uses
+the Dark medium palette with Nightwatch and Quiet Signal when the family
+is unavailable.
 
 ## Desktop colors
 
@@ -130,7 +125,7 @@ cargo test --locked --all-features -p crowbar-theme --test gruvbox
 Two runs with Python 3.14.10 and libwebp 1.6.0 at quality 80 and method 6
 reproduced each print byte for byte. Other versions may encode differently.
 
-The [offline tests](../../tests/gruvbox.rs) exercise the legacy selection,
+The [offline tests](../../tests/gruvbox.rs) exercise the embedded fallback,
 standalone copies with and without art, and all six v2 palettes. Each
 resolves without warnings and passes all 76 [review pairs](../../src/review/mod.rs),
 including statuses, muted text, focus and overlay fallbacks. The table

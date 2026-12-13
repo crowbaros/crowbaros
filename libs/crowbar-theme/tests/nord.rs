@@ -10,7 +10,7 @@ use serde::Deserialize;
 use std::{collections::BTreeMap, error::Error, fs, io::Cursor, path::Path, sync::LazyLock};
 
 const ART: [&str; 2] = ["long-night", "short-day"];
-const LEGACY: [&str; 2] = ["signal-feather.png", "quiet-signal.png"];
+const FALLBACK: [&str; 2] = ["signal-feather.png", "quiet-signal.png"];
 const NOTICES: &str = include_str!("../collection/nord/NOTICES");
 
 static NORD: LazyLock<Result<ResolvedBundle, ValidationError>> = LazyLock::new(|| {
@@ -19,26 +19,19 @@ static NORD: LazyLock<Result<ResolvedBundle, ValidationError>> = LazyLock::new(|
 });
 
 #[test]
-fn the_shipped_selection_keeps_both_backgrounds_in_order_and_the_original_palette() {
+fn embedded_nord_uses_the_reviewed_dark_palette_with_both_shell_backgrounds() {
     let family = NORD.as_ref().unwrap();
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../base/desktop/themes");
-    let import = resolve_bundle(&base.join("nord"), &LocalCatalog::new()).unwrap();
     let embedded = builtin::nord();
-    assert_eq!(import.report.schema_version, 1);
-    assert_eq!(import.report.id, "nord");
-    assert_eq!(import.report.id, family.report.id);
-    assert_eq!(import.name, family.name);
-    assert_eq!(import.report.default_variant, "dark");
-    let dark = &import.variants["dark"];
+    assert_eq!(embedded.id, family.report.id);
+    assert_eq!(embedded.name, family.name);
+    let dark = &family.variants["dark"];
     assert_eq!(dark.appearance, Appearance::Dark);
     assert_eq!(dark.colors, embedded.colors);
-    assert_eq!(embedded.backgrounds, LEGACY);
-    assert_eq!(dark.wallpapers, LEGACY);
-    assert_eq!(dark.default_wallpaper.as_deref(), Some(LEGACY[0]));
+    assert_eq!(embedded.backgrounds, FALLBACK);
 
     let dir = tempfile::tempdir().unwrap();
-    let store = ThemeStore::new(dir.path().join("config"), base);
-    for name in LEGACY {
+    let store = ThemeStore::new(dir.path().join("config"), dir.path().join("system"));
+    for name in FALLBACK {
         let saved = store.apply_theme("nord", Some(name), None).unwrap();
         assert_eq!(saved.colors, dark.colors);
         assert_eq!(store.load_identity().unwrap().selected_background(), Some(name));
@@ -128,7 +121,6 @@ fn both_role_maps_follow_the_nord_swatches_and_alacritty_order() {
     assert_eq!(family.variants["light"].colors.text, nord[0]);
     assert_eq!([nord[10], nord[12]], [0x5e81ac, 0xd08770]);
     let mut ansi = source.ansi.map(|name| color(&name));
-    assert_eq!(builtin::nord().colors.ansi, ansi);
     ansi[0] = mix(nord[1], nord[4], 0.60);
     ansi[8] = mix(nord[3], nord[4], 0.67);
     for slot in [1, 9] {
@@ -138,6 +130,7 @@ fn both_role_maps_follow_the_nord_swatches_and_alacritty_order() {
         ansi[slot] = mix(nord[15], nord[4], 0.08);
     }
 
+    assert_eq!(builtin::nord().colors.ansi, ansi);
     let dark = ThemeColors {
         canvas: nord[0],
         surface: mix(nord[0], nord[1], 0.50),

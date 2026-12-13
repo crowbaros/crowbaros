@@ -4,16 +4,14 @@
 open on Alpine Nocturne. Dawn opens on First Bloom. Each offers both prints
 and can stand alone on its canvas color.
 
-| Variant key | Authored display name | Tone | Future installed ID |
+| Variant key | Authored display name | Tone | Installed ID |
 | --- | --- | --- | --- |
 | `main` (default) | Rosé Pine | Dark | `rose-pine-main` |
 | `moon` | Rosé Pine Moon | Dark | `rose-pine-moon` |
 | `dawn` | Rosé Pine Dawn | Light | `rose-pine-dawn` |
 
-There is no shipped v1 Rosé Pine choice to migrate. Catalog integration
-belongs to [#877](https://github.com/crowbaros/crowbaros/issues/877).
-Use family ID `rose-pine` plus the variant key for each installed ID. The
-upstream ID for `main` is `rose-pine`. Keep its display name unsuffixed.
+The upstream ID for `main` is `rose-pine`. The catalog uses the family
+and variant for its ID and displays the upstream name Rosé Pine.
 
 ## Authored colors
 
@@ -144,4 +142,4 @@ and trims the lake. A centered 810 × 1440 crop retains the high peak,
 disc, island and one bud. A centered window there covers much of the
 ridge, leaving the reflection visible. At 1024 × 768 the window can hide
 the disc entirely. Live app and trusted-surface checks, high-DPI and
-physical lighting review, human approval and installed size remain open.
+physical lighting review and human approval remain open.

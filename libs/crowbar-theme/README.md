@@ -44,7 +44,22 @@ WebPs total 9,103,430 bytes. With the MIT notice in
 `/usr/share/licenses/crowbaros/themes.LICENSE` the installed files total
 9,104,509 bytes, before filesystem overhead or compression.
 
-Discovery reads inline palettes and local wallpaper names for those
+## Installed community themes
+
+The same installer and store use [eight community families](collection/community.txt)
+with 24 choices and two WebPs per family. The list pairs each folder with
+its MIT notices. Each family guide in the [inventory](../../docs/appearance/collection.md#community-families)
+gives the installed IDs and default pictures. For example, `nord` opens
+on Long Night and `nord-light` opens on Short Day. One Dark and One Light
+use `one-dark` and `one-light`. Combined with Nullkeel and the originals
+there are 44 choices.
+
+Installed variants take the place of their embedded fallbacks by ID.
+If the family is absent, the embedded Catppuccin Mocha, Tokyo Night,
+Nord and Gruvbox Dark choices use the same reviewed palettes with
+shell PNGs. Community WebPs use the static wallpaper path.
+
+Discovery reads inline palettes and local wallpaper names for the listed
 system families only. It starts each cycle at the variant's default,
 skips missing files and leaves an empty list if all the pictures are
 unavailable. It does no decoding. The [catalog test](tests/installed.rs)

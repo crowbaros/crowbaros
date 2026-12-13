@@ -107,6 +107,53 @@ fn hex_and_contrast_helpers_work() {
     assert_eq!(contrast_fg(0x000000), 0xf4f7f9);
 }
 
+pub(super) const SHIPPED_V1_IDS: [&str; 6] = [
+    "nullkeel-dark",
+    "nullkeel-light",
+    "nullkeel-black",
+    "nullkeel-paper",
+    "nullkeel-mono",
+    "warm-paper",
+];
+
+#[test]
+fn embedded_community_themes_keep_the_reviewed_palettes_and_shared_shell_art() {
+    let root = Path::new(env!("CARGO_MANIFEST_DIR"));
+    let desktop = root.join("../../base/desktop/themes");
+    let feather = "signal-feather.png";
+    let night = "nightwatch.png";
+    let quiet = "quiet-signal.png";
+    for (id, name, family, variant, art) in [
+        (
+            "catppuccin-mocha",
+            "Catppuccin Mocha",
+            "catppuccin",
+            "mocha",
+            [feather, night],
+        ),
+        ("tokyo-night", "Tokyo Night", "tokyo-night", "night", [feather, night]),
+        ("nord", "Nord", "nord", "dark", [feather, quiet]),
+        ("gruvbox-dark", "Gruvbox Dark", "gruvbox", "dark", [night, quiet]),
+    ] {
+        let path = root.join("collection").join(family).join("theme.json");
+        let manifest: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
+        assert_eq!(manifest["default_variant"], variant);
+        let reviewed = &manifest["variants"][variant];
+        let theme = builtin_theme(id).unwrap();
+        assert!(theme.builtin && theme.root_dir.is_none());
+        assert_eq!(theme.id, id);
+        assert_eq!(theme.name, name);
+        assert_eq!(manifest["author"], theme.author);
+        assert_eq!(reviewed["appearance"], theme.appearance.as_str());
+        assert_eq!(reviewed["colors"], serde_json::to_value(&theme.colors).unwrap(), "{id}");
+        assert_eq!(theme.backgrounds, art);
+        assert!(
+            !desktop.join(id).join("theme.json").exists(),
+            "{id} shadows the collection"
+        );
+    }
+}
+
 #[test]
 fn builtin_themes_are_complete_and_match_repo_manifests() {
     let fx = TestFixture::new("builtins");
@@ -114,10 +161,11 @@ fn builtin_themes_are_complete_and_match_repo_manifests() {
     assert_eq!(themes.len(), BUILTIN_THEME_IDS.len());
     let ids: Vec<&str> = themes.iter().map(|t| t.id.as_str()).collect();
     assert_eq!(ids, BUILTIN_THEME_IDS);
-    for theme in &themes {
+    for id in SHIPPED_V1_IDS {
+        let theme = themes.iter().find(|theme| theme.id == id).unwrap();
         let path = Path::new(env!("CARGO_MANIFEST_DIR"))
             .join("../../base/desktop/themes")
-            .join(&theme.id)
+            .join(id)
             .join("theme.json");
         let installed: serde_json::Value = serde_json::from_slice(&fs::read(path).unwrap()).unwrap();
         assert_eq!(installed, serde_json::to_value(theme).unwrap());
@@ -304,20 +352,20 @@ fn applying_a_design_keeps_motion_and_sets_the_active_palette_foot_and_gtk() {
     assert!(foot.contains("background=1e1e2e"));
     assert!(foot.contains("foreground=cdd6f4"));
     assert!(foot.contains("cursor=11111b 89b4fa"));
-    assert!(foot.contains("regular0=45475a"));
-    assert!(foot.contains("bright7=a6adc8"));
+    assert!(foot.contains("regular0=9399b2"));
+    assert!(foot.contains("bright7=bac2de"));
 
     for ver in ["gtk-3.0", "gtk-4.0"] {
         let css_path = fx.store.xdg_config_dir().join(ver).join("colors.css");
         let css = fs::read_to_string(&css_path).unwrap();
         assert!(css.contains("@define-color window_bg_color #1e1e2e;"));
         assert!(css.contains("@define-color window_fg_color #cdd6f4;"));
-        assert!(css.contains("@define-color view_bg_color #313244;"));
-        assert!(css.contains("@define-color headerbar_bg_color #313244;"));
+        assert!(css.contains("@define-color view_bg_color #11111b;"));
+        assert!(css.contains("@define-color headerbar_bg_color #11111b;"));
         assert!(css.contains("@define-color accent_bg_color #89b4fa;"));
         assert!(css.contains("@define-color accent_fg_color #11111b;"));
-        assert!(css.contains("@define-color card_bg_color #45475a;"));
-        assert!(css.contains("@define-color borders #585b70;"));
+        assert!(css.contains("@define-color card_bg_color #181825;"));
+        assert!(css.contains("@define-color borders #6c7086;"));
     }
 
     let studio_active = fx.store.apply_theme("nullkeel-light", None, Some(true)).unwrap();

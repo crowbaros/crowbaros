@@ -21,19 +21,15 @@ static TOKYO: LazyLock<Result<ResolvedBundle, ValidationError>> =
     LazyLock::new(|| resolve_bundle(Path::new(FAMILY), &LocalCatalog::new()));
 
 #[test]
-fn legacy_selections_keep_the_shipped_palette_and_backgrounds() {
-    let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../base/desktop/themes");
+fn embedded_tokyo_night_uses_the_reviewed_palette_with_both_shell_backgrounds() {
+    let family = TOKYO.as_ref().unwrap();
     let embedded = builtin_theme("tokyo-night").unwrap();
-    let imported = resolve_bundle(&base.join("tokyo-night"), &LocalCatalog::new()).unwrap();
-    assert_eq!(imported.report.id, embedded.id);
-    assert_eq!(imported.report.default_variant, "dark");
-    let dark = &imported.variants["dark"];
-    assert_eq!(dark.colors, embedded.colors);
-    assert_eq!(dark.colors.ansi[2], 0x9ece6a);
-    assert_eq!(dark.wallpapers, ["signal-feather.png", "nightwatch.png"]);
-    assert_eq!(dark.wallpapers, embedded.backgrounds);
+    assert_eq!(family.report.id, embedded.id);
+    assert_eq!(family.name, embedded.name);
+    assert_eq!(family.variants["night"].colors, embedded.colors);
+    assert_eq!(embedded.backgrounds, ["signal-feather.png", "nightwatch.png"]);
     let temp = tempfile::tempdir().unwrap();
-    let store = ThemeStore::new(temp.path().to_owned(), base);
+    let store = ThemeStore::new(temp.path().join("config"), temp.path().join("system"));
     for (choice, expected) in [(None, "signal-feather.png"), (Some("nightwatch.png"), "nightwatch.png")] {
         store.apply_theme("tokyo-night", choice, Some(false)).unwrap();
         let saved = store.load_active();

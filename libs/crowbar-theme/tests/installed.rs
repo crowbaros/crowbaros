@@ -5,8 +5,7 @@ use std::{fs, os::unix::fs::symlink};
 
 #[test]
 #[cfg(feature = "validation")]
-fn installed_originals_match_the_resolver_including_the_start_of_each_cycle() {
-    use crowbar_theme::BUILTIN_THEME_IDS;
+fn installed_families_match_the_resolver_including_the_start_of_each_cycle() {
     use crowbar_theme::validation::{LocalCatalog, resolve_bundle};
     use std::path::Path;
 
@@ -16,17 +15,42 @@ fn installed_originals_match_the_resolver_including_the_start_of_each_cycle() {
     let store = ThemeStore::new(tmp.path().to_owned(), root.to_owned());
     let themes = store.list_themes();
     assert_eq!(ORIGINALS.lines().count(), 7);
-    assert_eq!(themes.len(), BUILTIN_THEME_IDS.len() + 14);
-    for id in ORIGINALS.lines() {
+    let community = [
+        "catppuccin",
+        "dracula",
+        "gruvbox",
+        "nord",
+        "one-dark",
+        "rose-pine",
+        "solarized",
+        "tokyo-night",
+    ];
+    assert_eq!(themes.len(), 44);
+    let mut ids = std::collections::BTreeSet::new();
+    let mut names = std::collections::BTreeSet::new();
+    for theme in &themes {
+        assert!(ids.insert(&theme.id));
+        assert!(names.insert(&theme.name));
+    }
+    let mut installed_variants = std::collections::BTreeSet::new();
+    for id in ORIGINALS.lines().chain(community) {
         let folder = root.join("collection").join(id);
         let family = resolve_bundle(&folder, &LocalCatalog::new()).unwrap();
         assert!(family.report.warnings.is_empty());
         assert!(family.report.export_restrictions.is_empty());
         for (key, mut variant) in family.variants {
             let primary = family.report.default_variant == key;
-            let installed = if primary { id.to_owned() } else { format!("{id}-{key}") };
+            let installed = match (id, key.as_str()) {
+                ("tokyo-night", "night") | ("nord" | "one-dark", "dark") => id.to_owned(),
+                ("one-dark", "light") => "one-light".to_owned(),
+                _ if primary && !community.contains(&id) => id.to_owned(),
+                _ => format!("{id}-{key}"),
+            };
+            assert!(installed_variants.insert(installed.clone()));
             let entry = themes.iter().find(|t| t.id == installed).unwrap();
             assert!(entry.builtin);
+            assert_eq!(entry.root_dir.as_deref(), Some(folder.as_path()), "{installed}");
+            assert_eq!(family.attribution.author.as_ref(), Some(&entry.author));
             assert_eq!(entry.appearance, variant.appearance);
             assert_eq!(entry.colors, variant.colors);
             let start = variant
@@ -35,16 +59,128 @@ fn installed_originals_match_the_resolver_including_the_start_of_each_cycle() {
                 .position(|w| Some(w) == variant.default_wallpaper.as_ref())
                 .unwrap();
             variant.wallpapers.rotate_left(start);
-            assert_eq!(entry.backgrounds.len(), 5);
+            let original = !community.contains(&id);
+            assert_eq!(entry.backgrounds.len(), if original { 5 } else { 2 });
+            assert_eq!(entry.backgrounds.len(), variant.wallpapers.len());
             for (file, name) in entry.backgrounds.iter().zip(&variant.wallpapers) {
                 let art = &family.wallpapers[name];
                 assert_eq!(file, &art.file);
+                assert_eq!(store.collection_family(entry, file), original.then_some(id));
                 let path = store.resolve_background_path(entry, Some(file)).unwrap();
                 assert_eq!(path, folder.join("wallpapers").join(file));
                 assert_eq!(fs::read(path).unwrap(), art.bytes);
             }
         }
     }
+    assert_eq!(installed_variants.len(), 38);
+}
+
+#[test]
+fn the_community_catalog_has_one_choice_per_variant_and_uses_the_authored_names() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(dir.path().to_owned(), env!("CARGO_MANIFEST_DIR").into());
+    let all = store.list_themes();
+    assert_eq!(all.len(), 44);
+    for (id, name) in [
+        ("catppuccin-latte", "Catppuccin Latte"),
+        ("catppuccin-frappe", "Catppuccin Frappé"),
+        ("catppuccin-macchiato", "Catppuccin Macchiato"),
+        ("catppuccin-mocha", "Catppuccin Mocha"),
+        ("tokyo-night", "Tokyo Night"),
+        ("tokyo-night-storm", "Tokyo Night Storm"),
+        ("tokyo-night-light", "Tokyo Night Light"),
+        ("nord", "Nord"),
+        ("nord-light", "Nord Light"),
+        ("gruvbox-dark", "Gruvbox Dark"),
+        ("gruvbox-dark-hard", "Gruvbox Dark Hard"),
+        ("gruvbox-dark-soft", "Gruvbox Dark Soft"),
+        ("gruvbox-light", "Gruvbox Light"),
+        ("gruvbox-light-hard", "Gruvbox Light Hard"),
+        ("gruvbox-light-soft", "Gruvbox Light Soft"),
+        ("rose-pine-main", "Rosé Pine"),
+        ("rose-pine-moon", "Rosé Pine Moon"),
+        ("rose-pine-dawn", "Rosé Pine Dawn"),
+        ("dracula-classic", "Dracula Classic"),
+        ("dracula-alucard", "Alucard Classic"),
+        ("one-dark", "One Dark"),
+        ("one-light", "One Light"),
+        ("solarized-dark", "Solarized Dark"),
+        ("solarized-light", "Solarized Light"),
+    ] {
+        let theme = all.iter().find(|theme| theme.id == id).unwrap();
+        assert_eq!(theme.name, name);
+        assert!(theme.builtin);
+        assert_eq!(theme.backgrounds.len(), 2);
+        assert!(theme.backgrounds.iter().all(|name| name.ends_with(".webp")));
+    }
+}
+
+#[test]
+fn the_reviewed_palette_survives_unavailable_community_art_and_an_absent_catalog() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(tmp.path().join("config"), tmp.path().join("themes"));
+    assert_eq!(store.list_themes().len(), 10);
+    let embedded = store.get_theme("nord").unwrap();
+    assert!(embedded.root_dir.is_none());
+    assert_eq!(embedded.backgrounds, ["signal-feather.png", "quiet-signal.png"]);
+    let root = store.system_dir().join("collection/nord");
+    let art = root.join("wallpapers");
+    fs::create_dir_all(&art).unwrap();
+    fs::write(root.join("theme.json"), include_bytes!("../collection/nord/theme.json")).unwrap();
+    let light = store.get_theme("nord-light").unwrap();
+    assert!(light.backgrounds.is_empty());
+    let dark = store.get_theme("nord").unwrap();
+    assert_eq!(dark.colors, embedded.colors);
+    assert!(dark.backgrounds.is_empty());
+    assert!(
+        store
+            .resolve_background_path(&dark, Some("signal-feather.png"))
+            .is_none()
+    );
+    fs::write(art.join("short-day.webp"), b"available").unwrap();
+    symlink(art.join("short-day.webp"), art.join("long-night.webp")).unwrap();
+    for id in ["nord", "nord-light"] {
+        let theme = store.get_theme(id).unwrap();
+        assert_eq!(theme.backgrounds, ["short-day.webp"]);
+        assert!(store.collection_family(&theme, "short-day.webp").is_none());
+    }
+    fs::remove_file(root.join("theme.json")).unwrap();
+    assert_eq!(store.get_theme("nord"), Some(embedded));
+    assert!(store.get_theme("nord-light").is_none());
+}
+
+#[test]
+fn an_unusable_family_cannot_replace_embedded_choices_or_add_unlisted_variants() {
+    let tmp = tempfile::tempdir().unwrap();
+    let store = ThemeStore::new(tmp.path().join("config"), tmp.path().join("themes"));
+    let root = store.system_dir().join("collection/nord");
+    let manifest = root.join("theme.json");
+    let source = include_str!("../collection/nord/theme.json");
+    fs::create_dir_all(&root).unwrap();
+    let check = || {
+        assert_eq!(store.list_themes().len(), 10);
+        assert_eq!(store.get_theme("nord"), Some(builtin::nord()));
+        assert!(store.get_theme("nord-light").is_none());
+    };
+    fs::write(&manifest, "{").unwrap();
+    check();
+    let mut wrong_id: serde_json::Value = serde_json::from_str(source).unwrap();
+    let mut unknown_variant = wrong_id.clone();
+    let mut invalid_file = wrong_id.clone();
+    wrong_id["id"] = "one-dark".into();
+    unknown_variant["variants"]["daylight"] = unknown_variant["variants"]["light"].clone();
+    invalid_file["wallpapers"]["short-day"]["file"] = "../short-day.webp".into();
+    for data in [wrong_id, unknown_variant, invalid_file] {
+        fs::write(&manifest, data.to_string()).unwrap();
+        check();
+    }
+    fs::write(&manifest, source).unwrap();
+    let other = tmp.path().join("other.json");
+    fs::hard_link(&manifest, &other).unwrap();
+    check();
+    fs::remove_file(&manifest).unwrap();
+    symlink(&other, &manifest).unwrap();
+    check();
 }
 
 #[test]

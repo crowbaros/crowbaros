@@ -2,12 +2,12 @@
 
 [Appearance](README.md) · [Art direction](design.md#the-collection) · [Nullkeel](nullkeel.md)
 
-The [collection](../../libs/crowbar-theme/collection/) has **15 families,
-38 palettes and 51 wallpapers** in addition to Nullkeel. Every listed
-picture, source reference and redistribution notice is present. The seven
-originals are [installed with Base](../../libs/crowbar-theme/README.md#installed-originals).
-The eight community families are standalone bundles pending
-[offline catalog integration](https://github.com/crowbaros/crowbaros/issues/877).
+A fresh Base installation offers **44 choices in 16 families, with 58
+wallpapers**. Open the top-bar palette button or Theme Studio to select
+one without a network. [Nullkeel](nullkeel.md) supplies six choices,
+including Warm Paper, and seven images. The other [15 families](../../libs/crowbar-theme/collection/)
+supply 38 palettes and 51 images. Studio Mode can temporarily mask any of
+them. Turn it off to see the selected colors and picture.
 
 Each link below leads to a family's color mapping, art sources, full file
 inventory and review notes. The first variant listed is the default.
@@ -71,10 +71,61 @@ referenced image once and includes the notices above. It excludes
 Nullkeel, authoring tools, native code, caches and any files outside
 these bundles. Community artwork has static WebPs only.
 
-For a fresh installation, offer one entry per variant with the reviewed
-colors and its own first picture. The installed catalog should replace
-the four earlier community entries with their corresponding designs.
-There is no need for duplicate entries or a choice of releases.
+## Offline installation
+
+[Base](../../base/host/image.sh) copies six Nullkeel folders under
+`/usr/share/crowbaros/themes/`. Its [installer](../../base/host/install-originals.sh)
+places the fifteen v2 families in `collection/` under that directory.
+It keeps community notices beside each manifest at the relative paths
+above. The shared project notice and both SIL Open Font License 1.1
+notices live in `/usr/share/licenses/crowbaros/`.
+
+| Installed assets | Files | Logical bytes |
+| --- | ---: | ---: |
+| [Nullkeel](nullkeel.md#offline-assets-and-terms) manifests, four PNGs and three shared shell wallpapers | 13 | 9,163,581 |
+| Seven original families and `themes.LICENSE` | 43 | 9,104,509 |
+| Eight community families and their notices | 34 | 3,285,792 |
+| [Manrope and IBM Plex Mono](../../libs/crowbar-ui/fonts/) plus both OFL notices | 6 | 436,774 |
+| [Shell mark](../../apps/shell/assets/README.md) and [Files icon](../../apps/files/packaging/com.crowbaros.Files.svg) | 2 | 1,398 |
+| **Total** | **98** | **21,992,054** |
+
+The installation adds **3,291,279 bytes** to the 18,700,775-byte set
+with Nullkeel, seven original families and four standalone community
+manifests. The eight bundles and 8,750 bytes of font notices replace
+3,263 bytes of standalone manifests. These figures count files staged
+in a temporary install tree. They exclude executables, filesystem
+overhead, compression, caches and Void packages. The size of a built
+Base image remains unmeasured.
+
+The shell embeds 56 original SVG controls (15,299 source bytes), three
+versions of the mark and two horizontal logos. The table counts the
+standalone 64 px mark once. The controls and Files icon use the
+[project license](../../LICENSE). The [brand kit](../branding/crowbaros-brand-kit/README.txt)
+does not grant general redistribution rights for the marks or wallpaper
+masters. Review those rights before publishing a pack.
+
+The interface uses Manrope Regular, SemiBold and Bold. The terminal uses
+IBM Plex Mono Regular. [GPUI registers each embedded face](../../libs/crowbar-ui/src/lib.rs)
+independently and can use local fallback fonts such as DejaVu Sans.
+[Base](../../base/config.json) includes DejaVu and supplies the
+Vanilla-DMZ cursor. No extra pack is needed. Additional large artwork
+sets and fonts are [planned optional downloads](https://github.com/crowbaros/crowbaros/issues/897).
+There is no pack downloader in this catalog.
+
+If a picture is missing, the [store](../../libs/crowbar-theme/src/store/collection.rs)
+skips it. If a family has no available pictures, its colors remain
+selectable. If a family manifest is unavailable, Catppuccin Mocha, Tokyo
+Night, Nord and Gruvbox Dark have embedded copies with the same reviewed
+colors and shared shell PNGs. Each appears only once. Personal designs
+with the same ID take precedence. Only the seven original families have
+native renderers.
+
+Run `python3 -m unittest discover -s base -p test_void_base.py -k DesktopArtwork`
+to stage the manifests, artwork and notices in a temporary directory.
+The [catalog tests](../../libs/crowbar-theme/tests/installed.rs) check
+names, IDs, missing artwork, fallbacks and each wallpaper cycle. The
+[font tests](../../libs/crowbar-ui/tests/offline_fonts.rs) exercise
+GPUI with only one bundled face available at a time.
 
 ## Readability
 

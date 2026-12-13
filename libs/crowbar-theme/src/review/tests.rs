@@ -262,7 +262,7 @@ fn each_overlay_is_measured_after_compositing_and_falls_back_independently() {
 }
 
 #[test]
-fn nullkeel_and_studio_meet_every_review_target() {
+fn embedded_themes_and_studio_meet_every_review_target() {
     assert_eq!(builtin::nullkeel_black().colors.canvas, 0);
     let mut palettes = Vec::new();
     for (id, tone) in [
@@ -272,6 +272,10 @@ fn nullkeel_and_studio_meet_every_review_target() {
         ("nullkeel-paper", Appearance::WarmPaper),
         ("nullkeel-mono", Appearance::Dark),
         ("warm-paper", Appearance::WarmPaper),
+        ("catppuccin-mocha", Appearance::Dark),
+        ("tokyo-night", Appearance::Dark),
+        ("nord", Appearance::Dark),
+        ("gruvbox-dark", Appearance::Dark),
     ] {
         let theme = crate::builtin_theme(id).unwrap_or_else(|| panic!("Missing {id}"));
         assert_eq!(theme.appearance, tone);
@@ -279,12 +283,13 @@ fn nullkeel_and_studio_meet_every_review_target() {
         assert!(!palettes.contains(&theme.colors));
         palettes.push(theme.colors);
     }
-    let studio = ThemeColors::studio_neutral();
-    assert!(!palettes.contains(&studio));
-    palettes.push(studio);
-    for c in palettes {
-        let gaps: Vec<_> = checks(&c).into_iter().filter(|pair| !pair.passes()).collect();
-        assert!(gaps.is_empty(), "{c:?}: {gaps:?}");
+    assert_eq!(palettes.len(), BUILTIN_THEME_IDS.len());
+    assert!(!palettes.contains(&ThemeColors::studio_neutral()));
+    for (name, c) in variants() {
+        let results = checks(&c);
+        assert_eq!(results.len(), 76, "{name}");
+        let gaps: Vec<_> = results.into_iter().filter(|pair| !pair.passes()).collect();
+        assert!(gaps.is_empty(), "{name}: {gaps:?}");
     }
 }
 

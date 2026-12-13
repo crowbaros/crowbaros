@@ -2,7 +2,7 @@
 
 [Tokyo Night 1.0.0](theme.json) is a standalone CrowbarOS v2 family.
 It opens on `night` and **Last Local**. All three variants work offline
-with either study or a solid canvas. Catalog registration belongs to #877.
+with either study or a solid canvas.
 
 ## Source and identity
 
@@ -15,19 +15,15 @@ file's internal `type` says `dark`. Moon and Day belong to
 [folke's Neovim port](https://github.com/folke/tokyonight.nvim/tree/545d72cde6400835d895160ecb5853874fd5156d).
 This family uses Enkia's Light.
 
-| Upstream label | Variant in `tokyo-night@1.0.0` | Future installed ID | Default art |
+| Upstream label | Variant in `tokyo-night@1.0.0` | Installed ID | Default art |
 | --- | --- | --- | --- |
-| Tokyo Night | `night` | `tokyo-night-night` | Last Local |
+| Tokyo Night | `night` | `tokyo-night` | Last Local |
 | Tokyo Night Storm | `storm` | `tokyo-night-storm` | Last Local |
 | Tokyo Night Light | `light` | `tokyo-night-light` | First Local |
 
-Reserve the bare installed ID `tokyo-night` for the
-[shipped v1 design](../../../../base/desktop/themes/tokyo-night/theme.json).
-Import it as the single `dark` variant with its original colors,
-`signal-feather.png` first and `nightwatch.png` second. Keep the saved
-choice. Selecting v2 Night requires an explicit switch. The eight pairs
-below target in the [legacy review](../../../../apps/theme-studio/tests/fixtures/review.txt)
-remain part of that compatibility palette.
+The [embedded fallback](../../src/builtin.rs) for `tokyo-night` uses
+Night’s palette with Signal Feather and Nightwatch when the family
+is unavailable.
 
 ## From editor to desktop
 
@@ -121,7 +117,7 @@ distribution.
 ## Verification
 
 The [tests](../../tests/tokyo_night.rs) resolve with an empty catalog,
-check the legacy selection and reopen flattened copies with both notices,
+check the embedded fallback and reopen flattened copies with both notices,
 with and without art. All 76 shared pairs passed in each variant with no
 validator warnings. Six syntax inks on all three selected surfaces add
 18 checks per variant. Minimum ratios by group are rounded down.

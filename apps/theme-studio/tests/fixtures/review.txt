@@ -12,66 +12,12 @@ Nullkeel Mono · 0 of 76 pairs below target
 
 Warm Paper · 0 of 76 pairs below target
 
-Catppuccin Mocha · 10 of 76 pairs below target
-  Control boundary on canvas · 2.456:1 (target 3.0:1)
-  Control boundary on surface · 1.883:1 (target 3.0:1)
-  Muted on surface selection · 4.143:1 (target 4.5:1)
-  Muted on elevated · 4.097:1 (target 4.5:1)
-  Control boundary on elevated · 1.366:1 (target 3.0:1)
-  Muted on elevated selection · 3.122:1 (target 4.5:1)
-  Danger on elevated · 3.939:1 (target 4.5:1)
-  Terminal selection on canvas · 2.456:1 (target 3.0:1)
-  ANSI 00 black on terminal · 1.797:1 (target 4.5:1)
-  ANSI 08 bright black on terminal · 2.456:1 (target 4.5:1)
+Catppuccin Mocha · 0 of 76 pairs below target
 
-Tokyo Night · 8 of 76 pairs below target
-  Control boundary on canvas · 1.913:1 (target 3.0:1)
-  Control boundary on surface · 1.631:1 (target 3.0:1)
-  Muted on surface selection · 4.320:1 (target 4.5:1)
-  Control boundary on elevated · 1.362:1 (target 3.0:1)
-  Muted on elevated selection · 3.654:1 (target 4.5:1)
-  Terminal selection on canvas · 1.913:1 (target 3.0:1)
-  ANSI 00 black on terminal · 1.054:1 (target 4.5:1)
-  ANSI 08 bright black on terminal · 1.913:1 (target 4.5:1)
+Tokyo Night · 0 of 76 pairs below target
 
-Nord · 17 of 76 pairs below target
-  Control boundary on canvas · 1.692:1 (target 3.0:1)
-  Danger on canvas · 3.052:1 (target 4.5:1)
-  Control boundary on surface · 1.363:1 (target 3.0:1)
-  Keyword on surface · 3.737:1 (target 4.5:1)
-  Danger on surface · 2.459:1 (target 4.5:1)
-  Control boundary on elevated · 1.169:1 (target 3.0:1)
-  Outline on elevated selection · 2.671:1 (target 3.0:1)
-  Success on elevated · 4.232:1 (target 4.5:1)
-  Danger on elevated · 2.108:1 (target 4.5:1)
-  Meter on track · 2.740:1 (target 3.0:1)
-  Terminal selection on canvas · 1.692:1 (target 3.0:1)
-  ANSI 00 black on terminal · 1.241:1 (target 4.5:1)
-  ANSI 01 red on terminal · 3.052:1 (target 4.5:1)
-  ANSI 05 magenta on terminal · 4.409:1 (target 4.5:1)
-  ANSI 08 bright black on terminal · 1.692:1 (target 4.5:1)
-  ANSI 09 bright red on terminal · 3.052:1 (target 4.5:1)
-  ANSI 13 bright magenta on terminal · 4.409:1 (target 4.5:1)
+Nord · 0 of 76 pairs below target
 
-Gruvbox Dark · 19 of 76 pairs below target
-  Control boundary on canvas · 2.263:1 (target 3.0:1)
-  Danger on canvas · 4.285:1 (target 4.5:1)
-  Control boundary on surface · 1.780:1 (target 3.0:1)
-  Muted on surface selection · 4.321:1 (target 4.5:1)
-  Danger on surface · 3.370:1 (target 4.5:1)
-  Muted on elevated · 4.050:1 (target 4.5:1)
-  Control boundary on elevated · 1.354:1 (target 3.0:1)
-  Muted on elevated selection · 3.382:1 (target 4.5:1)
-  Outline on elevated selection · 2.918:1 (target 3.0:1)
-  Success on elevated · 4.274:1 (target 4.5:1)
-  Danger on elevated · 2.564:1 (target 4.5:1)
-  Meter on track · 2.579:1 (target 3.0:1)
-  Terminal selection on canvas · 2.263:1 (target 3.0:1)
-  ANSI 00 black on terminal · 1.000:1 (target 4.5:1)
-  ANSI 01 red on terminal · 2.694:1 (target 4.5:1)
-  ANSI 04 blue on terminal · 3.484:1 (target 4.5:1)
-  ANSI 05 magenta on terminal · 3.482:1 (target 4.5:1)
-  ANSI 08 bright black on terminal · 4.016:1 (target 4.5:1)
-  ANSI 09 bright red on terminal · 4.285:1 (target 4.5:1)
+Gruvbox Dark · 0 of 76 pairs below target
 
 Studio Mode · 0 of 76 pairs below target

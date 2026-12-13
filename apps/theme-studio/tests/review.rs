@@ -26,7 +26,7 @@ fn the_library_recognizes_the_same_review_command() {
 }
 
 #[test]
-fn review_reports_the_same_contrast_gaps_without_a_home_or_a_desktop() {
+fn embedded_palettes_pass_review_without_a_home_or_a_desktop() {
     let output = Command::new(env!("CARGO_BIN_EXE_crowbaros-theme-studio"))
         .arg("--review-themes")
         .env_remove("HOME")

@@ -299,11 +299,11 @@ fn v1_rejects_a_repeated_background_destination() {
 
 #[test]
 fn v1_accepts_the_shipped_background_mapping_and_legacy_input_without_changing_preferences() {
-    let nord = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../base/desktop/themes/nord");
-    rejected(validate_bundle(&nord, Some(&fixture("valid/harbor"))), "parent");
-    let report = validate_bundle(&nord, None).unwrap();
+    let dark = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../base/desktop/themes/nullkeel-dark");
+    rejected(validate_bundle(&dark, Some(&fixture("valid/harbor"))), "parent");
+    let report = validate_bundle(&dark, None).unwrap();
     assert_eq!(report.schema_version, 1);
-    assert_eq!(report.id, "nord");
+    assert_eq!(report.id, "nullkeel-dark");
     assert_eq!(report.default_variant, "dark");
     assert!(report.version.is_none());
     assert_eq!(crate::SCHEMA_VERSION, 1);

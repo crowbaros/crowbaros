@@ -10,6 +10,7 @@ use std::{
 };
 
 const ORIGINALS: &str = include_str!("../../collection/originals.txt");
+const COMMUNITY: &str = include_str!("../../collection/community.txt");
 pub(super) const DIRECTORY: &str = "collection";
 
 #[derive(Deserialize)]
@@ -50,7 +51,8 @@ pub(super) fn installed(system: &Path) -> Vec<Theme> {
     }
     ORIGINALS
         .lines()
-        .filter_map(move |id| originals(&collection, id))
+        .chain(COMMUNITY.lines().filter_map(|line| line.split_whitespace().next()))
+        .filter_map(|id| load_family(&collection, id))
         .flatten()
         .collect()
 }
@@ -67,7 +69,42 @@ pub(super) fn picture(root: &Path, file: &str) -> Option<PathBuf> {
     regular(&path).then_some(path)
 }
 
-fn originals(collection: &Path, folder: &str) -> Option<Vec<Theme>> {
+pub(super) fn is_original(id: &str) -> bool {
+    ORIGINALS.lines().any(|family| family == id)
+}
+
+fn choice(id: &str, name: &str, primary: &str, key: &str) -> Option<(String, String)> {
+    let label = match (id, key) {
+        ("catppuccin", "latte") => "Latte",
+        ("catppuccin", "frappe") => "Frappé",
+        ("catppuccin", "macchiato") => "Macchiato",
+        ("catppuccin", "mocha") => "Mocha",
+        ("dracula", "classic") => "Classic",
+        ("dracula", "alucard") => return Some(("dracula-alucard".into(), "Alucard Classic".into())),
+        ("gruvbox" | "solarized", "dark") => "Dark",
+        ("gruvbox", "dark-hard") => "Dark Hard",
+        ("gruvbox", "dark-soft") => "Dark Soft",
+        ("gruvbox", "light-hard") => "Light Hard",
+        ("gruvbox", "light-soft") => "Light Soft",
+        ("gruvbox" | "solarized" | "nord" | "tokyo-night", "light") => "Light",
+        ("nord" | "one-dark", "dark") | ("tokyo-night", "night") => return Some((id.into(), name.into())),
+        ("one-dark", "light") => return Some(("one-light".into(), "One Light".into())),
+        ("rose-pine", "main") => return Some(("rose-pine-main".into(), name.into())),
+        ("rose-pine", "moon") => "Moon",
+        ("rose-pine", "dawn") => "Dawn",
+        ("tokyo-night", "storm") => "Storm",
+        (_, "dark" | "daylight") if is_original(id) => {
+            if key == primary {
+                return Some((id.into(), name.into()));
+            }
+            if key == "dark" { "Dark" } else { "Daylight" }
+        }
+        _ => return None,
+    };
+    Some((format!("{id}-{key}"), format!("{name} {label}")))
+}
+
+fn load_family(collection: &Path, folder: &str) -> Option<Vec<Theme>> {
     let root = collection.join(folder);
     let path = root.join("theme.json");
     if !regular(&path) {
@@ -95,16 +132,7 @@ fn originals(collection: &Path, folder: &str) -> Option<Vec<Theme>> {
     }
     let mut themes = Vec::new();
     for (key, variant) in family.variants {
-        let label = match key.as_str() {
-            "dark" => "Dark",
-            "daylight" => "Daylight",
-            _ => return None,
-        };
-        let (id, name) = if key == family.default_variant {
-            (family.id.clone(), family.name.clone())
-        } else {
-            (format!("{}-{key}", family.id), format!("{} {label}", family.name))
-        };
+        let (id, name) = choice(&family.id, &family.name, &family.default_variant, &key)?;
         validate_slug(&id).ok()?;
         let order = variant.wallpapers.as_ref().unwrap_or(&family.defaults.wallpapers);
         if name.len() > 128 || order.len() > 16 {

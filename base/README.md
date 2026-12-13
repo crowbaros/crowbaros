@@ -609,6 +609,12 @@ It runs in single-instance mode so the appearance actions can ask the
 running app to reload over the session bus. A standalone instance such as
 `ghostty -e` can pick up the colors with Ctrl+Shift+Comma.
 
+## Offline appearance
+
+The top-bar palette button and Theme Studio offer [44 choices in 16 families](../docs/appearance/collection.md#offline-installation).
+Base installs the palettes, wallpaper files and notices alongside the
+local fonts and shell assets. The default is Nullkeel Dark with Signal Feather.
+
 ## The portal
 
 Apps written for a Linux desktop ask `xdg-desktop-portal` how the desktop
