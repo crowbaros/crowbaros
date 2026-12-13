@@ -52,6 +52,15 @@ fn the_center_of_each_study_keeps_its_authored_landmarks_and_repeats_its_grain()
                 (1249, 1271, [141, 164, 147]),
             ],
         ),
+        (
+            "tributary.webp",
+            [
+                (1260, 200, [34, 56, 53]),
+                (1290, 700, [20, 55, 48]),
+                (1270, 808, [164, 217, 226]),
+                (1260, 939, [15, 37, 36]),
+            ],
+        ),
     ] {
         assert!(supports("evergreen", file), "{file} is unavailable");
         let pixels = draw(file, 64, 1440);

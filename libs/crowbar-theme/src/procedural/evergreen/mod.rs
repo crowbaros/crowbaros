@@ -7,6 +7,7 @@ mod heartwood;
 mod hemlock;
 mod mask;
 mod stillwater;
+mod tributary;
 
 use super::{
     ASPECT, Frame, Painter,
@@ -24,6 +25,7 @@ pub(super) fn painter(file: &str) -> Option<Painter> {
         "heartwood.webp" => Some(heartwood::paint),
         "hemlock.webp" => Some(hemlock::paint),
         "stillwater.webp" => Some(stillwater::paint),
+        "tributary.webp" => Some(tributary::paint),
         _ => None,
     }
 }
