@@ -183,6 +183,7 @@ fn bare_subagent() -> Subagent {
 
 fn full_turn() -> Turn {
     Turn {
+        tasks: Vec::new(),
         turn: 1,
         message: "Tidy the project.".into(),
         context: Some(wire(context())),
@@ -287,6 +288,7 @@ fn full_turn() -> Turn {
 
 fn bare_turn(turn: u64, state: TurnState) -> Turn {
     Turn {
+        tasks: Vec::new(),
         turn,
         message: String::new(),
         context: None,
@@ -341,6 +343,8 @@ fn full_state() -> AgentState {
         harness_started: true,
         harnesses: vec!["OpenCode".into(), "Claude Code".into()],
         thread_instance: super::ThreadInstanceState {
+            parent: None,
+            earlier_tasks: Vec::new(),
             target: text("opencode"),
             session: text("opencode"),
             pending_move: None,

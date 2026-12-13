@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crowbar_protocol::lever::{
     TOOL_CAPTURE, TOOL_CAPTURE_DISPLAY, TOOL_CAPTURE_WINDOW, TOOL_DESKTOP_CONTEXT, TOOL_READ_CLIPBOARD,
-    TOOL_READ_SELECTION, TOOL_ZOOM, names_tool,
+    TOOL_READ_SELECTION, TOOL_ZOOM, TaskSummary, names_tool,
 };
 use serde::Serialize;
 
@@ -379,6 +379,8 @@ pub(crate) struct Turn {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub(crate) share_requests: Vec<ShareRequest>,
     pub(crate) subagents: Vec<Subagent>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) tasks: Vec<TaskSummary>,
     /// The mode the turn began in, when Lever recorded one.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mode: Option<String>,

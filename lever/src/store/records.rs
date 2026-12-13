@@ -2,11 +2,13 @@
 
 use crowbar_protocol::lever::{
     ActState, DocumentAttachmentWire, HarnessKind, ImageAttachmentWire, PendingMoveWire, QueuedState, RequestQuestion,
-    RequestState, ShareAudit, ShareRequestWire, SubagentState, ThreadMoveWire, ThreadState, TurnOrigin, TurnState,
+    RequestState, ShareAudit, ShareRequestWire, SubagentState, TaskParent, TaskSummary, ThreadMoveWire, ThreadState,
+    TurnOrigin, TurnState,
 };
 
 #[derive(Debug, Clone)]
 pub struct ThreadSummary {
+    pub parent: Option<TaskParent>,
     pub archived: bool,
     pub id: String,
     pub title: String,
@@ -317,6 +319,7 @@ impl ThreadMeta {
 
 #[derive(Debug, Clone)]
 pub struct ThreadRecord {
+    pub parent: Option<TaskParent>,
     pub id: String,
     pub title: String,
     pub cwd: String,
@@ -363,6 +366,7 @@ pub struct TurnRecord {
     pub share_requests: Vec<ShareRequestWire>,
     pub notes: Vec<NoteRecord>,
     pub subagents: Vec<SubagentRecord>,
+    pub tasks: Vec<TaskSummary>,
     /// Messages the person sent while the turn worked, which the harness
     /// took into it, in the order it took them.
     pub steered: Vec<SteerRecord>,

@@ -525,6 +525,12 @@ historical behavior evidence, not a current Fedora workflow.
   reported, its turn shows a quiet line, `The Agent went on after a subagent
   reported`, in place of a message, and a message sent meanwhile takes that
   turn over.
+- A [task](../../lever/README.md#tasks) appears on the turn that gave it
+  work. Its row shows the harness, Model and status. Open the row to read
+  the child thread. The child links back to the parent and names the turn
+  that asked. Both threads still appear in the list. A group still at work
+  on an older turn stays visible above the loaded turns. A refusal or a
+  deleted child leaves a row with no thread to open.
 - The mark covers every thread, from Lever's `activity` and Fulcrum's
   `shares_changed` and `asks`: `Waiting` while any request waits, or while
   Fulcrum holds a thread's ask to act as root (it draws that ask over the

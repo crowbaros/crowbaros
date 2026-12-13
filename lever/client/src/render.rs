@@ -6,8 +6,8 @@
 use crate::connection::plain;
 use crowbar_protocol::lever::{
     ActWire, ErrorCode, Event, NoteWire, PendingMoveWire, QueuedState, QueuedWire, Reply, RequestState, RequestWire,
-    SubagentEventWire, SubagentState, SubagentWire, ThreadMoveWire, TurnOrigin, TurnWire, canonical_mode_name,
-    steer_offset,
+    SubagentEventWire, SubagentState, SubagentWire, TaskParent, TaskState, TaskSummary, ThreadMoveWire, TurnOrigin,
+    TurnWire, canonical_mode_name, steer_offset,
 };
 use std::collections::HashMap;
 use std::io::{IsTerminal, Result, Write, stderr};
@@ -106,10 +106,45 @@ pub(crate) fn mode_name(mode: &str) -> String {
         .map_or_else(|| plain(mode).into_owned(), str::to_string)
 }
 
-/// What is known of the subagents of the threads watched, kept from one
-/// watch to the next: a subagent may outlive the turn that began it.
+pub(crate) fn task_origin(parent: &TaskParent) -> String {
+    format!(
+        "{} from {} · turn {} · {}",
+        plain(&parent.task),
+        plain(&parent.thread),
+        parent.turn,
+        plain(&parent.group)
+    )
+}
+
+pub(crate) fn task_line(task: &TaskSummary) -> String {
+    let target = match &task.effort {
+        Some(e) => format!("{} · {}", plain(&task.model), plain(e)),
+        None => plain(&task.model).into_owned(),
+    };
+    let result = match &task.child {
+        Some(child) => format!(" · {} turn {}", plain(&child.thread), child.turn),
+        None if task.state == TaskState::Refused => String::new(),
+        None => " · child unavailable".into(),
+    };
+    let mut line = format!(
+        "{}  {} · {} · {}{result}",
+        plain(&task.id),
+        plain(&task.instance),
+        target,
+        plain(task.state.as_str())
+    );
+    if let Some(error) = &task.error {
+        for detail in plain(error).lines() {
+            line.push_str("\n    ");
+            line.push_str(detail);
+        }
+    }
+    line
+}
+
 #[derive(Default)]
-pub(crate) struct Subagents {
+pub(crate) struct ThreadActivity {
+    tasks: HashMap<String, TaskSummary>,
     /// Titles, by Lever ID.
     pub(crate) titles: HashMap<String, String>,
     /// Those still working, by Lever ID, with their thread.
@@ -118,7 +153,17 @@ pub(crate) struct Subagents {
     answers: HashMap<String, String>,
 }
 
-impl Subagents {
+impl ThreadActivity {
+    pub(crate) fn show_task(&mut self, answer: &mut Answer, task: &TaskSummary) -> Result<()> {
+        if self.tasks.get(&task.id).is_some_and(|old| !task.supersedes(old)) {
+            return Ok(());
+        }
+        answer.make_way()?;
+        eprintln!("[task] {}", task_line(task));
+        self.tasks.insert(task.id.clone(), task.clone());
+        Ok(())
+    }
+
     pub(crate) fn working_on(&self, thread: &str) -> bool {
         self.working.values().any(|t| t == thread)
     }
@@ -136,6 +181,10 @@ impl Subagents {
     /// Returns `Ok(true)` if the event was handled here.
     pub(crate) fn handle_shared_event(&mut self, answer: &mut Answer, event: &Event) -> Result<bool> {
         match event {
+            Event::Task { task, .. } => {
+                self.show_task(answer, task)?;
+                Ok(true)
+            }
             Event::Subagent { thread, subagent, .. } => {
                 let id = plain(&subagent.id).into_owned();
                 let title = plain(&subagent.title).into_owned();

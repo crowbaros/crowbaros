@@ -790,6 +790,7 @@ fn lever_speaks_every_message_documented_in_readme() {
                 "subagent",
                 "subagent-act",
                 "subagent-text",
+                "task",
                 "text",
                 "thread-updated",
                 "wait"
@@ -1241,6 +1242,13 @@ fn lever_speaks_every_message_documented_in_readme() {
             }
         }
     }
+
+    let mut parent = handshake(&lever.person);
+    seed_task_history(&lever);
+    assert_eq!(resume(&mut parent, "parent")["reply"], "resumed");
+    let removed = ask_lever(&mut handshake(&lever.person), json!({"op":"delete","thread":"child"}));
+    assert_eq!(removed["reply"], "deleted");
+    record(read_frame(&mut parent).unwrap(), &mut seen_replies, &mut seen_events);
 
     let seen_reply_names: BTreeSet<String> = seen_replies.keys().cloned().collect();
     let seen_event_names: BTreeSet<String> = seen_events.keys().cloned().collect();
@@ -2868,10 +2876,7 @@ fn a_thread_whose_own_session_was_not_saved_once_loads_it_again() {
     assert_eq!(lever.wait().code(), Some(0));
 }
 
-#[test]
-fn task_links_survive_paging_and_reconnect_without_copying_child_text() {
-    let dir = TempDir::new();
-    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+fn seed_task_history(lever: &RunningLever) {
     let mut db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
     let tx = db.transaction().unwrap();
     tx.execute_batch(
@@ -2900,7 +2905,13 @@ fn task_links_survive_paging_and_reconnect_without_copying_child_text() {
            ('check','new',0,'one','test','/tmp','read-only','done',2,3,'child',1);",
     ).unwrap();
     tx.commit().unwrap();
+}
 
+#[test]
+fn task_links_survive_paging_and_reconnect_without_copying_child_text() {
+    let dir = TempDir::new();
+    let mut lever = RunningLever::start(&dir.0, my_uid(), my_uid());
+    seed_task_history(&lever);
     let mut parent = handshake(&lever.surface);
     let newest = resume(&mut parent, "parent");
     assert_eq!(newest["more"], true);

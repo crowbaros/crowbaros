@@ -366,6 +366,26 @@ impl Render for AgentSurface {
                 palette: p,
                 sel: &sel_ctx,
             };
+            if let Some(parent) = state.task_parent() {
+                let title = state
+                    .threads()
+                    .iter()
+                    .find(|t| t.thread == parent.thread)
+                    .map(|t| t.title.as_str())
+                    .filter(|title| !title.is_empty())
+                    .unwrap_or(&parent.thread);
+                let label = div()
+                    .pl(px(12.))
+                    .py(px(8.))
+                    .text_size(px(style::SMALL))
+                    .text_ellipsis()
+                    .child(format!("From {title} · Turn {}", parent.turn));
+                body =
+                    body.child(self.task_link(format!("parent:{}", parent.task), &parent.thread, state, label, p, cx));
+            }
+            for task in state.earlier_tasks() {
+                body = body.child(self.task_row(state, task, &turn_view, cx));
+            }
             for turn in state.turns() {
                 for moved in state.moves().iter().filter(|m| m.turn == turn.turn) {
                     body = body.child(self.move_divider_committed(state, moved, p));

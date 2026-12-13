@@ -183,11 +183,14 @@ impl Service {
 
     pub(super) fn delete_record(&mut self, thread: &str, warning: Option<&str>, log: &mut Log) -> RequestOutcome {
         let ended_waits = self.end_thread_waits(thread, log);
-        if let Err(e) = self.record().thread_deleted(thread) {
-            let mut outcome = error_outcome(ErrorCode::StorageError, &e);
-            outcome.broadcasts = ended_waits;
-            return outcome;
-        }
+        let task = match self.record().thread_deleted(thread) {
+            Ok(task) => task,
+            Err(e) => {
+                let mut outcome = error_outcome(ErrorCode::StorageError, &e);
+                outcome.broadcasts = ended_waits;
+                return outcome;
+            }
+        };
         self.waits.drop_thread(thread);
         self.withdraw_root_asks(thread, "This thread was deleted.", log);
         let cancelled_actions = self.pending_actions.cancel_thread(thread, "This thread was deleted.");
@@ -220,6 +223,7 @@ impl Service {
         self.forget_thread_commands(thread);
         let mut broadcasts = ended_waits;
         broadcasts.extend(ended.broadcasts);
+        broadcasts.extend(task);
         broadcasts.push(Broadcast {
             thread_id: thread.into(),
             message: WireEvent::Deleted {

@@ -810,6 +810,11 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let ev_message = find_event("message");
     let ev_act = find_event("act");
     let ev_note = find_event("note");
+    let ev_task = find_event("task");
+    let mut stale_task = ev_task.clone();
+    stale_task["task"]["state"] = json!("working");
+    stale_task["task"]["child"] = json!({"thread":"gone","turn":1});
+    stale_task["task"].as_object_mut().unwrap().remove("ended");
     let ev_updated = find_event("thread-updated");
     let ev_text = find_event("text");
     let ev_done = find_event("done");
@@ -889,6 +894,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                         &ev_message,
                         &ev_act,
                         &ev_request,
+                        &ev_task,
+                        &ev_task,
+                        &stale_task,
                         &ev_note,
                         &ev_updated,
                         &ev_text,
@@ -1001,6 +1009,9 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         "{done:?}"
     );
     assert!(done.err.contains("[update] Cache warm"), "{done:?}");
+    assert_eq!(done.err.matches("[task] task-a").count(), 1, "{done:?}");
+    assert!(done.err.contains("done · child unavailable"), "{done:?}");
+    assert!(!done.err.contains("gone"), "{done:?}");
 
     let stopped = lab.run(&["Stop me"], "");
     assert_eq!(stopped.status, 130, "{stopped:?}");
