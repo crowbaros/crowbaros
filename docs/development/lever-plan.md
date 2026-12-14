@@ -38,6 +38,10 @@ covers the folder, Model, effort, tools and actual restrictions. A harness
 can pass one check without passing the other. The person can also
 [request one review from the terminal](../../lever/README.md#review).
 
+- **Ask a research question.** Use a native helper for work that fits
+  in the same thread. A [research task](../../lever/README.md#research)
+  gets a separate read-only thread with a brief and any text explicitly
+  chosen for it. The same harness checks apply in a plain folder.
 - **Run the council.** The [skill](../../base/desktop/skills/council/SKILL.md)
   needs three exact choices. The bridge accepts one to three reviewers.
   A parent can have at most three active across its groups, counting
@@ -55,8 +59,8 @@ can pass one check without passing the other. The person can also
 
 ## Where to start
 
-1. [Give a research task][L07] from a plain thread, then [reuse an idle
-   child][L08], [promote a branch][L09] or [move the parent][L10].
+1. [Reuse an idle child][L08], [promote a branch][L09] or
+   [move the parent][L10] while the child works.
 2. [Check the drawer][L11] when a graphical run is requested. The
    [live trials][L06] reopened drawer connections through the surface
    socket. They did not draw windows.
@@ -71,7 +75,7 @@ goal is complete.
 
 | Goal | Progress | Decisions |
 | --- | --- | --- |
-| [1. Threads working together](lever-issues.md#1-threads-working-together) | A parent can give a fresh child a review and get its answer. Research, reuse, promotion and moving the parent remain. | Q1–13, Q21–22, Q28 |
+| [1. Threads working together](lever-issues.md#1-threads-working-together) | A parent can give a fresh child a review or research question and get its answer. Reuse, promotion and moving the parent remain. | Q1–13, Q21–22, Q28 |
 | [2. Seeing the work](lever-issues.md#2-seeing-the-work) | The drawer groups reviews and opens a child beside its parent. A desktop walkthrough and links from findings to evidence remain. | Q4–5, Q18–19, Q38–44 |
 | [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. Group controls, deliberate recovery, dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
@@ -138,7 +142,7 @@ Keep these numbers stable when updating status.
 | Decision | What the person can expect | Status and evidence |
 | --- | --- | --- |
 | **Q1** | Keep native subagents in their owning thread. Give delegated children their own sessions and records. Show both in the drawer with the controls each supports. | **In use** · The drawer can show a review beside a native helper. [B4] [C4] |
-| **Q2** | A task can be research, writing, troubleshooting or desktop work. It needs no project or Git repository. | **Partial** · Lever accepts review assignments. Start general work with read-only research in a plain thread. [B6] [L07] [L28] [L31] |
+| **Q2** | A task can be research, writing, troubleshooting or desktop work. It needs no project or Git repository. | **Partial** · Reviews and read-only research work in a plain folder. Writing and desktop assignments remain. [B6] [L07] [L28] [L31] |
 | **Q3** | Let the person choose **Only when I ask**, **Ask before delegating** or **Whenever useful**. Default to **Whenever useful**. | **In use** · [Lever Settings](../../apps/lever-settings/README.md#pages-and-live-sync) controls the preference. Harness checks still apply. The bridge asks the person when a stricter preference requires it. [B2] [C2] |
 | **Q4** | Keep attached work under its parent. Let the person make a child independent without losing its history. | **Partial** · Search can find a child. Promotion still needs to transfer control of the branch. [C4] [L09] |
 | **Q5** | Show purpose, elapsed time, progress and requests on the turn that asked. Choose **Waiting for you** above the parent conversation to open the child that asked. | **In use** · The child has its own composer and Stop. Open it to inspect, answer or steer. A graphical walkthrough remains open. [C4] [C5] [L11] |
@@ -148,13 +152,13 @@ Keep these numbers stable when updating status.
 
 | Decision | What the person can expect | Status and evidence |
 | --- | --- | --- |
-| **Q7** | Prefer a harness’s own helpers when they fit the task. Use Lever when work needs another harness or its own thread. | **Partial** · Both paths exist. The bridge handles reviews. General assignments still need a way to choose between them. [C2] [L07] |
+| **Q7** | Prefer a harness’s own helpers when they fit the task. Use Lever when work needs another harness or its own thread. | **In use** · The [system skill](../../base/desktop/skills/crowbaros/SKILL.md#read-only-research) guides the choice for research. Independent reviews get fresh threads. [C2] [L07] |
 | **Q8** | Offer shared work in the parent’s folder and work in separate writable copies. Respect the person’s choice within policy. | **Planned** · A shared review folder permits reads. Q55 covers how to choose a place to edit. [L31] [L32] [L33] |
 | **Q9** | Allow nesting for eligible work. Start with configurable limits of three levels and eight active delegated threads per originating thread. Native helpers stay with their harness. | **Planned** · A parent can have three active reviewers across all groups. Reviewers cannot delegate. [C3] [L18] |
 | **Q10** | Allow automatic selection among eligible instances and Models. Default **Allow delegation** on for enabled instances. Honor an explicit instance, Model and effort. | **Partial** · Discovery respects the settings. A council asks for missing choices. More adapters need separate proof for starting and taking work. [B1] [B2] [L01] [L02] [L03] [L04] [L05] |
-| **Q11** | Start fresh with the brief, applicable instructions, skills and project context. Let a parent explicitly select extra context for other kinds of work. | **Partial** · Independent reviews omit parent history, ambient desktop context and sibling answers. Selected history for general tasks comes later. [B6] [L07] |
+| **Q11** | Start fresh with the brief, applicable instructions, skills and project context. Let a parent explicitly select extra context for other kinds of work. | **Partial** · Research accepts explicitly selected text. Independent reviews take the brief alone. Neither inherits parent history or shares. [B6] [L07] |
 | **Q12** | Keep each child’s access at or below its parent’s. Never inherit a share or root allowance. If limits cannot be compared, withhold the brief until the person chooses verifiable limits. | **In use** · A reviewer must be read-only even under a Full access parent. Confirm the instance and folder again on launch and follow-up. [A3] [B6] [L01] [L02] [L03] |
-| **Q13** | Let a parent continue and receive individual results as they arrive, or wait for selected work. Show which it chose. Lever wakes the parent without polling. | **Partial** · Individual outcomes can be inspected. The council returns one ordered report when all reviewers settle and the parent is free. The person’s queued messages go first. [C1] [C2] [C3] [L07] [L16] |
+| **Q13** | Let a parent continue and receive individual results as they arrive, or wait for selected work. Show which it chose. Lever wakes the parent without polling. | **Partial** · Both clients show a parent working or waiting for research. The council returns one ordered report when all reviewers settle and the parent is free. The person’s queued messages go first. [C1] [C2] [C3] [L07] [L16] |
 
 ### Q14 to Q21. What the operating system contributes
 

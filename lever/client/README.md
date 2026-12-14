@@ -119,7 +119,7 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   in one request and get one return with results in request order.
   The parent can continue. The reviewer gets the brief
   in a fresh read-only session in the parent's folder, with no parent
-  messages or desktop context. Only Codex supports the live checks.
+  messages or desktop context. See the [verified harnesses](../../docs/development/lever-plan.md#what-works-today).
   The parent folder must be a real path without symbolic links.
 
   The client prints a retry key on standard error before it sends the
@@ -134,6 +134,22 @@ crowbar-agent status                   # Lever's status, what works, and what wa
   Open the child for the full review. The parent gets up to 4,096 bytes
   of a successful answer. A parent Stop or archive cancels a pending
   return. A restart holds any result still waiting.
+- **[Give a research task](../README.md#research).** A plain folder works.
+  Choose a turn and an available target from `reviewers`. If access is
+  unclear, choose a compatible mode on the parent and confirm it in that
+  folder. To include a specific piece of text, pass `--context TEXT` before
+  the brief. The child gets that text and the brief, with no parent history
+  or desktop shares.
+
+  ```sh
+  crowbar-agent research t-example 1 --harness work --model work/one --effort high --context 'The sample contains twelve pears.' 'What was counted?'
+  crowbar-agent tasks t-example
+  ```
+
+  Use the printed `--resume` command to inspect the child. While it works,
+  `tasks` shows whether the parent is working, waiting for you or waiting for research.
+  The result comes back automatically after any queued messages. The
+  same retry rules and three active places apply to research and reviews.
 - **Effort.** `crowbar-agent efforts M` lists the effort levels of a Model,
   and says when it has none. `--resume ID --effort E` sets a thread's effort
   from its next turn. A new thread starts at its Model's own effort: the
