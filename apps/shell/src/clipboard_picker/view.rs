@@ -98,6 +98,13 @@ impl Picker {
     fn history_summary(&self, w: &Window, cx: &App) -> Stateful<Div> {
         let (text, spoken) = if self.input.read(cx).is_composing() {
             ("Finish typing".into(), "Finish typing to choose".into())
+        } else if self.action_focus.is_focused(w) && self.history.pending.is_none() {
+            let hint = if self.history.failed.is_some() {
+                "Enter to retry"
+            } else {
+                "Enter clears all"
+            };
+            (hint.into(), hint.into())
         } else if let Some(status) = self.history.status().filter(|_| !self.rows.is_empty()) {
             let short = match (self.history.pending, self.history.failed) {
                 (Some(Operation::Read), _) => "Refreshing…",
@@ -106,13 +113,6 @@ impl Picker {
                 _ => "Refresh failed",
             };
             (short.into(), status.into())
-        } else if self.action_focus.is_focused(w) && self.history.pending.is_none() {
-            let hint = if self.history.failed.is_some() {
-                "Enter to retry"
-            } else {
-                "Enter clears all"
-            };
-            (hint.into(), hint.into())
         } else if self.selected == super::Selection::Lost && !self.rows.is_empty() {
             ("Choose again".into(), "Selection removed".into())
         } else if self.rows.is_empty() {
