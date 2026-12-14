@@ -12,7 +12,7 @@ fn resize(view: &mut VisualTestContext, width: f32, height: f32) {
 fn fits(view: &mut VisualTestContext, width: f32, height: f32) {
     resize(view, width, height);
     let panel = view.debug_bounds("Applications panel").unwrap();
-    let footer = view.debug_bounds("Applications footer").unwrap();
+    let footer = view.debug_bounds("Applications footer");
     let bottom = if height >= 200. {
         height - DOCK_HEIGHT
     } else {
@@ -25,10 +25,14 @@ fn fits(view: &mut VisualTestContext, width: f32, height: f32) {
             && panel.bottom() <= px(bottom),
         "{panel:?} at {width}×{height}"
     );
-    assert!(
-        footer.size.height >= px(24.) && footer.bottom() <= panel.bottom(),
-        "footer {footer:?} in {panel:?}"
-    );
+    if let Some(footer) = footer {
+        assert!(
+            footer.size.height >= px(24.) && footer.bottom() <= panel.bottom(),
+            "footer {footer:?} in {panel:?}"
+        );
+    } else {
+        assert!(view.debug_bounds("Calculation content").is_some());
+    }
     let scale = f64::from(view.update(|w, _| w.scale_factor()));
     for control in crowbar_ui::assert_window_tree(view).controls {
         let Some(b) = control.bounds else { continue };

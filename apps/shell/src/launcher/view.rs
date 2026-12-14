@@ -69,8 +69,14 @@ impl Layout {
         }
     }
 
-    pub(super) fn answer_size(self, _characters: usize) -> f32 {
-        if self.compact { 16. } else { 23. }
+    pub(super) fn answer_size(self, characters: usize) -> f32 {
+        if self.width < 252. && characters > 14 {
+            12.
+        } else if self.compact {
+            16.
+        } else {
+            23.
+        }
     }
 
     fn menu_heading(self) -> bool {
@@ -392,6 +398,7 @@ impl Launcher {
     fn math(
         &self,
         result: Result<crowbar_calc::Value, crowbar_calc::Error>,
+        wrap: bool,
         page: Page,
         p: Palette,
         cx: &mut Context<Self>,
@@ -405,6 +412,7 @@ impl Launcher {
             .flex()
             .items_center()
             .h(px(self.layout.result_height(60.)))
+            .when(wrap, |d| d.h(px(self.layout.row + self.layout.footer - 6.)).mb(px(6.)))
             .px(px(if self.layout.compact { 8. } else { 14. }))
             .gap(px(8.))
             .rounded(px(8.))
@@ -418,7 +426,8 @@ impl Launcher {
                         d.font_family(crowbar_ui::FONT_MONO)
                             .text_size(px(self.layout.answer_size(text.len())))
                     })
-                    .text_ellipsis()
+                    .when(wrap, |d| d.line_height(px(16.)).line_clamp(3))
+                    .when(!wrap, gpui::Styled::text_ellipsis)
                     .child(text),
             )
             .when(valid, |d| {
@@ -471,7 +480,6 @@ impl Launcher {
         if math.is_some() || total == 0 {
             let prompt = match math {
                 Some(true) => "Calculator",
-                Some(false) if width < 245. => "Edit the expression",
                 Some(false) => "Edit the expression to try again",
                 None if width < 286. => "Try a shorter name",
                 None => "Try a shorter name or clear your search",
@@ -481,14 +489,24 @@ impl Launcher {
                 .when(math == Some(true), |d| d.child(shortcut("Enter", "copy", p.ui)));
         }
         let offset = self.offset();
-        let count = if total > self.layout.rows {
+        let count = if self.layout.rows == 1 && total > 1 {
+            format!("{} of {total}", offset + 1)
+        } else if total > self.layout.rows {
             format!("{}–{} of {total}", offset + 1, offset + self.layout.rows)
         } else if total == 1 {
             "1 result".into()
         } else {
             format!("{total} results")
         };
-        bar = bar.child(div().min_w_0().text_ellipsis().child(count));
+        bar = bar.child(
+            div()
+                .id("launcher-result-count")
+                .role(Role::Status)
+                .aria_label(count.clone())
+                .min_w_0()
+                .text_ellipsis()
+                .child(count),
+        );
         let dock = self.selected_app().is_some_and(pinnable);
         let label = if self.selected_app().is_some_and(|app| {
             self.model
@@ -537,6 +555,7 @@ impl Render for Launcher {
         };
         let calculation = crowbar_calc::launcher_result(&self.query);
         let math = calculation.as_ref().map(Result::is_ok);
+        let wrap_error = math == Some(false) && layout.width < 340. && !self.input.read(cx).is_composing();
         let mut body = div()
             .id("launcher-body")
             .px(px(layout.inset()))
@@ -544,7 +563,7 @@ impl Render for Launcher {
             .flex_col()
             .gap(px(ROW_GAP));
         if let Some(result) = calculation {
-            body = body.child(self.math(result, page, p, cx));
+            body = body.child(self.math(result, wrap_error, page, p, cx));
         } else if self.matches.is_empty() {
             body = body.child(
                 div()
@@ -588,7 +607,7 @@ impl Render for Launcher {
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(self.search(p, cx))
             .child(body)
-            .child(self.footer(layout.width, math, p, cx))
+            .when(!wrap_error, |d| d.child(self.footer(layout.width, math, p, cx)))
             .when_some(self.menu.as_ref(), |d, menu| d.child(self.render_menu(menu, p, cx)));
         div()
             .id("launcher-backdrop")
