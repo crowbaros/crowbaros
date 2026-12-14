@@ -152,7 +152,7 @@ pub(super) struct Gallery {
 impl Gallery {
     pub(super) fn new(window: &mut Window, cx: &mut Context<Settings>) -> Self {
         let search = cx.new(|cx| {
-            TextInput::new("Search themes   Ctrl F", 128, cx)
+            TextInput::new("Search themes", 128, cx)
                 .with_style(crowbar_ui::TextInputStyle::Bare)
                 .with_line_height(20.)
                 .with_text_size(13.)
@@ -528,9 +528,13 @@ impl AppearancePage {
                         )
                         .aria_label("Clear search")
                 });
+                let show_key = clear.is_none() && !self.gallery.search.focus_handle(cx).is_focused(window);
                 d.child(div().font_weight(FontWeight::BOLD).text_size(px(18.)).child("Themes"))
                     .child(
                         search_field(&self.gallery.search, clear, p, window, cx)
+                            .when(show_key, |field| {
+                                field.child(crowbar_ui::compact::keycap("Ctrl F", p).mr_1())
+                            })
                             .ml_2()
                             .w(px(204.)),
                     )

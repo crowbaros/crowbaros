@@ -947,7 +947,7 @@ fn a_ready_preview_never_puts_keep_under_the_pointer_that_was_over_cancel(cx: &m
     ui.window.simulate_resize(size(px(1024.), px(768.)));
     ui.window.run_until_parked();
     let before = crowbar_ui::assert_window_tree(&mut ui.window);
-    let cancel = before.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+    let cancel = before.find(Role::Button, "Close").unwrap().bounds.unwrap();
     ui.keys("right");
     ui.observe(1);
     let after = crowbar_ui::assert_window_tree(&mut ui.window);
@@ -1297,7 +1297,7 @@ fn a_preview_ending_never_turns_cancel_into_releasing_a_pin(cx: &mut TestAppCont
             assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
             assert_eq!(ui.trials().len(), 1);
             if on_cancel {
-                assert_eq!(tree.focus, report.find(Role::Button, "Cancel").unwrap().id);
+                assert_eq!(tree.focus, report.find(Role::Button, "Close").unwrap().id);
             } else {
                 assert!(
                     report

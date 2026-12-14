@@ -3,7 +3,7 @@
 use super::{Filter, SwitcherControl as Control, ThemeSwitcher, browse::visible};
 use crate::{model::Popover, ui::Close};
 use crowbar_theme::wallpaper::Status;
-use crowbar_ui::compact::{SWATCHES, choice_frame, focus_ring, quiet_action, search_field, signal};
+use crowbar_ui::compact::{SWATCHES, choice_frame, focus_ring, quiet_action, search_field, shortcut, signal};
 use crowbar_ui::{ButtonVariant, UiPalette, artwork_title, bind_activate, button, desktop_scene, wallpaper_label};
 use gpui::{prelude::*, *};
 use std::{ops::Range, sync::Arc};
@@ -426,50 +426,74 @@ impl ThemeSwitcher {
         self.displayed(cx).map(|live| live.choice.index).or(self.browser.active)
     }
 
-    fn status(&self, cx: &App) -> String {
+    fn status(&self, cx: &App) -> Stateful<Div> {
+        let p = self.model.read(cx).palette().ui;
+        let line = || {
+            div()
+                .id("theme-status")
+                .role(Role::Status)
+                .min_h(px(24.))
+                .flex()
+                .items_center()
+                .text_size(px(12.))
+                .text_color(rgb(p.muted))
+        };
+        let message = |text: String| line().aria_label(text.clone()).child(text);
         if let Some((_, warning)) = &self.warning {
-            return warning.clone();
+            return message(warning.clone());
         }
-        if let Some(message) = &self.message {
-            return message.clone();
+        if let Some(text) = &self.message {
+            return message(text.clone());
         }
         if self.pending.is_some() || self.live.is_some() && self.displayed(cx).is_none() {
-            return "Loading preview…".into();
+            return message("Loading preview…".into());
         }
         if self.browser.index().is_none() && !self.browser.themes.is_empty() {
-            return "Ctrl L  Show all themes".into();
+            return line()
+                .aria_label("Ctrl L  Show all themes")
+                .child(shortcut("Ctrl L", "Show all themes", p));
         }
         if let Some(index) = self.browser.index()
             && self.desktop_index(cx) != Some(index)
         {
-            return format!("Press Enter to preview {}", self.browser.themes[index].name);
+            return message(format!("Press Enter to preview {}", self.browser.themes[index].name));
         }
         if self.browser.defaults {
-            return "Showing original designs. Your desktop keeps its locks.".into();
+            return message("Showing original designs. Your desktop keeps its locks.".into());
         }
         if self.model.read(cx).preferences.studio {
-            return "Studio Mode keeps the desktop neutral.".into();
+            return message("Studio Mode keeps the desktop neutral.".into());
         }
         if self.live.is_some() {
-            return "Some apps may need reopening after you save.".into();
+            return message("Some apps may need reopening after you choose Keep.".into());
         }
         if self.browser.wallpapers && !self.backgrounds().is_empty() {
-            return "← →  Try wallpapers     ↑  Themes".into();
+            return line().aria_label("← →  Try wallpapers     ↑  Themes").child(
+                row()
+                    .gap_4()
+                    .child(shortcut("← →", "Try wallpapers", p))
+                    .child(shortcut("↑", "Themes", p)),
+            );
         }
         if self.browser.pin.is_some() {
-            return "Your pinned picture stays across themes.".into();
+            return message("Your pinned picture stays across themes.".into());
         }
         if self
             .browser
             .index()
             .is_some_and(|i| self.browser.themes[i].backgrounds.is_empty())
         {
-            return "This design has no wallpapers.".into();
+            return message("This design has no wallpapers.".into());
         }
         if self.backgrounds().is_empty() && self.browser.index().is_some() {
-            return "Preview this theme to browse its wallpapers.".into();
+            return message("Preview this theme to browse its wallpapers.".into());
         }
-        "← →  Try themes     ↓  Wallpapers".into()
+        line().aria_label("← →  Try themes     ↓  Wallpapers").child(
+            row()
+                .gap_4()
+                .child(shortcut("← →", "Try themes", p))
+                .child(shortcut("↓", "Wallpapers", p)),
+        )
     }
 
     fn heading(&mut self, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Div {
@@ -500,7 +524,7 @@ impl ThemeSwitcher {
         let field = if layout.wallpapers
             && let Some(index) = self.browser.index()
         {
-            label(self.browser.themes[index].name.clone())
+            label(format!("Wallpapers for {}", self.browser.themes[index].name))
                 .text_size(px(14.))
                 .font_weight(FontWeight::SEMIBOLD)
                 .text_right()
@@ -593,21 +617,18 @@ impl ThemeSwitcher {
             .gap(px(2.))
             .when(layout.width >= 560., gpui::Styled::flex_1)
             .child(heading)
-            .child(
-                div()
-                    .id("theme-status")
-                    .role(Role::Status)
-                    .aria_label(status.clone())
-                    .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child(status),
-            );
+            .child(status);
+        let dismiss = if self.live.is_some() || self.pending.is_some() {
+            "Cancel"
+        } else {
+            "Close"
+        };
         let actions = row()
             .when(ready, |el| {
                 el.child(self.action(Control::Keep, "Keep", true, w, cx).px_4())
             })
             .child(self.action(Control::Customize, "Customize", customize, w, cx))
-            .child(self.action(Control::Cancel, "Cancel", true, w, cx));
+            .child(self.action(Control::Cancel, dismiss, true, w, cx).w(px(68.)));
         row()
             .flex_shrink_0()
             .flex_wrap()
