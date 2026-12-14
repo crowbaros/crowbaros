@@ -149,15 +149,27 @@ impl Accent {
                 .map(|bg| crate::contrast_ratio(ink, bg))
                 .fold(21., f64::min)
         };
-        if contrast(self.0) >= 4.5 {
+        let mut best = self.0;
+        let mut minimum = contrast(best);
+        if minimum >= 4.5 {
             return self;
         }
-        let candidate = surfaces
+        let repairs = surfaces
             .into_iter()
             .map(|bg| crate::ensure_contrast(self.0, bg, 4.5))
-            .find(|ink| contrast(*ink) >= 4.5)
-            .unwrap_or_else(|| if contrast(0) > contrast(0xffffff) { 0 } else { 0xffffff });
-        Self(candidate)
+            .chain([colors.accent]);
+        let grays = (0..=255).map(|v| crate::from_rgb(v, v, v));
+        for ink in repairs.chain(grays) {
+            let score = contrast(ink);
+            if score >= 4.5 {
+                return Self(ink);
+            }
+            if score > minimum {
+                best = ink;
+                minimum = score;
+            }
+        }
+        Self(best)
     }
 }
 

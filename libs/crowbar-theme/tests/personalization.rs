@@ -130,6 +130,57 @@ fn accent_edits_keep_the_requested_color_beneath_studio_and_readable_fills() {
 }
 
 #[test]
+fn an_accent_on_mixed_surfaces_uses_the_readable_author_color_before_an_extreme() {
+    use crowbar_theme::{builtin, contrast_ratio, personalization::Accents};
+    let mut colors = builtin::nullkeel_dark().colors;
+    colors.canvas = 0;
+    colors.surface = 0xffffff;
+    colors.surface_elevated = 0x050505;
+    colors.accent = 0x777677;
+    let requested = "#ffffff".parse().unwrap();
+    let accents = Accents {
+        adjustment: Some(requested),
+        locked: None,
+    };
+    let resolved = accents.resolve(&colors, false);
+    assert_eq!(resolved.choice, requested);
+    assert_eq!(resolved.choice_source, Source::Adjustment);
+    assert_eq!(resolved.source, Source::Accessibility);
+    let displayed = accents.colors(&colors, false);
+    assert_eq!(displayed.accent, colors.accent);
+    for surface in [colors.canvas, colors.surface, colors.surface_elevated] {
+        assert!(contrast_ratio(displayed.accent, surface) >= 4.5);
+    }
+    assert!(contrast_ratio(displayed.on_accent, displayed.accent) >= 4.5);
+}
+
+#[test]
+fn an_unattainable_accent_target_keeps_the_strongest_minimum_contrast_on_mixed_surfaces() {
+    use crowbar_theme::{builtin, contrast_ratio, personalization::Accents};
+    let mut colors = builtin::nullkeel_dark().colors;
+    colors.canvas = 0;
+    colors.surface = 0xffffff;
+    colors.surface_elevated = 0x777777;
+    colors.accent = 0xeeeeee;
+    let requested = "#000000".parse().unwrap();
+    let accents = Accents {
+        adjustment: None,
+        locked: Some(requested),
+    };
+    let floor = |ink| {
+        [colors.canvas, colors.surface, colors.surface_elevated]
+            .map(|bg| contrast_ratio(ink, bg))
+            .into_iter()
+            .fold(21., f64::min)
+    };
+    let displayed = accents.colors(&colors, false);
+    let best_gray = (0..=255).map(|v| floor(v * 0x010101)).fold(0., f64::max);
+    assert!(floor(displayed.accent) >= best_gray);
+    assert_eq!(accents.resolve(&colors, false).choice, requested);
+    assert!(contrast_ratio(displayed.on_accent, displayed.accent) >= 4.5);
+}
+
+#[test]
 fn edits_follow_the_selected_theme_across_restarts_and_locks_survive_a_local_reset() {
     use crowbar_theme::{ThemeStore, builtin, personalization::Accents, store::WallpaperEdit};
     let root = tempfile::tempdir().unwrap();
