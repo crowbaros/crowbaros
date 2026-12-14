@@ -209,10 +209,28 @@ fn a_very_short_menu_keeps_the_focused_choice_visible(cx: &mut TestAppContext) {
         let item = tree.find(Role::MenuItem, label).unwrap();
         let bounds = item.bounds.unwrap();
         assert!(
-            bounds.y0 as f32 / scale >= 28. && bounds.y1 as f32 / scale <= 136.,
+            bounds.y0 as f32 / scale >= 34. && bounds.y1 as f32 / scale <= 122.,
             "{item:?}"
         );
     }
+}
+
+#[gpui::test]
+fn a_narrow_menu_wraps_the_scope_of_the_question(cx: &mut TestAppContext) {
+    let (_, mut win, _) = menu(cx);
+    win.simulate_resize(size(px(190.), px(196.)));
+    win.run_until_parked();
+    let scale = win.update(|w, _| w.scale_factor());
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    let heading = report.find(Role::Heading, super::MENU_TITLE).unwrap().bounds.unwrap();
+    assert!((heading.y1 - heading.y0) as f32 / scale >= 32., "{heading:?}");
+    win.simulate_keystrokes("end");
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    let item = report.find(Role::MenuItem, "Until I turn it off").unwrap();
+    assert!(
+        !item.hidden && item.bounds.unwrap().y1 as f32 / scale <= 182.,
+        "{item:?}"
+    );
 }
 
 #[gpui::test]
