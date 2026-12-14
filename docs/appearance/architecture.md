@@ -373,6 +373,11 @@ failures and restart needs. History stays local and includes no
 screenshots. [Studio Settings](../../apps/studio-settings/README.md#appearance-history)
 renders sample windows with the saved palette for the current and selected
 revisions. A worker checks both the original design and the saved picture.
+A sample may show a built-in wallpaper or the verified pixels of a
+bundled wallpaper with the matching installed design, filename and
+picture revision. Decode the saved pixels even when a catalog file of
+the same name has changed. Personal designs, pictures without that
+provenance and Studio Mode use the palette alone.
 A missing catalog entry leaves the stored design available. Restore
 requires a readable picture for both the destination and the desktop that
 Undo would bring back. Settings checks the reviewed revision under the

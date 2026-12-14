@@ -40,7 +40,7 @@ pub(crate) fn add_harbor(paths: &crowbar_actions::appearance::AppearancePaths) -
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::fs;
     use std::sync::{Arc, Mutex, mpsc::Sender};
 
@@ -315,7 +315,7 @@ mod tests {
         fn spawn_watcher(&self, _tx: Sender<SoundSnapshot>) {}
     }
 
-    pub(super) fn fake_backends(root: &tempfile::TempDir) -> (AppearancePaths, Backends) {
+    pub(crate) fn fake_backends(root: &tempfile::TempDir) -> (AppearancePaths, Backends) {
         let config_dir = root.path().join("config");
         let apps_dir = root.path().join("applications");
         fs::create_dir_all(&config_dir).unwrap();

@@ -97,10 +97,10 @@ impl Browser {
                 match result {
                     Ok(compare) => {
                         history.wanted = compare.as_ref().map_or_default(|c| c.position.clone());
-                        history.comparison = compare;
+                        history.show(compare, cx);
                     }
                     Err(err) => {
-                        history.comparison = None;
+                        history.show(None, cx);
                         history.note = Some(err.message);
                     }
                 }
@@ -108,6 +108,24 @@ impl Browser {
             });
         }));
         cx.notify();
+    }
+
+    pub(super) fn close(mut self, cx: &mut gpui::App) {
+        self.show(None, cx);
+    }
+
+    fn show(&mut self, next: Option<Comparison>, cx: &mut gpui::App) {
+        let previous = std::mem::replace(&mut self.comparison, next);
+        if let Some(previous) = previous {
+            let kept = self.comparison.as_ref().and_then(|page| page.current.artwork.as_ref());
+            let same = previous.selected.entry.revision == previous.current.entry.revision;
+            let selected = previous.selected.artwork.filter(|_| !same);
+            for image in [previous.current.artwork, selected].into_iter().flatten() {
+                if kept.is_none_or(|current| current.id != image.id) {
+                    cx.defer(move |cx| cx.drop_image(image, None));
+                }
+            }
+        }
     }
 
     fn refresh(&mut self, paths: AppearancePaths, cx: &mut Context<Settings>) {
@@ -306,5 +324,56 @@ impl Browser {
         window.focus(&self.controls.compare, cx);
         cx.notify();
         write
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext, px, size};
+
+    #[gpui::test]
+    fn comparing_another_entry_and_leaving_history_releases_the_sample_images(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = crate::tree_tests::tests::fake_backends(&dir);
+        for _ in 0..2 {
+            crowbar_actions::appearance::reset(&paths).unwrap();
+        }
+        cx.update(crate::bind_settings_keys);
+        let (settings, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-h");
+        cx.run_until_parked();
+        let images = |cx: &VisualTestContext| {
+            cx.read(|cx| {
+                let state = &settings.read(cx).pages.appearance;
+                let page = state.history.as_ref().unwrap().comparison.as_ref().unwrap();
+                [
+                    page.current.artwork.clone().unwrap(),
+                    page.selected.artwork.clone().unwrap(),
+                ]
+            })
+        };
+        let [current, old] = images(cx);
+        cx.update(|window, _| {
+            assert!(window.has_image_atlas_entry(&current));
+            assert!(window.has_image_atlas_entry(&old));
+        });
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        let [kept, next] = images(cx);
+        assert_eq!(kept.id, current.id);
+        cx.update(|window, _| {
+            assert!(!window.has_image_atlas_entry(&old));
+            assert!(window.has_image_atlas_entry(&next));
+            assert!(window.has_image_atlas_entry(&current));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            assert!(!window.has_image_atlas_entry(&current));
+            assert!(!window.has_image_atlas_entry(&next));
+        });
     }
 }

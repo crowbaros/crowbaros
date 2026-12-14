@@ -52,7 +52,7 @@ fn a_single_saved_desktop_is_shown_once_without_unavailable_history_actions(cx: 
             .is_none()
     );
     assert!(report.find(Role::Status, "No earlier appearances yet").is_some());
-    for name in ["Newer", "Older", "Restore", "Remove", "Undo restore"] {
+    for name in ["Newer", "Older", "Review restore…", "Remove", "Undo restore"] {
         assert!(report.find(Role::Button, name).is_none(), "{name}");
     }
     assert!(report.find(Role::Button, "Pin").is_some());
@@ -73,8 +73,15 @@ fn compare_cancel_restore_and_undo_use_only_reviewed_revisions(cx: &mut TestAppC
     status(cx, "Current · Revision 3 · Nullkeel Dark");
     status(cx, "Selected · Revision 2 · Harbor");
     let report = assert_window_tree(cx);
+    assert!(
+        report
+            .find(Role::Image, "Current desktop with bundled artwork")
+            .is_some()
+    );
+    assert!(report.find(Role::Image, "Selected desktop color sample").is_some());
+    status(cx, "2 of 3");
     assert!(report.find(Role::Button, "Save changes").is_none());
-    assert!(report.find(Role::Button, "Restore").is_some());
+    assert!(report.find(Role::Button, "Review restore…").is_some());
     assert!(
         report
             .controls
@@ -85,7 +92,7 @@ fn compare_cancel_restore_and_undo_use_only_reviewed_revisions(cx: &mut TestAppC
     status(cx, "Restore Harbor with its saved artwork?");
     let review = assert_window_tree(cx);
     assert!(review.find(Role::Button, "Refresh").is_none());
-    assert!(review.find(Role::Button, "Restore").is_none());
+    assert!(review.find(Role::Button, "Review restore…").is_none());
     let cancel = review.find(Role::Button, "Cancel").unwrap();
     let confirm = review.find(Role::Button, "Confirm restore").unwrap();
     assert_eq!(capture_window_tree(cx).unwrap().focus, cancel.id);
@@ -177,7 +184,12 @@ fn missing_sources_are_named_and_missing_saved_pixels_block_restore(cx: &mut Tes
     fs::remove_dir_all(store.user_themes_dir().join("harbor")).unwrap();
     let cx = open(paths, backends, cx);
     status(cx, "Design unavailable · saved colors");
-    assert!(!assert_window_tree(cx).find(Role::Button, "Restore").unwrap().disabled);
+    assert!(
+        !assert_window_tree(cx)
+            .find(Role::Button, "Review restore…")
+            .unwrap()
+            .disabled
+    );
     let picture = fs::read_dir(store.appearance_directory())
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -186,7 +198,12 @@ fn missing_sources_are_named_and_missing_saved_pixels_block_restore(cx: &mut Tes
     fs::remove_file(picture).unwrap();
     click_control(cx, Role::Button, "Refresh");
     status(cx, "Picture unavailable");
-    assert!(assert_window_tree(cx).find(Role::Button, "Restore").unwrap().disabled);
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Review restore…")
+            .unwrap()
+            .disabled
+    );
     keypress(cx, "enter");
     keypress(cx, "enter");
     assert_eq!(store.display_appearance().unwrap().revision(), 3);
@@ -310,7 +327,8 @@ fn a_personal_picture_stays_out_of_the_comparison_and_studio_uses_neutral_colors
     .unwrap();
     fs::remove_file(original).unwrap();
     let scene = appearance::history_scene(&paths, 3).unwrap();
-    assert!(scene.picture_available);
+    assert!(scene.picture_available && scene.artwork.is_none());
+    assert!(appearance::history_scene(&paths, 2).unwrap().artwork.is_none());
     assert_eq!(scene.colors, crowbar_theme::ThemeColors::studio_neutral());
     let store = paths.theme_store();
     let cx = open(paths, backends, cx);
@@ -318,15 +336,29 @@ fn a_personal_picture_stays_out_of_the_comparison_and_studio_uses_neutral_colors
     status(cx, "Studio on · Reduced motion on");
     status(cx, "Studio off · Reduced motion on");
     let report = assert_window_tree(cx);
+    for side in ["Current", "Selected"] {
+        assert!(
+            report
+                .find(Role::Image, &format!("{side} desktop color sample"))
+                .is_some()
+        );
+    }
     assert!(
         report
             .controls
             .iter()
             .all(|c| !c.name.contains("private-source-file") && !c.name.contains("Desktop preview:"))
     );
-    assert!(report.find(Role::Button, "Restore").is_some());
+    assert!(report.find(Role::Button, "Review restore…").is_some());
     let scale = f64::from(cx.update(|w, _| w.scale_factor()));
-    for text in ["Restore", "Newer", "Older", "Pin", "Remove", "Back to Appearance"] {
+    for text in [
+        "Review restore…",
+        "Newer",
+        "Older",
+        "Pin",
+        "Remove",
+        "Back to Appearance",
+    ] {
         let bounds = report.find(Role::Button, text).unwrap().bounds.unwrap();
         assert!(
             bounds.x0 >= 176. * scale && bounds.x1 <= 800. * scale && bounds.y1 < 600. * scale,
@@ -553,7 +585,12 @@ fn a_failed_restore_keeps_the_selected_entry_for_repair(cx: &mut TestAppContext)
     status(cx, "Current · Revision 4 · Nullkeel Dark");
     status(cx, "Selected · Revision 2 · Harbor");
     status(cx, "Picture unavailable");
-    assert!(assert_window_tree(cx).find(Role::Button, "Restore").unwrap().disabled);
+    assert!(
+        assert_window_tree(cx)
+            .find(Role::Button, "Review restore…")
+            .unwrap()
+            .disabled
+    );
     assert_eq!(store.display_appearance().unwrap().revision(), 4);
 }
 

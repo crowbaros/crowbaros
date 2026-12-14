@@ -27,8 +27,8 @@ fn time(entry: &HistoryEntry) -> String {
 fn source(entry: &HistoryEntry) -> String {
     let action = match entry.source {
         ChangeSource::Appearance => "Appearance",
-        ChangeSource::Theme => "Theme",
-        ChangeSource::Wallpaper => "Wallpaper",
+        ChangeSource::Theme => "Theme change",
+        ChangeSource::Wallpaper => "Wallpaper change",
         ChangeSource::Restore => "Restore",
         ChangeSource::Undo => "Undo",
         ChangeSource::Reset => "Reset",
@@ -136,11 +136,16 @@ fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32,
             .truncate(),
         )
         .child(
-            div()
-                .flex()
-                .justify_center()
-                .my_2()
-                .child(crowbar_ui::desktop_scene(None, desktop, width)),
+            div().flex().justify_center().my_2().child(
+                crowbar_ui::desktop_scene(card.artwork.clone(), desktop, width)
+                    .id(if current { "current-sample" } else { "selected-sample" })
+                    .role(Role::Image)
+                    .aria_label(if card.artwork.is_some() {
+                        format!("{side} desktop with bundled artwork")
+                    } else {
+                        format!("{side} desktop color sample")
+                    }),
+            ),
         )
         .child(
             status(
@@ -309,21 +314,21 @@ impl Browser {
                     .min_w_0()
                     .text_size(px(12.))
                     .text_color(rgb(p.muted))
-                    .child("Samples keep your windows and personal pictures private."),
+                    .child("Your windows and personal pictures stay private."),
             );
             if can_browse && self.prompt.is_none() {
+                if let Some(position) = page.position_label() {
+                    browse = browse.child(status("history-position", position, p.muted));
+                }
                 for (id, label, focus, step) in [
                     ("history-newer", "Newer", &controls.newer, Step::Newer),
                     ("history-older", "Older", &controls.older, Step::Older),
                 ] {
-                    browse = browse.child(button(
-                        id,
-                        label,
-                        focus,
-                        Command::Move(step),
-                        page.step(&self.wanted, step).is_some(),
-                        false,
-                    ));
+                    let enabled = page.step(&self.wanted, step).is_some();
+                    browse = browse.child(
+                        button(id, label, focus, Command::Move(step), enabled, false)
+                            .when(!enabled, |d| d.opacity(0.5)),
+                    );
                 }
             }
             let compare = compare.child(browse);
@@ -474,7 +479,7 @@ impl Browser {
                 panel = panel.child(actions.when(!same, |row| {
                     row.child(button(
                         "history-restore",
-                        "Restore",
+                        "Review restore…",
                         &controls.restore,
                         Command::Edit(Change::Restore),
                         edit(Change::Restore),

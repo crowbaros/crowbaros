@@ -260,7 +260,7 @@ Show artwork behind the sample windows and five palette dots. Keep the name and 
 
 Tab moves focus without changing the draft. Keep the focused group in view above the footer. Choosing a tile previews the design in Settings. Paging, scrolling and filtering leave the selection alone. Studio Mode keeps the choice names visible against a neutral canvas.
 
-[Appearance history](apps/studio-settings/README.md#appearance-history) places the current and selected revisions side by side. Show a sample desktop in each palette with the theme, time, source and picture status. Keep personal windows and photos out of both samples. Keep the selected card marked while focus moves to its actions. Confirm removal and restore in place. Name the appearance being restored. Start on **Cancel** for a restore and whenever the action would permanently remove an entry.
+[Appearance history](apps/studio-settings/README.md#appearance-history) places the current and selected revisions side by side. Show a sample desktop in each palette with the theme, time, source and picture status. Include the saved artwork only for a verified installed wallpaper outside Studio Mode. Keep personal windows and photos out of both samples. Keep the selected card marked while focus moves to its actions. Confirm removal and restore in place. Name the appearance being restored. Start on **Cancel** for a restore and whenever the action would permanently remove an entry.
 
 ### Setting rows and switches
 

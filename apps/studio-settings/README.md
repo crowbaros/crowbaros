@@ -145,8 +145,11 @@ Each card explains its accent and shows any local choice beneath a lock.
 If a save also changed other themes, the card names the affected theme,
 its origin and both colors. Choose **Next accent** to see each edit.
 Restore brings back the selected design's adjustment and the saved lock.
-Other designs keep their adjustments. The samples never show your windows,
-documents or personal pictures.
+Other designs keep their adjustments. The samples show the saved artwork
+from installed designs. Personal themes, pinned pictures and Studio Mode
+use a color sample. Your windows, documents and personal pictures stay
+private. For a single page of history, the position counts the remaining
+entries from oldest to newest. Revision numbers stay the same after removal.
 
 | Key | In history |
 | --- | --- |
@@ -161,7 +164,7 @@ documents or personal pictures.
 | Escape | Cancel a question or return to Appearance |
 
 **Older** and **Newer** keep focus while you browse, even at the end of
-the list. Press Tab to move to another control. **Restore** shows the
+the list. Press Tab to move to another control. **Review restore…** shows the
 design and picture you are about to bring back. Focus starts on
 **Cancel**. Press Tab and then Enter to **Confirm restore**. The current
 appearance stays in history.

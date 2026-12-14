@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: MIT
 
-use super::{AccentChange, AppReport, Appearance, AppearanceField, AppearancePaths, NoAnimations, revision, store};
+use super::{
+    AccentChange, AppReport, Appearance, AppearanceField, AppearancePaths, BackgroundPreview, NoAnimations,
+    WallpaperOrigin, revision, store,
+};
 use crate::ActionError;
 use crowbar_theme::store::{AppearanceLock, HistoryEntry, HistoryPlan, shell_asset_path};
 use serde::{Deserialize, Serialize};
@@ -159,7 +162,7 @@ pub fn history(paths: &AppearancePaths, args: &AppearanceHistoryArgs) -> Result<
     Ok(HistoryPage { entries, next_before })
 }
 
-/// The colors for a sample desktop, with no window contents, photograph or path.
+/// A local sample with the saved colors and eligible installed artwork.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct HistoryScene {
     pub name: String,
@@ -167,6 +170,7 @@ pub struct HistoryScene {
     pub dark: bool,
     pub in_catalog: bool,
     pub picture_available: bool,
+    pub artwork: Option<BackgroundPreview>,
 }
 
 pub(super) fn builtin_available(asset: &std::path::Path) -> bool {
@@ -179,20 +183,43 @@ pub fn history_scene(paths: &AppearancePaths, revision: u64) -> Result<HistorySc
     valid_revision(revision)?;
     let store = paths.theme_store();
     let saved = store.history_choice(revision).map_err(error)?;
-    let active = saved.active(&store);
-    let picture_available = if saved.wallpaper_info().is_some() {
-        saved.wallpaper_bytes(&store).is_ok()
-    } else {
-        builtin_available(&shell_asset_path(saved.preferences().wallpaper.asset_name()))
+    let active = saved.active_without_path();
+    let catalog = store
+        .get_theme(saved.theme_id())
+        .filter(|theme| saved.matches_theme(theme));
+    let installed = catalog.as_ref().filter(|theme| !active.studio && theme.builtin);
+    let (picture_available, artwork) = match saved.wallpaper_bytes(&store) {
+        Err(_) => (false, None),
+        Ok(Some(bytes)) => {
+            let image = match (installed, saved.wallpaper_info(), &active.background) {
+                (Some(theme), Some(info), Some(name))
+                    if info.origin == WallpaperOrigin::Bundled
+                        && active.background_revision.as_ref() == Some(&info.revision)
+                        && theme.backgrounds.contains(name) =>
+                {
+                    BackgroundPreview::stored(&bytes).ok()
+                }
+                _ => None,
+            };
+            (true, image)
+        }
+        Ok(None) => {
+            let path = shell_asset_path(saved.preferences().wallpaper.asset_name());
+            if installed.is_some() {
+                let image = BackgroundPreview::file(&path).ok();
+                (image.is_some(), image)
+            } else {
+                (builtin_available(&path), None)
+            }
+        }
     };
     Ok(HistoryScene {
         name: active.theme_name,
         colors: active.colors,
         dark: active.studio || active.appearance.is_dark(),
-        in_catalog: store
-            .get_theme(saved.theme_id())
-            .is_some_and(|design| saved.matches_theme(&design)),
+        in_catalog: catalog.is_some(),
         picture_available,
+        artwork,
     })
 }
 

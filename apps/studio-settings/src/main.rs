@@ -440,11 +440,7 @@ impl Render for Settings {
                             PageAction {
                                 id: "footer-refresh".into(),
                                 focus: &self.footer_refresh_focus,
-                                label: if self.page == PageId::Appearance {
-                                    "↻".into()
-                                } else {
-                                    "Refresh".into()
-                                },
+                                label: "Refresh".into(),
                                 p,
                                 primary: false,
                                 enabled: can_refresh && !save_busy,
@@ -455,10 +451,6 @@ impl Render for Settings {
                         )
                         .when(self.page == PageId::Appearance, |button| {
                             crowbar_ui::compact::quiet_action(button, p)
-                                .aria_label("Refresh")
-                                .w(px(32.))
-                                .px_0()
-                                .text_size(px(18.))
                                 .when(self.footer_refresh_focus.is_focused(window), |b| {
                                     crowbar_ui::compact::focus_ring(b, p)
                                 })

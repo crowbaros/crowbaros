@@ -812,7 +812,7 @@ impl AppearancePage {
         let Some(history) = &mut self.history else { return };
         self.scroll.scroll_to_item(0);
         if matches!(command, history::Command::Back) {
-            self.history = None;
+            self.on_leave(cx);
             window.focus(self.inspector.history_handle(), cx);
             cx.notify();
         } else if let Some(request) = history.dispatch(command, self.state.paths.clone(), window, cx) {
@@ -1101,8 +1101,10 @@ impl AppearancePage {
 }
 
 impl SettingsPage for AppearancePage {
-    fn on_leave(&mut self, _cx: &mut Context<Settings>) {
-        self.history = None;
+    fn on_leave(&mut self, cx: &mut Context<Settings>) {
+        if let Some(history) = self.history.take() {
+            history.close(cx);
+        }
     }
 
     fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
