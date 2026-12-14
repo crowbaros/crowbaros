@@ -148,7 +148,7 @@ impl LeverSettingsView {
         let wiz_new_env_val_input = make_input("Variable value", "Value", 512, true, palette, cx);
         let wiz_new_env_secret_input = make_masked_input("Secret value", 512, palette, cx);
 
-        let mut subs = Vec::new();
+        let mut subs = vec![cx.on_focus_lost(window, Self::restore_focus)];
         for entity in [
             name_input.clone(),
             accent_input.clone(),
@@ -371,10 +371,33 @@ impl LeverSettingsView {
         true
     }
 
-    fn focus_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn restore_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.state.confirm.is_some() {
+            window.focus(&self.focus_for("confirm-cancel", cx), cx);
+            return;
+        }
+        match self.state.page {
+            PageId::Threads if self.project_limits_open && self.state.connected => {
+                window.focus(&self.project_folder_input.focus_handle(cx), cx);
+            }
+            PageId::Harnesses if self.state.add_wizard.is_some() => self.focus_wizard(window, cx),
+            PageId::Harnesses if self.state.selected_instance().is_some() => self.focus_detail(window, cx),
+            page => {
+                let index = PageId::ALL.iter().position(|p| *p == page).unwrap_or_default();
+                window.focus(&self.sidebar_focus[index], cx);
+            }
+        }
+    }
+
+    fn focus_confirmation(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(confirm) = self.state.confirm.as_ref() {
             if self.before_confirm.is_none() {
-                self.before_confirm = Some(window.focused(cx).unwrap_or_else(|| self.root_focus.clone()));
+                self.before_confirm = Some(match confirm {
+                    PendingConfirm::Install { expected, .. } => {
+                        self.focus_for(&format!("harness-install-{}", expected.id), cx)
+                    }
+                    _ => window.focused(cx).unwrap_or_else(|| self.root_focus.clone()),
+                });
                 window.focus(&self.focus_for("confirm-cancel", cx), cx);
             }
         } else if let Some(prior) = self.before_confirm.take()

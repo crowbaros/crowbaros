@@ -483,6 +483,54 @@ fn manage_keeps_folder_rules_in_view_and_requires_confirmation_to_remove_one(cx:
 }
 
 #[gpui::test]
+fn dismissing_an_error_leaves_a_visible_focus_target_on_each_page(cx: &mut TestAppContext) {
+    for (scene, target) in [
+        ("harnesses", "Setup"),
+        ("add-step-2", "Name"),
+        ("threads", "Threads"),
+        ("general", "General"),
+    ] {
+        let (view, window) = open(scene, cx);
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.state.refusal_error = Some("Could not save the settings.".into());
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        click(window, Role::Button, "Dismiss");
+        assert_eq!(focus_name(window), target, "{scene}");
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
+fn adding_a_limit_or_dismissing_a_folder_error_keeps_the_keyboard_in_the_form(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("project-limits", cx);
+    click(window, Role::Button, "Manage");
+    let path = "/home/crowbar/Projects/another";
+    for duplicate in [false, true] {
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                v.project_folder_input.update(cx, |i, cx| i.set_text(path, cx));
+            });
+        });
+        window.run_until_parked();
+        click(window, Role::Button, "Add limit");
+        if duplicate {
+            click(window, Role::Button, "Dismiss");
+        }
+        assert_eq!(focus_name(window), "Project folder");
+        view.read_with(window, |v, cx| {
+            assert_eq!(v.project_folder_input.read(cx).is_empty(), !duplicate);
+        });
+    }
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), "Manage");
+}
+
+#[gpui::test]
 fn project_switches_stay_beside_the_harnesses_on_wide_windows(cx: &mut TestAppContext) {
     let (_, window) = open("project-limits", cx);
     window.simulate_resize(size(px(1320.), px(864.)));
