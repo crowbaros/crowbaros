@@ -352,7 +352,7 @@ fn the_live_desktop_cannot_show_through_the_editor(cx: &mut TestAppContext) {
         assert!(w.painted_quads().iter().any(|q| {
             q.bounds.size.width.0 >= 213. * scale
                 && q.bounds.size.height.0 >= 133. * scale
-                && q.background.as_solid().is_some_and(|color| color.a == 1.)
+                && q.background.as_solid().is_some_and(|color| color.is_opaque())
         }));
     });
 }
