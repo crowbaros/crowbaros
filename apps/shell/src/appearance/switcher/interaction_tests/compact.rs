@@ -105,10 +105,10 @@ fn the_options_menu_scrolls_to_the_focused_action_after_a_resize(cx: &mut TestAp
     for (width, height) in [(213., 133.), (320., 200.), (800., 600.), (213., 133.)] {
         resize(&mut ui, width, height);
         focus(&mut ui, "Create theme…");
-        visible(&mut ui, Role::Button, "Create theme…", 104., 23.);
+        visible(&mut ui, Role::Button, "Create theme…", 93., 23.);
         ui.keys("home");
         focus(&mut ui, "All themes");
-        visible(&mut ui, Role::Button, "All themes", 104., 23.);
+        visible(&mut ui, Role::Button, "All themes", 42., 23.);
         ui.keys("end");
     }
     ui.keys("escape");
@@ -179,7 +179,7 @@ fn compact_options_can_hand_the_displayed_preview_to_appearance(cx: &mut TestApp
     ui.click_button("Theme options");
     ui.keys("end up");
     focus(&mut ui, "Customize");
-    visible(&mut ui, Role::Button, "Customize", 100., 23.);
+    visible(&mut ui, Role::Button, "Customize", 68., 23.);
     ui.click_button("Customize");
     assert_eq!(ui.calls("customize_theme")[0]["trial_id"], format!("{:032x}", 1));
     assert_eq!(ui.trials().len(), 1);
@@ -226,9 +226,9 @@ fn a_pinned_picture_requires_a_separate_choice_to_release_it(cx: &mut TestAppCon
 fn scrolling_the_options_menu_never_leaves_a_hidden_action_armed(cx: &mut TestAppContext) {
     use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
     let mut ui = Switcher::open(false, cx);
-    resize(&mut ui, 213., 133.);
+    resize(&mut ui, 213., 92.);
     ui.keys("shift-tab");
-    let target = visible(&mut ui, Role::Button, "Create theme…", 100., 23.);
+    let target = visible(&mut ui, Role::Button, "Create theme…", 93., 23.);
     let scale = ui.window.update(|w, _| w.scale_factor());
     ui.window.simulate_event(ScrollEvent {
         position: target.center_logical(scale).unwrap(),
@@ -238,7 +238,7 @@ fn scrolling_the_options_menu_never_leaves_a_hidden_action_armed(cx: &mut TestAp
         source: ScrollSource::Pointer,
     });
     ui.window.run_until_parked();
-    visible(&mut ui, Role::Button, "All themes", 100., 23.);
+    visible(&mut ui, Role::Button, "All themes", 42., 23.);
     ui.keys("enter");
     assert!(ui.calls("launch").is_empty());
     ui.keys("down");
@@ -294,4 +294,36 @@ fn the_compact_preview_leaves_a_strip_of_wallpaper_above_the_chooser(cx: &mut Te
         assert!(panel.y0 >= 60. * scale, "{panel:?}");
     }
     ui.keys("escape");
+}
+
+#[gpui::test]
+fn all_theme_options_fit_at_three_times_scale(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    resize(&mut ui, 213., 133.);
+    ui.click_button("Theme options");
+    let menu = visible(&mut ui, Role::Group, "Theme options", 180., 80.).bounds.unwrap();
+    let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
+    assert!(menu.y0 / scale >= 27., "{menu:?}");
+    for (name, width) in [
+        ("All themes", 42.),
+        ("Favorites", 63.),
+        ("Recent", 51.),
+        ("Add to favorites", 118.),
+        ("See theme defaults", 118.),
+        ("Customize", 68.),
+        ("Create theme…", 93.),
+    ] {
+        visible(&mut ui, Role::Button, name, width, 23.);
+    }
+    ui.keys("right");
+    focus(&mut ui, "Favorites");
+    ui.keys("enter");
+    focus(&mut ui, "Nord");
+    ui.click_button("Theme options");
+    visible(&mut ui, Role::Button, "Remove from favorites", 150., 23.);
+    ui.keys("end left");
+    focus(&mut ui, "Customize");
+    ui.keys("escape escape");
+    assert!(ui.calls("launch").is_empty());
+    assert!(ui.trials().is_empty());
 }
