@@ -187,7 +187,7 @@ impl LeverSettingsState {
                     }
                     return None;
                 }
-                let diff = self.apply_snapshot(snapshot);
+                let diff = self.replace_instances(snapshot);
                 if !silent {
                     self.notice = Some("Checked all harnesses.".into());
                 }

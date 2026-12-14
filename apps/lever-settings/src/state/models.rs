@@ -4,6 +4,7 @@ use super::*;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct InstanceOffers {
     generation: u64,
+    pub(super) watched: bool,
     pub(crate) models: Option<Offer>,
     pub(crate) efforts: BTreeMap<String, Vec<EffortInfo>>,
     pub(crate) refreshing: bool,
@@ -83,6 +84,7 @@ impl LeverSettingsState {
 
     pub(crate) fn apply_offer(&mut self, mut offer: Offer) {
         if let Some(id) = offer.instance.as_deref()
+            && self.offers.get(id).is_some_and(|offers| offers.watched)
             && let Some(inst) = self.instance(id)
         {
             // Event::Models omits hidden models; keep previously known ones so they stay unhideable.
@@ -290,7 +292,15 @@ impl LeverSettingsState {
         let item = order.remove(pos);
         order.insert(next_pos, item);
         self.mutate_models(instance_id, backend, |models| {
-            models.order = order;
+            let mut reordered = order.iter();
+            for saved in &mut models.order {
+                if order.contains(saved)
+                    && let Some(next) = reordered.next()
+                {
+                    saved.clone_from(next);
+                }
+            }
+            models.order.extend(reordered.cloned());
         })
     }
 

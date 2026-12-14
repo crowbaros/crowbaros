@@ -2258,6 +2258,74 @@ fn save_draft_merges_only_edited_fields_and_toggles_preserve_unsaved_edits() {
 }
 
 #[test]
+fn reordering_added_models_while_off_keeps_the_positions_of_discovered_models() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    let id = "opencode";
+    let saved = ["openai/gpt-5", "local/one", "anthropic/claude-sonnet", "local/two"];
+    backend.inner.lock().unwrap().snapshot.instances[0].config.models.order = saved.map(String::from).into();
+    state.load_initial(&backend);
+    assert!(state.add_custom_model(id, "local/one", "One", &backend));
+    assert!(state.add_custom_model(id, "local/two", "Two", &backend));
+    let listed = |state: &LeverSettingsState| {
+        state
+            .resolved_models_for(id)
+            .into_iter()
+            .map(|r| r.id)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(listed(&state), saved);
+    assert!(state.toggle_instance_enabled(id, false, &backend));
+    assert_eq!(listed(&state), ["local/one", "local/two"]);
+    assert!(state.move_model(id, "local/two", -1, &backend));
+    assert_eq!(listed(&state), ["local/two", "local/one"]);
+    assert!(state.toggle_instance_enabled(id, true, &backend));
+    state.preload_selected_models(&backend);
+    let expected = ["openai/gpt-5", "local/two", "anthropic/claude-sonnet", "local/one"];
+    assert_eq!(listed(&state), expected);
+    assert_eq!(backend.instances().unwrap().instances[0].config.models.order, expected);
+}
+
+#[test]
+fn a_local_launch_change_rejects_queued_model_events_until_the_watch_catches_up() {
+    let backend = FakeBackend::with_defaults();
+    let id = "example-acp";
+    let mut instance = missing_builtin(HarnessKind::ClaudeCode, id);
+    instance.builtin = false;
+    instance.installed = true;
+    instance.config.kind = HarnessKind::Acp;
+    instance.config.enabled = true;
+    instance.config.program = "example-acp".into();
+    look(&mut instance);
+    backend.inner.lock().unwrap().snapshot.instances.push(instance);
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    assert!(state.select_instance_local(id));
+    let previous = Offer {
+        instance: Some(id.into()),
+        supported: false,
+        ..Offer::default()
+    };
+    state.apply_offer(previous.clone());
+    assert!(state.chooses_own_model(id));
+    state.draft.as_mut().unwrap().program = "other-acp".into();
+    assert!(state.save_draft(&backend));
+    state.apply_offer(previous.clone());
+    assert!(state.model_offer(id).is_none());
+    let seq = state.begin_check_again().unwrap();
+    state.apply_check_result(seq, backend.instances(), false).unwrap();
+    state.apply_offer(previous);
+    assert!(state.model_offer(id).is_none());
+    assert!(state.apply_snapshot(backend.instances().unwrap()).selected_offer_stale);
+    state.preload_selected_models(&backend);
+    assert!(state.model_offer(id).unwrap().supported);
+    let mut current = backend.models(id, false, true).unwrap();
+    current.default_model = Some("provider/new".into());
+    state.apply_offer(current.clone());
+    assert_eq!(state.model_offer(id), Some(&current));
+}
+
+#[test]
 fn move_model_ignores_stale_hidden_ids_and_threads_preload_keeps_hidden_models() {
     let backend = FakeBackend::with_defaults();
     let mut state = LeverSettingsState::new(PageId::Harnesses);

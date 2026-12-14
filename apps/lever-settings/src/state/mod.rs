@@ -253,6 +253,14 @@ impl LeverSettingsState {
         // Receiving a live snapshot on the healthy watch stream proves Lever is up.
         self.connected = true;
         self.connection_error = None;
+        let diff = self.replace_instances(snapshot);
+        for offers in self.offers.values_mut() {
+            offers.watched = true;
+        }
+        diff
+    }
+
+    fn replace_instances(&mut self, snapshot: InstancesSnapshot) -> SnapshotDiff {
         self.snapshot_seq = self.snapshot_seq.wrapping_add(1);
         let was_dirty = self.draft_is_dirty();
         let prev_selected_id = self.selected_id.clone();
