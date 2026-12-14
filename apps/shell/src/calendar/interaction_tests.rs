@@ -276,7 +276,7 @@ fn compact_bar_reserves_the_timer_and_stop_button_while_working(cx: &mut TestApp
             .unwrap_or_else(|| panic!("{label} {report:?}"))
             .bounds
             .unwrap();
-        assert!(((clock.x0 + clock.x1) / 2. / scale - 320.).abs() < 1.);
+        assert!((f64::midpoint(clock.x0, clock.x1) / scale - 320.).abs() < 1.);
         let timer = report.find(Role::Button, label).unwrap();
         assert!(!timer.hidden, "{timer:?}");
         let rect = timer.bounds.unwrap();
