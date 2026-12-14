@@ -103,7 +103,7 @@ impl Picker {
 
     fn reveal(&mut self) {
         let Some(index) = self.selected.index() else {
-            self.first = 0;
+            self.first = self.first.min(self.rows.len().saturating_sub(self.page_size));
             return;
         };
         self.first = self
@@ -121,8 +121,8 @@ impl Picker {
         self.wheel_delta = 0.;
         self.selected = Selection::Chosen(match self.selected.index() {
             Some(i) => (i as i32 + delta).rem_euclid(count as i32) as usize,
-            None if delta < 0 => count - 1,
-            None => 0,
+            None if delta < 0 => (self.first + self.page_size).min(count) - 1,
+            None => self.first,
         });
         self.reveal();
         cx.notify();
@@ -139,7 +139,7 @@ impl Picker {
                 i.saturating_sub(self.page_size)
             }
         };
-        self.selected = Selection::Chosen(self.selected.index().map_or(0, shift));
+        self.selected = Selection::Chosen(shift(self.selected.index().unwrap_or(self.first)));
         self.first = shift(self.first);
         self.reveal();
         self.wheel_delta = 0.;
@@ -159,8 +159,9 @@ impl Picker {
         let first = position.round() as usize;
         self.wheel_delta = position - first as f32;
         if first != self.first {
-            let slot = self.selected.index().unwrap_or(self.first).saturating_sub(self.first);
-            self.selected = Selection::Chosen(first + slot);
+            if let Selection::Chosen(index) = self.selected {
+                self.selected = Selection::Chosen(first + (index - self.first));
+            }
             self.first = first;
             w.focus(&self.input.focus_handle(cx), cx);
             cx.notify();
@@ -250,6 +251,9 @@ impl Picker {
                 self.reveal();
             }
         }
+        if self.action_focus.is_focused(w) && self.action() != Some(Operation::Clear) {
+            w.focus(&self.input.focus_handle(cx), cx);
+        }
         if reload {
             self.load(false, w, cx);
         }
@@ -261,10 +265,11 @@ impl Picker {
             return;
         }
         let operation = if clear { Operation::Clear } else { Operation::Read };
+        let retry = self.history.failed.is_some();
         if !self.history.begin(operation) {
             return;
         }
-        if self.action_focus.is_focused(w) {
+        if (clear || retry) && self.action_focus.is_focused(w) {
             w.focus(&self.input.focus_handle(cx), cx);
         }
         self.revision += 1;

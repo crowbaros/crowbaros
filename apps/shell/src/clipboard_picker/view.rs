@@ -29,9 +29,10 @@ impl Layout {
         let height = f32::from(size.height);
         let (title, search) = if height < 512. { (48., 40.) } else { (56., 48.) };
         let fixed = title + search + FOOTER + 8.;
-        let space = height - fixed - MAX_ROWS as f32 * STRIDE;
+        let available = height - fixed - BAR_HEIGHT - DOCK_HEIGHT - 16.;
+        let rows = ((available / STRIDE) as usize).clamp(1, MAX_ROWS);
+        let space = height - fixed - rows as f32 * STRIDE;
         let top = ((space + BAR_HEIGHT - DOCK_HEIGHT) / 2.).clamp(8., 56.);
-        let rows = (((height - fixed - top - 8.) / STRIDE) as usize).clamp(1, MAX_ROWS);
         Self {
             top,
             width,
@@ -311,7 +312,13 @@ impl Picker {
                             .child(status),
                     )
                 })
-                .child(shortcut("Esc", "close", p.ui));
+                .when(self.history.failed.is_some(), |d| {
+                    d.child(shortcut("Tab", "retry", p.ui))
+                })
+                .when(
+                    total == 0 || layout.width >= 375. || self.history.failed.is_none(),
+                    |d| d.child(shortcut("Esc", "close", p.ui)),
+                );
         }
         if total == 0 {
             let hint = match self.kind {
@@ -319,10 +326,15 @@ impl Picker {
                 Kind::History => "Try different text or reset the search.",
                 Kind::Characters => "Try another name or keyword.",
             };
-            return bar.child(div().min_w_0().text_ellipsis().child(hint));
+            return bar
+                .child(div().min_w_0().text_ellipsis().child(hint))
+                .when(layout.width >= 355., |d| d.child(shortcut("Esc", "close", p.ui)));
         }
         if self.selected == super::Selection::Lost {
-            return bar.child("Choose an item").child(shortcut("↑ ↓", "choose", p.ui));
+            return bar
+                .child("Selection removed")
+                .child(shortcut("↑ ↓", "choose", p.ui))
+                .when(layout.width >= 355., |d| d.child(shortcut("Esc", "close", p.ui)));
         }
         let count = if total > self.page_size {
             format!("{}–{} of {total}", self.first + 1, self.first + self.page_size)
