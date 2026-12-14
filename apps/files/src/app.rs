@@ -1284,7 +1284,7 @@ impl FilesApp {
         }
     }
 
-    fn on_cancel_overlay(&mut self, _: &CancelOverlay, window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn cancel_overlay(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.controller.overlay.is_some() {
             self.dismiss_overlay(cx);
         } else if self.controller.prompt.is_some() {
@@ -1308,7 +1308,9 @@ impl FilesApp {
     }
 
     pub(crate) fn prepare_frame(&mut self, window: &mut Window, cx: &mut Context<Self>) -> UiPalette {
-        if self.controller.active_pane != self.controller.prompt_pane {
+        if self.save_form.as_ref().is_some_and(|form| form.focused(window, cx)) {
+            self.controller.cancel_prompt();
+        } else if self.controller.active_pane != self.controller.prompt_pane {
             self.end_prompt(window, cx);
         }
         if self.controller.prompt.is_none() && self.prompt_input.read(cx).focus_handle(cx).is_focused(window) {
@@ -1428,7 +1430,7 @@ impl FilesApp {
                 this.toggle_simple_overlay(Overlay::Help, cx);
             }))
             .on_action(cx.listener(|this, _: &Refresh, _, cx| this.reload_all(None, cx)))
-            .on_action(cx.listener(Self::on_cancel_overlay))
+            .on_action(cx.listener(|this, _: &CancelOverlay, w, cx| this.cancel_overlay(w, cx)))
             .on_action(cx.listener(Self::on_quit))
     }
 }

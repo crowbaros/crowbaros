@@ -66,7 +66,7 @@ impl SaveForm {
                     cx.notify();
                 }
             }
-            TextInputEvent::Cancel => app.cancel_picker(w, cx),
+            TextInputEvent::Cancel => app.cancel_overlay(w, cx),
             TextInputEvent::Submit => app.check_destination(false, cx),
         });
         Self::from_input(name, events)
@@ -346,18 +346,14 @@ impl FilesApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::state::{ListingOptions, load_location};
+    use crate::state::{ListingOptions, SavedState, load_location};
     use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
 
-    #[gpui::test]
-    fn editing_the_name_supersedes_a_slow_location_lookup(cx: &mut gpui::TestAppContext) {
-        use crate::{
-            controller::PromptSubmitAction,
-            state::{PromptMode, SavedState},
-        };
-        let dir = tempfile::tempdir().unwrap();
-        fs::create_dir(dir.path().join("other")).unwrap();
-        fs::write(dir.path().join("other/old.txt"), b"old").unwrap();
+    fn save_picker<'a>(
+        cx: &'a mut gpui::TestAppContext,
+        folder: &Path,
+        name: &str,
+    ) -> (gpui::Entity<FilesApp>, &'a mut gpui::VisualTestContext) {
         let spec = Picker {
             title: "Save File".into(),
             accept: "Save".into(),
@@ -365,17 +361,81 @@ mod tests {
             multiple: false,
             folder: None,
             wayland_parent: None,
-            save_name: Some("notes.txt".into()),
+            save_name: Some(name.into()),
         };
         cx.update(|cx| {
             crowbar_ui::bootstrap_app(cx);
             crowbar_ui::bind_text_input_keys(cx);
             cx.bind_keys(crate::key_bindings(true));
         });
-        let (app, cx) = cx.add_window_view(|w, cx| {
-            FilesApp::new(dir.path().to_owned(), false, Some(spec), SavedState::default(), w, cx)
-        });
+        let (app, cx) = cx
+            .add_window_view(|w, cx| FilesApp::new(folder.to_owned(), false, Some(spec), SavedState::default(), w, cx));
         cx.run_until_parked();
+        (app, cx)
+    }
+
+    #[gpui::test]
+    fn returning_to_the_name_dismisses_the_location_prompt(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        fs::write(dir.path().join("notes.txt"), b"original").unwrap();
+        let (app, cx) = save_picker(cx, dir.path(), "notes.txt");
+        cx.simulate_keystrokes("ctrl-l");
+        cx.run_until_parked();
+        cx.update(|_, cx| assert!(app.read(cx).controller.prompt.is_some()));
+        let tree = crowbar_ui::assert_window_tree(cx);
+        let scale = cx.update(|w, _| w.scale_factor());
+        let name = tree
+            .find(Role::TextInput, "File name")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        cx.simulate_click(name, gpui::Modifiers::none());
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let app = app.read(cx);
+            assert!(app.save_form.as_ref().unwrap().focused(w, cx));
+            assert!(app.controller.prompt.is_none());
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        assert!(
+            crowbar_ui::assert_window_tree(cx)
+                .find(Role::Button, "Replace")
+                .is_some()
+        );
+    }
+
+    #[gpui::test]
+    fn escape_from_the_name_leaves_search_before_cancelling_save(cx: &mut gpui::TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (app, cx) = save_picker(cx, dir.path(), "notes.txt");
+        cx.simulate_keystrokes("tab / n o t e enter tab");
+        cx.run_until_parked();
+        cx.update(|w, cx| {
+            let app = app.read(cx);
+            assert!(matches!(app.controller.pane().location, Location::Search { .. }));
+            assert!(app.save_form.as_ref().unwrap().focused(w, cx));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert!(app.picker_output.is_some());
+            assert_eq!(
+                app.controller.pane().location,
+                Location::Directory(dir.path().to_owned())
+            );
+            assert_eq!(app.save_form.as_ref().unwrap().name.read(cx).text(), "notes.txt");
+        });
+    }
+
+    #[gpui::test]
+    fn editing_the_name_supersedes_a_slow_location_lookup(cx: &mut gpui::TestAppContext) {
+        use crate::{controller::PromptSubmitAction, state::PromptMode};
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("other")).unwrap();
+        fs::write(dir.path().join("other/old.txt"), b"old").unwrap();
+        let (app, cx) = save_picker(cx, dir.path(), "notes.txt");
         let pending = cx.update(|_, cx| {
             app.update(cx, |app, _| {
                 app.controller.begin_prompt(PromptMode::Path);
@@ -394,7 +454,7 @@ mod tests {
                 assert!(app.controller.resolved_file(&result).is_none());
                 assert!(app.controller.apply_path_resolve(result).is_none());
                 assert_eq!(app.controller.pane().location.directory(), Some(dir.path()));
-            })
+            });
         });
         cx.simulate_keystrokes("ctrl-l");
         cx.update(|_, cx| {
@@ -419,27 +479,7 @@ mod tests {
     fn a_missing_save_folder_stays_unavailable_until_the_person_navigates(cx: &mut gpui::TestAppContext) {
         let root = tempfile::tempdir().unwrap();
         let missing = root.path().join("gone");
-        let spec = crowbar_protocol::picker::Picker {
-            title: "Save File".into(),
-            accept: "Save".into(),
-            directory: false,
-            multiple: false,
-            folder: None,
-            wayland_parent: None,
-            save_name: Some("notes.txt".into()),
-        };
-        cx.update(crowbar_ui::bootstrap_app);
-        let (app, cx) = cx.add_window_view(|w, cx| {
-            FilesApp::new(
-                missing.clone(),
-                false,
-                Some(spec),
-                crate::state::SavedState::default(),
-                w,
-                cx,
-            )
-        });
-        cx.run_until_parked();
+        let (app, cx) = save_picker(cx, &missing, "notes.txt");
         cx.update(|_, cx| {
             let app = app.read(cx);
             let pane = app.controller.pane();
@@ -451,28 +491,10 @@ mod tests {
 
     #[gpui::test]
     fn a_mouse_choice_can_review_an_overwrite_from_the_browser_keyboard(cx: &mut gpui::TestAppContext) {
-        use crate::state::SavedState;
         let dir = tempfile::tempdir().unwrap();
         let file = dir.path().join("test file.md");
         fs::write(&file, b"old").unwrap();
-        let spec = crowbar_protocol::picker::Picker {
-            title: "Save File".into(),
-            accept: "Save".into(),
-            directory: false,
-            multiple: false,
-            folder: None,
-            wayland_parent: None,
-            save_name: Some("new file.md".into()),
-        };
-        cx.update(|cx| {
-            crowbar_ui::bootstrap_app(cx);
-            crowbar_ui::bind_text_input_keys(cx);
-            cx.bind_keys(crate::key_bindings(true));
-        });
-        let (app, cx) = cx.add_window_view(|w, cx| {
-            FilesApp::new(dir.path().to_owned(), false, Some(spec), SavedState::default(), w, cx)
-        });
-        cx.run_until_parked();
+        let (app, cx) = save_picker(cx, dir.path(), "new file.md");
         cx.simulate_keystrokes("tab");
         cx.update(|w, cx| {
             app.update(cx, |this, cx| {
