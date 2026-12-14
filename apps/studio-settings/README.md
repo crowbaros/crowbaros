@@ -68,7 +68,7 @@ a neutral preview. The names and selection marks stay visible. Turn it
 off to see the underlying choice again.
 
 The Wallpapers section shows the saved source and pin, just as in Files
-and Viewer. **Pin a picture…** opens the file chooser. Choosing a
+and Viewer. **Choose image…** opens the file chooser. Choosing a
 picture immediately saves a private copy of its pixels. **Replace…**
 chooses another picture. **Unpin** restores the theme's last background.
 Save or undo any draft before changing a pin. While pinned, you can

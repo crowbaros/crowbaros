@@ -632,11 +632,16 @@ pub(crate) mod tests {
             .unwrap();
         let tools = report.find(Role::Button, "Accent & details").unwrap().bounds.unwrap();
         assert!(active.y1 < tools.y0, "{active:?} {tools:?}");
-        assert!(report.find(Role::Button, "Pin a picture…").is_some());
+        let choose = report.find(Role::Button, "Choose image…").unwrap();
+        assert!(!choose.disabled);
         keypress(cx, "right");
         let report = assert_window_tree(cx);
-        assert!(report.find(Role::Button, "Pin a picture…").is_none());
-        assert!(report.find(Role::Status, "Save or undo to pin a picture").is_some());
+        let disabled = report.find(Role::Button, "Choose image…").unwrap();
+        assert!(disabled.disabled);
+        assert_eq!(choose.bounds.unwrap().size(), disabled.bounds.unwrap().size());
+        let tree = capture_window_tree(cx).unwrap();
+        let (_, node) = tree.nodes.iter().find(|(id, _)| *id == disabled.id).unwrap();
+        assert_eq!(node.description(), Some("Save or undo your changes before choosing an image."));
         let preview = report.find(Role::Status, "Unsaved changes").unwrap().bounds.unwrap();
         let saved = report
             .find(Role::Status, "Active theme: Nullkeel Dark")
@@ -645,7 +650,7 @@ pub(crate) mod tests {
             .unwrap();
         assert!(preview.y1 <= saved.y0);
         keypress(cx, "ctrl-z");
-        assert!(assert_window_tree(cx).find(Role::Button, "Pin a picture…").is_some());
+        assert!(assert_window_tree(cx).find(Role::Button, "Choose image…").is_some());
     }
 
     #[gpui::test]
@@ -1075,7 +1080,7 @@ pub(crate) mod tests {
         cx.simulate_resize(size(px(980.), px(720.)));
         cx.run_until_parked();
         assert!(assert_window_tree(cx).find(Role::Status, "Theme wallpaper").is_some());
-        click_control(cx, Role::Button, "Pin a picture…");
+        click_control(cx, Role::Button, "Choose image…");
         cx.simulate_path_prompt_response(|options| {
             assert!(options.files && !options.directories && !options.multiple);
             None
@@ -2053,7 +2058,7 @@ pub(crate) mod tests {
                 .bounds
                 .unwrap();
             let hint = report
-                .find(Role::Status, "Save or undo to pin a picture")
+                .find(Role::Button, "Choose image…")
                 .unwrap()
                 .bounds
                 .unwrap();

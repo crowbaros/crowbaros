@@ -395,9 +395,9 @@ impl AppearancePage {
         let detail = if !ready || state.load_error {
             saved.clone()
         } else if changed {
-            format!("{context}  ·  Saved: {active}")
+            format!("{context} · Saved: {active}")
         } else {
-            format!("{context}  ·  Active")
+            format!("{context} · Active")
         };
         let available = super::content_width(window);
         let narrow = super::narrow_window(window);
@@ -436,6 +436,7 @@ impl AppearancePage {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .min_h(px(22.))
                     .when(stack, |d| d.flex_col().items_start().gap_1())
                     .when(changed, |d| {
                         let scope = if state.trial.is_some() {

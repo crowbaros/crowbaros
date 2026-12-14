@@ -6,6 +6,23 @@ use crowbar_actions::appearance;
 use crowbar_theme::wallpaper::Status;
 use gpui::{Context, Div, FocusHandle, FontWeight, PathPromptOptions, Role, Window, div, prelude::*, px};
 
+struct PictureHint(&'static str, Palette);
+
+impl gpui::Render for PictureHint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_2()
+            .rounded(px(7.))
+            .bg(gpui::rgb(self.1.surface_elevated))
+            .text_color(gpui::rgb(self.1.text))
+            .text_size(px(13.))
+            .max_w(px(276.))
+            .shadow_md()
+            .child(self.0)
+    }
+}
+
 enum Choice {
     Pin(std::path::PathBuf),
     Follow,
@@ -65,24 +82,11 @@ impl Controls {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(if state.photo_lock() { "Pinned" } else { "Wallpapers" }),
             );
-        if state.has_unsaved_edits() {
-            let message = if state.photo_lock() {
-                "Save or undo to change the pin"
-            } else {
-                "Save or undo to pin a picture"
-            };
-            return heading.child(
-                div()
-                    .id("pin-help")
-                    .role(Role::Status)
-                    .aria_label(message)
-                    .line_height(px(16.))
-                    .text_size(px(12.))
-                    .text_color(gpui::rgb(p.muted))
-                    .min_w_0()
-                    .child(message),
-            );
-        }
+        let hint = if state.has_unsaved_edits() {
+            "Save or undo your changes before choosing an image."
+        } else {
+            "Save a private copy and use it across themes. Ctrl+Shift+W"
+        };
         heading
             .child(
                 tools
@@ -92,7 +96,7 @@ impl Controls {
                         if state.photo_lock() {
                             "Replace…"
                         } else {
-                            "Pin a picture…"
+                            "Choose image…"
                         },
                         enabled,
                         |this, window, cx| this.pages.appearance.change_picture(false, window, cx),
@@ -100,9 +104,10 @@ impl Controls {
                     .aria_label(if state.photo_lock() {
                         "Replace pinned picture…"
                     } else {
-                        "Pin a picture…"
+                        "Choose image…"
                     })
-                    .aria_description("Pin a personal picture immediately across themes. Ctrl Shift W"),
+                    .aria_description(hint)
+                    .tooltip(move |_, cx| cx.new(|_| PictureHint(hint, p)).into()),
             )
             .when(state.photo_lock(), |d| {
                 d.child(
@@ -127,7 +132,7 @@ pub(super) fn save(paths: appearance::AppearancePaths, shown: Status, follow: bo
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Pin as wallpaper".into()),
+            prompt: Some("Use across themes".into()),
         })
     });
     cx.spawn(async move |this, cx| {
