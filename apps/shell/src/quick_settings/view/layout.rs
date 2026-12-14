@@ -20,7 +20,7 @@ impl Layout {
                 compact: true,
                 icons: viewport.width < px(296.),
                 top: 4.,
-                side: 8.,
+                side: 5.,
                 pad: 3.,
                 inset: 4.,
                 action: 26.,

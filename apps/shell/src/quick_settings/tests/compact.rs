@@ -54,7 +54,10 @@ fn the_first_level_fits_before_scrolling_or_focusing_it(cx: &mut TestAppContext)
         let mute = row(&mut win, Role::Button, "Unmute output");
         assert!(slider.size.width >= px(122.) && slider.left() >= mute.right());
         let value = win.debug_bounds("Volume readout").unwrap();
-        assert!(value.right() <= slider.right() && value.bottom() <= slider.top());
+        assert!(
+            value.right() <= slider.right() && value.bottom() <= slider.top(),
+            "{width}x{height} {value:?} vs {slider:?}"
+        );
         for name in ["Lock", "Power"] {
             assert!(row(&mut win, Role::Button, name).bottom() <= value.top());
         }
@@ -366,7 +369,8 @@ fn a_pointer_without_a_wheel_can_scroll_without_changing_a_level(cx: &mut TestAp
         focused(win, Role::Slider, "Volume");
         assert_eq!(row(win, Role::Slider, "Volume"), volume);
         resize(win, 800., 600.);
-        assert!(win.debug_bounds("Quick Settings scroll track").is_none());
+        let remaining = win.debug_bounds("Quick Settings scroll track");
+        assert!(remaining.is_none(), "{remaining:?}, body {:?}", body(win));
     });
     assert!(requests.is_empty());
 }

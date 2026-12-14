@@ -106,7 +106,11 @@ impl Drag {
 }
 
 impl QuickSettingsPopover {
-    fn move_slider(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn move_drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if self.scroll_grab.is_some() {
+            self.move_thumb(event, cx);
+            return;
+        }
         let Some(drag) = &mut self.drag else { return };
         if !event.dragging() {
             self.drag = None;
@@ -120,8 +124,13 @@ impl QuickSettingsPopover {
         }
     }
 
-    fn release_slider(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+    fn release_drag(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
         if event.button != MouseButton::Left {
+            return;
+        }
+        if self.scroll_grab.take().is_some() {
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         let Some(drag) = self.drag.take() else { return };
@@ -135,7 +144,7 @@ impl QuickSettingsPopover {
     }
 
     fn escape(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() {
+        if self.drag.take().is_some() || self.scroll_grab.take().is_some() {
             cx.notify();
         } else if self.power {
             self.switch_page(false, window, cx);
@@ -218,6 +227,7 @@ impl QuickSettingsPopover {
                             value: percent,
                         };
                         drag.value = drag.value_at(event.position.x);
+                        this.scroll_grab = None;
                         this.drag = Some(drag);
                         window.focus(&focus, cx);
                         cx.stop_propagation();
@@ -342,7 +352,7 @@ impl QuickSettingsPopover {
                 div()
                     .flex()
                     .items_center()
-                    .px(px(if layout.compact { 4. } else { 7. }))
+                    .px(px(if layout.compact { 2. } else { 7. }))
                     .gap(px(if layout.compact { 5. } else { 10. }))
                     .when(!feedback, |d| {
                         d.child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(level.name()))
@@ -600,6 +610,7 @@ impl Render for QuickSettingsPopover {
         }
         if self.viewport != viewport {
             self.viewport = viewport;
+            self.scroll_grab = None;
             self.drag = None;
             self.reveal = true;
         }
@@ -614,6 +625,7 @@ impl Render for QuickSettingsPopover {
             .on_scroll(cx.listener(|this, _: &ScrollEvent, w, cx| {
                 if this.scroll.max_offset().y > px(0.) {
                     this.drag = None;
+                    this.scroll_grab = None;
                     w.focus(&this.focus, cx);
                     cx.notify();
                 }
@@ -639,7 +651,7 @@ impl Render for QuickSettingsPopover {
             .line_height(px(layout.line))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().flex_none().p(px(layout.inset)).child(header))
-            .child(content);
+            .child(self.scroll_area(content, p, cx));
         div()
             .id("quick-settings-backdrop")
             .key_context("QuickSettings")
@@ -653,9 +665,9 @@ impl Render for QuickSettingsPopover {
             .font_family(crowbar_ui::FONT_UI)
             .on_action(cx.listener(Self::escape))
             .on_key_down(cx.listener(Self::key))
-            .on_mouse_move(cx.listener(Self::move_slider))
-            .capture_any_mouse_up(cx.listener(Self::release_slider))
-            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_slider))
+            .on_mouse_move(cx.listener(Self::move_drag))
+            .capture_any_mouse_up(cx.listener(Self::release_drag))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_drag))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .child(panel)
     }
