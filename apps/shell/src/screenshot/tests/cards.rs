@@ -162,3 +162,39 @@ fn a_window_capture_press_does_not_transfer_to_the_display(cx: &mut TestAppConte
     assert!(model.read_with(cx, |m, _| m.screenshot_editor.is_none()));
     assert!(win.debug_bounds("Capture").is_some());
 }
+
+#[gpui::test]
+fn holding_escape_to_dismiss_a_card_leaves_the_region_ready(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    win.simulate_keystrokes("e r");
+    drag(&mut win, (160., 140.), (480., 380.));
+    win.simulate_keystrokes("shift-/");
+    win.simulate_event(key("escape", false));
+    win.run_until_parked();
+    assert!(win.debug_bounds("Capture").is_some());
+    win.simulate_event(key("escape", true));
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| super::super::overlay(m).is_some()));
+    assert!(win.debug_bounds("Capture").is_some());
+    win.simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| super::super::overlay(m).is_none()));
+}
+
+#[gpui::test]
+fn a_repeat_click_on_the_ratio_cycles_it_again(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    let at = win.debug_bounds("Region aspect ratio").unwrap().center();
+    click(&mut win, "Region aspect ratio");
+    win.simulate_event(press(at, 2));
+    win.simulate_event(release(at, 2));
+    win.run_until_parked();
+    win.update(|w, cx| {
+        let view = w.root::<Overlay>().unwrap().unwrap();
+        let Screen::Pick(picker, _) = &view.read(cx).screen else {
+            panic!("unexpected capture")
+        };
+        assert_eq!(picker.aspect.label(), "3:4");
+    });
+}
