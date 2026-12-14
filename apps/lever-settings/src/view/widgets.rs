@@ -374,6 +374,14 @@ impl HarnessStatus {
         } else {
             self.tone
         };
+        let text = if compact { &self.summary } else { &self.full };
+        let mut label = gpui::StyledText::new(text.clone());
+        if self.models_need_attention && !compact {
+            label = label.with_highlights([(
+                self.summary.len()..text.len(),
+                gpui::HighlightStyle::color(rgb(palette.muted).into()),
+            )]);
+        }
         div()
             .min_w_0()
             .flex()
@@ -386,11 +394,7 @@ impl HarnessStatus {
                     .truncate()
                     .text_size(px(TEXT_SUPPORTING))
                     .text_color(rgb(ink))
-                    .child(if compact {
-                        self.summary.clone()
-                    } else {
-                        self.full.clone()
-                    }),
+                    .child(label),
             )
     }
 }

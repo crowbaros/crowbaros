@@ -805,7 +805,7 @@ fn sign_in_and_the_list_of_available_models_are_independent(cx: &mut TestAppCont
         label.clone()
     };
     let label = work(window);
-    assert!(label.contains("Signed in") && label.contains("Check Models"), "{label}");
+    assert!(label.contains("Check Models · Signed in"), "{label}");
     click(window, Role::Tab, "Models");
     click(window, Role::Button, "Open Setup");
     assert_eq!(focus_name(window), "Setup");
