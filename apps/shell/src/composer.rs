@@ -219,7 +219,7 @@ pub(crate) struct Composer {
     /// When true, Tab does not move focus out of this composer (used in modal popovers).
     pub(crate) trap_tab: bool,
     /// When true, Paste emits [`ComposerEvent::PasteRequested`] so the surface handles files, images, and text.
-    pub(crate) paste_accepts_attachments: bool,
+    pub(crate) is_thread_input: bool,
     focus_handle: FocusHandle,
     state: TextBuffer,
     laid: Laid,
@@ -241,7 +241,7 @@ impl Composer {
             list_open: false,
             rail_open: false,
             trap_tab: false,
-            paste_accepts_attachments: false,
+            is_thread_input: false,
             focus_handle: cx.focus_handle(),
             state: TextBuffer::new_multiline(placeholder, max_len),
             laid: Laid::default(),
@@ -456,7 +456,7 @@ impl Composer {
     }
 
     fn trigger_paste(&mut self, cx: &mut Context<Self>) {
-        if self.paste_accepts_attachments {
+        if self.is_thread_input {
             cx.emit(ComposerEvent::PasteRequested);
             return;
         }
@@ -519,7 +519,7 @@ impl Composer {
     fn on_right_mouse_down(&mut self, event: &MouseDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         cx.stop_propagation();
         window.focus(&self.focus_handle, cx);
-        let can_paste = clipboard_has_pasteable_content(self.paste_accepts_attachments, cx);
+        let can_paste = clipboard_has_pasteable_content(self.is_thread_input, cx);
         self.context_menu = Some(ContextMenuState {
             position: event.position,
             items: ContextMenuItems::for_buffer(&self.state, can_paste),
@@ -699,9 +699,18 @@ impl Composer {
         self.is_selecting = false;
     }
 
-    fn on_scroll(&mut self, event: &ScrollEvent, _window: &mut Window, cx: &mut Context<Self>) {
+    pub(crate) fn text_height(&self, window: &Window) -> Pixels {
+        let limit = if self.is_thread_input {
+            (f32::from(window.viewport_size().height) / 110.).clamp(2., MAX_LINES as f32) as usize
+        } else {
+            MAX_LINES
+        };
+        px(self.rows.clamp(1, limit) as f32 * LINE_HEIGHT)
+    }
+
+    fn on_scroll(&mut self, event: &ScrollEvent, window: &mut Window, cx: &mut Context<Self>) {
         let delta = event.delta.pixel_delta(px(LINE_HEIGHT)).y;
-        let max_scroll = px((self.rows as f32 - MAX_LINES as f32).max(0.) * LINE_HEIGHT);
+        let max_scroll = px(self.rows as f32 * LINE_HEIGHT) - self.text_height(window);
         if max_scroll <= px(0.) {
             return;
         }
@@ -840,10 +849,10 @@ impl Element for ComposerElement {
         window: &mut Window,
         cx: &mut App,
     ) -> (LayoutId, Self::RequestLayoutState) {
-        let rows = self.input.read(cx).rows.clamp(1, MAX_LINES);
+        let height = self.input.read(cx).text_height(window);
         let mut style = Style::default();
         style.size.width = relative(1.).into();
-        style.size.height = px(rows as f32 * LINE_HEIGHT).into();
+        style.size.height = height.into();
         (window.request_layout(style, [], cx), ())
     }
 

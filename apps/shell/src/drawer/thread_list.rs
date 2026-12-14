@@ -135,6 +135,10 @@ pub(crate) fn harness_icon(mark: &HarnessMark, size: f32, ground: u32, p: Palett
             .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38));
     };
     art.icon(size, p.is_dark(), mark.badge(), ground)
+        .when(
+            art == crowbar_ui::harness_marks::OPENCODE && mark.dimmed.is_none(),
+            |icon| icon.opacity(0.78),
+        )
         .when(mark.dimmed.is_some(), |icon| icon.opacity(0.38))
 }
 
@@ -226,6 +230,7 @@ impl AgentSurface {
             Stand::Draft => (style::accent_ink(p), false),
             Stand::Ago(_) => (p.muted, false),
         };
+        let child_status = !thread.working && !thread.waiting && !row.reviews.is_empty() && stand_dot;
         let stands = !matches!(row.stand, Stand::Ago(_));
         let quiet = style::mix(p.muted, p.canvas, 0.25);
         let name = row.name();
@@ -260,8 +265,10 @@ impl AgentSurface {
                     .gap(px(5.))
                     .text_color(rgb(stand_color))
                     .when(stands, |stand| stand.font_weight(FontWeight::MEDIUM))
-                    .when(stand_dot, |stand| stand.child(style::state_dot(stand_color)))
-                    .child(row.stand.label().to_string()),
+                    .when(stand_dot && !child_status, |stand| {
+                        stand.child(style::state_dot(stand_color))
+                    })
+                    .when(!child_status, |stand| stand.child(row.stand.label().to_string())),
             );
 
         let second = if renaming {
@@ -316,6 +323,18 @@ impl AgentSurface {
             .text_color(rgb(p.muted))
             .child(
                 div()
+                    .id(SharedString::from(format!("thread-harness-{id}")))
+                    .flex_none()
+                    .child(harness_icon(
+                        &row.harness,
+                        14.,
+                        if current || menu_open { fill } else { p.canvas },
+                        p,
+                    ))
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(harness_says.clone(), p)).into()),
+            )
+            .child(
+                div()
                     .flex_none()
                     .max_w(relative(0.62))
                     .text_ellipsis()
@@ -328,18 +347,6 @@ impl AgentSurface {
                     .text_ellipsis()
                     .text_color(rgb(quiet))
                     .when_some(row.notes.clone(), |notes, text| notes.child(format!("·  {text}"))),
-            )
-            .child(
-                div()
-                    .id(SharedString::from(format!("thread-harness-{id}")))
-                    .flex_none()
-                    .child(harness_icon(
-                        &row.harness,
-                        16.,
-                        if current || menu_open { fill } else { p.canvas },
-                        p,
-                    ))
-                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(harness_says.clone(), p)).into()),
             );
 
         let menu_thread = id.clone();
@@ -380,6 +387,29 @@ impl AgentSurface {
             .child(first)
             .child(second)
             .child(third)
+            .when(!row.reviews.is_empty(), |item| {
+                item.child(
+                    div()
+                        .w_full()
+                        .flex()
+                        .flex_wrap()
+                        .gap_x(px(6.))
+                        .text_color(rgb(p.muted))
+                        .text_size(px(style::SMALL))
+                        .line_height(px(18.))
+                        .children(row.reviews.into_iter().enumerate().map(|(i, (stand, note))| {
+                            div().flex().gap(px(6.)).when(i != 0, |d| d.child("·")).child(
+                                div()
+                                    .text_color(rgb(match stand {
+                                        Stand::Waiting => p.warning(),
+                                        Stand::Failed => p.danger(),
+                                        _ => p.muted,
+                                    }))
+                                    .child(note),
+                            )
+                        })),
+                )
+            })
             .child(tracked(&self.frame, format!("thread:{id}"), in_thread_area))
             .on_click(cx.listener(move |this, _, w, cx| {
                 if enabled && this.renaming.is_none() {
@@ -503,19 +533,19 @@ impl AgentSurface {
             .gap(px(6.))
             .text_size(px(style::SMALL))
             .text_color(rgb(p.muted))
-            .child(div().flex_1().min_w_0().text_ellipsis().child(row.model.clone()))
             .child(
                 div()
                     .id(SharedString::from(format!("thread-harness-{id}")))
                     .flex_none()
                     .child(harness_icon(
                         &row.harness,
-                        16.,
+                        14.,
                         if current || menu_open { fill } else { p.canvas },
                         p,
                     ))
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(harness_says.clone(), p)).into()),
-            );
+            )
+            .child(div().flex_1().min_w_0().text_ellipsis().child(row.model.clone()));
 
         let menu_draft = id.clone();
         let key_draft = id.clone();
@@ -656,7 +686,8 @@ impl AgentSurface {
         }
         let reviews = rows::review_activity(state.threads(), &controller.draft_threads);
         for (thread, folder) in listed {
-            let current = state.thread() == Some(thread.thread.as_str()) && !state.list_view();
+            let parent = query.is_empty() && state.visible_parent().is_some_and(|link| thread.thread == link.thread);
+            let current = !state.list_view() && (parent || state.thread() == Some(thread.thread.as_str()));
             let model_name = thread
                 .model
                 .as_deref()
@@ -680,7 +711,9 @@ impl AgentSurface {
                 in_thread_area,
                 folder,
             };
-            list = list.child(self.thread_row(thread, row, place, p, cx));
+            list = list.child(self.thread_row(thread, row, place, p, cx).when(parent, |item| {
+                item.on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            }));
         }
         list.into_any_element()
     }

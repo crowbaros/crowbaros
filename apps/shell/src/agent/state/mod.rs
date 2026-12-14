@@ -146,6 +146,8 @@ impl std::ops::DerefMut for InstanceCatalog {
 
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
 struct ThreadInstanceState {
+    #[serde(skip)]
+    awaiting_history: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     parent: Option<Box<TaskParent>>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -465,15 +467,28 @@ impl AgentState {
         self.working() || self.active_task()
     }
 
-    fn attached_work(&self) -> bool {
-        self.active_task()
-            || self.threads.iter().any(|child| {
-                (child.working || child.waiting)
-                    && child
-                        .parent
-                        .as_ref()
-                        .is_some_and(|parent| Some(parent.thread.as_str()) == self.thread())
-            })
+    fn child_work(&self, owner: Option<&str>) -> bool {
+        self.threads.iter().any(|child| {
+            (child.working || child.waiting)
+                && child
+                    .parent
+                    .as_ref()
+                    .is_some_and(|parent| Some(parent.thread.as_str()) == owner)
+        })
+    }
+
+    pub(crate) fn attached_work(&self) -> bool {
+        self.active_task() || self.child_work(self.thread())
+    }
+
+    pub(crate) fn can_stop_parent(&self, parent: &Self) -> bool {
+        self.connected
+            && !self.list_view()
+            && !self.loading()
+            && self
+                .visible_parent()
+                .is_some_and(|p| Some(p.thread.as_str()) == parent.thread())
+            && (parent.working() || parent.waiting() || parent.active_task() || self.child_work(parent.thread()))
     }
 
     pub(crate) fn turn_to_stop(&self) -> Option<u64> {
@@ -899,6 +914,7 @@ impl AgentState {
         self.thread = Some(resumed.thread);
         self.cwd = (!resumed.cwd.is_empty()).then_some(resumed.cwd);
         self.thread_instance = ThreadInstanceState {
+            awaiting_history: false,
             parent: resumed.parent,
             earlier_tasks: resumed.earlier_tasks,
             reached_start: false,
@@ -979,6 +995,7 @@ impl AgentState {
         self.error = None;
         self.missing_model = None;
         self.loading = self.thread.is_some();
+        self.thread_instance.awaiting_history = self.loading;
         self.list_view = false;
         true
     }
@@ -1130,8 +1147,20 @@ impl AgentState {
         self.no_harness
     }
 
+    pub(crate) fn accepts_attachments(&self, thread: &str) -> bool {
+        if self.thread() == Some(thread) {
+            self.thread_options_available()
+        } else {
+            self.threads.iter().any(|t| t.thread == thread && t.parent.is_none())
+        }
+    }
+
     pub(crate) fn can_share(&self) -> bool {
-        self.connected && !self.no_harness && !self.needs_model_choice() && self.instance_unusable().is_none()
+        self.connected
+            && !self.no_harness
+            && !self.needs_model_choice()
+            && self.instance_unusable().is_none()
+            && self.thread_options_available()
     }
 
     pub(crate) fn missing_model(&self) -> Option<&str> {

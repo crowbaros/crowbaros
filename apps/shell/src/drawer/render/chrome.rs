@@ -131,6 +131,8 @@ pub(super) fn bar_offers_new_thread(view: View, layout: Layout) -> bool {
 }
 
 pub(super) struct HeaderContext {
+    pub(super) beside: bool,
+    pub(super) width: f32,
     pub(super) layout: Layout,
     pub(super) view: View,
     pub(super) mark: ImageSource,
@@ -150,7 +152,11 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_M))
             .bg(rgb(field_fill(p)))
             .border_1()
-            .border_color(rgb(if focused { p.focus } else { style::hairline(p) }))
+            .border_color(rgb(if focused {
+                p.focus
+            } else {
+                style::mix(p.canvas, p.line, 0.30)
+            }))
             .flex()
             .items_center()
             .gap(px(4.))
@@ -161,7 +167,7 @@ impl AgentSurface {
 
     /// The control that starts a thread: in the header, and at the head of
     /// the list where it is beside a thread.
-    fn new_thread_button(&self, enabled: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+    pub(super) fn new_thread_button(&self, enabled: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
         style::icon_button("new-agent-thread", "new-thread", "New thread (Ctrl+N)", enabled, p)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(tracked(&self.frame, "new-thread".into(), false))
@@ -232,6 +238,57 @@ impl AgentSurface {
             })
     }
 
+    pub(super) fn thread_back_button(
+        &self,
+        back: ThreadAction,
+        show_label: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let fill = style::hover_fill(p);
+        let review = matches!(back, ThreadAction::Open(_));
+        let (label, action) = match back {
+            ThreadAction::List => ("Threads", "threads"),
+            ThreadAction::Open(_) => ("Back", "review-back"),
+            _ => ("Back", "back"),
+        };
+        let click = back.clone();
+        div()
+            .id("agent-thread-list")
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label(if review { "Back to parent thread" } else { label })
+            .border_1()
+            .border_color(transparent_black())
+            .focus(move |s| s.border_color(rgb(p.focus)))
+            .relative()
+            .flex_none()
+            .h(px(style::CONTROL))
+            .pl(px(2.))
+            .pr(px(8.))
+            .mr(px(4.))
+            .rounded(px(style::RADIUS_S))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .cursor_pointer()
+            .text_size(px(style::UI))
+            .text_color(rgb(p.muted))
+            .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
+            .child(icon("chevron-left", p.muted, 16.))
+            .when(show_label, |b| b.child(label))
+            .child(tracked(&self.frame, action.into(), false))
+            .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                w.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                this.action(back.clone(), w, cx);
+            }))
+    }
+
     /// The bar over the drawer's main part: where the person is, and the
     /// controls of the surface itself.
     pub(super) fn header(
@@ -242,6 +299,8 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let HeaderContext {
+            beside,
+            width,
             layout,
             view,
             mark,
@@ -255,16 +314,13 @@ impl AgentSurface {
             .map(|link| link.thread.clone());
         let split = layout == Layout::Split && back_to.is_none();
         let titled = matches!(view, View::Thread | View::Form);
-        // Beside the list, the title starts at the thread column's edge.
-        let main_width = f32::from(window.viewport_size().width) - style::SIDEBAR_WIDTH;
-        let title_inset = ((main_width - style::COLUMN_MAX) / 2.).max(0.) + style::GUTTER;
         let popped = self.popped;
         let client_frame = matches!(window.window_decorations(), Decorations::Client { .. });
         let mut bar = div()
             .flex_none()
             .h(px(AGENT_HEADER_HEIGHT))
-            .pl(px(if split {
-                title_inset
+            .pl(px(if beside || split {
+                style::column_inset(width)
             } else if titled {
                 8.
             } else {
@@ -274,8 +330,6 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(4.))
-            .border_b_1()
-            .border_color(rgb(style::hairline(p)))
             .when(popped && client_frame, |d| {
                 d.on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
                     if event.click_count >= 2 {
@@ -286,9 +340,8 @@ impl AgentSurface {
                 })
             });
         if titled {
-            if !split {
-                let fill = style::hover_fill(p);
-                let review = back_to.is_some();
+            if !split && !beside {
+                let back_to_parent = back_to.is_some();
                 let back = if let Some(parent) = back_to {
                     ThreadAction::Open(parent)
                 } else if view != View::Form {
@@ -298,49 +351,12 @@ impl AgentSurface {
                 } else {
                     ThreadAction::CancelMakeProject
                 };
-                let click = back.clone();
-                let label = if view == View::Form || review {
-                    "Back"
-                } else {
-                    "Threads"
-                };
-                let action = if review {
-                    "review-back"
-                } else if view == View::Form {
-                    "back"
-                } else {
-                    "threads"
-                };
-                bar = bar.child(
-                    div()
-                        .id("agent-thread-list")
-                        .tab_index(0)
-                        .role(Role::Button)
-                        .aria_label(if review { "Back to parent thread" } else { label })
-                        .relative()
-                        .flex_none()
-                        .h(px(style::CONTROL))
-                        .pl(px(2.))
-                        .pr(px(8.))
-                        .mr(px(4.))
-                        .rounded(px(style::RADIUS_S))
-                        .flex()
-                        .items_center()
-                        .gap(px(2.))
-                        .cursor_pointer()
-                        .text_size(px(style::UI))
-                        .text_color(rgb(p.muted))
-                        .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
-                        .child(icon("chevron-left", p.muted, 16.))
-                        .child(label)
-                        .child(tracked(&self.frame, action.into(), false))
-                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                        .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
-                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                            cx.stop_propagation();
-                            this.action(back.clone(), w, cx);
-                        })),
-                );
+                bar = bar.child(self.thread_back_button(
+                    back,
+                    width >= 400. || view == View::Form || back_to_parent,
+                    p,
+                    cx,
+                ));
             }
             // Show the targeted thread when confirming deletion of a non-active thread.
             let asked = controller
@@ -360,6 +376,18 @@ impl AgentSurface {
                 .filter(|cwd| !cwd.is_empty())
                 .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()))
                 .filter(|folder| folder != "~");
+            let origin = state.visible_parent().filter(|_| view == View::Thread).map(|parent| {
+                let name = state
+                    .threads()
+                    .iter()
+                    .find(|t| t.thread == parent.thread)
+                    .map_or_else(|| "Parent thread".into(), |t| rows::row_title_or_untitled(&t.title));
+                if width < 400. {
+                    format!("From {name}")
+                } else {
+                    format!("From {name} · Turn {}", parent.turn)
+                }
+            });
             bar = bar.child(
                 div()
                     .flex_1()
@@ -373,10 +401,20 @@ impl AgentSurface {
                             .line_height(px(17.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_ellipsis()
-                            .when(folder.is_none(), |d| d.line_clamp(2))
+                            .when(origin.is_none() && folder.is_none(), |d| d.line_clamp(2))
                             .child(title),
                     )
-                    .when_some(folder, |d, folder| {
+                    .when_some(origin.clone(), |d, text| {
+                        d.child(
+                            div()
+                                .w_full()
+                                .text_size(px(style::SMALL))
+                                .text_color(rgb(p.muted))
+                                .text_ellipsis()
+                                .child(text),
+                        )
+                    })
+                    .when_some(folder.filter(|_| origin.is_none()), |d, folder| {
                         d.child(
                             div()
                                 .w_full()
@@ -394,7 +432,58 @@ impl AgentSurface {
             let name = if view == View::List { "Threads" } else { "Agent" };
             bar = bar.child(self.brand(name, state, mark, p));
         }
-        if bar_offers_new_thread(view, layout) {
+        if beside && let Some(parent) = state.visible_parent() {
+            let action = ThreadAction::Open(parent.thread.clone());
+            let click = action.clone();
+            let label = match parent.kind {
+                crowbar_protocol::lever::TaskKind::Review => "Hide review",
+                crowbar_protocol::lever::TaskKind::Research => "Hide research",
+                crowbar_protocol::lever::TaskKind::Other(_) => "Hide task",
+            };
+            let enabled = state.connected() && !state.is_busy();
+            bar = bar.child(
+                div()
+                    .id("hide-review")
+                    .relative()
+                    .bg(rgb(style::block_fill(p)))
+                    .flex_none()
+                    .role(Role::Button)
+                    .aria_label(label)
+                    .aria_disabled(!enabled)
+                    .text_size(px(style::SMALL))
+                    .text_color(rgb(p.muted))
+                    .h(px(style::CONTROL))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .rounded(px(style::RADIUS_S))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .child(label)
+                    .child(self.control("review-hide".into(), false))
+                    .tooltip(move |_, cx| {
+                        cx.new(|_| style::Tip::new("Return to the parent without stopping work", p))
+                            .into()
+                    })
+                    .when(enabled, |b| {
+                        b.tab_index(0)
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(style::hover_fill(p))).text_color(rgb(p.text)))
+                            .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                                w.prevent_default();
+                                cx.stop_propagation();
+                            })
+                            .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
+                            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                cx.stop_propagation();
+                                this.action(action.clone(), w, cx);
+                            }))
+                    }),
+            );
+        }
+        if !beside && (view != View::Thread || state.visible_parent().is_none()) && bar_offers_new_thread(view, layout)
+        {
             bar = bar.child(self.new_thread_button(free, p, cx));
         }
         let workspace_thread = state
@@ -413,7 +502,7 @@ impl AgentSurface {
                     })),
             );
         }
-        let in_thread = view == View::Thread && state.thread().is_some();
+        let in_thread = view == View::Thread && state.thread().is_some() && state.thread_options_available();
         let can_project = state.connected() && !state.mode_locked();
         if in_thread && state.thread_has_root_allowance() {
             bar = bar.child(self.root_allowance_control(state, p, cx));
@@ -494,7 +583,10 @@ impl AgentSurface {
             !controller.project_form_open,
             p,
         )
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+            w.prevent_default();
+            cx.stop_propagation();
+        })
         .child(tracked(
             &self.frame,
             if popped { "dock".into() } else { "pop-out".into() },
@@ -502,22 +594,33 @@ impl AgentSurface {
         ))
         .on_click(cx.listener(move |this, _, w, cx| this.move_to(!popped, w, cx)));
 
+        if beside || (!popped && state.task_parent().is_none()) {
+            let space = if beside {
+                let controls = if popped {
+                    style::CONTROL
+                } else {
+                    style::CONTROL * 2. + 4.
+                };
+                ((style::column_inset(width) - controls - 17.) / 2.).max(8.)
+            } else {
+                4.
+            };
+            bar = bar.child(
+                div()
+                    .flex_none()
+                    .mx(px(space))
+                    .w(px(1.))
+                    .h(px(16.))
+                    .bg(rgb(style::mix(p.canvas, p.line, 0.45))),
+            );
+        }
         if !popped {
-            return bar
-                .child(
-                    div()
-                        .flex_none()
-                        .mx(px(4.))
-                        .w(px(1.))
-                        .h(px(16.))
-                        .bg(rgb(style::hairline(p))),
-                )
-                .child(dock_button)
-                .child(
-                    style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
-                        .child(tracked(&self.frame, "close".into(), false))
-                        .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
-                );
+            return bar.child(dock_button).child(
+                style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
+                    .child(tracked(&self.frame, "close".into(), false))
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
+            );
         }
 
         if !client_frame {
@@ -551,7 +654,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<Deferred> {
         let state = &controller.state;
-        if !controller.header_menu || state.thread().is_none() {
+        if !controller.header_menu || state.thread().is_none() || !state.thread_options_available() {
             return None;
         }
         let can_root = state.connected();
@@ -750,8 +853,6 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .bg(rgb(fill))
-            .border_r_1()
-            .border_color(rgb(style::hairline(p)))
             .child(
                 div()
                     .flex_none()
@@ -761,8 +862,6 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .border_b_1()
-                    .border_color(rgb(style::hairline(p)))
                     .child(self.brand("Threads", state, mark, p))
                     .child(self.new_thread_button(free, p, cx)),
             )
@@ -785,8 +884,6 @@ impl AgentSurface {
             .w_full()
             .h(px(40.))
             .px(px(8.))
-            .border_t_1()
-            .border_color(rgb(style::hairline(p)))
             .flex()
             .items_center()
             .child(
@@ -1355,6 +1452,165 @@ impl AgentSurface {
         )
     }
 
+    pub(super) fn stop_control(&self, state: &agent::AgentState, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let label = state.task_parent().map(|task| match task.kind {
+            crowbar_protocol::lever::TaskKind::Review => "Stop review",
+            crowbar_protocol::lever::TaskKind::Research => "Stop research",
+            crowbar_protocol::lever::TaskKind::Other(_) => "Stop task",
+        });
+        self.stop_button(label, AgentIntent::StopTurn, p, cx)
+    }
+
+    pub(super) fn stop_button(
+        &self,
+        label: Option<&'static str>,
+        intent: AgentIntent,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let parent = matches!(intent, AgentIntent::StopParent { .. });
+        let id = if parent { "stop-parent" } else { "stop" };
+        let tip = if parent {
+            "Stop the parent and its attached work"
+        } else {
+            label.unwrap_or("Stop")
+        };
+        let click = intent.clone();
+        div()
+            .id(if parent {
+                "stop-review-parent"
+            } else {
+                "stop-agent-turn"
+            })
+            .relative()
+            .flex_none()
+            .role(Role::Button)
+            .aria_label(tip)
+            .tab_index(0)
+            .focus(move |s| s.border_color(rgb(p.focus)))
+            .h(px(style::CONTROL))
+            .when(label.is_none(), |b| b.w(px(style::CONTROL)))
+            .when(label.is_some(), |b| {
+                b.px(px(9.))
+                    .gap(px(6.))
+                    .text_size(px(style::SMALL))
+                    .font_weight(FontWeight::MEDIUM)
+            })
+            .rounded_full()
+            .bg(rgb(if label.is_some() {
+                style::mix(p.canvas, p.text, 0.065)
+            } else {
+                style::mix(field_fill(p), p.danger(), 0.13)
+            }))
+            .border_1()
+            .border_color(transparent_black())
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| {
+                s.bg(rgb(style::mix(p.canvas, p.danger(), 0.21)))
+                    .text_color(rgb(p.danger()))
+            })
+            .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(p.danger())))
+            .children(label)
+            .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
+            .child(tracked(&self.frame, id.into(), false))
+            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+            .on_click(cx.listener(move |this, _, w, cx| {
+                this.dispatch_intent(click.clone(), w, cx);
+                this.focus_composer(w, cx);
+            }))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                this.dispatch_intent(intent.clone(), w, cx);
+                this.focus_composer(w, cx);
+            }))
+    }
+
+    fn question_button(
+        &self,
+        question: &agent::PendingQuestionSnapshot,
+        label: &'static str,
+        advance: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let ready = self.reachable
+            && !question.sending
+            && (!advance
+                || if question.is_last_question {
+                    question.is_complete
+                } else {
+                    question.can_advance
+                });
+        let thread = question.thread.clone();
+        let request = question.request_id.clone();
+        let intent = if advance {
+            AgentIntent::QuestionAdvance { request }
+        } else {
+            AgentIntent::QuestionPrevious { request }
+        };
+        let activate = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+            if ready && this.answering_thread(&thread, cx) {
+                this.cancel_question_auto_advance();
+                this.dispatch_intent(intent.clone(), w, cx);
+                this.focus_composer(w, cx);
+            }
+        };
+        let click = activate.clone();
+        let id = if advance { "submit-answer" } else { "previous-question" };
+        div()
+            .id(if advance {
+                "pending-question-advance"
+            } else {
+                "pending-question-previous"
+            })
+            .role(Role::Button)
+            .aria_label(label)
+            .aria_disabled(!ready)
+            .relative()
+            .child(tracked(&self.frame, id.into(), false))
+            .h(px(28.))
+            .px(px(if advance { 11. } else { 9. }))
+            .rounded_full()
+            .border_1()
+            .border_color(transparent_black())
+            .flex()
+            .items_center()
+            .justify_center()
+            .text_size(px(style::SMALL))
+            .font_weight(FontWeight::MEDIUM)
+            .text_color(rgb(p.text))
+            .when(advance, |b| {
+                b.font_weight(FontWeight::SEMIBOLD)
+                    .when(ready, |b| b.bg(rgb(p.accent)).text_color(rgb(p.on_accent)))
+                    .when(!ready, |b| {
+                        b.bg(rgb(style::mix(field_fill(p), p.line, 0.5)))
+                            .text_color(rgb(p.muted))
+                    })
+            })
+            .when(!ready, |b| b.opacity(0.45))
+            .when(ready, |b| {
+                b.tab_index(0)
+                    .cursor_pointer()
+                    .focus(move |s| s.border_color(rgb(if advance { p.on_accent } else { p.focus })))
+                    .hover(move |s| {
+                        s.bg(rgb(if advance {
+                            style::mix(p.accent, p.text, 0.08)
+                        } else {
+                            style::hover_fill(p)
+                        }))
+                    })
+                    .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        activate(this, w, cx);
+                    }))
+            })
+            .child(label)
+    }
+
     /// The message box, with the list above it and what the thread runs on
     /// under what is typed.
     pub(super) fn composer_area(
@@ -1367,7 +1623,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let state = &controller.state;
-        let show_stop = state.can_stop();
+        let review = state.task_parent().is_some();
         // Enter takes a row of an open list, so the send control is quiet then.
         let can_send = state.can_send()
             && (!controller.draft.trim().is_empty()
@@ -1375,127 +1631,27 @@ impl AgentSurface {
                 || !controller.staged_images.is_empty()
                 || !controller.staged_documents.is_empty())
             && controller.menu.is_none();
-        let stop_control = show_stop.then(|| {
-            div()
-                .id("stop-agent-turn")
-                .relative()
-                .flex_none()
-                .size(px(style::CONTROL))
-                .rounded_full()
-                .bg(rgb(p.elevated()))
-                .border_1()
-                .border_color(rgb(p.line))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.border_color(rgb(p.text)))
-                .child(div().size(px(10.)).rounded(px(2.)).bg(rgb(p.text)))
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Stop", p)).into())
-                .child(tracked(&self.frame, "stop".into(), false))
-                .on_click(cx.listener(|this, _, w, cx| {
-                    this.dispatch_intent(AgentIntent::StopTurn, w, cx);
-                    w.focus(&this.input.focus_handle(cx), cx);
-                }))
-        });
+        let with_children = !review && state.attached_work() && controller.pending_question.is_none();
+        let stop_control = (state.can_stop() && !review)
+            .then(|| self.stop_button(with_children.then_some("Stop all"), AgentIntent::StopTurn, p, cx));
         let send = if let Some(ref pq) = controller.pending_question {
             let compact = column < 520.;
             let primary_label = if pq.sending {
                 "Submitting…"
             } else if !pq.is_last_question {
                 if compact { "Next" } else { "Next question" }
-            } else if compact {
+            } else if compact && (!review || pq.question_count > 1) {
                 "Submit"
             } else if pq.question_count > 1 {
                 "Submit answers"
             } else {
                 "Submit answer"
             };
-            let ready = self.reachable
-                && !pq.sending
-                && if pq.is_last_question {
-                    pq.is_complete
-                } else {
-                    pq.can_advance
-                };
-            let prev_thread = pq.thread.clone();
-            let next_thread = pq.thread.clone();
-            let req_prev = pq.request_id.clone();
-            let req_next = pq.request_id.clone();
             let mut actions = div().flex_none().flex().items_center().gap(px(6.));
             if pq.question_index > 0 {
-                actions = actions.child(
-                    div()
-                        .id("pending-question-previous")
-                        .h(px(28.))
-                        .px(px(10.))
-                        .rounded(px(style::RADIUS_S))
-                        .border_1()
-                        .border_color(rgb(p.line))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .text_size(px(style::SMALL))
-                        .font_weight(FontWeight::MEDIUM)
-                        .text_color(rgb(p.text))
-                        .when(!pq.sending && self.reachable, gpui::Styled::cursor_pointer)
-                        .when(pq.sending || !self.reachable, |b| b.opacity(0.45))
-                        .child("Previous")
-                        .when(!pq.sending && self.reachable, |b| {
-                            b.on_click(cx.listener(move |this, _, w, cx| {
-                                if !this.answering_thread(&prev_thread, cx) {
-                                    return;
-                                }
-                                this.question_advance_task = None;
-                                this.dispatch_intent(
-                                    AgentIntent::QuestionPrevious {
-                                        request: req_prev.clone(),
-                                    },
-                                    w,
-                                    cx,
-                                );
-                                w.focus(&this.input.focus_handle(cx), cx);
-                            }))
-                        }),
-                );
+                actions = actions.child(self.question_button(pq, "Previous", false, p, cx));
             }
-            actions = actions.child(
-                div()
-                    .id("pending-question-advance")
-                    .h(px(28.))
-                    .px(px(12.))
-                    .rounded_full()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .text_size(px(style::SMALL))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .when(ready, |b| {
-                        b.cursor_pointer().bg(rgb(p.accent)).text_color(rgb(p.on_accent))
-                    })
-                    .when(!ready, |b| {
-                        b.opacity(0.45)
-                            .bg(rgb(style::mix(field_fill(p), p.line, 0.5)))
-                            .text_color(rgb(p.muted))
-                    })
-                    .child(primary_label)
-                    .when(ready, |b| {
-                        b.on_click(cx.listener(move |this, _, w, cx| {
-                            if !this.answering_thread(&next_thread, cx) {
-                                return;
-                            }
-                            this.question_advance_task = None;
-                            this.dispatch_intent(
-                                AgentIntent::QuestionAdvance {
-                                    request: req_next.clone(),
-                                },
-                                w,
-                                cx,
-                            );
-                            w.focus(&this.input.focus_handle(cx), cx);
-                        }))
-                    }),
-            );
+            actions = actions.child(self.question_button(pq, primary_label, true, p, cx));
             if let Some(stop_btn) = stop_control {
                 actions = actions.child(stop_btn);
             }
@@ -1539,7 +1695,7 @@ impl AgentSurface {
                         this.confirm_quote_popover(w, cx);
                     }
                     this.dispatch_intent(AgentIntent::Enter, w, cx);
-                    w.focus(&this.input.focus_handle(cx), cx);
+                    this.focus_composer(w, cx);
                 }));
             if let Some(stop_btn) = stop_control {
                 div()
@@ -1554,6 +1710,83 @@ impl AgentSurface {
                 send_btn.into_any_element()
             }
         };
+        let compact = column < 520.;
+        let stacked = compact || controller.pending_question.is_some() || (with_children && column < 600.);
+        let settings = state
+            .thread_options_available()
+            .then(|| self.settings(state, compact, p, cx));
+        let buttons = self.composer_action_buttons(controller, p, cx);
+        let mut toolbar = div().w_full().pl(px(12.)).pr(px(8.)).pb(px(8.)).flex();
+        toolbar = if review && let Some(q) = &controller.pending_question {
+            toolbar
+                .pr(px(12.))
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .when(
+                            !q.active_question.multi_select
+                                && !q.active_question.options.is_empty()
+                                && q.question_count == 1
+                                && !q.collapsed,
+                            |note| {
+                                note.child(if q.custom_answer.trim().is_empty() {
+                                    "Options submit immediately"
+                                } else {
+                                    "Enter to submit"
+                                })
+                            },
+                        ),
+                )
+                .child(send)
+        } else if review {
+            toolbar
+                .items_center()
+                .justify_between()
+                .child(buttons.unwrap_or_else(div))
+                .child(send)
+        } else if stacked {
+            toolbar
+                .flex_col()
+                .gap(px(6.))
+                .child(div().flex().children(settings))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .child(buttons.unwrap_or_else(div))
+                        .child(send),
+                )
+        } else {
+            toolbar
+                .items_center()
+                .gap(px(4.))
+                .children(settings)
+                .when_some(buttons, |row, btns| {
+                    row.child(btns).child(
+                        div()
+                            .flex_none()
+                            .w(px(1.))
+                            .h(px(14.))
+                            .mx(px(2.))
+                            .bg(rgb(style::hairline(p))),
+                    )
+                })
+                .child(send)
+        };
+        let ask = controller
+            .pending_ask
+            .as_ref()
+            .filter(|_| docked_ask_visible(self.picker_open, controller.share_menu.is_some()));
+        let question = ask.and_then(|ask| match &ask.kind {
+            agent::PendingAskKind::Question(pq) => Some(pq),
+            _ => None,
+        });
         div().flex_none().w_full().pt(px(4.)).pb(px(12.)).child(
             div()
                 .w(px(column - 2. * style::GUTTER))
@@ -1586,78 +1819,75 @@ impl AgentSurface {
                     |d| d.child(self.visual_share_menu_panel(controller, true, p, cx)),
                 )
                 .when_some(self.waits_strip(controller, p, cx), gpui::ParentElement::child)
-                .when_some(
-                    controller
-                        .pending_ask
-                        .as_ref()
-                        .filter(|_| docked_ask_visible(self.picker_open, controller.share_menu.is_some())),
-                    |d, ask| d.child(self.pending_ask_panel(controller, ask, p, cx)),
-                )
                 .child(
                     div()
                         .w_full()
-                        .rounded(px(style::RADIUS_L))
-                        .bg(rgb(if state.instance_unusable().is_some() {
-                            style::mix(field_fill(p), p.canvas, 0.6)
-                        } else {
-                            field_fill(p)
-                        }))
-                        .border_1()
-                        .when(state.instance_unusable().is_some(), gpui::Styled::border_dashed)
-                        .border_color(rgb(
-                            if focused
-                                && self.reachable
-                                && !state.waiting()
-                                && !self.picker_open
-                                && controller.share_menu.is_none()
-                            {
-                                style::mix(p.line, p.text, if p.is_dark() { 0.24 } else { 0.22 })
-                            } else {
-                                p.line
-                            },
-                        ))
                         .flex()
                         .flex_col()
-                        .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {
-                            box_div.child(strip)
-                        })
-                        .when_some(
-                            self.staged_quotes_strip(controller, column - 2. * style::GUTTER - 2., p, window, cx),
-                            gpui::ParentElement::child,
-                        )
-                        .when_some(self.staged_attachments_strip(controller, p, cx), |box_div, strip| {
-                            box_div.child(strip)
+                        .gap(px(if question.is_some() { 0. } else { 8. }))
+                        .when_some(ask, |d, ask| {
+                            let room = window.viewport_size().height - self.input.read(cx).text_height(window);
+                            d.child(self.pending_ask_panel(controller, ask, room, p, cx))
                         })
                         .child(
                             div()
                                 .w_full()
-                                .px(px(12.))
-                                .pt(px(10.))
-                                .pb(px(6.))
-                                .min_h(px(40.))
-                                .child(self.input.clone()),
-                        )
-                        .child(
-                            div()
-                                .w_full()
-                                .pl(px(12.))
-                                .pr(px(8.))
-                                .pb(px(8.))
-                                .flex()
-                                .items_center()
-                                .gap(px(if column < 520. { 2. } else { 4. }))
-                                .child(self.settings(state, column < 520., p, cx))
-                                .when_some(self.composer_action_buttons(controller, p, cx), |row, btns| {
-                                    row.child(btns).child(
-                                        div()
-                                            .flex_none()
-                                            .w(px(1.))
-                                            .h(px(14.))
-                                            .mx(px(2.))
-                                            .bg(rgb(style::hairline(p))),
-                                    )
+                                .rounded_b(px(style::RADIUS_L))
+                                .when(question.is_none(), |d| d.rounded_t(px(style::RADIUS_L)))
+                                .bg(rgb(if state.instance_unusable().is_some() {
+                                    style::mix(field_fill(p), p.canvas, 0.6)
+                                } else {
+                                    field_fill(p)
+                                }))
+                                .border_1()
+                                .when(state.instance_unusable().is_some(), gpui::Styled::border_dashed)
+                                .border_color(rgb(
+                                    if focused
+                                        && self.reachable
+                                        && !state.waiting()
+                                        && !self.picker_open
+                                        && controller.share_menu.is_none()
+                                    {
+                                        style::mix(p.canvas, p.line, 0.52)
+                                    } else {
+                                        style::mix(p.canvas, p.line, 0.2)
+                                    },
+                                ))
+                                .when(question.is_some(), |d| {
+                                    d.bg(rgb(style::block_fill(p))).border_color(transparent_black())
                                 })
-                                .child(send),
+                                .flex()
+                                .flex_col()
+                                .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {
+                                    box_div.child(strip)
+                                })
+                                .when(question.is_none(), |b| {
+                                    b.when_some(
+                                        self.staged_quotes_strip(
+                                            controller,
+                                            column - 2. * style::GUTTER - 2.,
+                                            p,
+                                            window,
+                                            cx,
+                                        ),
+                                        gpui::ParentElement::child,
+                                    )
+                                    .when_some(self.staged_attachments_strip(controller, p, cx), |box_div, strip| {
+                                        box_div.child(strip)
+                                    })
+                                })
+                                .child(if let Some(q) = question {
+                                    Self::answer_field(self.input.clone(), q, focused && self.reachable, p, cx)
+                                } else {
+                                    div()
+                                        .w_full()
+                                        .px(px(12.))
+                                        .pt(px(10.))
+                                        .pb(px(6.))
+                                        .min_h(px(40.))
+                                        .child(self.input.clone())
+                                })
+                                .child(toolbar),
                         ),
                 ),
         )
@@ -1693,6 +1923,9 @@ impl AgentSurface {
                     "reference-files",
                 ),
             ] {
+                if !reference && !state.thread_options_available() {
+                    continue;
+                }
                 row = row.child(
                     div()
                         .id(id)
@@ -1954,7 +2187,11 @@ impl AgentSurface {
                         .w(px(3.))
                         .h(px(40.))
                         .rounded_full()
-                        .bg(rgb(if grabbed { p.accent } else { p.line }))
+                        .bg(rgb(if grabbed {
+                            p.accent
+                        } else {
+                            style::mix(p.canvas, p.line, 0.62)
+                        }))
                         .group_hover("agent-resize", move |s| s.bg(rgb(p.accent))),
                 )
             })

@@ -47,6 +47,7 @@ impl AgentController {
         }
 
         self.fetches.catalog_changed(&self.state);
+        self.fetches.review_icons(&self.state, effects);
 
         self.fetches.ask_where_home_is(&self.state, &self.project, effects);
 

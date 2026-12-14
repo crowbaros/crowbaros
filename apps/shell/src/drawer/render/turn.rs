@@ -279,7 +279,7 @@ pub(crate) fn settled_status(state: &agent::TurnState, elapsed: Option<&str>, ac
     }
 }
 
-fn turn_status(label: String, color: u32) -> Div {
+fn turn_status(label: String, color: u32, waiting: bool) -> Div {
     div()
         .flex()
         .items_center()
@@ -287,7 +287,11 @@ fn turn_status(label: String, color: u32) -> Div {
         .text_size(px(style::SMALL))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(color))
-        .child(style::state_dot(color))
+        .child(if waiting {
+            div().flex_none().child(icon("clock", color, 13.))
+        } else {
+            style::state_dot(color)
+        })
         .child(label)
 }
 
@@ -348,6 +352,34 @@ pub(super) struct TurnView<'a> {
     pub(super) sel: &'a SelectionRenderCtx<'a>,
 }
 
+pub(super) fn result_heading(message: &str, p: Palette) -> Div {
+    let label = crowbar_protocol::lever::task_result_heading(message);
+    let (title, turn) = label
+        .split_once(" for turn ")
+        .map_or((label, None), |(name, n)| (name, Some(n)));
+    div()
+        .w_full()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .child(
+            div()
+                .text_size(px(style::BODY))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.text))
+                .child(title.to_owned()),
+        )
+        .when_some(turn, |row, n| {
+            row.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child("·"))
+                .child(
+                    div()
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child(format!("From turn {n}")),
+                )
+        })
+}
+
 impl AgentSurface {
     pub(super) fn act_row(
         &self,
@@ -369,6 +401,8 @@ impl AgentSurface {
         let open = controller.expanded_acts.contains(&act.id);
         let id = format!("act:{}", act.id);
         let toggle = ThreadAction::Act(act.id.clone());
+        let review = controller.state.task_parent().is_some();
+        let running = review && display.tone == agent::ActTone::Active && !self.act_outcomes.contains_key(&act.id);
         let display_title = act.display_title();
         let mut row = div().w_full().flex().flex_col().gap(px(3.)).child(
             div()
@@ -390,20 +424,24 @@ impl AgentSurface {
                 .child(
                     div()
                         .flex_none()
-                        .w(px(60.))
-                        .text_size(px(style::META))
+                        .w(px(if review && act.display_kind_label().len() <= 5 {
+                            48.
+                        } else {
+                            60.
+                        }))
+                        .text_size(px(if review { style::SMALL } else { style::META }))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.muted))
                         .child(act.display_kind_label()),
                 )
                 .child(
                     div()
-                        .flex_1()
+                        .when(!running, gpui::Styled::flex_1)
                         .min_w_0()
                         .when(!(act.is_desktop_context() || act.is_share_read()), |d| {
                             d.font_family("IBM Plex Mono")
                         })
-                        .text_size(px(style::SMALL))
+                        .text_size(px(if review { style::UI } else { style::SMALL }))
                         .text_color(rgb(p.text))
                         .text_ellipsis()
                         .child(
@@ -853,19 +891,22 @@ impl AgentSurface {
             sel,
         } = *view;
         let working = matches!(turn.state, agent::TurnState::Working);
+        let assignment = controller.state.task_parent().filter(|_| turn.turn == 1);
         let mut turn_col = div().w_full().flex().flex_col().gap(px(12.));
-        if turn.from_harness || turn.from_task {
-            let label = if turn.from_task {
-                crowbar_protocol::lever::task_result_heading(&turn.message)
-            } else {
-                "The Agent went on after a subagent reported"
-            };
+        if turn.from_task {
+            turn_col = turn_col
+                .when(
+                    controller.state.turns().first().is_some_and(|t| t.turn != turn.turn),
+                    |d| d.mt(px(-10.)),
+                )
+                .child(result_heading(&turn.message, p));
+        } else if turn.from_harness {
             turn_col = turn_col.child(
                 div()
                     .w_full()
                     .text_size(px(style::SMALL))
                     .text_color(rgb(p.muted))
-                    .child(label.to_owned()),
+                    .child("The Agent went on after a subagent reported"),
             );
         } else if turn.from_wait {
             // Wait-triggered turns are Lever system prompts, not user messages, so omit the user bubble.
@@ -879,6 +920,27 @@ impl AgentSurface {
                     .text_color(rgb(p.muted))
                     .child(div().flex_none().child(icon("clock", p.muted, 13.)))
                     .child(div().min_w_0().text_ellipsis().child(wait_came_line(&turn.message))),
+            );
+        } else if let Some(parent) = assignment {
+            turn_col = turn_col.child(
+                div()
+                    .w_full()
+                    .rounded(px(style::RADIUS_M))
+                    .bg(rgb(style::block_fill(p)))
+                    .px(px(12.))
+                    .py(px(10.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(
+                        div()
+                            .text_size(px(style::SMALL))
+                            .line_height(px(16.))
+                            .text_color(rgb(p.muted))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{} brief", parent.kind.label())),
+                    )
+                    .child(sel.selectable_plain("assignment", turn.message.clone(), "")),
             );
         } else {
             let thread_id = controller.state.thread().map(str::to_string);
@@ -948,9 +1010,9 @@ impl AgentSurface {
                 .any(|req| agent::share_request_view(&turn.state, req) == agent::RequestView::Waiting);
         if working {
             let status = if !self.reachable {
-                turn_status("Paused".into(), p.muted)
+                turn_status("Paused".into(), p.muted, false)
             } else if asks {
-                turn_status("Waiting for you".into(), p.warning())
+                turn_status("Waiting for you".into(), p.warning(), true)
             } else {
                 turn_status(
                     match &elapsed {
@@ -958,6 +1020,7 @@ impl AgentSurface {
                         None => "Working…".to_string(),
                     },
                     p.focus,
+                    false,
                 )
             };
             turn_col = turn_col.child(
@@ -1108,9 +1171,9 @@ impl AgentSurface {
         if !turn.acts.is_empty() && acts_open {
             let mut list = div()
                 .w_full()
-                .pl(px(12.))
-                .border_l_2()
-                .border_color(rgb(style::hairline(p)))
+                .when(controller.state.task_parent().is_none(), |list| {
+                    list.pl(px(12.)).border_l_2().border_color(rgb(style::hairline(p)))
+                })
                 .flex()
                 .flex_col()
                 .gap(px(4.));
@@ -1133,13 +1196,14 @@ impl AgentSurface {
             }
             for (part_ix, part) in work_shown(&parts.work, folded) {
                 list = list.child(match part {
-                    agent::WorkPart::Said(text) => said_blocks(
-                        &format!("said-{}-{part_ix}", turn.turn),
-                        text,
-                        p,
-                        &self.code_view(cx),
-                        sel,
-                    ),
+                    agent::WorkPart::Said(text) => {
+                        let id = format!("said-{}-{part_ix}", turn.turn);
+                        if controller.state.task_parent().is_some() {
+                            answer_blocks(&id, text, p, &self.code_view(cx), sel).py(px(4.))
+                        } else {
+                            said_blocks(&id, text, p, &self.code_view(cx), sel)
+                        }
+                    }
                     agent::WorkPart::Act(act) => self.act_row(controller, &turn.state, act, p, sel, cx),
                     agent::WorkPart::Steered(steer) => self.steered_message_block(
                         controller.state.thread(),
@@ -1173,16 +1237,13 @@ impl AgentSurface {
         let subagent_working = turn.subagents.iter().any(|s| s.state.is_working());
         if !working && subagent_working {
             turn_col = turn_col.child(if self.reachable {
-                turn_status("Subagent working…".into(), p.focus)
+                turn_status("Subagent working…".into(), p.focus, false)
             } else {
-                turn_status("Paused".into(), p.muted)
+                turn_status("Paused".into(), p.muted, false)
             });
         }
         if !turn.subagents.is_empty() {
             turn_col = turn_col.child(self.subagents_group(controller, turn, view, cx));
-        }
-        for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
-            turn_col = turn_col.child(self.review_group(controller, group, p, now, cx));
         }
         // Active requests dock above the composer; only unattached finished ones render inline here.
         let is_active_req = |req: &agent::Request| {
@@ -1232,6 +1293,9 @@ impl AgentSurface {
                 ),
             });
         }
+        for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
+            turn_col = turn_col.child(self.review_group(controller, group, p, now, cx));
+        }
         let ended = match &turn.state {
             agent::TurnState::Stopped if acts.is_none() => Some("Stopped."),
             agent::TurnState::Interrupted => Some("Interrupted."),
@@ -1246,12 +1310,13 @@ impl AgentSurface {
                 .turns()
                 .last()
                 .is_some_and(|last| last.turn == turn.turn);
-            let again = offers_send_again(
-                turn,
-                newest,
-                can_offer_send_again(self.reachable, controller),
-                &controller.draft,
-            );
+            let again = assignment.is_none()
+                && offers_send_again(
+                    turn,
+                    newest,
+                    can_offer_send_again(self.reachable, controller),
+                    &controller.draft,
+                );
             let action = again.then(|| {
                 let message = turn.message.clone();
                 let id = format!("send-again:{}", turn.turn);

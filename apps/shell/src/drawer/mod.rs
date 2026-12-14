@@ -318,7 +318,7 @@ impl AgentSurface {
         let input = cx.new(|cx| {
             let mut composer = Composer::new(initial_placeholder, 16384, cx);
             composer.palette = palette;
-            composer.paste_accepts_attachments = true;
+            composer.is_thread_input = true;
             composer
         });
         let quotes = selection::QuoteSelection::new(palette, cx);
@@ -528,6 +528,14 @@ impl AgentSurface {
     fn answering_thread(&self, thread: &str, cx: &App) -> bool {
         let state = self.model.read(cx).agent.state();
         state.connected() && !state.list_view() && state.thread() == Some(thread)
+    }
+
+    fn cancel_question_auto_advance(&mut self) {
+        self.question_advance_task = None;
+    }
+
+    fn focus_composer(&self, window: &mut Window, cx: &mut Context<Self>) {
+        window.focus(&self.input.focus_handle(cx), cx);
     }
 
     pub(crate) fn schedule_question_auto_advance(
@@ -1456,12 +1464,25 @@ impl AgentSurface {
         self.apply_effects(effects, window, cx);
     }
 
+    fn text_only_notice(&mut self, target_key: String, cx: &mut Context<Self>) {
+        self.apply_intake_outcome(
+            target_key,
+            crate::composer_attachments::IntakeOutcome {
+                notice: Some("Only text can be pasted into this thread.".into()),
+                ..Default::default()
+            },
+            None,
+            cx,
+        );
+    }
+
     pub(crate) fn handle_composer_paste(&mut self, cx: &mut Context<Self>) {
         use crate::composer_attachments::{
             ClipboardOfferKind, MAX_CLIPBOARD_IMAGE_BYTES, MAX_CLIPBOARD_TEXT_BYTES, intake_clipboard_image,
             intake_paths_with_inspector, parse_uri_list_bytes, read_bounded, select_paste_mime,
         };
 
+        let text_only = !self.model.read(cx).agent.state().thread_options_available();
         let (target_key, intake_ctx) = self.model.read(cx).agent.attachment_intake_context();
         let launcher = self.model.read(cx).launcher_client.clone();
 
@@ -1470,6 +1491,10 @@ impl AgentSurface {
             let Some((mime, kind)) = select_paste_mime(&refs) else {
                 return;
             };
+            if text_only && !matches!(kind, ClipboardOfferKind::Text) {
+                self.text_only_notice(target_key, cx);
+                return;
+            }
             match kind {
                 ClipboardOfferKind::UriList => {
                     let Some((_, reader)) = cx.open_clipboard_mime(mime) else {
@@ -1569,6 +1594,10 @@ impl AgentSurface {
                 ClipboardEntry::Image(img) => Some(img.clone()),
                 _ => None,
             }) {
+                if text_only {
+                    self.text_only_notice(target_key, cx);
+                    return;
+                }
                 let fmt = match img_entry.format() {
                     gpui::ImageFormat::Png => Some(image::ImageFormat::Png),
                     gpui::ImageFormat::Jpeg => Some(image::ImageFormat::Jpeg),
@@ -1612,7 +1641,7 @@ impl AgentSurface {
     }
 
     fn open_file_picker(&mut self, reference: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.quotes.file_picker_open {
+        if self.quotes.file_picker_open || !reference && !self.model.read(cx).agent.state().thread_options_available() {
             return;
         }
         self.quotes.file_picker_open = true;

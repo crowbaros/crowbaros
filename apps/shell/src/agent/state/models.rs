@@ -279,13 +279,17 @@ impl AgentState {
         }
     }
 
+    pub(crate) fn thread_options_available(&self) -> bool {
+        !self.loading && !self.thread_instance.awaiting_history && self.thread_instance.parent.is_none()
+    }
+
     /// The thread's mode, Model, and effort cannot change now.
     pub(crate) fn mode_locked(&self) -> bool {
         let turn_works = match self.turns.last() {
             Some(turn) => matches!(turn.state, TurnState::Working),
             None => self.thread_mark == Mark::Working,
         };
-        !self.connected || self.no_harness || self.sending || self.loading || turn_works
+        !self.connected || self.no_harness || self.sending || turn_works || !self.thread_options_available()
     }
 
     /// A list needs what the harness offers: ask Lever for its Models and modes.

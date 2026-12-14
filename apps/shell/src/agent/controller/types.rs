@@ -622,6 +622,10 @@ pub(crate) enum AgentIntent {
     SelectProvider(String),
     Dismiss,
     StopTurn,
+    StopParent {
+        child: String,
+        parent: String,
+    },
     /// Person clicked the stop control on the Agent mark (bar or fullscreen overlay).
     StopAllFromMark,
     /// Fulcrum reported the global stop key binding (`Super+Escape`), which already

@@ -172,11 +172,7 @@ impl Render for AgentSurface {
             layout == Layout::Split
         };
         let room = viewport_width - if split { style::SIDEBAR_WIDTH } else { 0. };
-        let parent_width = if parent.is_some() {
-            (room * 0.45).clamp(drawer_place::MIN_WIDTH, style::COLUMN_MAX)
-        } else {
-            0.
-        };
+        let parent_width = if parent.is_some() { (room * 0.5).floor() } else { 0. };
         let main_width = room - parent_width;
         let layout = if parent.is_some() { Layout::Single } else { layout };
         let column = main_width.min(style::COLUMN_MAX);
@@ -195,12 +191,16 @@ impl Render for AgentSurface {
         }
         // The act's row less its gutters, its rule, its kind, and its state.
         self.act_chars = ((column - 2. * style::GUTTER - 14. - 60. - 16. - 56.) / 7.25).max(12.) as usize;
+        let inline_question = in_thread
+            && state.task_parent().is_some()
+            && controller.pending_question.as_ref().is_some_and(|q| !q.collapsed)
+            && docked_ask_visible(self.picker_open, controller.share_menu.is_some());
         let mut body = div()
             .w(px(column))
             .mx_auto()
             .px(px(style::GUTTER))
             .pt(px(16.))
-            .pb(px(24.))
+            .pb(px(if inline_question { 14. } else { 24. }))
             .flex()
             .flex_col()
             .gap(px(match view {
@@ -384,33 +384,6 @@ impl Render for AgentSurface {
                 palette: p,
                 sel: &sel_ctx,
             };
-            if let Some(parent) = state.visible_parent() {
-                let title = state
-                    .threads()
-                    .iter()
-                    .find(|t| t.thread == parent.thread)
-                    .map(|t| t.title.as_str())
-                    .filter(|title| !title.is_empty())
-                    .unwrap_or(&parent.thread);
-                let label = div()
-                    .pl(px(12.))
-                    .py(px(8.))
-                    .text_size(px(style::SMALL))
-                    .text_ellipsis()
-                    .child(format!("From {title} · Turn {}", parent.turn));
-                body = body.child(
-                    self.task_link(
-                        reviews::ReviewLink::Parent(&parent.task),
-                        &parent.thread,
-                        state,
-                        label,
-                        p,
-                        cx,
-                    )
-                    .rounded(px(style::RADIUS_M))
-                    .aria_label(format!("Back to {title} · Turn {}", parent.turn)),
-                );
-            }
             if let Some(before) = state.earlier_before() {
                 body = body.child(self.button(
                     "earlier-turns",
@@ -633,7 +606,9 @@ impl Render for AgentSurface {
             .child(self.header(
                 &controller,
                 HeaderContext {
-                    layout,
+                    beside: parent.is_some(),
+                    width: main_width,
+                    layout: if split { Layout::Split } else { layout },
                     view,
                     mark: mark(),
                     palette: p,
@@ -641,13 +616,16 @@ impl Render for AgentSurface {
                 window,
                 cx,
             ))
+            .when(in_thread && state.task_parent().is_some(), |main| {
+                main.child(self.review_identity(state, column, p, cx))
+            })
             .when(in_thread, |main| {
-                main.children(self.waiting_reviews(state, state.thread(), p, cx))
+                main.children(self.waiting_reviews(state, state.thread(), main_width, p, cx))
             })
             .child({
                 let frame = self.frame.clone();
                 div()
-                    .flex_1()
+                    .when(!inline_question, gpui::Styled::flex_1)
                     .min_h_0()
                     .relative()
                     .flex()
@@ -655,7 +633,7 @@ impl Render for AgentSurface {
                     .child(
                         div()
                             .id("agent-thread")
-                            .flex_1()
+                            .when(!inline_question, gpui::Styled::flex_1)
                             .min_h_0()
                             .overflow_y_scroll()
                             .track_scroll(&self.scroll.active.handle)
@@ -736,7 +714,7 @@ impl Render for AgentSurface {
                                         .child(tracked(&self.frame, "newest".into(), false))
                                         .on_click(cx.listener(|this, _, w, cx| {
                                             this.scroll_to_bottom = true;
-                                            w.focus(&this.input.focus_handle(cx), cx);
+                                            this.focus_composer(w, cx);
                                             cx.notify();
                                         })),
                                 ),
@@ -765,8 +743,15 @@ impl Render for AgentSurface {
                             )))
                             .child(
                                 div()
+                                    .id("agent-thread-error")
                                     .flex_1()
                                     .min_w_0()
+                                    .max_h(px(if controller.pending_question.is_some() {
+                                        36.
+                                    } else {
+                                        90.
+                                    }))
+                                    .overflow_y_scroll()
                                     .text_size(px(style::SMALL))
                                     .line_height(px(18.))
                                     .text_color(rgb(p.text))
@@ -1070,7 +1055,7 @@ impl Render for AgentSurface {
                                 let q_id = pq.active_question.id.clone();
                                 let opt_label = opt.label.clone();
                                 if multi {
-                                    this.question_advance_task = None;
+                                    this.cancel_question_auto_advance();
                                 }
                                 this.dispatch_intent(
                                     AgentIntent::QuestionToggleOption {
@@ -1115,7 +1100,12 @@ impl Render for AgentSurface {
                 root.child(self.sidebar(&controller, mark(), p, window, cx))
             })
             .when_some(parent, |root, parent| {
-                root.child(self.beside(&controller, parent, &self.scroll.beside, p, now, cx))
+                let pane = beside::ParentPane {
+                    parent,
+                    reading: &self.scroll.beside,
+                    sidebar: split,
+                };
+                root.child(self.beside(&controller, pane, p, now, cx))
             })
             .child(main)
             .children(self.selection_pill(p, window, cx))

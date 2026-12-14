@@ -2,13 +2,15 @@
 use super::*;
 
 fn message(text: String, p: Palette) -> Div {
-    div()
-        .w_full()
-        .px(px(12.))
-        .py(px(8.))
-        .rounded(px(style::RADIUS_M))
-        .bg(rgb(style::block_fill(p)))
-        .child(text)
+    div().w_full().flex().justify_end().child(
+        div()
+            .max_w(relative(0.86))
+            .px(px(14.))
+            .py(px(9.))
+            .rounded(px(style::RADIUS_L))
+            .bg(rgb(markdown_view::bubble_fill(p)))
+            .child(text),
+    )
 }
 
 fn answer(text: &str, p: Palette) -> Div {
@@ -42,18 +44,30 @@ fn answer(text: &str, p: Palette) -> Div {
     body
 }
 
+pub(super) struct ParentPane<'a> {
+    pub(super) parent: &'a agent::AgentState,
+    pub(super) reading: &'a super::super::reading::Reading,
+    pub(super) sidebar: bool,
+}
+
 impl AgentSurface {
     pub(super) fn beside(
         &self,
         controller: &AgentRenderSnapshot,
-        parent: &agent::AgentState,
-        reading: &super::super::reading::Reading,
+        pane: ParentPane<'_>,
         p: Palette,
         now: i64,
         cx: &mut Context<Self>,
     ) -> Div {
+        let ParentPane {
+            parent,
+            reading,
+            sidebar,
+        } = pane;
+        let column = reading.width().min(px(style::COLUMN_MAX));
         let mut body = div()
-            .w_full()
+            .w(column)
+            .mx_auto()
             .px(px(style::GUTTER))
             .pt(px(16.))
             .pb(px(24.))
@@ -67,16 +81,20 @@ impl AgentSurface {
         }
         for turn in parent.turns() {
             let mut record = div().w_full().flex().flex_col().gap(px(12.));
-            let origin = if turn.from_task {
-                Some(crowbar_protocol::lever::task_result_heading(&turn.message).to_owned())
-            } else if turn.from_harness {
+            let origin = if turn.from_harness {
                 Some("The Agent went on after a subagent reported".into())
             } else if turn.from_wait {
                 Some(wait_came_line(&turn.message))
             } else {
                 None
             };
-            if let Some(origin) = origin {
+            if turn.from_task {
+                record = record
+                    .when(parent.turns().first().is_some_and(|t| t.turn != turn.turn), |d| {
+                        d.mt(px(-10.))
+                    })
+                    .child(super::turn::result_heading(&turn.message, p));
+            } else if let Some(origin) = origin {
                 record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(origin));
             } else if !turn.message.is_empty() {
                 record = record.child(message(turn.message.clone(), p));
@@ -103,14 +121,14 @@ impl AgentSurface {
             if let Some((label, tone)) = activity {
                 record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(tone)).child(label));
             }
-            for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
-                record = record.child(self.review_group(controller, group, p, now, cx));
-            }
             for part in turn.answer_parts() {
                 record = record.child(match part {
                     agent::AnswerPart::Text(text) => answer(text, p),
                     agent::AnswerPart::Steered(steer) => message(steer.text.clone(), p),
                 });
+            }
+            for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
+                record = record.child(self.review_group(controller, group, p, now, cx));
             }
             body = body.child(reading.track(turn.turn, record));
         }
@@ -120,12 +138,41 @@ impl AgentSurface {
             .unwrap_or("Parent thread")
             .to_owned();
         let target = parent.thread().unwrap_or_default().to_owned();
-        let open = target.clone();
-        let subtitle = controller.state.task_parent().map_or_else(
-            || "Parent thread".to_owned(),
-            |link| format!("Parent thread · Turn {}", link.turn),
-        );
+        let label = if controller.draft_threads.contains(&target) {
+            "Continue draft in parent"
+        } else if parent.waiting() {
+            "Answer in parent"
+        } else {
+            "Reply in parent"
+        };
+        let folder = parent
+            .cwd()
+            .filter(|path| !path.is_empty())
+            .map(|path| display_folder_path(path, controller.project.browse_home.as_deref()))
+            .filter(|path| path != "~");
         let enabled = controller.state.connected() && !controller.state.is_busy();
+        let stop = controller
+            .state
+            .thread()
+            .filter(|_| controller.state.can_stop_parent(parent))
+            .map(|child| {
+                self.stop_button(
+                    Some("Stop parent"),
+                    AgentIntent::StopParent {
+                        child: child.to_owned(),
+                        parent: target.clone(),
+                    },
+                    p,
+                    cx,
+                )
+            });
+        let reply = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
+            if enabled {
+                this.action(ThreadAction::Open(target.clone()), w, cx);
+                this.focus_composer(w, cx);
+            }
+        };
+        let click = reply.clone();
         div()
             .w(reading.width())
             .h_full()
@@ -133,51 +180,50 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .border_r_1()
-            .border_color(rgb(style::hairline(p)))
+            .border_color(rgb(style::mix(p.canvas, p.line, 0.28)))
             .child(
                 div()
-                    .id("review-parent-heading")
-                    .role(Role::Button)
-                    .aria_label(format!("Open {title} · {subtitle}"))
-                    .tab_index(0)
+                    .w_full()
                     .flex_none()
                     .h(px(AGENT_HEADER_HEIGHT))
-                    .px(px(style::GUTTER))
-                    .flex()
-                    .flex_col()
-                    .justify_center()
-                    .border_b_1()
-                    .border_color(rgb(style::hairline(p)))
-                    .when(enabled, |header| {
-                        header.cursor_pointer().hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                    })
-                    .focus(move |s| s.border_color(rgb(p.focus)))
-                    .child(
-                        div()
-                            .w_full()
-                            .text_ellipsis()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(style::META))
-                            .text_color(rgb(p.muted))
-                            .child(subtitle),
-                    )
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        if enabled {
-                            this.action(ThreadAction::Open(open.clone()), w, cx);
-                        }
+                    .pl(px(if sidebar {
+                        style::column_inset(reading.width().into())
+                    } else {
+                        8.
                     }))
-                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                        cx.stop_propagation();
-                        if enabled {
-                            this.action(ThreadAction::Open(target.clone()), w, cx);
-                        }
-                    })),
+                    .pr(px(style::GUTTER))
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .when(!sidebar, |bar| {
+                        bar.child(self.thread_back_button(ThreadAction::List, reading.width() >= px(400.), p, cx))
+                    })
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .child(
+                                div()
+                                    .text_ellipsis()
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .child(title.clone()),
+                            )
+                            .when_some(folder, |col, path| {
+                                col.child(
+                                    div()
+                                        .font_family("IBM Plex Mono")
+                                        .text_size(px(style::META))
+                                        .text_color(rgb(p.muted))
+                                        .text_ellipsis()
+                                        .child(path),
+                                )
+                            }),
+                    )
+                    .when(!sidebar, |bar| bar.child(self.new_thread_button(enabled, p, cx))),
             )
-            .children(self.waiting_reviews(&controller.state, parent.thread(), p, cx))
+            .children(self.waiting_reviews(&controller.state, parent.thread(), reading.width().into(), p, cx))
             .child(
                 div()
                     .id("review-parent")
@@ -186,6 +232,57 @@ impl AgentSurface {
                     .overflow_y_scroll()
                     .track_scroll(&reading.handle)
                     .child(body),
+            )
+            .child(
+                div()
+                    .w(column - px(style::GUTTER * 2.))
+                    .mx_auto()
+                    .mb(px(12.))
+                    .mt(px(4.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .rounded(px(style::RADIUS_L))
+                    .bg(rgb(super::turn::field_fill(p)))
+                    .border_1()
+                    .border_color(rgb(style::mix(p.canvas, p.line, 0.2)))
+                    .pr(px(7.))
+                    .child(
+                        div()
+                            .id("review-parent-reply")
+                            .flex_1()
+                            .min_w_0()
+                            .relative()
+                            .role(Role::Button)
+                            .aria_label(format!("{label} · {title}"))
+                            .aria_disabled(!enabled)
+                            .when(enabled, |b| b.tab_index(0))
+                            .h(px(40.))
+                            .rounded(px(style::RADIUS_L))
+                            .px(px(12.))
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .text_size(px(style::UI))
+                            .font_weight(FontWeight::MEDIUM)
+                            .border_1()
+                            .border_color(transparent_black())
+                            .focus(move |s| s.border_color(rgb(p.focus)))
+                            .when(enabled, |b| {
+                                b.cursor_pointer().hover(move |h| h.bg(rgb(style::hover_fill(p))))
+                            })
+                            .child(icon("reply", p.muted, 16.))
+                            .child(div().min_w_0().text_ellipsis().child(label))
+                            .child(self.control("review-back".into(), false))
+                            .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                            .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))
+                            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                                cx.stop_propagation();
+                                reply(this, w, cx);
+                            })),
+                    )
+                    .children(stop),
             )
     }
 }

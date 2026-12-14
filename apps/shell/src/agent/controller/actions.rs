@@ -395,7 +395,9 @@ impl AgentController {
                 }));
             }
             ThreadAction::Waits => self.unfolded.waits_folded = !self.unfolded.waits_folded,
-            ThreadAction::HeaderMenu => self.unfolded.header_menu = !was_header_menu,
+            ThreadAction::HeaderMenu => {
+                self.unfolded.header_menu = !was_header_menu && self.state.thread_options_available();
+            }
             ThreadAction::SignIn => {
                 if self.state.connected()
                     && !self.state.no_harness()

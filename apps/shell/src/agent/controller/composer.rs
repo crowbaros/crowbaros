@@ -212,6 +212,12 @@ impl Composer {
         } else if state.thread() != Some(key.as_str()) && !state.threads().iter().any(|t| t.thread == key) {
             return false;
         }
+        if (!images.is_empty() || !documents.is_empty())
+            && !key.starts_with(UNSENT_DRAFT_PREFIX)
+            && !state.accepts_attachments(&key)
+        {
+            return false;
+        }
         let quote_image_count: usize = self
             .quotes
             .get(&key)

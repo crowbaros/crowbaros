@@ -96,6 +96,7 @@ pub(crate) struct ThreadRow {
     pub(crate) model: String,
     /// How many subagents and waits the thread has.
     pub(crate) notes: Option<String>,
+    pub(crate) reviews: Vec<(Stand, String)>,
     pub(crate) harness: HarnessMark,
     /// A turn ended that the person has not looked at.
     pub(crate) unread: bool,
@@ -311,6 +312,7 @@ pub(crate) fn thread_row(
         stand,
         model,
         notes: (!notes.is_empty()).then(|| notes.join("  ·  ")),
+        reviews: Vec::new(),
         harness,
         unread,
         titling: thread.titling,
@@ -355,6 +357,7 @@ pub(crate) fn draft_row(
         stand: Stand::Draft,
         model,
         notes: None,
+        reviews: Vec::new(),
         harness,
         unread: false,
         titling: false,
@@ -411,18 +414,21 @@ impl ThreadRow {
         }
         let noun = if a.has_other_tasks { "task" } else { "review" };
         let mut notes = Vec::new();
-        for (count, label) in [(a.waiting, "waiting"), (a.working, "working"), (a.failed, "failed")] {
+        for (count, stand, label) in [
+            (a.waiting, Stand::Waiting, "waiting"),
+            (a.working, Stand::Working, "working"),
+            (a.failed, Stand::Failed, "failed"),
+        ] {
             if count > 0 {
                 let plural = if count == 1 { "" } else { "s" };
-                notes.push(format!("{count} {noun}{plural} {label}"));
+                notes.push((stand, format!("{count} {noun}{plural} {label}")));
             }
         }
         if a.drafts > 0 {
             let draft = if a.drafts == 1 { "draft" } else { "drafts" };
-            notes.push(format!("{} {noun} {draft}", a.drafts));
+            notes.push((Stand::Draft, format!("{} {noun} {draft}", a.drafts)));
         }
-        notes.extend(self.notes);
-        self.notes = (!notes.is_empty()).then(|| notes.join("  ·  "));
+        self.reviews = notes;
         self
     }
 
@@ -473,6 +479,7 @@ impl ThreadRow {
         if self.titling {
             parts.push("a title is being written".into());
         }
+        parts.extend(self.reviews.iter().map(|(_, text)| text.clone()));
         if let Some(notes) = &self.notes {
             parts.push(notes.replace("  ·  ", ", "));
         }
@@ -694,6 +701,7 @@ mod tests {
         let activity = review_activity(&entries, &drafts);
         let view = row(&parent).with_reviews(activity.get("t-1"), parent.updated, NOW);
         assert_eq!(view.stand, Stand::Waiting);
+        assert_eq!(view.reviews.len(), 4);
         for label in [
             "1 review waiting",
             "1 review working",

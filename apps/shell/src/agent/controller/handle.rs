@@ -244,6 +244,10 @@ impl AgentController {
             notify_drawer = true;
         }
 
+        if !self.state.thread_options_available() {
+            self.unfolded.header_menu = false;
+            self.shares.close_share_menu();
+        }
         self.sync_pending_question(&mut effects);
         self.in_hand
             .mark_thread_in_front_seen(&self.state, self.drawer_up, &mut effects);
@@ -460,6 +464,18 @@ impl AgentController {
             AgentIntent::StopTurn => {
                 self.stop_turn(&mut effects);
             }
+            AgentIntent::StopParent { child, parent } => {
+                if self.state.thread() == Some(child.as_str())
+                    && let Some(record) = self.in_hand.review.parent(&self.state)
+                    && record.thread() == Some(parent.as_str())
+                    && self.state.can_stop_parent(&record)
+                {
+                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::Stop {
+                        thread: parent,
+                        turn: None,
+                    }));
+                }
+            }
             // Re-send stop even on `StopAllFromCompositor` so it queues behind any in-flight share-worker resume.
             AgentIntent::StopAllFromMark | AgentIntent::StopAllFromCompositor => {
                 self.stop_all_hands(&mut effects);
@@ -545,7 +561,9 @@ impl AgentController {
                 effects.push(AgentEffect::Root(RootOp::YoloModeOff));
             }
             AgentIntent::SwitchRootAllowance(on) => {
-                if let Some(thread) = self.state.thread().map(str::to_string) {
+                if (!on || self.state.connected() && self.state.thread_options_available())
+                    && let Some(thread) = self.state.thread().map(str::to_string)
+                {
                     if on {
                         self.tell_thread_titles(Some(&thread), &mut effects);
                     }
@@ -638,6 +656,9 @@ impl AgentController {
                 effects.push(AgentEffect::NotifyDrawer);
             }
             AgentIntent::AddGlobalQuote(input) => {
+                if !input.images.is_empty() && !self.accepts_image_quote(&input.target) {
+                    return effects;
+                }
                 let super::types::GlobalQuoteInput {
                     target,
                     preview,

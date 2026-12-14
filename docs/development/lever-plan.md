@@ -10,7 +10,8 @@ a change, try each one on the desktop and keep the parts they like.
 The [scripted council](lever-council-2026-12-13.md) and
 [live three-provider council](lever-council-isolation-2026-12-14.md#two-live-councils) both
 returned a complete group and a group with one reviewer stopped.
-A walkthrough on a running desktop remains open.
+The [desktop walkthrough](lever-drawer-2026-12-14.md) followed three
+scripted reviewers through a disconnect, a question and a partial return.
 
 [Eight goals](#eight-goals) · [Merged work](#merged-work) ·
 [65 decisions](#design-decisions) · [Next deliveries](lever-issues.md) ·
@@ -61,9 +62,8 @@ can pass one check without passing the other. The person can also
 
 1. [Reuse an idle child][L08], [promote a branch][L09] or
    [move the parent][L10] while the child works.
-2. [Check the drawer][L11] when a graphical run is requested. The
-   [live trials][L06] reopened drawer connections through the surface
-   socket. They did not draw windows.
+2. [Trace a finding][L12] to the assigned turn and what the reviewer
+   could see. Keep the original answer when asking for a fresh check.
 
 ## Eight goals
 
@@ -76,7 +76,7 @@ goal is complete.
 | Goal | Progress | Decisions |
 | --- | --- | --- |
 | [1. Threads working together](lever-issues.md#1-threads-working-together) | A parent can give a fresh child a review or research question and get its answer. Reuse, promotion and moving the parent remain. | Q1–13, Q21–22, Q28 |
-| [2. Seeing the work](lever-issues.md#2-seeing-the-work) | The drawer groups reviews and opens a child beside its parent. A desktop walkthrough and links from findings to evidence remain. | Q4–5, Q18–19, Q38–44 |
+| [2. Seeing the work](lever-issues.md#2-seeing-the-work) | The [desktop walkthrough](lever-drawer-2026-12-14.md) covers following and answering a review beside its parent. Links from findings to evidence remain. | Q4–5, Q18–19, Q38–44 |
 | [3. Coordinating work](lever-issues.md#3-coordinating-work) | Parallel reviews return together. Group controls, deliberate recovery, dependencies, messaging and nesting remain. | Q9, Q13, Q16, Q22–29, Q47–51 |
 | [4. Teams and roles](lever-issues.md#4-teams-and-roles) | The council skill works with explicit choices. Saved roles, teams and project members remain. | Q29–36 |
 | [5. Managing activity](lever-issues.md#5-managing-activity) | The mark and Stop cover the machine. Direct navigation, Activity, budgets and Pause remain. | Q37, Q41, Q45–46, Q52 |
@@ -145,7 +145,7 @@ Keep these numbers stable when updating status.
 | **Q2** | A task can be research, writing, troubleshooting or desktop work. It needs no project or Git repository. | **Partial** · Reviews and read-only research work in a plain folder. Writing and desktop assignments remain. [B6] [L07] [L28] [L31] |
 | **Q3** | Let the person choose **Only when I ask**, **Ask before delegating** or **Whenever useful**. Default to **Whenever useful**. | **In use** · [Lever Settings](../../apps/lever-settings/README.md#pages-and-live-sync) controls the preference. Harness checks still apply. The bridge asks the person when a stricter preference requires it. [B2] [C2] |
 | **Q4** | Keep attached work under its parent. Let the person make a child independent without losing its history. | **Partial** · Search can find a child. Promotion still needs to transfer control of the branch. [C4] [L09] |
-| **Q5** | Show purpose, elapsed time, progress and requests on the turn that asked. Choose **Waiting for you** above the parent conversation to open the child that asked. | **In use** · The child has its own composer and Stop. Open it to inspect, answer or steer. A graphical walkthrough remains open. [C4] [C5] [L11] |
+| **Q5** | Show purpose, elapsed time, progress and requests on the turn that asked. Choose **Waiting for you** above the parent conversation to open the child that asked. | **In use** · The child has its own composer and Stop. Open it to inspect, answer or steer. The [desktop walkthrough](lever-drawer-2026-12-14.md) exercises the shortcut from both layouts. [C4] [C5] [L11] |
 | **Q6** | Let a capable harness use its native workers for concurrent edits within its permissions. Allow separate Lever children to edit only when their assignments permit it. | **Partial** · The drawer can show [Swarm workers](antigravity-worker-rows-2026-12-12.md). Lever’s own review children stay read-only. [B6] [L31] |
 
 ### Q7 to Q13. Who can take a task
@@ -205,7 +205,7 @@ Keep these numbers stable when updating status.
 | --- | --- | --- |
 | **Q38** | Lead with the purpose and a harness icon. Let a person inspect Model, effort and permissions in the details. | **In use** · Expanding a review group reveals the harness icon, Model, effort and the child’s access label when available. A finding still needs links to its evidence. [C4] [L11] [L12] |
 | **Q39** | Show progress as work happens. Fold completed work unless the person expanded it or something still needs attention. | **In use** · Questions, failures and interrupted work stay visible. A stopped group can be folded by hand. [C4] |
-| **Q40** | Use Back when narrow, parent and child side by side when wide, and add the thread list when space permits. Keep focus, drafts and reading position. | **In use** · The shell remembers reading position and composer focus for the last 16 threads. Tests cover navigation and reconnect without drawing a real desktop. [C5] [L11] |
+| **Q40** | Use Back when narrow, parent and child side by side when wide, and add the thread list when space permits. Keep focus, drafts and reading position. | **In use** · The shell remembers reading position and composer focus for the last 16 threads. The [desktop walkthrough](lever-drawer-2026-12-14.md) covers navigation, drafts, earlier turns and reconnect. [C5] [L11] |
 | **Q41** | Use the mark to communicate progress without opening the drawer. Offer a brief summary on hover or by keyboard and go straight to the chosen request. | **Partial** · The mark and parent row show activity. Direct navigation from a summary still needs work. [C4] [L23] |
 | **Q42** | Keep one answer in the parent. Identify agreement, dissent, missing evidence, decisions and next steps. Keep each source accessible. | **In use** · The skill asks for citations to the assigned turns. The [live council](lever-council-isolation-2026-12-14.md#two-live-councils) cited three turns and identified a stopped reviewer in a second trial. [C1] [C6] [L06] |
 | **Q43** | Offer meaningful drawer operations through ordinary language, with the same permissions and protected asks. | **Partial** · The bridge supports review operations. Apply the same rule to each new control, including teams, group Stop and workspace visits. [C2] [L13] [L20] [L29] |
@@ -245,7 +245,7 @@ Keep these numbers stable when updating status.
 | **Q62** | Review ownership, storage, events, permissions, harnesses, lifecycle and testability before deciding what to replace. | **Rule** · The [source review](../research/lever-delegation.md) records the alternatives and failure cases. [A1] [A2] [A3] [A4] |
 | **Q63** | Keep the vision, architecture, glossary, delivery dependencies and proofs in Git. Define the acceptance case before filing each implementation issue. | **Rule** · A reader can start at an issue, find its prerequisites and tell what evidence would close it. [#1047](https://github.com/crowbaros/crowbaros/issues/1047) |
 | **Q64** | Deliver one coherent outcome per pull request. Keep CrowbarOS, ordinary threads and native helpers usable at each step. | **Rule** · Follow the [repository checks](../../AGENTS.md#checks) and update the relevant contract with the change. [#1047](https://github.com/crowbaros/crowbaros/issues/1047) |
-| **Q65** | Constrain the first implementation to one local assignment and an independent council. Keep the rest of the design available for subsequent work. | **Rule** · All 16 initial pieces are merged. Three live providers returned one report. The graphical walkthrough remains open. [C6] [L06] [L11] |
+| **Q65** | Constrain the first implementation to one local assignment and an independent council. Keep the rest of the design available for subsequent work. | **Rule** · All 16 initial pieces are merged. Three live providers returned one report. The [graphical walkthrough](lever-drawer-2026-12-14.md) used scripted reviewers. [C6] [L06] [L11] |
 
 [A1]: #foundation
 [A2]: #foundation

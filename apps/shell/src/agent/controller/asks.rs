@@ -202,11 +202,14 @@ impl Asks {
             return if q.active_question.options.is_empty() {
                 "Type your answer".to_string()
             } else {
-                "Type your own answer, or leave this blank to use the selected option".to_string()
+                "Type your own answer".to_string()
             };
         }
         if let Some(unusable) = state.instance_unusable() {
             return unusable.placeholder(state.has_other_enabled_instance());
+        }
+        if state.task_parent().is_some_and(|task| task.kind.is_review()) && !has_quotes {
+            return "Message this reviewer".to_owned();
         }
         if has_quotes {
             QUOTES_COMPOSER_PLACEHOLDER.to_string()

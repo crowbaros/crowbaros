@@ -81,6 +81,11 @@ impl Popover for GlobalQuotePopover {
 
 impl GlobalQuotePopover {
     fn confirm(&mut self, open_drawer: bool, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.images.is_empty() && !self.model.read(cx).agent.accepts_image_quote(&self.target) {
+            self.target_menu_open = true;
+            cx.notify();
+            return;
+        }
         let comment = self.comment_input.read(cx).text().trim().to_string();
         let staged_images: Vec<StagedImage> = self.images.iter().map(|i| i.staged.clone()).collect();
         if self.text.trim().is_empty() && staged_images.is_empty() {
@@ -156,12 +161,17 @@ impl Render for GlobalQuotePopover {
         self.comment_input.update(cx, |input, _| input.palette = ui_palette);
         let viewport = window.viewport_size();
         let source_label = self.source.card_label();
-        let options = self.model.read(cx).agent.quote_target_options();
+        let agent = &self.model.read(cx).agent;
+        let mut options = agent.quote_target_options();
         let target_label = self.target_label.clone();
         let preview = compact_preview(&self.text, 220);
         let has_preview = !preview.is_empty();
         let has_images = !self.images.is_empty();
-        let can_confirm = !self.text.trim().is_empty() || has_images;
+        if has_images {
+            options.retain(|(target, _)| agent.accepts_image_quote(target));
+        }
+        let text_only = has_images && !agent.accepts_image_quote(&self.target);
+        let can_confirm = !text_only && (!self.text.trim().is_empty() || has_images);
         let menu_open = self.target_menu_open;
         let max_card_h = (f32::from(viewport.height) - VIEWPORT_PAD * 2.).max(160.);
         let est_height = (POPOVER_EST_HEIGHT
@@ -374,12 +384,11 @@ impl Render for GlobalQuotePopover {
                     .items_center()
                     .justify_between()
                     .gap(px(8.))
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(p.muted))
-                            .child("Enter to stage · Ctrl+Enter to open"),
-                    )
+                    .child(div().text_size(px(10.5)).text_color(rgb(p.muted)).child(if text_only {
+                        "Choose another thread for images"
+                    } else {
+                        "Enter to stage · Ctrl+Enter to open"
+                    }))
                     .child(
                         div()
                             .flex()
@@ -403,6 +412,8 @@ impl Render for GlobalQuotePopover {
                             .child(
                                 div()
                                     .id("global-quote-confirm")
+                                    .role(Role::Button)
+                                    .aria_disabled(!can_confirm)
                                     .h(px(26.))
                                     .px(px(11.))
                                     .rounded(px(6.))

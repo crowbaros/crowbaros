@@ -92,12 +92,13 @@ impl Own {
     }
 
     fn named(name: &str) -> Option<Own> {
-        Own::ALL.into_iter().find(|own| own.name() == name)
+        Own::ALL.into_iter().find(|own| own.name().eq_ignore_ascii_case(name))
     }
 
     /// Whether the list offers the command at all, as the thread now is.
     fn offered(self, state: &AgentState) -> bool {
         match self {
+            Own::Model | Own::Effort | Own::Mode | Own::Project if !state.thread_options_available() => false,
             Own::FreeModels => state.active_free_models_instance().is_some(),
             Own::SignIn => state.sign_in_instance().is_some(),
             Own::Stop => state.can_stop(),
@@ -119,6 +120,12 @@ impl Own {
             Own::SignIn if state.sign_in_instance().is_none() => Some("Check the harness in Lever Settings.".into()),
             Own::FreeModels if state.active_free_models_instance().is_none() => {
                 Some("Free hosted Models are unavailable for this harness.".into())
+            }
+            Own::Model | Own::Effort | Own::Mode | Own::Project if state.task_parent().is_some() => {
+                Some("The assignment sets this thread’s Model, effort, access and project.".into())
+            }
+            Own::Model | Own::Effort | Own::Mode | Own::Project if !state.thread_options_available() => {
+                Some("Open the thread’s history before changing its settings.".into())
             }
             Own::Model | Own::Effort | Own::Mode if state.mode_locked() => Some(WORKING.into()),
             Own::Effort => {
@@ -407,7 +414,10 @@ fn skills(prefix: &str, query: &str, state: &AgentState) -> Option<Menu> {
 
 fn commands(query: &str, state: &AgentState) -> Menu {
     let mut items: Vec<(Item, String)> = Vec::new();
-    for own in Own::ALL.into_iter().filter(|own| own.offered(state)) {
+    for own in Own::ALL
+        .into_iter()
+        .filter(|own| own.offered(state) || own.name().eq_ignore_ascii_case(query))
+    {
         let refusal = own.refusal(state);
         let take = match &refusal {
             Some(why) => Take::Refuse(why.clone()),
@@ -1204,6 +1214,27 @@ mod tests {
     }
 
     #[test]
+    fn an_idle_review_explains_its_fixed_assignment_without_offering_stop() {
+        let mut state = ready();
+        state.apply(
+            crate::agent::wire::parse_agent_event(&serde_json::json!({
+                "reply":"resumed","thread":"child","turns":[{"turn":1,"message":"Check","state":"done"}],
+                "parent":{"thread":"parent","turn":1,"group":"check","task":"test"}
+            }))
+            .unwrap(),
+            true,
+        );
+        assert!(!state.can_stop());
+        for name in ["/model", "/effort", "/mode", "/project"] {
+            assert!(
+                matches!(resolve(name, &state), Resolve::Refuse(why) if why.contains("assignment") && !why.contains("/stop")),
+                "{name}"
+            );
+            assert!(!labels(&menu("/", &state, None).unwrap()).contains(&name));
+        }
+    }
+
+    #[test]
     fn a_thread_offers_what_it_can_take_and_says_why_it_cannot() {
         let mut state = ready();
         state.set_thread_for_test(Some("t-1".into()));
@@ -1392,10 +1423,9 @@ mod tests {
         state.set_thread_for_test(Some("t-1".into()));
         state.set_mode_for_test(Some("ask-first".into()));
         assert_eq!(resolve("hello there", &state), Resolve::Send);
-        assert_eq!(
-            resolve("/mode plan", &state),
-            Resolve::Run(Run::PickMode("plan".into()))
-        );
+        for command in ["/mode plan", "/MoDe plan"] {
+            assert_eq!(resolve(command, &state), Resolve::Run(Run::PickMode("plan".into())));
+        }
         assert_eq!(
             resolve("/mode Full Access", &state),
             Resolve::Run(Run::PickMode("full-access".into()))

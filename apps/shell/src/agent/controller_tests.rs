@@ -5147,9 +5147,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
         },
     });
     assert!(effects.contains(&AgentEffect::SetComposerText(String::new())));
-    assert!(effects.contains(&AgentEffect::SetComposerPlaceholder(
-        "Type your own answer, or leave this blank to use the selected option".into()
-    )));
+    assert!(effects.contains(&AgentEffect::SetComposerPlaceholder("Type your own answer".into())));
     assert_eq!(ctrl.current_draft(), "");
     assert_eq!(ctrl.draft_for("t-qa"), Some("finish refactor later"));
     let snap = ctrl.render_snapshot();
@@ -8245,6 +8243,192 @@ fn waiting_review(thread: &str) -> AgentEvent {
 }
 
 #[test]
+fn a_review_never_accepts_an_attachment_or_grants_access_while_its_history_opens() {
+    use super::controller::{ClipboardShareMode, StagedImage, VisualShareTarget};
+    use super::state::{ModePick, SettingPick};
+
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    for stage in ["opening", "unknown", "assigned"] {
+        if stage == "unknown" {
+            ctrl.handle_event(AgentEvent::Disconnected);
+            ctrl.handle_event(AgentEvent::Connected {
+                status: status(true, true),
+                resumed: None,
+                preserved_thread: Some("child".into()),
+                resume_error: Some("History timed out".into()),
+            });
+        } else if stage == "assigned" {
+            let AgentEvent::Resumed(mut child) = waiting_review("child") else {
+                unreachable!()
+            };
+            child.working = false;
+            child.turns.clear();
+            ctrl.handle_event(AgentEvent::Recovered(child));
+            assert!(ctrl.state().task_parent().is_some());
+        }
+        let mut state = ctrl.state().clone();
+        assert!(!state.can_share(), "{stage}");
+        assert!(state.mode_locked(), "{stage}");
+        assert_eq!(state.pick_model("other"), SettingPick::Refused);
+        assert_eq!(state.pick_effort("low"), SettingPick::Refused);
+        assert_eq!(state.pick_mode("full-access"), ModePick::Refused);
+        for action in [
+            ThreadAction::HeaderMenu,
+            ThreadAction::ToggleShareMenu,
+            ThreadAction::ToggleUseShareMenu,
+            ThreadAction::ToggleVisualShareMenu,
+            ThreadAction::PickClipboardShare(ClipboardShareMode::Allowance),
+            ThreadAction::PickUseShare {
+                target: VisualShareTarget::Display("Virtual-1".into()),
+                scope: ShareScope::Allowance,
+            },
+            ThreadAction::PickVisualShare {
+                target: VisualShareTarget::Display("Virtual-1".into()),
+                scope: ShareScope::Allowance,
+            },
+        ] {
+            let effects = act(&mut ctrl, action);
+            assert!(
+                !effects
+                    .iter()
+                    .any(|effect| matches!(effect, AgentEffect::GrantShare(_))),
+                "{stage}"
+            );
+            let snapshot = ctrl.render_snapshot();
+            assert!(!snapshot.header_menu && snapshot.share_menu.is_none(), "{stage}");
+        }
+        assert!(
+            ctrl.handle_intent(AgentIntent::SwitchRootAllowance(true)).is_empty(),
+            "{stage}"
+        );
+        ctrl.handle_intent(AgentIntent::StageAttachments {
+            target_key: "child".into(),
+            images: vec![StagedImage {
+                id: 0,
+                mime_type: "image/png".into(),
+                width: 1,
+                height: 1,
+                label: None,
+                data_base64: "iVBORw0KGgo=".into(),
+                source_path: None,
+            }],
+            documents: vec![],
+            notice: None,
+        });
+        assert!(ctrl.render_snapshot().staged_images.is_empty(), "{stage}");
+    }
+}
+
+#[test]
+fn typing_an_exact_locked_review_command_never_selects_a_different_command() {
+    for command in [
+        "/mode",
+        "/model",
+        "/effort",
+        "/project",
+        "/MODE",
+        "/MoDe plan",
+        "/MODEL",
+        "/EfFoRt low",
+        "/ProJECT",
+    ] {
+        let mut ctrl = connected_controller();
+        ctrl.handle_intent(AgentIntent::DrawerOpened);
+        act(&mut ctrl, ThreadAction::Open("child".into()));
+        let AgentEvent::Resumed(mut child) = waiting_review("child") else {
+            unreachable!()
+        };
+        child.turns.clear();
+        child.working = false;
+        ctrl.handle_event(AgentEvent::Resumed(child));
+        ctrl.handle_intent(AgentIntent::DraftChanged(command.into()));
+        ctrl.handle_intent(AgentIntent::Enter);
+        assert!(
+            ctrl.state()
+                .error()
+                .is_some_and(|message| message.contains("assignment")),
+            "{command}: {:?}",
+            ctrl.current_draft()
+        );
+        assert_eq!(ctrl.current_draft(), command);
+    }
+}
+
+#[test]
+fn global_quote_keeps_an_image_out_of_an_assigned_review_and_allows_text() {
+    use super::controller::{GlobalQuoteInput, QuoteTarget, StagedImage};
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    let quote = |image| {
+        AgentIntent::AddGlobalQuote(Box::new(GlobalQuoteInput {
+            target: QuoteTarget::Thread("child".into()),
+            preview: "Excerpt".into(),
+            markdown: "Excerpt".into(),
+            comment: String::new(),
+            is_code: false,
+            code_language: None,
+            source: None,
+            images: if image {
+                vec![StagedImage {
+                    id: 0,
+                    mime_type: "image/png".into(),
+                    width: 5,
+                    height: 5,
+                    label: None,
+                    data_base64: "iVBORw0KGgo=".into(),
+                    source_path: None,
+                }]
+            } else {
+                vec![]
+            },
+        }))
+    };
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_intent(quote(true));
+    assert_eq!(ctrl.total_staged_quotes(), 0);
+    ctrl.handle_event(waiting_review("child"));
+    ctrl.handle_intent(quote(true));
+    assert_eq!(ctrl.total_staged_quotes(), 0);
+    ctrl.handle_intent(quote(false));
+    assert_eq!(ctrl.staged_quotes_for_key("child"), 1);
+    ctrl.handle_event(super::wire::parse_agent_event(&serde_json::json!({
+        "event":"threads","threads":[{"thread":"child","parent":{"thread":"parent","turn":1,"group":"check","task":"child"}}]
+    })).unwrap());
+    act(&mut ctrl, ThreadAction::New);
+    assert!(ctrl.state().thread().is_none());
+    ctrl.handle_intent(quote(true));
+    assert_eq!(ctrl.total_staged_quotes(), 1);
+    assert_eq!(ctrl.staged_quotes_for_key("child"), 1);
+}
+
+#[test]
+fn review_harness_icons_are_loaded_once_when_shown_and_again_after_reconnect() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+    let request = AgentEffect::SendLeverCommand(AgentCommand::FetchInstances);
+    assert!(ctrl.handle_event(waiting_review("child")).contains(&request));
+    assert!(
+        !ctrl
+            .handle_intent(AgentIntent::DraftChanged("Look".into()))
+            .contains(&request)
+    );
+    ctrl.handle_event(AgentEvent::Disconnected);
+    let AgentEvent::Resumed(record) = waiting_review("child") else {
+        unreachable!()
+    };
+    let effects = ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: Some(Box::new(record)),
+        preserved_thread: None,
+        resume_error: None,
+    });
+    assert!(effects.contains(&request));
+}
+
+#[test]
 fn reconnect_keeps_the_partial_review_answer_separate_from_the_thread_draft() {
     for draft in [Some("Next question for the reviewer"), None] {
         let mut ctrl = connected_controller();
@@ -8357,6 +8541,43 @@ fn review_parent_reply(child: &str, parent: &str) -> AgentEvent {
         "position":0,"started":1,"child":{"thread":child,"turn":1}}]}]}
     }))
     .unwrap()
+}
+
+#[test]
+fn stop_beside_a_review_only_targets_its_displayed_parent_and_keeps_the_answer() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+    ctrl.handle_event(waiting_review("child"));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Unfinished answer".into()));
+    let stop = |ctrl: &mut AgentController, child: &str, parent: &str| {
+        let effects = ctrl.handle_intent(AgentIntent::StopParent {
+            child: child.into(),
+            parent: parent.into(),
+        });
+        effects
+            .into_iter()
+            .filter_map(|effect| match effect {
+                AgentEffect::SendLeverCommand(cmd) => Some(cmd),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    assert!(stop(&mut ctrl, "child", "parent").is_empty());
+    ctrl.handle_event(review_parent_reply("child", "parent"));
+    assert!(stop(&mut ctrl, "child", "other").is_empty());
+    assert!(stop(&mut ctrl, "other", "parent").is_empty());
+    assert_eq!(
+        stop(&mut ctrl, "child", "parent"),
+        vec![AgentCommand::Stop {
+            thread: "parent".into(),
+            turn: None
+        }]
+    );
+    assert_eq!(ctrl.state().thread(), Some("child"));
+    assert_eq!(ctrl.pending_question().unwrap().custom_answer, "Unfinished answer");
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert!(stop(&mut ctrl, "child", "parent").is_empty());
 }
 
 #[test]
