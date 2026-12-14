@@ -1,0 +1,29 @@
+description = "Cursor, an AI code editor"
+format = "deb"
+updates_itself = false
+version = ["cursor", "--version"]
+
+[origin]
+apt = "https://downloads.cursor.com/aptrepo"
+suite = "stable"
+component = "main"
+package = "cursor"
+
+[assets]
+x86_64 = "amd64"
+aarch64 = "arm64"
+
+[checksum]
+source = "apt"
+
+[links]
+cursor = "usr/share/cursor/bin/cursor"
+
+[desktop]
+entry = "cursor.desktop"
+
+[remove]
+keeps = [".config/Cursor", ".cursor"]
+
+[signature]
+pgp = "dists/stable/InRelease"

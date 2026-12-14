@@ -13,7 +13,7 @@ use std::path::{Path, PathBuf};
 use crowbar_actions::apps::HICOLOR_PNG_SIZES;
 use flate2::read::MultiGzDecoder;
 
-use super::appimage::{Icon, MAX_ICON_BYTES, MAX_ICONS, is_kind, png_at_its_size};
+use super::appimage::{Icon, MAX_ICON_BYTES, MAX_ICONS, is_kind, png_at_its_size, png_square_edge};
 use super::tarball::{UNPACKED_LIMIT, unpack_tar};
 use crate::desktop_entry;
 
@@ -277,11 +277,8 @@ pub(crate) fn entry(app: &Path, named: Option<&str>) -> Result<(String, String),
 /// `pattern` names, where `{size}` stands for the edge.
 pub(crate) fn icons(app: &Path, icon: Option<&str>, pattern: Option<&str>) -> Vec<Icon> {
     let mut icons = Vec::new();
-    if let Some(icon) = icon
-        && !icon.is_empty()
-        && !icon.contains('/')
-        && !icon.starts_with('.')
-    {
+    let name = icon.filter(|s| !s.is_empty() && !s.contains('/') && !s.starts_with('.'));
+    if let Some(icon) = name {
         for edge in HICOLOR_PNG_SIZES {
             let path = PathBuf::from(format!("{HICOLOR}/{edge}x{edge}/apps/{icon}.png"));
             if let Some(bytes) = read_inside(app, &path, MAX_ICON_BYTES).filter(|b| is_kind(b, "png")) {
@@ -306,6 +303,17 @@ pub(crate) fn icons(app: &Path, icon: Option<&str>, pattern: Option<&str>) -> Ve
                 icons.push(png_at_its_size(Some(*edge), bytes));
             }
         }
+    }
+    if icons.is_empty()
+        && let Some(icon) = name
+        && let Some(bytes) = read_inside(
+            app,
+            &PathBuf::from(format!("usr/share/pixmaps/{icon}.png")),
+            MAX_ICON_BYTES,
+        )
+        && let Some(edge) = png_square_edge(&bytes)
+    {
+        icons.push(png_at_its_size(Some(edge), bytes));
     }
     icons.truncate(MAX_ICONS);
     icons
