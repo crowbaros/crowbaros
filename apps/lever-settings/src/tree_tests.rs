@@ -24,10 +24,12 @@ fn setup_actions_are_available_at_the_minimum_size(cx: &mut TestAppContext) {
         let (_view, window) = open(scene, cx);
         let tree = assert_window_tree(window);
         let scale = f64::from(window.update(|window, _| window.scale_factor()));
+        let height = tree.find(Role::Button, action).unwrap().bounds.unwrap().height();
         for name in ["Cancel", action] {
             let button = tree.find(Role::Button, name).unwrap();
             assert!(!button.hidden && !button.disabled, "{scene} {name}");
             let b = button.bounds.unwrap();
+            assert_eq!(b.height(), height);
             assert!(
                 b.x0 >= 0. && b.x1 <= 800. * scale && b.y0 >= 0. && b.y1 <= 640. * scale && b.y1 - b.y0 >= 26. * scale,
                 "{scene} {name} {b:?}"

@@ -420,13 +420,15 @@ pub(super) fn named_action(
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     ghost_icon_action(id, text.into(), label, danger, enabled, ctx, on_click)
+        .h(px(32.))
+        .rounded(px(8.))
         .text_color(rgb(if danger { ctx.palette.danger } else { ctx.palette.text }))
         .font_weight(FontWeight::SEMIBOLD)
-        .border_color(if ctx.focused && enabled {
-            rgb(ctx.palette.focus)
+        .border_color(rgb(if ctx.focused && enabled {
+            ctx.palette.focus
         } else {
-            rgb(ctx.palette.line).opacity(0.65)
-        })
+            ctx.palette.line
+        }))
 }
 
 /// Quiet borderless ghost action with an explicit AccessKit `aria_label` (used

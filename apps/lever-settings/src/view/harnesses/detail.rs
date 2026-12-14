@@ -231,9 +231,8 @@ pub(super) fn render_instance_detail(
                     .flex()
                     .w_full()
                     .items_center()
-                    .gap(px(12.))
-                    .pl(px(8.))
-                    .pr(px(16.))
+                    .gap(px(8.))
+                    .px(px(16.))
                     .pt(px(8.))
                     .when(view.detail == Detail::Setup, |footer| {
                         footer.child(setup_action(view, inst, palette, window, cx))
@@ -541,13 +540,9 @@ fn setup_action(
         let reset_id = format!("harness-reset-{id}");
         let reset_focus = view.focus_for(&reset_id, cx);
         let reset_focused = reset_focus.is_focused(window);
-        ghost_icon_action(
+        crate::view::widgets::named_action(
             reset_id,
-            if view.state.draft_is_dirty() {
-                "Reset"
-            } else {
-                "Reset to defaults"
-            },
+            "Reset to defaults",
             format!("Reset {} to defaults", inst.config.name),
             false,
             connected,
@@ -557,13 +552,6 @@ fn setup_action(
                 cx.notify();
             }),
         )
-        .border_color(rgb(if reset_focused && connected {
-            palette.focus
-        } else {
-            palette.line
-        }))
-        .text_color(rgb(palette.text))
-        .font_weight(FontWeight::SEMIBOLD)
     } else {
         let rm_id = format!("harness-remove-{id}");
         let rm_focus = view.focus_for(&rm_id, cx);
