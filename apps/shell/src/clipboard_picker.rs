@@ -15,7 +15,7 @@ use crate::{
 };
 
 const MAX_ROWS: usize = 6;
-const ROW_HEIGHT: f32 = 44.;
+const ROW_HEIGHT: f32 = 40.;
 const ROW_GAP: f32 = 2.;
 
 #[derive(Clone, Copy)]
@@ -133,15 +133,10 @@ impl Picker {
         }
         let stride = px(ROW_HEIGHT + ROW_GAP);
         let delta = -event.delta.pixel_delta(stride).y / stride;
-        if delta.signum() != self.wheel_delta.signum() {
-            self.wheel_delta = 0.;
-        }
-        self.wheel_delta += delta;
-        let first = self
-            .first
-            .saturating_add_signed(self.wheel_delta.trunc() as isize)
-            .min(self.rows.len().saturating_sub(self.page_size));
-        self.wheel_delta = self.wheel_delta.fract();
+        let last = self.rows.len().saturating_sub(self.page_size);
+        let position = (self.first as f32 + self.wheel_delta + delta).clamp(0., last as f32);
+        let first = position.round() as usize;
+        self.wheel_delta = position - first as f32;
         if first != self.first {
             let slot = self.selected.unwrap_or(self.first).saturating_sub(self.first);
             self.selected = Some(first + slot);
@@ -173,7 +168,6 @@ impl Picker {
 
     fn activate(&mut self, op: Operation, w: &mut Window, cx: &mut Context<Self>) {
         if self.action() == Some(op) && self.history.pending.is_none() && !self.input.read(cx).is_composing() {
-            w.focus(&self.input.focus_handle(cx), cx);
             self.load(op == Operation::Clear, w, cx);
         }
     }
@@ -230,9 +224,6 @@ impl Picker {
                 self.reveal();
             }
         }
-        if self.action_focus.is_focused(w) && self.action().is_none() {
-            w.focus(&self.input.focus_handle(cx), cx);
-        }
         if reload {
             self.load(false, w, cx);
         }
@@ -246,6 +237,9 @@ impl Picker {
         let operation = if clear { Operation::Clear } else { Operation::Read };
         if !self.history.begin(operation) {
             return;
+        }
+        if self.action_focus.is_focused(w) {
+            w.focus(&self.input.focus_handle(cx), cx);
         }
         self.revision += 1;
         let compositor = self.model.read(cx).compositor.clone();

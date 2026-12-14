@@ -4,7 +4,7 @@ use super::{Kind, MAX_ROWS, Operation, Picker, ROW_GAP, ROW_HEIGHT, Row};
 use crate::{
     model::Popover,
     theme::Palette,
-    ui::{Close, Next, Previous, hint, icon},
+    ui::{BAR_HEIGHT, Close, DOCK_HEIGHT, Next, Previous, hint, icon},
 };
 use crowbar_ui::{
     TextInput,
@@ -27,9 +27,10 @@ impl Layout {
     fn fit(size: Size<Pixels>) -> Self {
         let width = (f32::from(size.width) - 24.).clamp(1., 520.);
         let height = f32::from(size.height);
-        let (title, search) = if height < 340. { (44., 40.) } else { (56., 48.) };
+        let (title, search) = if height < 512. { (48., 40.) } else { (56., 48.) };
         let fixed = title + search + FOOTER + 8.;
-        let top = ((height - fixed - MAX_ROWS as f32 * STRIDE) / 2.).clamp(8., 56.);
+        let space = height - fixed - MAX_ROWS as f32 * STRIDE;
+        let top = ((space + BAR_HEIGHT - DOCK_HEIGHT) / 2.).clamp(8., 56.);
         let rows = (((height - fixed - top - 8.) / STRIDE) as usize).clamp(1, MAX_ROWS);
         Self {
             top,
