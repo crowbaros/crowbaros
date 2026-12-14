@@ -271,8 +271,10 @@ pub(super) fn render_models_section(
                                 true,
                                 connected,
                                 WidgetCtx::new(&rm_focus, rm_focused, palette),
-                                view.action_cb(cx, move |this, _, cx| {
-                                    this.state.remove_custom_model(&inst_rm, &mid_rm, this.backend.as_ref());
+                                view.action_cb(cx, move |this, window, cx| {
+                                    if this.state.remove_custom_model(&inst_rm, &mid_rm, this.backend.as_ref()) {
+                                        window.focus(&this.focus_for("models-toggle-add", cx), cx);
+                                    }
                                     cx.notify();
                                 }),
                             ))
@@ -284,8 +286,10 @@ pub(super) fn render_models_section(
                             false,
                             connected && idx > 0,
                             WidgetCtx::new(&up_focus, up_focused, palette),
-                            view.action_cb(cx, move |this, _, cx| {
-                                this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref());
+                            view.action_cb(cx, move |this, window, cx| {
+                                if this.state.move_model(&inst_up, &mid_up, -1, this.backend.as_ref()) && idx == 1 {
+                                    window.focus(&this.focus_for(&format!("model-down-{mid_up}"), cx), cx);
+                                }
                                 cx.notify();
                             }),
                         ))
@@ -296,8 +300,12 @@ pub(super) fn render_models_section(
                             false,
                             connected && idx + 1 < total,
                             WidgetCtx::new(&down_focus, down_focused, palette),
-                            view.action_cb(cx, move |this, _, cx| {
-                                this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref());
+                            view.action_cb(cx, move |this, window, cx| {
+                                if this.state.move_model(&inst_down, &mid_down, 1, this.backend.as_ref())
+                                    && idx + 2 == total
+                                {
+                                    window.focus(&this.focus_for(&format!("model-up-{mid_down}"), cx), cx);
+                                }
                                 cx.notify();
                             }),
                         ))

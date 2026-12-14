@@ -532,6 +532,9 @@ impl LeverSettingsView {
                 true,
                 false,
                 self.action_cb(cx, move |this, _, cx| {
+                    if this.state.page == page {
+                        return;
+                    }
                     this.open_dropdown = None;
                     this.discard_editor(cx);
                     this.clear_wizard_entry(cx);

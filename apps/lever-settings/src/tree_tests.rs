@@ -195,6 +195,9 @@ fn models_can_be_reordered_and_shown_without_changing_the_chosen_harness(cx: &mu
             .x0
     );
     click(window, Role::Button, "Move Model openai/gpt-5 up");
+    assert_eq!(focus_name(window), "Move Model openai/gpt-5 down");
+    click(window, Role::Button, "Move Model openai/gpt-4o-mini down");
+    assert_eq!(focus_name(window), "Move Model openai/gpt-4o-mini up");
     click(window, Role::Switch, "Show Model openai/gpt-4o-mini");
     view.read_with(window, |v, _| {
         assert_eq!(v.state.selected_id.as_deref(), Some("opencode"));
@@ -202,6 +205,8 @@ fn models_can_be_reordered_and_shown_without_changing_the_chosen_harness(cx: &mu
         assert_eq!(rows[0].id, "openai/gpt-5");
         assert!(rows.iter().all(|row| !row.hidden));
     });
+    click(window, Role::Button, "Remove added Model local/qwen-coder");
+    assert_eq!(focus_name(window), "+ Add Model");
 }
 
 #[gpui::test]
@@ -477,6 +482,8 @@ fn secret_values_are_masked_and_cannot_become_plain_text(cx: &mut TestAppContext
 #[gpui::test]
 fn a_wizard_variable_is_neither_dropped_nor_saved_until_added(cx: &mut TestAppContext) {
     let (view, window) = open("add-step-3", cx);
+    click(window, Role::Button, "Remove environment variable ANTHROPIC_BASE_URL");
+    assert_eq!(focus_name(window), "Variable name");
     click(window, Role::Switch, "Mark new wizard variable sensitive");
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
@@ -719,4 +726,38 @@ fn opening_a_picker_at_the_bottom_reveals_its_choices(cx: &mut TestAppContext) {
             .as_deref(),
         Some("Work")
     );
+}
+
+#[gpui::test]
+fn clicking_the_active_page_keeps_an_open_entry(cx: &mut TestAppContext) {
+    let (view, window) = open("sensitive-set", cx);
+    click(window, Role::Tab, "Environment");
+    click(window, Role::Button, "+ Add variable");
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.new_env_key_input.update(cx, |i, cx| i.set_text("EXAMPLE_NAME", cx));
+        });
+    });
+    click(window, Role::Tab, "Harnesses");
+    let tree = assert_window_tree(window);
+    assert!(tree.find(Role::TextInput, "Variable name").is_some());
+    view.read_with(window, |v, cx| {
+        assert_eq!(v.new_env_key_input.read(cx).text(), "EXAMPLE_NAME")
+    });
+    click(window, Role::Tab, "Threads");
+    view.read_with(window, |v, cx| assert!(v.new_env_key_input.read(cx).is_empty()));
+}
+
+#[gpui::test]
+fn deleting_an_environment_variable_returns_focus_to_add(cx: &mut TestAppContext) {
+    for action in [
+        "Remove environment variable OPENAI_BASE_URL",
+        "Remove sensitive variable OPENAI_API_KEY",
+    ] {
+        let (_, window) = open("sensitive-set", cx);
+        click(window, Role::Tab, "Environment");
+        click(window, Role::Button, action);
+        assert_eq!(focus_name(window), "+ Add variable");
+        window.update(|w, _| w.remove_window());
+    }
 }

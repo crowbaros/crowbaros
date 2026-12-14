@@ -614,8 +614,10 @@ fn render_environment(
                     false,
                     connected,
                     WidgetCtx::new(&rm_env_focus, rm_env_focused, palette),
-                    view.action_cb(cx, move |this, _, cx| {
-                        this.state.remove_env_var(&key_to_remove, this.backend.as_ref());
+                    view.action_cb(cx, move |this, window, cx| {
+                        if this.state.remove_env_var(&key_to_remove, this.backend.as_ref()) {
+                            window.focus(&this.focus_for("detail-toggle-add-env", cx), cx);
+                        }
                         cx.notify();
                     }),
                 )),
@@ -700,11 +702,13 @@ fn render_environment(
                             false,
                             connected && !is_locked,
                             WidgetCtx::new(&rm_sec_focus, rm_sec_focused, palette),
-                            view.action_cb(cx, move |this, _, cx| {
+                            view.action_cb(cx, move |this, window, cx| {
                                 if is_editing {
                                     this.discard_editor(cx);
                                 }
-                                this.state.remove_sensitive_env(&key_for_remove, this.backend.as_ref());
+                                if this.state.remove_sensitive_env(&key_for_remove, this.backend.as_ref()) {
+                                    window.focus(&this.focus_for("detail-toggle-add-env", cx), cx);
+                                }
                                 cx.notify();
                             }),
                         )),

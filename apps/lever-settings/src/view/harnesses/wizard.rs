@@ -9,7 +9,7 @@ use crate::view::widgets::{
 };
 use crowbar_protocol::lever::HarnessKind;
 use crowbar_ui::{RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, UiPalette};
-use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, Focusable, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
 pub(super) fn render_add_wizard(
     view: &LeverSettingsView,
@@ -307,11 +307,12 @@ pub(super) fn render_add_wizard(
                             false,
                             connected,
                             WidgetCtx::new(&rm_focus, rm_focused, palette),
-                            view.action_cb(cx, move |this, _, cx| {
+                            view.action_cb(cx, move |this, window, cx| {
                                 if let Some(w) = this.state.add_wizard.as_mut()
                                     && idx < w.env.len()
                                 {
                                     w.env.remove(idx);
+                                    window.focus(&this.wiz_new_env_key_input.focus_handle(cx), cx);
                                 }
                                 cx.notify();
                             }),
@@ -347,11 +348,12 @@ pub(super) fn render_add_wizard(
                             false,
                             connected,
                             WidgetCtx::new(&rm_focus, rm_focused, palette),
-                            view.action_cb(cx, move |this, _, cx| {
+                            view.action_cb(cx, move |this, window, cx| {
                                 if let Some(w) = this.state.add_wizard.as_mut()
                                     && idx < w.sensitive_env.len()
                                 {
                                     w.sensitive_env.remove(idx);
+                                    window.focus(&this.wiz_new_env_key_input.focus_handle(cx), cx);
                                 }
                                 cx.notify();
                             }),
