@@ -46,9 +46,13 @@ pointer is on (Fulcrum places `com.crowbaros.LeverSettings` centred), and talks
 directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person`).
 
 - **Harnesses** lists each instance, its state and an on/off switch. Select
-  one to see its version and sign-in status. **Check harnesses** asks Lever to
-  check availability. **Sign in** opens the instance's login through Base's
-  launcher service (`com.crowbaros.AgentSignIn.desktop` runs
+  one to see its version and sign-in status. **Install needed** means the
+  instance is on but Lever could not find its program. **Check Models**
+  means Settings has no list for this instance yet. **No Models listed**
+  in the instance list means Lever returned an empty list. Choose
+  **Check harnesses** to check availability. **Sign in** opens the
+  instance's login through Base's launcher service
+  (`com.crowbaros.AgentSignIn.desktop` runs
   `crowbar-agent login`). Resetting a built-in instance or removing an
   added instance asks for confirmation.
 - **Setup** holds the display name, accent, program path, config folder and
@@ -123,11 +127,13 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
 - **Project limits** under **Threads → Delegation** lets you restrict a
   folder and its subfolders. Choose **Manage**, enter the full path and
   choose **Add limit**. Delegation there starts off for every harness.
-  Switch on the instances you want. All enclosing limits and each
-  harness's **Allow delegation** switch still apply. Choose **Remove**
-  and confirm to lift a limit. If a folder is unavailable, restore it or
-  remove its limit before delegating. A removed instance must be chosen
-  again if you add it back.
+  Each switch changes the rule on that folder. You can save a local
+  choice while an enclosing limit blocks it. Settings names the nearest
+  blocking folder it can see in the paths. Lever resolves the paths and
+  checks every matching limit and the harness's **Allow delegation**
+  switch. Choose **Remove** and confirm to lift a limit. If a folder is
+  unavailable, restore it or remove its limit before delegating. A removed
+  instance must be chosen again if you add it back.
 - **General** chooses the docked drawer or a separate window, adjusts the
   width of the docked drawer and shows Lever's version and settings file.
   Lever Settings reads `~/.config/crowbaros/drawer.json` and asks Base's
