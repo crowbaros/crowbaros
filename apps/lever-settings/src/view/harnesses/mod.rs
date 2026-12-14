@@ -179,7 +179,7 @@ pub(super) fn render_inline_color_strip(
             } else {
                 palette.surface
             }))
-            .when(sw_focused && strip.enabled, |d| d.border_dashed())
+            .when(sw_focused && strip.enabled, gpui::Styled::border_dashed)
             .when(strip.enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.85)));
         swatches = swatches.child(attach_activation_custom_border(
             dot,
