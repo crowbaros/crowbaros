@@ -113,7 +113,7 @@ fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32,
         .rounded(px(12.))
         .border_2()
         .border_color(gpui::transparent_black())
-        .when(!current, |d| d.border_color(rgb(signal(p))))
+        .when(!current && !focus, |d| d.border_color(rgb(signal(p))))
         .when(focus, |d| focus_ring(d, p))
         .bg(rgb(p.surface))
         .child(

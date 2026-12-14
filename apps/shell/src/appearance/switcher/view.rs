@@ -273,6 +273,7 @@ impl ThemeSwitcher {
             .child(
                 row()
                     .w_full()
+                    .h(px(21.))
                     .justify_between()
                     .child(label(title).font_weight(FontWeight::SEMIBOLD))
                     .when(selected || candidate || status != "Installed", |row| {
@@ -346,6 +347,7 @@ impl ThemeSwitcher {
         .child(
             row()
                 .w_full()
+                .h(px(21.))
                 .justify_between()
                 .child(label(title).font_weight(FontWeight::SEMIBOLD))
                 .when(selected, |el| {

@@ -691,6 +691,7 @@ impl AppearancePage {
                 div()
                     .flex()
                     .items_center()
+                    .h(px(21.))
                     .gap_1()
                     .text_size(px(12.))
                     .child(

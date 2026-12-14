@@ -71,8 +71,8 @@ pub fn quiet_action(button: Stateful<Div>, p: UiPalette) -> Stateful<Div> {
 pub fn focus_ring<T: Styled>(mut element: T, p: UiPalette) -> T {
     element.style().border_style = None;
     element.shadow(vec![
-        BoxShadow::new(px(0.), px(0.), rgb(signal(p)).into()).spread_radius(px(3.)),
-        BoxShadow::new(px(0.), px(0.), rgb(p.canvas).into()).spread_radius(px(1.)),
+        BoxShadow::new(px(0.), px(0.), rgb(signal(p)).into()).spread_radius(px(4.)),
+        BoxShadow::new(px(0.), px(0.), rgb(p.canvas).into()).spread_radius(px(2.)),
     ])
 }
 
@@ -80,7 +80,7 @@ pub fn focus_ring<T: Styled>(mut element: T, p: UiPalette) -> T {
 pub fn choice_frame<T: Styled + FluentBuilder>(element: T, p: UiPalette, selected: bool, focused: bool) -> T {
     element
         .border_2()
-        .border_color(if selected {
+        .border_color(if selected && !focused {
             rgb(signal(p)).into()
         } else {
             transparent_black()
@@ -125,4 +125,24 @@ pub fn search_field(
                     .bg(transparent_black()),
             )
         })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_selected_tile_uses_one_ring_and_keeps_its_inset_when_focused() {
+        let p = UiPalette::default();
+        let mut tile = choice_frame(div(), p, true, false);
+        let mut focused = choice_frame(div(), p, true, true);
+        let mut plain = choice_frame(div(), p, false, false);
+        assert_ne!(tile.style().border_color, plain.style().border_color);
+        assert_eq!(focused.style().border_color, plain.style().border_color);
+        assert_eq!(tile.style().border_widths.top, focused.style().border_widths.top);
+        assert_eq!(plain.style().border_widths.top, focused.style().border_widths.top);
+        assert!(focused.style().box_shadow.is_some());
+        assert_eq!(focused.style().background, tile.style().background);
+        assert_ne!(focused.style().background, plain.style().background);
+    }
 }
