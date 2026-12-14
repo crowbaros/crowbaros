@@ -122,6 +122,13 @@ fn a_pinned_app_has_room_for_its_name_and_menu_on_a_narrow_display() {
     });
     let name = view.debug_bounds("Application name").unwrap();
     assert!(name.size.width >= needed, "{name:?} needs {needed:?}");
+    let tree = crowbar_ui::capture_window_tree(&mut view).unwrap();
+    let files = tree
+        .nodes
+        .iter()
+        .find(|(_, node)| node.role() == Role::ListBoxOption && node.label() == Some("Files"))
+        .unwrap();
+    assert_eq!(files.1.description(), Some("In Dock"));
     let more = control_center(&mut view, Role::Button, "Dock actions for Files");
     view.simulate_click(more, Default::default());
     view.run_until_parked();
@@ -264,4 +271,16 @@ fn a_narrow_dock_menu_keeps_the_name_directly_above_the_action_on_later_rows(cx:
     view.simulate_keystrokes("shift-f10 enter");
     assert!(model.read_with(cx, |m, _| m.dock.is_pinned("1.desktop")));
     assert!(!model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
+}
+
+#[gpui::test]
+fn opening_a_dock_action_beside_a_result_keeps_its_name_in_place(cx: &mut TestAppContext) {
+    let (_, _, mut view) = opened(cx);
+    view.simulate_input("App 00");
+    resize(&mut view, 480., 210.);
+    let initial = view.debug_bounds("Application name").unwrap();
+    view.simulate_keystrokes("shift-f10");
+    view.run_until_parked();
+    let menu = view.debug_bounds("Application name").unwrap();
+    assert_eq!(initial.origin, menu.origin);
 }
