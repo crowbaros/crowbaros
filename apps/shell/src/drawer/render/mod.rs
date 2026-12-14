@@ -1114,7 +1114,7 @@ impl Render for AgentSurface {
                 [columns.threads, columns.review]
                     .into_iter()
                     .flatten()
-                    .map(|divider| self.column_handle(divider, state, p, cx)),
+                    .map(|divider| self.column_handle(divider, parent_width, state, p, cx)),
             )
             .children(self.selection_pill(p, window, cx))
             .children(self.quote_popover_layer(p, window, cx))

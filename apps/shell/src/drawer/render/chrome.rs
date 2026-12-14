@@ -188,7 +188,7 @@ impl AgentSurface {
     fn brand(&self, name: &'static str, state: &agent::AgentState, mark: ImageSource, p: Palette) -> Div {
         let waiting = state.threads().iter().filter(|t| t.waiting && !t.archived).count();
         let trouble = if !state.configured() || !state.connected() {
-            Some("Not reachable")
+            Some(if name == "Threads" { "Offline" } else { "Not reachable" })
         } else if state.no_harness() {
             Some("No harness")
         } else {
@@ -208,10 +208,15 @@ impl AgentSurface {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(name),
             )
-            .when(name == "Threads" && waiting > 0, |d| {
+            .when(name == "Threads" && waiting > 0 && trouble.is_none(), |d| {
+                let label = format!("{waiting} waiting");
                 d.child(
                     div()
-                        .flex_none()
+                        .id("waiting-count")
+                        .role(Role::Status)
+                        .aria_label(label.clone())
+                        .min_w_0()
+                        .text_ellipsis()
                         .px(px(6.))
                         .py(px(1.))
                         .rounded(px(style::RADIUS_S))
@@ -219,12 +224,15 @@ impl AgentSurface {
                         .text_size(px(style::META))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(rgb(p.warning()))
-                        .child(format!("{waiting} waiting")),
+                        .child(label),
                 )
             })
             .when_some(trouble, |d, trouble| {
                 d.child(
                     div()
+                        .id("thread-connection")
+                        .role(Role::Status)
+                        .aria_label(trouble)
                         .flex_none()
                         .px(px(6.))
                         .py(px(1.))
@@ -2171,21 +2179,23 @@ impl AgentSurface {
     pub(super) fn column_handle(
         &self,
         edge: columns::Divider,
+        parent_width: f32,
         state: &agent::AgentState,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         use columns::{Column, Grab, STEP};
         use crowbar_protocol::lever::TaskKind;
-        let (id, label) = match edge.column {
-            Column::Threads => ("resize-threads", "Thread list width"),
+        let (id, label, value) = match edge.column {
+            Column::Threads => ("resize-threads", "Thread list width", edge.width),
             Column::Review => (
                 "resize-review",
                 match state.task_parent().map(|parent| &parent.kind) {
-                    Some(TaskKind::Review) => "Review width",
-                    Some(TaskKind::Research) => "Research width",
-                    _ => "Task width",
+                    Some(TaskKind::Review) => "Parent width beside review",
+                    Some(TaskKind::Research) => "Parent width beside research",
+                    _ => "Parent width beside task",
                 },
+                parent_width,
             ),
         };
         let grabbed = matches!(self.resize_grab, Some(Grab::Column { divider,.. }) if divider.column == edge.column);
@@ -2195,7 +2205,7 @@ impl AgentSurface {
             .role(Role::Splitter)
             .aria_label(label)
             .aria_orientation(Orientation::Vertical)
-            .aria_numeric_value(f64::from(edge.width))
+            .aria_numeric_value(f64::from(value))
             .aria_min_numeric_value(f64::from(edge.min))
             .aria_max_numeric_value(f64::from(edge.max))
             .aria_numeric_value_step(f64::from(STEP))

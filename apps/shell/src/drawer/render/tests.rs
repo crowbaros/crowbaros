@@ -2321,6 +2321,11 @@ fn the_narrow_review_composer_leaves_room_for_the_model_and_only_offers_possible
         assert!(control(win, "reference-files").is_some());
         assert_eq!(control(win, "new-thread").is_none(), assigned);
         assert_eq!(control(win, "thread-more").is_none(), assigned);
+        if assigned {
+            let tree = win.activate_a11y().unwrap();
+            assert!(tree.nodes.iter().any(|(_, n)| n.role() == gpui::Role::Label
+                && n.label().is_some_and(|label| label.ends_with("GPT 6.3 Astra · High"))));
+        }
         model.update(win, |m, _| {
             m.agent.handle_intent(crate::agent::AgentIntent::Action(
                 crate::agent::ThreadAction::HeaderMenu,
@@ -3081,7 +3086,7 @@ fn column_drags_keep_the_active_draft_and_restore_the_preferred_widths(cx: &mut 
         assert_eq!(divider(win, "resize-threads").unwrap(), list);
         assert_eq!(divider(win, "resize-review").unwrap(), review);
         let tree = win.activate_a11y().unwrap();
-        for (label, width) in [("Thread list width", 336.), ("Review width", 582.)] {
+        for (label, width) in [("Thread list width", 336.), ("Parent width beside review", 482.)] {
             assert!(
                 tree.nodes.iter().any(|(_, n)| n.role() == gpui::Role::Splitter
                     && n.label() == Some(label)
@@ -3125,6 +3130,13 @@ fn keyboard_and_double_click_resize_only_the_chosen_column(cx: &mut gpui::TestAp
     win.simulate_keystrokes("shift-right");
     win.run_until_parked();
     assert_eq!(position(win, "resize-review").x, start.x - px(15.));
+    win.update(|w, cx| {
+        for _ in 0..3 {
+            w.dispatch_keystroke(gpui::Keystroke::parse("left").unwrap(), cx);
+        }
+    });
+    win.run_until_parked();
+    assert_eq!(position(win, "resize-review").x, start.x - px(63.));
     win.simulate_keystrokes("end");
     win.run_until_parked();
     assert_eq!(position(win, "resize-review").x, px(1040.));
@@ -3202,5 +3214,31 @@ fn a_narrow_parent_column_keeps_its_title_and_groups_the_actions(cx: &mut gpui::
             assert_eq!(shown("make-project"), !compact);
             assert_eq!(shown("root-allowance"), !compact);
         });
+    }
+}
+
+#[gpui::test]
+fn a_narrow_thread_list_prioritizes_a_disconnect_over_a_waiting_count(cx: &mut gpui::TestAppContext) {
+    use gpui::{px, size};
+    for offline in [false, true] {
+        let model = earlier_review_drawer(cx);
+        model.update(cx, |m, _| {
+            m.drawer_columns.threads = std::num::NonZeroU16::new(224);
+            if offline {
+                m.agent.handle_event(crate::agent::AgentEvent::Disconnected);
+            }
+        });
+        let (_, win) =
+            cx.add_window_view(|_, cx| super::AgentSurface::new(model, "Virtual-1".into(), 0., 1280., false, cx));
+        win.simulate_resize(size(px(1040.), px(800.)));
+        win.run_until_parked();
+        let tree = win.activate_a11y().unwrap();
+        let badge = |label: &str| {
+            tree.nodes
+                .iter()
+                .any(|(_, n)| n.role() == gpui::Role::Status && n.label() == Some(label))
+        };
+        assert_eq!(badge("1 waiting"), !offline);
+        assert_eq!(badge("Offline"), offline);
     }
 }
