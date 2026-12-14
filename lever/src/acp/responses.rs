@@ -138,8 +138,12 @@ impl AcpHarness {
                 epoch,
             } => self.on_new_session_result(thread_id, turn, afresh, epoch, result, events),
             PendingRpc::LoadSession(ctx) => self.on_load_session_result(ctx, result, events),
-            PendingRpc::LoadHistory { thread_id, session_id } => {
-                self.on_load_history_result(thread_id, session_id, result, events);
+            PendingRpc::LoadHistory {
+                thread_id,
+                session_id,
+                commands,
+            } => {
+                self.on_load_history_result(thread_id, session_id, commands, result, events);
             }
             PendingRpc::ListSessions { page, prev_cursor } => {
                 self.on_list_sessions_result(page, prev_cursor, result, events);
@@ -238,7 +242,9 @@ impl AcpHarness {
                     self.request_new_session(&ctx.thread_id, ctx.turn, &ctx.cwd, true, &ctx.mcp_servers, ctx.epoch);
                 }
             }
-            PendingRpc::LoadHistory { thread_id, session_id } => {
+            PendingRpc::LoadHistory {
+                thread_id, session_id, ..
+            } => {
                 self.history_loads.remove(&session_id);
                 // Redact `session_id` explicitly since an un-imported history load is not yet bound to `thread_id`.
                 let message = redact_ids(
@@ -587,6 +593,7 @@ impl AcpHarness {
         &mut self,
         thread_id: String,
         session_id: String,
+        commands: Option<Vec<crate::harness::HarnessCommand>>,
         result: Value,
         events: &mut Vec<HarnessEvent>,
     ) {
@@ -633,6 +640,12 @@ impl AcpHarness {
                     && title.trim().is_empty()
                 {
                     history.title = None;
+                }
+                if let Some(commands) = commands {
+                    events.push(HarnessEvent::Commands {
+                        thread_id: Some(thread_id.clone()),
+                        commands,
+                    });
                 }
                 events.push(HarnessEvent::HistoryLoaded {
                     thread_id,

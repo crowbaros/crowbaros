@@ -203,6 +203,7 @@ pub(super) enum PendingRpc {
     /// Loads an externally-started session via `session/load` and captures its
     /// replayed updates into a [`SessionHistory`](crate::harness::SessionHistory).
     LoadHistory {
+        commands: Option<Vec<crate::harness::HarnessCommand>>,
         thread_id: String,
         session_id: String,
     },
@@ -1102,6 +1103,7 @@ impl Harness for AcpHarness {
         self.pending.insert(
             id,
             PendingRpc::LoadHistory {
+                commands: None,
                 thread_id: thread_id.to_string(),
                 session_id: session_id.to_string(),
             },

@@ -1022,14 +1022,18 @@ fn compaction_harness() -> AcpHarness {
 
 #[test]
 fn commands_received_during_acp_resume_belong_only_to_a_successfully_loaded_session() {
-    for success in [true, false] {
+    for (history, success) in [(false, true), (false, false), (true, true), (true, false)] {
         let mut harness = compaction_harness();
         harness.caps.load_session = true;
-        harness.ensure_session("t", 1, "/tmp", Some("main"), &[]);
+        if history {
+            assert!(harness.load_session_history("t", "main", "/tmp", &[]));
+        } else {
+            harness.ensure_session("t", 1, "/tmp", Some("main"), &[]);
+        }
         let id = *harness
             .pending
             .iter()
-            .find(|(_, rpc)| matches!(rpc, PendingRpc::LoadSession(_)))
+            .find(|(_, rpc)| matches!(rpc, PendingRpc::LoadSession(_) | PendingRpc::LoadHistory { .. }))
             .unwrap()
             .0;
         let mut events = Vec::new();
@@ -1044,13 +1048,26 @@ fn commands_received_during_acp_resume_belong_only_to_a_successfully_loaded_sess
         };
         harness.handle_message(response, &mut events);
         if success {
-            assert!(
-                matches!(events.as_slice(), [
-                HarnessEvent::Commands{thread_id:Some(thread), commands},
-                HarnessEvent::SessionReady{session_id, ..}
-            ] if thread=="t" && commands[0].name=="compact" && session_id=="main"),
-                "{events:?}"
-            );
+            assert_eq!(harness.session_for_thread("t"), Some("main"));
+            let [
+                HarnessEvent::Commands {
+                    thread_id: Some(thread),
+                    commands,
+                },
+                ready,
+            ] = events.as_slice()
+            else {
+                panic!("{events:?}");
+            };
+            assert_eq!(thread, "t");
+            assert_eq!(commands[0].name, "compact");
+            if history {
+                assert!(matches!(ready, HarnessEvent::HistoryLoaded { .. }));
+            } else {
+                assert!(matches!(ready, HarnessEvent::SessionReady { .. }));
+            }
+        } else if history {
+            assert!(matches!(events.as_slice(), [HarnessEvent::HistoryLoadFailed { .. }]));
         } else {
             assert!(events.is_empty(), "{events:?}");
         }

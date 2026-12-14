@@ -933,31 +933,7 @@ impl AcpHarness {
         let Some(raw_update) = params.get("update") else {
             return;
         };
-        // Route replayed updates into HistoryBuilder during external session import instead of dropping or emitting live.
-        if self.history_loads.contains_key(session_id) {
-            if let Ok(SessionUpdate::AvailableCommandsUpdate(update)) =
-                serde_json::from_value::<SessionUpdate>(raw_update.clone())
-            {
-                let thread_id = self.pending.values().find_map(|p| match p {
-                    PendingRpc::LoadHistory {
-                        thread_id,
-                        session_id: loading,
-                    } if loading == session_id => Some(thread_id.clone()),
-                    _ => None,
-                });
-                if let Some(thread_id) = thread_id {
-                    events.push(HarnessEvent::Commands {
-                        thread_id: Some(thread_id),
-                        commands: harness_commands(update.available_commands),
-                    });
-                }
-            } else if let Some(builder) = self.history_loads.get_mut(session_id) {
-                builder.push_update(raw_update, self.dialect.as_ref());
-            }
-            return;
-        }
-        // Ignore replayed updates during session/load (SQLite is authoritative), keeping only AvailableCommandsUpdate.
-        let loading = self.loading_sessions.contains(session_id);
+        let loading = self.loading_sessions.contains(session_id) || self.history_loads.contains_key(session_id);
         if loading || self.probe_sessions.iter().any(|s| s == session_id) {
             if let Ok(SessionUpdate::AvailableCommandsUpdate(update)) =
                 serde_json::from_value::<SessionUpdate>(raw_update.clone())
@@ -968,13 +944,19 @@ impl AcpHarness {
                         thread_id: None,
                         commands,
                     });
-                } else if let Some(PendingRpc::LoadSession(ctx)) = self
-                    .pending
-                    .values_mut()
-                    .find(|rpc| matches!(rpc, PendingRpc::LoadSession(ctx) if ctx.session_id == session_id))
-                {
-                    ctx.commands = Some(commands);
+                } else if let Some(buffer) = self.pending.values_mut().find_map(|rpc| match rpc {
+                    PendingRpc::LoadSession(ctx) if ctx.session_id == session_id => Some(&mut ctx.commands),
+                    PendingRpc::LoadHistory {
+                        session_id: id,
+                        commands,
+                        ..
+                    } if id == session_id => Some(commands),
+                    _ => None,
+                }) {
+                    *buffer = Some(commands);
                 }
+            } else if let Some(builder) = self.history_loads.get_mut(session_id) {
+                builder.push_update(raw_update, self.dialect.as_ref());
             }
             return;
         }
