@@ -560,6 +560,7 @@ pub(super) fn named_action(
         .h(px(32.))
         .rounded(px(8.))
         .text_color(rgb(if danger { ctx.palette.danger } else { ctx.palette.text }))
+        .when(!enabled, |button| disabled_button(button, ctx.palette))
         .font_weight(FontWeight::SEMIBOLD)
         .border_color(rgb(if ctx.focused && enabled {
             ctx.palette.focus
@@ -662,6 +663,14 @@ pub(crate) fn dropdown_wrap(
         )
 }
 
+fn disabled_button(button: Stateful<Div>, palette: UiPalette) -> Stateful<Div> {
+    button
+        .bg(rgb(palette.surface_elevated))
+        .border_color(rgb(palette.line))
+        .text_color(rgb(palette.muted))
+        .opacity(if palette.is_dark { 0.58 } else { 0.72 })
+}
+
 /// Subtle bordered control reserved for primary or explicit confirmation actions.
 pub(crate) fn subtle_button(
     id: impl Into<SharedString>,
@@ -709,12 +718,7 @@ pub(crate) fn subtle_button(
             )
         })
         .when(enabled, |d| d.cursor_pointer().hover(|s| s.opacity(0.86)))
-        .when(!enabled, |d| {
-            d.bg(rgb(palette.surface_elevated))
-                .border_color(rgb(palette.line))
-                .text_color(rgb(palette.muted))
-                .opacity(0.47)
-        })
+        .when(!enabled, |button| disabled_button(button, palette))
         .child(label);
     attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, false, on_click)
 }
@@ -872,16 +876,19 @@ pub(crate) fn mono_value(value: impl Into<SharedString>, palette: UiPalette) -> 
 }
 
 pub(super) fn message(id: &'static str, text: String, color: u32) -> Stateful<Div> {
+    status_text(id, &text, color).child(text)
+}
+
+pub(super) fn status_text(id: &'static str, text: &str, color: u32) -> Stateful<Div> {
     div()
         .id(id)
         .role(Role::Status)
-        .aria_label(text.clone())
+        .aria_label(text.to_owned())
         .min_w_0()
         .max_h(px(80.))
         .overflow_y_scroll()
         .text_size(px(TEXT_SUPPORTING))
         .text_color(rgb(color))
-        .child(text)
 }
 
 pub(crate) fn disconnected_notice(detail: Option<&str>, palette: UiPalette) -> Div {

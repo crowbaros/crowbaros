@@ -111,6 +111,23 @@ pub(super) fn failure(
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
     let dismiss = view.focus_for("install-dismiss", cx);
+    let explanation = match failure.detail.split_once('\n') {
+        Some((summary, url)) if url.starts_with("https://") && !url.contains(char::is_whitespace) => {
+            crate::view::widgets::status_text("install-failure", &failure.detail, palette.text)
+                .flex()
+                .flex_col()
+                .gap(px(6.))
+                .child(summary.to_owned())
+                .child(
+                    div()
+                        .font_family(FONT_MONO)
+                        .text_size(px(TEXT_TECHNICAL))
+                        .text_color(rgb(palette.muted))
+                        .child(url.to_owned()),
+                )
+        }
+        _ => message("install-failure", failure.detail.clone(), palette.text),
+    };
     div()
         .flex_none()
         .mx(px(16.))
@@ -151,5 +168,5 @@ pub(super) fn failure(
                     }),
                 )),
         )
-        .child(message("install-failure", failure.detail.clone(), palette.text))
+        .child(explanation.ml(px(24.)))
 }

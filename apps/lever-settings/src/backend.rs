@@ -24,7 +24,7 @@ use std::time::{Duration, Instant};
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const WATCH_POLL_TIMEOUT: Duration = Duration::from_millis(400);
 pub(crate) const RECONNECT_HINT: &str =
-    "If Lever stays offline, open Monitor → Services & Storage. If crowbar-lever is stopped, choose Start beside it.";
+    "In Monitor → Services & Storage, choose Start beside crowbar-lever if it’s stopped.";
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const LAUNCHER_READ_TIMEOUT: Duration = Duration::from_secs(launcher::LAUNCH_TIMEOUT.as_secs() + 1);
 const LAUNCHER_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
