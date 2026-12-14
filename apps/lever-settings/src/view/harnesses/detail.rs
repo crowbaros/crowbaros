@@ -21,7 +21,6 @@ pub(super) fn render_instance_detail(
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
     let connected = state.connected;
-    let roomy = window.viewport_size().height >= px(700.);
     let id = inst.config.id.clone();
     let draft = state.draft.as_ref();
     let dirty = state.draft_is_dirty();
@@ -31,6 +30,12 @@ pub(super) fn render_instance_detail(
     let offer_install = installing.is_some() || crate::state::can_install(inst);
     let failure = state.selected_install_failure();
     let prompt = super::install::confirmation(view, palette, window, cx);
+    let roomy = window.viewport_size().height
+        >= px(if prompt.is_some() || failure.is_some() {
+            800.
+        } else {
+            700.
+        });
     let install_enabled = connected && !state.install.busy() && state.confirm.is_none();
 
     let id_sign_in = id.clone();
@@ -194,7 +199,7 @@ pub(super) fn render_instance_detail(
     }
 
     let body = match view.detail {
-        Detail::Setup => render_setup(view, state, inst, palette, window, cx),
+        Detail::Setup => render_setup(view, state, inst, palette, roomy, window, cx),
         Detail::Environment => render_environment(view, state, inst, palette, window, cx),
         Detail::Models => render_models_section(view, state, inst, palette, window, cx),
     };
@@ -357,6 +362,7 @@ fn render_setup(
     state: &LeverSettingsState,
     inst: &HarnessInstanceStatus,
     palette: UiPalette,
+    roomy: bool,
     window: &Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> Div {
@@ -367,7 +373,6 @@ fn render_setup(
         .as_ref()
         .map_or(inst.config.accent.as_str(), |d| d.accent.as_str());
     let accent_color = accent_u32(accent, inst.config.kind);
-    let roomy = window.viewport_size().height >= px(700.);
     let mut pane = div().w_full().flex().flex_col().line_height(px(18.));
     let accent_trig_focus = view.focus_for("detail-accent-trigger", cx);
     let accent_trig_focused = accent_trig_focus.is_focused(window);

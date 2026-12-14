@@ -200,6 +200,20 @@ fn install_shows_one_decision_next_to_the_source_and_cancels_back_to_the_trigger
 }
 
 #[gpui::test]
+fn an_install_decision_or_failure_leaves_room_for_the_runtime_fields(cx: &mut TestAppContext) {
+    for scene in ["install-confirm", "install-failed"] {
+        let (_, window) = open(scene, cx);
+        window.simulate_resize(size(px(980.), px(720.)));
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
+        let field = tree.find(Role::TextInput, "Launch arguments").unwrap().bounds.unwrap();
+        assert!(field.height() / scale >= 37., "{scene} {field:?}");
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
 fn retrying_a_failed_install_asks_again_and_keeps_the_download_reason_with_the_instance(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (view, window) = open("install-failed", cx);
