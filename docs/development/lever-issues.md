@@ -211,9 +211,9 @@ answer rests on. A hidden drawer must never stop the work.
 
 [#1058](https://github.com/crowbaros/crowbaros/issues/1058) · **Needs** [C5](lever-plan.md#the-first-council), [C6](lever-plan.md#the-first-council) · [Q5](lever-plan.md#q1-to-q6-what-a-person-can-delegate), [Q38](lever-plan.md#q38-to-q44-progressive-disclosure), [Q40](lever-plan.md#q38-to-q44-progressive-disclosure), [Q44](lever-plan.md#q38-to-q44-progressive-disclosure), [Q65](lever-plan.md#q62-to-q65-how-to-deliver-the-work)
 
-Exercise the grouped drawer in the graphical guest when the person requests
-the lab run. This check can use deterministic harnesses independently of the
-live provider trial.
+The [desktop walkthrough](lever-drawer-2026-12-14.md) covers these checks
+with scripted harnesses in a graphical guest. The live provider trial is
+separate.
 
 - Inspect a mixed group on narrow, wide and popped-out surfaces. Confirm
   purpose, harness icon, Model, effort, access when known, time, progress,

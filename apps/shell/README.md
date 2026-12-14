@@ -30,6 +30,7 @@ cargo run --release --locked --features gallery -- --drawer-gallery thread \
 
 Its scenes are `thread`, `thread-more`, `quotes-one`, `quotes-mixed`, `quotes-many`, `quotes-all`, `quotes-clear`, `quotes-undo`, `quote-edit`, `quote-edit-words`, `quote-edit-pictures`, `quotes-sent`, `quotes-sent-details`, `request`, `request-act`, `request-question`, `request-question-multi`, `request-plan`, `share`, `share-menu`, `share-clipboard-menu`, `share-both`, `share-use`, `share-use-menu`, `mark-using`, `list`, `list-menu`, `list-menu-copy`, `list-rename`, `list-delete`, `empty`, `first-run`, `first-run-no-harness`, `commands`,
 `models`, `picker`, `picker-instances`, `picker-claude`, `picker-move`, `thread-moved`, `thread-instance-off`, `thread-instance-removed`, `thread-no-harness`, `trouble`, `subagents`, `subagents-open`, `failed`, `offline`, `project`, `project-name`, `project-folder`, `delete`, `long`,
+`reviews`, `reviews-done`, `reviews-failed`, `review-child`, `review-question`,
 `waits`, `waits-list`, `waits-folded`, and `waits-many`.
 
 The bar gallery shows the real bar, a 24-pixel layer across the top, from a
@@ -324,18 +325,16 @@ historical behavior evidence, not a current Fedora workflow.
     turn. A warning on a permission choice stays on that choice. Sending
     and answered summaries use the first line of its label.
   - *Structured `question` asks* (`kind == "question"` with `questions`) show a
-    header with question counter (`1/2`) and optional `×` dismiss (`no`) button;
-    single-select radio rows or multi-select checkbox rows with `1`..`9`
-    shortcuts and optional monospace option `preview` blocks; ~180 ms
-    auto-advance after picking a single-select option; stashing any pre-existing
-    composer draft while typing into the composer supplies or overrides a
-    custom answer (clearing custom text restores the prior option selection,
-    slash command completion stays closed, and dynamic placeholder prompts
-    `"Type your own answer, or leave this blank to use the selected option"` /
-    `"Type your answer"`); footer pill controls (`Previous`, `Next question` /
-    `Submit answer(s)`, `Submitting…`, with `Enter` advancing/submitting and
-    `Alt+1`..`9` or bare `1`..`9` when unfocused picking options); and once
-    answered, a compact read-only summary card in the turn.
+    header with a counter for multiple questions (`1/2`) and **Decline to
+    answer** when the request accepts `no`. The choices use
+    radio buttons or checkboxes with optional monospace previews.
+    Alt+1 through Alt+9 pick options. Bare digits also work when the input
+    lacks focus. Choosing a single option advances or submits after about
+    180 ms. Tab and Enter operate the choices and disclosure.
+    Typing a custom answer takes precedence over the selected options.
+    Clearing it restores those options. Enter advances or submits.
+    The drawer keeps the ordinary draft separate, leaves slash completion
+    closed and shows a read-only summary in the turn once answered.
   A request that waits is kept with no time limit, as long as
   Lever says it does, after its turn ended too: the drawer redraws it when
   summoned again and after the shell restarts, from `resume`. Stop shows
@@ -548,16 +547,22 @@ historical behavior evidence, not a current Fedora workflow.
   open until the person folds it. A question, failure, interruption,
   refusal or missing child keeps the details visible.
   Open a row (`task:<id>`) to read the child thread. Each row shows the
-  work, status, assigned turn, harness and Model. A refusal or deleted
-  child has no thread to open. A group with a child draft opens by
+  work, status, elapsed time, harness mark, Model, effort and known access.
+  The harness tooltip names the assigned turn. A refusal or deleted
+  child has no thread to open. A partial group with a single available
+  result links straight to that review. A group with a child draft opens by
   default. **Waiting for you** above the parent conversation opens the
   asking child, even if the review is on an earlier page.
-- The child has its own conversation, composer and **Stop**. Answer its
-  questions there. **Back** (`review-back`) returns to the parent. At 760
-  pixels wide the drawer shows the parent conversation beside the child.
-  Read replies there as they arrive, open a sibling review, or choose the
-  parent title to work in the parent. At 1,048 pixels the list fits too.
-  If the parent is archived or unavailable, the child still opens on its own.
+- The child shows the Agent’s brief, the Model, effort, folder access and
+  a separate conversation. Type a follow-up or answer a question there.
+  It can reference paths. Its assignment fixes the Model and access.
+  Attachments, Shares and permission changes stay with the parent.
+  **Back** (`review-back`) returns to the parent. At 760 pixels wide the
+  drawer shows the parent conversation beside the child. Read replies as
+  they arrive or open a sibling. **Reply in parent** returns to the parent
+  composer. **Hide review** returns without stopping the work. At 1,048
+  pixels the list fits too. If the parent is archived or unavailable,
+  the child still opens on its own. See the [desktop walkthrough](../../docs/development/lever-drawer-2026-12-14.md).
 - Changing width keeps the selected thread. Switching threads, closing the
   drawer or popping it out keeps each draft and unfinished question with
   its thread. The shell remembers the reading position and whether the
@@ -571,13 +576,12 @@ historical behavior evidence, not a current Fedora workflow.
   stay above the loaded turns. An older child's follow-up can still ask
   for attention there. **Show earlier turns** brings the group back to
   the turn that asked.
-- When Lever returns a review, a line such as `Review results for turn 1`
-  introduces the parent's answer. The review prompt stays out of the
-  person's message bubbles and cannot be sent again from the drawer.
-  **Stop** is available on the parent while an attached child works or
-  waits for an answer, even between parent turns. It stops the parent and
-  its attached work. Open a child and use **Stop** there to stop just that
-  child. The parent composer stays available while only the child works.
+- **Review results** introduces the parent's answer and names the
+  originating turn. Neither the return prompt nor the assignment brief
+  has a personal message bubble or **Send again**. **Stop parent** stops
+  the parent and its attached work, even between parent turns. It remains
+  available alongside a review. **Stop review** stops just that child.
+  A person can still message the parent while only the child works.
 - The mark covers every thread, from Lever's `activity` and Fulcrum's
   `shares_changed` and `asks`: `Waiting` while any request waits, or while
   Fulcrum holds a thread's ask to act as root (it draws that ask over the
