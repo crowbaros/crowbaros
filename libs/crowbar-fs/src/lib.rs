@@ -7,6 +7,7 @@
 //! - A watcher of directories that may not exist yet, on that instance.
 
 pub mod config;
+mod destination;
 #[cfg(target_os = "linux")]
 pub mod dir_watcher;
 #[cfg(target_os = "linux")]
@@ -20,6 +21,7 @@ pub use config::{
     person_config_dir, refuse_symlink_ancestors, sync_parent_dir, write_atomic, write_atomic_preserving_mode,
     write_private_atomic, xdg_config_dir,
 };
+pub use destination::FileTarget;
 pub use read::{
     ReadError, open_dir_beneath_nofollow, open_regular_beneath_nofollow, open_regular_nonblock, read_regular_bounded,
     read_regular_prefix,

@@ -209,20 +209,31 @@ fn write_atomic_inner(
     ensure_dir(parent, options.dir_mode)?;
 
     let file_name = path.file_name().and_then(|s| s.to_str()).unwrap_or("file");
-    let (temp_path, mut file) = create_private_temp(parent, file_name, options.file_mode)?;
+    staged_write(path, data, options, permissions, file_name, |temp_path, _| {
+        fs::rename(temp_path, path)
+    })
+}
 
-    let res = (|| -> io::Result<()> {
+pub(crate) fn staged_write<T>(
+    path: &Path,
+    data: &[u8],
+    options: WriteOptions,
+    permissions: Option<fs::Permissions>,
+    prefix: &str,
+    publish: impl FnOnce(&Path, &File) -> io::Result<T>,
+) -> io::Result<T> {
+    let (temp_path, mut file) = create_private_temp(resolved_parent(path)?, prefix, options.file_mode)?;
+    let res = (|| {
         file.write_all(data)?;
         if let Some(perms) = permissions {
             file.set_permissions(perms)?;
         }
         file.sync_all()?;
-        drop(file);
-        fs::rename(&temp_path, path)?;
+        let result = publish(&temp_path, &file)?;
         if options.sync_dir {
             let _ = sync_parent_dir(path);
         }
-        Ok(())
+        Ok(result)
     })();
 
     if res.is_err() {
@@ -259,6 +270,43 @@ mod tests {
         ] {
             assert_eq!(person_config_dir(Path::new(home)).as_os_str(), folder, "{home:?}");
         }
+    }
+
+    #[test]
+    fn chosen_destinations_require_the_same_file_and_folder() {
+        use crate::FileTarget;
+        let root = temp_root("file-target");
+        let folder = root.join("documents");
+        fs::create_dir(&folder).unwrap();
+        let path = folder.join("two words.txt");
+        let empty = FileTarget::inspect(&path).unwrap();
+        assert!(!empty.exists());
+        let first = empty.write(b"first").unwrap();
+        assert!(first.exists() && empty.write(b"later").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"first");
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o600);
+        let second = first.write(b"second").unwrap();
+        assert!(first.write(b"again").is_err());
+        fs::set_permissions(&path, fs::Permissions::from_mode(0o640)).unwrap();
+        assert!(second.write(b"stale").is_err());
+        let selected = FileTarget::inspect(&path).unwrap().write(b"ok").unwrap();
+        assert_eq!(fs::metadata(&path).unwrap().permissions().mode() & 0o777, 0o640);
+        fs::write(&path, b"edited").unwrap();
+        assert!(selected.write(b"draft").is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"edited");
+        let before_delete = FileTarget::inspect(&path).unwrap();
+        fs::remove_file(&path).unwrap();
+        assert!(before_delete.write(b"revived").is_err());
+        let before_move = FileTarget::inspect(&path).unwrap();
+        fs::rename(&folder, root.join("moved")).unwrap();
+        assert!(before_move.write(b"misplaced").is_err() && !folder.exists());
+        fs::create_dir(&folder).unwrap();
+        assert!(before_move.write(b"misplaced").is_err());
+        assert_eq!(fs::read_dir(&folder).unwrap().count(), 0);
+        symlink(root.join("other"), &path).unwrap();
+        assert!(FileTarget::inspect(&path).is_err());
+        assert!(FileTarget::inspect(&folder).is_err());
+        fs::remove_dir_all(root).unwrap();
     }
 
     #[test]
