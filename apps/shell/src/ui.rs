@@ -27,6 +27,28 @@ pub(crate) const CAPTURE_NOTICE_LAYER: &str = "capture-notice";
 pub(crate) const QUOTE_LAYER: &str = "global-quote";
 pub(crate) const QUOTE_LANDING_LAYER: &str = "quote-landing";
 
+struct Tip(String, theme::Palette);
+
+impl Render for Tip {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        let p = self.1;
+        div()
+            .px(px(9.))
+            .py(px(5.))
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgb(p.line))
+            .rounded(px(6.))
+            .text_color(rgb(p.text))
+            .text_size(px(12.))
+            .child(self.0.clone())
+    }
+}
+
+pub(crate) fn hint(d: Stateful<Div>, label: String, p: theme::Palette) -> Stateful<Div> {
+    d.tooltip(move |_, cx| cx.new(|_| Tip(label.clone(), p)).into())
+}
+
 pub(crate) struct Assets;
 
 impl AssetSource for Assets {
@@ -39,6 +61,15 @@ impl AssetSource for Assets {
             "palette" => include_bytes!("../assets/palette.svg"),
             "settings" => include_bytes!("../assets/settings.svg"),
             "gear" => include_bytes!("../assets/gear.svg"),
+            "volume" => include_bytes!("../assets/volume.svg"),
+            "muted" => include_bytes!("../assets/muted.svg"),
+            "brightness" => include_bytes!("../assets/brightness.svg"),
+            "microphone" => include_bytes!("../assets/microphone.svg"),
+            "wifi" => include_bytes!("../assets/wifi.svg"),
+            "bluetooth" => include_bytes!("../assets/bluetooth.svg"),
+            "power" => include_bytes!("../assets/power.svg"),
+            "suspend" => include_bytes!("../assets/suspend.svg"),
+            "reboot" => include_bytes!("../assets/reboot.svg"),
             "lock" => include_bytes!("../assets/lock.svg"),
             "application" => include_bytes!("../assets/application.svg"),
             "display" => include_bytes!("../assets/display.svg"),

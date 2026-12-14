@@ -151,16 +151,24 @@ historical behavior evidence, not a current Fedora workflow.
   is not installed is kept but not shown. A shell that starts while the
   launcher service does not answer has Base's pins, and a change made while
   it does not answer is not kept.
-- Clicking the top-right Quick Settings control opens a floating layer popover
-  with Wi-Fi (`iwd`), Bluetooth (`BlueZ`), PipeWire volume and microphone mute,
-  display brightness (when `/sys/class/backlight/*` exists), Lock/Suspend/Reboot/Power
-  Off actions, and a shortcut to Studio Settings. Suspend, Reboot, and Power Off
-  go to Base's launcher, which asks the root helper for `power sleep`, `power
-  restart`, or `power off` as the person; Fulcrum's ask shows the exact act and
-  waits for the person's yes, so the popover asks nothing of its own, and the
-  shell never reaches the root helper itself. Hardware volume, mute, and brightness keys or Quick Settings
-  changes show a brief non-focus-stealing OSD pill clear of the dock that
-  auto-dismisses.
+- Click Quick Settings at the top right to adjust the volume or display
+  brightness. Click a slider or drag and release it. Escape cancels a drag.
+  Tab and Shift+Tab move between controls. On a slider, arrows move by five
+  percentage points and Home and End reach the limits. The speaker button
+  mutes output without changing the volume. The microphone, Wi-Fi and
+  Bluetooth switches show their current state. Brightness appears on displays
+  with a backlight. Studio Settings opens from the bottom of the panel.
+- Lock is in the panel header. Power opens a separate page with Back focused.
+  Escape returns to the main panel, then dismisses it. Press Enter or Space
+  on a button or switch to use it. Suspend, Reboot and Power Off go through
+  Base's launcher to the root helper as `power sleep`, `power restart` or
+  `power off`. With YOLO mode off, Fulcrum shows the exact act and waits for
+  the person's answer.
+- The shell applies panel adjustments and media keys in order. The on-screen
+  display shows a level, mute state or microphone state above the dock and
+  dismisses itself without taking focus.
+  [Volume in One Light](docs/assets/quick-volume.webp) ·
+  [Power in One Dark](docs/assets/quick-power.webp)
 - Clicking the center clock in the bar toggles a month calendar popover with
   `Left`/`Right` month navigation, `Escape`/click-outside dismissal, and a quick
   timer.

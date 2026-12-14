@@ -122,12 +122,6 @@ fn handle_events(model: &Entity<Model>, incoming: Vec<Event>, cx: &mut App) -> b
                 global_quote::handle_quote_intake(model, intake, cx);
             }
             Event::MediaKey(key) => quick_settings::handle_media_key(model, key, cx),
-            Event::QuickStatus(status) => {
-                model.update(cx, |m, _| m.quick_status = status);
-                if let Some(w) = model.read(cx).popover::<quick_settings::QuickSettingsPopover>() {
-                    let _ = w.update(cx, |_, _, cx| cx.notify());
-                }
-            }
             Event::Osd { kind, percent, muted } => quick_settings::show_osd(model, kind, percent, muted, cx),
             Event::Quit => cx.quit(),
             Event::Snapshot(s) => {

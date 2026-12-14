@@ -1,0 +1,578 @@
+// SPDX-License-Identifier: MIT
+use super::{Change, Control, DeviceRead, Drag, Level, QuickSettingsPopover};
+use crate::{
+    model::Popover,
+    quick_status::QuickStatus,
+    theme::Palette,
+    ui::{BAR_HEIGHT, Close, hint, icon},
+};
+use crowbar_ui::{
+    bind_activate,
+    compact::{focus_ring, signal},
+    toggle_pill,
+};
+use gpui::{prelude::*, *};
+use std::{cell::Cell, rc::Rc};
+
+impl Control {
+    fn row(self) -> Control {
+        match self {
+            Self::Mute => Self::Level(Level::Volume),
+            Self::Lock => Self::Power,
+            _ => self,
+        }
+    }
+
+    fn name(self, status: &QuickStatus) -> &'static str {
+        match self {
+            Self::Level(level) => level.name(),
+            Self::Mute if status.audio.muted => "Unmute output",
+            Self::Mute => "Mute output",
+            Self::Microphone => "Microphone",
+            Self::Wifi => "Wi-Fi",
+            Self::Bluetooth => "Bluetooth",
+            Self::Settings => "Studio Settings",
+            Self::Lock => "Lock",
+            Self::Power => "Power",
+            Self::Back => "Back",
+            Self::Suspend => "Suspend",
+            Self::Reboot => "Reboot",
+            Self::Off => "Power Off",
+        }
+    }
+
+    fn icon(self, status: &QuickStatus) -> &'static str {
+        match self {
+            Self::Level(Level::Volume) | Self::Mute if status.audio.muted => "muted",
+            Self::Level(Level::Volume) | Self::Mute => "volume",
+            Self::Level(Level::Brightness) => "brightness",
+            Self::Microphone => "microphone",
+            Self::Wifi => "wifi",
+            Self::Bluetooth => "bluetooth",
+            Self::Settings => "settings",
+            Self::Lock => "lock",
+            Self::Power | Self::Off => "power",
+            Self::Back => "chevron-left",
+            Self::Suspend => "suspend",
+            Self::Reboot => "reboot",
+        }
+    }
+}
+
+impl Change {
+    fn progress(self) -> &'static str {
+        match self {
+            Self::Level(Level::Volume, _) => "Setting volume…",
+            Self::Level(Level::Brightness, _) => "Setting brightness…",
+            Self::Mute => "Updating output…",
+            Self::Microphone => "Updating microphone…",
+            Self::Wifi(true) | Self::Bluetooth(true) => "Turning on…",
+            Self::Wifi(false) | Self::Bluetooth(false) => "Turning off…",
+        }
+    }
+
+    fn failure(self) -> &'static str {
+        match self {
+            Self::Level(Level::Volume, _) => "Couldn’t set the volume. Try again.",
+            Self::Level(Level::Brightness, _) => "Couldn’t set the brightness. Try again.",
+            Self::Mute => "Couldn’t change output mute. Try again.",
+            Self::Microphone => "Couldn’t change the microphone. Try again.",
+            Self::Wifi(true) => "Couldn’t turn on Wi-Fi. Try again.",
+            Self::Wifi(false) => "Couldn’t turn off Wi-Fi. Try again.",
+            Self::Bluetooth(true) => "Couldn’t turn on Bluetooth. Try again.",
+            Self::Bluetooth(false) => "Couldn’t turn off Bluetooth. Try again.",
+        }
+    }
+}
+
+impl Drag {
+    fn value_at(&self, x: Pixels) -> u32 {
+        let start = self.level.minimum() as f32;
+        let fraction = ((x - self.bounds.left()) / self.bounds.size.width.max(px(1.))).clamp(0., 1.);
+        (start + fraction * (100. - start)).round() as u32
+    }
+}
+
+impl QuickSettingsPopover {
+    fn move_slider(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Some(drag) = &mut self.drag else { return };
+        if !event.dragging() {
+            self.drag = None;
+            cx.notify();
+            return;
+        }
+        let value = drag.value_at(event.position.x);
+        if value != drag.value {
+            drag.value = value;
+            cx.notify();
+        }
+    }
+
+    fn release_slider(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
+        if event.button != MouseButton::Left {
+            return;
+        }
+        let Some(drag) = self.drag.take() else { return };
+        let value = drag.value_at(event.position.x);
+        let status = &self.model.read(cx).quick_status;
+        if self.order(status).contains(&Control::Level(drag.level)) && value != self.percent(drag.level, status, cx) {
+            self.change(Change::Level(drag.level, value), cx);
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
+    fn escape(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
+        if self.drag.take().is_some() {
+            cx.notify();
+        } else if self.power {
+            self.switch_page(false, window, cx);
+        } else {
+            self.close(window, cx);
+        }
+    }
+
+    fn slider(&mut self, level: Level, window: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let id = Control::Level(level);
+        let focus = self.controls.handle(id, cx);
+        let model = self.model.read(cx);
+        let p = model.palette();
+        let status = &model.quick_status;
+        let disabled = self.disabled(id, cx);
+        let percent = self.percent(level, status, cx);
+        let min = level.minimum();
+        let value = (percent.saturating_sub(min) as f32 / (100 - min) as f32).clamp(0., 1.);
+        let muted = level == Level::Volume && status.audio.muted;
+        let color = if muted || disabled { p.muted } else { signal(p.ui) };
+        let area = Rc::new(Cell::new(None));
+        let position = area.clone();
+        let track = canvas(
+            move |bounds, _, _| {
+                let inset = px(7.);
+                let width = (bounds.size.width - inset * 2.).max(px(1.));
+                let rail = Bounds::new(
+                    point(bounds.left() + inset, bounds.center().y - px(2.5)),
+                    size(width, px(5.)),
+                );
+                area.set(Some(rail));
+                rail
+            },
+            move |_, rail, window, _| {
+                let fill_width = rail.size.width * value;
+                window.paint_quad(fill(rail, rgba((p.text << 8) | 0x35)).corner_radii(px(2.5)));
+                if fill_width > px(0.) {
+                    let filled = Bounds::new(rail.origin, size(fill_width, rail.size.height));
+                    window.paint_quad(fill(filled, rgb(color)).corner_radii(px(2.5)));
+                }
+                let center = point(rail.left() + fill_width, rail.center().y);
+                let handle = Bounds::new(center - point(px(7.), px(7.)), size(px(14.), px(14.)));
+                window.paint_quad(fill(handle, rgb(color)).corner_radii(px(7.)));
+            },
+        )
+        .size_full();
+        div()
+            .id(level.name())
+            .track_focus(&focus)
+            .role(Role::Slider)
+            .aria_label(level.name())
+            .aria_disabled(disabled)
+            .aria_numeric_value(f64::from(percent))
+            .aria_min_numeric_value(f64::from(min))
+            .aria_max_numeric_value(100.)
+            .aria_numeric_value_step(5.)
+            .aria_value(if muted {
+                format!("{percent}%, muted")
+            } else {
+                format!("{percent}%")
+            })
+            .min_w_0()
+            .flex_1()
+            .h(px(28.))
+            .rounded(px(6.))
+            .when(focus.is_focused(window) && window.last_input_was_keyboard(), |d| {
+                focus_ring(d, p.ui)
+            })
+            .when(!disabled, |d| {
+                d.cursor_pointer().on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(move |this, event: &MouseDownEvent, window, cx| {
+                        let Some(bounds) = position.get() else { return };
+                        let mut drag = Drag {
+                            level,
+                            bounds,
+                            value: percent,
+                        };
+                        drag.value = drag.value_at(event.position.x);
+                        this.drag = Some(drag);
+                        window.focus(&focus, cx);
+                        cx.stop_propagation();
+                        cx.notify();
+                    }),
+                )
+            })
+            .child(track)
+    }
+
+    fn action(&mut self, id: Control, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let handle = self.controls.handle(id, cx);
+        let model = self.model.read(cx);
+        let status = &model.quick_status;
+        let p = model.palette();
+        let toggle = match id {
+            Control::Microphone => Some(!status.audio.mic_muted),
+            Control::Wifi => Some(status.wifi.powered),
+            Control::Bluetooth => Some(status.bluetooth.powered),
+            _ => None,
+        };
+        let disabled = self.disabled(id, cx);
+        let name = id.name(status);
+        let row = div()
+            .id(SharedString::from(format!("quick-{id:?}")))
+            .track_focus(&handle)
+            .role(if toggle.is_some() { Role::Switch } else { Role::Button })
+            .aria_label(name)
+            .aria_disabled(disabled)
+            .when_some(toggle, |d, enabled| {
+                d.aria_toggled(if enabled { Toggled::True } else { Toggled::False })
+            })
+            .flex()
+            .items_center()
+            .flex_none()
+            .rounded(px(7.))
+            .gap(px(7.))
+            .h(px(32.))
+            .px(px(7.))
+            .when(disabled, |d| d.opacity(0.65))
+            .when(!disabled, |d| {
+                d.cursor_pointer()
+                    .hover(move |style| style.bg(rgba((p.text << 8) | 0x12)))
+            })
+            .when(handle.is_focused(w) && w.last_input_was_keyboard(), |d| {
+                focus_ring(d, p.ui)
+            })
+            .child(icon(
+                id.icon(status),
+                if id == Control::Mute && status.audio.muted {
+                    signal(p.ui)
+                } else {
+                    p.text
+                },
+                16.,
+            ))
+            .when(id == Control::Mute, |d| hint(d, name.into(), p))
+            .when(id != Control::Mute, |d| d.child(div().flex_none().child(name)))
+            .when_some(toggle, |d, on| {
+                let pending = self.pending(cx).filter(|change| change.control() == id);
+                let state = if let Some(change) = pending {
+                    change.progress().into()
+                } else if id == Control::Wifi && on {
+                    status
+                        .wifi
+                        .ssid
+                        .clone()
+                        .filter(|name| !name.trim().is_empty())
+                        .unwrap_or_else(|| "On".into())
+                } else if on {
+                    "On".into()
+                } else {
+                    "Off".into()
+                };
+                d.aria_description(state.clone())
+                    .child(
+                        div()
+                            .id("quick-device-state")
+                            .when(pending.is_some(), |d| d.role(Role::Status).aria_label(state.clone()))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_right()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.muted))
+                            .child(state.replace(['\r', '\n'], " ")),
+                    )
+                    .child(toggle_pill(on, p.ui))
+            });
+        let weak = cx.weak_entity();
+        bind_activate(row, !disabled, move |window, cx| {
+            let _ = weak.update(cx, |this, cx| this.activate(id, window, cx));
+        })
+    }
+}
+
+impl QuickSettingsPopover {
+    fn level_row(&mut self, level: Level, w: &Window, cx: &mut Context<Self>) -> Div {
+        let model = self.model.read(cx);
+        let status = &model.quick_status;
+        let p = model.palette();
+        let percent = self.percent(level, status, cx);
+        let volume = level == Level::Volume;
+        let muted = volume && status.audio.muted;
+        let pending = self
+            .pending(cx)
+            .filter(|change| change.control().row() == Control::Level(level));
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(6.))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .px(px(7.))
+                    .gap(px(10.))
+                    .child(div().flex_none().font_weight(FontWeight::SEMIBOLD).child(level.name()))
+                    .child(
+                        div()
+                            .id(SharedString::from(format!("quick-level-status-{level:?}")))
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.muted))
+                            .map(|d| match pending {
+                                Some(request) => d
+                                    .role(Role::Status)
+                                    .aria_label(request.progress())
+                                    .child(request.progress()),
+                                None if volume => d.child(status.audio.sink_name.replace(['\r', '\n'], " ")),
+                                None => d,
+                            }),
+                    )
+                    .child(
+                        div()
+                            .flex_none()
+                            .text_color(rgb(if muted { p.muted } else { p.text }))
+                            .child(if muted {
+                                format!("Muted · {percent}%")
+                            } else {
+                                format!("{percent}%")
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .map(|d| {
+                        if volume {
+                            d.child(self.action(Control::Mute, w, cx).size(px(30.)).justify_center())
+                        } else {
+                            d.child(div().flex().size(px(30.)).items_center().justify_center().child(icon(
+                                "brightness",
+                                p.text,
+                                16.,
+                            )))
+                        }
+                    })
+                    .child(self.slider(level, w, cx)),
+            )
+    }
+
+    fn unavailable(status: &QuickStatus, p: Palette) -> Option<Div> {
+        let mut missing = Vec::new();
+        if !status.audio.available {
+            missing.push("Audio output");
+        }
+        if !status.audio.mic_available {
+            missing.push("Microphone");
+        }
+        if !status.wifi.available {
+            missing.push("Wi-Fi");
+        }
+        if !status.bluetooth.available {
+            missing.push("Bluetooth");
+        }
+        let last = missing.pop()?;
+        let message = if missing.is_empty() {
+            format!("{last} unavailable")
+        } else {
+            format!("{} and {last} unavailable", missing.join(", "))
+        };
+        Some(
+            div()
+                .px(px(7.))
+                .py(px(3.))
+                .text_size(px(12.))
+                .text_color(rgb(p.muted))
+                .child(
+                    div()
+                        .id("quick-unavailable")
+                        .role(Role::Status)
+                        .aria_label(message.clone())
+                        .child(message),
+                ),
+        )
+    }
+
+    fn rows(&mut self, status: &QuickStatus, header: Div, p: Palette, w: &Window, cx: &mut Context<Self>) -> Vec<Div> {
+        let mut rows = vec![header];
+        let order = self.order(status);
+        let target = if std::mem::take(&mut self.reveal) {
+            order
+                .iter()
+                .find(|id| self.controls.get(id).is_some_and(|focus| focus.is_focused(w)))
+                .map(|id| id.row())
+        } else {
+            None
+        };
+        for id in order {
+            let row = match id {
+                Control::Lock | Control::Mute => continue,
+                Control::Power | Control::Back => {
+                    if target == Some(id) {
+                        self.scroll.scroll_to_item(0);
+                    }
+                    continue;
+                }
+                Control::Settings => {
+                    match self.devices {
+                        DeviceRead::Ready => rows.extend(Self::unavailable(status, p)),
+                        checking => {
+                            let (role, message, ink) = if checking == DeviceRead::Failed {
+                                (
+                                    Role::Alert,
+                                    "Couldn’t check devices. Reopen Quick Settings to try again.",
+                                    p.danger(),
+                                )
+                            } else {
+                                (Role::Status, "Checking devices…", p.muted)
+                            };
+                            rows.push(
+                                div()
+                                    .px(px(7.))
+                                    .text_size(px(12.))
+                                    .text_color(rgb(ink))
+                                    .child(div().id("quick-reading").role(role).aria_label(message).child(message)),
+                            );
+                        }
+                    }
+                    self.action(id, w, cx)
+                        .bg(rgb(p.surface))
+                        .child(div().flex_1())
+                        .child(icon("chevron-right", p.muted, 14.))
+                        .into_any_element()
+                }
+                Control::Level(level) => self.level_row(level, w, cx).into_any_element(),
+                Control::Suspend | Control::Reboot | Control::Off => self
+                    .action(id, w, cx)
+                    .child(div().flex_1())
+                    .child(icon("chevron-right", p.muted, 13.))
+                    .into_any_element(),
+                _ => self.action(id, w, cx).into_any_element(),
+            };
+            if target == Some(id) {
+                self.scroll.scroll_to_item(rows.len());
+            }
+            let error = self.error.filter(|request| request.control().row() == id);
+            rows.push(
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(6.))
+                    .child(row)
+                    .when_some(error, |d, request| {
+                        let message = request.failure();
+                        d.child(
+                            div()
+                                .id("quick-error")
+                                .role(Role::Alert)
+                                .aria_label(message)
+                                .px(px(7.))
+                                .text_size(px(12.))
+                                .text_color(rgb(p.danger()))
+                                .child(message),
+                        )
+                    }),
+            );
+        }
+        rows
+    }
+}
+
+impl Render for QuickSettingsPopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
+        let p = model.palette();
+        let status = model.quick_status.clone();
+        let order = self.order(&status);
+        self.controls.retain(|id| order.contains(id));
+        if let Some(drag) = self.drag
+            && !order.contains(&Control::Level(drag.level))
+        {
+            self.drag = None;
+        }
+        if !self.focus.is_focused(window)
+            && !order
+                .iter()
+                .any(|id| self.controls.get(id).is_some_and(|h| h.is_focused(window)))
+        {
+            window.focus(&self.focus, cx);
+        }
+        let mut header = div().flex_none().flex().items_center().gap(px(2.)).child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .truncate()
+                .pl(px(7.))
+                .font_weight(FontWeight::BOLD)
+                .text_size(px(15.))
+                .child(if self.power { "Power" } else { "Quick Settings" }),
+        );
+        if self.power {
+            header = header.child(self.action(Control::Back, window, cx));
+        } else {
+            header = header.child(self.action(Control::Lock, window, cx)).child(
+                self.action(Control::Power, window, cx)
+                    .child(icon("chevron-down", p.muted, 12.)),
+            );
+        }
+        let viewport = window.viewport_size();
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            self.drag = None;
+            self.reveal = true;
+        }
+        let rows = self.rows(&status, header, p, window, cx);
+        let panel = div()
+            .id("quick-settings-panel")
+            .w((viewport.width - px(24.)).clamp(px(1.), px(344.)))
+            .max_h((viewport.height - px(BAR_HEIGHT + 16.)).max(px(40.)))
+            .p(px(6.))
+            .flex()
+            .flex_col()
+            .rounded(px(12.))
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.22)))
+            .text_color(rgb(p.text))
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .children(
+                rows.into_iter()
+                    .map(|row| div().flex_none().flex().flex_col().p(px(5.)).child(row)),
+            );
+        div()
+            .id("quick-settings-backdrop")
+            .key_context("QuickSettings")
+            .track_focus(&self.focus)
+            .size_full()
+            .pt(px(BAR_HEIGHT + 8.))
+            .pr(px(12.))
+            .flex()
+            .items_start()
+            .justify_end()
+            .font_family(crowbar_ui::FONT_UI)
+            .on_action(cx.listener(Self::escape))
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_move(cx.listener(Self::move_slider))
+            .capture_any_mouse_up(cx.listener(Self::release_slider))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(Self::release_slider))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
+            .child(panel)
+    }
+}

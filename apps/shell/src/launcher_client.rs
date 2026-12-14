@@ -447,12 +447,10 @@ impl LauncherClient {
         Ok(reply.preferences.unwrap_or_default())
     }
 
-    /// Fetches Quick Settings hardware status (defaults to unavailable on error).
-    pub(crate) fn quick_status(&self) -> QuickStatus {
-        match self.request::<wire::QuickStatus>(&Request::QuickStatus {}) {
-            Ok(reply) => parse_quick_status(&reply),
-            Err(_) => QuickStatus::default(),
-        }
+    pub(crate) fn quick_status(&self) -> Result<QuickStatus, String> {
+        self.request::<wire::QuickStatus>(&Request::QuickStatus {})
+            .map(|reply| parse_quick_status(&reply))
+            .map_err(|error| error.to_string())
     }
 
     pub(crate) fn set_volume(&self, percent: u32) -> Result<AudioQuickState, String> {
@@ -1136,20 +1134,25 @@ mod tests {
                     ..Default::default()
                 },
             ),
-            (
-                line(json!({"ok": false, "error": "no", "audio": {"available": true, "volume": 70}})),
-                QuickStatus::default(),
-            ),
-            (
-                line(json!({"ok": "true", "audio": {"available": true, "volume": 70}})),
-                QuickStatus::default(),
-            ),
-            (b"{not-json\n".to_vec(), QuickStatus::default()),
-            (b"{\"ok\":true}".to_vec(), QuickStatus::default()),
         ];
-        let (client, asked) = answering(cases.iter().map(|(reply, _)| reply.clone()).collect());
+        let errors = [
+            line(json!({"ok": false, "error": "no", "audio": {"available": true, "volume": 70}})),
+            line(json!({"ok": "true", "audio": {"available": true, "volume": 70}})),
+            b"{not-json\n".to_vec(),
+            b"{\"ok\":true}".to_vec(),
+        ];
+        let (client, asked) = answering(
+            cases
+                .iter()
+                .map(|(reply, _)| reply.clone())
+                .chain(errors.iter().cloned())
+                .collect(),
+        );
         for (reply, status) in cases {
-            assert_eq!(client.quick_status(), status, "{}", String::from_utf8_lossy(&reply));
+            assert_eq!(client.quick_status(), Ok(status), "{}", String::from_utf8_lossy(&reply));
+        }
+        for reply in errors {
+            assert!(client.quick_status().is_err(), "{}", String::from_utf8_lossy(&reply));
         }
         for (request, _) in asked.join().unwrap() {
             assert_eq!(request, json!({"op": "quick_status"}));

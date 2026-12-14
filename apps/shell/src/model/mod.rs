@@ -143,6 +143,7 @@ pub(crate) struct Model {
     pub(crate) launcher_window: Option<AnyWindowHandle>,
     pub(crate) osd: Option<AnyWindowHandle>,
     pub(crate) quick_status: quick_status::QuickStatus,
+    pub(crate) quick_requests: quick_status::DeviceRequests,
     pub(crate) osd_state: Option<quick_status::OsdState>,
     pub(crate) osd_seq: u64,
     /// An app's notifications, as cards, and the layer that draws them.
@@ -234,6 +235,7 @@ impl Model {
             launcher_window: None,
             osd: None,
             quick_status: quick_status::QuickStatus::default(),
+            quick_requests: quick_status::DeviceRequests::default(),
             osd_state: None,
             osd_seq: 0,
             notifications: notifications::Cards::default(),
