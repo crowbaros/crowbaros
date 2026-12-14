@@ -1223,20 +1223,11 @@ or the same menu key closes a menu and leaves the picture open.
 
 ![Choosing a drawing tool at 300% scale](docs/assets/screenshot-tools.webp)
 
-The preview opens on the captured display. After you save or copy, it stays
-for seven seconds, pausing while you hover over it or use its controls.
-**Open** shows a saved PNG in the person's default viewer. **Copy** copies
-the full image. **Edit** reopens the captured pixels, layers and undo history.
-Saving an edit from the preview leaves the first file in place. If the
-editor cannot open, the preview stays available for another try.
-
 Escape deselects a mark first. With edits and nothing selected, Escape keeps
-a draft in memory without saving or copying. Its preview waits for **Edit**,
-**Save** or **Copy**. To abandon the current edits, click **Cancel** or
-choose **Discard** from **Finish**. This returns to the preview you opened,
-if any. Closing the preview, starting another capture or locking the desktop
-discards a draft. Clipboard history can open over the editor while you type
-a label.
+a draft in memory without saving or copying. To abandon the current edits,
+click **Cancel** or choose **Discard** from **Finish**. This returns to the
+preview you opened, if any. Clipboard history can open over the editor
+while you type a label.
 
 Drawing tools stay active so you can add several marks in a row. You can
 start a stroke on top of an existing mark. With `C` active, drag a numbered
@@ -1269,6 +1260,26 @@ one burst of wheel resizing takes one undo step.
 person's launcher service. Same-second captures get numbered suffixes.
 If a save fails, the selection stays open for retry or **Copy**. Locking
 discards the editor, preview and remembered region.
+
+### Screenshot preview
+
+The preview sits above the dock on the captured display. It fits the screen
+as you resize it or change scale. The app you were using keeps focus.
+
+- **Save** writes the PNG. A separate click on **Open** shows the saved
+  file in your default viewer.
+- **Copy** puts the full image on the clipboard. **Edit** brings back the
+  captured pixels, layers and undo history. Saving another edit leaves the
+  first file in place. If the editor cannot open, you can try again
+  from the preview.
+- An **Unsaved draft** stays available until you save or copy it. Closing
+  the preview, starting another capture or locking the desktop discards it.
+  If Save fails, you can try again or copy the draft.
+
+After a save or copy the preview closes in seven seconds. Point at it to
+keep it open. The seven seconds start again when you move away.
+
+![Unsaved screenshot draft above the dock at 300% scale](docs/assets/screenshot-draft.webp)
 
 ## Clipboard history and characters
 
