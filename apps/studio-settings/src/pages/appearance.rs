@@ -1058,7 +1058,7 @@ impl AppearancePage {
         self.history.as_ref()?.ready_comparison()
     }
 
-    pub(crate) fn history_footer(&self, p: Palette) -> Option<Div> {
+    pub(crate) fn history_footer(&self, p: Palette, window: &Window) -> Option<Div> {
         let history = self.history.as_ref()?;
         if self.state.busy {
             return None;
@@ -1066,10 +1066,12 @@ impl AppearancePage {
         Some(
             div().flex_shrink_0().flex().items_center().gap_3().child(
                 div().flex_1().min_w_0().flex().flex_wrap().gap_4().children(
-                    history
-                        .shortcuts()
-                        .into_iter()
-                        .map(|(key, action)| crowbar_ui::compact::shortcut(key, action, p)),
+                    history.shortcuts(window).into_iter().map(|(key, action)| {
+                        crowbar_ui::compact::shortcut(key, action, p)
+                            .id(key)
+                            .role(gpui::Role::Group)
+                            .aria_label(format!("{key} {action}"))
+                    }),
                 ),
             ),
         )

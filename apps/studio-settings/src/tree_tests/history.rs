@@ -111,6 +111,26 @@ fn a_live_comparison_shares_matching_settings_and_only_offers_refresh_for_recove
 }
 
 #[gpui::test]
+fn the_restore_hint_follows_focus_when_tabbing_to_pin(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let cx = open(paths, backends, cx);
+    let review = "Enter Review restore";
+    assert!(assert_window_tree(cx).find(Role::Group, review).is_some());
+    for _ in 0..8 {
+        keypress(cx, "tab");
+        let report = assert_window_tree(cx);
+        if capture_window_tree(cx).unwrap().focus == report.find(Role::Button, "Pin").unwrap().id {
+            assert!(report.find(Role::Group, review).is_none());
+            keypress(cx, "enter");
+            assert!(assert_window_tree(cx).find(Role::Button, "Unpin").is_some());
+            return;
+        }
+    }
+    panic!("Could not reach Pin");
+}
+
+#[gpui::test]
 fn repeating_the_review_click_cannot_confirm_a_history_change(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = setup(&root);

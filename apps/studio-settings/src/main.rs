@@ -456,7 +456,7 @@ impl Render for Settings {
             )
         } else {
             let hints = (self.page == PageId::Appearance)
-                .then(|| self.pages.appearance.history_footer(p))
+                .then(|| self.pages.appearance.history_footer(p, window))
                 .flatten();
             hints
                 .unwrap_or_else(|| {

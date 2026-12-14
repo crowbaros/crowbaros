@@ -192,7 +192,7 @@ impl Browser {
         self.prompt.is_some()
     }
 
-    pub(super) fn shortcuts(&self) -> Vec<(&'static str, &'static str)> {
+    pub(super) fn shortcuts(&self, window: &Window) -> Vec<(&'static str, &'static str)> {
         if self.prompt.is_some() {
             return vec![("Tab", "Choose an action"), ("Enter", "Select"), ("Esc", "Cancel")];
         }
@@ -203,7 +203,10 @@ impl Browser {
         if page.step(&page.position, Step::Older).is_some() || page.step(&page.position, Step::Newer).is_some() {
             hints.push(("← →", "Browse"));
         }
-        if page.action(Change::Restore).is_some() {
+        if self.loading.is_none()
+            && (self.controls.compare.is_focused(window) || self.controls.restore.is_focused(window))
+            && page.action(Change::Restore).is_some()
+        {
             hints.push(("Enter", "Review restore"));
         }
         hints.push(("Esc", "Back"));
