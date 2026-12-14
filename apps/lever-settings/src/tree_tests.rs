@@ -197,6 +197,40 @@ fn editing_an_instance_keeps_save_visible_and_asks_before_switching(cx: &mut Tes
 }
 
 #[gpui::test]
+fn the_desktop_install_walkthrough_lands_on_the_instance_and_both_install_buttons(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("harnesses", cx);
+    window.simulate_resize(size(px(980.), px(720.)));
+    window.run_until_parked();
+    let targets: std::collections::BTreeMap<String, [f32; 2]> =
+        serde_json::from_str(include_str!("../tests/install-clicks.json")).unwrap();
+    for name in ["claude-code", "install"] {
+        let [x, y] = targets[name];
+        window.simulate_click(gpui::point(px(x), px(y)), gpui::Modifiers::none());
+        window.run_until_parked();
+        view.read_with(window, |v, _| {
+            assert_eq!(v.state.selected_id.as_deref(), Some("claude-code"));
+        });
+    }
+    assert_eq!(focus_name(window), "Cancel");
+    let tree = assert_window_tree(window);
+    let accept = tree.find(Role::Button, "Install").unwrap();
+    assert!(!accept.hidden && !accept.disabled);
+    let bounds = accept.bounds.unwrap();
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let [x, y] = targets["confirm"].map(|coordinate| f64::from(coordinate) * scale);
+    assert!(
+        bounds.x0 < x && x < bounds.x1 && bounds.y0 < y && y < bounds.y1,
+        "{bounds:?} ({x}, {y})"
+    );
+    window.simulate_keystrokes("escape");
+    assert_eq!(focus_name(window), "Install");
+    view.read_with(window, |v, _| {
+        assert!(v.state.confirm.is_none() && v.state.install.running().is_none());
+    });
+}
+
+#[gpui::test]
 fn install_shows_one_decision_next_to_the_source_and_cancels_back_to_the_trigger(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (view, window) = open("install-confirm", cx);

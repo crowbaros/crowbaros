@@ -7,6 +7,7 @@ real `vendor-apps install` action for the `claude-code` recipe, so the guest
 needs the network. Captures of each step are in the run's directory, as
 `lever-settings-install-*.png`.
 """
+import json
 import time
 
 import guest
@@ -16,10 +17,7 @@ void_base = guest.void_base
 APP_ID = 'com.crowbaros.LeverSettings'
 # Fulcrum centres 980x720 Lever Settings below the bar on the 1280x960 display.
 ORIGIN = (150, 108)
-# Where controls sit in the window, from its top left corner.
-CLAUDE_CODE_ROW = (290, 208)
-INSTALL = (907, 192)
-CONFIRM_INSTALL = (928, 694)
+INSTALL_CLICKS = guest.ROOT / 'apps/lever-settings/tests/install-clicks.json'
 
 
 def claude_code_line(session):
@@ -47,16 +45,19 @@ def install_claude_code(session):
     s.wait('Lever Settings opens', lambda: s.snapshot()['active'].get('class') == APP_ID, timeout=30)
     time.sleep(1.5)
 
-    def click(at):
-        s.click(ORIGIN[0] + at[0], ORIGIN[1] + at[1])
+    targets = json.loads(INSTALL_CLICKS.read_text())
+
+    def click(control):
+        x, y = targets[control]
+        s.click(ORIGIN[0] + x, ORIGIN[1] + y)
         time.sleep(0.8)
 
-    click(CLAUDE_CODE_ROW)
+    click('claude-code')
     s.capture('lever-settings-install-1-before')
-    click(INSTALL)
+    click('install')
     time.sleep(1.5)
     s.capture('lever-settings-install-2-confirm')
-    click(CONFIRM_INSTALL)
+    click('confirm')
     time.sleep(2)
     s.capture('lever-settings-install-3-during')
 
