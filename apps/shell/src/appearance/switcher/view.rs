@@ -3,6 +3,7 @@
 use super::{Filter, SwitcherControl as Control, ThemeSwitcher, browse::visible};
 use crate::{model::Popover, ui::Close};
 use crowbar_theme::wallpaper::Status;
+use crowbar_ui::compact::{SWATCHES, choice_frame, focus_ring, quiet_action, search_field, signal};
 use crowbar_ui::{ButtonVariant, UiPalette, artwork_title, bind_activate, button, desktop_scene, wallpaper_label};
 use gpui::{prelude::*, *};
 use std::{ops::Range, sync::Arc};
@@ -136,13 +137,19 @@ impl ThemeSwitcher {
             ButtonVariant::Ghost
         };
         let handle = (enabled && !self.busy).then(|| self.controls.handle(control.clone(), cx));
-        self.focus_visible |= handle.as_ref().is_some_and(|handle| handle.is_focused(w));
+        let focused = handle.as_ref().is_some_and(|handle| handle.is_focused(w));
+        self.focus_visible |= focused;
         let id = SharedString::from(format!("switcher-{control:?}"));
         let el = button(id, handle.as_ref(), title, palette, w, variant, enabled && !self.busy)
-            .h(px(34.))
+            .h(px(32.))
             .px(px(9.))
             .text_size(px(13.))
-            .whitespace_nowrap();
+            .whitespace_nowrap()
+            .when(
+                !matches!(control, Control::Keep | Control::Themes | Control::Wallpapers),
+                |el| quiet_action(el, palette),
+            )
+            .when(focused, |el| focus_ring(el, palette));
         self.link(el, control, enabled, cx)
     }
 
@@ -188,12 +195,8 @@ impl ThemeSwitcher {
             .p(px(5.))
             .w(px(210.))
             .rounded(px(12.))
-            .border_2()
-            .border_color(transparent_black())
-            .when(selected || focused, |el| el.border_color(rgb(p.focus)))
-            .when(focused && w.last_input_was_keyboard(), gpui::Styled::border_dashed)
-            .bg(rgb(if selected { p.surface } else { p.canvas }))
             .hover(move |el| el.bg(rgb(p.surface_elevated)));
+        let el = choice_frame(el, p.ui, selected, focused && w.last_input_was_keyboard());
         self.link(el, control, true, cx)
     }
 
@@ -263,7 +266,7 @@ impl ThemeSwitcher {
         let candidate = !selected && self.browser.index() == Some(index);
         let hover = m.palette().surface;
         let muted = m.palette().muted;
-        let palette_text = m.palette().focus;
+        let palette_text = signal(m.palette().ui);
         self.tile(Control::Theme(id), desc, selected, w, cx)
             .when(candidate, |el| el.bg(rgb(hover)))
             .child(desktop_scene(image, palette, 196.))
@@ -303,6 +306,7 @@ impl ThemeSwitcher {
         } else {
             artwork_title(&name)
         };
+        let check = signal(m.palette().ui);
         let key = self.browser.key(index, &name);
         let mut picture = div()
             .w_full()
@@ -340,9 +344,13 @@ impl ThemeSwitcher {
         .aria_description(name)
         .child(picture)
         .child(
-            label(if selected { format!("✓ {title}") } else { title })
+            row()
                 .w_full()
-                .font_weight(FontWeight::SEMIBOLD),
+                .justify_between()
+                .child(label(title).font_weight(FontWeight::SEMIBOLD))
+                .when(selected, |el| {
+                    el.child(label("✓").flex_shrink_0().text_size(px(15.)).text_color(rgb(check)))
+                }),
         )
     }
 
@@ -358,27 +366,25 @@ impl ThemeSwitcher {
             } else {
                 "No matching themes"
             };
+            let message = if self.browser.query.is_empty() {
+                empty.to_owned()
+            } else {
+                format!("No themes match “{}”", self.browser.query)
+            };
             return content
-                .flex_wrap()
+                .flex_col()
+                .gap_3()
                 .child(
-                    div()
+                    label(message)
                         .id("theme-empty")
                         .role(Role::Status)
                         .aria_label(empty)
-                        .child(empty),
+                        .max_w_full()
+                        .text_size(px(15.))
+                        .font_weight(FontWeight::SEMIBOLD),
                 )
                 .when(!self.browser.themes.is_empty(), |row| {
-                    row.child(self.action(
-                        Control::Clear,
-                        if self.browser.query.is_empty() {
-                            "Show all themes"
-                        } else {
-                            "Clear search"
-                        },
-                        true,
-                        w,
-                        cx,
-                    ))
+                    row.child(self.action(Control::ShowAll, "Show all themes", true, w, cx))
                 });
         }
         let (id, title, previous, next) = if layout.wallpapers {
@@ -467,59 +473,60 @@ impl ThemeSwitcher {
     fn heading(&mut self, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Div {
         let p = self.model.read(cx).palette();
         let tab = |view: &mut Self, control, text, selected, cx: &mut Context<Self>| {
-            view.action(control, text, true, w, cx)
+            let enabled = control != Control::Wallpapers || !view.backgrounds().is_empty();
+            view.action(control, text, enabled, w, cx)
                 .role(Role::Tab)
                 .aria_selected(selected)
                 .px_2()
-                .text_size(px(15.))
+                .text_size(px(14.))
                 .text_color(rgb(if selected { p.text } else { p.muted }))
-                .when(selected, |el| el.bg(rgb(p.surface_elevated)).text_color(rgb(p.focus)))
+                .when(selected, |el| {
+                    el.bg(rgba((signal(p.ui) << 8) | 0x1c)).text_color(rgb(signal(p.ui)))
+                })
         };
         let filter = match self.browser.filter {
             Filter::All => "Themes",
             Filter::Favorites => "Favorites",
             Filter::Recent => "Recent",
         };
-        let mut tabs = row()
+        let tabs = row()
             .id("theme-modes")
             .role(Role::TabList)
             .aria_label("Browse")
-            .child(tab(self, Control::Themes, filter, !layout.wallpapers, cx));
-        if !self.backgrounds().is_empty() {
-            tabs = tabs.child(tab(self, Control::Wallpapers, "Wallpapers", layout.wallpapers, cx));
-        }
+            .child(tab(self, Control::Themes, filter, !layout.wallpapers, cx))
+            .child(tab(self, Control::Wallpapers, "Wallpapers", layout.wallpapers, cx));
+        let field = if layout.wallpapers
+            && let Some(index) = self.browser.index()
+        {
+            label(self.browser.themes[index].name.clone())
+                .text_size(px(14.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_right()
+        } else {
+            let clear = (!self.browser.query.is_empty() || self.browser.filter != Filter::All)
+                .then(|| self.action(Control::Clear, "×", true, w, cx).aria_label("Clear search"));
+            search_field(&self.input, clear, p.ui, w, cx)
+        };
         let search = row()
-            .child(
-                div()
-                    .w(px(if layout.width < 700. { 144. } else { 216. }))
-                    .child(self.input.clone()),
-            )
-            .when(
-                layout.results > 0 && (!self.browser.query.is_empty() || self.browser.filter != Filter::All),
-                |el| {
-                    el.child(
-                        self.action(Control::Clear, "×", true, w, cx)
-                            .aria_label("Clear search")
-                            .text_size(px(20.)),
-                    )
-                },
-            )
+            .child(field.w(px(if layout.width < 700. { 144. } else { 216. })))
             .child(
                 self.action(Control::More, "•••", true, w, cx)
                     .aria_label("Theme options")
                     .aria_description("Favorites, recent themes, defaults and Theme Studio"),
             );
+        let count = match layout.results {
+            0 => "0 matches".to_owned(),
+            total => format!("{} of {total}", layout.position + 1),
+        };
         row()
             .flex_shrink_0()
             .flex_wrap()
             .justify_between()
-            .child(row().child(tabs).when(layout.results > 0, |el| {
-                el.child(
-                    label(format!("{} of {}", layout.position + 1, layout.results))
-                        .text_size(px(12.))
-                        .text_color(rgb(p.muted)),
-                )
-            }))
+            .child(
+                row()
+                    .child(tabs)
+                    .child(label(count).text_size(px(12.)).text_color(rgb(p.muted))),
+            )
             .child(search)
     }
 
@@ -528,7 +535,17 @@ impl ThemeSwitcher {
         let ready = self.displayed(cx).is_some();
         let customize = ready || self.live.is_none() && self.pending.is_none();
         let title = if let Some(live) = self.displayed(cx) {
-            format!("Previewing {}", self.browser.themes[live.choice.index].name)
+            let index = live.choice.index;
+            let mut title = format!("Previewing {}", self.browser.themes[index].name);
+            if self.browser.pin.is_none()
+                && !self.model.read(cx).preferences.studio
+                && let Some(name) = &live.owner.info().background
+                && !self.browser.hint(index).is_some_and(|hint| hint.personal_theme)
+            {
+                title.push_str(" · ");
+                title.push_str(&artwork_title(name));
+            }
+            title
         } else {
             self.browser
                 .saved_name
@@ -547,14 +564,24 @@ impl ThemeSwitcher {
                 self.model.read(cx).preferences.studio,
             );
             let text = format!("Accent: {}", accent.explanation());
+            let name = SWATCHES
+                .iter()
+                .find(|(_, color)| *color == accent.choice)
+                .map_or("Accent", |(name, _)| *name);
+            let mut description = format!("{name} · {}", accent.choice_source.label());
+            if accent.source != accent.choice_source {
+                description.push_str(" · ");
+                description.push_str(accent.source.label());
+            }
             heading = heading.child(
-                div()
+                row()
                     .id("accent-hint")
                     .role(Role::Status)
-                    .aria_label(text.clone())
+                    .aria_label(text)
                     .text_size(px(12.))
                     .text_color(rgb(p.muted))
-                    .child(text),
+                    .child(div().size(px(10.)).rounded_full().bg(rgb(accent.value.rgb())))
+                    .child(description),
             );
         }
         let summary = div()
@@ -574,11 +601,11 @@ impl ThemeSwitcher {
                     .child(status),
             );
         let actions = row()
-            .child(self.action(Control::Customize, "Customize", customize, w, cx))
-            .child(self.action(Control::Cancel, "Cancel", true, w, cx))
             .when(ready, |el| {
                 el.child(self.action(Control::Keep, "Keep", true, w, cx).px_4())
-            });
+            })
+            .child(self.action(Control::Customize, "Customize", customize, w, cx))
+            .child(self.action(Control::Cancel, "Cancel", true, w, cx));
         row()
             .flex_shrink_0()
             .flex_wrap()

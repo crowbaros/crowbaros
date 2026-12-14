@@ -1,0 +1,107 @@
+// SPDX-License-Identifier: MIT
+
+use crate::{TextInput, UiPalette};
+use crowbar_theme::{contrast_ratio, personalization::Accent};
+use gpui::{
+    App, BoxShadow, Div, Entity, Focusable, MouseButton, Stateful, Window, div, prelude::*, px, rgb, rgba,
+    transparent_black,
+};
+
+/// Named personal accent choices available in Settings.
+pub const SWATCHES: [(&str, Accent); 5] = [
+    ("Blue", Accent::from_rgb(0x58, 0x7d, 0xfb)),
+    ("Orange", Accent::from_rgb(0xff, 0x8c, 0x42)),
+    ("Green", Accent::from_rgb(0x46, 0xc9, 0x92)),
+    ("Violet", Accent::from_rgb(0xae, 0x8a, 0xff)),
+    ("Rose", Accent::from_rgb(0xf4, 0x73, 0x96)),
+];
+
+/// An accent that remains legible against each desktop control surface.
+pub fn signal(p: UiPalette) -> u32 {
+    if [p.canvas, p.surface, p.surface_elevated]
+        .into_iter()
+        .all(|bg| contrast_ratio(p.accent, bg) >= 4.5)
+    {
+        p.accent
+    } else {
+        p.focus
+    }
+}
+
+fn ink(p: UiPalette, opacity: u8) -> gpui::Rgba {
+    rgba((p.text << 8) | u32::from(opacity))
+}
+
+/// A small secondary action with a tinted surface and room for a short label.
+pub fn quiet_action(button: Stateful<Div>, p: UiPalette) -> Stateful<Div> {
+    let mut button = button
+        .h(px(32.))
+        .rounded(px(7.))
+        .px_2()
+        .text_size(px(13.))
+        .whitespace_nowrap()
+        .border_color(transparent_black())
+        .bg(ink(p, 17));
+    button.style().border_style = None;
+    button
+}
+
+/// A solid keyboard outline separated from an existing fill or selection mark.
+pub fn focus_ring<T: Styled>(mut element: T, p: UiPalette) -> T {
+    element.style().border_style = None;
+    element.shadow(vec![
+        BoxShadow::new(px(0.), px(0.), rgb(signal(p)).into()).spread_radius(px(3.)),
+        BoxShadow::new(px(0.), px(0.), rgb(p.canvas).into()).spread_radius(px(1.)),
+    ])
+}
+
+/// Mark a chosen tile independently from keyboard focus.
+pub fn choice_frame<T: Styled + FluentBuilder>(element: T, p: UiPalette, selected: bool, focused: bool) -> T {
+    element
+        .border_2()
+        .border_color(if selected {
+            rgb(signal(p)).into()
+        } else {
+            transparent_black()
+        })
+        .when(selected, |el| el.bg(rgba((signal(p) << 8) | 0x18)))
+        .when(focused, |el| focus_ring(el, p))
+}
+
+/// A compact field for a bare text input with an optional trailing action.
+pub fn search_field(
+    input: &Entity<TextInput>,
+    clear: Option<Stateful<Div>>,
+    p: UiPalette,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let focus = input.focus_handle(cx);
+    let focused = focus.is_focused(window);
+    div()
+        .min_w_0()
+        .h(px(34.))
+        .flex()
+        .items_center()
+        .gap_1()
+        .pl(px(11.))
+        .pr(px(2.))
+        .rounded(px(8.))
+        .bg(rgb(p.surface))
+        .border_2()
+        .border_color(if focused { rgb(signal(p)) } else { ink(p, 48) })
+        .cursor_text()
+        .on_mouse_down(MouseButton::Left, move |_, w, cx| w.focus(&focus, cx))
+        .child(div().flex_1().min_w_0().flex().child(input.clone()))
+        .when_some(clear, |row, button| {
+            row.child(
+                button
+                    .w(px(28.))
+                    .h(px(28.))
+                    .flex_shrink_0()
+                    .px_0()
+                    .text_size(px(19.))
+                    .bg(transparent_black()),
+            )
+        })
+}

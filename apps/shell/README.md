@@ -990,10 +990,13 @@ the menu first and a second Escape leaves the switcher.
 | Ctrl+E or **Customize** | Open Appearance with the current preview as a draft |
 | Escape or a click outside | Drop the preview and return to your work |
 
-The dashed outline marks keyboard focus. Tab and Shift+Tab move it without
+The outer ring marks keyboard focus. Tab and Shift+Tab move it without
 trying a choice. Immediately after opening, Shift+Tab goes to **Create
 theme…**. While typing, Left and Right edit the search. Press Down to
-return to the themes. An empty result keeps the current preview in place.
+return to the themes. **Wallpapers** shows the design name in place of
+the search field. Press Ctrl+F to return to the same search. An empty
+result keeps the preview in place. Choose **Show all themes** to clear
+both the query and the filter.
 **Create theme…** opens Theme Studio. For example, try **Ember**, then
 press Down and Right to browse its five studies. Studio Mode keeps the
 desktop neutral. **See theme defaults** shows the author's colors and

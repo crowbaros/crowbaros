@@ -159,7 +159,7 @@ impl ThemeSwitcher {
                 self.step(if next { Step::Next } else { Step::Previous }, w, cx);
             }
             Control::Filter(filter) => self.filter(filter, w, cx),
-            Control::Clear => {
+            Control::Clear | Control::ShowAll => {
                 self.input.update(cx, crowbar_ui::TextInput::clear);
                 self.filter(Filter::All, w, cx);
             }
@@ -223,6 +223,12 @@ impl ThemeSwitcher {
         }
     }
 
+    fn focus_search(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        self.browser.wallpapers = false;
+        w.focus(&self.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
     fn menu_key(&mut self, key: &str, shift: bool, w: &mut Window, cx: &mut Context<Self>) {
         let items = super::menu::items(&self.browser);
         let index = items
@@ -234,7 +240,7 @@ impl ThemeSwitcher {
             "escape" | "tab" => {
                 self.close_menu(w, cx);
                 if shift && key == "tab" {
-                    w.focus(&self.input.focus_handle(cx), cx);
+                    self.focus_search(w, cx);
                 }
                 return;
             }
@@ -269,7 +275,7 @@ impl ThemeSwitcher {
             match k.key.as_str() {
                 "f" => {
                     self.close_menu(w, cx);
-                    w.focus(&input, cx);
+                    self.focus_search(w, cx);
                 }
                 "1" => self.activate(Control::Filter(Filter::All), w, cx),
                 "2" => self.activate(Control::Filter(Filter::Favorites), w, cx),
@@ -316,7 +322,7 @@ impl ThemeSwitcher {
                     if text.chars().any(char::is_control) {
                         return;
                     }
-                    w.focus(&input, cx);
+                    self.focus_search(w, cx);
                     self.input.update(cx, |input, cx| {
                         let mut value = input.text().to_owned();
                         value.push_str(text);

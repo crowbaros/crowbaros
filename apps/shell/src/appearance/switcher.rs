@@ -42,6 +42,7 @@ enum SwitcherControl {
     NextBackground,
     Filter(Filter),
     Clear,
+    ShowAll,
     Favorite,
     Defaults,
     Follow,
@@ -600,6 +601,8 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
             let input = cx.new(|cx| {
                 TextInput::new("Search themes", 128, cx)
                     .with_aria_label("Search themes")
+                    .with_style(crowbar_ui::TextInputStyle::Bare)
+                    .with_line_height(20.)
                     .with_text_size(13.)
                     .with_submit_cancel_keys(false)
             });

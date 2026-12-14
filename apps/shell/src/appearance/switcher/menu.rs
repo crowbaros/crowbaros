@@ -82,7 +82,7 @@ pub(super) fn render(
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
     for (i, item) in items(browser).into_iter().enumerate() {
         if i == 3 {
-            menu = menu.child(div().mx_2().my_1().h(px(1.)).bg(rgb(p.line)));
+            menu = menu.child(div().h(px(6.)));
         }
         let control = item.control;
         let handle = controls.handle(control.clone(), cx);
@@ -103,12 +103,12 @@ pub(super) fn render(
             .cursor_pointer()
             .border_2()
             .border_color(transparent_black())
-            .when(focused, |el| el.border_color(rgb(p.focus)).border_dashed())
+            .when(focused, |el| el.border_color(rgb(crowbar_ui::compact::signal(p))))
             .hover(move |el| el.bg(rgb(p.surface_elevated)))
             .child(
                 div()
                     .w(px(14.))
-                    .text_color(rgb(p.focus))
+                    .text_color(rgb(crowbar_ui::compact::signal(p)))
                     .child(if selected { "✓" } else { "" }),
             )
             .child(div().flex_1().child(item.title))

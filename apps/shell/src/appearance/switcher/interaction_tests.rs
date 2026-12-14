@@ -919,14 +919,70 @@ fn keep_and_follow_preserve_the_app_warning_when_the_saved_revision_arrives(cx: 
 }
 
 #[gpui::test]
+fn wallpaper_choices_keep_the_theme_search_on_its_own_tab(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("n o r d enter");
+    ui.observe(1);
+    ui.keys("down");
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(tree.find(gpui::Role::RadioGroup, "Wallpapers").is_some());
+    assert!(tree.find(gpui::Role::TextInput, "Search themes").is_none());
+    ui.keys("ctrl-f");
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(tree.find(gpui::Role::TextInput, "Search themes").is_some());
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        let state = view.read(cx);
+        assert_eq!(state.browser.query, "nord");
+        assert!(state.input.focus_handle(cx).is_focused(w));
+    });
+    ui.keys("escape");
+}
+
+#[gpui::test]
+fn a_ready_preview_never_puts_keep_under_the_pointer_that_was_over_cancel(cx: &mut TestAppContext) {
+    use gpui::{Role, px, size};
+    let mut ui = Switcher::open(false, cx);
+    ui.window.simulate_resize(size(px(1024.), px(768.)));
+    ui.window.run_until_parked();
+    let before = crowbar_ui::assert_window_tree(&mut ui.window);
+    let cancel = before.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+    ui.keys("right");
+    ui.observe(1);
+    let after = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert_eq!(after.find(Role::Button, "Cancel").unwrap().bounds, Some(cancel));
+    assert!(after.find(Role::Button, "Keep").unwrap().bounds.unwrap().x1 < cancel.x0);
+    ui.keys("escape");
+}
+
+#[gpui::test]
 fn an_empty_theme_search_offers_recovery_in_place_of_cursor_directions(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
+    ui.window.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    ui.window.run_until_parked();
     ui.keys("ctrl-f");
+    let position = crowbar_ui::assert_window_tree(&mut ui.window)
+        .find(gpui::Role::TextInput, "Search themes")
+        .unwrap()
+        .bounds
+        .unwrap();
     ui.window.simulate_input("zzzz");
     ui.window.run_until_parked();
     let tree = crowbar_ui::assert_window_tree(&mut ui.window);
     assert!(tree.find(gpui::Role::Status, "No matching themes").is_some());
     assert!(tree.find(gpui::Role::Status, "Ctrl L  Show all themes").is_some());
+    assert!(tree.find(gpui::Role::Tab, "Wallpapers").unwrap().disabled);
+    let clear = tree.find(gpui::Role::Button, "Clear search").unwrap().bounds.unwrap();
+    assert!(clear.y0 < position.y1 && clear.x1 <= position.x1);
+    assert_eq!(
+        tree.find(gpui::Role::TextInput, "Search themes")
+            .unwrap()
+            .bounds
+            .unwrap()
+            .x0,
+        position.x0
+    );
     ui.keys("ctrl-l");
     assert!(
         !crowbar_ui::assert_window_tree(&mut ui.window)

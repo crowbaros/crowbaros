@@ -6,6 +6,7 @@
 
 pub use crowbar_theme;
 
+pub mod compact;
 #[cfg(feature = "gpui-component")]
 pub mod component_input;
 pub mod components;
