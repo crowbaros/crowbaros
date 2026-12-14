@@ -364,17 +364,17 @@ impl DockMenu {
             return;
         };
         let current = self.focused(&menu, w);
+        let layout = Layout::fit(&menu, w.viewport_size());
+        let first = self.first.min(layout.last());
         let next = match (current, key.key.as_str(), mods.shift) {
-            (None, "down" | "tab", false) => menu.rows.get(self.first).map(|row| &row.primary),
-            (None, "up", false) | (None, "tab", true) => {
-                let rows = Layout::fit(&menu, w.viewport_size()).visible;
-                menu.rows
-                    .iter()
-                    .skip(self.first)
-                    .take(rows)
-                    .next_back()
-                    .map(|row| &row.primary)
-            }
+            (None, "down" | "tab", false) => menu.rows.get(first).map(|row| &row.primary),
+            (None, "up", false) | (None, "tab", true) => menu
+                .rows
+                .iter()
+                .skip(first)
+                .take(layout.visible)
+                .next_back()
+                .map(|row| &row.primary),
             _ => menu.step(current, &key.key, mods.shift),
         };
         if let Some(command) = next {
