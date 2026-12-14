@@ -179,6 +179,72 @@ fn working_parent(svc: &mut Service, handle: &FakeHarnessHandle, log: &mut Log) 
 }
 
 #[test]
+fn a_research_return_leaves_the_parents_queued_clipboard_share_with_its_message() {
+    let dir = TempDir::new();
+    let desktop = FakeShareFulcrum::start(&dir.0);
+    let (mut svc, handle, mut log, db, child) = assigned_turn_with_desktop(&dir, Some(desktop.sock.clone()));
+    db.execute_batch(
+        "UPDATE threads SET mode='full-access',harness_instance='fake',session_instance='fake' WHERE id='parent';
+         UPDATE task_groups SET delivery='collecting',kind='research';",
+    )
+    .unwrap();
+    working_parent(&mut svc, &handle, &mut log);
+    handle.take_calls();
+    let clipboard = |text: &str| {
+        desktop.set_clipboard(json!({
+            "reply":"clipboard","empty":false,"mime":"text/plain;charset=utf-8",
+            "text":text,"bytes":text.len(),"truncated":false
+        }));
+    };
+    clipboard("Selected by the person");
+    desktop.grant("parent", "once");
+    let queued = svc
+        .handle_request(
+            2,
+            false,
+            false,
+            &json!({"op":"send","thread":"parent","text":"Read this","shares":[{"kind":"clipboard","scope":"once"}]}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(queued["reply"], "queued", "{queued}");
+    clipboard("Unrelated clipboard");
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert!(returns(&mut svc, &mut log).is_empty());
+    finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+    finish_turn(&mut svc, &handle, &mut log, "parent", 3);
+    let events = returns(&mut svc, &mut log);
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0]["turn"], 4);
+    let prompts = handle
+        .take_calls()
+        .into_iter()
+        .filter_map(|call| match call {
+            RecordedCall::SendPrompt {
+                thread_id,
+                turn,
+                text,
+                context,
+                ..
+            } => {
+                assert_eq!(thread_id, "parent");
+                Some((turn, text, context))
+            }
+            _ => None,
+        })
+        .collect::<Vec<_>>();
+    let [(3, message, Some(context)), (4, report, None)] = prompts.as_slice() else {
+        panic!("Unexpected prompts {prompts:?}");
+    };
+    assert_eq!(message, "Read this");
+    assert!(context.contains("Selected by the person") && !context.contains("Unrelated clipboard"));
+    assert!(report.starts_with("Research results for turn 1."));
+    assert!(!report.contains("Selected by the person") && !report.contains("Unrelated clipboard"));
+    svc.shutdown(&mut log).unwrap();
+}
+
+#[test]
 fn queued_input_and_outliving_helpers_go_before_a_review() {
     let dir = TempDir::new();
     let (mut svc, handle, mut log, db, child) = collecting(&dir);

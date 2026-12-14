@@ -518,7 +518,8 @@ and a [council skill](../base/desktop/skills/council/SKILL.md). Say
 “Run the council” in an eligible OpenCode, Codex or Claude Code thread.
 Name three reviewers in the request or in standing instructions. The skill asks
 for missing choices and checks the [review targets](#review-targets)
-for the current project. Codex and Claude Code can take these reviews.
+for the current folder. [Eligible harnesses](../docs/development/lever-plan.md#what-works-today)
+can take reviews and [research tasks](#research) without a project.
 Lever can run separate sessions of the same Model. A missing reviewer
 needs the person's decision.
 
@@ -1642,7 +1643,15 @@ can have an `error` and no child.
 A deleted child leaves its task with no link. Open the assigned turn for
 the brief and full answer. Reading that thread's tasks gives the link back in
 `parent`, with the parent `thread`, `turn`, `group` and `task`. Ordinary
-threads have no `parent`. Use [`review`](#review) to give one task.
+threads have no `parent`. Give a [review](#review) or a [research task](#research).
+
+For research, both the summary and the child’s `parent` link carry
+`"kind":"research"`. An omitted `kind` means `review`. While research is
+active, the first `tasks` page for the parent carries `parent_activity`.
+The active child’s entry in `list` and watched `threads` events carries
+the same value in `parent.activity`. It is `working`, `waiting-for-person`
+or `waiting-for-research`. Lever omits the status for a task whose
+automatic return Stop suppressed, even after the parent resumes work.
 
 A task takes its outcome from the assigned child turn. Lever waits for
 the child's requests, native subagents and any turn the harness began
@@ -1677,7 +1686,7 @@ task ID. Here the child has been deleted, so the link is absent.
 
 #### `review-parent`
 
-The drawer can read a review's parent without leaving the child. On the
+The drawer can read a review or research task’s parent without leaving the child. On the
 surface socket, send `{"op":"review-parent","thread":"t-abcdef012345"}`
 with the **child** thread ID. Lever looks up the recorded assignment. The
 `review-parent` reply names that child in `thread` and gives the parent's
@@ -1688,6 +1697,43 @@ harness and marks neither thread seen.
 If the child has no available parent, either thread is archived, or the
 record cannot be read, the reply omits `parent`. A reply for a child the
 person has left must not select a thread or replace the new view.
+
+#### `research`
+
+Ask the Agent to research a question in a separate thread, or use
+[`crowbar-agent research`](client/README.md#using-it). The folder needs
+no Git repository or registered project. When the
+harness’s own helper can answer in the same thread, the Agent can use
+that helper. A separate assignment has its own session and record.
+
+The person socket accepts one assignment with the same choices, limits
+and automatic return as [`review`](#review). Choose an available target
+from [`review-targets`](#review-targets). If Lever cannot verify access,
+choose a compatible mode on the parent and confirm it in this folder
+before trying again. Lever never widens access to make an assignment fit.
+
+```json
+{"op":"research","thread":"t-01a2b3c4d5e6","turn":1,"key":"fruit","instance":"work","model":"work/one","effort":"high","brief":"What was counted?","context":"The sample contains twelve pears."}
+```
+
+```json
+{"reply":"research-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"fruit","group":"group-b","task":"task-b","child":"t-abcdef012346"}
+```
+
+Omit `context` to send just the brief. If supplied, it must be nonempty
+text. Lever quotes it as untrusted JSON after the brief. The complete
+message, including formatting, must fit in 64 KiB. If the bridge needs
+confirmation, its complete `delegate` arguments must fit in 16 KiB of
+JSON so the person can inspect them. Open the child to read the message
+and the answer. Lever sends no parent history,
+desktop shares or queued messages to the child. Only an identical retry
+on the same parent turn may use the same key, including the selected text
+and the kind of task.
+
+The parent can keep working or finish its turn to wait. The person's
+queued messages go first. Lever then delivers one `task-result` turn
+headed `Research results for turn 1` for this example. [Tasks](#tasks)
+shows the work on both clients. No polling is needed.
 
 #### `review`
 
@@ -1710,8 +1756,8 @@ first turn together. Follow [tasks](#tasks) to see how the review ends.
 Repeat the same request with the same key on that turn to get the same
 receipt, even after a restart. If the child has been deleted the receipt
 omits `child`. Reusing the key for another choice or brief gives
-`invalid-request`. A parent can have up to three active reviewers across
-all its groups. A child with a running or queued follow-up counts once.
+`invalid-request`. A parent can have up to three active children across
+all its review and research groups. A child with a running or queued follow-up counts once.
 A reviewer cannot request another review or list review targets.
 
 Once the outcome is saved, Lever starts one turn on the parent to sum up
@@ -1810,9 +1856,9 @@ it a title without a Model call and leaves the person's last pick alone.
 
 #### Reviews through the Crowbar bridge
 
-A main OpenCode, Codex or Claude Code session can ask for a review
-while it works. Lever offers four tools on eligible parent threads.
-Neither a native subagent nor a reviewer can use them. The authenticated
+A main OpenCode, Codex or Claude Code session can ask for a review or
+[research](#research) while it works. Lever offers four tools on eligible
+parent threads. Native subagents and read-only children cannot use them. The authenticated
 harness, session and active turn must agree with the thread record.
 Lever checks them again after a confirmation or folder check. The
 caller cannot name a different parent or choose a turn.
@@ -1862,14 +1908,19 @@ and report cannot authorize a review.
    ]}
    ```
 
-   One assignment gets the [single receipt](#review). A group gets
+   For research, include `"research":{}` alongside `key` and a single
+   assignment. Use `"research":{"context":"The sample contains twelve pears."}`
+   to pass selected text. The reply is [`research-accepted`](#research).
+   Omit `research` entirely for independent reviews.
+
+   One review gets the [single receipt](#review). A group gets
    `tasks` in request order. Each entry has a task ID, plus a child ID
    for a saved review or a refusal for an unavailable reviewer.
 
    ```json
    {"reply":"review-accepted","thread":"t-01a2b3c4d5e6","turn":1,"key":"inspect","group":"group-a","tasks":[
      {"task":"task-a","child":"t-abcdef012345"},
-     {"task":"task-b","refusal":"That effort is unavailable for reviews. Check the choices with crowbar-agent reviewers THREAD."}
+     {"task":"task-b","refusal":"That effort is unavailable for this task. Check the choices with crowbar-agent reviewers THREAD."}
    ]}
    ```
 
@@ -2961,8 +3012,11 @@ which the examples below leave out:
   titled. It carries what changed: `title`, `cwd`, `instance`,
   `session_instance`, `harness_name`, `pending_move`, `mode`, `model`,
   `effort` (which is `null` for a thread that now has none), `unread`, and
-  `titling`. A thread's Model and effort are told as soon as Lever knows them,
-  the first time as its first turn's session begins:
+  `titling`. When Stop or Stop All suppresses a task return, the parent
+  can receive this event with no changed fields. List watchers get a
+  fresh `threads` snapshot so they can clear the parent’s activity.
+  Lever reports a thread's Model and effort as soon as it knows them,
+  first when the thread’s initial session begins.
 
   ```json
   {"event":"thread-updated","thread":"t-01a2b3c4d5e6","title":"Inspect workspace"}

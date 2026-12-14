@@ -715,7 +715,7 @@ impl Service {
         let review_store = if review.is_some() {
             let current = self
                 .continuation_key_for_instance(instance_id)
-                .ok_or("This review harness is no longer configured.")?;
+                .ok_or("This child’s harness is no longer configured.")?;
             let private = session_continuation_key
                 .as_deref()
                 .filter(|k| crate::factory::private_review_store(k));
@@ -732,7 +732,7 @@ impl Service {
         {
             let instance = self
                 .instance_config(instance_id)
-                .ok_or("This review harness is no longer configured.")?;
+                .ok_or("This child’s harness is no longer configured.")?;
             crate::factory::check_review_program(instance)?;
             Some(crate::settings::to_harness_config(instance))
         } else {

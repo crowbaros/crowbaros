@@ -3000,6 +3000,7 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     begin_thread(&store, "parent", "Check a change");
     store.finish_turn("parent", 1, &TurnState::Done, None, 11).unwrap();
     let mut request = ReviewGroup {
+        research: None,
         thread: "parent".into(),
         turn: 1,
         key: "check".into(),
@@ -3033,9 +3034,19 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
     store.finish_turn("three", 1, &TurnState::Done, None, 13).unwrap();
     assert!(store.finish_task("three", 1, 13).unwrap().unwrap().ready.is_none());
     store.close().unwrap();
+    Connection::open(&path)
+        .unwrap()
+        .execute_batch(
+            "ALTER TABLE task_groups DROP COLUMN kind;
+             UPDATE meta SET value='19' WHERE key='schema_version';",
+        )
+        .unwrap();
     for now in [14, 15] {
         let store = Store::open(&path, now).unwrap();
         assert_eq!(store.prior_review(&request).unwrap().unwrap(), (receipt.clone(), true));
+        let link = store.task_parent("one").unwrap().unwrap();
+        assert!(link.kind.is_review());
+        assert!(serde_json::to_value(&link).unwrap().get("kind").is_none());
         request.assignments.swap(0, 2);
         assert!(!store.prior_review(&request).unwrap().unwrap().1);
         request.assignments.swap(0, 2);
@@ -3047,6 +3058,8 @@ fn an_interrupted_group_keeps_its_ordered_receipt_and_never_starts_a_return_on_r
         for (i, task) in after.iter().enumerate() {
             assert_eq!(task.id, tasks[i].id);
             assert_eq!(task.child, tasks[i].child);
+            assert!(task.kind.is_review());
+            assert!(serde_json::to_value(task).unwrap().get("kind").is_none());
         }
         assert!(store.active_reviews("parent").unwrap().is_empty());
         assert_eq!(

@@ -4,7 +4,9 @@
 
 use super::Service;
 use super::journal::PendingStop;
-use super::wire::{Broadcast, RequestOutcome, error_outcome, error_reply, ok_reply, store_failed};
+use super::wire::{
+    Broadcast, RequestOutcome, ThreadChange, error_outcome, error_reply, ok_reply, store_failed, thread_updated,
+};
 use crate::log::Log;
 use crowbar_protocol::lever::{ErrorCode, StoppedAll, TaskChild};
 
@@ -179,6 +181,7 @@ impl Service {
     }
 
     fn save_stop(&mut self, stop: PendingStop, log: &mut Log) -> Vec<Broadcast> {
+        let mut updates = Vec::new();
         let result = match &stop {
             PendingStop::Review(child) => self.record().cancel_task(child).map(|()| Vec::new()),
             PendingStop::Queue(thread) => self.drop_queued(thread),
@@ -189,18 +192,25 @@ impl Service {
                 turn,
                 returns_from,
                 ..
-            } => self
-                .record()
-                .stop_tasks(thread.as_deref(), *turn, *returns_from)
-                .map(|()| Vec::new()),
+            } => {
+                updates.extend(
+                    self.recorded()
+                        .active_task_parents(thread.as_deref(), *returns_from)
+                        .into_iter()
+                        .map(|parent| thread_updated(parent, ThreadChange::default())),
+                );
+                self.record()
+                    .stop_tasks(thread.as_deref(), *turn, *returns_from)
+                    .map(|()| Vec::new())
+            }
         };
         match result {
-            Ok(events) => events,
+            Ok(events) => updates.extend(events),
             Err(err) => {
                 store_failed(log, &err);
                 self.record().retry_stop(stop);
-                Vec::new()
             }
         }
+        updates
     }
 }

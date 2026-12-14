@@ -181,16 +181,19 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
     vec![
         json!({
             "name": TOOL_REVIEW_TARGETS,
-            "description":"List reviewers for this thread and project. Use the exact instance, Model and effort of an available target. Never replace a requested reviewer without asking.",
+            "description":"List read-only review and research choices for this thread’s folder, with or without a project. Use the exact instance, Model and effort of an available target. Never replace a requested reviewer without asking.",
             "inputSchema":{"type":"object","properties":{"instance":name},"additionalProperties":false},
             "annotations":read
         }),
         json!({
             "name": TOOL_DELEGATE,
-            "description":"Give one to three independent read-only reviews in this thread’s folder. Submit them together in the order you want the results. A group receipt lists tasks and refusals in that order. Include the revision and necessary context in the brief. Reuse the same key only for an identical retry in this turn. A receipt records acceptance. Finish your turn when ready. Lever returns the result automatically, so do not poll.",
+            "description":"Give one to three independent read-only reviews in this thread’s folder, in result order. For read-only research, prefer a native helper when it fits. When a distinct thread or harness is needed, include research and one assignment. No project is required. A group receipt lists tasks and refusals in that order. Include the revision and necessary context in the brief. Reuse the same key only for an identical retry in this turn. A receipt records acceptance. Finish your turn when ready. Lever returns the result automatically, so do not poll.",
             "inputSchema":{"type":"object","properties":{
                 "key":{"type":"string","minLength":1,"maxLength":128},
                 "purpose":purpose,
+                "research":{"type":"object","additionalProperties":false,
+                    "description":"Include this object only for one read-only research task. An empty object sends only the brief. The parent may keep working or finish its turn to wait.",
+                    "properties":{"context":{"type":"string","minLength":1,"description":"Only the text explicitly selected to accompany the brief. No history or shares are inherited."}}},
                 "assignments":{
                     "type":"array","minItems":1,"maxItems":crowbar_protocol::lever::MAX_ACTIVE_REVIEWS,
                     "items":{
@@ -208,7 +211,7 @@ pub(crate) fn review_tool_definitions() -> Vec<Value> {
         }),
         json!({
             "name": TOOL_CANCEL_TASK,
-            "description":"Stop one active review owned by this thread. Other work continues.",
+            "description":"Stop one active assignment owned by this thread. Other work continues.",
             "inputSchema":task,
             "annotations":{"readOnlyHint":false,"destructiveHint":true,"idempotentHint":true,"openWorldHint":false}
         }),

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 use super::*;
-use crowbar_protocol::lever::{TaskState, TaskSummary, ThreadState, ThreadSummary};
+use crowbar_protocol::lever::{TaskKind, TaskState, TaskSummary, ThreadState, ThreadSummary};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Activity {
@@ -82,7 +82,7 @@ impl ReviewGroup {
                 first
                     .purpose
                     .clone()
-                    .unwrap_or_else(|| format!("Review for turn {}", first.turn))
+                    .unwrap_or_else(|| format!("{} for turn {}", first.kind.label(), first.turn))
             } else {
                 format!("Reviews for turn {}", first.turn)
             }
@@ -119,6 +119,15 @@ impl ReviewGroup {
                 }
                 parts.push(format!("{count} {word}"));
             }
+        }
+        if online
+            && first.kind == TaskKind::Research
+            && first.state.is_active()
+            && let Some(parent) = linked(first, threads).and_then(|child| child.parent.as_deref())
+            && parent.task == first.id
+            && let Some(activity) = &parent.activity
+        {
+            parts.push(activity.label().to_owned());
         }
         Self {
             purpose,
@@ -465,10 +474,13 @@ impl AgentSurface {
                 info.insert(0, label.into());
             }
         }
-        let title = task
-            .purpose
-            .clone()
-            .unwrap_or_else(|| format!("Review {}", task.position + 1));
+        let title = task.purpose.clone().unwrap_or_else(|| {
+            if task.kind.is_review() {
+                format!("Review {}", task.position + 1)
+            } else {
+                task.kind.label().to_owned()
+            }
+        });
         let info = info.join(" · ");
         let label = format!("{title} · {info} · {identity}");
         let body = div()

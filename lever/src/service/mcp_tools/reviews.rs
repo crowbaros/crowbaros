@@ -6,6 +6,7 @@ use crate::log::Log;
 use crate::store::{ReviewGroup, ReviewResult};
 use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, TaskChild};
 use serde::Serialize;
+use serde_json::Value;
 
 impl ReviewCaller {
     pub(in super::super) fn valid(&self, service: &Service, thread: &str) -> bool {
@@ -67,6 +68,7 @@ struct Submission {
     key: String,
     purpose: Option<String>,
     assignments: Vec<ReviewAssignment>,
+    research: Option<crate::store::Research>,
 }
 
 #[derive(serde::Deserialize)]
@@ -159,10 +161,23 @@ impl Service {
                 ReviewTool::Targets(instance)
             }
             mcp::TOOL_DELEGATE => {
+                if !args.is_object() || !args.get("research").is_none_or(super::super::decode::research_fields) {
+                    return Err(bad_request(
+                        "Use a research object with optional context text or omit it for independent reviews.",
+                    ));
+                }
+                if !args
+                    .get("assignments")
+                    .and_then(Value::as_array)
+                    .is_some_and(|values| values.iter().all(Value::is_object))
+                {
+                    return Err(bad_request("Give assignments as a list of objects."));
+                }
                 let Submission {
                     key,
                     purpose,
                     assignments,
+                    research,
                 } = serde_json::from_value(args).map_err(|_| {
                     bad_request(
                         "Give a key and one to three assignments, each with an instance, Model, effort and brief.",
@@ -174,6 +189,7 @@ impl Service {
                     key,
                     purpose,
                     assignments,
+                    research,
                 };
                 super::super::decode::validate_review(&request)?;
                 self.admit_review(&request)?;
@@ -193,7 +209,7 @@ impl Service {
                         .task
                         .child
                         .filter(|_| result.task.ended.is_none())
-                        .ok_or_else(|| bad_request("This review has already ended."))?;
+                        .ok_or_else(|| bad_request("This task has already ended."))?;
                     ReviewTool::Stop(child)
                 }
             }

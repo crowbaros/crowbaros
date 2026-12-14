@@ -18,10 +18,10 @@ use crate::store::{
     SubagentRecord, ThreadMeta, ThreadMoveRecord, ThreadRecord, ThreadSummary, TitleBy, WaitRecord,
 };
 use crowbar_protocol::lever::{
-    Event as WireEvent, NoteWire, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild, TaskHistory,
-    TaskSummary, TurnOrigin, TurnState,
+    Event as WireEvent, NoteWire, ParentActivity, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild,
+    TaskHistory, TaskSummary, TurnOrigin, TurnState,
 };
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::time::{Duration, Instant};
 
 /// A thread's record as it is to be read: what the store holds, with the
@@ -49,6 +49,10 @@ fn task_event(thread: String, task: TaskSummary) -> Broadcast {
 impl<'a> Recorded<'a> {
     pub(super) fn attached_children(&self, thread: &str, turn: Option<u64>) -> Result<Vec<String>, String> {
         self.store.attached_children(thread, turn)
+    }
+
+    pub(super) fn active_task_parents(&self, thread: Option<&str>, turn: Option<u64>) -> HashSet<&str> {
+        self.turns.active_task_parents(thread, turn)
     }
 
     pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
@@ -385,7 +389,21 @@ impl<'a> Recorded<'a> {
         if self.meta(thread)?.is_none() {
             return Ok(None);
         }
-        self.store.task_history(thread, before).map(Some)
+        let mut page = self.store.task_history(thread, before)?;
+        if before.is_none() && !self.store.collecting_research(Some(thread))?.is_empty() {
+            page.parent_activity = self.parent_activity(thread);
+        }
+        Ok(Some(page))
+    }
+
+    fn parent_activity(&self, thread: &str) -> Option<ParentActivity> {
+        if self.stop_stands(thread) || self.stop_pending(Some(thread)) {
+            return None;
+        }
+        Some(ParentActivity::during_research(
+            self.turns.has_live_session_work(thread),
+            self.turns.has_waiting_request(thread),
+        ))
     }
 
     /// What the store holds about a thread apart from its turns.
@@ -476,7 +494,13 @@ impl<'a> Recorded<'a> {
     /// yet to take and with what works and waits now.
     pub(super) fn threads(&self) -> Result<Vec<ThreadSummary>, String> {
         let mut threads = self.store.list_threads()?;
+        let collecting = self.store.collecting_research(None)?;
         for thread in &mut threads {
+            if let Some(parent) = &mut thread.parent
+                && collecting.contains(&parent.group)
+            {
+                parent.activity = self.parent_activity(&parent.thread);
+            }
             let has_working_turn = self.turns.has_working_turn(&thread.id);
             let has_working_subagent = self.turns.has_working_subagent(&thread.id);
             let has_waiting_request = self.turns.has_waiting_request(&thread.id);

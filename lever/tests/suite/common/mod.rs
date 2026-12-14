@@ -40,7 +40,7 @@ pub(crate) fn stub_claude_bin() -> &'static str {
 
 const BUILD_EXAMPLES: &str = "cargo build --locked -p crowbar-lever --examples";
 
-fn built_example(name: &str) -> String {
+pub(crate) fn built_example(name: &str) -> String {
     let built = Path::new(BIN)
         .parent()
         .expect("crowbar-lever lives in target/<profile>")

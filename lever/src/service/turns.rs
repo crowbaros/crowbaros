@@ -663,6 +663,16 @@ impl TurnTracker {
         }
     }
 
+    pub(super) fn active_task_parents(&self, thread: Option<&str>, turn: Option<u64>) -> HashSet<&str> {
+        self.task_parents
+            .values()
+            .filter_map(|(parent, active)| {
+                let active = (*active)?;
+                (thread.is_none_or(|t| t == parent) && turn.is_none_or(|n| n == active)).then_some(parent.as_str())
+            })
+            .collect()
+    }
+
     pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
         self.task_parents
             .iter()

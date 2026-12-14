@@ -5,7 +5,7 @@ description: >
   with CrowbarOS settings, `crowbar` actions (`crowbar describe`), Void `xbps`
   packages, vendor apps (`crowbar vendor-apps`), preinstalled CLI tools, or
   GitHub (`gh`) and `gnome-keyring` authentication on this machine. Also use
-  for giving, inspecting or stopping independent reviews through Lever.
+  for giving, inspecting or stopping reviews and research tasks through Lever.
 ---
 
 # CrowbarOS
@@ -32,10 +32,29 @@ Read the matching guide beside this file when needed:
 - Void packages: search with `xbps-query -Rs <name>` and install or remove through `crowbar software`.
 - Software not in Void's repositories: check `crowbar vendor-apps list` or install/author a recipe under `~/.config/crowbaros/recipes/` with `crowbar vendor-apps`.
 
+## Read-only research
+
+Use a native helper when the work fits the current harness and can stay in
+this thread. If the person asks for a separate thread or another harness,
+or wants to inspect a separate answer, use Lever. No project is required.
+
+Follow the target, confirmation and result steps below. If access cannot
+be verified, ask the person to choose and confirm a compatible mode in the
+parent’s folder. Never widen access or switch targets to get around a refusal.
+
+For research, give `delegate` exactly one assignment and include
+`"research":{}` beside `key` and `assignments`. Include `context` inside
+`research` only for text selected to go with the brief. Do not copy the
+conversation, clipboard or desktop shares. The whole message, including
+quoted context, must fit in 64 KiB. When confirmation is required, all
+`delegate` arguments together must fit in 16 KiB of JSON so the person can
+inspect them. Keep working or finish the turn to wait for the automatic
+return. Omit `research` for independent reviews.
+
 ## Independent reviews
 
 Use the Crowbar tools in the active parent thread. They work in eligible
-OpenCode, Codex and Claude Code sessions. A reviewer or native helper
+OpenCode, Codex and Claude Code sessions. A read-only child or native helper
 cannot give work to another thread. For “Run the council”, use the person's council
 skill if present, otherwise the shipped `council` skill.
 

@@ -6,11 +6,18 @@ use super::serde_helpers::{
     default_act_title, default_idle, default_other, default_pending, default_request_waiting, default_subagent_done,
     default_subagent_title, default_turn_done, deserialize_lenient_context, deserialize_lenient_vec, is_false,
 };
-use super::words::{ActState, QueuedState, RequestState, SubagentState, TaskState, ThreadState, TurnOrigin, TurnState};
+use super::words::{
+    ActState, ParentActivity, QueuedState, RequestState, SubagentState, TaskKind, TaskState, ThreadState, TurnOrigin,
+    TurnState,
+};
 use serde::{Deserialize, Serialize};
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskParent {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub activity: Option<ParentActivity>,
+    #[serde(default, skip_serializing_if = "TaskKind::is_review")]
+    pub kind: TaskKind,
     pub thread: String,
     pub turn: u64,
     pub group: String,
@@ -25,6 +32,8 @@ pub struct TaskChild {
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskSummary {
+    #[serde(default, skip_serializing_if = "TaskKind::is_review")]
+    pub kind: TaskKind,
     pub id: String,
     pub group: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -54,6 +63,7 @@ pub fn task_result_heading(message: &str) -> &str {
         .and_then(|line| line.strip_suffix('.'))
         .filter(|line| {
             line.strip_prefix("Review results for turn ")
+                .or_else(|| line.strip_prefix("Research results for turn "))
                 .is_some_and(|n| n.len() <= 20 && n.bytes().all(|b| b.is_ascii_digit()) && !n.is_empty())
         })
         .unwrap_or("Review results")
@@ -88,6 +98,8 @@ pub struct TaskHistory {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub parent: Option<TaskParent>,
     pub tasks: Vec<TaskSummary>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub parent_activity: Option<ParentActivity>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub before: Option<u64>,
 }

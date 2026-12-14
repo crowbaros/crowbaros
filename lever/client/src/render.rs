@@ -106,9 +106,18 @@ pub(crate) fn mode_name(mode: &str) -> String {
         .map_or_else(|| plain(mode).into_owned(), str::to_string)
 }
 
+fn task_prefix(kind: &crowbar_protocol::lever::TaskKind) -> String {
+    if kind.is_review() {
+        String::new()
+    } else {
+        format!("{} · ", kind.label())
+    }
+}
+
 pub(crate) fn task_origin(parent: &TaskParent) -> String {
     format!(
-        "{} from {} · turn {} · {}",
+        "{}{} from {} · turn {} · {}",
+        task_prefix(&parent.kind),
         plain(&parent.task),
         plain(&parent.thread),
         parent.turn,
@@ -130,8 +139,9 @@ pub(crate) fn task_line(task: &TaskSummary) -> String {
         .purpose
         .as_deref()
         .map_or_else(String::new, |label| format!("{} · ", plain(label)));
+    let kind = task_prefix(&task.kind);
     let mut line = format!(
-        "{purpose}{}  {} · {} · {}{result}",
+        "{kind}{purpose}{}  {} · {} · {}{result}",
         plain(&task.id),
         plain(&task.instance),
         target,

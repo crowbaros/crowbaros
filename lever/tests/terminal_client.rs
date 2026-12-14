@@ -882,6 +882,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
     let reply_models = find_reply("models");
     let reply_tasks = find_reply("tasks");
     let receipt = find_reply("review-accepted");
+    let research_receipt = find_reply("research-accepted");
     let reply_targets = find_reply("review-targets");
     let reply_free_models = find_reply("free-models");
     let reply_model_set = find_reply("model-set");
@@ -925,7 +926,7 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
 
     let server_ops = doc_ops.clone();
     let server = std::thread::spawn(move || {
-        for turn_case in 0..31 {
+        for turn_case in 0..32 {
             let (mut stream, _) = listener.accept().expect("accept client");
             let ver = read_framed(&mut stream);
             assert_eq!(ver, json!({ "version": 1 }));
@@ -1054,6 +1055,15 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
                     write_framed(&mut stream, &reply_sent);
                     write_framed(&mut stream, &ev_text);
                     write_framed(&mut stream, &ev_closed);
+                }
+                (31, "research") => {
+                    assert_eq!(
+                        req,
+                        json!({"op":"research","thread":"t-01a2b3c4d5e6","turn":1,"key":"fruit",
+                        "instance":"work","model":"work/one","effort":"high",
+                        "brief":"What was counted?","context":"The sample contains twelve pears."})
+                    );
+                    write_framed(&mut stream, &research_receipt);
                 }
                 (30, "review") => {
                     assert_eq!(
@@ -1294,6 +1304,33 @@ fn client_speaks_and_reads_every_message_documented_in_readme() {
         assert!(review.out.contains(word), "{review:?}");
     }
     assert!(!review.out.contains("Check the test."));
+    let research = lab.run(
+        &[
+            "research",
+            "t-01a2b3c4d5e6",
+            "1",
+            "--harness",
+            "work",
+            "--model",
+            "work/one",
+            "--effort",
+            "high",
+            "--key",
+            "fruit",
+            "--context",
+            "The sample contains twelve pears.",
+            "What was counted?",
+        ],
+        "",
+    );
+    assert_eq!(research.status, 0, "{research:?}");
+    assert!(research.err.contains("--key fruit"), "{research:?}");
+    assert!(
+        research
+            .out
+            .contains("Open the research task with crowbar-agent --resume t-abcdef012346")
+    );
+    assert!(!research.out.contains("pears") && !research.out.contains("counted"));
     server.join().unwrap();
     assert_eq!(*sent_ops.lock().unwrap(), doc_ops);
 }

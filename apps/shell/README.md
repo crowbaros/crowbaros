@@ -536,6 +536,11 @@ historical behavior evidence, not a current Fedora workflow.
   reported, its turn shows a quiet line, `The Agent went on after a subagent
   reported`, in place of a message, and a message sent meanwhile takes that
   turn over.
+- A [research task](../../lever/README.md#research) appears on the parent
+  turn, even in a plain folder. While it runs, the heading says whether
+  the parent is working, waiting for research or waiting for you. Open
+  the child to see the brief, any selected text and the answer. Lever
+  brings the result back automatically when the parent is free.
 - A group of [reviews](../../lever/README.md#tasks) appears on the turn
   that asked. Its heading (`reviews:<group>`) names the work and shows
   progress and elapsed time. Working groups open by default. A successful

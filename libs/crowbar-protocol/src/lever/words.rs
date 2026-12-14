@@ -258,6 +258,58 @@ wire_word! {
     }
 }
 
+wire_word! {
+    #[derive(Default)]
+    TaskKind {
+        #[default]
+        Review => "review",
+        Research => "research",
+    }
+}
+
+wire_word! {
+    ParentActivity {
+        Working => "working",
+        WaitingForResearch => "waiting-for-research",
+        WaitingForPerson => "waiting-for-person",
+    }
+}
+
+impl ParentActivity {
+    pub fn during_research(working: bool, waiting_for_person: bool) -> Self {
+        if waiting_for_person {
+            Self::WaitingForPerson
+        } else if working {
+            Self::Working
+        } else {
+            Self::WaitingForResearch
+        }
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Working => "Parent working",
+            Self::WaitingForResearch => "Parent waiting for research",
+            Self::WaitingForPerson => "Parent waiting for you",
+            Self::Other(_) => "Parent activity unknown",
+        }
+    }
+}
+
+impl TaskKind {
+    pub fn is_review(&self) -> bool {
+        *self == Self::Review
+    }
+
+    pub fn label(&self) -> &'static str {
+        match self {
+            Self::Review => "Review",
+            Self::Research => "Research",
+            Self::Other(_) => "Task",
+        }
+    }
+}
+
 impl TaskState {
     pub fn is_active(&self) -> bool {
         matches!(self, Self::Starting | Self::Working)

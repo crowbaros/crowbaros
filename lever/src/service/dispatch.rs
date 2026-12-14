@@ -341,11 +341,12 @@ impl Service {
             ),
             ClientRequest::Stop { thread, turn } => self.handle_stop(&thread, turn, log),
             ClientRequest::StopAll => self.handle_stop_all(log),
-            ClientRequest::Review(_) if from_thread => error_outcome(
+            ClientRequest::Review(_) | ClientRequest::Research(_) if from_thread => error_outcome(
                 ErrorCode::Unauthorized,
-                "Only the person can give a review from the terminal.",
+                "Only the person can give a task from the terminal.",
             ),
             ClientRequest::Review(review) => self.handle_review(peer_id, review.into(), None),
+            ClientRequest::Research(task) => self.handle_review(peer_id, task.into(), None),
             ClientRequest::ReviewTargets { thread, instance } => {
                 self.handle_review_targets(peer_id, thread, instance, None)
             }
@@ -467,6 +468,7 @@ impl Service {
 fn taken_from_a_client(op: &str, is_person: bool) -> bool {
     match op {
         "review"
+        | "research"
         | "set-project-delegation"
         | "set-delegation"
         | "set-title-model"
