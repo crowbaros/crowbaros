@@ -327,6 +327,13 @@ for line in sys.stdin:
             done(f"Finding {index}")
         elif text == "Private review":
             done("Independent answer")
+        elif text == "late usage":
+            done("reported")
+            for item, used in [({"turnId":str(turn)}, 222), ({"turnId":str(turn - 1)}, 999), ({}, 888)]:
+                emit("thread/tokenUsage/updated", **item, tokenUsage={
+                    "last": {"totalTokens": used}, "modelContextWindow": 1000
+                })
+            emit("account/rateLimits/updated", rateLimits={"primary":{"usedPercent": 35, "resetsAt": 3600}})
         elif text == "Use $check":
             assert params["input"][-1] == {"type": "skill", "name": "check", "path": "/fixture/SKILL.md"}
             assert params["serviceTier"] == "priority" and params["collaborationMode"]["mode"] == "plan"

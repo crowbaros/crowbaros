@@ -364,7 +364,7 @@ fn probe_instance(instance: &HarnessInstanceConfig, keyring: &dyn Keyring, run_v
     }
 }
 
-fn unsupported_version(instance: &HarnessInstanceConfig, version: Option<&str>) -> Option<String> {
+pub(crate) fn unsupported_version(instance: &HarnessInstanceConfig, version: Option<&str>) -> Option<String> {
     let spec = factory::describe(instance.kind);
     let min = spec.min_version?;
     let parsed = version.and_then(parse_semver);

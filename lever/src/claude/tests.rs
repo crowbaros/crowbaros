@@ -389,6 +389,11 @@ fn redacts_internal_ids_and_builds_valid_uuid_v4_and_user_blocks() {
 
     let command = user_message_line(&uuid, "m-0", None, &[], &[], "/compact");
     assert_eq!(command["message"]["content"], "/compact");
+    let focused = user_message_line(&uuid, "m-0", None, &[], &[], " /compact keep the plan ");
+    assert_eq!(focused["message"]["content"], "/compact keep the plan");
+    for ordinary in ["/COMPACT", "/compact\nmore"] {
+        assert!(user_message_line(&uuid, "m-0", None, &[], &[], ordinary)["message"]["content"].is_array());
+    }
     let msg = user_message_line(
         &uuid,
         "m-1",

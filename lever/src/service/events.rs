@@ -1565,14 +1565,26 @@ impl Service {
         if matches!(outcome, TurnOutcome::Done) {
             handoff_broadcasts = self.record().handoff_delivered(thread_id, log);
             if implicit_compaction
+                && self
+                    .harnesses
+                    .instance_of(&key)
+                    .and_then(|id| self.instance_config(id))
+                    .is_some_and(|inst| inst.kind.may_omit_compaction_boundary())
                 && let Some(active) = self.turns.working_turn(thread_id)
                 && let TurnDispatch::PromptInFlight { session_id } = &active.dispatch
+                && self
+                    .thread_harness(thread_id)
+                    .and_then(|h| h.session_for_thread(thread_id))
+                    == Some(session_id)
             {
                 let session = session_id.clone();
-                handoff_broadcasts.extend(
-                    self.on_compaction(&key, &session, None, CompactionStatus::Completed)
-                        .broadcasts,
-                );
+                let usage = self
+                    .harnesses
+                    .context(&key)
+                    .and_then(super::compaction::LiveContext::usage_after_compact);
+                self.turns.forget_desktop_context(thread_id);
+                self.drop_thread_capture_sessions(thread_id);
+                handoff_broadcasts.extend(self.on_context(&key, &session, usage).broadcasts);
             }
         }
         if !matches!(outcome, TurnOutcome::Done) || self.recorded().stop_stands(thread_id) {

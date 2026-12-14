@@ -479,7 +479,11 @@ impl Service {
                             if was_locked && !res.keyring_locked {
                                 unlocked_ids.push(id.clone());
                             }
-                            self.instances.probed.insert(id, res);
+                            let previous = self.background_compaction_for(&id);
+                            self.instances.probed.insert(id.clone(), res);
+                            if previous != self.background_compaction_for(&id) {
+                                self.mark_instance_slots_stale(&id, log);
+                            }
                         }
                     }
                 }

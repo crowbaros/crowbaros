@@ -9,13 +9,14 @@ pub(super) const COMPACT: &str = "/compact";
 pub(super) fn is_compact(kind: CommandKind, text: &str) -> bool {
     match kind {
         CommandKind::Compact => text.trim() == COMPACT,
-        CommandKind::Slash => !text.contains(['\n', '\r']) && text.split_whitespace().next() == Some(COMPACT),
+        CommandKind::Slash => crate::harness::compact_slash_command(text),
         _ => false,
     }
 }
 
 pub(super) fn shows_usage(command: &HarnessCommand) -> bool {
-    compact_command(command) || (command.kind == CommandKind::Slash && command.name == "context")
+    compact_command(command)
+        || (command.kind == CommandKind::Slash && command.name.trim_start_matches('/') == "context")
 }
 
 pub(super) fn compact_command(command: &HarnessCommand) -> bool {
@@ -37,7 +38,7 @@ pub(super) struct LiveContext {
     reported: Option<CompactionStatus>,
     active: HashSet<String>,
     finished: HashSet<String>,
-    ready: bool,
+    usage_fresh: bool,
     wait_for_lower_usage: bool,
     usage: Option<ContextUsage>,
     candidate: Option<Candidate>,
@@ -77,13 +78,15 @@ impl LiveContext {
     }
 
     pub(super) fn advertised(&mut self, session: Option<&str>, commands: &[HarnessCommand]) {
-        if let Some(id) = session {
-            self.bind(id);
-        } else {
-            *self = Self::default();
-        }
+        let Some(id) = session else {
+            self.advertised = None;
+            self.candidate = None;
+            return;
+        };
+        self.bind(id);
+        let previous = self.advertised;
         self.advertised = commands.iter().find(|cmd| compact_command(cmd)).map(|cmd| cmd.kind);
-        if self.advertised.is_none() {
+        if previous.is_some() && self.advertised.is_none() {
             self.candidate = None;
         }
     }
@@ -100,7 +103,7 @@ impl LiveContext {
         let compact = self
             .advertised
             .is_some_and(|kind| (standalone || kind == CommandKind::Compact) && is_compact(kind, text));
-        self.ready = false;
+        self.usage_fresh = false;
         self.command_turn = compact.then_some(turn);
         self.reported = None;
         self.wait_for_lower_usage |= compact;
@@ -141,13 +144,14 @@ impl LiveContext {
         if usage.is_some_and(ContextUsage::below_limit) {
             self.wait_for_lower_usage = false;
         }
-        self.ready = self.active.is_empty()
-            && self.advertised.is_some()
-            && !self.wait_for_lower_usage
-            && usage.is_some_and(ContextUsage::near_limit);
+        self.usage_fresh = usage.is_some();
         let changed = self.usage != usage;
         self.usage = usage;
         changed
+    }
+
+    pub(super) fn usage_after_compact(&self) -> Option<ContextUsage> {
+        self.usage.filter(|usage| self.usage_fresh && usage.below_limit())
     }
 
     pub(super) fn usage(&self) -> Option<ContextUsage> {
@@ -155,6 +159,12 @@ impl LiveContext {
     }
 
     pub(super) fn wait(&self, elapsed: Duration) -> Option<Duration> {
-        (self.ready && self.candidate.is_some()).then(|| IDLE.saturating_sub(elapsed))
+        (self.candidate.is_some()
+            && self.active.is_empty()
+            && self.advertised.is_some()
+            && self.usage_fresh
+            && !self.wait_for_lower_usage
+            && self.usage.is_some_and(ContextUsage::near_limit))
+        .then(|| IDLE.saturating_sub(elapsed))
     }
 }

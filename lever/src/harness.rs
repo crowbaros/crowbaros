@@ -333,6 +333,10 @@ pub struct SessionHistory {
     pub effort: Option<String>,
 }
 
+pub(crate) fn compact_slash_command(text: &str) -> bool {
+    !text.contains(['\n', '\r']) && text.split_whitespace().next() == Some("/compact")
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ContextUsage {
     pub used: u64,

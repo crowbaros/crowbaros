@@ -139,6 +139,7 @@ pub(super) struct Extras {
     skills: BTreeMap<String, Skill>,
     limits: Option<String>,
     context: Option<String>,
+    pub(super) last_usage_turn: Option<String>,
     fast_tiers: HashMap<String, String>,
     model: Option<String>,
     tier: Option<String>,
@@ -163,6 +164,7 @@ impl Extras {
     pub(super) fn select_model(&mut self, model: Option<&str>) {
         if self.model.as_deref() != model {
             self.clear_context();
+            self.last_usage_turn = None;
         }
         self.model = model.map(str::to_owned);
     }
@@ -389,7 +391,7 @@ impl Extras {
 
     pub(super) fn prepare(&mut self, message: &str, params: &mut Value) -> Result<Control, String> {
         if let Some(model) = params["model"].as_str() {
-            self.model = Some(model.to_owned());
+            self.select_model(Some(model));
         }
         let text = message.trim();
         if !text.contains('\n') && text.starts_with('/') {

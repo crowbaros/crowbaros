@@ -74,7 +74,9 @@ pub(crate) fn describe(kind: HarnessKind) -> &'static HarnessKindSpec {
 
 pub(crate) fn background_compaction(instance: &HarnessInstanceConfig, version: Option<&str>) -> Option<bool> {
     match instance.kind {
-        HarnessKind::Codex => instance.background_compaction,
+        HarnessKind::Codex if crate::probe::unsupported_version(instance, version).is_none() => {
+            instance.background_compaction
+        }
         HarnessKind::OpenCode if version.and_then(crate::version::parse_semver)? >= (2, 3, 1) => {
             instance.background_compaction
         }
@@ -219,6 +221,16 @@ mod tests {
     use std::collections::BTreeMap;
     use std::os::unix::fs::symlink;
     use std::path::{Path, PathBuf};
+
+    #[test]
+    fn codex_background_compaction_needs_a_verified_cli() {
+        let mut instance = builtin_codex();
+        instance.background_compaction = Some(true);
+        for version in [None, Some("unknown"), Some("0.176.0")] {
+            assert_eq!(background_compaction(&instance, version), None);
+        }
+        assert_eq!(background_compaction(&instance, Some("0.177.1")), Some(true));
+    }
 
     #[test]
     fn opencode_background_compaction_requires_a_supported_version() {

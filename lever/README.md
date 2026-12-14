@@ -148,7 +148,9 @@ Harness instances are never passed on Lever's command line.
     **Default** omits the override. **On** and **Off** set Codex's experimental
     `features.async_compaction` or OpenCode's `compaction.background` on
     the next harness start or resume. Running work finishes first. Lever
-    only sets the OpenCode option for a detected version of 2.3.1 or later.
+    waits for a supported Codex version or OpenCode 2.3.1 or later before
+    sending the override. A session started during the version check can
+    finish its turn and picks up the override on its next start.
     OpenCode's `compaction.auto: false` still disables automatic compaction.
   - **Claude Code** and **Antigravity** can compact between turns. This is
     off by default. When on, Lever waits for 30 seconds of idle time after
@@ -159,7 +161,8 @@ Harness instances are never passed on Lever's command line.
     or disabled auto-compaction in Claude prevents an automatic request.
     Lever checks for pending work and a matching thread, session, Model and
     turn before sending `/compact` alone. It never starts a harness to do
-    this. Stop cancels a pending request or stops one in progress. A new
+    this. If the thread is busy when the timer expires, Lever skips that
+    attempt. Stop cancels a pending request or stops one in progress. A new
     message during compaction waits for it to finish. Before scheduling
     another compaction on that session, Lever waits for a usage report
     below the threshold. Lever records the attempt with the session in

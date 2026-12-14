@@ -358,6 +358,10 @@ impl Service {
         self.capture_ready(log).into()
     }
 
+    pub fn thread_harness_stale(&self, thread: &str) -> bool {
+        self.harnesses.is_env_stale(&HarnessKey::Thread(thread.into()))
+    }
+
     pub fn compact_after_idle(&mut self, elapsed: Duration, log: &mut Log) -> Vec<Broadcast> {
         broadcasts(self.compact_idle_threads(std::time::Instant::now() + elapsed, log))
     }

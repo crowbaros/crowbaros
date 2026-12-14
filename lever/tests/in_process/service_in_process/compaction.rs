@@ -59,11 +59,14 @@ fn turn(dir: &TempDir, kind: HarnessKind, case: &str) -> (Service, FakeHarnessHa
             compact_at: Some(1000),
         }),
     };
-    handle.push_event(commands(case != "missing"));
+    if case != "commands-late" {
+        handle.push_event(commands(case != "missing"));
+    }
     if case != "late" {
         handle.push_event(usage(800));
     }
     match case {
+        "commands-late" => handle.push_event(commands(true)),
         "withdrawn" => handle.push_event(commands(false)),
         "lower" => handle.push_event(usage(799)),
         "boundary" => handle.push_events([
@@ -448,6 +451,59 @@ fn a_claude_prompt_with_an_attachment_is_not_a_compaction_boundary() {
         .reply
         .unwrap();
     assert_eq!(reply["reply"], "sent", "{reply}");
+    finish_turn(&mut svc, &handle, &mut log, &thread, 2);
+    let commands = svc
+        .handle_request(1, true, false, &json!({"op":"commands","thread":thread}), &mut log)
+        .reply
+        .unwrap();
+    assert!(commands.to_string().contains("800 of 1000"), "{commands}");
+}
+
+#[test]
+fn command_advertised_after_current_usage_can_arm_idle_compaction() {
+    let dir = TempDir::new();
+    let (mut svc, _, mut log, _) = turn(&dir, HarnessKind::Antigravity, "commands-late");
+    assert_eq!(svc.compact_after_idle(Duration::from_secs(31), &mut log).len(), 1);
+}
+
+#[test]
+fn an_implicit_acp_boundary_keeps_the_new_usage_and_rearms_at_the_next_crossing() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, thread) = turn(&dir, HarnessKind::Antigravity, "ready");
+    let usage = |used| HarnessEvent::ContextUsage {
+        session_id: "main".into(),
+        usage: Some(ContextUsage {
+            used,
+            window: 1000,
+            compact_at: Some(1000),
+        }),
+    };
+    assert_eq!(svc.compact_after_idle(Duration::from_secs(31), &mut log).len(), 1);
+    handle.push_event(usage(200));
+    finish_turn(&mut svc, &handle, &mut log, &thread, 2);
+    let commands = svc
+        .handle_request(1, true, false, &json!({"op":"commands","thread":thread}), &mut log)
+        .reply
+        .unwrap();
+    assert!(commands.to_string().contains("200 of 1000"), "{commands}");
+    svc.handle_request(
+        1,
+        true,
+        false,
+        &json!({"op":"send","thread":thread,"text":"continue"}),
+        &mut log,
+    );
+    handle.push_event(usage(850));
+    finish_turn(&mut svc, &handle, &mut log, &thread, 3);
+    svc.on_wake(&mut log);
+    assert_eq!(svc.compact_after_idle(Duration::from_secs(31), &mut log).len(), 1);
+}
+
+#[test]
+fn claude_needs_a_boundary_before_clearing_context() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, thread) = turn(&dir, HarnessKind::ClaudeCode, "ready");
+    assert_eq!(svc.compact_after_idle(Duration::from_secs(31), &mut log).len(), 1);
     finish_turn(&mut svc, &handle, &mut log, &thread, 2);
     let commands = svc
         .handle_request(1, true, false, &json!({"op":"commands","thread":thread}), &mut log)

@@ -218,6 +218,10 @@ impl HarnessKind {
         }
     }
 
+    pub const fn may_omit_compaction_boundary(self) -> bool {
+        matches!(self, Self::OpenCode | Self::Antigravity | Self::Acp)
+    }
+
     pub const fn idle_compaction(self) -> bool {
         matches!(self, Self::ClaudeCode | Self::Antigravity)
     }

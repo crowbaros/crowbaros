@@ -374,6 +374,17 @@ impl Codex {
             return;
         }
         let turn_id = params["turnId"].as_str().or_else(|| params["turn"]["id"].as_str());
+        if !child && method == "thread/tokenUsage/updated" {
+            let expected = if p.turn.is_some() {
+                p.turn_id.as_deref()
+            } else {
+                p.extras.last_usage_turn.as_deref()
+            };
+            if expected.is_some() && expected == turn_id {
+                self.observe(method, params);
+            }
+            return;
+        }
         if child && (turn_id.is_none() || p.child_turns.get(sid).map(String::as_str) != turn_id) {
             return;
         }
@@ -381,7 +392,6 @@ impl Codex {
             return;
         }
         match method {
-            "thread/tokenUsage/updated" if !child => self.observe(method, params),
             "turn/completed" => {
                 let turn = &params["turn"];
                 let status = turn["status"].as_str();

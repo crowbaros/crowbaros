@@ -286,7 +286,7 @@ impl Protocol {
             }
             true
         });
-        self.turn_id = None;
+        self.extras.last_usage_turn = self.turn_id.take().filter(|_| matches!(outcome, TurnOutcome::Done));
         self.work = None;
         self.stopping = false;
         self.withdraw_parent();
@@ -511,6 +511,7 @@ impl Harness for Codex {
         let p = &mut self.protocol;
         p.turn = Some(turn);
         p.turn_id = None;
+        p.extras.last_usage_turn = None;
         p.stopping = false;
         p.streamed.clear();
         p.completed.clear();
