@@ -449,6 +449,24 @@ impl LeverSettingsState {
         self.dismiss_stale_install();
     }
 
+    pub(crate) fn model_notice(&self, inst: &HarnessInstanceStatus) -> Option<&'static str> {
+        let cfg = &inst.config;
+        if !matches!(inst.state, InstanceState::SignedIn | InstanceState::Ready)
+            || !inst.installed
+            || !cfg.enabled
+            || !cfg.models.added.is_empty()
+            || self.install.running().is_some_and(|run| run.expected.id == cfg.id)
+        {
+            return None;
+        }
+        match self.offers.get(&cfg.id) {
+            None if self.refreshing_models.contains(&cfg.id) => Some("Checking Models…"),
+            None => Some("Check Models"),
+            Some(offer) if offer.models.iter().all(|m| m.added) => Some("No Models listed"),
+            Some(_) => None,
+        }
+    }
+
     pub(crate) fn harness_notice(&self) -> Option<&str> {
         self.notice.as_deref().filter(|_| {
             self.page == PageId::Harnesses && self.add_wizard.is_none() && self.confirm.is_none() && self.connected
