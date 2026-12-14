@@ -184,10 +184,21 @@ fn composing_text_cannot_move_or_copy_a_choice(cx: &mut TestAppContext) {
             .name
     };
     let before = selected(&mut panel.win);
-    panel.win.simulate_keystrokes("pagedown down enter");
+    assert_eq!(before, "Grinning face");
+    panel.win.simulate_keystrokes("pagedown down tab enter");
     assert!(copied(cx).is_none());
     assert_eq!(selected(&mut panel.win), before);
-    assert!(panel.model.read_with(cx, |m, _| m.popover::<Picker>().is_some()));
+    panel
+        .handle
+        .update(cx, |picker, w, cx| {
+            picker.input.update(cx, |input, cx| {
+                assert!(input.is_composing());
+                input.unmark_text(w, cx);
+            });
+        })
+        .unwrap();
+    panel.win.simulate_keystrokes("enter");
+    assert_eq!(copied(cx).as_deref(), Some("😀"));
 }
 
 #[gpui::test]

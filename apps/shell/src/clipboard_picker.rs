@@ -24,6 +24,22 @@ enum Row {
     Character(&'static symbols::Symbol),
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Empty,
+    Chosen(usize),
+    Lost,
+}
+
+impl Selection {
+    fn index(self) -> Option<usize> {
+        match self {
+            Self::Chosen(index) => Some(index),
+            Self::Empty | Self::Lost => None,
+        }
+    }
+}
+
 pub(crate) struct Picker {
     model: Entity<Model>,
     kind: Kind,
@@ -31,7 +47,7 @@ pub(crate) struct Picker {
     action_focus: FocusHandle,
     query: String,
     rows: Vec<Row>,
-    selected: Option<usize>,
+    selected: Selection,
     first: usize,
     page_size: usize,
     wheel_delta: f32,
@@ -46,6 +62,7 @@ impl Popover for Picker {
             log::info!("SHELL picker open=false");
         }
         self.rows.clear();
+        self.selected = Selection::Empty;
         self.history.items.clear();
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         w.remove_window();
@@ -67,7 +84,11 @@ impl Picker {
             }
             Kind::Characters => symbols::search(&self.query).into_iter().map(Row::Character).collect(),
         };
-        self.selected = (!self.rows.is_empty()).then_some(0);
+        self.selected = if self.rows.is_empty() {
+            Selection::Empty
+        } else {
+            Selection::Chosen(0)
+        };
         self.first = 0;
         self.wheel_delta = 0.;
         self.revision += 1;
@@ -81,7 +102,7 @@ impl Picker {
     }
 
     fn reveal(&mut self) {
-        let Some(index) = self.selected else {
+        let Some(index) = self.selected.index() else {
             self.first = 0;
             return;
         };
@@ -98,7 +119,7 @@ impl Picker {
         }
         w.focus(&self.input.focus_handle(cx), cx);
         self.wheel_delta = 0.;
-        self.selected = Some(match self.selected {
+        self.selected = Selection::Chosen(match self.selected.index() {
             Some(i) => (i as i32 + delta).rem_euclid(count as i32) as usize,
             None if delta < 0 => count - 1,
             None => 0,
@@ -118,7 +139,7 @@ impl Picker {
                 i.saturating_sub(self.page_size)
             }
         };
-        self.selected = Some(self.selected.map_or(0, shift));
+        self.selected = Selection::Chosen(self.selected.index().map_or(0, shift));
         self.first = shift(self.first);
         self.reveal();
         self.wheel_delta = 0.;
@@ -138,8 +159,8 @@ impl Picker {
         let first = position.round() as usize;
         self.wheel_delta = position - first as f32;
         if first != self.first {
-            let slot = self.selected.unwrap_or(self.first).saturating_sub(self.first);
-            self.selected = Some(first + slot);
+            let slot = self.selected.index().unwrap_or(self.first).saturating_sub(self.first);
+            self.selected = Selection::Chosen(first + slot);
             self.first = first;
             w.focus(&self.input.focus_handle(cx), cx);
             cx.notify();
@@ -173,10 +194,13 @@ impl Picker {
     }
 
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
         if self.input.read(cx).is_composing() {
+            if matches!(key.key.as_str(), "enter" | "tab") {
+                cx.stop_propagation();
+            }
             return;
         }
-        let key = &event.keystroke;
         let mods = key.modifiers;
         if mods.alt || mods.platform || mods.function || mods.control || (mods.shift && key.key != "tab") {
             return;
@@ -199,7 +223,7 @@ impl Picker {
                 }
             }
             "enter" if !event.is_held => {
-                if let Some(index) = self.selected {
+                if let Some(index) = self.selected.index() {
                     self.copy(index, w, cx);
                 }
             }
@@ -209,8 +233,8 @@ impl Picker {
     }
 
     fn finish(&mut self, result: Result<Vec<String>, ()>, w: &mut Window, cx: &mut Context<Self>) {
-        let preserve = self.history.pending == Some(Operation::Read) && !self.rows.is_empty();
-        let prior = self.selected.map(|i| self.text(self.rows[i]).to_owned());
+        let preserve = self.history.pending == Some(Operation::Read) && self.selected != Selection::Empty;
+        let prior = self.selected.index().map(|i| self.text(self.rows[i]).to_owned());
         let reload = self.history.finish(result);
         log::info!(
             "SHELL picker history loaded={} error={}",
@@ -220,7 +244,9 @@ impl Picker {
         if self.history.failed.is_none() {
             self.filter();
             if preserve {
-                self.selected = prior.and_then(|text| self.rows.iter().position(|&row| self.text(row) == text));
+                self.selected = prior
+                    .and_then(|text| self.rows.iter().position(|&row| self.text(row) == text))
+                    .map_or(Selection::Lost, Selection::Chosen);
                 self.reveal();
             }
         }
@@ -314,7 +340,7 @@ pub(crate) fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
                     input,
                     action_focus: cx.focus_handle(),
                     query: String::new(),
-                    selected: None,
+                    selected: Selection::Empty,
                     rows: Vec::new(),
                     first: 0,
                     wheel_delta: 0.,

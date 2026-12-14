@@ -193,7 +193,7 @@ impl Picker {
         let show_detail = i == self.first
             || !matches!((self.rows[i - 1], row), (Row::Character(a), Row::Character(b)) if a.category == b.category);
         let ready = self.history.can_copy();
-        let selected = self.selected == Some(i) && !self.action_focus.is_focused(w) && ready;
+        let selected = self.selected.index() == Some(i) && !self.action_focus.is_focused(w) && ready;
         let color = signal(p.ui);
         let revision = self.revision;
         let first = self.first;
@@ -321,7 +321,7 @@ impl Picker {
             };
             return bar.child(div().min_w_0().text_ellipsis().child(hint));
         }
-        if self.selected.is_none() {
+        if self.selected == super::Selection::Lost {
             return bar.child("Choose an item").child(shortcut("↑ ↓", "choose", p.ui));
         }
         let count = if total > self.page_size {
