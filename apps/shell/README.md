@@ -285,7 +285,8 @@ historical behavior evidence, not a current Fedora workflow.
   thread list starts at 288 pixels and the conversations divide the
   remaining room evenly. The launcher keeps chosen widths in logical
   pixels, separately from the drawer width and placement. Smaller windows
-  fit the columns without erasing those choices.
+  fit the columns without erasing those choices. See the
+  [column walkthrough](../../docs/development/lever-columns-2026-12-14.md).
 - The compositor tells the shell of
   each gesture, with the display and whether the keyboard is in the drawer,
   and the shell holds whether the drawer is up. A gesture brings the drawer
