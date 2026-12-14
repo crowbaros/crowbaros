@@ -406,7 +406,8 @@ pub(super) fn render_add_wizard(
         crate::view::widgets::scrollable(palette, format!("harness-setup-{page}"), window, cx)
             .flex_1()
             .min_h_0()
-            .w_full()
+            .mr(px(-10.))
+            .pr(px(10.))
             .child(body),
     );
     if let Some(err) = wizard.error.as_deref() {
@@ -469,16 +470,25 @@ pub(super) fn render_add_wizard(
                         || !this.wiz_new_env_val_input.read(cx).is_empty()
                         || !this.wiz_new_env_secret_input.read(cx).is_empty()
                     {
-                        if let Some(wizard) = this.state.add_wizard.as_mut() {
-                            wizard.error = Some("Choose Add variable or clear the name and value.".into());
-                        }
-                        let focus = if this.wiz_new_env_key_input.read(cx).text().trim().is_empty() {
-                            this.wiz_new_env_key_input.focus_handle(cx)
+                        let (message, focus) = if this.wiz_new_env_key_input.read(cx).text().trim().is_empty() {
+                            (
+                                "Enter a variable name or clear the value.",
+                                this.wiz_new_env_key_input.focus_handle(cx),
+                            )
                         } else if this.wiz_new_env_sensitive && this.wiz_new_env_secret_input.read(cx).is_empty() {
-                            this.wiz_new_env_secret_input.focus_handle(cx)
+                            (
+                                "Enter a secret value or clear the variable name.",
+                                this.wiz_new_env_secret_input.focus_handle(cx),
+                            )
                         } else {
-                            this.focus_for("wiz-add-env", cx)
+                            (
+                                "Choose Add variable or clear the name and value.",
+                                this.focus_for("wiz-add-env", cx),
+                            )
                         };
+                        if let Some(wizard) = this.state.add_wizard.as_mut() {
+                            wizard.error = Some(message.into());
+                        }
                         window.focus(&focus, cx);
                     } else if this.state.finish_add_wizard(this.backend.as_ref()) {
                         this.clear_wizard_entry(cx);

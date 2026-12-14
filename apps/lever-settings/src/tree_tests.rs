@@ -1264,7 +1264,15 @@ fn a_page_visit_preserves_an_unfinished_wizard_variable_and_clears_only_its_mask
         });
         click(window, Role::Button, "Add harness");
         view.read_with(window, |v, _| {
-            assert!(v.state.add_wizard.as_ref().unwrap().error.is_some());
+            let error = v.state.add_wizard.as_ref().unwrap().error.as_deref();
+            assert_eq!(
+                error,
+                Some(if sensitive {
+                    "Enter a secret value or clear the variable name."
+                } else {
+                    "Choose Add variable or clear the name and value."
+                })
+            );
         });
         assert_eq!(
             focus_name(window),
@@ -1272,6 +1280,41 @@ fn a_page_visit_preserves_an_unfinished_wizard_variable_and_clears_only_its_mask
         );
         window.update(|w, _| w.remove_window());
     }
+}
+
+#[gpui::test]
+fn the_wizard_asks_for_a_missing_name_before_offering_to_add_a_variable(cx: &mut TestAppContext) {
+    let (view, window) = open("add-step-3", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.wiz_new_env_val_input.update(cx, |i, cx| i.set_text("lab", cx));
+        });
+    });
+    click(window, Role::Button, "Add harness");
+    assert_eq!(focus_name(window), "Variable name");
+    let tree = assert_window_tree(window);
+    assert!(
+        tree.find(Role::Status, "Enter a variable name or clear the value.")
+            .is_some()
+    );
+    assert!(tree.find(Role::Button, "Add variable").unwrap().disabled);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            v.wiz_new_env_key_input.update(cx, |i, cx| i.set_text("EXAMPLE", cx));
+        });
+    });
+    window.run_until_parked();
+    view.read_with(window, |v, _| {
+        assert!(v.state.add_wizard.as_ref().unwrap().error.is_none());
+    });
+    let storage = "Mark new wizard variable sensitive";
+    click(window, Role::Switch, storage);
+    click(window, Role::Button, "Add harness");
+    assert_eq!(focus_name(window), "Secret value");
+    click(window, Role::Switch, storage);
+    view.read_with(window, |v, _| {
+        assert!(v.state.add_wizard.as_ref().unwrap().error.is_none());
+    });
 }
 
 #[gpui::test]

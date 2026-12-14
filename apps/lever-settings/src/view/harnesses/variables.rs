@@ -139,6 +139,9 @@ pub(super) fn entry(
                     view.action_cb(cx, move |this, _, cx| {
                         match target {
                             Target::Wizard => {
+                                if let Some(wizard) = this.state.add_wizard.as_mut() {
+                                    wizard.error = None;
+                                }
                                 this.wiz_new_env_sensitive = !this.wiz_new_env_sensitive;
                                 clear_entry(&this.wiz_new_env_val_input, cx);
                                 clear_entry(&this.wiz_new_env_secret_input, cx);

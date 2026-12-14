@@ -237,14 +237,27 @@ impl LeverSettingsView {
             &edit_secret_input,
             &project_folder_input,
             &new_model_id_input,
-            &wiz_new_env_key_input,
-            &wiz_new_env_secret_input,
         ] {
             subs.push(cx.subscribe(input, |this, input, ev: &TextInputEvent, cx| {
                 if matches!(ev, TextInputEvent::Changed) {
                     if !input.read(cx).is_empty() {
                         this.state.notice = None;
                     }
+                    cx.notify();
+                }
+            }));
+        }
+
+        for input in [
+            &wiz_new_env_key_input,
+            &wiz_new_env_val_input,
+            &wiz_new_env_secret_input,
+        ] {
+            subs.push(cx.subscribe(input, |this, _, ev: &TextInputEvent, cx| {
+                if matches!(ev, TextInputEvent::Changed)
+                    && let Some(wizard) = this.state.add_wizard.as_mut()
+                {
+                    wizard.error = None;
                     cx.notify();
                 }
             }));
