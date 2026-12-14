@@ -1527,7 +1527,7 @@ fn antigravity_offers_terminal_sign_in_without_claiming_an_account() {
     assert_eq!(added.state, InstanceState::Ready);
     assert_eq!(state_label(added), "Installed");
     assert_eq!(
-        state.empty_models_hint(added),
+        state.empty_models_hint(added).text,
         "Sign in if needed, then choose Refresh."
     );
     assert!(can_sign_in(added));
@@ -1544,25 +1544,27 @@ fn antigravity_offers_terminal_sign_in_without_claiming_an_account() {
 fn an_empty_model_list_only_suggests_choices_this_harness_offers() {
     let (backend, mut state) = missing_antigravity();
     let off = state.instance(ANTIGRAVITY_INSTANCE_ID).unwrap();
-    assert!(state.empty_models_hint(off).contains("Install"));
+    assert!(state.empty_models_hint(off).text.contains("Install"));
     let mut inst = state.instance("opencode").unwrap().clone();
     assert_eq!(
-        state.empty_models_hint(&inst),
+        state.empty_models_hint(&inst).text,
         "Add a Model or enable free hosted Models in Setup."
     );
     inst.state = InstanceState::NotSignedIn;
-    assert!(state.empty_models_hint(&inst).contains("free hosted Models"));
+    assert!(state.empty_models_hint(&inst).text.contains("free hosted Models"));
     inst.config.free_hosted_models = true;
-    assert!(!state.empty_models_hint(&inst).contains("free hosted Models"));
+    assert!(!state.empty_models_hint(&inst).text.contains("free hosted Models"));
     inst.config.free_hosted_models = false;
     inst.config.kind = HarnessKind::Acp;
     inst.state = InstanceState::Ready;
-    assert_eq!(state.empty_models_hint(&inst), "Choose Refresh or add a Model.");
+    assert_eq!(state.empty_models_hint(&inst).text, "Choose Refresh or add a Model.");
     inst.state = InstanceState::Locked;
-    assert!(state.empty_models_hint(&inst).contains("Unlock"));
+    assert!(state.empty_models_hint(&inst).text.contains("Unlock"));
     assert!(state.toggle_instance_enabled(ANTIGRAVITY_INSTANCE_ID, true, &backend));
     assert_eq!(
-        state.empty_models_hint(state.instance(ANTIGRAVITY_INSTANCE_ID).unwrap()),
+        state
+            .empty_models_hint(state.instance(ANTIGRAVITY_INSTANCE_ID).unwrap())
+            .text,
         "Choose Install or enter the program path in Setup, then check again."
     );
 }

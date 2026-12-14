@@ -10,37 +10,47 @@ pub(crate) struct ResolvedModel {
     pub(crate) hidden: bool,
 }
 
+pub(crate) struct EmptyModelsHint {
+    pub(crate) text: &'static str,
+    pub(crate) open_setup: bool,
+}
+
 impl LeverSettingsState {
     pub(crate) fn chooses_own_model(&self, id: &str) -> bool {
         self.offers.get(id).is_some_and(|offer| !offer.supported)
     }
 
-    pub(crate) fn empty_models_hint(&self, inst: &HarnessInstanceStatus) -> &'static str {
+    pub(crate) fn empty_models_hint(&self, inst: &HarnessInstanceStatus) -> EmptyModelsHint {
+        let hint = |text| EmptyModelsHint {
+            text,
+            open_setup: false,
+        };
+        let setup = |text| EmptyModelsHint { text, open_setup: true };
         let kind = inst.config.kind;
         if !self.connected {
-            "Models are unavailable until Lever reconnects."
+            hint("Models are unavailable until Lever reconnects.")
         } else if inst.state == InstanceState::Locked {
-            "Unlock the desktop keyring, then choose Refresh."
+            hint("Unlock the desktop keyring, then choose Refresh.")
         } else if can_install(inst) {
-            "Choose Install or enter the program path in Setup, then check again."
+            setup("Choose Install or enter the program path in Setup, then check again.")
         } else if !inst.installed || inst.state == InstanceState::NotInstalled {
-            "Check the program path in Setup, then choose Check harnesses."
+            setup("Check the program path in Setup, then choose Check harnesses.")
         } else if !inst.config.enabled || inst.state == InstanceState::Off {
-            "Switch on this harness to check its Models."
+            hint("Switch on this harness to check its Models.")
         } else if inst.state == InstanceState::UnsupportedVersion {
-            "Update this harness, then choose Check harnesses."
+            hint("Update this harness, then choose Check harnesses.")
         } else if self.chooses_own_model(&inst.config.id) {
-            "This harness chooses its own Model."
+            hint("This harness chooses its own Model.")
         } else if kind.supports_free_hosted_models() && !inst.config.free_hosted_models {
             if inst.state == InstanceState::SignedIn {
-                "Add a Model or enable free hosted Models in Setup."
+                setup("Add a Model or enable free hosted Models in Setup.")
             } else {
-                "Sign in, enable free hosted Models in Setup, or add a Model."
+                setup("Sign in, enable free hosted Models in Setup, or add a Model.")
             }
         } else if kind.offers_signin() && inst.state != InstanceState::SignedIn {
-            "Sign in if needed, then choose Refresh."
+            hint("Sign in if needed, then choose Refresh.")
         } else {
-            "Choose Refresh or add a Model."
+            hint("Choose Refresh or add a Model.")
         }
     }
 

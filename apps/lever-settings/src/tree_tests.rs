@@ -996,6 +996,40 @@ fn sign_in_and_the_list_of_available_models_are_independent(cx: &mut TestAppCont
 }
 
 #[gpui::test]
+fn an_empty_model_list_links_to_setup_only_when_the_next_step_is_there(cx: &mut TestAppContext) {
+    use crowbar_protocol::lever::InstanceState;
+    let (view, window) = open("sensitive-set", cx);
+    click(window, Role::Tab, "Models");
+    for (status, link) in [
+        (InstanceState::Off, false),
+        (InstanceState::UnsupportedVersion, false),
+        (InstanceState::Locked, false),
+        (InstanceState::NotInstalled, true),
+        (InstanceState::NotSignedIn, true),
+        (InstanceState::SignedIn, true),
+    ] {
+        window.update(|_, cx| {
+            view.update(cx, |v, cx| {
+                let mut snapshot = v.state.snapshot().clone();
+                let instance = snapshot
+                    .instances
+                    .iter_mut()
+                    .find(|i| i.config.id == "opencode-work")
+                    .unwrap();
+                instance.config.enabled = status != InstanceState::Off;
+                instance.installed = status != InstanceState::NotInstalled;
+                instance.state = status;
+                v.state.apply_snapshot(snapshot);
+                cx.notify();
+            });
+        });
+        window.run_until_parked();
+        let tree = assert_window_tree(window);
+        assert_eq!(tree.find(Role::Button, "Open Setup").is_some(), link, "{status:?}");
+    }
+}
+
+#[gpui::test]
 fn a_harness_that_chooses_its_own_model_does_not_prompt_for_one(cx: &mut TestAppContext) {
     use crowbar_protocol::lever::{HarnessKind, InstanceState, Offer};
     let (view, window) = open("sensitive-set", cx);
@@ -1034,7 +1068,7 @@ fn a_harness_that_chooses_its_own_model_does_not_prompt_for_one(cx: &mut TestApp
         assert_eq!(tree.find(Role::Button, "Add Model").is_some(), supported);
         assert!(tree.find(Role::Button, "Refresh").is_some());
         view.read_with(window, |v, _| {
-            let hint = v.state.empty_models_hint(v.state.selected_instance().unwrap());
+            let hint = v.state.empty_models_hint(v.state.selected_instance().unwrap()).text;
             assert_eq!(hint.contains("chooses its own Model"), !supported, "{hint}");
         });
     }
