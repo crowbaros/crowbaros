@@ -34,15 +34,57 @@ impl Page {
     }
 }
 
+fn app_details(app: &crate::catalog::AppEntry, m: &crate::model::Model, ink: u32, p: Palette) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .size(px(28.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(app_icon(app, &m.icons, ink, 20.)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_ellipsis()
+                        .child(app.name.clone()),
+                )
+                .when(!app.description.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(rgb(p.muted))
+                            .text_ellipsis()
+                            .child(app.description.clone()),
+                    )
+                }),
+        )
+}
+
 impl Launcher {
     fn search(&self, p: Palette, cx: &mut Context<Self>) -> Div {
         let clear = !self.query.is_empty();
         let label = if clear { "Clear search" } else { "Close launcher" };
         let button = div()
-            .id("launcher-clear-or-close")
+            .id(if clear { "launcher-clear" } else { "launcher-close" })
             .role(Role::Button)
             .aria_label(label)
-            .size(px(28.))
+            .h(px(28.))
+            .w(px(if clear { 50. } else { 28. }))
             .flex_none()
             .rounded(px(7.))
             .flex()
@@ -50,9 +92,15 @@ impl Launcher {
             .justify_center()
             .cursor_pointer()
             .hover(move |s| s.bg(rgb(p.surface)))
-            .child(icon("close", p.muted, 15.))
-            .on_click(cx.listener(move |this, _, w, cx| {
-                if this.menu.is_none() && clear == !this.query.is_empty() {
+            .when(clear, |d| {
+                d.text_color(rgb(signal(p.ui)))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Clear")
+            })
+            .when(!clear, |d| d.child(icon("close", p.muted, 15.)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if this.menu.is_none() && clear != this.query.is_empty() && event.click_count() == 1 {
                     if clear {
                         this.input.update(cx, TextInput::clear);
                         w.focus(&this.input.focus_handle(cx), cx);
@@ -99,38 +147,7 @@ impl Launcher {
             .overflow_hidden()
             .when(selected, |d| d.bg(rgb(bg)))
             .when(!self.busy, gpui::Styled::cursor_pointer)
-            .child(
-                div()
-                    .size(px(28.))
-                    .flex_none()
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .child(app_icon(app, &m.icons, ink, 20.)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(13.5))
-                            .line_height(px(18.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_ellipsis()
-                            .child(name.clone()),
-                    )
-                    .when(!app.description.is_empty(), |d| {
-                        d.child(
-                            div()
-                                .text_size(px(12.))
-                                .line_height(px(16.))
-                                .text_color(rgb(p.muted))
-                                .text_ellipsis()
-                                .child(app.description.clone()),
-                        )
-                    }),
-            )
+            .child(app_details(app, m, ink, p))
             .when(selected && m.dock.is_pinned(&app.id), |d| {
                 d.child(
                     div()
@@ -167,8 +184,8 @@ impl Launcher {
                     cx.notify();
                 }
             }))
-            .on_click(cx.listener(move |this, _, w, cx| {
-                if page.can_select(this) {
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if page.can_select(this) && event.click_count() == 1 {
                     this.selected = i;
                     this.open(w, cx);
                 }
@@ -237,19 +254,33 @@ impl Launcher {
                     .flex()
                     .items_center()
                     .gap(px(8.))
-                    .pl(px(12.))
-                    .pr(px(7.))
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .text_ellipsis()
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(name.clone()),
+                    .pl(px(10.))
+                    .pr(px(8.))
+                    .when_some(
+                        self.selected_app().filter(|_| action != DockAction::Unavailable),
+                        |d, app| d.child(app_details(app, self.model.read(cx), signal(p.ui), p)),
                     )
+                    .when(action == DockAction::Unavailable, |d| {
+                        d.child(div().flex_1().min_w_0().text_ellipsis().child(name.clone()))
+                    })
                     .child(bind_activate(control, enabled, move |w, cx| {
                         let _ = view.update(cx, |this, cx| this.activate_menu(w, cx));
-                    })),
+                    }))
+                    .child(
+                        div()
+                            .id("launcher-dismiss-menu")
+                            .role(Role::Button)
+                            .aria_label("Back to search")
+                            .size(px(28.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(p.canvas)))
+                            .child(icon("close", p.muted, 15.)),
+                    ),
             )
     }
 
@@ -362,7 +393,7 @@ impl Launcher {
                 .items_center()
                 .gap(px(12.))
                 .when(total > 1 && width >= 355., |d| d.child(shortcut("↑ ↓", "choose", p.ui)))
-                .when(dock && width >= 462., |d| d.child(shortcut("Shift F10", "dock", p.ui)))
+                .when(dock && width >= 462., |d| d.child(shortcut("Shift+F10", "dock", p.ui)))
                 .child(shortcut("Enter", label, p.ui))
                 .when(width >= 355., |d| d.child(shortcut("Esc", "close", p.ui))),
         )
