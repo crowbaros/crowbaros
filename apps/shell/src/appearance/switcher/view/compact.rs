@@ -136,11 +136,7 @@ impl ThemeSwitcher {
         cx: &mut Context<Self>,
     ) -> Stateful<Div> {
         let p = self.model.read(cx).palette();
-        let ready = self.displayed(cx).is_some_and(|live| {
-            let index = live.choice.index;
-            self.browser.index() == Some(index)
-                && (!layout.wallpapers || self.browser.background(index) == live.owner.info().background.as_deref())
-        });
+        let ready = self.keep_target(w, cx).is_some();
         let message = self.small_status(layout, ready, cx);
         let status = label(message.clone())
             .id("theme-status")

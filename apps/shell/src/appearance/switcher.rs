@@ -237,6 +237,29 @@ impl ThemeSwitcher {
             && !self.busy
     }
 
+    fn favorite_target(&self, w: &Window) -> Option<&ThemeHint> {
+        let index = self.browser.index()?;
+        if compact(w) && self.browser.wallpapers && self.can_follow() && self.browser.active != Some(index) {
+            return None;
+        }
+        self.browser.hint(index)
+    }
+
+    fn keep_target(&self, w: &Window, cx: &App) -> Option<&Live> {
+        let live = self.displayed(cx)?;
+        if compact(w) {
+            let choice = self.browser.cursor.as_ref()?;
+            if !live.matches(choice)
+                || self.browser.wallpapers
+                    && !self.backgrounds().is_empty()
+                    && self.browser.background(choice.index) != live.owner.info().background.as_deref()
+            {
+                return None;
+            }
+        }
+        Some(live)
+    }
+
     fn cursor_control(&self) -> Option<SwitcherControl> {
         let index = self.browser.index()?;
         if self.browser.wallpapers && self.can_follow() {

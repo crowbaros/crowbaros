@@ -82,7 +82,7 @@ impl ThemeSwitcher {
         if self.pending.is_some() {
             return;
         }
-        if let Some(live) = self.displayed(cx) {
+        if let Some(live) = self.keep_target(w, cx) {
             self.operate(Operation::Keep(live.owner.clone()), w, cx);
         } else if self.live.is_none()
             && let Some(choice) = self.browser.cursor.clone()
@@ -170,7 +170,7 @@ impl ThemeSwitcher {
                 cx.notify();
             }
             Control::Favorite => {
-                if let Some(hint) = self.browser.index().and_then(|i| self.browser.hint(i))
+                if let Some(hint) = self.favorite_target(w)
                     && let Some(favorite) = hint.favorite
                 {
                     self.operate(Operation::Favorite(hint.clone(), !favorite), w, cx);

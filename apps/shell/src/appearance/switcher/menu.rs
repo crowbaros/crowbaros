@@ -12,7 +12,7 @@ pub(super) struct Item {
 
 pub(super) fn items(view: &ThemeSwitcher, w: &Window, cx: &App) -> Vec<Item> {
     let browser = &view.browser;
-    let favorite = browser.index().and_then(|i| browser.hint(i)).and_then(|h| h.favorite);
+    let favorite = view.favorite_target(w).and_then(|h| h.favorite);
     let mut items = vec![
         Item {
             control: Control::Filter(Filter::All),
