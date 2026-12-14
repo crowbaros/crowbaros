@@ -252,12 +252,14 @@ pub(super) fn render_add_wizard(
                     .flex()
                     .flex_col()
                     .child(flat_input_row(
+                        false,
                         "Name",
                         "Use a name that distinguishes this account.",
                         view.wiz_name_input.clone(),
                         palette,
                     ))
                     .child(flat_input_row(
+                        false,
                         "ID",
                         "Permanent identifier in lever.json.",
                         view.wiz_id_input.clone(),
@@ -367,18 +369,21 @@ pub(super) fn render_add_wizard(
                     .flex()
                     .flex_col()
                     .child(flat_input_row(
+                        false,
                         "Program path",
                         "Path or executable name on PATH.",
                         view.wiz_program_input.clone(),
                         palette,
                     ))
                     .child(flat_input_row(
+                        false,
                         "Config folder",
                         crate::state::config_folder_hint(wizard.kind),
                         view.wiz_config_dir_input.clone(),
                         palette,
                     ))
                     .child(flat_input_row(
+                        false,
                         "Launch arguments",
                         "Use spaces between arguments.",
                         view.wiz_args_input.clone(),

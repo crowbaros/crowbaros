@@ -68,11 +68,19 @@ impl LeverBackend for GalleryBackend {
         secrets: BTreeMap<String, SecretValue>,
     ) -> Result<HarnessInstanceStatus, BackendError> {
         let sensitive_env_set = secrets.keys().cloned().collect();
+        let installed = sample_snapshot()
+            .instances
+            .iter()
+            .any(|other| other.config.program == instance.program && other.installed);
         Ok(HarnessInstanceStatus {
             config: instance,
             builtin: false,
-            installed: true,
-            state: InstanceState::NotSignedIn,
+            installed,
+            state: if installed {
+                InstanceState::NotSignedIn
+            } else {
+                InstanceState::NotInstalled
+            },
             version: None,
             signed_in_as: None,
             state_detail: None,

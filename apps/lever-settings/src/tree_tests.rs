@@ -508,13 +508,19 @@ fn a_wizard_variable_is_neither_dropped_nor_saved_until_added(cx: &mut TestAppCo
         assert!(v.wiz_new_env_secret_input.read(cx).text().is_empty());
     });
     click(window, Role::Button, "Add harness");
+    let tree = assert_window_tree(window);
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let field = tree.find(Role::TextInput, "Config folder").unwrap().bounds.unwrap();
+    assert!(field.x1 - field.x0 >= 332. * scale, "{field:?}");
     view.read_with(window, |v, _| {
         let created = v.state.selected_instance().unwrap();
         assert_eq!(created.config.id, "claude-work");
         assert_eq!(created.sensitive_env_set, ["EXAMPLE_NAME"]);
         assert!(!created.config.env.contains_key("EXAMPLE_NAME"));
+        assert!(!created.installed);
     });
 }
+
 #[gpui::test]
 fn setup_keeps_the_last_field_and_its_actions_visible_as_edits_arrive(cx: &mut TestAppContext) {
     for scene in ["harnesses", "unsaved"] {
@@ -765,7 +771,11 @@ fn deleting_an_environment_variable_returns_focus_to_add(cx: &mut TestAppContext
 #[gpui::test]
 fn long_settings_paths_remain_available_in_a_narrow_window(cx: &mut TestAppContext) {
     let (view, window) = open("general", cx);
-    let path = format!("/home/crowbar/{}/lever.json", "some-directory/".repeat(22));
+    let path = format!(
+        "/home/crowbar/{}/{}",
+        "some-directory/".repeat(22),
+        crowbar_protocol::lever::SETTINGS_FILE_NAME
+    );
     window.update(|_, cx| {
         view.update(cx, |v, cx| {
             let mut snapshot = v.state.snapshot().clone();

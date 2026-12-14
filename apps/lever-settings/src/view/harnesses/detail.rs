@@ -442,29 +442,35 @@ fn render_setup(
         );
     }
 
-    pane.child(
-        div()
-            .px(px(16.0))
-            .pt(px(8.0))
-            .pb(px(4.0))
-            .text_size(px(TEXT_SECTION))
-            .font_weight(FontWeight::SEMIBOLD)
-            .text_color(rgb(palette.text))
-            .child("Runtime"),
-    )
+    let stacked = window.viewport_size().width < px(1100.);
+    pane.when(!stacked, |d| {
+        d.child(
+            div()
+                .px(px(16.))
+                .pt(px(8.))
+                .pb(px(4.))
+                .text_size(px(TEXT_SECTION))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(palette.text))
+                .child("Runtime"),
+        )
+    })
     .child(flat_input_row(
+        stacked,
         "Program path",
         "Path or command.",
         view.program_input.clone(),
         palette,
     ))
     .child(flat_input_row(
+        stacked,
         "Config folder",
         crate::state::config_folder_hint(inst.config.kind),
         view.config_dir_input.clone(),
         palette,
     ))
     .child(flat_input_row(
+        stacked,
         "Arguments",
         "Space-separated.",
         view.args_input.clone(),
@@ -752,6 +758,7 @@ fn render_environment(
 }
 
 pub(super) fn flat_input_row(
+    stacked: bool,
     title: &str,
     description: &str,
     input: gpui::Entity<crowbar_ui::TextInput>,
@@ -760,18 +767,16 @@ pub(super) fn flat_input_row(
     div()
         .w_full()
         .px(px(16.0))
-        .py(px(4.0))
+        .pt(px(4.))
         .flex()
-        .items_center()
-        .justify_between()
-        .gap(px(12.0))
+        .when(stacked, |d| d.flex_col().gap(px(2.)))
+        .when(!stacked, |d| d.pb(px(4.)).items_center().justify_between().gap(px(12.)))
         .child(
             div()
-                .flex_1()
                 .min_w_0()
                 .flex()
-                .flex_col()
-                .gap(px(2.0))
+                .when(stacked, |d| d.flex_wrap().items_baseline().gap(px(8.)))
+                .when(!stacked, |d| d.flex_1().flex_col().gap(px(2.)))
                 .child(
                     div()
                         .text_size(px(TEXT_BODY))
@@ -786,7 +791,11 @@ pub(super) fn flat_input_row(
                         .child(description.to_string()),
                 ),
         )
-        .child(field_column(input))
+        .child(if stacked {
+            crate::view::widgets::input_field(input).w_full()
+        } else {
+            field_column(input)
+        })
 }
 
 fn field_column(input: gpui::Entity<crowbar_ui::TextInput>) -> Div {
