@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: MIT
 
-use super::{Beside, Card, EDGE, GAP, WIDTH, card_height, lines, place, word_for_lever};
+use super::{Beside, Card, EDGE, Layout, WIDTH, body_text, layout::lines, word_for_lever};
 use crate::agent::types::AgentCommand;
 use crowbar_protocol::notifications::Urgency;
 
@@ -16,38 +16,56 @@ fn card(summary: &str, body: &str) -> Card {
     }
 }
 
-#[test]
-fn text_takes_lines_up_to_its_bound() {
-    assert_eq!(lines("", 40, 4), 0);
-    assert_eq!(lines("short", 40, 4), 1);
-    assert_eq!(lines(&"x".repeat(41), 40, 4), 2);
-    assert_eq!(lines("a\nb\n\nc", 40, 4), 4);
-    assert_eq!(lines(&"x".repeat(10_000), 40, 4), 4);
+#[gpui::test]
+fn text_takes_lines_up_to_its_bound(cx: &mut TestAppContext) {
+    cx.read(|cx| {
+        let mut wrapper = cx.text_system().line_wrapper(gpui::font(crowbar_ui::FONT_UI), px(12.5));
+        let mut count = |s: &str| lines(&mut wrapper, s, px(290.), 4);
+        assert_eq!(count(""), 0);
+        assert_eq!(count("short"), 1);
+        assert_eq!(count("a\nb\n\nc"), 4);
+        assert_eq!(count(&"x".repeat(10_000)), 4);
+    });
+    assert_eq!(body_text("a\nb", 1), "a…");
+    assert_eq!(body_text("a\nb", 2), "a\nb");
 }
 
-#[test]
-fn a_card_is_as_tall_as_its_text_and_no_taller_than_its_bound() {
-    let only_app = card_height(&card("", ""));
-    let summary = card_height(&card("Build done", ""));
-    let both = card_height(&card("Build done", "All tests passed"));
-    let longest = card_height(&card(&"s".repeat(500), &"b".repeat(5000)));
-    assert!(only_app < summary && summary < both && both < longest);
-    assert_eq!(longest, card_height(&card(&"s".repeat(90), &"b\n".repeat(50))));
-    assert!(longest < 160.);
+#[gpui::test]
+fn a_card_is_as_tall_as_its_text_and_no_taller_than_its_bound(cx: &mut TestAppContext) {
+    cx.read(|cx| {
+        let height = |card| {
+            Layout::fit(&[card], size(px(1280.), px(800.)), cx)
+                .place(None)
+                .unwrap()
+                .height
+        };
+        let only_app = height(card("", ""));
+        let summary = height(card("Build done", ""));
+        let both = height(card("Build done", "All tests passed"));
+        let longest = height(card(&"s".repeat(500), &"b".repeat(5000)));
+        assert!(only_app < summary && summary < both && both < longest);
+        assert_eq!(longest, height(card(&"s".repeat(90), &"b\n".repeat(50))));
+        assert!(longest < 160.);
+    });
 }
 
-#[test]
-fn cards_sit_under_the_bar_and_left_of_the_agents_surface() {
-    assert_eq!(place(&[], None), None);
-    let cards = [card("a", ""), card("b", "c")];
-    let alone = place(&cards, None).unwrap();
-    assert_eq!(alone.right, EDGE);
-    assert_eq!(alone.height, card_height(&cards[0]) + card_height(&cards[1]) + GAP);
-    let beside = |drawer: f32| place(&cards, Some(Beside { drawer, display: 1280. })).unwrap().right;
-    assert_eq!(beside(400.), EDGE + 400.);
-    assert_eq!(beside(1280. - WIDTH - 2. * EDGE), EDGE + 1280. - WIDTH - 2. * EDGE);
-    assert_eq!(beside(1280. - WIDTH - 2. * EDGE + 1.), EDGE);
-    assert_eq!(beside(1160.), EDGE);
+#[gpui::test]
+fn cards_sit_under_the_bar_and_left_of_the_agents_surface(cx: &mut TestAppContext) {
+    cx.read(|cx| {
+        let display = size(px(1280.), px(800.));
+        assert_eq!(Layout::fit(&[], display, cx).place(None), None);
+        let cards = [card("a", ""), card("b", "c")];
+        let layout = Layout::fit(&cards, display, cx);
+        let alone = layout.place(None).unwrap();
+        assert_eq!(alone.right, EDGE);
+        let single = |i| Layout::fit(&cards[i..=i], display, cx).place(None).unwrap().height;
+        assert_eq!(alone.height, single(0) + single(1) + layout.spacing.gap);
+        let beside = |drawer: f32| layout.place(Some(Beside { drawer, display: 1280. })).unwrap().right;
+        assert_eq!(beside(400.), EDGE + 400.);
+        assert_eq!(beside(1280. - WIDTH - 2. * EDGE), EDGE + 1280. - WIDTH - 2. * EDGE);
+        assert_eq!(beside(1280. - WIDTH - 2. * EDGE + 1.), EDGE);
+        assert_eq!(beside(1160.), EDGE);
+    });
 }
 
 #[test]

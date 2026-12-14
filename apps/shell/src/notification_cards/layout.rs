@@ -1,0 +1,169 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Beside, Card, Place};
+use crate::ui::{BAR_HEIGHT, DOCK_HEIGHT};
+use gpui::{App, FontWeight, IndentAdjustment, LineFragment, LineWrapper, Pixels, Size, font, px};
+
+pub(super) const WIDTH: f32 = 320.;
+pub(super) const EDGE: f32 = 12.;
+pub(super) const PAD_X: f32 = 13.;
+pub(super) const APP_LINE: f32 = 16.;
+pub(super) const SUMMARY_LINE: f32 = 18.;
+pub(super) const BODY_LINE: f32 = 17.;
+pub(super) const SUMMARY_SIZE: f32 = 13.5;
+pub(super) const BODY_SIZE: f32 = 12.5;
+
+const SUMMARY_LINES: usize = 2;
+const BODY_LINES: usize = 4;
+const BORDER: f32 = 1.;
+
+#[derive(Clone, Copy)]
+pub(super) struct Spacing {
+    pub pad: f32,
+    pub row_gap: f32,
+    pub gap: f32,
+}
+
+const REGULAR: Spacing = Spacing {
+    pad: 10.,
+    row_gap: 3.,
+    gap: 8.,
+};
+const COMPACT: Spacing = Spacing {
+    pad: 7.,
+    row_gap: 2.,
+    gap: 6.,
+};
+
+#[derive(Clone, Copy, Default)]
+pub(super) struct Lines {
+    pub summary: usize,
+    pub body: usize,
+}
+
+impl Lines {
+    pub(super) fn height(self, spacing: Spacing) -> f32 {
+        let mut height = 2. * (spacing.pad + BORDER) + APP_LINE;
+        if self.summary > 0 {
+            height += spacing.row_gap + self.summary as f32 * SUMMARY_LINE;
+        }
+        if self.body > 0 {
+            height += spacing.row_gap + self.body as f32 * BODY_LINE;
+        }
+        height
+    }
+
+    fn shorten(&mut self) {
+        if self.body > 1 || self.summary <= 1 {
+            self.body -= 1;
+        } else {
+            self.summary -= 1;
+        }
+    }
+}
+
+pub(super) fn lines(wrapper: &mut LineWrapper, text: &str, width: Pixels, max: usize) -> usize {
+    if text.is_empty() {
+        return 0;
+    }
+    let mut count = 0;
+    for paragraph in text.split('\n') {
+        let fragments = [LineFragment::text(paragraph)];
+        count += 1 + wrapper
+            .wrap_line(&fragments, width, IndentAdjustment::NoIndent)
+            .take(max - count - 1)
+            .count();
+        if count >= max {
+            break;
+        }
+    }
+    count
+}
+
+pub(super) struct Layout {
+    pub display: Size<Pixels>,
+    pub spacing: Spacing,
+    pub rows: Vec<Lines>,
+    pub inline: bool,
+}
+
+pub(super) fn right(agent: Option<Beside>) -> f32 {
+    EDGE + agent
+        .filter(|at| at.display - at.drawer >= WIDTH + 2. * EDGE)
+        .map_or(0., |at| at.drawer)
+}
+
+impl Layout {
+    pub(super) fn fit(cards: &[Card], display: Size<Pixels>, cx: &App) -> Self {
+        let mut summary_font = font(crowbar_ui::FONT_UI);
+        summary_font.weight = FontWeight::SEMIBOLD;
+        let mut summary = cx.text_system().line_wrapper(summary_font, px(SUMMARY_SIZE));
+        let mut body = cx.text_system().line_wrapper(font(crowbar_ui::FONT_UI), px(BODY_SIZE));
+        let width = px((Self::width(display) - 2. * (PAD_X + BORDER)).max(1.));
+        let rows = cards
+            .iter()
+            .map(|card| Lines {
+                summary: lines(&mut summary, &card.summary, width, SUMMARY_LINES),
+                body: lines(&mut body, &card.body, width, BODY_LINES),
+            })
+            .collect();
+        let mut layout = Self {
+            display,
+            rows,
+            spacing: REGULAR,
+            inline: false,
+        };
+        layout.fit_height();
+        layout
+    }
+
+    fn width(display: Size<Pixels>) -> f32 {
+        (f32::from(display.width) - 2. * EDGE).clamp(1., WIDTH)
+    }
+
+    fn height(&self) -> f32 {
+        self.rows.iter().map(|row| row.height(self.spacing)).sum::<f32>()
+            + self.spacing.gap * self.rows.len().saturating_sub(1) as f32
+    }
+
+    fn fit_height(&mut self) {
+        let available = f32::from(self.display.height) - BAR_HEIGHT - DOCK_HEIGHT - 2. * EDGE;
+        if self.rows.is_empty() || self.height() <= available {
+            return;
+        }
+        self.spacing = COMPACT;
+        let mut excess = self.height() - available;
+        for limit in (1..SUMMARY_LINES + BODY_LINES).rev() {
+            for row in self.rows.iter_mut().rev() {
+                if excess <= 0. {
+                    return;
+                }
+                if row.summary + row.body > limit {
+                    let height = row.height(self.spacing);
+                    row.shorten();
+                    excess -= height - row.height(self.spacing);
+                }
+            }
+        }
+        if excess > 0. {
+            let per_card = (available - self.spacing.gap * (self.rows.len() - 1) as f32) / self.rows.len() as f32;
+            let text = APP_LINE + self.spacing.row_gap + SUMMARY_LINE;
+            let content = if per_card >= text + 2. * (BORDER + 2.) {
+                text
+            } else {
+                self.inline = true;
+                self.rows.fill(Lines::default());
+                APP_LINE
+            };
+            self.spacing.pad = ((per_card - content) / 2. - BORDER).floor().clamp(0., COMPACT.pad);
+        }
+    }
+
+    pub(super) fn place(&self, agent: Option<Beside>) -> Option<Place> {
+        (!self.rows.is_empty()).then(|| Place {
+            width: Self::width(self.display),
+            height: self.height(),
+            right: right(agent),
+        })
+    }
+}

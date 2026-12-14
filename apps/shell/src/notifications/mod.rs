@@ -22,10 +22,10 @@ use crowbar_protocol::notifications::{
 };
 use std::time::Duration;
 
-/// Where the cards' layer is: its height and its distance from the right
-/// edge.
+/// The size of the cards' layer and its distance from the right edge.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct Place {
+    pub(crate) width: f32,
     pub(crate) height: f32,
     pub(crate) right: f32,
 }
