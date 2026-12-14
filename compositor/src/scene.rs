@@ -61,13 +61,25 @@ impl State {
             self.theme_colors = colors;
             let ink = self.frame_palette().ink;
             if old_ink != ink {
+                let serial = self.next_icon_serial();
                 for window in &mut self.windows {
                     if window.icon.recolour(ink) {
-                        window.icon_serial += 1;
+                        window.icon_serial = serial;
                     }
                 }
             }
             self.queue_redraw_all();
+        }
+    }
+
+    pub(crate) fn set_frame_icon(&mut self, surface: SurfaceId, icon: crate::model::frame::Icon) {
+        let serial = self.next_icon_serial();
+        if let Some(window) = self.window_mut(surface)
+            && window.icon != icon
+        {
+            window.icon = icon;
+            window.icon_serial = serial;
+            self.queue_redraw_for(surface);
         }
     }
 

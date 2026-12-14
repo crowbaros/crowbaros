@@ -455,6 +455,11 @@ fn titlebars_follow_the_desktop_without_recolouring_the_launchers_icon() {
     let hovered = compositor.screen(0);
     assert_ne!(hovered.pixel(136, 25), Some(bar));
     assert_eq!(hovered.pixel(144, 33), Some(ink));
+    compositor.pointer(228, 33);
+    let close = compositor.screen(0);
+    assert_eq!(close.pixel(220, 25), Some(0xffbf_3844));
+    assert_eq!(close.pixel(228, 33), Some(0xffff_ffff));
+    compositor.pointer(144, 33);
     assert_eq!(control.ask(&icon(&"f34113ff".repeat(256))), ok);
     assert_eq!(control.ask(dark), ok);
     compositor.wait_until_still();
@@ -581,6 +586,7 @@ fn recovery_restores_the_default_frames_before_the_shell_replies() {
     compositor.wait_until_still();
     let screen = compositor.screen(0);
     assert_eq!(screen.pixel(0, 0), Some(crowbar_compositor::BACKGROUND));
+    assert_eq!(screen.pixel(x + 40, y - 29), Some(0xff18_1d22));
     assert_eq!(screen.pixel(x - 1, y), Some(crowbar_compositor::FRAME_UNFOCUSED));
     assert_eq!(screen.pixel(x + 31, y + 32), Some(crowbar_compositor::FRAME_FOCUSED));
     assert_eq!(control.message(), r#"{"event":"reset_appearance"}"#);

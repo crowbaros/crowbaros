@@ -446,11 +446,9 @@ impl State {
             xdg_toplevel::Request::SetTitle { title } => self.xdg_mut(surface).toplevel.title = title,
             xdg_toplevel::Request::SetAppId { app_id } => {
                 if self.xdg[&surface].toplevel.app_id != app_id {
-                    let ink = self.frame_palette().ink;
-                    if let Some(w) = self.window_mut(surface) {
-                        w.icon = crate::model::frame::icon(&app_id, ink);
-                        w.icon_serial += 1;
-                        self.queue_redraw_for(surface);
+                    if self.xdg[&surface].mapped {
+                        let icon = crate::model::frame::icon(&app_id, self.frame_palette().ink);
+                        self.set_frame_icon(surface, icon);
                     }
                     self.xdg_mut(surface).toplevel.app_id = app_id;
                 }

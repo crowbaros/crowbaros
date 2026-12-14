@@ -146,6 +146,8 @@ impl State {
         } else {
             None
         };
+        let icon = crate::model::frame::icon(&requests.app_id, self.frame_palette().ink);
+        let icon_serial = self.next_icon_serial();
         self.windows.push(Window {
             surface,
             location,
@@ -154,8 +156,8 @@ impl State {
             minimized: false,
             floating: None,
             restore,
-            icon: crate::model::frame::icon(&requests.app_id, self.frame_palette().ink),
-            icon_serial: 0,
+            icon,
+            icon_serial,
             split: None,
             resize_anchor: None,
             fitted: None,

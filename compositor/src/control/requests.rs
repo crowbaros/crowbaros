@@ -127,13 +127,7 @@ impl State {
                 } else {
                     crate::model::frame::decode_icon(text).ok_or("invalid icon")?
                 };
-                if let Some(window) = self.window_mut(surface)
-                    && window.icon != icon
-                {
-                    window.icon = icon;
-                    window.icon_serial += 1;
-                    self.queue_redraw_for(surface);
-                }
+                self.set_frame_icon(surface, icon);
                 Ok(ok_reply())
             }),
             "minimize_window" => only(&["id"], &request).and_then(|()| {
