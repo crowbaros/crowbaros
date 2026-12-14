@@ -207,7 +207,6 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("enter", Open, Some("Screenshot")),
         KeyBinding::new("down", Next, Some("ClipboardPicker")),
         KeyBinding::new("up", Previous, Some("ClipboardPicker")),
-        KeyBinding::new("enter", Open, Some("ClipboardPicker")),
         KeyBinding::new("escape", Close, Some("ClipboardPicker")),
         KeyBinding::new("escape", Close, Some("GlobalQuote")),
         KeyBinding::new("down", Next, Some("Launcher")),
