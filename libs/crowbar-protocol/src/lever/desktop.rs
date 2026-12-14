@@ -39,6 +39,28 @@ pub fn default_person_socket_path() -> PathBuf {
     )
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct DrawerColumns {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub threads: Option<std::num::NonZeroU16>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub review: Option<std::num::NonZeroU16>,
+}
+
+impl DrawerColumns {
+    pub fn from_value(place: &Value) -> Self {
+        let width = |key: &str| {
+            let pixels = place.get("columns")?.get(key)?.as_u64()?;
+            std::num::NonZeroU16::new(u16::try_from(pixels).ok()?)
+        };
+        Self {
+            threads: width("threads"),
+            review: width("review"),
+        }
+    }
+}
+
 /// Persisted placement and pop-out state of the Agent's drawer.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Serialize, Deserialize)]
 pub struct DrawerPlace {
@@ -107,6 +129,14 @@ impl DrawerPlace {
             .filter(|&fraction| Self::is_valid_fraction(fraction));
         let popped = map.get("popped").and_then(Value::as_bool).unwrap_or(false);
         Self { fraction, popped }
+    }
+
+    pub fn with_columns(self, columns: DrawerColumns) -> Value {
+        let mut saved = serde_json::json!({"fraction": self.fraction, "popped": self.popped});
+        if columns != DrawerColumns::default() {
+            saved["columns"] = serde_json::json!(columns);
+        }
+        saved
     }
 
     pub fn from_slice_lenient(bytes: &[u8]) -> Option<Self> {
