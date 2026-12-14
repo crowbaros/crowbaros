@@ -243,7 +243,7 @@ fn a_disappearing_workspace_cannot_hand_its_input_to_a_different_row(cx: &mut Te
         m.snapshot.clients.push(Client {
             workspace: Workspace { id: 6 },
             ..Default::default()
-        })
+        });
     });
     let mut menu = open_menu(&model, &mut bar, cx, 213.);
     menu.simulate_keystrokes("home down down down down");
@@ -310,7 +310,7 @@ fn a_small_menu_shows_all_nine_workspaces_and_their_state_together(cx: &mut Test
         m.snapshot.clients.extend((5..9).map(|id| Client {
             workspace: Workspace { id },
             ..Default::default()
-        }))
+        }));
     });
     let mut menu = open_menu(&model, &mut bar, cx, 213.);
     menu.simulate_resize(size(px(213.), px(133.)));
