@@ -306,6 +306,10 @@ impl QuickSettingsPopover {
                 } else {
                     "Off".into()
                 };
+                let caption = match pending {
+                    Some(Change::Microphone) if layout.compact => "Updating…".to_owned(),
+                    _ => state.replace(['\r', '\n'], " "),
+                };
                 d.aria_description(state.clone())
                     .child(
                         div()
@@ -317,9 +321,9 @@ impl QuickSettingsPopover {
                             .text_right()
                             .text_size(px(12.))
                             .text_color(rgb(p.muted))
-                            .child(state.replace(['\r', '\n'], " ")),
+                            .child(caption),
                     )
-                    .child(toggle_pill(on, p.ui))
+                    .when(!layout.icons || pending.is_none(), |d| d.child(toggle_pill(on, p.ui)))
             });
         let weak = cx.weak_entity();
         bind_activate(row, !disabled, move |window, cx| {
