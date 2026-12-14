@@ -82,7 +82,7 @@ impl ThemeSwitcher {
         if self.pending.is_some() {
             return;
         }
-        if let Some(live) = self.displayed(cx) {
+        if let Some(live) = self.keep_target(w, cx) {
             self.operate(Operation::Keep(live.owner.clone()), w, cx);
         } else if self.live.is_none()
             && let Some(choice) = self.browser.cursor.clone()
@@ -123,7 +123,8 @@ impl ThemeSwitcher {
         match control {
             Control::More => self.open_menu(Control::Filter(self.browser.filter), w, cx),
             Control::Themes | Control::Wallpapers => {
-                self.browser.wallpapers = control == Control::Wallpapers && !self.backgrounds().is_empty();
+                self.browser.wallpapers =
+                    control == Control::Wallpapers && (!self.backgrounds().is_empty() || self.can_follow());
                 self.focus_cursor(w, cx);
                 cx.notify();
             }
@@ -169,7 +170,7 @@ impl ThemeSwitcher {
                 cx.notify();
             }
             Control::Favorite => {
-                if let Some(hint) = self.browser.index().and_then(|i| self.browser.hint(i))
+                if let Some(hint) = self.favorite_target(w)
                     && let Some(favorite) = hint.favorite
                 {
                     self.operate(Operation::Favorite(hint.clone(), !favorite), w, cx);
@@ -231,11 +232,10 @@ impl ThemeSwitcher {
     }
 
     fn menu_key(&mut self, key: &str, shift: bool, w: &mut Window, cx: &mut Context<Self>) {
-        let items = super::menu::items(&self.browser);
+        let items = super::menu::items(self, w, cx);
         let index = items
             .iter()
-            .position(|item| self.controls.get(&item.control).is_some_and(|h| h.is_focused(w)))
-            .unwrap_or(0);
+            .position(|item| self.controls.get(&item.control).is_some_and(|h| h.is_focused(w)));
         let last = items.len() - 1;
         let next = match key {
             "escape" | "tab" => {
@@ -245,8 +245,8 @@ impl ThemeSwitcher {
                 }
                 return;
             }
-            "down" => (index + 1) % items.len(),
-            "up" => index.checked_sub(1).unwrap_or(last),
+            "down" | "right" => index.map_or(0, |i| (i + 1) % items.len()),
+            "up" | "left" => index.and_then(|i| i.checked_sub(1)).unwrap_or(last),
             "home" => 0,
             "end" => last,
             _ => return,
@@ -297,7 +297,7 @@ impl ThemeSwitcher {
                 "tab" => w.focus_next(cx),
                 "up" | "down" if !mods.shift => {
                     self.browser.wallpapers =
-                        k.key == "down" && !typing && (self.browser.pin.is_none() || self.can_follow());
+                        k.key == "down" && !typing && (!self.backgrounds().is_empty() || self.can_follow());
                     self.focus_cursor(w, cx);
                     cx.notify();
                 }

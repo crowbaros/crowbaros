@@ -1,0 +1,168 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Control, Filter, Layout, ThemeSwitcher, label, row};
+use crate::ui::{hint, icon};
+use crowbar_ui::compact::search_field;
+use gpui::{prelude::*, *};
+
+impl ThemeSwitcher {
+    pub(super) fn small_action(
+        &mut self,
+        control: Control,
+        title: &'static str,
+        enabled: bool,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        self.action(control, title, enabled, w, cx)
+            .flex_none()
+            .h(px(24.))
+            .px(px(5.))
+            .text_size(px(11.5))
+    }
+
+    fn small_heading(&mut self, layout: &Layout, w: &Window, cx: &mut Context<Self>) -> Div {
+        let p = self.model.read(cx).palette();
+        let heading = row().h(px(28.)).flex_none().gap(px(5.));
+        let heading = if self.browser.wallpapers
+            && (layout.wallpapers || self.can_follow())
+            && let Some(index) = self.browser.index()
+        {
+            let name = if self.can_follow() {
+                self.browser.saved_name.as_deref().unwrap_or("Saved theme")
+            } else {
+                &self.browser.themes[index].name
+            };
+            let title = label(name.to_owned())
+                .id("wallpaper-theme")
+                .role(Role::Heading)
+                .aria_label(format!("Wallpapers for {name}"))
+                .flex_1()
+                .text_size(px(12.));
+            heading
+                .child(
+                    self.small_action(Control::Themes, "‹ Themes", true, w, cx)
+                        .aria_label("Themes"),
+                )
+                .child(title)
+        } else {
+            let clear = (!self.browser.query.is_empty() || self.browser.filter != Filter::All).then(|| {
+                self.small_action(Control::Clear, "×", true, w, cx)
+                    .aria_label("Clear search")
+            });
+            let search = search_field(&self.input, clear, p.ui, w, cx)
+                .flex_1()
+                .h(px(28.))
+                .pl(px(6.))
+                .pr_0()
+                .gap_0();
+            heading
+                .child(search)
+                .when(!self.backgrounds().is_empty() || self.can_follow(), |row| {
+                    let button = if layout.width >= 260. {
+                        self.small_action(Control::Wallpapers, "Wallpapers", true, w, cx)
+                    } else {
+                        hint(
+                            self.small_action(Control::Wallpapers, "", true, w, cx)
+                                .w(px(26.))
+                                .px_0()
+                                .aria_label("Wallpapers")
+                                .child(icon("image", p.text, 15.)),
+                            "Wallpapers".into(),
+                            p,
+                        )
+                    };
+                    row.child(button)
+                })
+        };
+        heading.child(
+            self.small_action(Control::More, "•••", true, w, cx)
+                .aria_label("Theme options")
+                .w(px(28.))
+                .px_0(),
+        )
+    }
+
+    fn small_status(&self, layout: &Layout, ready: bool, cx: &App) -> String {
+        if let Some((_, warning)) = &self.warning {
+            return warning.clone();
+        }
+        if let Some(message) = &self.message {
+            return message.clone();
+        }
+        if layout.results == 0 {
+            return self.empty_message().into();
+        }
+        if self.pending.is_some() || self.live.is_some() && self.displayed(cx).is_none() {
+            return "Loading preview…".into();
+        }
+        if self.browser.wallpapers && self.can_follow() {
+            return "Unpins your picture".into();
+        }
+        if let Some(live) = self.displayed(cx)
+            && !ready
+        {
+            return format!("Preview · {}", self.browser.themes[live.choice.index].name);
+        }
+        if self.browser.defaults {
+            return "Theme defaults".into();
+        }
+        if self.model.read(cx).preferences.studio {
+            return "Studio Mode".into();
+        }
+        if self.browser.pin.is_some() {
+            return "Picture pinned".into();
+        }
+        let count = format!("{}/{}", layout.position + 1, layout.results);
+        let label = match self.browser.filter {
+            Filter::Favorites if !layout.wallpapers => "Favorites",
+            Filter::Recent if !layout.wallpapers => "Recent",
+            _ if ready => "Preview",
+            _ if self.browser.active.is_some() && self.browser.active == self.browser.index() => "Saved",
+            _ => return count,
+        };
+        if ready && layout.width < 235. {
+            label.to_owned()
+        } else {
+            format!("{label} · {count}")
+        }
+    }
+
+    pub(super) fn compact_panel(
+        &mut self,
+        panel: Stateful<Div>,
+        layout: &Layout,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let p = self.model.read(cx).palette();
+        let ready = self.keep_target(w, cx).is_some();
+        let message = self.small_status(layout, ready, cx);
+        let status = label(message.clone())
+            .id("theme-status")
+            .role(Role::Status)
+            .aria_label(message.clone())
+            .flex_1()
+            .h(px(16.))
+            .line_height(px(16.))
+            .text_size(px(11.5))
+            .text_color(rgb(p.muted));
+        let trial = self.live.is_some() || self.pending.is_some();
+        let dismiss = if trial { "Cancel" } else { "Close" };
+        let actions = row()
+            .flex_none()
+            .gap(px(5.))
+            .child(hint(status, message, p))
+            .when(ready, |row| {
+                row.child(self.small_action(Control::Keep, "Keep", true, w, cx).w(px(46.)))
+            })
+            .child(self.small_action(Control::Cancel, dismiss, true, w, cx).w(px(54.)));
+        panel
+            .px(px(6.))
+            .py(px(5.))
+            .gap(px(6.))
+            .child(self.small_heading(layout, w, cx))
+            .child(self.strip(layout, w, cx))
+            .child(actions)
+    }
+}

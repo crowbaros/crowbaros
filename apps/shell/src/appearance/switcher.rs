@@ -162,6 +162,8 @@ pub(crate) struct ThemeSwitcher {
     busy: bool,
     initial_focus: bool,
     menu_open: bool,
+    menu_focus: FocusHandle,
+    menu_scroll: ScrollHandle,
     wheel_delta: f32,
     warning: Option<(u64, String)>,
     message: Option<String>,
@@ -173,6 +175,11 @@ impl Popover for ThemeSwitcher {
         self.dismiss(w, cx);
         self.restore_desktop(cx);
     }
+}
+
+fn compact(w: &Window) -> bool {
+    let size = w.viewport_size();
+    (size.width > px(0.) && size.width < px(600.)) || (size.height > px(0.) && size.height < px(368.))
 }
 
 impl ThemeSwitcher {
@@ -228,6 +235,29 @@ impl ThemeSwitcher {
             && self.live.is_none()
             && self.pending.is_none()
             && !self.busy
+    }
+
+    fn favorite_target(&self, w: &Window) -> Option<&ThemeHint> {
+        let index = self.browser.index()?;
+        if compact(w) && self.browser.wallpapers && self.can_follow() && self.browser.active != Some(index) {
+            return None;
+        }
+        self.browser.hint(index)
+    }
+
+    fn keep_target(&self, w: &Window, cx: &App) -> Option<&Live> {
+        let live = self.displayed(cx)?;
+        if compact(w) {
+            let choice = self.browser.cursor.as_ref()?;
+            if !live.matches(choice)
+                || self.browser.wallpapers
+                    && !self.backgrounds().is_empty()
+                    && self.browser.background(choice.index) != live.owner.info().background.as_deref()
+            {
+                return None;
+            }
+        }
+        Some(live)
     }
 
     fn cursor_control(&self) -> Option<SwitcherControl> {
@@ -632,6 +662,8 @@ fn show(model: Entity<Model>, wallpapers: bool, cx: &mut App) {
                     busy: false,
                     initial_focus: true,
                     menu_open: false,
+                    menu_focus: cx.focus_handle(),
+                    menu_scroll: ScrollHandle::new(),
                     wheel_delta: 0.,
                     warning: None,
                     message: None,
