@@ -49,7 +49,7 @@ pub(crate) struct Picker {
     rows: Vec<Row>,
     selected: Selection,
     first: usize,
-    page_size: usize,
+    layout: view::Layout,
     wheel_delta: f32,
     revision: u64,
     history: History,
@@ -103,13 +103,13 @@ impl Picker {
 
     fn reveal(&mut self) {
         let Some(index) = self.selected.index() else {
-            self.first = self.first.min(self.rows.len().saturating_sub(self.page_size));
+            self.first = self.first.min(self.rows.len().saturating_sub(self.layout.rows));
             return;
         };
         self.first = self
             .first
-            .clamp(index.saturating_sub(self.page_size - 1), index)
-            .min(self.rows.len().saturating_sub(self.page_size));
+            .clamp(index.saturating_sub(self.layout.rows - 1), index)
+            .min(self.rows.len().saturating_sub(self.layout.rows));
     }
 
     fn step(&mut self, delta: i32, w: &mut Window, cx: &mut Context<Self>) {
@@ -121,7 +121,7 @@ impl Picker {
         self.wheel_delta = 0.;
         self.selected = Selection::Chosen(match self.selected.index() {
             Some(i) => (i as i32 + delta).rem_euclid(count as i32) as usize,
-            None if delta < 0 => (self.first + self.page_size).min(count) - 1,
+            None if delta < 0 => (self.first + self.layout.rows).min(count) - 1,
             None => self.first,
         });
         self.reveal();
@@ -134,9 +134,9 @@ impl Picker {
         }
         let shift = |i: usize| {
             if forward {
-                (i + self.page_size).min(self.rows.len() - 1)
+                (i + self.layout.rows).min(self.rows.len() - 1)
             } else {
-                i.saturating_sub(self.page_size)
+                i.saturating_sub(self.layout.rows)
             }
         };
         self.selected = Selection::Chosen(shift(self.selected.index().unwrap_or(self.first)));
@@ -152,9 +152,9 @@ impl Picker {
             self.wheel_delta = 0.;
             return;
         }
-        let stride = px(ROW_HEIGHT + ROW_GAP);
+        let stride = px(self.layout.row + ROW_GAP);
         let delta = -event.delta.pixel_delta(stride).y / stride;
-        let last = self.rows.len().saturating_sub(self.page_size);
+        let last = self.rows.len().saturating_sub(self.layout.rows);
         let position = (self.first as f32 + self.wheel_delta + delta).clamp(0., last as f32);
         let first = position.round() as usize;
         self.wheel_delta = position - first as f32;
@@ -315,23 +315,21 @@ pub(crate) fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
             KeyboardInteractivity::Exclusive,
         ),
         move |w, cx| {
+            let layout = view::Layout::fit(w.viewport_size(), kind);
             let input = cx.new(|cx| {
-                TextInput::new(
-                    if kind == Kind::History {
-                        "Search copied text…"
+                TextInput::new(layout.placeholder(kind), 256, cx)
+                    .with_aria_label(if kind == Kind::History {
+                        "Search copied text"
                     } else {
-                        "Search names or keywords…"
-                    },
-                    256,
-                    cx,
-                )
-                .with_style(TextInputStyle::Bare)
-                .with_text_size(15.)
-                .with_line_height(22.)
-                .with_inner_height(30.)
-                .with_inner_padding(4.)
-                .with_tab_stop(false)
-                .with_submit_cancel_keys(false)
+                        "Search names or keywords"
+                    })
+                    .with_style(TextInputStyle::Bare)
+                    .with_text_size(15.)
+                    .with_line_height(22.)
+                    .with_inner_height(30.)
+                    .with_inner_padding(4.)
+                    .with_tab_stop(false)
+                    .with_submit_cancel_keys(false)
             });
             w.focus(&input.focus_handle(cx), cx);
             cx.new(|cx| {
@@ -354,7 +352,7 @@ pub(crate) fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
                     first: 0,
                     wheel_delta: 0.,
                     revision: 0,
-                    page_size: MAX_ROWS,
+                    layout,
                     history: Default::default(),
                     _subscription: subscription,
                 };

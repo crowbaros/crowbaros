@@ -1321,6 +1321,13 @@ current Wayland clipboard alone. Neither picker opens while locked.
 
 ![Clipboard history with a selected copy](docs/assets/clipboard-history.webp)
 
+On a short desktop the heading shows the visible range, or the position
+of the single item in view. **Clears on lock** stays beside the history
+action. With **Clear history** focused, **Enter clears all** reminds you
+that the action also covers entries hidden by the search.
+
+![The second of eight copies at 300% scale](docs/assets/clipboard-compact.webp)
+
 The character catalogue includes common emoji, typography, arrows, math
 and currencies. Search matches names, categories, keywords and the glyph
 itself. Base supplies Noto Color Emoji. Both pickers follow the desktop
@@ -1328,6 +1335,11 @@ palette and use `crowbar_ui::TextInput`. Enter during input method
 composition leaves the picker open.
 
 ![Searching for emoji](docs/assets/characters.webp)
+
+On a narrow desktop the glyph and name have priority over the category.
+The result count and Enter hint sit below the list.
+
+![Rocket in character search at 300% scale](docs/assets/characters-compact.webp)
 
 Fulcrum captures text without blocking the shell's UI or moving focus.
 Its shell-only channel never exposes history to the Agent. Contents do not

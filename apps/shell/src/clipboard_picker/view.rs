@@ -13,70 +13,161 @@ use crowbar_ui::{
 use gpui::{prelude::*, *};
 
 pub(super) const FOOTER: f32 = 38.;
-const STRIDE: f32 = ROW_HEIGHT + ROW_GAP;
 
-struct Layout {
+#[derive(Clone, Copy, PartialEq)]
+pub(super) struct Layout {
     top: f32,
     width: f32,
     title: f32,
     search: f32,
-    rows: usize,
+    footer: f32,
+    compact: bool,
+    pub(super) row: f32,
+    pub(super) rows: usize,
 }
 
 impl Layout {
-    fn fit(size: Size<Pixels>) -> Self {
-        let width = (f32::from(size.width) - 24.).clamp(1., 520.);
+    pub(super) fn fit(size: Size<Pixels>, kind: Kind) -> Self {
+        let width = f32::from(size.width);
         let height = f32::from(size.height);
-        let (title, search) = if height < 512. { (48., 40.) } else { (56., 48.) };
-        let fixed = title + search + FOOTER + 8.;
-        let available = height - fixed - BAR_HEIGHT - DOCK_HEIGHT - 16.;
-        let rows = ((available / STRIDE) as usize).clamp(1, MAX_ROWS);
-        let space = height - fixed - rows as f32 * STRIDE;
-        let top = ((space + BAR_HEIGHT - DOCK_HEIGHT) / 2.).clamp(8., 56.);
+        let compact = height < 256. || width < 360.;
+        let (title, search, row, footer, margin, room) = if compact {
+            if kind == Kind::History {
+                (32., 30., 28., 2., 8., 4.)
+            } else {
+                (0., 34., 28., 30., 8., 4.)
+            }
+        } else if height < 512. {
+            (48., 40., ROW_HEIGHT, FOOTER, 12., 16.)
+        } else {
+            (56., 48., ROW_HEIGHT, FOOTER, 12., 16.)
+        };
+        let width = (width - 2. * margin).clamp(1., 520.);
+        let fixed = title + search + footer + if compact { 0. } else { 8. };
+        let available = height - fixed - BAR_HEIGHT - DOCK_HEIGHT - room;
+        let stride = row + ROW_GAP;
+        let rows = ((available / stride) as usize).clamp(1, MAX_ROWS);
+        let space = height - fixed - rows as f32 * stride;
+        let top = ((space + BAR_HEIGHT - DOCK_HEIGHT) / 2.)
+            .clamp(BAR_HEIGHT + 2., 56.)
+            .min((space - 4.).max(0.));
         Self {
             top,
             width,
             title,
             search,
+            row,
+            footer,
+            compact,
             rows,
+        }
+    }
+
+    pub(super) fn placeholder(self, kind: Kind) -> &'static str {
+        match (kind, self.compact) {
+            (Kind::History, true) => "Search clipboard…",
+            (Kind::Characters, true) => "Search characters…",
+            (Kind::History, false) => "Search copied text…",
+            (Kind::Characters, false) => "Search names or keywords…",
         }
     }
 }
 
 impl Picker {
-    fn header(&self, layout: &Layout, p: Palette, w: &Window, cx: &mut Context<Self>) -> Div {
-        let history = self.kind == Kind::History;
-        let title = if history {
+    fn title(&self) -> &'static str {
+        if self.kind == Kind::History {
             "Clipboard history"
         } else {
             "Characters & emoji"
+        }
+    }
+
+    fn count(&self) -> String {
+        let total = self.rows.len();
+        if self.layout.rows == 1 && total > 1 {
+            format!("{} of {total}", self.first + 1)
+        } else if total > self.layout.rows {
+            format!("{}–{} of {total}", self.first + 1, self.first + self.layout.rows)
+        } else if total == 1 {
+            "1 result".into()
+        } else {
+            format!("{total} results")
+        }
+    }
+
+    fn history_summary(&self, w: &Window, cx: &App) -> Stateful<Div> {
+        let (text, spoken) = if self.input.read(cx).is_composing() {
+            ("Finish typing".into(), "Finish typing to choose".into())
+        } else if self.action_focus.is_focused(w) && self.history.pending.is_none() {
+            let hint = if self.history.failed.is_some() {
+                "Enter to retry"
+            } else {
+                "Enter clears all"
+            };
+            (hint.into(), hint.into())
+        } else if let Some(status) = self.history.status().filter(|_| !self.rows.is_empty()) {
+            let short = match (self.history.pending, self.history.failed) {
+                (Some(Operation::Read), _) => "Refreshing…",
+                (Some(Operation::Clear), _) => "Clearing…",
+                (_, Some(Operation::Clear)) => "Clear unconfirmed",
+                _ => "Refresh failed",
+            };
+            (short.into(), status.into())
+        } else if self.selected == super::Selection::Lost && !self.rows.is_empty() {
+            ("Choose again".into(), "Selection removed".into())
+        } else if self.rows.is_empty() {
+            ("Clipboard".into(), self.title().to_owned())
+        } else {
+            let count = self.count();
+            (count.clone(), count)
         };
+        div()
+            .id("history-summary")
+            .role(Role::Status)
+            .aria_label(spoken)
+            .h(px(15.))
+            .text_size(px(12.))
+            .line_height(px(15.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_ellipsis()
+            .child(text)
+    }
+
+    fn header(&self, layout: &Layout, p: Palette, w: &Window, cx: &mut Context<Self>) -> Div {
         let revision = self.revision;
+        let heading = if layout.compact {
+            self.history_summary(w, cx)
+        } else {
+            div()
+                .id("picker-title")
+                .role(Role::Heading)
+                .aria_label(self.title())
+                .text_size(px(if layout.width < 350. { 15. } else { 16. }))
+                .line_height(px(21.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_ellipsis()
+                .child(self.title())
+        };
         div()
             .flex()
             .h(px(layout.title))
-            .px(px(16.))
+            .pl(px(if layout.compact { 10. } else { 16. }))
+            .pr(px(if layout.compact { 5. } else { 16. }))
             .items_center()
             .justify_between()
-            .gap(px(8.))
+            .gap(px(if layout.compact { 4. } else { 8. }))
             .child(
                 div()
                     .flex_1()
                     .min_w_0()
-                    .child(
-                        div()
-                            .id("picker-title")
-                            .role(Role::Heading)
-                            .aria_label(title)
-                            .text_size(px(if layout.width < 350. { 15. } else { 16. }))
-                            .line_height(px(21.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_ellipsis()
-                            .child(title),
-                    )
-                    .when(history, |d| {
+                    .child(heading)
+                    .when(self.kind == Kind::History, |d| {
                         d.child(
                             div()
+                                .id("history-retention")
+                                .role(Role::Label)
+                                .aria_label("Clears on lock")
+                                .whitespace_nowrap()
                                 .text_color(rgb(p.muted))
                                 .text_size(px(11.5))
                                 .line_height(px(15.))
@@ -103,7 +194,7 @@ impl Picker {
                         .flex()
                         .items_center()
                         .rounded(px(7.))
-                        .px(px(9.))
+                        .px(px(if layout.compact { 5. } else { 9. }))
                         .text_size(px(12.5))
                         .font_weight(FontWeight::SEMIBOLD)
                         .border_2()
@@ -134,9 +225,9 @@ impl Picker {
             .h(px(layout.search))
             .flex()
             .items_center()
-            .gap(px(9.))
-            .pl(px(18.))
-            .pr(px(12.))
+            .gap(px(if layout.compact { 4. } else { 9. }))
+            .pl(px(if layout.compact { 10. } else { 18. }))
+            .pr(px(if layout.compact { 6. } else { 12. }))
             .cursor_text()
             .on_mouse_down(
                 MouseButton::Left,
@@ -144,7 +235,7 @@ impl Picker {
                     w.focus(&this.input.focus_handle(cx), cx);
                 }),
             )
-            .child(icon("search", p.muted, 18.))
+            .child(icon("search", p.muted, if layout.compact { 16. } else { 18. }))
             .child(div().flex_1().min_w_0().child(self.input.clone()))
             .when(!self.query.is_empty(), |d| {
                 let reset = div()
@@ -198,8 +289,10 @@ impl Picker {
             }
             Row::Character(symbol) => (symbol.name.into(), symbol.category.into(), symbol.name.to_owned()),
         };
-        let show_detail = i == self.first
-            || !matches!((self.rows[i - 1], row), (Row::Character(a), Row::Character(b)) if a.category == b.category);
+        let compact = self.layout.compact;
+        let show_detail = self.layout.width >= 306.
+            && (i == self.first
+                || !matches!((self.rows[i - 1], row), (Row::Character(a), Row::Character(b)) if a.category == b.category));
         let ready = self.history.can_copy();
         let selected = self.selected.index() == Some(i) && !self.action_focus.is_focused(w) && ready;
         let color = signal(p.ui);
@@ -211,12 +304,12 @@ impl Picker {
             .aria_label(spoken)
             .aria_selected(selected)
             .aria_disabled(!ready)
-            .h(px(ROW_HEIGHT))
+            .h(px(self.layout.row))
             .flex_none()
-            .px(px(10.))
+            .px(px(if compact { 8. } else { 10. }))
             .flex()
             .items_center()
-            .gap(px(10.))
+            .gap(px(if compact { 6. } else { 10. }))
             .rounded(px(8.))
             .overflow_hidden()
             .when(selected, |d| d.bg(rgb(crowbar_theme::mix(p.canvas, color, 0.11))))
@@ -225,12 +318,13 @@ impl Picker {
             .when(self.kind == Kind::Characters, |d| {
                 d.child(
                     div()
-                        .w(px(34.))
+                        .w(px(if compact { 24. } else { 34. }))
                         .flex_none()
                         .flex()
                         .items_center()
                         .justify_center()
-                        .text_size(px(24.))
+                        .text_size(px(if compact { 20. } else { 24. }))
+                        .when(compact, |d| d.line_height(px(26.)))
                         .when(detail == "Emoji", |d| d.font_family("Noto Color Emoji"))
                         .when(selected && detail != "Emoji", |d| d.text_color(rgb(color)))
                         .child(text.to_owned()),
@@ -238,6 +332,7 @@ impl Picker {
             })
             .child(
                 div()
+                    .debug_selector(|| "Picker result name".into())
                     .flex_1()
                     .min_w_0()
                     .text_ellipsis()
@@ -276,21 +371,21 @@ impl Picker {
             .id("picker-empty")
             .role(Role::Status)
             .aria_label(label)
-            .h(px(ROW_HEIGHT))
+            .h(px(self.layout.row))
             .px(px(12.))
             .rounded(px(8.))
             .bg(rgb(p.surface))
             .flex()
             .items_center()
             .font_weight(FontWeight::SEMIBOLD)
-            .child(label)
+            .child(div().debug_selector(|| "Picker message".into()).child(label))
     }
 
     fn footer(&self, layout: &Layout, p: Palette, w: &Window, cx: &App) -> Div {
         let total = self.rows.len();
         let bar = div()
-            .h(px(FOOTER))
-            .px(px(14.))
+            .h(px(layout.footer))
+            .px(px(if layout.compact { 10. } else { 14. }))
             .flex()
             .items_center()
             .justify_between()
@@ -341,6 +436,7 @@ impl Picker {
             let hint = match self.kind {
                 Kind::History if self.history.items.is_empty() => "Copy text in an app to keep it here.",
                 Kind::History => "Try different text or reset the search.",
+                Kind::Characters if layout.width < 286. => "Try another name.",
                 Kind::Characters => "Try another name or keyword.",
             };
             return bar
@@ -353,37 +449,46 @@ impl Picker {
                 .child(shortcut("↑ ↓", "choose", p.ui))
                 .when(layout.width >= 355., |d| d.child(shortcut("Esc", "close", p.ui)));
         }
-        let count = if total > self.page_size {
-            format!("{}–{} of {total}", self.first + 1, self.first + self.page_size)
-        } else if total == 1 {
-            "1 result".into()
-        } else {
-            format!("{total} results")
-        };
-        bar.child(div().flex_1().min_w_0().text_ellipsis().child(count))
-            .when(total > 1 && layout.width >= 355., |d| {
-                d.child(shortcut("↑ ↓", "choose", p.ui))
-            })
-            .child(shortcut("Enter", "copy", p.ui))
-            .child(shortcut("Esc", "close", p.ui))
+        let count = self.count();
+        bar.child(
+            div()
+                .id("picker-count")
+                .role(Role::Status)
+                .aria_label(count.clone())
+                .flex_1()
+                .min_w_0()
+                .text_ellipsis()
+                .child(count),
+        )
+        .when(total > 1 && layout.width >= 355., |d| {
+            d.child(shortcut("↑ ↓", "choose", p.ui))
+        })
+        .child(shortcut("Enter", "copy", p.ui))
+        .when(layout.width >= 286., |d| d.child(shortcut("Esc", "close", p.ui)))
     }
 }
 
 impl Render for Picker {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let layout = Layout::fit(w.viewport_size());
-        if self.page_size != layout.rows {
-            self.page_size = layout.rows;
+        let layout = Layout::fit(w.viewport_size(), self.kind);
+        let p = self.model.read(cx).palette();
+        self.input.update(cx, |input, cx| {
+            input.set_palette(p.ui);
+            if layout.compact != self.layout.compact {
+                input.set_placeholder(layout.placeholder(self.kind), cx);
+            }
+        });
+        if self.layout != layout {
+            self.layout = layout;
             self.reveal();
+            self.wheel_delta = 0.;
             self.revision += 1;
         }
-        let p = self.model.read(cx).palette();
-        self.input.update(cx, |input, _| input.set_palette(p.ui));
         let revision = self.revision;
         let mut body = div()
             .id(("picker-body", revision))
-            .px(px(8.))
-            .pt(px(8.))
+            .px(px(if layout.compact { 6. } else { 8. }))
+            .when(!layout.compact, |d| d.pt(px(8.)))
             .flex()
             .flex_col()
             .gap(px(ROW_GAP));
@@ -399,12 +504,15 @@ impl Render for Picker {
                 })
                 .children(
                     (self.first..self.rows.len())
-                        .take(self.page_size)
+                        .take(layout.rows)
                         .map(|i| self.row(i, p, w, cx)),
                 );
         }
         let panel = div()
             .id("picker-panel")
+            .debug_selector(|| "Picker panel".into())
+            .role(Role::Dialog)
+            .aria_label(self.title())
             .w(px(layout.width))
             .flex()
             .flex_col()
@@ -419,10 +527,15 @@ impl Render for Picker {
                     this.scroll(event, w, cx);
                 }
             }))
-            .child(self.header(&layout, p, w, cx))
+            .when(layout.title > 0., |d| d.child(self.header(&layout, p, w, cx)))
             .child(self.search(&layout, p, cx))
             .child(body)
-            .child(self.footer(&layout, p, w, cx));
+            .when(layout.compact && self.kind == Kind::History, |d| {
+                d.pb(px(layout.footer))
+            })
+            .when(!layout.compact || self.kind != Kind::History, |d| {
+                d.child(self.footer(&layout, p, w, cx))
+            });
         div()
             .id("picker-backdrop")
             .size_full()
