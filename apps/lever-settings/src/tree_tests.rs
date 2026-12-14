@@ -688,3 +688,35 @@ fn saving_or_discarding_setup_returns_focus_to_the_current_tab(cx: &mut TestAppC
         window.update(|w, _| w.remove_window());
     }
 }
+
+#[gpui::test]
+fn opening_a_picker_at_the_bottom_reveals_its_choices(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("threads-titles", cx);
+    let name = "Harness that writes thread titles";
+    click(window, Role::ComboBox, name);
+    for open_again in [false, true] {
+        if open_again {
+            window.simulate_keystrokes("escape enter");
+        }
+        assert_eq!(focus_name(window), name);
+        let tree = assert_window_tree(window);
+        let scale = f64::from(window.update(|w, _| w.scale_factor()));
+        let choice = tree.find(Role::ListBoxOption, "Work").unwrap();
+        assert!(
+            !choice.hidden && choice.bounds.is_some_and(|b| b.y1 <= 640. * scale),
+            "{:?}",
+            choice.bounds
+        );
+    }
+    click(window, Role::ListBoxOption, "Work");
+    assert_eq!(focus_name(window), name);
+    assert_eq!(
+        assert_window_tree(window)
+            .find(Role::ComboBox, name)
+            .unwrap()
+            .value
+            .as_deref(),
+        Some("Work")
+    );
+}

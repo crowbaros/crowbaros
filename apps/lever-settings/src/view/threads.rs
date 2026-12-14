@@ -337,7 +337,7 @@ fn delegation_group(
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(options));
+        group = group.child(dropdown_wrap(options, &focus));
     }
     div()
         .flex()
@@ -472,7 +472,7 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(opts));
+        group = group.child(dropdown_wrap(opts, &harness_focus));
     }
 
     let model_enabled = enabled && chosen_instance.is_some();
@@ -538,7 +538,7 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(opts));
+        group = group.child(dropdown_wrap(opts, &model_focus));
     }
 
     let effort_enabled = enabled && chosen_instance.is_some() && chosen_model.is_some() && !efforts.is_empty();
@@ -602,7 +602,7 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(opts));
+        group = group.child(dropdown_wrap(opts, &effort_focus));
     }
 
     let mut options = Vec::new();
@@ -669,7 +669,7 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(opts));
+        group = group.child(dropdown_wrap(opts, &mode_focus));
     }
 
     let titles = state.effective_titles();
@@ -761,7 +761,7 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        titles_group = titles_group.child(dropdown_wrap(opts));
+        titles_group = titles_group.child(dropdown_wrap(opts, &title_harness_focus));
     }
 
     let title_model_enabled = enabled && title_instance_id.is_some();
@@ -822,7 +822,7 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        titles_group = titles_group.child(dropdown_wrap(opts));
+        titles_group = titles_group.child(dropdown_wrap(opts, &title_model_focus));
     }
 
     page(state, palette)

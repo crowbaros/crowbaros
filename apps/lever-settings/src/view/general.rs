@@ -81,7 +81,7 @@ pub(crate) fn render_general(
                     cx.notify();
                 }),
             ));
-        surface_group = surface_group.child(dropdown_wrap(menu));
+        surface_group = surface_group.child(dropdown_wrap(menu, &surface_focus));
     }
 
     let width_focus = view.focus_for(Dropdown::GeneralWidth.trigger(), cx);
@@ -123,7 +123,7 @@ pub(crate) fn render_general(
                 }),
             ));
         }
-        surface_group = surface_group.child(dropdown_wrap(menu));
+        surface_group = surface_group.child(dropdown_wrap(menu, &width_focus));
     }
 
     let version = state

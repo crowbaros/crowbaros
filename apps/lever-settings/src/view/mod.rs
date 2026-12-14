@@ -850,6 +850,7 @@ impl Render for LeverSettingsView {
                         widgets::scrollable(
                             palette,
                             format!("lever-settings-{page_title}-{}", self.project_limits_open),
+                            self.open_dropdown,
                             window,
                             cx,
                         )

@@ -212,7 +212,7 @@ pub(super) fn render_instance_detail(
         })
         .child(tabs)
         .child(
-            crate::view::widgets::scrollable(palette, format!("instance-{}-{:?}", id, view.detail), window, cx)
+            crate::view::widgets::scrollable(palette, format!("instance-{}-{:?}", id, view.detail), None, window, cx)
                 .flex_1()
                 .min_h_0()
                 .child(body),

@@ -16,14 +16,16 @@ use std::cell::Cell;
 pub(super) fn scrollable(
     palette: UiPalette,
     id: impl Into<String>,
+    menu: Option<super::Dropdown>,
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> Stateful<Div> {
     let id = id.into();
     let state = window.use_keyed_state(format!("scroll-{id}"), cx, |_, _| {
-        (ScrollHandle::new(), Cell::new(None::<FocusHandle>))
+        (ScrollHandle::new(), Cell::new(None::<FocusHandle>), Cell::new(None))
     });
-    let (handle, previous) = state.read(cx);
+    let (handle, previous, previous_menu) = state.read(cx);
+    let opened = previous_menu.replace(menu) != menu && menu.is_some();
     let moved = previous
         .replace(window.focused(cx))
         .is_none_or(|focus| !focus.is_focused(window));
@@ -31,7 +33,7 @@ pub(super) fn scrollable(
     let indicator = handle.clone();
     div()
         .on_children_prepainted(move |_, window, _| {
-            let Some(target) = window.take_autoscroll().filter(|_| moved) else {
+            let Some(target) = window.take_autoscroll().filter(|_| moved || opened) else {
                 return;
             };
             let clip = scroll.bounds();
@@ -473,8 +475,17 @@ pub(crate) fn dropdown_box(palette: UiPalette) -> Div {
 }
 
 /// Right-aligned wrapper that places an inline `dropdown_box` beneath a row.
-pub(crate) fn dropdown_wrap(menu: Div) -> Div {
+pub(crate) fn dropdown_wrap(menu: Div, trigger: &FocusHandle) -> Div {
+    let trigger = trigger.clone();
     div()
+        .on_children_prepainted(move |children, window, _| {
+            if trigger.is_focused(window)
+                && let Some(mut target) = children.first().copied()
+            {
+                target.size.height = target.size.height.min(window.content_mask().bounds.size.height / 2.);
+                window.request_autoscroll(target);
+            }
+        })
         .w_full()
         .px(px(16.0))
         .pb(px(12.0))
