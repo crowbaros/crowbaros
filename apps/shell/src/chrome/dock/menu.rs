@@ -628,7 +628,7 @@ impl Render for DockMenu {
                     this.scroll(event, stride, layout.last(), w, cx);
                 }))
             })
-            .when_some(heading, |d, heading| d.child(heading))
+            .when_some(heading, ParentElement::child)
             .child(list);
         if !actions.is_empty() {
             let mut group = div().flex_none().mt(px(4.)).flex().flex_col().gap(px(GAP));

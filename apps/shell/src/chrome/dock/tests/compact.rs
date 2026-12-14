@@ -63,7 +63,7 @@ fn an_idle_pin_keeps_both_actions_between_the_bar_and_dock(cx: &mut TestAppConte
     assert_focused(&mut win, "Remove from Dock");
     win.simulate_keystrokes("escape");
     model.read_with(cx, |m, _| {
-        assert!(m.dock.is_pinned("foot.desktop") && m.active_popover.is_none())
+        assert!(m.dock.is_pinned("foot.desktop") && m.active_popover.is_none());
     });
 }
 
