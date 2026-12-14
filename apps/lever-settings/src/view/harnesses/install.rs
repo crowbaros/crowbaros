@@ -27,7 +27,7 @@ pub(super) fn confirmation(
     } else {
         format!("Install and switch on {}?", expected.name)
     };
-    let mut source = format!("Download from {origin}");
+    let mut source = format!("From {origin}");
     if *needs_root {
         source.push_str("\nYou’ll be asked before any action runs as root.");
     }
@@ -35,13 +35,14 @@ pub(super) fn confirmation(
         div()
             .flex_none()
             .mx(px(16.))
-            .mt(px(12.))
-            .p(px(12.))
+            .mt(px(8.))
+            .px(px(12.))
+            .py(px(8.))
             .rounded(px(RADIUS_CONTROL))
             .bg(rgb(palette.canvas))
             .flex()
             .flex_col()
-            .gap(px(6.))
+            .gap(px(4.))
             .child(
                 div()
                     .text_size(px(TEXT_BODY))

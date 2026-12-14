@@ -417,7 +417,11 @@ fn render_setup(
     let delegation_focus = view.focus_for(&delegation_id, cx);
     let target = id.clone();
     let allowed = !state.snapshot().delegation.disabled.contains(&id);
-    let requirement = delegation_requirement(inst);
+    let requirement = if state.install.as_ref().is_some_and(|run| run.expected.id == id) {
+        Some("Waiting for installation.")
+    } else {
+        delegation_requirement(inst)
+    };
     pane = pane.child(
         settings_row(
             "Allow delegation",
