@@ -550,7 +550,7 @@ impl AppearanceState {
     fn finish_reload(&mut self, loaded: Self) -> bool {
         let retry = self.read == ReadState::ChangedDuringLoad;
         self.read = ReadState::Ready;
-        if retry {
+        if retry || (loaded.load_error && std::mem::take(&mut self.verify_store)) {
             return false;
         }
         let warning = self.refresh_warning.take();
@@ -2064,6 +2064,41 @@ mod tests {
         assert_eq!(state.active_palette().accent, 0xff8c42);
         assert!(!state.has_unsaved_edits());
         assert!(!state.load_error);
+    }
+
+    #[test]
+    fn a_failed_accent_reload_uses_the_pending_store_check_once() {
+        for repaired in [true, false] {
+            let fx = TempAppearance::new("pending-store-check");
+            let store = fx.paths.theme_store();
+            let mut state = AppearanceState::load(fx.paths.clone());
+            let (empty, active) = appearance::load_for_edit(&fx.paths).unwrap();
+            state.set_theme_accent(Some("#ff8c42".parse().unwrap()));
+            state.mark_changed();
+            let saved = state.begin_save().unwrap().run().unwrap();
+            state.apply_external_snapshot(Ok(empty), active);
+            let head = store.active_path();
+            let healthy = fs::read(&head).unwrap();
+            fs::write(&head, b"partial").unwrap();
+            state.apply_external_snapshot(
+                Err(appearance::load_for_edit(&fx.paths).unwrap_err()),
+                store.load_active(),
+            );
+            assert_eq!(state.finish_save(Ok(saved)), SaveOutcome::Refresh);
+            let failed = AppearanceState::load(state.begin_reload().unwrap());
+            assert!(failed.load_error);
+            if repaired {
+                fs::write(head, healthy).unwrap();
+            }
+            assert!(!state.finish_reload(failed));
+            let retry = AppearanceState::load(state.begin_reload().unwrap());
+            assert!(state.finish_reload(retry));
+            assert_eq!(state.load_error, !repaired);
+            assert!(!state.can_save());
+            assert!(!state.has_unsaved_edits());
+            assert_eq!(state.active_palette().accent, 0xff8c42);
+            assert!(state.begin_store_check().is_none());
+        }
     }
 
     #[test]
