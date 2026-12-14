@@ -1443,7 +1443,7 @@ impl AgentSurface {
         let label = state.task_parent().map(|task| match task.kind {
             crowbar_protocol::lever::TaskKind::Review => "Stop review",
             crowbar_protocol::lever::TaskKind::Research => "Stop research",
-            _ => "Stop task",
+            crowbar_protocol::lever::TaskKind::Other(_) => "Stop task",
         });
         self.stop_button(label, AgentIntent::StopTurn, p, cx)
     }
