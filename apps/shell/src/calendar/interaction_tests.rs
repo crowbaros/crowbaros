@@ -369,7 +369,8 @@ fn all_the_duration_choices_fit_while_start_has_focus(cx: &mut TestAppContext) {
         win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
         focused(&mut win, Role::Button, "Start");
-        fully_visible(&mut win, Role::Button, "Start", 58., 26.);
+        let (action_width, action_height) = if width < 320. { (66., 30.) } else { (76., 32.) };
+        fully_visible(&mut win, Role::Button, "Start", action_width, action_height);
         for label in ["1 minute", "5 minutes", "10 minutes", "25 minutes"] {
             fully_visible(&mut win, Role::RadioButton, label, 36., 24.);
         }
@@ -390,7 +391,8 @@ fn the_timer_actions_fit_together_across_a_high_scale_resize(cx: &mut TestAppCon
             win.simulate_resize(size(px(width), px(height)));
             win.run_until_parked();
             focused(&mut win, Role::Button, label);
-            fully_visible(&mut win, Role::Button, label, 58., 26.);
+            let (action_width, action_height) = if width < 320. { (66., 30.) } else { (76., 32.) };
+            fully_visible(&mut win, Role::Button, label, action_width, action_height);
             fully_visible(&mut win, Role::Button, "Reset", 40., 24.);
         }
         click(&mut win, Role::Button, label);
@@ -416,7 +418,12 @@ fn scrolling_back_to_the_month_cannot_start_an_offscreen_timer(cx: &mut TestAppC
     win.simulate_resize(size(px(213.), px(133.)));
     win.simulate_keystrokes("shift-tab");
     focused(&mut win, Role::Button, "Start");
-    let position = point(px(87.), px(91.));
+    let scale = win.update(|w, _| w.scale_factor());
+    let position = crowbar_ui::assert_window_tree(&mut win)
+        .find(Role::Group, "Calendar and Quick Timer")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
     win.simulate_mouse_move(position, None, Default::default());
     win.simulate_event(ScrollEvent {
         position,
