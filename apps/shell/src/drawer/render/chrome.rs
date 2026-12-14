@@ -824,6 +824,7 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         mark: ImageSource,
+        width: f32,
         p: Palette,
         window: &Window,
         cx: &mut Context<Self>,
@@ -848,7 +849,7 @@ impl AgentSurface {
         list = list.child(self.thread_rows(controller, false, p, cx));
         div()
             .flex_none()
-            .w(px(style::SIDEBAR_WIDTH))
+            .w(px(width))
             .h_full()
             .flex()
             .flex_col()
@@ -2166,10 +2167,108 @@ impl AgentSurface {
         Some(container)
     }
 
-    /// Moves the highlighted row in the open Share popover up or down, and
-    /// scrolls the visual target list so the highlighted row stays in view.
+    pub(super) fn column_handle(
+        &self,
+        edge: columns::Divider,
+        state: &agent::AgentState,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        use columns::{Column, Grab, STEP};
+        use crowbar_protocol::lever::TaskKind;
+        let (id, label) = match edge.column {
+            Column::Threads => ("resize-threads", "Thread list width"),
+            Column::Review => (
+                "resize-review",
+                match state.task_parent().map(|parent| &parent.kind) {
+                    Some(TaskKind::Review) => "Review width",
+                    Some(TaskKind::Research) => "Research width",
+                    _ => "Task width",
+                },
+            ),
+        };
+        let grabbed = matches!(self.resize_grab, Some(Grab::Column { divider,.. }) if divider.column == edge.column);
+        div()
+            .id(id)
+            .group(id)
+            .role(Role::Splitter)
+            .aria_label(label)
+            .aria_orientation(Orientation::Vertical)
+            .aria_numeric_value(f64::from(edge.width))
+            .aria_min_numeric_value(f64::from(edge.min))
+            .aria_max_numeric_value(f64::from(edge.max))
+            .aria_numeric_value_step(f64::from(STEP))
+            .aria_description("Left and Right move the divider. Enter resets the width.")
+            .tab_index(0)
+            .absolute()
+            .top_0()
+            .left(px(edge.x - 5.))
+            .h_full()
+            .w(px(10.))
+            .occlude()
+            .cursor_col_resize()
+            .flex()
+            .justify_center()
+            .focus_visible(move |s| s.bg(rgb(style::mix(p.canvas, p.focus, 0.32))))
+            .child(
+                div()
+                    .h_full()
+                    .w(px(2.))
+                    .when(grabbed, |line| line.bg(rgb(p.focus)))
+                    .group_hover(id, move |line| line.bg(rgb(p.focus))),
+            )
+            .child(tracked(&self.frame, id.into(), false))
+            .when(!grabbed, |handle| {
+                handle.tooltip(move |_, cx| {
+                    cx.new(|_| style::Tip::new(format!("{label} · Drag to resize · Double-click to reset"), p))
+                        .into()
+                })
+            })
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(move |this, event: &MouseDownEvent, w, cx| {
+                    cx.stop_propagation();
+                    w.prevent_default();
+                    if event.click_count >= 2 {
+                        this.resize_grab = None;
+                        this.keep_column(edge.column, None, cx);
+                    } else {
+                        this.resize_grab = Some(Grab::Column {
+                            start: event.position.x,
+                            divider: edge,
+                            width: edge.width,
+                        });
+                        cx.notify();
+                    }
+                }),
+            )
+            .on_action(cx.listener(move |this, _: &SendMessage, _, cx| {
+                cx.stop_propagation();
+                this.keep_column(edge.column, None, cx);
+            }))
+            .on_key_down(cx.listener(move |this, event: &KeyDownEvent, _, cx| {
+                let mods = &event.keystroke.modifiers;
+                if mods.control || mods.platform || mods.alt {
+                    return;
+                }
+                let step = if mods.shift { 1. } else { STEP };
+                let right = match event.keystroke.key.as_str() {
+                    "left" => -step,
+                    "right" => step,
+                    "home" => -edge.max,
+                    "end" => edge.max,
+                    _ => return,
+                };
+                cx.stop_propagation();
+                let width = edge.moved(right);
+                if width != edge.width {
+                    this.keep_column(edge.column, Some(width), cx);
+                }
+            }))
+    }
+
     pub(super) fn resize_handle(&self, recessed: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
-        let grabbed = self.resize_grab.is_some();
+        let grabbed = matches!(self.resize_grab, Some(columns::Grab::Drawer { .. }));
         div()
             .id("agent-resize")
             .group("agent-resize")
@@ -2205,7 +2304,10 @@ impl AgentSurface {
                         this.set_width(drawer_place::agent_surface_width(this.display_width), w, cx);
                         this.keep_width(cx);
                     } else {
-                        this.resize_grab = Some((event.position.x, w.viewport_size().width.into()));
+                        this.resize_grab = Some(columns::Grab::Drawer {
+                            start: event.position.x,
+                            width: w.viewport_size().width.into(),
+                        });
                     }
                     cx.notify();
                 }),

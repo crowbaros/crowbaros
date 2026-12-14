@@ -5,6 +5,7 @@
 //! gesture handler, and control-socket bounds tracker.
 
 mod code;
+mod columns;
 mod effects;
 mod mark;
 mod reading;
@@ -236,7 +237,7 @@ pub(crate) struct AgentSurface {
     pub(crate) popped: bool,
     /// Where the pointer took hold of the drawer's edge, and how wide the
     /// drawer was then, while the person drags it.
-    pub(crate) resize_grab: Option<(Pixels, f32)>,
+    resize_grab: Option<columns::Grab>,
     /// Lever can be reached, as of the frame being drawn.
     pub(crate) reachable: bool,
     /// How many letters of an act's title fit its row, as of the frame
@@ -1918,23 +1919,52 @@ impl AgentSurface {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((grab, width)) = self.resize_grab else {
+        let Some(grab) = &mut self.resize_grab else {
             return;
         };
         if pressed != Some(MouseButton::Left) {
             self.end_resize(cx);
             return;
         }
-        // During a pointer grab, coordinates are relative to the press-time origin, so offset from initial width.
-        self.set_width(drawer_place::dragged_width(width, (x - grab).into()), window, cx);
+        match grab {
+            columns::Grab::Drawer { start, width } => {
+                let next = drawer_place::dragged_width(*width, (x - *start).into());
+                self.set_width(next, window, cx);
+            }
+            columns::Grab::Column { start, divider, width } => {
+                let next = divider.moved((x - *start).into());
+                if *width != next {
+                    *width = next;
+                    cx.notify();
+                }
+            }
+        }
     }
 
     /// The person let go of the drawer's edge.
     pub(crate) fn end_resize(&mut self, cx: &mut Context<Self>) {
-        if self.resize_grab.take().is_some() {
-            self.keep_width(cx);
-            cx.notify();
+        match self.resize_grab.take() {
+            Some(columns::Grab::Drawer { .. }) => self.keep_width(cx),
+            Some(columns::Grab::Column { divider, width, .. }) => {
+                if width != divider.width {
+                    self.keep_column(divider.column, Some(width), cx);
+                }
+            }
+            None => return,
         }
+        cx.notify();
+    }
+
+    fn keep_column(&self, column: columns::Column, width: Option<f32>, cx: &mut Context<Self>) {
+        self.model.update(cx, |m, _| {
+            let mut saved = m.drawer_columns;
+            column.set(&mut saved, width);
+            if saved != m.drawer_columns {
+                m.drawer_columns = saved;
+                m.drawer_place_keeper.keep_columns(saved);
+            }
+        });
+        cx.notify();
     }
 
     /// Keeps the width the drawer has now, for the next summon.

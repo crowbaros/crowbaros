@@ -3024,3 +3024,160 @@ fn a_delayed_choice_cannot_answer_another_review_with_the_same_question(cx: &mut
         assert!(!m.agent.pending_question().unwrap().sending);
     });
 }
+
+#[gpui::test]
+fn column_drags_keep_the_active_draft_and_restore_the_preferred_widths(cx: &mut gpui::TestAppContext) {
+    use gpui::{Focusable, MouseButton, point, px, size};
+    for popped in [true, false] {
+        let model = open_review(cx);
+        let surface = model.clone();
+        let (view, win) =
+            cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1600., popped, cx));
+        win.simulate_resize(size(px(1400.), px(880.)));
+        win.run_until_parked();
+        win.update(|w, cx| w.focus(&view.read(cx).input.focus_handle(cx), cx));
+        let divider = |win: &mut gpui::VisualTestContext, id: &str| {
+            view.read_with(win, |v, _| {
+                v.frame
+                    .borrow()
+                    .controls
+                    .iter()
+                    .find(|(name, _, _)| name == id)
+                    .map(|(_, b, _)| b.center())
+            })
+        };
+        let drag = |win: &mut gpui::VisualTestContext, id: &str, dx: f32| {
+            let start = divider(win, id).unwrap_or_else(|| panic!("Missing {id}"));
+            let end = point(start.x + px(dx), start.y);
+            win.simulate_mouse_move(start, None, Default::default());
+            win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+            win.run_until_parked();
+            win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+            win.run_until_parked();
+            assert_eq!(divider(win, id).unwrap().x, end.x);
+            win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+            win.run_until_parked();
+            win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+        };
+        drag(win, "resize-threads", 48.);
+        drag(win, "resize-review", -50.);
+        let preferred = model.read_with(win, |m, _| m.drawer_columns);
+        assert_eq!(preferred.threads.unwrap().get(), 336);
+        assert_eq!(preferred.review.unwrap().get(), 582);
+        let list = divider(win, "resize-threads").unwrap();
+        let review = divider(win, "resize-review").unwrap();
+        for width in [1040., 960., 427., 1400.] {
+            win.simulate_resize(size(px(width), px(880.)));
+            win.run_until_parked();
+            assert_eq!(divider(win, "resize-threads").is_some(), width >= 1024.);
+            assert_eq!(divider(win, "resize-review").is_some(), width >= 760.);
+            model.read_with(win, |m, _| {
+                assert_eq!(m.drawer_columns, preferred);
+                assert_eq!(m.agent.state().thread(), Some("child"));
+                assert_eq!(m.agent.current_draft(), "Note in this review");
+                assert_eq!(m.agent.draft_for("parent"), Some("Note in the parent"));
+            });
+        }
+        assert_eq!(divider(win, "resize-threads").unwrap(), list);
+        assert_eq!(divider(win, "resize-review").unwrap(), review);
+        let tree = win.activate_a11y().unwrap();
+        for (label, width) in [("Thread list width", 336.), ("Review width", 582.)] {
+            assert!(
+                tree.nodes.iter().any(|(_, n)| n.role() == gpui::Role::Splitter
+                    && n.label() == Some(label)
+                    && n.numeric_value() == Some(width)),
+                "{label}"
+            );
+        }
+    }
+}
+
+#[gpui::test]
+fn keyboard_and_double_click_resize_only_the_chosen_column(cx: &mut gpui::TestAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, px, size};
+    let model = open_review(cx);
+    let surface = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1600., true, cx));
+    win.simulate_resize(size(px(1400.), px(840.)));
+    win.run_until_parked();
+    let position = |win: &mut gpui::VisualTestContext, id: &str| {
+        view.read_with(win, |v, _| {
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(name, _, _)| name == id)
+                .unwrap()
+                .1
+                .center()
+        })
+    };
+    let start = position(win, "resize-review");
+    win.update(|w, cx| {
+        w.focus(&view.read(cx).focus.clone(), cx);
+        w.focus_prev(cx);
+    });
+    win.run_until_parked();
+    win.simulate_keystrokes("left");
+    win.run_until_parked();
+    assert_eq!(position(win, "resize-review").x, start.x - px(16.));
+    win.simulate_keystrokes("shift-right");
+    win.run_until_parked();
+    assert_eq!(position(win, "resize-review").x, start.x - px(15.));
+    win.simulate_keystrokes("end");
+    win.run_until_parked();
+    assert_eq!(position(win, "resize-review").x, px(1040.));
+    win.dispatch_action(super::SendMessage);
+    win.run_until_parked();
+    assert_eq!(position(win, "resize-review"), start);
+    win.update(|w, cx| w.focus_prev(cx));
+    win.run_until_parked();
+    win.simulate_keystrokes("home");
+    win.run_until_parked();
+    let edge = position(win, "resize-threads");
+    assert_eq!(edge.x, px(224.));
+    win.simulate_event(MouseDownEvent {
+        position: edge,
+        button: MouseButton::Left,
+        click_count: 2,
+        first_mouse: false,
+        modifiers: Default::default(),
+    });
+    win.simulate_mouse_up(edge, MouseButton::Left, Default::default());
+    win.run_until_parked();
+    assert_eq!(position(win, "resize-threads").x, px(288.));
+    model.read_with(win, |m, _| {
+        assert_eq!(m.drawer_columns, Default::default());
+        assert_eq!(m.agent.current_draft(), "Note in this review");
+    });
+}
+
+#[gpui::test]
+fn a_column_drag_released_before_the_next_frame_finishes_at_the_pointer(cx: &mut gpui::TestAppContext) {
+    use gpui::{MouseButton, point, px, size};
+    let model = open_review(cx);
+    let surface = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 1600., false, cx));
+    win.simulate_resize(size(px(1160.), px(780.)));
+    win.run_until_parked();
+    let start = view.read_with(win, |v, _| {
+        v.frame
+            .borrow()
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == "resize-threads")
+            .unwrap()
+            .1
+            .center()
+    });
+    win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+    win.simulate_mouse_up(point(start.x + px(35.), start.y), MouseButton::Left, Default::default());
+    win.run_until_parked();
+    assert!(view.read_with(win, |v, _| v.resize_grab.is_none()));
+    assert_eq!(
+        model.read_with(win, |m, _| m.drawer_columns.threads.map(|n| n.get())),
+        Some(323)
+    );
+}
