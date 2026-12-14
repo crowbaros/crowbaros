@@ -415,6 +415,92 @@ fn dismissing_or_choosing_an_option_returns_to_its_menu(cx: &mut TestAppContext)
 }
 
 #[gpui::test]
+fn a_picker_leaves_rows_in_place_and_closes_when_focus_leaves_it(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (_, window) = open("general", cx);
+    let surface = "How the Agent's surface opens";
+    let next = "Agent's surface drawer width";
+    let initial = assert_window_tree(window);
+    let below = initial.find(Role::ComboBox, next).unwrap().bounds.unwrap();
+    click(window, Role::ComboBox, surface);
+    let menu = assert_window_tree(window);
+    let trigger = menu.find(Role::ComboBox, surface).unwrap().bounds.unwrap();
+    let first = menu.find(Role::ListBoxOption, "Docked drawer").unwrap().bounds.unwrap();
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    assert_eq!(below, menu.find(Role::ComboBox, next).unwrap().bounds.unwrap());
+    assert!((4. ..=12.).contains(&((first.y0 - trigger.y1) / scale)));
+    window.simulate_keystrokes("tab shift-tab");
+    assert_eq!(focus_name(window), surface);
+    assert!(
+        assert_window_tree(window)
+            .find(Role::ListBoxOption, "Docked drawer")
+            .is_none()
+    );
+    window.simulate_keystrokes("enter tab tab tab");
+    assert_eq!(focus_name(window), next);
+    assert!(
+        assert_window_tree(window)
+            .find(Role::ListBoxOption, "Docked drawer")
+            .is_none()
+    );
+    click(window, Role::ComboBox, surface);
+    click(window, Role::ComboBox, surface);
+    assert!(
+        assert_window_tree(window)
+            .find(Role::ListBoxOption, "Docked drawer")
+            .is_none()
+    );
+    click(window, Role::ComboBox, surface);
+    window.simulate_click(gpui::point(px(250.), px(325.)), gpui::Modifiers::none());
+    window.run_until_parked();
+    assert!(
+        assert_window_tree(window)
+            .find(Role::ListBoxOption, "Docked drawer")
+            .is_none()
+    );
+}
+
+#[gpui::test]
+fn tab_scrolls_an_open_model_menu_and_selects_the_last_choice(cx: &mut TestAppContext) {
+    cx.update(crate::bind_settings_keys);
+    let (view, window) = open("threads", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let many = state_for_scene("many-models").unwrap();
+            v.state.apply_offer(many.offers["opencode"].clone());
+            cx.notify();
+        })
+    });
+    let trigger = "Default Model for new threads";
+    click(window, Role::ComboBox, trigger);
+    let last = "Research 12 · Document analysis and retrieval";
+    let menu = assert_window_tree(window);
+    assert!(menu.find(Role::ListBoxOption, last).unwrap().hidden);
+    for _ in 0..18 {
+        window.simulate_keystrokes("tab");
+        window.run_until_parked();
+        if focus_name(window) == last {
+            break;
+        }
+    }
+    assert_eq!(focus_name(window), last);
+    let menu = assert_window_tree(window);
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    let bounds = menu.find(Role::ListBoxOption, last).unwrap().bounds.unwrap();
+    assert!((bounds.y1 - bounds.y0) / scale >= 29.);
+    window.simulate_keystrokes("enter");
+    assert_eq!(focus_name(window), trigger);
+    assert_eq!(
+        assert_window_tree(window)
+            .find(Role::ComboBox, trigger)
+            .unwrap()
+            .value
+            .as_deref(),
+        Some(last)
+    );
+}
+
+#[gpui::test]
 fn removing_a_limit_focuses_cancel_and_escape_returns_to_remove(cx: &mut TestAppContext) {
     cx.update(crate::bind_settings_keys);
     let (_, window) = open("project-limits", cx);

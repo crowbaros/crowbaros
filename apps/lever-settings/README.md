@@ -147,7 +147,9 @@ a Model or variable take effect separately. **Save secret** replaces a
 keyring value. Discarding the setup draft leaves these saved choices intact.
 
 Use Tab and Shift+Tab to move through controls. Enter or Space activates a
-focused button, switch or menu. Use Tab to reach an open menu's choices.
+focused button, switch or menu. Tab moves through an open menu's choices.
+Shift+Tab from its first choice goes back to the button. A click outside
+the menu closes it.
 Escape backs out of a confirmation, menu, open entry, folder list or setup
 before closing the window. Ctrl+Q requests a close.
 

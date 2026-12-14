@@ -35,30 +35,12 @@ pub(crate) fn render_general(
 
     let surface_focus = view.focus_for(Dropdown::GeneralSurface.trigger(), cx);
     let surface_focused = surface_focus.is_focused(window);
-    let mut surface_group = settings_group(palette).child(settings_row(
-        "Open as",
-        Some("Choose a drawer or a separate window for the Agent."),
-        select_trigger(
-            Dropdown::GeneralSurface.trigger(),
-            "How the Agent's surface opens",
-            open_as_label,
-            open == Some(Dropdown::GeneralSurface),
-            enabled,
-            WidgetCtx::new(&surface_focus, surface_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::GeneralSurface);
-                cx.notify();
-            }),
-        ),
-        palette,
-    ));
-
-    if open == Some(Dropdown::GeneralSurface) && enabled {
+    let menu = if open == Some(Dropdown::GeneralSurface) && enabled {
         let docked_focus = view.focus_for("general-surface-docked", cx);
         let docked_focused = docked_focus.is_focused(window);
         let popped_focus = view.focus_for("general-surface-popped", cx);
         let popped_focused = popped_focus.is_focused(window);
-        let menu = dropdown_box(palette)
+        let menu = dropdown_box()
             .child(select_option(
                 "general-surface-docked",
                 "Docked drawer",
@@ -81,31 +63,38 @@ pub(crate) fn render_general(
                     cx.notify();
                 }),
             ));
-        surface_group = surface_group.child(dropdown_wrap(menu, &surface_focus));
-    }
-
-    let width_focus = view.focus_for(Dropdown::GeneralWidth.trigger(), cx);
-    let width_focused = width_focus.is_focused(window);
-    surface_group = surface_group.child(settings_row(
-        "Drawer width",
-        Some("Share of the display used when docked."),
-        select_trigger(
-            Dropdown::GeneralWidth.trigger(),
-            "Agent's surface drawer width",
-            width_label,
-            open == Some(Dropdown::GeneralWidth),
-            enabled,
-            WidgetCtx::new(&width_focus, width_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::GeneralWidth);
-                cx.notify();
-            }),
+        Some(menu)
+    } else {
+        None
+    };
+    let mut surface_group = settings_group(palette).child(settings_row(
+        "Open as",
+        Some("Choose a drawer or a separate window for the Agent."),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::GeneralSurface.trigger(),
+                "How the Agent's surface opens",
+                open_as_label,
+                open == Some(Dropdown::GeneralSurface),
+                enabled,
+                WidgetCtx::new(&surface_focus, surface_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::GeneralSurface);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
         ),
         palette,
     ));
 
-    if open == Some(Dropdown::GeneralWidth) && enabled {
-        let mut menu = dropdown_box(palette);
+    let width_focus = view.focus_for(Dropdown::GeneralWidth.trigger(), cx);
+    let width_focused = width_focus.is_focused(window);
+    let menu = if open == Some(Dropdown::GeneralWidth) && enabled {
+        let mut menu = dropdown_box();
         for (idx, (label, preset)) in WIDTH_PRESETS.iter().enumerate() {
             let preset_val = *preset;
             let opt_id = format!("general-width-opt-{idx}");
@@ -123,8 +112,33 @@ pub(crate) fn render_general(
                 }),
             ));
         }
-        surface_group = surface_group.child(dropdown_wrap(menu, &width_focus));
-    }
+        Some(menu)
+    } else {
+        None
+    };
+    surface_group = surface_group.child(settings_row(
+        "Drawer width",
+        Some("Share of the display used when docked."),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::GeneralWidth.trigger(),
+                "Agent's surface drawer width",
+                width_label,
+                open == Some(Dropdown::GeneralWidth),
+                enabled,
+                WidgetCtx::new(&width_focus, width_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::GeneralWidth);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
+        ),
+        palette,
+    ));
 
     let version = state
         .lever_version

@@ -406,7 +406,7 @@ pub(super) fn render_add_wizard(
     }
 
     panel = panel.child(
-        crate::view::widgets::scrollable(palette, format!("harness-setup-{page}"), None, window, cx)
+        crate::view::widgets::scrollable(palette, format!("harness-setup-{page}"), window, cx)
             .flex_1()
             .min_h_0()
             .w_full()

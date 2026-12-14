@@ -16,16 +16,14 @@ use std::cell::Cell;
 pub(super) fn scrollable(
     palette: UiPalette,
     id: impl Into<String>,
-    menu: Option<super::Dropdown>,
     window: &mut Window,
     cx: &mut gpui::App,
 ) -> Stateful<Div> {
     let id = id.into();
     let state = window.use_keyed_state(format!("scroll-{id}"), cx, |_, _| {
-        (ScrollHandle::new(), Cell::new(None::<FocusHandle>), Cell::new(None))
+        (ScrollHandle::new(), Cell::new(None::<FocusHandle>))
     });
-    let (handle, previous, previous_menu) = state.read(cx);
-    let opened = previous_menu.replace(menu) != menu && menu.is_some();
+    let (handle, previous) = state.read(cx);
     let moved = previous
         .replace(window.focused(cx))
         .is_none_or(|focus| !focus.is_focused(window));
@@ -33,7 +31,7 @@ pub(super) fn scrollable(
     let indicator = handle.clone();
     div()
         .on_children_prepainted(move |_, window, _| {
-            let Some(target) = window.take_autoscroll().filter(|_| moved || opened) else {
+            let Some(target) = window.take_autoscroll().filter(|_| moved) else {
                 return;
             };
             let clip = scroll.bounds();
@@ -466,39 +464,52 @@ pub(crate) fn ghost_icon_action(
     attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, false, on_click)
 }
 
-/// Container for an inline dropdown menu below a `select_trigger`.
-pub(crate) fn dropdown_box(palette: UiPalette) -> Div {
-    div()
-        .min_w(px(228.0))
-        .max_w(px(352.0))
-        .p(px(4.0))
-        .rounded(px(RADIUS_CONTROL))
-        .bg(rgb(palette.canvas))
-        .border_1()
-        .border_color(rgb(palette.line))
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
+pub(crate) fn dropdown_box() -> Div {
+    div().w_full().p(px(4.)).flex().flex_col().gap(px(2.))
 }
 
-/// Right-aligned wrapper that places an inline `dropdown_box` beneath a row.
-pub(crate) fn dropdown_wrap(menu: Div, trigger: &FocusHandle) -> Div {
-    let trigger = trigger.clone();
-    div()
-        .on_children_prepainted(move |children, window, _| {
-            if trigger.is_focused(window)
-                && let Some(mut target) = children.first().copied()
-            {
-                target.size.height = target.size.height.min(window.content_mask().bounds.size.height / 2.);
-                window.request_autoscroll(target);
+pub(crate) fn dropdown_wrap(
+    trigger: Stateful<Div>,
+    menu: Option<Div>,
+    view: &super::LeverSettingsView,
+    window: &mut Window,
+    cx: &mut gpui::Context<super::LeverSettingsView>,
+) -> Div {
+    let field = div().child(trigger);
+    let Some(menu) = menu else { return field };
+    let palette = view.palette;
+    let anchor = std::rc::Rc::new(Cell::new(None::<gpui::Bounds<gpui::Pixels>>));
+    let trigger_anchor = anchor.clone();
+    let options = scrollable(palette, format!("menu-{:?}", view.open_dropdown), window, cx)
+        .bg(rgb(palette.canvas))
+        .track_focus(&view.menu_focus)
+        .w(px(228.))
+        .max_h((window.viewport_size().height / 2. - px(48.)).min(px(296.)))
+        .occlude()
+        .rounded(px(RADIUS_CONTROL))
+        .border_1()
+        .border_color(rgb(palette.line))
+        .shadow_md()
+        .on_mouse_down_out(cx.listener(move |this, e: &gpui::MouseDownEvent, _, cx| {
+            if anchor.get().is_none_or(|b| !b.contains(&e.position)) {
+                this.open_dropdown = None;
+                cx.notify();
             }
-        })
-        .w_full()
-        .px(px(16.0))
-        .pb(px(12.0))
-        .flex()
-        .justify_end()
-        .child(menu)
+        }))
+        .child(menu);
+    let target = gpui::Bounds::new(gpui::Point::default(), gpui::size(px(228.), px(32.)));
+    field
+        .on_children_prepainted(move |bounds, _, _| trigger_anchor.set(bounds.first().copied()))
+        .child(
+            div().absolute().top_0().left_0().child(gpui::deferred(
+                gpui::anchored()
+                    .position_mode(gpui::AnchoredPositionMode::Local)
+                    .anchor(gpui::Anchor::TopRight)
+                    .attach(target, gpui::Anchor::BottomRight)
+                    .offset(point(px(0.), px(4.)))
+                    .child(options),
+            )),
+        )
 }
 
 /// Subtle bordered control reserved for primary or explicit confirmation actions.

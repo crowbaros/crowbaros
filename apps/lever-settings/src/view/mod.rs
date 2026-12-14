@@ -67,6 +67,7 @@ pub(crate) struct LeverSettingsView {
     new_env_sensitive: bool,
     pub(crate) wiz_new_env_sensitive: bool,
     root_focus: FocusHandle,
+    menu_focus: FocusHandle,
     before_confirm: Option<FocusHandle>,
     sidebar_focus: [FocusHandle; PageId::ALL.len()],
     focus_pool: RefCell<FocusPool<String>>,
@@ -296,6 +297,7 @@ impl LeverSettingsView {
             new_env_sensitive: false,
             wiz_new_env_sensitive: false,
             root_focus,
+            menu_focus: cx.focus_handle(),
             before_confirm: None,
             sidebar_focus,
             focus_pool: RefCell::new(FocusPool::new()),
@@ -416,10 +418,28 @@ impl LeverSettingsView {
     }
 
     fn on_next(&mut self, _: &Next, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(menu) = self.open_dropdown {
+            if self.focus_for(menu.trigger(), cx).is_focused(window) {
+                window.focus(&self.menu_focus, cx);
+            }
+            window.focus_next(cx);
+            if self.menu_focus.contains_focused(window, cx) {
+                return;
+            }
+            self.close_dropdown(window, cx);
+        }
         window.focus_next(cx);
     }
 
     fn on_previous(&mut self, _: &Previous, window: &mut Window, cx: &mut Context<Self>) {
+        if self.menu_focus.contains_focused(window, cx) {
+            window.focus_prev(cx);
+            if !self.menu_focus.contains_focused(window, cx) {
+                self.close_dropdown(window, cx);
+            }
+            return;
+        }
+        self.open_dropdown = None;
         window.focus_prev(cx);
     }
 
@@ -839,7 +859,6 @@ impl Render for LeverSettingsView {
                         widgets::scrollable(
                             palette,
                             format!("lever-settings-{page_title}-{}", self.project_limits_open),
-                            self.open_dropdown,
                             window,
                             cx,
                         )

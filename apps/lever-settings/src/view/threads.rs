@@ -296,7 +296,7 @@ fn delegation_group(
     view: &LeverSettingsView,
     state: &LeverSettingsState,
     palette: UiPalette,
-    window: &Window,
+    window: &mut Window,
     cx: &mut Context<LeverSettingsView>,
 ) -> gpui::Div {
     let enabled = state.connected && state.snapshot().settings_error.is_none();
@@ -312,25 +312,8 @@ fn delegation_group(
             "The Agent delegates only when you ask it to. If your intent is unclear, it asks you to confirm."
         }
     };
-    let mut group = settings_group(palette).child(settings_row(
-        "When to delegate",
-        Some(detail),
-        select_trigger(
-            Dropdown::Delegation.trigger(),
-            "When the Agent may delegate",
-            when.label(),
-            open,
-            enabled,
-            WidgetCtx::new(&focus, focus.is_focused(window), palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::Delegation);
-                cx.notify();
-            }),
-        ),
-        palette,
-    ));
-    if open {
-        let mut options = dropdown_box(palette);
+    let menu = if open {
+        let mut options = dropdown_box();
         for choice in [
             DelegationWhen::WheneverUseful,
             DelegationWhen::AskBeforeDelegating,
@@ -350,8 +333,33 @@ fn delegation_group(
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(options, &focus));
-    }
+        Some(options)
+    } else {
+        None
+    };
+    let group = settings_group(palette).child(settings_row(
+        "When to delegate",
+        Some(detail),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::Delegation.trigger(),
+                "When the Agent may delegate",
+                when.label(),
+                open,
+                enabled,
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::Delegation);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
+        ),
+        palette,
+    ));
     div()
         .flex()
         .flex_col()
@@ -429,28 +437,10 @@ pub(crate) fn render_threads(
 
     let harness_focus = view.focus_for(Dropdown::ThreadsHarness.trigger(), cx);
     let harness_focused = harness_focus.is_focused(window);
-    let mut group = settings_group(palette).child(settings_row(
-        "Harness",
-        Some(harness_hint),
-        select_trigger(
-            Dropdown::ThreadsHarness.trigger(),
-            "Default harness for new threads",
-            harness_label,
-            open == Some(Dropdown::ThreadsHarness),
-            enabled,
-            WidgetCtx::new(&harness_focus, harness_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::ThreadsHarness);
-                cx.notify();
-            }),
-        ),
-        palette,
-    ));
-
-    if open == Some(Dropdown::ThreadsHarness) && enabled {
+    let menu = if open == Some(Dropdown::ThreadsHarness) && enabled {
         let last_focus = view.focus_for("threads-harness-opt-last", cx);
         let last_focused = last_focus.is_focused(window);
-        let mut opts = dropdown_box(palette).child(select_option(
+        let mut opts = dropdown_box().child(select_option(
             "threads-harness-opt-last",
             "Last picked",
             chosen_instance.is_none(),
@@ -485,38 +475,41 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(opts, &harness_focus));
-    }
-
-    let model_enabled = enabled && chosen_instance.is_some();
-    let model_focus = view.focus_for(Dropdown::ThreadsModel.trigger(), cx);
-    let model_focused = model_focus.is_focused(window);
-    group = group.child(settings_row(
-        "Model",
-        Some(if chosen_instance.is_none() {
-            "Pick a harness above to pin a starting Model."
-        } else {
-            "Used for the first message."
-        }),
-        select_trigger(
-            Dropdown::ThreadsModel.trigger(),
-            "Default Model for new threads",
-            model_label,
-            open == Some(Dropdown::ThreadsModel),
-            model_enabled,
-            WidgetCtx::new(&model_focus, model_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::ThreadsModel);
-                cx.notify();
-            }),
+        Some(opts)
+    } else {
+        None
+    };
+    let mut group = settings_group(palette).child(settings_row(
+        "Harness",
+        Some(harness_hint),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::ThreadsHarness.trigger(),
+                "Default harness for new threads",
+                harness_label,
+                open == Some(Dropdown::ThreadsHarness),
+                enabled,
+                WidgetCtx::new(&harness_focus, harness_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::ThreadsHarness);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
         ),
         palette,
     ));
 
-    if open == Some(Dropdown::ThreadsModel) && model_enabled {
+    let model_enabled = enabled && chosen_instance.is_some();
+    let model_focus = view.focus_for(Dropdown::ThreadsModel.trigger(), cx);
+    let model_focused = model_focus.is_focused(window);
+    let menu = if open == Some(Dropdown::ThreadsModel) && model_enabled {
         let last_focus = view.focus_for("threads-model-opt-last", cx);
         let last_focused = last_focus.is_focused(window);
-        let mut opts = dropdown_box(palette).child(select_option(
+        let mut opts = dropdown_box().child(select_option(
             "threads-model-opt-last",
             "Last picked",
             chosen_model.is_none(),
@@ -551,40 +544,45 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(opts, &model_focus));
-    }
-
-    let effort_enabled = enabled && chosen_instance.is_some() && chosen_model.is_some() && !efforts.is_empty();
-    let effort_focus = view.focus_for(Dropdown::ThreadsEffort.trigger(), cx);
-    let effort_focused = effort_focus.is_focused(window);
+        Some(opts)
+    } else {
+        None
+    };
     group = group.child(settings_row(
-        "Effort",
-        Some(if chosen_model.is_none() {
-            "Pick a Model above to pin an effort level."
-        } else if efforts.is_empty() {
-            "No effort choices available."
+        "Model",
+        Some(if chosen_instance.is_none() {
+            "Pick a harness above to pin a starting Model."
         } else {
-            "How hard the Model thinks."
+            "Used for the first message."
         }),
-        select_trigger(
-            Dropdown::ThreadsEffort.trigger(),
-            "Default effort for new threads",
-            effort_label,
-            open == Some(Dropdown::ThreadsEffort),
-            effort_enabled,
-            WidgetCtx::new(&effort_focus, effort_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::ThreadsEffort);
-                cx.notify();
-            }),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::ThreadsModel.trigger(),
+                "Default Model for new threads",
+                model_label,
+                open == Some(Dropdown::ThreadsModel),
+                model_enabled,
+                WidgetCtx::new(&model_focus, model_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::ThreadsModel);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
         ),
         palette,
     ));
 
-    if open == Some(Dropdown::ThreadsEffort) && effort_enabled {
+    let effort_enabled = enabled && chosen_instance.is_some() && chosen_model.is_some() && !efforts.is_empty();
+    let effort_focus = view.focus_for(Dropdown::ThreadsEffort.trigger(), cx);
+    let effort_focused = effort_focus.is_focused(window);
+    let menu = if open == Some(Dropdown::ThreadsEffort) && effort_enabled {
         let def_focus = view.focus_for("threads-effort-opt-default", cx);
         let def_focused = def_focus.is_focused(window);
-        let mut opts = dropdown_box(palette).child(select_option(
+        let mut opts = dropdown_box().child(select_option(
             "threads-effort-opt-default",
             "Default",
             chosen_effort.is_none(),
@@ -615,8 +613,39 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(opts, &effort_focus));
-    }
+        Some(opts)
+    } else {
+        None
+    };
+    group = group.child(settings_row(
+        "Effort",
+        Some(if chosen_model.is_none() {
+            "Pick a Model above to pin an effort level."
+        } else if efforts.is_empty() {
+            "No effort choices available."
+        } else {
+            "How hard the Model thinks."
+        }),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::ThreadsEffort.trigger(),
+                "Default effort for new threads",
+                effort_label,
+                open == Some(Dropdown::ThreadsEffort),
+                effort_enabled,
+                WidgetCtx::new(&effort_focus, effort_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::ThreadsEffort);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
+        ),
+        palette,
+    ));
 
     let mut options = Vec::new();
     let description = if configured_access {
@@ -645,26 +674,8 @@ pub(crate) fn render_threads(
 
     let mode_focus = view.focus_for(Dropdown::ThreadsMode.trigger(), cx);
     let mode_focused = mode_focus.is_focused(window);
-    group = group.child(settings_row(
-        "Mode",
-        Some(&description),
-        select_trigger(
-            Dropdown::ThreadsMode.trigger(),
-            "Default mode for new threads",
-            mode_label,
-            open == Some(Dropdown::ThreadsMode),
-            enabled,
-            WidgetCtx::new(&mode_focus, mode_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::ThreadsMode);
-                cx.notify();
-            }),
-        ),
-        palette,
-    ));
-
-    if open == Some(Dropdown::ThreadsMode) && enabled {
-        let mut opts = dropdown_box(palette);
+    let menu = if open == Some(Dropdown::ThreadsMode) && enabled {
+        let mut opts = dropdown_box();
         for (mode_id, label) in options {
             let id_owned = (!mode_id.is_empty()).then(|| mode_id.to_string());
             let opt_id = format!("threads-mode-opt-{mode_id}");
@@ -682,8 +693,33 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        group = group.child(dropdown_wrap(opts, &mode_focus));
-    }
+        Some(opts)
+    } else {
+        None
+    };
+    group = group.child(settings_row(
+        "Mode",
+        Some(&description),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::ThreadsMode.trigger(),
+                "Default mode for new threads",
+                mode_label,
+                open == Some(Dropdown::ThreadsMode),
+                enabled,
+                WidgetCtx::new(&mode_focus, mode_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::ThreadsMode);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
+        ),
+        palette,
+    ));
 
     let titles = state.effective_titles();
     let title_instance = titles.instance.as_deref().and_then(|id| state.instance(id));
@@ -712,28 +748,10 @@ pub(crate) fn render_threads(
 
     let title_harness_focus = view.focus_for(Dropdown::TitlesHarness.trigger(), cx);
     let title_harness_focused = title_harness_focus.is_focused(window);
-    let mut titles_group = settings_group(palette).child(settings_row(
-        "Harness",
-        Some("Chooses who writes the title."),
-        select_trigger(
-            Dropdown::TitlesHarness.trigger(),
-            "Harness that writes thread titles",
-            title_harness_label,
-            open == Some(Dropdown::TitlesHarness),
-            enabled,
-            WidgetCtx::new(&title_harness_focus, title_harness_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::TitlesHarness);
-                cx.notify();
-            }),
-        ),
-        palette,
-    ));
-
-    if open == Some(Dropdown::TitlesHarness) && enabled {
+    let menu = if open == Some(Dropdown::TitlesHarness) && enabled {
         let own_focus = view.focus_for("titles-harness-opt-own", cx);
         let own_focused = own_focus.is_focused(window);
-        let mut opts = dropdown_box(palette).child(select_option(
+        let mut opts = dropdown_box().child(select_option(
             "titles-harness-opt-own",
             TITLES_OWN_HARNESS,
             title_instance_id.is_none(),
@@ -774,38 +792,41 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        titles_group = titles_group.child(dropdown_wrap(opts, &title_harness_focus));
-    }
-
-    let title_model_enabled = enabled && title_instance_id.is_some();
-    let title_model_focus = view.focus_for(Dropdown::TitlesModel.trigger(), cx);
-    let title_model_focused = title_model_focus.is_focused(window);
-    titles_group = titles_group.child(settings_row(
-        "Model",
-        Some(if title_instance_id.is_none() {
-            "Pick a harness above to choose the Model that writes titles."
-        } else {
-            "Used to write the title."
-        }),
-        select_trigger(
-            Dropdown::TitlesModel.trigger(),
-            "Model that writes thread titles",
-            title_model_label,
-            open == Some(Dropdown::TitlesModel),
-            title_model_enabled,
-            WidgetCtx::new(&title_model_focus, title_model_focused, palette),
-            view.action_cb(cx, |this, _, cx| {
-                this.toggle_dropdown(Dropdown::TitlesModel);
-                cx.notify();
-            }),
+        Some(opts)
+    } else {
+        None
+    };
+    let mut titles_group = settings_group(palette).child(settings_row(
+        "Harness",
+        Some("Chooses who writes the title."),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::TitlesHarness.trigger(),
+                "Harness that writes thread titles",
+                title_harness_label,
+                open == Some(Dropdown::TitlesHarness),
+                enabled,
+                WidgetCtx::new(&title_harness_focus, title_harness_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::TitlesHarness);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
         ),
         palette,
     ));
 
-    if open == Some(Dropdown::TitlesModel) && title_model_enabled {
+    let title_model_enabled = enabled && title_instance_id.is_some();
+    let title_model_focus = view.focus_for(Dropdown::TitlesModel.trigger(), cx);
+    let title_model_focused = title_model_focus.is_focused(window);
+    let menu = if open == Some(Dropdown::TitlesModel) && title_model_enabled {
         let default_focus = view.focus_for("titles-model-opt-default", cx);
         let default_focused = default_focus.is_focused(window);
-        let mut opts = dropdown_box(palette).child(select_option(
+        let mut opts = dropdown_box().child(select_option(
             "titles-model-opt-default",
             title_default_model_label,
             title_model.is_none(),
@@ -835,8 +856,37 @@ pub(crate) fn render_threads(
                 }),
             ));
         }
-        titles_group = titles_group.child(dropdown_wrap(opts, &title_model_focus));
-    }
+        Some(opts)
+    } else {
+        None
+    };
+    titles_group = titles_group.child(settings_row(
+        "Model",
+        Some(if title_instance_id.is_none() {
+            "Pick a harness above to choose the Model that writes titles."
+        } else {
+            "Used to write the title."
+        }),
+        dropdown_wrap(
+            select_trigger(
+                Dropdown::TitlesModel.trigger(),
+                "Model that writes thread titles",
+                title_model_label,
+                open == Some(Dropdown::TitlesModel),
+                title_model_enabled,
+                WidgetCtx::new(&title_model_focus, title_model_focused, palette),
+                view.action_cb(cx, |this, _, cx| {
+                    this.toggle_dropdown(Dropdown::TitlesModel);
+                    cx.notify();
+                }),
+            ),
+            menu,
+            view,
+            window,
+            cx,
+        ),
+        palette,
+    ));
 
     page(state, palette)
         .child(
