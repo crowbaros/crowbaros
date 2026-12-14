@@ -131,11 +131,16 @@ fn with_devices(cx: &mut TestAppContext, run: impl FnOnce(&mut VisualTestContext
             };
             let op: Value = serde_json::from_slice(&bytes).unwrap();
             let response = match op["op"].as_str().unwrap() {
-                "set_volume" | "toggle_mute" | "toggle_mic_mute" => {
+                "quick_status" => {
+                    json!({"ok":true,"audio":{"available":true,"volume":volume,"muted":muted,"sink_name":"Speakers","mic_available":true,"mic_muted":mic_muted}})
+                }
+                "set_volume" | "step_volume" | "toggle_mute" | "toggle_mic_mute" => {
                     if op["op"] == "toggle_mute" {
                         muted = !muted;
                     } else if op["op"] == "toggle_mic_mute" {
                         mic_muted = !mic_muted;
+                    } else if op["op"] == "step_volume" {
+                        volume = (volume as i64 + op["delta"].as_i64().unwrap()).clamp(0, 100) as u64;
                     } else {
                         volume = op["percent"].as_u64().unwrap();
                     }
@@ -356,4 +361,38 @@ fn rapid_level_changes_keep_the_latest_value(cx: &mut TestAppContext) {
             json!({"op":"set_volume","percent":45})
         ]
     );
+}
+
+#[gpui::test]
+fn reopening_and_media_keys_follow_the_last_slider_set(cx: &mut TestAppContext) {
+    let mut shown = None;
+    let requests = with_devices(cx, |win| {
+        let panel = win.update(|window, _| window.root::<QuickSettingsPopover>().unwrap().unwrap());
+        let model = panel.read_with(win, |p, _| p.model.clone());
+        win.cx.update(|cx| {
+            panel.update(cx, |panel, cx| {
+                for percent in [60, 55, 50] {
+                    panel.change(super::Change::Level(super::Level::Volume, percent), cx);
+                }
+            });
+            toggle(model.clone(), cx);
+            toggle(model.clone(), cx);
+            super::handle_media_key(&model, crate::compositor::MediaKey::VolumeUp, cx);
+        });
+        win.run_until_parked();
+        let handle = model.read_with(win, |model, _| model.popover::<QuickSettingsPopover>().unwrap());
+        let mut reopened = VisualTestContext::from_window(*handle, &win.cx);
+        reopened.simulate_resize(size(px(800.), px(640.)));
+        shown = Some(level(&mut reopened, "Volume"));
+    });
+    assert_eq!(
+        requests,
+        [
+            json!({"op":"set_volume","percent":60}),
+            json!({"op":"set_volume","percent":50}),
+            json!({"op":"quick_status"}),
+            json!({"op":"step_volume","delta":5}),
+        ]
+    );
+    assert_eq!(shown, Some(55.));
 }
