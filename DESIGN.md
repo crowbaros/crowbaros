@@ -309,7 +309,7 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 - The body: the act's sentence, then its rows in the well, with one label column for the whole card so values line up from act to act. A batch numbers its acts. A run of machine text that fits a line is kept whole; a longer one wraps at a `/`.
 - The foot: No (Esc) and Yes (Ctrl+Alt+Enter) at the right, each key inside its button; on a thread's ask, "Let this thread act as root…" as a quiet underlined link at the left.
 
-**Two weights.** A one-off act has the amber line (#E8A838), a quiet edge and a green Yes (#1A7350). An ask that turns asks off (YOLO mode, a root allowance) adds a 5px amber band, a warm head (#FFF0D2 on light, #332D20 otherwise), an amber edge and an amber Yes with dark words.
+**Two weights.** A one-off act has the amber line (#E8A838), a quiet edge and a green Yes (#1A7350). An ask that turns asks off (YOLO mode, a root allowance) adds a 5px amber band, a warm head (#FFF0D2 on light, #332D20 otherwise), an amber edge and an amber Yes with dark words. When the head has to scroll, the amber band stays in place and the text moves over the card’s ground. The keyhole is always #332D20. On light cards, a 1px #936C30 edge separates the amber tile and stripe from the pale background.
 
 **States.** Yes always reads "Yes". Through the half-second wait it is a faint wash of its own colour in a faint outline, its words still readable, with a bar along its foot that fills over a rail. A long act scrolls whatever is asked, and a yes needs no scrolling: a 24px fade at each scrolling edge, a line under the head once scrolled, and a 6px thumb in a track.
 

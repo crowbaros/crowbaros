@@ -921,7 +921,8 @@ A separate [lock reporter](src/theme_catalog/locks.rs) writes Fulcrum's
 lock state back over the open watch even during picture transfers.
 It preserves a lock followed immediately by an unlock and reports the
 current state again after reconnect. Only ordinary frame colors travel
-to Fulcrum. Its trusted asks retain their fixed palette.
+to Fulcrum. The desktop tone lets Fulcrum choose one of its own
+[system palettes](../../DESIGN.md#the-ask-card) when a question opens.
 
 Run `cargo test --locked --all-features -p crowbaros-shell theme_catalog`
 for startup, idle behavior, reconnection and missed updates.
