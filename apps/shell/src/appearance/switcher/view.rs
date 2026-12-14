@@ -8,6 +8,8 @@ use crowbar_ui::{ButtonVariant, UiPalette, artwork_title, bind_activate, button,
 use gpui::{prelude::*, *};
 use std::{ops::Range, sync::Arc};
 
+const REOPEN: &str = "Some apps may need reopening.";
+
 struct Layout {
     width: f32,
     themes: Vec<usize>,
@@ -440,7 +442,7 @@ impl ThemeSwitcher {
         self.displayed(cx).map(|live| live.choice.index).or(self.browser.active)
     }
 
-    fn status(&self, layout: &Layout, w: &Window, cx: &App) -> Stateful<Div> {
+    fn status(&self, layout: &Layout, note_by_keep: bool, w: &Window, cx: &App) -> Stateful<Div> {
         let p = self.model.read(cx).palette().ui;
         let line = || {
             div()
@@ -479,9 +481,8 @@ impl ThemeSwitcher {
             return message("Studio Mode keeps the desktop neutral.".into());
         }
         if let Some(live) = self.displayed(cx) {
-            let note = "Some apps may need reopening.";
             if self.busy || self.menu_open || !self.cursor_focused(w) || layout.width < 798. {
-                return message(note.into());
+                return message(REOPEN.into());
             }
             let mut keys = Vec::new();
             if layout.width >= 984. {
@@ -510,12 +511,16 @@ impl ThemeSwitcher {
                 .map(|(key, action)| format!("{key} {action}"))
                 .collect::<Vec<_>>()
                 .join("   ");
-            return line().aria_label(format!("{hints}   {note}")).child(
-                row()
-                    .gap_4()
-                    .children(keys.into_iter().map(|(key, action)| shortcut(key, action, p)))
-                    .child(label(note)),
-            );
+            let guides = row()
+                .gap_4()
+                .children(keys.into_iter().map(|(key, action)| shortcut(key, action, p)));
+            return if note_by_keep {
+                line().aria_label(hints).child(guides)
+            } else {
+                line()
+                    .aria_label(format!("{hints}   {REOPEN}"))
+                    .child(guides.child(label(REOPEN)))
+            };
         }
         if self.browser.wallpapers && !self.backgrounds().is_empty() {
             return line().aria_label("← →  Try wallpapers     ↑  Themes").child(
@@ -629,8 +634,16 @@ impl ThemeSwitcher {
                 .as_ref()
                 .map_or_else(|| "Browsing themes".into(), |name| format!("Saved · {name}"))
         };
-        let status = self.status(layout, w, cx);
+        let note_by_keep = ready
+            && layout.width >= 984.
+            && !self.busy
+            && !self.menu_open
+            && self.cursor_focused(w)
+            && !self.model.read(cx).preferences.studio
+            && !self.browser.defaults;
+        let status = self.status(layout, note_by_keep, w, cx);
         let mut heading = row()
+            .gap_4()
             .flex_wrap()
             .child(label(title).font_weight(FontWeight::SEMIBOLD).text_size(px(14.)));
         if let Some(index) = self.desktop_index(cx)
@@ -646,6 +659,11 @@ impl ThemeSwitcher {
                     .id("accent-hint")
                     .role(Role::Status)
                     .aria_label(text)
+                    .bg(rgba((p.ui.text << 8) | 0x10))
+                    .rounded(px(5.))
+                    .px_2()
+                    .py(px(1.))
+                    .gap(px(6.))
                     .text_size(px(12.))
                     .text_color(rgb(p.muted))
                     .child(div().size(px(10.)).rounded_full().bg(rgb(accent.value.rgb())))
@@ -680,6 +698,17 @@ impl ThemeSwitcher {
             "Close"
         };
         let actions = row()
+            .when(note_by_keep, |el| {
+                el.child(
+                    label(REOPEN)
+                        .id("reopen-apps")
+                        .role(Role::Status)
+                        .aria_label(REOPEN)
+                        .mr_2()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.muted)),
+                )
+            })
             .when(ready, |el| {
                 el.child(self.action(Control::Keep, "Keep", true, w, cx).px_4())
             })

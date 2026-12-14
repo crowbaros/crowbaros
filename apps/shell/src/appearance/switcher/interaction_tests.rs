@@ -974,14 +974,15 @@ fn trials_keep_navigation_visible_and_only_offer_enter_on_the_previewed_tile(cx:
     ui.observe(1);
     let hints = |ui: &mut Switcher, expected: &str| {
         let report = crowbar_ui::assert_window_tree(&mut ui.window);
-        let status = report
-            .controls
-            .iter()
-            .find(|item| item.role == Role::Status && item.name.contains("reopen"))
+        let shortcuts = report.find(Role::Status, expected).unwrap().bounds.unwrap();
+        let notice = report
+            .find(Role::Status, "Some apps may need reopening.")
+            .unwrap()
+            .bounds
             .unwrap();
-        assert!(status.name.contains(expected), "{}", status.name);
-        let cancel = report.find(Role::Button, "Cancel").unwrap();
-        assert!(status.bounds.unwrap().x1 <= cancel.bounds.unwrap().x0);
+        let keep = report.find(Role::Button, "Keep").unwrap().bounds.unwrap();
+        assert!(shortcuts.x1 < notice.x0 && notice.x1 < keep.x0);
+        assert!(notice.y0 >= keep.y0 && notice.y1 <= keep.y1);
     };
     hints(&mut ui, "← → Try themes   ↓ Wallpapers   Enter Keep   Esc Cancel");
     ui.keys("down");
