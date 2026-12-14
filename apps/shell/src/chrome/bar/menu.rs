@@ -21,6 +21,19 @@ enum Action {
     Settings,
 }
 
+impl Action {
+    fn icon(&self) -> Option<&'static str> {
+        match self {
+            Self::Apps => Some("apps"),
+            Self::Themes => Some("palette"),
+            Self::Lock => Some("lock"),
+            Self::Agent => Some("robot"),
+            Self::Settings => Some("settings"),
+            Self::Workspace(_) | Self::Thread(_) => None,
+        }
+    }
+}
+
 struct Row {
     action: Action,
     title: String,
@@ -121,7 +134,9 @@ impl Grid {
         let line = i / self.columns;
         if down && line + 1 < self.groups {
             Some((i + self.columns).min(self.count - 1))
-        } else if !down && line > 0 {
+        } else if down {
+            Some(self.count)
+        } else if line > 0 {
             Some(i - self.columns)
         } else {
             None
@@ -181,9 +196,10 @@ impl Menu {
                 let next = rows
                     .iter()
                     .position(|r| self.controls.get(&r.action).is_some_and(|h| h.is_focused(w)))
-                    .and_then(|i| grid.vertical(i, down));
-                if let Some(i) = next {
-                    w.focus(&self.controls.handle(rows[i].action.clone(), cx), cx);
+                    .and_then(|i| grid.vertical(i, down))
+                    .and_then(|i| rows.get(i));
+                if let Some(row) = next {
+                    w.focus(&self.controls.handle(row.action.clone(), cx), cx);
                 } else if down {
                     w.focus_next(cx);
                 } else {
@@ -244,15 +260,7 @@ impl Render for Menu {
             }
             let keyboard = action.clone();
             let ink = if row.selected { accent } else { p.text };
-            let item = if i >= grid.first_tool {
-                let symbol = match &action {
-                    Action::Apps => "apps",
-                    Action::Themes => "palette",
-                    Action::Lock => "lock",
-                    Action::Agent => "robot",
-                    Action::Settings => "settings",
-                    Action::Workspace(_) | Action::Thread(_) => unreachable!(),
-                };
+            let item = if let Some(symbol) = action.icon() {
                 let item = div()
                     .id(format!("bar-tool-{action:?}"))
                     .role(Role::MenuItem)
@@ -294,7 +302,7 @@ impl Render for Menu {
                     .id(format!("bar-row-{action:?}"))
                     .role(Role::MenuItem)
                     .aria_label(row.title.clone())
-                    .when(matches!(action, Action::Thread(_)), |d| d.aria_selected(row.selected))
+                    .aria_selected(row.selected)
                     .flex()
                     .flex_none()
                     .items_center()

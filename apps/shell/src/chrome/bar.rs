@@ -85,6 +85,41 @@ impl Workspace {
         format!("Workspace {}{state}{attention}", self.id)
     }
 
+    fn cue(self, p: Palette) -> Div {
+        let ink = if self.selected { p.on_accent } else { p.muted };
+        let accent = if self.selected { p.on_accent } else { p.accent };
+        let ring = self.occupancy == WorkspaceOccupancy::AllMinimized;
+        let dot = self.occupancy == WorkspaceOccupancy::Visible && !self.selected && !self.attention;
+        let line = || {
+            div()
+                .w(px(if ring { 4. } else { 11. }))
+                .h(px(2.))
+                .rounded_full()
+                .bg(rgb(accent))
+        };
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(1.))
+            .h(px(3.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(1.))
+            .when(self.attention, |d| d.child(line()))
+            .when(ring || dot, |d| {
+                d.child(
+                    div()
+                        .size(px(3.))
+                        .rounded_full()
+                        .when(ring, |d| d.border_1().border_color(rgb(ink)))
+                        .when(dot, |d| d.bg(rgb(ink))),
+                )
+            })
+            .when(self.attention && ring, |d| d.child(line()))
+    }
+
     fn chip(self, p: Palette, role: Role) -> Stateful<Div> {
         let selected = self.selected;
         let ink = if selected {
@@ -93,11 +128,6 @@ impl Workspace {
             p.text
         } else {
             p.muted
-        };
-        let dot = match self.occupancy {
-            WorkspaceOccupancy::AllMinimized => Some(div().border_1().border_color(rgb(ink))),
-            WorkspaceOccupancy::Visible if !selected => Some(div().bg(rgb(p.muted))),
-            _ => None,
         };
         div()
             .id(("workspace", self.id as usize))
@@ -119,29 +149,7 @@ impl Workspace {
             .when(selected, |d| d.bg(rgb(p.accent)).font_weight(FontWeight::SEMIBOLD))
             .when(!selected, |d| d.hover(move |s| s.bg(rgb(p.surface))))
             .child(div().pb(px(2.)).child(self.id.to_string()))
-            .when_some(dot, |d, dot| {
-                d.child(
-                    div()
-                        .absolute()
-                        .left_0()
-                        .right_0()
-                        .bottom(px(1.))
-                        .flex()
-                        .justify_center()
-                        .child(dot.size(px(3.)).rounded_full()),
-                )
-            })
-            .when(self.attention, |d| {
-                d.child(
-                    div()
-                        .absolute()
-                        .right(px(1.))
-                        .top(px(1.))
-                        .size(px(4.))
-                        .rounded_full()
-                        .bg(rgb(if selected { p.on_accent } else { p.accent })),
-                )
-            })
+            .child(self.cue(p))
     }
 }
 
@@ -361,14 +369,12 @@ fn agent_button(m: &Model, fit: Layout, p: Palette) -> Stateful<Div> {
     })
 }
 
-fn status(item: Stateful<Div>, width: f32) -> Stateful<Div> {
+fn status(item: Stateful<Div>, width: f32, compact: bool) -> Stateful<Div> {
     item.flex_none()
         .w(px(width))
         .justify_center()
         .whitespace_nowrap()
-        .when(matches!(width, 30. | 38. | 54.), |d| {
-            d.px(px(1.)).gap(px(2.)).text_size(px(10.))
-        })
+        .when(compact, |d| d.px(px(1.)).gap(px(2.)).text_size(px(10.)))
 }
 
 impl Bar {
@@ -396,7 +402,7 @@ impl Bar {
             .when_some(after, |d, timer| d.child(timer.mr_auto()))
             .when_some(sign, |d, sign| {
                 d.child(
-                    status(render_root_sign(sign, p, track()), fit.root)
+                    status(render_root_sign(sign, p, track()), fit.root, fit.compact_status)
                         .role(Role::Status)
                         .aria_label("Root allowance"),
                 )
@@ -408,13 +414,13 @@ impl Bar {
                     mark.label()
                 };
                 d.child(
-                    status(pill, fit.mark)
+                    status(pill, fit.mark, fit.compact_status)
                         .role(Role::Status)
                         .aria_label(format!("Agent {label}")),
                 )
                 .when(state.mark_shows_stop(), |d| {
                     d.child(
-                        status(render_mark_stop(p, track()), fit.stop)
+                        status(render_mark_stop(p, track()), fit.stop, fit.compact_status)
                             .role(Role::Button)
                             .aria_label("Stop")
                             .on_click(cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx))),
@@ -488,15 +494,23 @@ impl Render for Bar {
             workspaces.inline(&self.model, p, fit.space, cx)
         } else {
             let active = m.snapshot.workspace;
-            let visiting = m.snapshot.visiting.is_some();
-            let current = Workspace::from_model(m, active);
-            let attention =
-                workspaces.numbered.iter().any(|ws| ws.attention) || workspaces.threads.iter().any(|c| c.using);
-            let label = if visiting {
-                "Agent workspace".into()
+            let visiting = workspaces.threads.iter().find(|c| c.visiting);
+            let mut current = Workspace::from_model(m, active);
+            let mut label = if let Some(thread) = visiting {
+                format!("Agent workspace, {}", thread.title)
             } else {
                 current.label()
             };
+            for ws in &workspaces.numbered {
+                if ws.attention && !ws.selected {
+                    label.push_str(&format!(", Workspace {} needs attention", ws.id));
+                }
+            }
+            current.attention = workspaces.numbered.iter().any(|ws| ws.attention);
+            let using = workspaces.threads.iter().any(|c| c.using);
+            if using {
+                label.push_str(", Agent using a window");
+            }
             let open = m.popover::<menu::Menu>().is_some();
             button("workspace-menu-button", "Workspaces", fit.menu, p.accent, Some(open))
                 .aria_label(format!("Workspaces, {label}"))
@@ -506,12 +520,15 @@ impl Render for Bar {
                 .bg(rgb(p.accent))
                 .font_weight(FontWeight::SEMIBOLD)
                 .when_else(
-                    visiting,
+                    visiting.is_some(),
                     |d| d.child(img(mark.clone()).size(px(11.))),
-                    |d| d.child(active.to_string()),
+                    |d| {
+                        d.child(div().pb(px(2.)).child(active.to_string()))
+                            .child(current.cue(p))
+                    },
                 )
                 .child(icon("chevron-down", p.on_accent, 10.))
-                .when(attention, |d| {
+                .when(using || visiting.is_some() && current.attention, |d| {
                     d.child(
                         div()
                             .absolute()

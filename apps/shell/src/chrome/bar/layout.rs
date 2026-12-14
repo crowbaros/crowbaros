@@ -32,6 +32,7 @@ pub(super) struct Layout {
     pub menu: f32,
     pub timer: f32,
     pub timer_left: bool,
+    pub compact_status: bool,
     pub mark: f32,
     pub root: f32,
     pub stop: f32,
@@ -70,11 +71,15 @@ impl Layout {
             (true, true) => 48.,
             (true, false) => 88.,
         };
-        let (mark, root, stop) = if width < 360. {
-            (54. * f32::from(marked), 30. * f32::from(access), 38. * f32::from(stop))
-        } else {
-            (72. * f32::from(marked), 40. * f32::from(access), 50. * f32::from(stop))
+        let compact_status = width < 360.;
+        let status_width = |show, small, normal| match (show, compact_status) {
+            (false, _) => 0.,
+            (true, true) => small,
+            (true, false) => normal,
         };
+        let mark = status_width(marked, 54., 72.);
+        let root = status_width(access, 30., 40.);
+        let stop = status_width(stop, 38., 50.);
         let agent = if quotes { 50. } else { APP };
         let status: f32 = [root, mark, stop]
             .into_iter()
@@ -100,6 +105,7 @@ impl Layout {
             menu,
             timer,
             timer_left,
+            compact_status,
             mark,
             root,
             stop,
