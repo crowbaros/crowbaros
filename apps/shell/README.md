@@ -576,6 +576,21 @@ historical behavior evidence, not a current Fedora workflow.
   composer. **Hide review** returns without stopping the work. At 1,024
   pixels the list fits too. If the parent is archived or unavailable,
   the child still opens on its own. See the [desktop walkthrough](../../docs/development/lever-drawer-2026-12-14.md).
+- **Show evidence** opens the [local comparison](../../lever/README.md#review-evidence)
+  for the assigned turn. A change to the revision, folder or Lever settings
+  can make the answer stale. **Refresh** checks again without contacting a
+  Model. A missing observation stays unknown. Choose the revision to copy
+  it, or a turn to inspect its work. The work comes from the harness.
+  A matching path means the reviewer reported reading it and the parent
+  reported editing it. The comparison alone cannot identify the changed
+  file or tell when an edit happened. **Read more** retrieves the next
+  part of a long answer from Lever.
+- **Draft recheck** prepares an editable follow-up in the same thread when
+  its composer is empty. It can quote a short finding from the assigned
+  answer. The person chooses what to send. **Clear** removes an unedited
+  suggestion. A recheck gets its own turn and leaves both the original
+  answer and the return to the parent intact. A message sent to a Model
+  cannot be recalled.
 - Changing width keeps the selected thread. Switching threads, closing the
   drawer or popping it out keeps each draft and unfinished question with
   its thread. The shell remembers the reading position and whether the
