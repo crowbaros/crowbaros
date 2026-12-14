@@ -24,6 +24,7 @@ pub(crate) struct ReviewProbe {
 
 #[derive(Default)]
 struct ProbeState {
+    turn: Option<u64>,
     session: Option<String>,
     selections: Option<Value>,
     cancel_sent: bool,
@@ -120,6 +121,10 @@ impl AcpReview {
         self.probe.is_some()
     }
 
+    pub(super) fn probe_failure(&self) -> Option<HarnessEvent> {
+        self.state.turn.map(|turn| failed(&self.thread, turn))
+    }
+
     pub(super) fn accept_read(&mut self, dialect: &dyn AcpDialect, update: &Value) -> bool {
         let Some(id) = update["toolCallId"].as_str().filter(|id| !id.is_empty()) else {
             return false;
@@ -157,6 +162,7 @@ impl AcpReview {
         }
         let existing = existing.map(str::to_owned);
         if let Some(probe) = &self.probe {
+            self.state.turn = Some(turn);
             let workspace = probe.workspace;
             let cwd = self.target.cwd.clone();
             self.start_check(turn, move |_| {
@@ -250,7 +256,9 @@ impl AcpReview {
         let update = &params["update"];
         match update["sessionUpdate"].as_str() {
             Some("usage_update" | "session_info_update") => true,
-            Some("config_option_update") => self.state.selections.is_none() || self.selections(update),
+            Some("config_option_update") => {
+                (self.state.selections.is_none() && !self.state.cancel_sent) || self.selections(update)
+            }
             _ => false,
         }
     }

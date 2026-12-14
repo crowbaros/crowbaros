@@ -519,13 +519,13 @@ impl AcpHarness {
         Ok(harness)
     }
 
-    fn review_notification(&mut self, value: &Value, events: &mut Vec<HarnessEvent>) -> bool {
+    fn review_notification(&mut self, value: &Value, checking: bool, events: &mut Vec<HarnessEvent>) -> bool {
         let params = &value["params"];
         let u = &params["update"];
         if value["method"] == "session/update" && u["sessionUpdate"] == "available_commands_update" {
             return false;
         }
-        if self.session_to_thread.is_empty()
+        if checking
             && value["method"] == "session/update"
             && self.dialect.extract_child_meta(u).is_none()
             && self.dialect.extract_child_meta(params).is_none()
@@ -534,7 +534,8 @@ impl AcpHarness {
         {
             return false;
         }
-        let allowed = value["method"] == "session/update"
+        let allowed = !checking
+            && value["method"] == "session/update"
             && self.dialect.extract_child_meta(u).is_none()
             && self.dialect.extract_child_meta(params).is_none()
             && params["sessionId"]
@@ -550,6 +551,15 @@ impl AcpHarness {
                 _ => false,
             };
         if !allowed {
+            if checking
+                && let Some(failed) = self
+                    .session_modes
+                    .review
+                    .as_ref()
+                    .and_then(|review| review.probe_failure())
+            {
+                events.push(failed);
+            }
             for pending in self.pending.values() {
                 match pending {
                     PendingRpc::Prompt { thread_id, turn, .. } => events.push(HarnessEvent::PromptFinished {
@@ -559,8 +569,7 @@ impl AcpHarness {
                             "The harness reported unexpected activity during a read-only review.".into(),
                         ),
                     }),
-                    PendingRpc::CheckReview { thread_id, turn, .. }
-                    | PendingRpc::ResumeReview { thread_id, turn, .. } => events.push(review::failed(thread_id, *turn)),
+                    PendingRpc::ResumeReview { thread_id, turn, .. } => events.push(review::failed(thread_id, *turn)),
                     _ => {}
                 }
             }
@@ -680,29 +689,30 @@ impl AcpHarness {
         let has_id = value.get("id").is_some_and(|id| !id.is_null());
 
         if let Some(review) = &self.session_modes.review {
-            let probe = review.probes_session();
-            if probe
-                && let Some((thread_id, turn)) = self.pending.values().find_map(|rpc| match rpc {
+            let mut checking = review.probes_session();
+            if checking
+                && let Some((thread_id, turn, stopping)) = self.pending.values().find_map(|rpc| match rpc {
                     PendingRpc::Prompt {
                         thread_id,
                         turn,
                         worker_calls,
                         ..
-                    } if worker_calls.stopping => Some((thread_id, turn)),
+                    } => Some((thread_id, turn, worker_calls.stopping)),
                     _ => None,
                 })
             {
-                events.push(HarnessEvent::PromptFinished {
-                    thread_id: thread_id.clone(),
-                    turn: *turn,
-                    outcome: crate::harness::TurnOutcome::Stopped,
-                });
-                return;
+                if stopping {
+                    events.push(HarnessEvent::PromptFinished {
+                        thread_id: thread_id.clone(),
+                        turn: *turn,
+                        outcome: crate::harness::TurnOutcome::Stopped,
+                    });
+                    self.pending.clear();
+                    return;
+                }
+                checking = false;
             }
-            if has_method
-                && (!has_id || (probe && self.session_to_thread.is_empty()))
-                && !self.review_notification(&value, events)
-            {
+            if has_method && (!has_id || checking) && !self.review_notification(&value, checking, events) {
                 return;
             }
         }

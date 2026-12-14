@@ -320,6 +320,25 @@ fn antigravity_withholds_the_brief_on_missing_or_conflicting_evidence() {
 }
 
 #[test]
+fn antigravity_rejects_probe_text_buffered_after_the_check_ended() {
+    let dir = TempDir::new();
+    let (_lever, mut peer, parent) = checked_parent(&dir.0);
+    let receipt = launch(&mut peer, &parent, &dir.0, "late-probe");
+    let task = review_ended(&mut peer, &receipt);
+    let log = calls(&dir.0);
+    assert!(
+        log.contains("check cancelled") && !log.contains("Review fixture"),
+        "{log}"
+    );
+    assert_eq!(task["state"], "failed", "{task}");
+    assert!(
+        !resume(&mut peer, receipt["child"].as_str().unwrap())
+            .to_string()
+            .contains("Late probe text")
+    );
+}
+
+#[test]
 fn antigravity_refuses_a_redirected_folder_before_resuming_the_session() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = checked_parent(&dir.0);

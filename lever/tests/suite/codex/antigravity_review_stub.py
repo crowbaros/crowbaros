@@ -207,6 +207,12 @@ for line in sys.stdin:
             assert params["sessionId"] == sid
             note("check cancelled")
             checking = False
+            if case == "late-probe":
+                reply = {"jsonrpc": "2.0", "id": prompt, "result": {"stopReason": "cancelled"}}
+                chunk = {"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": "Late probe text"}}
+                event = {"jsonrpc": "2.0", "method": "session/update", "params": {"sessionId": sid, "update": chunk}}
+                print(json.dumps(reply) + "\n" + json.dumps(event), flush=True)
+                continue
             if case == "late-hook":
                 (Path.cwd() / ".agents").mkdir()
             send(id=prompt, result={"stopReason": "end_turn" if case == "uncancelled" else "cancelled"})
