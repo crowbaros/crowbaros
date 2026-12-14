@@ -2428,7 +2428,8 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
             let reply = control(win, "review-back").unwrap();
             assert!(reply.top() > sibling.bottom());
             let stop = control(win, "stop-parent").unwrap();
-            assert!(reply.left() <= sibling.left() && reply.right() < stop.left());
+            assert!((reply.left() - sibling.left()).abs() <= px(1.), "{reply:?} {sibling:?}");
+            assert!(reply.right() < stop.left());
             assert!(
                 (stop.right() + px(8.) - sibling.right()).abs() <= px(1.),
                 "{stop:?} {sibling:?}"
