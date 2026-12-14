@@ -398,49 +398,45 @@ impl Browser {
                     prompt.prompt()
                 };
                 panel = panel.child(
-                    row()
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_shrink_0()
+                        .gap_2()
                         .rounded(px(12.))
                         .bg(gpui::rgba((signal(p) << 8) | 0x18))
                         .px_4()
                         .py_3()
                         .child(
-                            div()
-                                .flex_1()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap_1()
-                                .child(
-                                    status("history-question", title, p.text)
-                                        .aria_description(prompt.prompt())
-                                        .text_size(px(15.))
-                                        .font_weight(FontWeight::SEMIBOLD),
-                                )
-                                .when(restore, |d| {
-                                    d.child(
-                                        div()
-                                            .text_size(px(12.))
-                                            .text_color(rgb(p.muted))
-                                            .child(format!("{} stays in history.", page.current.scene.name)),
-                                    )
-                                }),
+                            status("history-question", title, p.text)
+                                .aria_description(prompt.prompt())
+                                .text_size(px(15.))
+                                .font_weight(FontWeight::SEMIBOLD),
                         )
-                        .child(button(
-                            "history-cancel",
-                            "Cancel",
-                            &controls.cancel,
-                            Command::Cancel,
-                            true,
-                            false,
-                        ))
-                        .child(button(
-                            "history-confirm",
-                            label,
-                            &controls.confirm,
-                            Command::Confirm,
-                            true,
-                            true,
-                        )),
+                        .child(
+                            row()
+                                .child(div().flex_1().min_w_0().when(restore, |d| {
+                                    d.text_size(px(12.))
+                                        .text_color(rgb(p.muted))
+                                        .child(format!("{} stays in history.", page.current.scene.name))
+                                }))
+                                .child(button(
+                                    "history-cancel",
+                                    "Cancel",
+                                    &controls.cancel,
+                                    Command::Cancel,
+                                    true,
+                                    false,
+                                ))
+                                .child(button(
+                                    "history-confirm",
+                                    label,
+                                    &controls.confirm,
+                                    Command::Confirm,
+                                    true,
+                                    true,
+                                )),
+                        ),
                 );
             } else {
                 let edit = |change| self.loading.is_none() && page.action(change).is_some();

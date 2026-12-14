@@ -62,6 +62,42 @@ fn a_single_saved_desktop_is_shown_once_without_unavailable_history_actions(cx: 
 }
 
 #[gpui::test]
+fn repeating_the_review_click_cannot_confirm_a_history_change(cx: &mut TestAppContext) {
+    let root = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&root);
+    let store = paths.theme_store();
+    let cx = open(paths, backends, cx);
+    for (width, height) in [(980., 720.), (800., 596.)] {
+        cx.simulate_resize(size(px(width), px(height)));
+        cx.run_until_parked();
+        for (start, finish) in [("Review restore…", "Confirm restore"), ("Remove", "Remove")] {
+            let before = assert_window_tree(cx)
+                .find(Role::Button, start)
+                .unwrap()
+                .bounds
+                .unwrap();
+            let scale = cx.update(|w, _| w.scale_factor());
+            let at = gpui::point(px(before.x1 as f32 / scale - 24.), px(before.y1 as f32 / scale - 5.));
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+            let confirm = assert_window_tree(cx)
+                .find(Role::Button, finish)
+                .unwrap()
+                .bounds
+                .unwrap();
+            cx.simulate_click(at, gpui::Modifiers::none());
+            cx.run_until_parked();
+            assert_eq!(store.display_appearance().unwrap().revision(), 3);
+            assert!(store.history_choice(2).is_ok());
+            assert!(before.y1 < confirm.y0, "{before:?} overlaps {confirm:?}");
+            assert!(confirm.y1 <= f64::from((height - 48.) * scale), "{confirm:?}");
+            assert!(assert_window_tree(cx).find(Role::Button, "Cancel").is_some());
+            keypress(cx, "escape");
+        }
+    }
+}
+
+#[gpui::test]
 fn compare_cancel_restore_and_undo_use_only_reviewed_revisions(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = setup(&root);
