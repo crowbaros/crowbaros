@@ -347,14 +347,24 @@ fn a_failed_first_read_offers_retry_and_does_not_report_empty_history(cx: &mut T
 #[gpui::test]
 fn a_short_desktop_keeps_the_panel_between_the_bar_and_dock(cx: &mut TestAppContext) {
     let mut panel = characters(cx);
-    panel.win.simulate_resize(size(px(640.), px(480.)));
-    panel.win.run_until_parked();
-    let tree = crowbar_ui::assert_window_tree(&mut panel.win);
-    let scale = f64::from(panel.win.update(|w, _| w.scale_factor()));
-    let items: Vec<_> = tree.controls.iter().filter(|c| c.role == Role::ListBoxOption).collect();
-    assert_eq!(items.len(), 6);
-    let end = items.last().unwrap().bounds.unwrap().y1 / scale + f64::from(super::view::FOOTER);
-    assert!(end <= 480. - f64::from(crate::ui::DOCK_HEIGHT), "{end}");
+    for (height, rows) in [(480., 6), (440., 5), (420., 4), (320., 2)] {
+        panel.win.simulate_resize(size(px(640.), px(height)));
+        panel.win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut panel.win);
+        let scale = f64::from(panel.win.update(|w, _| w.scale_factor()));
+        let items: Vec<_> = tree.controls.iter().filter(|c| c.role == Role::ListBoxOption).collect();
+        let start = tree
+            .find(Role::Heading, "Characters & emoji")
+            .unwrap()
+            .bounds
+            .unwrap()
+            .y0
+            / scale;
+        let end = items.last().unwrap().bounds.unwrap().y1 / scale + f64::from(super::view::FOOTER);
+        assert!(start >= f64::from(crate::ui::BAR_HEIGHT), "{height}: {start}");
+        assert!(end <= f64::from(height - crate::ui::DOCK_HEIGHT), "{height}: {end}");
+        assert_eq!(items.len(), rows);
+    }
 }
 
 #[gpui::test]
@@ -468,4 +478,44 @@ fn a_new_match_after_an_empty_refresh_still_needs_a_choice(cx: &mut TestAppConte
     assert!(!report.controls.iter().any(|item| item.selected == Some(true)));
     panel.win.simulate_keystrokes("down enter");
     assert_eq!(copied(cx).as_deref(), Some("ticket B"));
+}
+
+#[gpui::test]
+fn a_refresh_keeps_focus_on_clear_while_it_remains_available(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(cx, vec![(READ, HISTORY), (READ, HISTORY)]);
+    panel.win.simulate_keystrokes("tab");
+    refresh(&mut panel, cx);
+    peer.join().unwrap();
+    let tree = crowbar_ui::capture_window_tree(&mut panel.win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert_eq!(tree.focus, report.find(Role::Button, "Clear history").unwrap().id);
+    assert!(!report.controls.iter().any(|c| c.selected == Some(true)));
+}
+
+#[gpui::test]
+fn scrolling_after_a_choice_disappears_waits_for_an_explicit_selection(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent};
+    let (mut panel, peer) = history(
+        cx,
+        vec![
+            (READ, HISTORY),
+            (
+                READ,
+                &[r#"{"reply":"clipboard_history","items":["a","b","c","d","e","f","g","h"]}"#],
+            ),
+        ],
+    );
+    refresh(&mut panel, cx);
+    peer.join().unwrap();
+    let position = point(px(415.), px(191.));
+    panel.win.simulate_mouse_move(position, None, Default::default());
+    panel.win.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., -2.)),
+        ..Default::default()
+    });
+    panel.win.simulate_keystrokes("enter");
+    assert!(copied(cx).is_none());
+    panel.win.simulate_keystrokes("down enter");
+    assert_eq!(copied(cx).as_deref(), Some("c"));
 }
