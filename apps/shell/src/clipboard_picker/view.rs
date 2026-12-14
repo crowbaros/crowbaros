@@ -378,7 +378,7 @@ impl Picker {
             .flex()
             .items_center()
             .font_weight(FontWeight::SEMIBOLD)
-            .child(label)
+            .child(div().debug_selector(|| "Picker message".into()).child(label))
     }
 
     fn footer(&self, layout: &Layout, p: Palette, w: &Window, cx: &App) -> Div {

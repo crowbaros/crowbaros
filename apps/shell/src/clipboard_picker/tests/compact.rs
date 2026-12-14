@@ -143,3 +143,58 @@ fn the_first_character_has_room_for_its_name_in_the_desktop_font() {
     });
     assert!(name.size.width >= required, "{name:?} needs {required:?}");
 }
+
+#[gpui::test]
+fn a_lost_choice_cannot_hide_what_enter_will_do_on_clear_history(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(
+        cx,
+        vec![
+            (READ, HISTORY),
+            (READ, &[r#"{"reply":"clipboard_history","items":["replacement"]}"#]),
+        ],
+    );
+    fit(&mut panel, 213., 133.);
+    refresh(&mut panel, cx);
+    peer.join().unwrap();
+    let report = fit(&mut panel, 213., 133.);
+    assert!(report.find(Role::Status, "Selection removed").is_some());
+    panel.win.simulate_keystrokes("tab");
+    let report = fit(&mut panel, 213., 133.);
+    let tree = crowbar_ui::capture_window_tree(&mut panel.win).unwrap();
+    assert_eq!(tree.focus, report.find(Role::Button, "Clear history").unwrap().id);
+    assert!(report.find(Role::Status, "Enter clears all").is_some());
+    panel.win.simulate_keystrokes("tab enter");
+    assert!(copied(cx).is_none());
+    panel.win.simulate_keystrokes("down enter");
+    assert_eq!(copied(cx).as_deref(), Some("replacement"));
+}
+
+#[test]
+fn a_compact_history_keeps_each_error_on_one_line_after_a_search_miss() {
+    let platform = gpui_platform::current_platform(true);
+    for (command, message) in [
+        (READ, "Could not refresh history."),
+        (r#"{"op":"clipboard_clear"}"#, "Clear was not confirmed."),
+    ] {
+        let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+        cx.update(crowbar_ui::load_fonts);
+        let (mut panel, peer) = history(&mut cx, vec![(READ, HISTORY), (command, FAILED)]);
+        fit(&mut panel, 213., 133.);
+        panel.win.simulate_input("none");
+        if command == READ {
+            refresh(&mut panel, &mut cx);
+        } else {
+            panel.win.simulate_keystrokes("tab enter");
+        }
+        peer.join().unwrap();
+        let report = fit(&mut panel, 213., 133.);
+        let status = report.find(Role::Status, message).unwrap().bounds.unwrap();
+        let scale = f64::from(panel.win.update(|w, _| w.scale_factor()));
+        let text = panel.win.debug_bounds("Picker message").unwrap();
+        assert!(
+            f64::from(f32::from(text.top())) >= status.y0 / scale
+                && f64::from(f32::from(text.bottom())) <= status.y1 / scale,
+            "{message} {text:?} in {status:?}"
+        );
+    }
+}
