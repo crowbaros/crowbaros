@@ -140,7 +140,7 @@ pub(super) fn render_instance_detail(
                         this.spawn_sign_in(id_sign_in.clone(), cx);
                     }),
                 )
-                .px(px(8.)),
+                .px(px(6.)),
             )
         });
     let mut tabs = div()
