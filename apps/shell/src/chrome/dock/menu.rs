@@ -100,6 +100,12 @@ const ROW_HEIGHT: f32 = 32.;
 const DETAIL_HEIGHT: f32 = 46.;
 const GAP: f32 = 2.;
 
+enum RowHeading {
+    Standard,
+    Window,
+    Shelf(String),
+}
+
 struct Menu {
     offset: f32,
     title: Option<String>,
@@ -448,7 +454,15 @@ impl DockMenu {
 }
 
 impl DockMenu {
-    fn row(&mut self, row: Row, height: f32, p: Palette, w: &Window, cx: &mut Context<Self>) -> Div {
+    fn row(
+        &mut self,
+        row: Row,
+        height: f32,
+        heading: &RowHeading,
+        p: Palette,
+        w: &Window,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let current = row
             .commands()
             .any(|key| self.controls.get(key).is_some_and(|handle| handle.is_focused(w)));
@@ -458,7 +472,19 @@ impl DockMenu {
             .as_ref()
             .map_or_else(|| label.clone(), |detail| format!("{label} · {detail}"));
         let compact = height < ROW_HEIGHT;
-        let aside = row.aside(compact);
+        let (label, aside) = match (heading, &row.glyph) {
+            (
+                RowHeading::Window,
+                Some(Glyph::Window {
+                    minimized, workspace, ..
+                }),
+            ) => {
+                let caption = if *minimized { "Restore" } else { "Show window" };
+                (caption.to_owned(), workspace.and_then(|_| row.aside(compact)))
+            }
+            (RowHeading::Shelf(place), _) => (label, Some(place.clone())),
+            _ => (label, row.aside(compact)),
+        };
         let secondary_target = (self.target == Target::Overflow || row.listed_window()).then(|| name.clone());
         let glyph = row.glyph.map(|kind| match kind {
             Glyph::Icon(kind) | Glyph::Window { icon: Some(kind), .. } => {
@@ -594,6 +620,11 @@ impl Render for DockMenu {
         }
         self.controls.retain(|command| menu.row_index(command).is_some());
         let heading = self.heading(&menu, layout, p, cx);
+        let row_heading = match (&self.target, layout.compact) {
+            (Target::App(_), true) if menu.title.is_none() => RowHeading::Window,
+            (Target::Window(_), true) if limited => menu.context.map_or(RowHeading::Standard, RowHeading::Shelf),
+            _ => RowHeading::Standard,
+        };
         let actions = menu.rows.split_off(layout.split);
         let mut list =
             div()
@@ -607,7 +638,7 @@ impl Render for DockMenu {
                     }))
                 });
         for row in menu.rows.into_iter().skip(self.first).take(layout.visible) {
-            list = list.child(self.row(row, layout.row, p, w, cx));
+            list = list.child(self.row(row, layout.row, &row_heading, p, w, cx));
         }
         let mut panel = div()
             .id("dock-menu")
@@ -638,7 +669,7 @@ impl Render for DockMenu {
         if !actions.is_empty() {
             let mut group = div().flex_none().mt(px(4.)).flex().flex_col().gap(px(GAP));
             for row in actions {
-                group = group.child(self.row(row, ROW_HEIGHT, p, w, cx));
+                group = group.child(self.row(row, ROW_HEIGHT, &RowHeading::Standard, p, w, cx));
             }
             panel = panel.child(group);
         }
