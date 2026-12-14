@@ -1011,4 +1011,117 @@ mod tests {
         let mapped = cx.update(|cx| second_handle.update(cx, |_, w, _| w.is_layer_mapped()).unwrap());
         assert!(mapped);
     }
+
+    fn opened(cx: &mut gpui::TestAppContext) -> (Entity<Model>, WindowHandle<Launcher>, gpui::VisualTestContext) {
+        cx.update(|cx| {
+            crowbar_ui::bind_text_input_keys(cx);
+            crate::ui::bind_keys(cx);
+        });
+        let apps = (0..12)
+            .map(|i| app_entry(&format!("{i}.desktop"), &format!("App {i:02}")))
+            .collect();
+        let model = test_model(apps, cx);
+        cx.update(|cx| toggle(model.clone(), cx));
+        let handle = kept_handle(&model, cx);
+        let win = gpui::VisualTestContext::from_window(*handle, cx);
+        win.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+        win.run_until_parked();
+        (model, handle, win)
+    }
+
+    fn context_menu(win: &mut gpui::VisualTestContext) {
+        let at = gpui::point(gpui::px(400.), gpui::px(130.));
+        win.simulate_mouse_move(at, None, Default::default());
+        win.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+        win.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+        win.run_until_parked();
+    }
+
+    #[gpui::test]
+    fn enter_on_the_dock_menu_pins_without_launching(cx: &mut gpui::TestAppContext) {
+        let (model, handle, mut win) = opened(cx);
+        context_menu(&mut win);
+        assert!(handle.read_with(cx, |v, _| v.menu.is_some()).unwrap());
+        win.simulate_keystrokes("down enter");
+        assert!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
+        assert!(
+            handle
+                .read_with(cx, |v, _| v.menu.is_none() && !v.busy && v.selected == 0)
+                .unwrap()
+        );
+        win.simulate_keystrokes("shift-f10");
+        let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        assert_eq!(
+            tree.focus,
+            report.find(gpui::Role::MenuItem, "Remove App 00 from Dock").unwrap().id
+        );
+        win.simulate_keystrokes("space");
+        assert!(!model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
+        win.simulate_input("App 02");
+        assert_eq!(handle.read_with(cx, |v, _| v.query.clone()).unwrap(), "App 02");
+    }
+
+    #[gpui::test]
+    fn a_menu_takes_input_and_an_outside_click_only_dismisses_it(cx: &mut gpui::TestAppContext) {
+        let (model, handle, mut win) = opened(cx);
+        context_menu(&mut win);
+        win.simulate_keystrokes("a p p down tab");
+        assert!(
+            handle
+                .read_with(cx, |v, _| v.query.is_empty() && v.selected == 0 && v.menu.is_some())
+                .unwrap()
+        );
+        win.simulate_click(gpui::point(gpui::px(196.), gpui::px(180.)), Default::default());
+        win.run_until_parked();
+        assert!(
+            handle
+                .read_with(cx, |v, _| v.menu.is_none() && !v.busy && v.selected == 0)
+                .unwrap()
+        );
+        assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
+        win.simulate_keystrokes("shift-f10 escape");
+        assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
+        win.simulate_keystrokes("escape");
+        assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+    }
+
+    #[gpui::test]
+    fn selection_follows_the_app_when_the_catalog_refreshes(cx: &mut gpui::TestAppContext) {
+        let (model, handle, mut win) = opened(cx);
+        win.simulate_keystrokes("down down");
+        let mut apps = model.read_with(cx, |m, _| m.apps.clone());
+        apps.insert(0, app_entry("new.desktop", "A new app"));
+        handle.update(cx, |v, _, cx| v.set_apps(apps, cx)).unwrap();
+        let selected = handle.read_with(cx, |v, _| v.results()[v.selected].id.clone()).unwrap();
+        assert_eq!(selected, "2.desktop");
+        win.simulate_keystrokes("shift-f10");
+        handle
+            .update(cx, |v, _, cx| {
+                v.set_apps(vec![app_entry("alt.desktop", "Different")], cx)
+            })
+            .unwrap();
+        win.run_until_parked();
+        win.simulate_keystrokes("enter");
+        assert!(!model.read_with(cx, |m, _| m.dock.is_pinned("2.desktop")
+            || m.dock.is_pinned("alt.desktop")));
+        assert!(!handle.read_with(cx, |v, _| v.busy).unwrap());
+    }
+
+    #[gpui::test]
+    fn paging_and_resizing_keep_the_keyboard_choice_visible(cx: &mut gpui::TestAppContext) {
+        let (_, handle, mut win) = opened(cx);
+        win.simulate_keystrokes("pagedown");
+        assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 6);
+        win.simulate_keystrokes("pagedown");
+        assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 12);
+        win.simulate_resize(gpui::size(gpui::px(384.), gpui::px(244.)));
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        let selected = tree.find(gpui::Role::ListBoxOption, "Screenshot").unwrap();
+        assert_eq!(selected.selected, Some(true));
+        assert!(!selected.hidden && selected.bounds.is_some());
+        win.simulate_keystrokes("pageup");
+        assert!(handle.read_with(cx, |v, _| v.selected < 12 && v.selected > 6).unwrap());
+    }
 }
