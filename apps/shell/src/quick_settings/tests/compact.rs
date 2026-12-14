@@ -374,3 +374,55 @@ fn a_pointer_without_a_wheel_can_scroll_without_changing_a_level(cx: &mut TestAp
     });
     assert!(requests.is_empty());
 }
+
+#[test]
+fn switch_progress_fits_beside_the_device_name() {
+    use crate::quick_settings::{Change, DeviceRequest};
+    let mut cx = desktop();
+    let (model, mut win) = open(devices(), &mut cx);
+    resize(&mut win, 213., 133.);
+    let panel = win.update(|w, _| w.root::<super::QuickSettingsPopover>().unwrap().unwrap());
+    for (keys, change, name, progress, caption) in [
+        (
+            "tab tab tab tab",
+            Change::Microphone,
+            "Microphone",
+            "Updating microphone…",
+            "Updating…",
+        ),
+        ("tab", Change::Wifi(false), "Wi-Fi", "Turning off…", "Turning off…"),
+        (
+            "tab",
+            Change::Bluetooth(true),
+            "Bluetooth",
+            "Turning on…",
+            "Turning on…",
+        ),
+    ] {
+        win.simulate_keystrokes(keys);
+        focused(&mut win, Role::Switch, name);
+        let before = row(&mut win, Role::Switch, name);
+        model.update(&mut cx, |m, _| m.quick_requests.enqueue(DeviceRequest::Set(change)));
+        panel.update(&mut cx, |_, cx| cx.notify());
+        win.run_until_parked();
+        let state = row(&mut win, Role::Status, progress);
+        let needed = win.update(|w, _| {
+            let run = TextRun {
+                font: font(crowbar_ui::FONT_UI),
+                len: caption.len(),
+                ..Default::default()
+            };
+            w.text_system()
+                .shape_line(caption.into(), px(12.), &[run], None)
+                .width()
+        });
+        assert!(
+            state.size.width >= needed && state.size.height == px(16.),
+            "{name}: {state:?}, needs {needed:?}"
+        );
+        assert_eq!(before, row(&mut win, Role::Switch, name));
+        model.update(&mut cx, |m, _| m.quick_requests.advance());
+        panel.update(&mut cx, |_, cx| cx.notify());
+        win.run_until_parked();
+    }
+}
