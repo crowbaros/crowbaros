@@ -712,6 +712,28 @@ fn render_environment(
         let rm_sec_focused = rm_sec_focus.is_focused(window);
         let key_for_edit = key.clone();
         let key_for_remove = key.clone();
+        let edit = ghost_action(
+            edit_btn_id,
+            if is_editing {
+                "Cancel"
+            } else if var_state == SensitiveVarState::Set {
+                "Replace"
+            } else {
+                "Set"
+            },
+            false,
+            connected,
+            WidgetCtx::new(&edit_btn_focus, edit_btn_focused, palette),
+            view.action_cb(cx, move |this, window, cx| {
+                this.toggle_editor(Editor::Replace(key_for_edit.clone()), window, cx);
+                cx.notify();
+            }),
+        );
+        let (action, cancel) = if is_editing {
+            (None, Some(edit))
+        } else {
+            (Some(edit), None)
+        };
 
         pane = pane.child(
             div()
@@ -743,46 +765,27 @@ fn render_environment(
                         .flex()
                         .items_center()
                         .gap(px(4.0))
-                        .when(!is_locked, |d| {
-                            d.child(ghost_action(
-                                edit_btn_id,
-                                if is_editing {
-                                    "Cancel"
-                                } else if var_state == SensitiveVarState::Set {
-                                    "Replace"
-                                } else {
-                                    "Set"
-                                },
+                        .when(!is_locked, |d| d.children(action))
+                        .when(!is_editing, |d| {
+                            d.child(ghost_icon_action(
+                                rm_sec_id,
+                                Icon::Close.draw(16., palette.muted),
+                                format!("Remove sensitive variable {key}"),
                                 false,
-                                connected,
-                                WidgetCtx::new(&edit_btn_focus, edit_btn_focused, palette),
+                                connected && !is_locked,
+                                WidgetCtx::new(&rm_sec_focus, rm_sec_focused, palette),
                                 view.action_cb(cx, move |this, window, cx| {
-                                    this.toggle_editor(Editor::Replace(key_for_edit.clone()), window, cx);
+                                    if this.state.remove_sensitive_env(&key_for_remove, this.backend.as_ref()) {
+                                        window.focus(&this.focus_for("detail-toggle-add-env", cx), cx);
+                                    }
                                     cx.notify();
                                 }),
                             ))
-                        })
-                        .child(ghost_icon_action(
-                            rm_sec_id,
-                            Icon::Close.draw(16., palette.muted),
-                            format!("Remove sensitive variable {key}"),
-                            false,
-                            connected && !is_locked,
-                            WidgetCtx::new(&rm_sec_focus, rm_sec_focused, palette),
-                            view.action_cb(cx, move |this, window, cx| {
-                                if is_editing {
-                                    this.discard_editor(cx);
-                                }
-                                if this.state.remove_sensitive_env(&key_for_remove, this.backend.as_ref()) {
-                                    window.focus(&this.focus_for("detail-toggle-add-env", cx), cx);
-                                }
-                                cx.notify();
-                            }),
-                        )),
+                        }),
                 ),
         );
 
-        if is_editing {
+        if let Some(cancel) = cancel {
             let save_sec_id = format!("detail-save-secret-{idx}");
             let save_sec_focus = view.focus_for(&save_sec_id, cx);
             let save_sec_focused = save_sec_focus.is_focused(window);
@@ -795,7 +798,12 @@ fn render_environment(
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .child(crate::view::widgets::input_field(view.edit_secret_input.clone()).flex_1())
+                    .child(
+                        crate::view::widgets::input_field(view.edit_secret_input.clone())
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(cancel)
                     .child(subtle_button(
                         save_sec_id,
                         "Save secret",

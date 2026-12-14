@@ -603,6 +603,34 @@ fn cancelling_an_entry_cannot_carry_its_text_to_another_harness(cx: &mut TestApp
 }
 
 #[gpui::test]
+fn variable_storage_and_actions_stay_with_their_value(cx: &mut TestAppContext) {
+    let (_, window) = open("add-step-3", cx);
+    let tree = assert_window_tree(window);
+    let value = tree.find(Role::TextInput, "Variable value").unwrap().bounds.unwrap();
+    let choice = tree
+        .find(Role::Switch, "Mark new wizard variable sensitive")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let add = tree.find(Role::Button, "Add").unwrap().bounds.unwrap();
+    assert!(choice.y0 >= value.y1 && choice.y0 >= add.y0 && choice.y1 <= add.y1);
+    window.update(|w, _| w.remove_window());
+
+    let (_, window) = open("sensitive-set", cx);
+    click(window, Role::Tab, "Environment");
+    click(window, Role::Button, "Replace");
+    let editing = assert_window_tree(window);
+    let cancel = editing.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+    let save = editing.find(Role::Button, "Save secret").unwrap().bounds.unwrap();
+    assert!(cancel.x1 < save.x0 && cancel.y0 >= save.y0 && cancel.y1 <= save.y1);
+    let remove = "Remove sensitive variable OPENAI_API_KEY";
+    assert!(editing.find(Role::Button, remove).is_none());
+    click(window, Role::Button, "Cancel");
+    assert_eq!(focus_name(window), "Replace");
+    assert!(assert_window_tree(window).find(Role::Button, remove).is_some());
+}
+
+#[gpui::test]
 fn replacing_a_secret_is_cancelled_on_keyring_lock_or_disconnect(cx: &mut TestAppContext) {
     for scene in ["sensitive-locked", "stopped"] {
         let (view, window) = open("sensitive-set", cx);

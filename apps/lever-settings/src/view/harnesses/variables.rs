@@ -26,16 +26,30 @@ pub(super) fn variable(key: &str, palette: UiPalette) -> Div {
 
 pub(super) fn plain(key: &str, value: &str, palette: UiPalette) -> Div {
     variable(key, palette).child(
-        crate::view::widgets::mono_value(
-            if value.is_empty() {
-                "Empty value".into()
-            } else {
-                value.to_owned()
-            },
-            palette,
-        )
-        .truncate()
-        .text_ellipsis_middle(),
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .child(
+                div()
+                    .flex_none()
+                    .text_color(rgb(palette.muted))
+                    .text_size(px(TEXT_SUPPORTING))
+                    .child("Plain text"),
+            )
+            .child(
+                crate::view::widgets::mono_value(
+                    if value.is_empty() {
+                        "Empty value".into()
+                    } else {
+                        value.to_owned()
+                    },
+                    palette,
+                )
+                .truncate()
+                .min_w_0()
+                .text_ellipsis_middle(),
+            ),
     )
 }
 
@@ -73,20 +87,44 @@ pub(super) fn entry(
     let toggle_id = format!("{prefix}-add-env-sensitive");
     let toggle = view.focus_for(&toggle_id, cx);
     let hint = if locked {
-        "Locked · Plain text only"
+        "Keyring locked · Plain text only"
     } else if sensitive {
-        "Value stays in the keyring"
+        "Only the name goes in lever.json"
     } else {
-        "Off · Plain text in lever.json"
+        "Plain text in lever.json"
     };
     div()
         .w_full()
         .px(px(16.))
-        .pt(px(12.))
+        .pt(px(16.))
         .pb(px(8.))
         .flex()
         .flex_col()
         .gap(px(8.))
+        .child(
+            div()
+                .text_size(px(crowbar_ui::TEXT_BODY))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .text_color(rgb(palette.text))
+                .child("New variable"),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    input_field(key.clone())
+                        .w(gpui::relative(0.36))
+                        .max_w(px(200.))
+                        .min_w(px(124.)),
+                )
+                .child(
+                    input_field(if sensitive { secret.clone() } else { value.clone() })
+                        .flex_1()
+                        .min_w_0(),
+                ),
+        )
         .child(
             div()
                 .flex()
@@ -94,12 +132,9 @@ pub(super) fn entry(
                 .gap(px(8.))
                 .child(
                     div()
-                        .flex_1()
                         .min_w_0()
                         .flex()
-                        .flex_wrap()
-                        .items_center()
-                        .gap(px(8.))
+                        .flex_col()
                         .text_size(px(TEXT_SUPPORTING))
                         .child(
                             div()
@@ -130,24 +165,8 @@ pub(super) fn entry(
                         }
                         cx.notify();
                     }),
-                )),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    input_field(key.clone())
-                        .w(gpui::relative(0.36))
-                        .max_w(px(200.))
-                        .min_w(px(124.)),
-                )
-                .child(
-                    input_field(if sensitive { secret.clone() } else { value.clone() })
-                        .flex_1()
-                        .min_w_0(),
-                )
+                ))
+                .child(div().flex_1())
                 .child(subtle_button(
                     add_id,
                     "Add",
