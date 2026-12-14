@@ -29,7 +29,7 @@ pub(super) fn render_left_rail(
         let id_toggle = id.clone();
         let next_enabled = !inst.config.enabled;
         let label = state.instance_label(&id);
-        let short = if state.install.as_ref().is_some_and(|run| run.expected.id == id) {
+        let short = if state.install.running().is_some_and(|run| run.expected.id == id) {
             label.as_str()
         } else {
             match inst.state {

@@ -26,7 +26,7 @@ use crowbar_vendor_apps::RecipeRevision;
 use std::collections::BTreeMap;
 
 pub(crate) use draft::{InstanceDraft, format_shell_args, parse_shell_args};
-pub(crate) use install::{InstallFailure, InstallRun, can_install, can_sign_in};
+pub(crate) use install::{InstallFailure, InstallRun, Installation, can_install, can_sign_in};
 pub(crate) use wizard::{AddHarnessWizard, AddStep};
 
 pub(crate) const ACCENT_SWATCHES: &[(&str, &str)] = &[
@@ -179,11 +179,9 @@ pub(crate) struct LeverSettingsState {
     pub(crate) notice: Option<String>,
     pub(crate) add_wizard: Option<AddHarnessWizard>,
     pub(crate) confirm: Option<PendingConfirm>,
-    pub(crate) install: Option<InstallRun>,
-    pub(crate) install_failure: Option<InstallFailure>,
+    pub(crate) install: Installation,
     /// Whether a look was asked for while another ran.
     pub(crate) queued_look: bool,
-    install_lookup: Option<Box<HarnessInstanceConfig>>,
 }
 
 impl Default for LeverSettingsState {
@@ -213,10 +211,8 @@ impl LeverSettingsState {
             notice: None,
             add_wizard: None,
             confirm: None,
-            install: None,
-            install_failure: None,
+            install: Installation::Idle,
             queued_look: false,
-            install_lookup: None,
         }
     }
 
@@ -824,7 +820,7 @@ impl LeverSettingsState {
     /// disconnected from Lever, edits cannot be saved, so closing discards
     /// them without blocking the window from closing.
     pub(crate) fn request_close(&mut self) -> bool {
-        if let Some(run) = self.install.as_ref() {
+        if let Some(run) = self.install.running() {
             self.confirm = Some(PendingConfirm::StopInstallClose {
                 name: run.expected.name.clone(),
             });

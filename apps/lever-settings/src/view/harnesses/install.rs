@@ -133,7 +133,7 @@ pub(super) fn failure(
                     true,
                     WidgetCtx::new(&dismiss, dismiss.is_focused(window), palette),
                     view.action_cb(cx, |this, w, cx| {
-                        this.state.install_failure = None;
+                        this.state.install.dismiss_failure();
                         this.focus_detail(w, cx);
                         cx.notify();
                     }),

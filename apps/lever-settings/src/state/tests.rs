@@ -654,7 +654,7 @@ fn install_failing(backend: &FakeBackend, message: &str) {
 }
 
 fn run_install(state: &mut LeverSettingsState, backend: &FakeBackend) -> bool {
-    let run = state.install.as_ref().expect("an install is running");
+    let run = state.install.running().expect("an install is running");
     let mut chunks = Vec::new();
     let res = backend.install_vendor_app(&run.recipe, run.revision, &mut |chunk| chunks.push(chunk.to_string()));
     for chunk in chunks {
@@ -699,7 +699,7 @@ fn install_shows_where_the_download_comes_from_and_a_refused_confirm_installs_no
 
     state.cancel_confirm();
     assert_eq!(state.confirm, None);
-    assert_eq!(state.install, None);
+    assert!(state.install.running().is_none());
 
     let recipe = state.request_install("claude-code").unwrap();
     state.apply_install_details("claude-code", backend.vendor_app(&recipe));
@@ -727,17 +727,21 @@ fn a_failed_download_says_what_went_wrong_and_switches_nothing_on() {
     let recipe = state.request_install("claude-code").unwrap();
     state.apply_install_details("claude-code", backend.vendor_app(&recipe));
     assert!(state.execute_confirm(&backend));
-    let running = state.install.clone().expect("the install shows as going on");
+    let running = state.install.running().cloned().expect("the install shows as going on");
     assert_eq!(running.expected.id, "claude-code");
     assert!(state.request_install("claude-code").is_none(), "one install at a time");
+    state.install.dismiss_failure();
+    state.apply_install_details("claude-code", backend.vendor_app(&recipe));
+    assert_eq!(state.install.running(), Some(&running));
 
     assert!(
         run_install(&mut state, &backend),
         "Lever looks again: a rolled-back install may have taken the program away"
     );
-    assert_eq!(state.install, None);
+    assert!(state.install.running().is_none());
     let seq = state.begin_look(true).unwrap();
     state.apply_check_result(seq, backend.check_instances(None), true);
+    assert!(!state.apply_install_result(Ok(()), &backend));
     let error = state
         .selected_install_failure()
         .expect("the window says what went wrong");
@@ -772,7 +776,7 @@ fn a_finished_install_switches_the_instance_on_and_looks_again_so_it_offers_sign
         run_install(&mut state, &backend),
         "a finished install asks Lever to look again"
     );
-    assert_eq!(state.install, None);
+    assert!(state.install.running().is_none());
     assert_eq!(state.refusal_error, None);
 
     let seq = state.begin_look(true).unwrap();
@@ -927,7 +931,7 @@ fn antigravity_install_failure_preserves_the_program_and_can_be_retried() {
     assert!(state.execute_confirm(&backend));
     install_failing(&backend, "Checksum mismatch");
     assert!(run_install(&mut state, &backend));
-    let failure = state.install_failure.as_ref().unwrap();
+    let failure = state.install.failure().unwrap();
     assert_eq!(failure.instance, id);
     assert!(failure.detail.contains("Checksum mismatch"));
     assert_eq!(state.instance(id).unwrap().config, before);
@@ -968,7 +972,7 @@ fn confirmation_checks_the_saved_instance_before_downloading_even_with_a_late_wa
     config.program = "/opt/tools/agy".into();
     backend.update_instance(config).unwrap();
     assert!(!state.execute_confirm(&backend));
-    assert!(state.install.is_none());
+    assert!(state.install.running().is_none());
     assert!(state.refusal_error.as_deref().unwrap().contains("settings changed"));
     assert!(backend.inner.lock().unwrap().installs.is_empty());
 }
@@ -1122,7 +1126,7 @@ fn an_install_confirmation_is_bound_to_the_instances_recipe() {
     state.apply_snapshot(replacement);
     assert!(state.confirm.is_none());
     assert!(!state.execute_confirm(&backend));
-    assert!(state.install.is_none());
+    assert!(state.install.running().is_none());
     let recipe = state.request_install(id).unwrap();
     assert_eq!(recipe, "codex");
     state.apply_install_details(id, backend.vendor_app(&recipe));
@@ -1148,7 +1152,7 @@ fn closing_while_an_install_runs_asks_first() {
     );
     assert!(!state.handle_escape(), "Escape keeps installing");
     assert_eq!(state.confirm, None);
-    assert!(state.install.is_some());
+    assert!(state.install.running().is_some());
 
     assert!(!state.handle_escape(), "Escape asks too");
     assert!(state.execute_confirm(&backend), "Stop & close closes the window");
@@ -1270,7 +1274,7 @@ fn a_late_recipe_lookup_replaces_no_other_confirm() {
 #[test]
 fn install_output_splits_carriage_returns_into_lines() {
     let mut state = LeverSettingsState::new(PageId::Harnesses);
-    state.install = Some(InstallRun {
+    state.install = Installation::Running(InstallRun {
         instance_revision: "0".into(),
         expected: Box::new(missing_builtin(HarnessKind::ClaudeCode, "claude-code").config),
         recipe: "claude-code".into(),
@@ -1280,7 +1284,7 @@ fn install_output_splits_carriage_returns_into_lines() {
     });
     state.apply_install_output("Downloading 10%\rDownloading 50%\rDownloading 100%\r");
     assert_eq!(
-        state.install.as_ref().unwrap().latest.as_deref(),
+        state.install.running().unwrap().latest.as_deref(),
         Some("Downloading 100%")
     );
 }
@@ -1351,7 +1355,7 @@ fn an_open_install_confirm_runs_nothing_once_there_is_nothing_to_install() {
 
     state.instance_mut("claude-code").unwrap().installed = true;
     assert!(!state.execute_confirm(&backend));
-    assert_eq!(state.install, None);
+    assert!(state.install.running().is_none());
     assert_eq!(state.notice.as_deref(), Some("Claude Code is already installed."));
     assert!(backend.inner.lock().unwrap().installs.is_empty());
 }
@@ -1432,7 +1436,7 @@ fn an_install_confirm_goes_once_lever_sees_the_program() {
 #[test]
 fn install_output_shows_its_latest_line_while_it_runs() {
     let mut state = LeverSettingsState::new(PageId::Harnesses);
-    state.install = Some(InstallRun {
+    state.install = Installation::Running(InstallRun {
         instance_revision: "0".into(),
         expected: Box::new(missing_builtin(HarnessKind::ClaudeCode, "claude-code").config),
         recipe: "claude-code".into(),
@@ -1442,12 +1446,12 @@ fn install_output_shows_its_latest_line_while_it_runs() {
     });
     state.apply_install_output("Fetching Claude Code 2.1.340\nChecked ");
     assert_eq!(
-        state.install.as_ref().unwrap().latest.as_deref(),
+        state.install.running().unwrap().latest.as_deref(),
         Some("Fetching Claude Code 2.1.340")
     );
     state.apply_install_output("its SHA-256\n\n");
     assert_eq!(
-        state.install.as_ref().unwrap().latest.as_deref(),
+        state.install.running().unwrap().latest.as_deref(),
         Some("Checked its SHA-256")
     );
 }

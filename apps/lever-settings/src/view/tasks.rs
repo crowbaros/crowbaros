@@ -229,7 +229,7 @@ impl LeverSettingsView {
     }
 
     pub(crate) fn spawn_install(&mut self, cx: &mut Context<Self>) {
-        let Some(run) = self.state.install.clone() else {
+        let Some(run) = self.state.install.running().cloned() else {
             return;
         };
         enum Progress {

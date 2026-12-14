@@ -576,8 +576,8 @@ impl LeverSettingsView {
         } else {
             let failure = self
                 .state
-                .install_failure
-                .as_ref()
+                .install
+                .failure()
                 .filter(|_| self.state.selected_install_failure().is_none())?;
             (format!("{} was not installed.\n{}", failure.name, failure.detail), true)
         };
@@ -608,7 +608,7 @@ impl LeverSettingsView {
                         WidgetCtx::new(&dismiss_focus, dismiss_focused, palette),
                         self.action_cb(cx, |this, _, cx| {
                             if this.state.refusal_error.take().is_none() {
-                                this.state.install_failure = None;
+                                this.state.install.dismiss_failure();
                             }
                             cx.notify();
                         }),

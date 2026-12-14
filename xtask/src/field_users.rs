@@ -39,7 +39,6 @@ pub(crate) const FIELD_USERS: &[(&str, &str, &str, &str)] = &[
     ("apps/lever-settings/src/state", "LeverSettingsState", "install", "confirm"),
     ("apps/lever-settings/src/state", "LeverSettingsState", "install", "install"),
     ("apps/lever-settings/src/state", "LeverSettingsState", "install", "mod"),
-    ("apps/lever-settings/src/state", "LeverSettingsState", "install_lookup", "install"),
     ("apps/lever-settings/src/state", "LeverSettingsState", "instances", "mod"),
     ("apps/lever-settings/src/state", "LeverSettingsState", "lever_version", "mod"),
     ("apps/lever-settings/src/state", "LeverSettingsState", "notice", "confirm"),

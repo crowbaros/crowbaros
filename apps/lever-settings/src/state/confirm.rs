@@ -53,7 +53,7 @@ impl LeverSettingsState {
                 revision,
                 ..
             } => {
-                if !self.require_connected() || self.install.is_some() {
+                if !self.require_connected() || self.install.busy() {
                     return false;
                 }
                 let Some(current) = self.instance(&expected.id) else {
@@ -76,7 +76,7 @@ impl LeverSettingsState {
                 };
                 self.refusal_error = None;
                 self.notice = None;
-                self.install = Some(InstallRun {
+                self.install = Installation::Running(InstallRun {
                     expected,
                     instance_revision,
                     recipe,

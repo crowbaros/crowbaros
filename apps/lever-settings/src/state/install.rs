@@ -24,6 +24,41 @@ pub(crate) struct InstallFailure {
     pub(crate) detail: String,
 }
 
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub(crate) enum Installation {
+    #[default]
+    Idle,
+    Checking(Box<HarnessInstanceConfig>),
+    Running(InstallRun),
+    Failed(InstallFailure),
+}
+
+impl Installation {
+    pub(crate) fn busy(&self) -> bool {
+        matches!(self, Self::Checking(_) | Self::Running(_))
+    }
+
+    pub(crate) fn running(&self) -> Option<&InstallRun> {
+        match self {
+            Self::Running(run) => Some(run),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn failure(&self) -> Option<&InstallFailure> {
+        match self {
+            Self::Failed(failure) => Some(failure),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn dismiss_failure(&mut self) {
+        if self.failure().is_some() {
+            *self = Self::Idle;
+        }
+    }
+}
+
 struct InstallTarget {
     recipe: &'static str,
     command: &'static str,
@@ -207,29 +242,25 @@ impl LeverSettingsState {
     /// the origin the confirm names. None while another install runs, or
     /// when the instance has nothing to install.
     pub(crate) fn request_install(&mut self, instance_id: &str) -> Option<String> {
-        if !self.require_connected()
-            || self.install.is_some()
-            || self.install_lookup.is_some()
-            || self.confirm.is_some()
-        {
+        if !self.require_connected() || self.install.busy() || self.confirm.is_some() {
             return None;
         }
         let inst = self.instance(instance_id)?;
         let target = missing_target(inst)?;
-        self.install_lookup = Some(Box::new(inst.config.clone()));
-        self.install_failure = None;
+        self.install = Installation::Checking(Box::new(inst.config.clone()));
         self.refusal_error = None;
         Some(target.recipe.to_string())
     }
 
     /// Whether Install waits on `vendor-apps show`.
+    #[cfg(test)]
     pub(crate) fn install_lookup_pending(&self) -> bool {
-        self.install_lookup.is_some()
+        matches!(self.install, Installation::Checking(_))
     }
 
     /// What an instance's row says of it: its state, or that it installs.
     pub(crate) fn instance_label(&self, instance_id: &str) -> String {
-        if self.install.as_ref().is_some_and(|run| run.expected.id == instance_id) {
+        if self.install.running().is_some_and(|run| run.expected.id == instance_id) {
             return "Installing…".into();
         }
         self.instance(instance_id).map_or_default(state_label)
@@ -238,13 +269,17 @@ impl LeverSettingsState {
     /// Asks the person to confirm an install, naming where it downloads
     /// from, once `vendor-apps show` has said.
     pub(crate) fn apply_install_details(&mut self, instance_id: &str, res: Result<VendorAppDetails, BackendError>) {
-        let Some(expected) = self.install_lookup.take() else {
-            return;
+        let expected = match std::mem::take(&mut self.install) {
+            Installation::Checking(cfg) => cfg,
+            other => {
+                self.install = other;
+                return;
+            }
         };
         let shown = self.page == PageId::Harnesses
             && self.add_wizard.is_none()
             && self.selected_id.as_deref() == Some(instance_id);
-        if self.confirm.is_some() || self.install.is_some() || !self.connected || !shown {
+        if self.confirm.is_some() || !self.connected || !shown {
             return;
         }
         let Some(inst) = self.instance(instance_id) else {
@@ -293,7 +328,7 @@ impl LeverSettingsState {
 
     /// Takes a chunk of the install's output, keeping its latest whole line.
     pub(crate) fn apply_install_output(&mut self, chunk: &str) {
-        let Some(run) = self.install.as_mut() else {
+        let Installation::Running(run) = &mut self.install else {
             return;
         };
         run.partial.push_str(chunk);
@@ -308,7 +343,7 @@ impl LeverSettingsState {
     }
 
     pub(crate) fn selected_install_failure(&self) -> Option<&InstallFailure> {
-        self.install_failure.as_ref().filter(|failure| {
+        self.install.failure().filter(|failure| {
             self.page == PageId::Harnesses
                 && self.add_wizard.is_none()
                 && self
@@ -318,15 +353,19 @@ impl LeverSettingsState {
     }
 
     pub(crate) fn apply_install_result(&mut self, res: Result<(), BackendError>, backend: &dyn LeverBackend) -> bool {
-        let Some(run) = self.install.take() else {
-            return false;
+        let run = match std::mem::take(&mut self.install) {
+            Installation::Running(run) => run,
+            other => {
+                self.install = other;
+                return false;
+            }
         };
         if matches!(self.confirm, Some(PendingConfirm::StopInstallClose { .. })) {
             self.confirm = None;
         }
         let name = run.expected.name.clone();
         if let Err(err) = res {
-            self.install_failure = Some(InstallFailure {
+            self.install = Installation::Failed(InstallFailure {
                 instance: run.expected.id,
                 name,
                 detail: err.message().to_owned(),

@@ -167,7 +167,7 @@ fn install_shows_one_decision_next_to_the_source_and_cancels_back_to_the_trigger
     window.simulate_keystrokes("enter");
     assert_eq!(focus_name(window), "Install");
     view.read_with(window, |v, _| {
-        assert!(v.state.confirm.is_none() && v.state.install.is_none());
+        assert!(v.state.confirm.is_none() && v.state.install.running().is_none());
     });
 }
 
@@ -202,7 +202,7 @@ fn retrying_a_failed_install_asks_again_and_keeps_the_download_reason_with_the_i
     click(window, Role::Button, "Retry install");
     assert_eq!(focus_name(window), "Cancel");
     view.read_with(window, |v, _| {
-        assert!(v.state.install.is_none() && v.state.install_failure.is_none());
+        assert!(v.state.install.running().is_none() && v.state.install.failure().is_none());
     });
 }
 
