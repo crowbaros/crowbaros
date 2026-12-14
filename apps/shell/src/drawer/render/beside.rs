@@ -49,11 +49,12 @@ impl AgentSurface {
         &self,
         controller: &AgentRenderSnapshot,
         parent: &agent::AgentState,
-        reading: &super::super::reading::Reading,
+        sidebar: bool,
         p: Palette,
         now: i64,
         cx: &mut Context<Self>,
     ) -> Div {
+        let reading = &self.scroll.beside;
         let mut body = div()
             .w_full()
             .px(px(style::GUTTER))
@@ -129,10 +130,11 @@ impl AgentSurface {
         } else {
             "Reply in parent"
         };
-        let subtitle = controller.state.task_parent().map_or_else(
-            || "Parent thread".to_owned(),
-            |link| format!("Parent thread · Turn {}", link.turn),
-        );
+        let folder = parent
+            .cwd()
+            .filter(|path| !path.is_empty())
+            .map(|path| display_folder_path(path, controller.project.browse_home.as_deref()))
+            .filter(|path| path != "~");
         let enabled = controller.state.connected() && !controller.state.is_busy();
         let reply = move |this: &mut Self, w: &mut Window, cx: &mut Context<Self>| {
             if enabled {
@@ -153,12 +155,16 @@ impl AgentSurface {
                 div()
                     .flex_none()
                     .h(px(AGENT_HEADER_HEIGHT))
-                    .px(px(style::GUTTER))
+                    .pl(px(if sidebar { style::GUTTER } else { 8. }))
+                    .pr(px(style::GUTTER))
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(4.))
                     .border_b_1()
                     .border_color(rgb(style::hairline(p)))
+                    .when(!sidebar, |bar| {
+                        bar.child(self.thread_back_button(ThreadAction::List, reading.width() >= px(400.), p, cx))
+                    })
                     .child(
                         div()
                             .flex_1()
@@ -171,12 +177,16 @@ impl AgentSurface {
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .child(title.clone()),
                             )
-                            .child(
-                                div()
-                                    .text_size(px(style::SMALL))
-                                    .text_color(rgb(p.muted))
-                                    .child(subtitle),
-                            ),
+                            .when_some(folder, |col, path| {
+                                col.child(
+                                    div()
+                                        .font_family("IBM Plex Mono")
+                                        .text_size(px(style::META))
+                                        .text_color(rgb(p.muted))
+                                        .text_ellipsis()
+                                        .child(path),
+                                )
+                            }),
                     ),
             )
             .children(self.waiting_reviews(&controller.state, parent.thread(), p, cx))
@@ -214,9 +224,8 @@ impl AgentSurface {
                             b.cursor_pointer()
                                 .hover(move |h| h.bg(rgb(style::hover_fill(p))).border_color(rgb(p.muted)))
                         })
-                        .child(icon("new-thread", p.muted, 16.))
-                        .child(div().flex_1().child(label))
-                        .child(icon("chevron-right", p.muted, 14.))
+                        .child(icon("chevron-left", p.muted, 16.))
+                        .child(label)
                         .child(self.control("review-back".into(), false))
                         .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                         .on_click(cx.listener(move |this, _, w, cx| click(this, w, cx)))

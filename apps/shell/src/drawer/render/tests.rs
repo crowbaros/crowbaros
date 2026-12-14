@@ -2354,6 +2354,16 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
         assert!(control(win, "review-back").is_some());
         assert_eq!(control(win, "task:other").is_some(), beside);
         assert_eq!(control(win, "thread:parent").is_some(), list);
+        assert_eq!(control(win, "threads").is_some(), beside && !list);
+        let count = view.read_with(win, |v, _| {
+            v.frame
+                .borrow()
+                .controls
+                .iter()
+                .filter(|(id, _, _)| id == "new-thread")
+                .count()
+        });
+        assert_eq!(count, 1);
         if beside {
             let sibling = control(win, "task:other").unwrap();
             let reply = control(win, "review-back").unwrap();

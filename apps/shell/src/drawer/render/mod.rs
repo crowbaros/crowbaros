@@ -608,7 +608,7 @@ impl Render for AgentSurface {
                 HeaderContext {
                     beside: parent.is_some(),
                     width: main_width,
-                    layout,
+                    layout: if split { Layout::Split } else { layout },
                     view,
                     mark: mark(),
                     palette: p,
@@ -1093,7 +1093,7 @@ impl Render for AgentSurface {
                 root.child(self.sidebar(&controller, mark(), p, window, cx))
             })
             .when_some(parent, |root, parent| {
-                root.child(self.beside(&controller, parent, &self.scroll.beside, p, now, cx))
+                root.child(self.beside(&controller, parent, split, p, now, cx))
             })
             .child(main)
             .children(self.selection_pill(p, window, cx))

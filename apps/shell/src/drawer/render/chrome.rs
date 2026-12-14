@@ -234,6 +234,54 @@ impl AgentSurface {
             })
     }
 
+    pub(super) fn thread_back_button(
+        &self,
+        back: ThreadAction,
+        show_label: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let fill = style::hover_fill(p);
+        let review = matches!(back, ThreadAction::Open(_));
+        let (label, action) = match back {
+            ThreadAction::List => ("Threads", "threads"),
+            ThreadAction::Open(_) => ("Back", "review-back"),
+            _ => ("Back", "back"),
+        };
+        let click = back.clone();
+        div()
+            .id("agent-thread-list")
+            .tab_index(0)
+            .role(Role::Button)
+            .aria_label(if review { "Back to parent thread" } else { label })
+            .relative()
+            .flex_none()
+            .h(px(style::CONTROL))
+            .pl(px(2.))
+            .pr(px(8.))
+            .mr(px(4.))
+            .rounded(px(style::RADIUS_S))
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .cursor_pointer()
+            .text_size(px(style::UI))
+            .text_color(rgb(p.muted))
+            .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
+            .child(icon("chevron-left", p.muted, 16.))
+            .when(show_label, |b| b.child(label))
+            .child(tracked(&self.frame, action.into(), false))
+            .on_mouse_down(MouseButton::Left, |_, w, cx| {
+                w.prevent_default();
+                cx.stop_propagation();
+            })
+            .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
+            .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                cx.stop_propagation();
+                this.action(back.clone(), w, cx);
+            }))
+    }
+
     /// The bar over the drawer's main part: where the person is, and the
     /// controls of the surface itself.
     pub(super) fn header(
@@ -289,8 +337,7 @@ impl AgentSurface {
             });
         if titled {
             if !split && !beside {
-                let fill = style::hover_fill(p);
-                let review = back_to.is_some();
+                let back_to_parent = back_to.is_some();
                 let back = if let Some(parent) = back_to {
                     ThreadAction::Open(parent)
                 } else if view != View::Form {
@@ -300,55 +347,12 @@ impl AgentSurface {
                 } else {
                     ThreadAction::CancelMakeProject
                 };
-                let click = back.clone();
-                let label = if view == View::Form || review {
-                    "Back"
-                } else {
-                    "Threads"
-                };
-                let action = if review {
-                    "review-back"
-                } else if view == View::Form {
-                    "back"
-                } else {
-                    "threads"
-                };
-                bar = bar.child(
-                    div()
-                        .id("agent-thread-list")
-                        .tab_index(0)
-                        .role(Role::Button)
-                        .aria_label(if review { "Back to parent thread" } else { label })
-                        .relative()
-                        .flex_none()
-                        .h(px(style::CONTROL))
-                        .pl(px(2.))
-                        .pr(px(8.))
-                        .mr(px(4.))
-                        .rounded(px(style::RADIUS_S))
-                        .flex()
-                        .items_center()
-                        .gap(px(2.))
-                        .cursor_pointer()
-                        .text_size(px(style::UI))
-                        .text_color(rgb(p.muted))
-                        .hover(move |s| s.bg(rgb(fill)).text_color(rgb(p.text)))
-                        .child(icon("chevron-left", p.muted, 16.))
-                        .when(
-                            review || view == View::Form || window.viewport_size().width >= px(400.),
-                            |b| b.child(label),
-                        )
-                        .child(tracked(&self.frame, action.into(), false))
-                        .on_mouse_down(MouseButton::Left, |_, w, cx| {
-                            w.prevent_default();
-                            cx.stop_propagation();
-                        })
-                        .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
-                        .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
-                            cx.stop_propagation();
-                            this.action(back.clone(), w, cx);
-                        })),
-                );
+                bar = bar.child(self.thread_back_button(
+                    back,
+                    width >= 400. || view == View::Form || back_to_parent,
+                    p,
+                    cx,
+                ));
             }
             // Show the targeted thread when confirming deletion of a non-active thread.
             let asked = controller
@@ -368,17 +372,14 @@ impl AgentSurface {
                 .filter(|cwd| !cwd.is_empty())
                 .map(|cwd| display_folder_path(cwd, controller.project.browse_home.as_deref()))
                 .filter(|folder| folder != "~");
-            let origin = state
-                .visible_parent()
-                .filter(|_| !beside && view == View::Thread)
-                .map(|parent| {
-                    let name = state
-                        .threads()
-                        .iter()
-                        .find(|t| t.thread == parent.thread)
-                        .map_or_else(|| "Parent thread".into(), |t| rows::row_title_or_untitled(&t.title));
-                    format!("{name} · Turn {}", parent.turn)
-                });
+            let origin = state.visible_parent().filter(|_| view == View::Thread).map(|parent| {
+                let name = state
+                    .threads()
+                    .iter()
+                    .find(|t| t.thread == parent.thread)
+                    .map_or_else(|| "Parent thread".into(), |t| rows::row_title_or_untitled(&t.title));
+                format!("From {name} · Turn {}", parent.turn)
+            });
             bar = bar.child(
                 div()
                     .flex_1()
