@@ -8245,6 +8245,31 @@ fn waiting_review(thread: &str) -> AgentEvent {
 }
 
 #[test]
+fn review_harness_icons_are_loaded_once_when_shown_and_again_after_reconnect() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("child".into())));
+    let request = AgentEffect::SendLeverCommand(AgentCommand::FetchInstances);
+    assert!(ctrl.handle_event(waiting_review("child")).contains(&request));
+    assert!(
+        !ctrl
+            .handle_intent(AgentIntent::DraftChanged("Look".into()))
+            .contains(&request)
+    );
+    ctrl.handle_event(AgentEvent::Disconnected);
+    let AgentEvent::Resumed(record) = waiting_review("child") else {
+        unreachable!()
+    };
+    let effects = ctrl.handle_event(AgentEvent::Connected {
+        status: status(true, true),
+        resumed: Some(Box::new(record)),
+        preserved_thread: None,
+        resume_error: None,
+    });
+    assert!(effects.contains(&request));
+}
+
+#[test]
 fn reconnect_keeps_the_partial_review_answer_separate_from_the_thread_draft() {
     for draft in [Some("Next question for the reviewer"), None] {
         let mut ctrl = connected_controller();

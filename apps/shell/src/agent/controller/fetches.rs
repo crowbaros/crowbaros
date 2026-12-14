@@ -73,10 +73,7 @@ impl CatalogFetches {
         if !(state.configured() && state.connected() && !state.no_harness()) {
             return;
         }
-        if !self.asked_instances && state.instances().is_empty() {
-            self.asked_instances = true;
-            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchInstances));
-        }
+        self.ask_for_instances(state, effects);
         let active_enabled = state.active_instance_enabled();
         if active_enabled && !self.asked_offer && !state.offer_known() {
             self.asked_offer = true;
@@ -173,6 +170,27 @@ impl CatalogFetches {
         }
     }
 
+    fn ask_for_instances(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        if !self.asked_instances && state.instances().is_empty() {
+            self.asked_instances = true;
+            effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchInstances));
+        }
+    }
+
+    pub(super) fn review_icons(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        if state.configured()
+            && state.connected()
+            && !self.asked_instances
+            && state.instances().is_empty()
+            && (state.task_parent().is_some()
+                || !state.earlier_tasks().is_empty()
+                || state.threads().iter().any(|t| t.parent.is_some())
+                || state.turns().iter().any(|turn| !turn.tasks.is_empty()))
+        {
+            self.ask_for_instances(state, effects);
+        }
+    }
+
     pub(super) fn prefetch_offer(&mut self, state: &mut AgentState, effects: &mut Vec<AgentEffect>) {
         if state.configured()
             && !self.asked_offer
@@ -226,10 +244,7 @@ impl CatalogFetches {
                 _ => {}
             }
             if menu.kind == MenuKind::Models && state.connected() && !state.no_harness() {
-                if !self.asked_instances && state.instances().is_empty() {
-                    self.asked_instances = true;
-                    effects.push(AgentEffect::SendLeverCommand(AgentCommand::FetchInstances));
-                }
+                self.ask_for_instances(state, effects);
                 let active_enabled = state.active_instance_enabled();
                 let active = active_enabled
                     .then(|| state.active_instance().map(str::to_string))
