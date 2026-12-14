@@ -44,11 +44,11 @@ impl History {
             }),
             (Some(Operation::Clear), _) => Some("Clearing history…"),
             (_, Some(Operation::Read)) => Some(if self.items.is_empty() {
-                "Could not read history. Close and reopen to try again."
+                "Could not read history."
             } else {
-                "Could not refresh history. Close and reopen to try again."
+                "Could not refresh history."
             }),
-            (_, Some(Operation::Clear)) => Some("Clear was not confirmed. Try Clear again."),
+            (_, Some(Operation::Clear)) => Some("Clear was not confirmed."),
             _ => None,
         }
     }

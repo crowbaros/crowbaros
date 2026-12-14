@@ -1,31 +1,59 @@
 // SPDX-License-Identifier: MIT
 //! The launcher's keyboard-first companions: volatile history and characters.
 
+mod view;
+
 use crowbar_ui::{TextInput, TextInputStyle};
-use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
+use gpui::{layer_shell::Anchor, layer_shell::*, *};
 
 use crate::{
     compositor::Kind,
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
-    picker_history, symbols,
-    ui::{Close, Next, Open, Previous, icon, layer, palette_keycap},
+    picker_history::{History, Operation},
+    symbols,
+    ui::layer,
 };
+
+const MAX_ROWS: usize = 6;
+const ROW_HEIGHT: f32 = 40.;
+const ROW_GAP: f32 = 2.;
+
+#[derive(Clone, Copy)]
+enum Row {
+    Copy(usize),
+    Character(&'static symbols::Symbol),
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Selection {
+    Empty,
+    Chosen(usize),
+    Lost,
+}
+
+impl Selection {
+    fn index(self) -> Option<usize> {
+        match self {
+            Self::Chosen(index) => Some(index),
+            Self::Empty | Self::Lost => None,
+        }
+    }
+}
 
 pub(crate) struct Picker {
     model: Entity<Model>,
     kind: Kind,
     input: Entity<TextInput>,
-    clear_focus: FocusHandle,
+    action_focus: FocusHandle,
     query: String,
-    selected: usize,
-    history: picker_history::History,
+    rows: Vec<Row>,
+    selected: Selection,
+    first: usize,
+    page_size: usize,
+    wheel_delta: f32,
+    revision: u64,
+    history: History,
     _subscription: Subscription,
-}
-
-struct Row {
-    text: String,
-    label: String,
-    detail: String,
 }
 
 impl Popover for Picker {
@@ -33,6 +61,8 @@ impl Popover for Picker {
         if self.model.read(cx).popover::<Self>().is_some() {
             log::info!("SHELL picker open=false");
         }
+        self.rows.clear();
+        self.selected = Selection::Empty;
         self.history.items.clear();
         clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
         w.remove_window();
@@ -40,346 +70,223 @@ impl Popover for Picker {
 }
 
 impl Picker {
-    fn rows(&self) -> Vec<Row> {
-        match self.kind {
-            Kind::History => self
-                .history
-                .items
-                .iter()
-                .filter(|s| s.to_lowercase().contains(&self.query.to_lowercase()))
-                .map(|s| Row {
-                    text: s.clone(),
-                    label: s
-                        .split_whitespace()
-                        .collect::<Vec<_>>()
-                        .join(" ")
-                        .chars()
-                        .take(160)
-                        .collect(),
-                    detail: format!("{} characters", s.chars().count()),
-                })
-                .collect(),
-            Kind::Characters => symbols::search(&self.query)
-                .into_iter()
-                .map(|s| Row {
-                    text: s.glyph.into(),
-                    label: s.name.into(),
-                    detail: s.category.into(),
-                })
-                .collect(),
+    fn filter(&mut self) {
+        self.rows = match self.kind {
+            Kind::History => {
+                let query = self.query.to_lowercase();
+                self.history
+                    .items
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, s)| query.is_empty() || s.to_lowercase().contains(&query))
+                    .map(|(i, _)| Row::Copy(i))
+                    .collect()
+            }
+            Kind::Characters => symbols::search(&self.query).into_iter().map(Row::Character).collect(),
+        };
+        self.selected = if self.rows.is_empty() {
+            Selection::Empty
+        } else {
+            Selection::Chosen(0)
+        };
+        self.first = 0;
+        self.wheel_delta = 0.;
+        self.revision += 1;
+    }
+
+    fn text(&self, row: Row) -> &str {
+        match row {
+            Row::Copy(i) => &self.history.items[i],
+            Row::Character(symbol) => symbol.glyph,
         }
+    }
+
+    fn reveal(&mut self) {
+        let Some(index) = self.selected.index() else {
+            self.first = self.first.min(self.rows.len().saturating_sub(self.page_size));
+            return;
+        };
+        self.first = self
+            .first
+            .clamp(index.saturating_sub(self.page_size - 1), index)
+            .min(self.rows.len().saturating_sub(self.page_size));
     }
 
     fn step(&mut self, delta: i32, w: &mut Window, cx: &mut Context<Self>) {
-        if self.input.read(cx).is_composing() {
+        let count = self.rows.len();
+        if self.input.read(cx).is_composing() || !self.history.can_copy() || count == 0 {
             return;
         }
         w.focus(&self.input.focus_handle(cx), cx);
-        let len = self.rows().len();
-        if len > 0 {
-            self.selected = (self.selected as i32 + delta).rem_euclid(len as i32) as usize;
-        }
+        self.wheel_delta = 0.;
+        self.selected = Selection::Chosen(match self.selected.index() {
+            Some(i) => (i as i32 + delta).rem_euclid(count as i32) as usize,
+            None if delta < 0 => (self.first + self.page_size).min(count) - 1,
+            None => self.first,
+        });
+        self.reveal();
         cx.notify();
     }
 
-    fn copy(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if self.input.read(cx).is_composing() {
+    fn page(&mut self, forward: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.rows.is_empty() || !self.history.can_copy() || self.input.read(cx).is_composing() {
             return;
         }
-        if self.clear_focus.is_focused(w) {
-            self.load(true, w, cx);
+        let shift = |i: usize| {
+            if forward {
+                (i + self.page_size).min(self.rows.len() - 1)
+            } else {
+                i.saturating_sub(self.page_size)
+            }
+        };
+        self.selected = Selection::Chosen(shift(self.selected.index().unwrap_or(self.first)));
+        self.first = shift(self.first);
+        self.reveal();
+        self.wheel_delta = 0.;
+        w.focus(&self.input.focus_handle(cx), cx);
+        cx.notify();
+    }
+
+    fn scroll(&mut self, event: &ScrollEvent, w: &mut Window, cx: &mut Context<Self>) {
+        if event.modifiers.modified() || !self.history.can_copy() || self.input.read(cx).is_composing() {
+            self.wheel_delta = 0.;
             return;
         }
-        if !self.history.can_copy() {
+        let stride = px(ROW_HEIGHT + ROW_GAP);
+        let delta = -event.delta.pixel_delta(stride).y / stride;
+        let last = self.rows.len().saturating_sub(self.page_size);
+        let position = (self.first as f32 + self.wheel_delta + delta).clamp(0., last as f32);
+        let first = position.round() as usize;
+        self.wheel_delta = position - first as f32;
+        if first != self.first {
+            if let Selection::Chosen(index) = self.selected {
+                self.selected = Selection::Chosen(first + (index - self.first));
+            }
+            self.first = first;
+            w.focus(&self.input.focus_handle(cx), cx);
+            cx.notify();
+        }
+    }
+
+    fn copy(&mut self, index: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if self.input.read(cx).is_composing() || !self.history.can_copy() || self.model.read(cx).snapshot.locked {
             return;
         }
-        if let Some(row) = self.rows().get(self.selected) {
-            cx.write_to_clipboard(ClipboardItem::new_string(row.text.clone()));
+        if let Some(&row) = self.rows.get(index) {
+            cx.write_to_clipboard(ClipboardItem::new_string(self.text(row).to_owned()));
             self.close(w, cx);
         }
     }
 
-    pub(crate) fn load(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
-        if self.kind != Kind::History {
+    fn action(&self) -> Option<Operation> {
+        if self.history.failed.is_some() {
+            Some(Operation::Read)
+        } else if !self.history.items.is_empty() {
+            Some(Operation::Clear)
+        } else {
+            None
+        }
+    }
+
+    fn activate(&mut self, op: Operation, w: &mut Window, cx: &mut Context<Self>) {
+        if self.action() == Some(op) && self.history.pending.is_none() && !self.input.read(cx).is_composing() {
+            self.load(op == Operation::Clear, w, cx);
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        if self.input.read(cx).is_composing() {
+            if matches!(key.key.as_str(), "enter" | "tab") {
+                cx.stop_propagation();
+            }
             return;
         }
-        let operation = if clear {
-            picker_history::Operation::Clear
-        } else {
-            picker_history::Operation::Read
-        };
+        let mods = key.modifiers;
+        if mods.alt || mods.platform || mods.function || mods.control || (mods.shift && key.key != "tab") {
+            return;
+        }
+        let action_focused = self.action_focus.is_focused(w);
+        match key.key.as_str() {
+            "tab" if !event.is_held => {
+                if self.action().is_some() && self.history.pending.is_none() && !action_focused {
+                    w.focus(&self.action_focus, cx);
+                } else {
+                    w.focus(&self.input.focus_handle(cx), cx);
+                }
+                cx.notify();
+            }
+            "pagedown" => self.page(true, w, cx),
+            "pageup" => self.page(false, w, cx),
+            "enter" | "space" if action_focused && !event.is_held => {
+                if let Some(op) = self.action() {
+                    self.activate(op, w, cx);
+                }
+            }
+            "enter" if !event.is_held => {
+                if let Some(index) = self.selected.index() {
+                    self.copy(index, w, cx);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+
+    fn finish(&mut self, result: Result<Vec<String>, ()>, w: &mut Window, cx: &mut Context<Self>) {
+        let preserve = self.history.pending == Some(Operation::Read) && self.selected != Selection::Empty;
+        let prior = self.selected.index().map(|i| self.text(self.rows[i]).to_owned());
+        let slot = self.selected.index().filter(|_| self.first > 0).map(|i| i - self.first);
+        let reload = self.history.finish(result);
+        log::info!(
+            "SHELL picker history loaded={} error={}",
+            self.history.items.len(),
+            self.history.failed.is_some()
+        );
+        if self.history.failed.is_none() {
+            self.filter();
+            if preserve {
+                self.selected = prior
+                    .and_then(|text| self.rows.iter().position(|&row| self.text(row) == text))
+                    .map_or(Selection::Lost, Selection::Chosen);
+                if let (Some(slot), Selection::Chosen(i)) = (slot, self.selected) {
+                    self.first = i.saturating_sub(slot);
+                }
+                self.reveal();
+            }
+        }
+        if self.action_focus.is_focused(w) && self.action() != Some(Operation::Clear) {
+            w.focus(&self.input.focus_handle(cx), cx);
+        }
+        if reload {
+            self.load(false, w, cx);
+        }
+        cx.notify();
+    }
+
+    pub(crate) fn load(&mut self, clear: bool, w: &mut Window, cx: &mut Context<Self>) {
+        if self.kind != Kind::History || self.model.read(cx).snapshot.locked {
+            return;
+        }
+        let operation = if clear { Operation::Clear } else { Operation::Read };
+        let retry = self.history.failed.is_some();
         if !self.history.begin(operation) {
             return;
         }
+        if (clear || retry) && self.action_focus.is_focused(w) {
+            w.focus(&self.input.focus_handle(cx), cx);
+        }
+        self.revision += 1;
         let compositor = self.model.read(cx).compositor.clone();
         let task = cx
             .background_executor()
             .spawn(async move { compositor.clipboard_history(clear) });
         cx.spawn_in(w, async move |this, cx| {
             let result = task.await;
-            let _ = this.update_in(cx, |this, w, cx| {
-                let reload = this.history.finish(result.map_err(|_| ()));
-                log::info!(
-                    "SHELL picker history loaded={} error={}",
-                    this.history.items.len(),
-                    this.history.failed.is_some()
-                );
-                this.selected = this.selected.min(this.rows().len().saturating_sub(1));
-                if reload {
-                    this.load(false, w, cx);
-                }
-                cx.notify();
-            });
+            let _ = this.update_in(cx, |this, w, cx| this.finish(result.map_err(|_| ()), w, cx));
         })
         .detach();
         cx.notify();
-    }
-}
-
-impl Render for Picker {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.model.read(cx).palette();
-        self.input.update(cx, |input, _| input.set_palette(p.to_ui_palette()));
-        let history = self.kind == Kind::History;
-        let loading = self.history.pending.is_some();
-        let status = self.history.status();
-        let clearing = self.clear_focus.is_focused(window);
-        let rows = self.rows();
-        let total = rows.len();
-        let reserved = if history { 272. } else { 232. } + if status.is_some() { 44. } else { 0. };
-        let page_size = ((f32::from(window.viewport_size().height) - reserved) / 44.)
-            .floor()
-            .clamp(1., 6.) as usize;
-        let page = self.selected / page_size * page_size;
-        div()
-            .id("picker-backdrop")
-            .size_full()
-            .flex()
-            .items_start()
-            .justify_center()
-            .pt(px(56.))
-            .bg(rgba(0x080d1280))
-            .font_family("Manrope")
-            .text_size(px(13.))
-            .text_color(rgb(p.text))
-            .key_context("ClipboardPicker")
-            .on_action(cx.listener(|this, _: &Next, w, cx| this.step(1, w, cx)))
-            .on_action(cx.listener(|this, _: &Previous, w, cx| this.step(-1, w, cx)))
-            .on_action(cx.listener(|this, _: &Open, w, cx| this.copy(w, cx)))
-            .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
-            .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
-                if event.keystroke.key == "space" && this.clear_focus.is_focused(w) {
-                    this.load(true, w, cx);
-                    cx.stop_propagation();
-                }
-                if event.keystroke.key == "tab" {
-                    if this.kind == Kind::History && !this.clear_focus.is_focused(w) {
-                        w.focus(&this.clear_focus, cx);
-                    } else {
-                        w.focus(&this.input.focus_handle(cx), cx);
-                    }
-                    cx.stop_propagation();
-                }
-            }))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .child(
-                div()
-                    .id("picker-panel")
-                    .w(px(520.))
-                    .mx(px(24.))
-                    .flex()
-                    .flex_col()
-                    .rounded(px(12.))
-                    .bg(rgb(p.canvas))
-                    .border_1()
-                    .border_color(rgb(p.line))
-                    .overflow_hidden()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(
-                        div()
-                            .px(px(16.))
-                            .pt(px(16.))
-                            .pb(px(12.))
-                            .flex()
-                            .justify_between()
-                            .items_center()
-                            .child(
-                                div()
-                                    .text_size(px(18.))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .child(if history {
-                                        "Clipboard history"
-                                    } else {
-                                        "Characters & emoji"
-                                    }),
-                            )
-                            .child(palette_keycap(if history { "Super+V" } else { "Super+." }, p)),
-                    )
-                    .child(
-                        div()
-                            .h(px(46.))
-                            .px(px(16.))
-                            .flex()
-                            .items_center()
-                            .gap(px(10.))
-                            .border_b_1()
-                            .border_color(rgb(p.line))
-                            .child(icon("search", p.muted, 18.))
-                            .child(div().flex_1().min_w_0().child(self.input.clone())),
-                    )
-                    .when_some(status, |d, status| {
-                        d.child(
-                            div()
-                                .px(px(16.))
-                                .py(px(10.))
-                                .border_b_1()
-                                .border_color(rgb(p.line))
-                                .text_size(px(12.))
-                                .child(status),
-                        )
-                    })
-                    .child(
-                        div()
-                            .min_h(px(page_size as f32 * 44. + 16.))
-                            .px(px(8.))
-                            .py(px(8.))
-                            .flex()
-                            .flex_col()
-                            .when(total == 0 && status.is_none(), |d| {
-                                d.child(
-                                    div()
-                                        .h(px(page_size as f32 * 44.))
-                                        .flex()
-                                        .flex_col()
-                                        .justify_center()
-                                        .items_center()
-                                        .gap(px(8.))
-                                        .child(if !self.query.is_empty() {
-                                            "No matches"
-                                        } else {
-                                            "Nothing copied yet"
-                                        })
-                                        .child(div().text_color(rgb(p.muted)).child(if !self.query.is_empty() {
-                                            "Try another name or keyword."
-                                        } else {
-                                            "Copy text in an app to keep it here."
-                                        })),
-                                )
-                            })
-                            .children(rows.into_iter().enumerate().skip(page).take(page_size).map(|(i, row)| {
-                                let selected = i == self.selected;
-                                div()
-                                    .id(("picker-row", i))
-                                    .h(px(44.))
-                                    .px(px(10.))
-                                    .flex()
-                                    .gap(px(12.))
-                                    .items_center()
-                                    .rounded(px(6.))
-                                    .bg(rgb(if selected { p.surface } else { p.canvas }))
-                                    .border_1()
-                                    .border_color(rgb(if selected { p.focus } else { p.canvas }))
-                                    .hover(move |s| s.bg(rgb(p.surface)))
-                                    .cursor_pointer()
-                                    .when(!history, |d| {
-                                        d.child(
-                                            div()
-                                                .w(px(34.))
-                                                .text_size(px(24.))
-                                                .when(row.detail == "Emoji", |d| d.font_family("Noto Color Emoji"))
-                                                .child(row.text.clone()),
-                                        )
-                                    })
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .overflow_hidden()
-                                            .text_ellipsis()
-                                            .child(row.label),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_shrink_0()
-                                            .text_size(px(11.))
-                                            .text_color(rgb(p.muted))
-                                            .child(row.detail),
-                                    )
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        this.selected = i;
-                                        w.focus(&this.input.focus_handle(cx), cx);
-                                        this.copy(w, cx);
-                                    }))
-                            })),
-                    )
-                    .child(
-                        div()
-                            .px(px(16.))
-                            .py(px(12.))
-                            .border_t_1()
-                            .border_color(rgb(p.line))
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(12.))
-                            .child(div().text_size(px(11.)).text_color(rgb(p.muted)).child(if total == 0 {
-                                "0 results".into()
-                            } else {
-                                format!("{} of {total}", self.selected + 1)
-                            }))
-                            .child(
-                                div()
-                                    .flex()
-                                    .items_center()
-                                    .gap(px(6.))
-                                    .text_size(px(11.))
-                                    .text_color(rgb(p.muted))
-                                    .child(palette_keycap("↑ ↓", p))
-                                    .child("choose")
-                                    .when(!history || self.history.can_copy() || clearing, |d| {
-                                        d.child(palette_keycap("Enter", p)).child(if clearing {
-                                            "clear"
-                                        } else {
-                                            "copy"
-                                        })
-                                    })
-                                    .child(palette_keycap("Esc", p))
-                                    .child("close"),
-                            ),
-                    )
-                    .when(history, |d| {
-                        d.child(
-                            div()
-                                .px(px(16.))
-                                .pb(px(12.))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    div()
-                                        .text_size(px(11.))
-                                        .text_color(rgb(p.muted))
-                                        .child("Kept in memory · clears on lock"),
-                                )
-                                .child(
-                                    div()
-                                        .id("clear-history")
-                                        .opacity(if loading { 0.45 } else { 1. })
-                                        .track_focus(&self.clear_focus)
-                                        .px(px(10.))
-                                        .py(px(5.))
-                                        .rounded(px(6.))
-                                        .border_1()
-                                        .border_color(rgb(p.line))
-                                        .cursor_pointer()
-                                        .focus(move |s| s.border_color(rgb(p.focus)))
-                                        .hover(move |s| s.bg(rgb(p.surface)))
-                                        .child("Clear")
-                                        .on_click(cx.listener(|this, _, w, cx| this.load(true, w, cx))),
-                                ),
-                        )
-                    }),
-            )
     }
 }
 
@@ -432,7 +339,7 @@ pub(crate) fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
                     let query = input.read(cx).text().to_string();
                     if this.query != query {
                         this.query = query;
-                        this.selected = 0;
+                        this.filter();
                         cx.notify();
                     }
                 });
@@ -440,12 +347,18 @@ pub(crate) fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
                     model: view_model,
                     kind,
                     input,
-                    clear_focus: cx.focus_handle(),
+                    action_focus: cx.focus_handle(),
                     query: String::new(),
-                    selected: 0,
+                    selected: Selection::Empty,
+                    rows: Vec::new(),
+                    first: 0,
+                    wheel_delta: 0.,
+                    revision: 0,
+                    page_size: MAX_ROWS,
                     history: Default::default(),
                     _subscription: subscription,
                 };
+                picker.filter();
                 picker.load(false, w, cx);
                 picker
             })
@@ -461,3 +374,6 @@ pub(crate) fn toggle(model: Entity<Model>, kind: Kind, cx: &mut App) {
         Err(error) => log::error!("Opening picker: {error}"),
     }
 }
+
+#[cfg(test)]
+mod tests;

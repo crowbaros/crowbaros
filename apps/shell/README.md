@@ -1186,32 +1186,46 @@ discards the editor, preview and remembered region.
 
 ## Clipboard history and characters
 
-On Fulcrum, **Super+V** toggles clipboard history and **Super+.** toggles the
-character and emoji picker. Both start with the search field focused. Type
-to filter, use Up/Down to choose, and Enter to copy and return to the earlier
-app. Escape or the same chord closes the overlay. Copying does not paste
-into the app. Tab reaches **Clear** in history; Enter or Space activates it.
+On Fulcrum, **Super+V** opens clipboard history and **Super+.** opens
+characters and emoji. Type to filter. **×** resets just the search.
+Up and Down choose a result, the wheel scrolls the list, and Page Up and
+Page Down move by the number of rows that fit. Click a row or press Enter
+to copy the full text and return to the earlier app. Paste there when ready.
+Escape, the same shortcut or a click outside closes the picker.
 
-History is memory-only: at most 50 text items, 8 KiB per item, and 64 KiB
-total. Consecutive duplicates count once. Oversized, empty, and non-UTF-8
-copies are skipped, as are images, file lists, primary selection, and drags.
-**Clear**, lock, and the end of the shell session discard history and any
-unfinished capture. The current Wayland selection is separate; clearing
-history does not clear an app's clipboard. Neither overlay opens while locked.
+When a new copy arrives, the selection follows the chosen text. If that
+text leaves history, choose again. During a refresh or after a failed read,
+the rows stay visible and unavailable. **Retry** reads history again,
+including after an unconfirmed clear.
 
-The character catalogue includes common emoji, typography, arrows, math,
-and currencies. Search matches names, categories, keywords, and the glyph
-itself. Base supplies Noto Color Emoji for emoji coverage. The picker uses
-`crowbar_ui::TextInput`, including its IME path; Enter during composition does not
-copy a result. It follows the active desktop palette.
+Tab moves between the search and **Clear history** or **Retry**.
+Enter or Space activates the focused button. **Clear history** removes
+all entries, including those outside the search results.
+
+History lives in memory and holds at most 50 text items, 8 KiB per item
+and 64 KiB total. Consecutive duplicates count once. Oversized, empty
+and non-UTF-8 copies are skipped, as are images, file lists, primary
+selection and drags. Clearing history, locking and ending the shell session
+discard history and any unfinished capture. Clearing history leaves the
+current Wayland clipboard alone. Neither picker opens while locked.
+
+![Clipboard history with a selected copy](docs/assets/clipboard-history.webp)
+
+The character catalogue includes common emoji, typography, arrows, math
+and currencies. Search matches names, categories, keywords and the glyph
+itself. Base supplies Noto Color Emoji. Both pickers follow the desktop
+palette and use `crowbar_ui::TextInput`. Enter during input method
+composition leaves the picker open.
+
+![Searching for emoji](docs/assets/characters.webp)
 
 Fulcrum captures text without blocking the shell's UI or moving focus.
 Its shell-only channel never exposes history to the Agent. Contents do not
 enter snapshots, logs, or preferences. The shell holds display text only
 while the overlay is open.
 
-`cargo test --locked` checks symbol search; Fulcrum's tests check the bounds,
-clearing, stalled sources, lock and channel authority. The full
-`lab/void/desktop_check.py` exercises real Wayland copies, history restore,
+`cargo test --locked` checks symbol search, selection, focus and recovery.
+Fulcrum's tests check bounds, clearing, stalled sources, lock and channel
+authority. The full `lab/void/desktop_check.py` exercises Wayland copies, history restore,
 character search, focus, toggles, Clear, and lock in Dark and Light, saving
 `clipboard-*` and `characters-*` captures alongside its log and results.
