@@ -525,3 +525,107 @@ fn setup_keeps_the_last_field_and_its_actions_visible_as_edits_arrive(cx: &mut T
         window.update(|w, _| w.remove_window());
     }
 }
+
+#[gpui::test]
+fn a_new_harness_keeps_its_own_model_and_permission_defaults(cx: &mut TestAppContext) {
+    let (view, window) = open("threads", cx);
+    let harness = "Default harness for new threads";
+    let model = "Default Model for new threads";
+    let tree = assert_window_tree(window);
+    assert_eq!(
+        tree.find(Role::ComboBox, model).unwrap().value.as_deref(),
+        Some("Claude Sonnet 4 · Starred")
+    );
+    click(window, Role::ComboBox, harness);
+    click(window, Role::ListBoxOption, "Work");
+    view.read_with(window, |v, _| {
+        let start = &v.state.snapshot().new_thread;
+        assert_eq!(start.instance.as_deref(), Some("opencode-work"));
+        assert!(start.model.is_none() && start.effort.is_none());
+        assert_eq!(start.mode.as_deref(), Some("ask-first"));
+    });
+    let tree = assert_window_tree(window);
+    assert_eq!(
+        tree.find(Role::ComboBox, model).unwrap().value.as_deref(),
+        Some("Last picked")
+    );
+    assert!(
+        tree.find(Role::ComboBox, "Default effort for new threads")
+            .unwrap()
+            .disabled
+    );
+    click(window, Role::ComboBox, model);
+    click(window, Role::ListBoxOption, "GPT-5");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.snapshot().new_thread.model.as_deref(), Some("openai/gpt-5"));
+    });
+    click(window, Role::ComboBox, "Default mode for new threads");
+    click(window, Role::ListBoxOption, "Full access");
+    click(window, Role::ComboBox, harness);
+    click(window, Role::ListBoxOption, "Last picked");
+    view.read_with(window, |v, _| {
+        let start = &v.state.snapshot().new_thread;
+        assert!(start.instance.is_none() && start.model.is_none() && start.effort.is_none());
+        assert_eq!(start.mode.as_deref(), Some("full-access"));
+    });
+}
+
+#[gpui::test]
+fn thread_choices_identify_equal_names_and_offline_defaults(cx: &mut TestAppContext) {
+    let (view, window) = open("threads", cx);
+    let harness = "Default harness for new threads";
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            snapshot.instances[0].config.name = "Work".into();
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    click(window, Role::ComboBox, harness);
+    let tree = assert_window_tree(window);
+    for option in ["Work · opencode", "Work · opencode-work"] {
+        assert!(tree.find(Role::ListBoxOption, option).is_some(), "{option}");
+    }
+    click(window, Role::ListBoxOption, "Work · opencode-work");
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let mut snapshot = v.state.snapshot().clone();
+            let instance = &mut snapshot.instances[2];
+            instance.config.enabled = false;
+            instance.state = crowbar_protocol::lever::InstanceState::Off;
+            v.state.apply_snapshot(snapshot);
+            cx.notify();
+        });
+    });
+    let tree = assert_window_tree(window);
+    assert_eq!(
+        tree.find(Role::ComboBox, harness).unwrap().value.as_deref(),
+        Some("Work · opencode-work · Off")
+    );
+}
+
+#[gpui::test]
+fn a_model_picker_distinguishes_providers_and_skips_hidden_models(cx: &mut TestAppContext) {
+    let (view, window) = open("threads", cx);
+    window.update(|_, cx| {
+        view.update(cx, |v, cx| {
+            let offer = v.state.offers.get_mut("opencode").unwrap();
+            for model in &mut offer.models {
+                model.name = "Example".into();
+            }
+            cx.notify();
+        });
+    });
+    click(window, Role::ComboBox, "Default Model for new threads");
+    let tree = assert_window_tree(window);
+    assert!(
+        tree.find(Role::ListBoxOption, "Example · anthropic/claude-sonnet-4 · Starred")
+            .is_some()
+    );
+    assert!(tree.find(Role::ListBoxOption, "Example · openai/gpt-4o-mini").is_none());
+    click(window, Role::ListBoxOption, "Example · openai/gpt-5");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.snapshot().new_thread.model.as_deref(), Some("openai/gpt-5"));
+    });
+}

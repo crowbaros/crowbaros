@@ -589,7 +589,7 @@ pub(crate) fn state_for_scene(scene: &str) -> Result<LeverSettingsState, String>
         }
         "stopped" => {
             let mut s = LeverSettingsState::new(PageId::Harnesses);
-            s.apply_disconnected("Lever is not running. Changes are disabled until Lever starts.".into());
+            s.apply_disconnected(crate::backend::RECONNECT_HINT.into());
             Ok(s)
         }
         "install-confirm" | "installing" | "install-failed" | "installed" => {

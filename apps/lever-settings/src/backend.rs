@@ -23,6 +23,7 @@ use std::time::{Duration, Instant};
 
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(15);
 const WATCH_POLL_TIMEOUT: Duration = Duration::from_millis(400);
+pub(crate) const RECONNECT_HINT: &str = "Start Lever to make changes. Settings reconnects automatically.";
 const RECONNECT_DELAY: Duration = Duration::from_secs(1);
 const LAUNCHER_READ_TIMEOUT: Duration = Duration::from_secs(launcher::LAUNCH_TIMEOUT.as_secs() + 1);
 const LAUNCHER_WRITE_TIMEOUT: Duration = Duration::from_secs(2);
@@ -186,9 +187,7 @@ impl LiveLeverBackend {
                         if !sent_initial_disconnect {
                             sent_initial_disconnect = true;
                             if tx
-                                .send_blocking(LiveEvent::Disconnected(
-                                    "Lever is not running. Changes are disabled until Lever starts.".into(),
-                                ))
+                                .send_blocking(LiveEvent::Disconnected(RECONNECT_HINT.into()))
                                 .is_err()
                             {
                                 break;
@@ -295,9 +294,7 @@ impl LiveLeverBackend {
 
                     sent_initial_disconnect = true;
                     if tx
-                        .send_blocking(LiveEvent::Disconnected(
-                            "Lever stopped. Changes are disabled until Lever starts again.".into(),
-                        ))
+                        .send_blocking(LiveEvent::Disconnected(RECONNECT_HINT.into()))
                         .is_err()
                     {
                         break;

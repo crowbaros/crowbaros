@@ -5,17 +5,95 @@
 
 use crate::state::{LeverSettingsState, PendingConfirm, STARTING_MODES};
 use crate::view::widgets::{
-    WidgetCtx, dropdown_box, dropdown_wrap, ghost_icon_action, page, page_title, select_option, select_trigger,
+    Choice, WidgetCtx, dropdown_box, dropdown_wrap, ghost_icon_action, page, page_title, select_option, select_trigger,
     settings_group, settings_row, subtle_button, switch,
 };
 use crate::view::{Dropdown, LeverSettingsView};
-use crowbar_protocol::lever::{DelegationWhen, InstanceState};
+use crowbar_protocol::lever::{DelegationWhen, HarnessInstanceStatus, InstanceState};
 use crowbar_ui::{TEXT_SECTION, TEXT_SUPPORTING, UiPalette};
 use gpui::{Context, FontWeight, IntoElement, Window, div, prelude::*, px, rgb};
 
 const TITLES_OWN_HARNESS: &str = "The thread's own harness";
 const TITLES_SUPPORTING: &str =
     "Use these choices when a harness skips the first title or you choose Regenerate title.";
+
+fn harness_choice(state: &LeverSettingsState, instance: &HarnessInstanceStatus) -> String {
+    let config = &instance.config;
+    let mut name = config.name.clone();
+    if state
+        .snapshot()
+        .instances
+        .iter()
+        .any(|other| other.config.name == config.name && other.config.id != config.id)
+    {
+        name.push_str(&format!(" · {}", config.id));
+    }
+    if !config.enabled || instance.state == InstanceState::Off {
+        name.push_str(" · Off");
+    }
+    name
+}
+
+fn model_choices(state: &LeverSettingsState, instance: Option<&str>) -> Vec<(String, Choice)> {
+    let Some(id) = instance else { return Vec::new() };
+    let mut models = state.resolved_models_for(id);
+    models.retain(|model| !model.hidden);
+    let mut counts = std::collections::BTreeMap::new();
+    for model in &models {
+        *counts.entry(model.name.as_str()).or_insert(0) += 1;
+    }
+    models
+        .iter()
+        .map(|model| {
+            let label = if counts[model.name.as_str()] > 1 {
+                format!("{} · {}", model.name, model.id)
+            } else {
+                model.name.clone()
+            };
+            (
+                model.id.clone(),
+                Choice {
+                    label: label.into(),
+                    starred: model.starred,
+                },
+            )
+        })
+        .collect()
+}
+
+fn model_choice(models: &[(String, Choice)], selection: Option<&str>, fallback: &'static str) -> Choice {
+    let Some(id) = selection else { return fallback.into() };
+    models
+        .iter()
+        .find(|(key, _)| key == id)
+        .map_or_else(|| id.to_owned().into(), |(_, choice)| choice.clone())
+}
+
+fn last_pick_note(state: &LeverSettingsState) -> Option<String> {
+    let snapshot = state.snapshot();
+    let pinned = snapshot.new_thread.instance.as_deref();
+    if let Some(id) = pinned
+        && (snapshot.new_thread.model.is_some()
+            || state
+                .instance(id)
+                .is_none_or(|i| !i.config.enabled || i.state == InstanceState::Off))
+    {
+        return None;
+    }
+    let last = &snapshot.last_pick;
+    if pinned.is_some() && pinned != last.instance.as_deref() {
+        return Some("Your last Model choice applies only when it matches this harness.".into());
+    }
+    let instance = state.instance(last.instance.as_deref()?)?;
+    if !instance.config.enabled || instance.state == InstanceState::Off {
+        return Some("The last harness you picked is off. Choose another or switch it on in Harnesses.".into());
+    }
+    let name = harness_choice(state, instance);
+    Some(match last.model.as_deref() {
+        Some(model) => format!("Last picked uses {name} · {model}."),
+        None => format!("Last picked uses {name}."),
+    })
+}
 
 fn manage_limits(
     view: &LeverSettingsView,
@@ -292,35 +370,22 @@ pub(crate) fn render_threads(
     let chosen_effort = snapshot.new_thread.effort.clone();
     let chosen_mode = snapshot.new_thread.mode.clone();
 
-    let harness_label = chosen_instance
-        .as_deref()
-        .and_then(|id| state.instance(id).map(|i| i.config.name.clone()))
-        .or_else(|| chosen_instance.clone())
-        .unwrap_or_else(|| "Last picked".into());
+    let pinned = chosen_instance.as_deref().and_then(|id| state.instance(id));
+    let harness_label = match (pinned, &chosen_instance) {
+        (Some(instance), _) => harness_choice(state, instance),
+        (None, Some(id)) => format!("{id} · Unavailable"),
+        (None, None) => "Last picked".into(),
+    };
+    let harness_hint = match pinned {
+        Some(i) if !i.config.enabled || i.state == InstanceState::Off => {
+            "Choose another harness or switch this one on in Harnesses."
+        }
+        None if chosen_instance.is_some() => "Choose a different harness. This one is unavailable.",
+        _ => "Starts each new thread.",
+    };
 
-    let models: Vec<_> = chosen_instance.as_deref().map_or_default(|id| {
-        state
-            .resolved_models_for(id)
-            .into_iter()
-            .filter(|m| !m.hidden)
-            .collect()
-    });
-
-    let model_label = chosen_model.as_deref().map_or_else(
-        || "Last picked".into(),
-        |id| {
-            models.iter().find(|m| m.id == id).map_or_else(
-                || id.to_string(),
-                |m| {
-                    if m.starred {
-                        format!("★ {}", m.name)
-                    } else {
-                        m.name.clone()
-                    }
-                },
-            )
-        },
-    );
+    let models = model_choices(state, chosen_instance.as_deref());
+    let model_label = model_choice(&models, chosen_model.as_deref(), "Last picked");
 
     let efforts = chosen_instance
         .as_ref()
@@ -338,24 +403,8 @@ pub(crate) fn render_threads(
         },
     );
 
-    let last_pick_inst_name = snapshot
-        .last_pick
-        .instance
-        .as_deref()
-        .map(|id| state.instance(id).map_or(id, |i| i.config.name.as_str()));
-    let last_pick_note = match (last_pick_inst_name, snapshot.last_pick.model.as_deref()) {
-        (Some(inst), Some(model)) => {
-            format!("Last picked uses {inst} · {model}.")
-        }
-        (Some(inst), None) => format!("Last picked uses {inst}."),
-        _ => "Last picked follows your most recent choice.".into(),
-    };
-
     let open = view.open_dropdown;
-    let kind = chosen_instance
-        .as_deref()
-        .and_then(|id| state.instance(id))
-        .map(|i| i.config.kind);
+    let kind = pinned.map(|i| i.config.kind);
     let configured_access = kind.is_some_and(crowbar_protocol::lever::HarnessKind::configured_access);
     let permits_mode = |mode: &str| kind.is_none_or(|k| k.permits_mode(mode));
     let effective_mode = chosen_mode
@@ -368,7 +417,7 @@ pub(crate) fn render_threads(
     let harness_focused = harness_focus.is_focused(window);
     let mut group = settings_group(palette).child(settings_row(
         "Harness",
-        Some("Starts each new thread."),
+        Some(harness_hint),
         select_trigger(
             Dropdown::ThreadsHarness.trigger(),
             "Default harness for new threads",
@@ -407,7 +456,7 @@ pub(crate) fn render_threads(
             let id_click = id.clone();
             opts = opts.child(select_option(
                 opt_id,
-                inst.config.name.clone(),
+                harness_choice(state, inst),
                 active,
                 WidgetCtx::new(&opt_focus, opt_focused, palette),
                 view.action_cb(cx, move |this, window, cx| {
@@ -464,14 +513,8 @@ pub(crate) fn render_threads(
                 cx.notify();
             }),
         ));
-        for m in &models {
-            let id = m.id.clone();
+        for (id, label) in models {
             let active = chosen_model.as_deref() == Some(id.as_str());
-            let label = if m.starred {
-                format!("★ {}", m.name)
-            } else {
-                m.name.clone()
-            };
             let opt_id = format!("threads-model-opt-{id}");
             let opt_focus = view.focus_for(&opt_id, cx);
             let opt_focused = opt_focus.is_focused(window);
@@ -505,7 +548,7 @@ pub(crate) fn render_threads(
         Some(if chosen_model.is_none() {
             "Pick a Model above to pin an effort level."
         } else if efforts.is_empty() {
-            "This Model has one effort level."
+            "No effort choices available."
         } else {
             "How hard the Model thinks."
         }),
@@ -574,7 +617,11 @@ pub(crate) fn render_threads(
         }
     } else {
         options.extend(STARTING_MODES.iter().copied().filter(|(id, _)| permits_mode(id)));
-        "How much the Agent asks before it acts.".to_string()
+        if kind.is_none() && enabled_instances.iter().any(|i| i.config.kind.configured_access()) {
+            "Applies where supported. Codex follows its own settings, which can include Full access.".into()
+        } else {
+            "How much the Agent asks before it acts.".to_string()
+        }
     };
     let mode_label = options
         .iter()
@@ -629,7 +676,7 @@ pub(crate) fn render_threads(
     let title_instance_id = titles.instance.clone();
     let title_model = titles.model.clone();
 
-    let title_harness_label = title_instance.map_or_else(|| TITLES_OWN_HARNESS.into(), |i| i.config.name.clone());
+    let title_harness_label = title_instance.map_or_else(|| TITLES_OWN_HARNESS.into(), |i| harness_choice(state, i));
 
     let title_default_model_label = if title_instance.is_some_and(|i| i.config.kind.has_small_title_model()) {
         "Its small Model"
@@ -637,29 +684,8 @@ pub(crate) fn render_threads(
         "Its default Model"
     };
 
-    let title_models: Vec<_> = title_instance_id.as_deref().map_or_default(|id| {
-        state
-            .resolved_models_for(id)
-            .into_iter()
-            .filter(|m| !m.hidden)
-            .collect()
-    });
-
-    let title_model_label = title_model.as_deref().map_or_else(
-        || title_default_model_label.into(),
-        |id| {
-            title_models.iter().find(|m| m.id == id).map_or_else(
-                || id.to_string(),
-                |m| {
-                    if m.starred {
-                        format!("★ {}", m.name)
-                    } else {
-                        m.name.clone()
-                    }
-                },
-            )
-        },
-    );
+    let title_models = model_choices(state, title_instance_id.as_deref());
+    let title_model_label = model_choice(&title_models, title_model.as_deref(), title_default_model_label);
 
     let title_fallback_note = title_instance
         .filter(|i| !i.config.enabled || matches!(i.state, InstanceState::NotInstalled | InstanceState::Off))
@@ -719,7 +745,7 @@ pub(crate) fn render_threads(
             let id_click = id.clone();
             opts = opts.child(select_option(
                 opt_id,
-                inst.config.name.clone(),
+                harness_choice(state, inst),
                 active,
                 WidgetCtx::new(&opt_focus, opt_focused, palette),
                 view.action_cb(cx, move |this, window, cx| {
@@ -776,14 +802,8 @@ pub(crate) fn render_threads(
                 cx.notify();
             }),
         ));
-        for m in &title_models {
-            let id = m.id.clone();
+        for (id, label) in title_models {
             let active = title_model.as_deref() == Some(id.as_str());
-            let label = if m.starred {
-                format!("★ {}", m.name)
-            } else {
-                m.name.clone()
-            };
             let opt_id = format!("titles-model-opt-{id}");
             let opt_focus = view.focus_for(&opt_id, cx);
             let opt_focused = opt_focus.is_focused(window);
@@ -812,13 +832,13 @@ pub(crate) fn render_threads(
                 .gap(px(8.0))
                 .child(page_title("New threads", palette))
                 .child(group)
-                .when(chosen_instance.is_none() || chosen_model.is_none(), |d| {
+                .when_some(last_pick_note(state), |d, note| {
                     d.child(
                         div()
                             .px(px(4.))
                             .text_size(px(TEXT_SUPPORTING))
                             .text_color(rgb(palette.muted))
-                            .child(last_pick_note),
+                            .child(note),
                     )
                 }),
         )
@@ -858,4 +878,21 @@ pub(crate) fn render_threads(
                     )
                 }),
         )
+}
+
+#[cfg(all(test, feature = "gallery"))]
+#[test]
+fn last_picked_only_names_a_model_for_the_same_harness() {
+    let mut state = crate::gallery::state_for_scene("threads").unwrap();
+    assert!(last_pick_note(&state).is_none());
+    let mut saved = state.snapshot().clone();
+    saved.new_thread.model = None;
+    state.apply_snapshot(saved.clone());
+    assert!(last_pick_note(&state).unwrap().contains("openai/gpt-5"));
+    saved.new_thread.instance = Some("opencode-work".into());
+    state.apply_snapshot(saved.clone());
+    assert!(!last_pick_note(&state).unwrap().contains("openai/gpt-5"));
+    saved.new_thread.instance = None;
+    state.apply_snapshot(saved);
+    assert!(last_pick_note(&state).unwrap().contains("openai/gpt-5"));
 }

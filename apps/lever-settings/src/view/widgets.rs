@@ -539,25 +539,51 @@ pub(crate) fn subtle_button(
     attach_activation_custom_border(el, ctx.focus, ctx.focused, enabled, false, on_click)
 }
 
+#[derive(Clone)]
+pub(crate) struct Choice {
+    pub(crate) label: SharedString,
+    pub(crate) starred: bool,
+}
+
+impl<T: Into<SharedString>> From<T> for Choice {
+    fn from(label: T) -> Self {
+        Self {
+            label: label.into(),
+            starred: false,
+        }
+    }
+}
+
+impl Choice {
+    fn accessible_name(&self) -> SharedString {
+        if self.starred {
+            format!("{} · Starred", self.label).into()
+        } else {
+            self.label.clone()
+        }
+    }
+}
+
 /// Clean single-trigger Select control (one quiet field showing current value + chevron).
 pub(crate) fn select_trigger(
     id: impl Into<SharedString>,
     aria_label: impl Into<SharedString>,
-    value_label: impl Into<SharedString>,
+    value_label: impl Into<Choice>,
     open: bool,
     enabled: bool,
     ctx: WidgetCtx<'_>,
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let palette = ctx.palette;
-    let value_label = value_label.into();
+    let choice = value_label.into();
+    let open = open && enabled;
     let el = div()
         .id(id.into())
         .role(Role::ComboBox)
         .aria_label(aria_label.into())
-        .aria_value(value_label.clone())
-        .when(value_label.chars().count() >= 24, |d| {
-            d.tooltip(tip(value_label.clone(), palette))
+        .aria_value(choice.accessible_name())
+        .when(choice.label.chars().count() >= 21, |d| {
+            d.tooltip(tip(choice.label.clone(), palette))
         })
         .aria_expanded(open)
         .w(px(228.0))
@@ -580,6 +606,9 @@ pub(crate) fn select_trigger(
             d.bg(rgb(palette.surface_elevated))
                 .border_color(rgb(palette.surface_elevated))
         })
+        .when(choice.starred, |d| {
+            d.child(Icon::Star(true).draw(14., if enabled { palette.signal_fg() } else { palette.muted }))
+        })
         .child(
             div()
                 .flex_1()
@@ -588,7 +617,7 @@ pub(crate) fn select_trigger(
                 .text_size(px(TEXT_BODY))
                 .text_color(rgb(if enabled { palette.text } else { palette.muted }))
                 .text_ellipsis_middle()
-                .child(value_label),
+                .child(choice.label),
         )
         .when(enabled, |d| {
             d.child(div().flex_none().child(Icon::Expand(open).draw(14., palette.muted)))
@@ -598,18 +627,20 @@ pub(crate) fn select_trigger(
 
 pub(crate) fn select_option(
     id: impl Into<SharedString>,
-    label: impl Into<SharedString>,
+    label: impl Into<Choice>,
     selected: bool,
     ctx: WidgetCtx<'_>,
     on_click: impl Fn(&mut Window, &mut gpui::App) + 'static,
 ) -> Stateful<Div> {
     let palette = ctx.palette;
-    let label = label.into();
+    let choice = label.into();
     let el = div()
         .id(id.into())
         .role(Role::ListBoxOption)
-        .aria_label(label.clone())
-        .when(label.chars().count() >= 24, |d| d.tooltip(tip(label.clone(), palette)))
+        .aria_label(choice.accessible_name())
+        .when(choice.label.chars().count() >= 21, |d| {
+            d.tooltip(tip(choice.label.clone(), palette))
+        })
         .aria_selected(selected)
         .w_full()
         .h(px(30.0))
@@ -628,6 +659,9 @@ pub(crate) fn select_option(
         .items_center()
         .justify_between()
         .gap(px(10.0))
+        .when(choice.starred, |d| {
+            d.child(Icon::Star(true).draw(14., palette.signal_fg()))
+        })
         .child(
             div()
                 .flex_1()
@@ -641,7 +675,7 @@ pub(crate) fn select_option(
                 })
                 .text_color(rgb(palette.text))
                 .text_ellipsis_middle()
-                .child(label),
+                .child(choice.label),
         )
         .when(selected, |d| {
             d.child(div().flex_none().child(Icon::Check.draw(14., palette.signal_fg())))
@@ -663,13 +697,6 @@ pub(crate) fn disconnected_notice(message: Option<&str>, palette: UiPalette) -> 
             .text_size(px(TEXT_BODY))
             .text_color(rgb(palette.muted))
             .child("Connecting to Lever…");
-    };
-    let detail = match message {
-        "Lever is not running. Changes are disabled until Lever starts."
-        | "Lever stopped. Changes are disabled until Lever starts again." => {
-            "Start Lever to make changes. Settings reconnects automatically."
-        }
-        other => other,
     };
     div()
         .w_full()
@@ -700,7 +727,7 @@ pub(crate) fn disconnected_notice(message: Option<&str>, palette: UiPalette) -> 
                     div()
                         .text_size(px(TEXT_SUPPORTING))
                         .text_color(rgb(palette.muted))
-                        .child(detail.to_string()),
+                        .child(message.to_string()),
                 ),
         )
 }
