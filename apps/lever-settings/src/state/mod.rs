@@ -335,6 +335,7 @@ impl LeverSettingsState {
             self.selected_id = snapshot.instances.first().map(|i| i.config.id.clone());
             self.reset_draft_from_selected();
         }
+        self.dismiss_stale_install();
     }
 
     pub(crate) fn draft_is_dirty(&self) -> bool {
@@ -414,6 +415,11 @@ impl LeverSettingsState {
     }
 
     fn dismiss_stale_install(&mut self) {
+        if let Some(failure) = self.install.failure()
+            && self.instance(&failure.instance).is_none_or(|inst| !can_install(inst))
+        {
+            self.install.dismiss_failure();
+        }
         if let Some(PendingConfirm::Install { expected, .. }) = self.confirm.as_ref()
             && self
                 .instance(&expected.id)

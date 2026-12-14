@@ -386,6 +386,7 @@ impl LeverSettingsState {
                 name,
                 detail: install_detail(err.message()),
             });
+            self.dismiss_stale_install();
             // Re-check after failure because rollback may have removed the binary.
             return self.connected;
         }

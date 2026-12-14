@@ -759,6 +759,54 @@ fn a_failed_download_says_what_went_wrong_and_switches_nothing_on() {
 }
 
 #[test]
+fn an_install_failure_expires_when_a_new_check_finds_the_program() {
+    let backend = FakeBackend::with_defaults();
+    let mut state = LeverSettingsState::new(PageId::Harnesses);
+    state.load_initial(&backend);
+    start_install(&mut state, &backend);
+    install_failing(&backend, "Download failed.");
+    assert!(run_install(&mut state, &backend));
+    assert!(state.selected_install_failure().is_some());
+    let mut snapshot = state.snapshot().clone();
+    let instance = snapshot
+        .instances
+        .iter_mut()
+        .find(|i| i.config.id == "claude-code")
+        .unwrap();
+    instance.installed = true;
+    look(instance);
+    state.apply_snapshot(snapshot);
+    assert!(state.install.failure().is_none());
+}
+
+#[test]
+fn removing_an_instance_retires_its_install_error_even_if_the_download_finishes_late() {
+    for late in [false, true] {
+        let backend = FakeBackend::with_defaults();
+        let mut instance = missing_builtin(HarnessKind::ClaudeCode, "work");
+        instance.builtin = false;
+        backend.inner.lock().unwrap().snapshot.instances.push(instance);
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        assert!(state.select_instance_local("work"));
+        let recipe = state.request_install("work").unwrap();
+        state.apply_install_details("work", backend.vendor_app(&recipe));
+        assert!(state.execute_confirm(&backend));
+        install_failing(&backend, "Download failed.");
+        if !late {
+            assert!(run_install(&mut state, &backend));
+            assert!(state.selected_install_failure().is_some());
+        }
+        state.request_remove_selected();
+        assert!(state.execute_confirm(&backend));
+        if late {
+            assert!(run_install(&mut state, &backend));
+        }
+        assert!(state.install.failure().is_none(), "late result: {late}");
+    }
+}
+
+#[test]
 fn a_finished_install_switches_the_instance_on_and_looks_again_so_it_offers_sign_in() {
     let backend = FakeBackend::with_defaults();
     let mut state = LeverSettingsState::new(PageId::Harnesses);
