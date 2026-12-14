@@ -677,14 +677,21 @@ historical behavior evidence, not a current Fedora workflow.
   YOLO mode's switch is a shield in the bar, just left of the clock, so it
   reads as the whole machine's: muted while YOLO mode is off, amber while it
   is on. While YOLO mode is on, nothing asks and `sudo` takes no password.
-  Pressed off, the switch opens a popover under it of how long to turn it on
-  for: **15 minutes**, **1 hour**, **1 day**, or **Until I turn it off**.
-  Escape or a press off it closes it with nothing asked. A duration picked
-  closes it and asks Fulcrum for its own ask (`ask_yolo_mode`, with the
-  `duration`), which says what YOLO mode opens and for how long; only the
-  person's yes there turns it on. Pressed on, the switch turns it off at once
-  (`yolo_mode_off`). It has no tooltip: the amber shield is YOLO mode's
-  state in the bar.
+  Press the muted shield to choose **15 minutes**, **1 hour**, **1 day**
+  or **Until I turn it off**. No duration has focus at first. Tab and
+  Shift+Tab or Down and Up cycle through the choices. Home and End go
+  to the first and last. On a short desktop the list scrolls to keep
+  the focused choice visible. Scrolling it with the wheel clears focus.
+  Escape or a press outside the menu closes it without asking.
+
+  Click a duration or press Enter or Space on a focused choice to ask
+  Fulcrum (`ask_yolo_mode` with the `duration`). The protected question
+  explains what YOLO mode opens and for how long. Only the person’s yes
+  there turns it on. Press the amber shield to turn it off at once
+  (`yolo_mode_off`).
+  [Duration menu in One Light](docs/assets/yolo-duration.webp) ·
+  [Keyboard focus in One Dark](docs/assets/yolo-duration-dark.webp)
+
   A thread's header holds its root allowance beside **Make a project**:
   **Act as root**, which asks Fulcrum for its ask (`ask_root_allowance`), or,
   while the thread holds one, an amber **Root ✕** chip that ends it at once

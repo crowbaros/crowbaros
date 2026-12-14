@@ -2,6 +2,7 @@
 //! YOLO mode's switch in the bar, and the popover of how long to turn it on
 //! for.
 
+use crowbar_ui::{FocusPool, compact::signal, is_activate_key};
 use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 
 use crate::{
@@ -12,7 +13,8 @@ use crate::{
     ui::{BAR_HEIGHT, Close, icon, layer},
 };
 
-const MENU_WIDTH: f32 = 200.;
+const MENU_WIDTH: f32 = 224.;
+const MENU_TITLE: &str = "YOLO mode for this machine";
 
 /// What a press on the bar's YOLO switch does.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -60,6 +62,9 @@ pub(crate) fn switch(on: bool, open: bool, p: Palette) -> Stateful<Div> {
     let amber = crowbar_theme::ensure_contrast(p.warning(), p.canvas, 3.0);
     div()
         .id("yolo-switch")
+        .role(Role::Button)
+        .aria_label(if on { "Turn off YOLO mode" } else { "YOLO mode" })
+        .when(!on, |d| d.aria_expanded(open))
         .flex_none()
         .w(px(22.))
         .h(px(18.))
@@ -73,14 +78,13 @@ pub(crate) fn switch(on: bool, open: bool, p: Palette) -> Stateful<Div> {
         .child(icon("shield", if on { amber } else { p.muted }, 13.5))
 }
 
-/// The person pressed the switch, at `x` from the bar's left.
-pub(crate) fn press_switch(model: Entity<Model>, x: f32, cx: &mut App) {
+pub(crate) fn press_switch(model: Entity<Model>, offset: Pixels, cx: &mut App) {
     match press(model.read(cx).agent.state().yolo_mode()) {
         Press::TurnOff => {
             log::info!("SHELL yolo-switch off=true");
             ask(&model, AgentIntent::YoloModeOff, cx);
         }
-        Press::ToggleMenu => toggle(model, x, cx),
+        Press::ToggleMenu => toggle(model, offset, cx),
     }
 }
 
@@ -95,11 +99,37 @@ fn ask(model: &Entity<Model>, intent: AgentIntent, cx: &mut App) {
 pub(crate) struct YoloPopover {
     model: Entity<Model>,
     focus: FocusHandle,
-    /// Where the switch's middle is, from the bar's left.
-    x: f32,
+    choices: FocusPool<&'static str>,
+    scroll: ScrollHandle,
+    offset: Pixels,
 }
 
 impl YoloPopover {
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        if mods.alt || mods.control || mods.platform || mods.function || (mods.shift && key.key != "tab") {
+            return;
+        }
+        match key.key.as_str() {
+            "tab" if mods.shift => w.focus_prev(cx),
+            "down" | "tab" => w.focus_next(cx),
+            "up" => w.focus_prev(cx),
+            "home" | "end" => {
+                let choices = YoloDuration::ALL;
+                let edge = if key.key == "home" {
+                    choices[0]
+                } else {
+                    choices[choices.len() - 1]
+                };
+                w.focus(&self.choices.handle(edge.as_str(), cx), cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+
     fn take(&mut self, input: MenuInput, window: &mut Window, cx: &mut Context<Self>) {
         match input {
             MenuInput::Pick(duration) => log::info!("SHELL yolo-menu duration={}", duration.as_str()),
@@ -124,46 +154,124 @@ impl Popover for YoloPopover {
     }
 }
 
+fn picked(event: &ClickEvent) -> bool {
+    match event {
+        ClickEvent::Mouse(click) => {
+            click.down.click_count == 1
+                && click.up.click_count == 1
+                && !click.down.modifiers.modified()
+                && !click.up.modifiers.modified()
+        }
+        ClickEvent::Touch(tap) => tap.tap_count == 1 && !tap.long_press,
+        ClickEvent::Keyboard(_) => false,
+    }
+}
+
 impl Render for YoloPopover {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.model.read(cx).palette();
-        let width: f32 = window.viewport_size().width.into();
-        let left = (self.x - MENU_WIDTH / 2.).min(width - MENU_WIDTH - 8.).max(8.);
-        let mut panel = div()
+        let viewport = window.viewport_size();
+        let width = (viewport.width - px(16.)).clamp(px(1.), px(MENU_WIDTH));
+        let left = ((viewport.width - width) / 2. + self.offset)
+            .min(viewport.width - width - px(8.))
+            .max(px(8.));
+        let top = px(BAR_HEIGHT + 4.);
+        let panel = div()
             .id("yolo-menu")
-            .w(px(MENU_WIDTH))
+            .role(Role::Menu)
+            .aria_label("YOLO mode duration")
+            .w(width)
+            .max_h((viewport.height - top - px(8.)).max(px(40.)))
             .p(px(6.))
             .flex()
             .flex_col()
-            .gap(px(2.))
-            .rounded(px(10.))
+            .rounded(px(12.))
             .bg(rgb(p.canvas))
             .border_1()
-            .border_color(rgb(p.line))
+            .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.21)))
             .text_color(rgb(p.text))
-            .text_size(px(12.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .text_size(px(13.))
+            .line_height(px(17.))
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation());
+        let mut rows = div()
+            .id("yolo-durations")
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, w, cx| {
+                if this.scroll.max_offset().y > px(0.) {
+                    w.focus(&this.focus, cx);
+                    cx.notify();
+                }
+            }))
             .child(
                 div()
-                    .px(px(8.))
-                    .pt(px(2.))
-                    .pb(px(4.))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.muted))
-                    .child("Turn YOLO mode on for"),
+                    .flex_none()
+                    .px(px(9.))
+                    .py(px(3.))
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .id("yolo-heading")
+                            .role(Role::Heading)
+                            .aria_label(MENU_TITLE)
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(MENU_TITLE),
+                    )
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .text_color(rgb(p.muted))
+                            .child("You’ll be asked to confirm."),
+                    ),
             );
         for (index, duration) in YoloDuration::ALL.into_iter().enumerate() {
-            panel = panel.child(
+            let handle = self.choices.handle(duration.as_str(), cx);
+            let focused = handle.is_focused(window);
+            if focused {
+                self.scroll.scroll_to_item(index + 1);
+            }
+            let label = duration_label(duration);
+            rows = rows.child(
                 div()
-                    .id(("yolo-duration", index))
+                    .id(duration.as_str())
+                    .role(Role::MenuItem)
+                    .aria_label(label)
+                    .track_focus(&handle)
+                    .flex()
+                    .items_center()
                     .px(px(8.))
-                    .py(px(5.))
-                    .rounded(px(6.))
+                    .h(px(30.))
+                    .min_h(px(22.))
+                    .whitespace_nowrap()
+                    .rounded(px(7.))
+                    .border_1()
+                    .border_color(transparent_black())
                     .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(p.surface)))
-                    .child(duration_label(duration))
-                    .on_click(cx.listener(move |this, _, w, cx| this.take(MenuInput::Pick(duration), w, cx))),
+                    .when(focused, |d| {
+                        let accent = signal(p.ui);
+                        d.bg(rgb(crowbar_theme::mix(p.canvas, accent, 0.12)))
+                            .border_dashed()
+                            .border_color(rgb(accent))
+                            .font_weight(FontWeight::SEMIBOLD)
+                    })
+                    .when(!focused, |d| d.hover(move |s| s.bg(rgb(p.surface))))
+                    .child(label)
+                    .on_any_mouse_down(|_, w, _| w.prevent_default())
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                        if is_activate_key(event) {
+                            cx.stop_propagation();
+                            this.take(MenuInput::Pick(duration), w, cx);
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                        if picked(event) {
+                            this.take(MenuInput::Pick(duration), w, cx);
+                        }
+                    })),
             );
         }
         div()
@@ -171,11 +279,12 @@ impl Render for YoloPopover {
             .key_context("Yolo")
             .track_focus(&self.focus)
             .size_full()
-            .pt(px(BAR_HEIGHT + 4.))
-            .pl(px(left))
+            .pt(top)
+            .pl(left)
             .flex()
             .items_start()
-            .font_family("Manrope")
+            .font_family(crowbar_ui::FONT_UI)
+            .on_key_down(cx.listener(Self::key))
             .on_action(cx.listener(|this, _: &Close, w, cx| this.take(MenuInput::Escape, w, cx)))
             .on_mouse_down(
                 MouseButton::Left,
@@ -185,13 +294,15 @@ impl Render for YoloPopover {
                 MouseButton::Right,
                 cx.listener(|this, _, w, cx| this.take(MenuInput::PressOutside, w, cx)),
             )
-            .child(panel)
+            .on_mouse_down(
+                MouseButton::Middle,
+                cx.listener(|this, _, w, cx| this.take(MenuInput::PressOutside, w, cx)),
+            )
+            .child(panel.child(rows))
     }
 }
 
-/// Opens the popover under the switch, at `x` from the bar's left, or closes
-/// the one that is open.
-pub(crate) fn toggle(model: Entity<Model>, x: f32, cx: &mut App) {
+fn toggle(model: Entity<Model>, offset: Pixels, cx: &mut App) {
     if model.read(cx).popover::<YoloPopover>().is_some() {
         close_active_popover(&model, cx);
         return;
@@ -215,7 +326,9 @@ pub(crate) fn toggle(model: Entity<Model>, x: f32, cx: &mut App) {
             cx.new(|_| YoloPopover {
                 model: model2,
                 focus,
-                x,
+                choices: FocusPool::new(),
+                scroll: ScrollHandle::new(),
+                offset,
             })
         },
     );
@@ -259,3 +372,6 @@ mod tests {
         assert_eq!(labels, ["15 minutes", "1 hour", "1 day", "Until I turn it off"]);
     }
 }
+
+#[cfg(test)]
+mod interaction_tests;
