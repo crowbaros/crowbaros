@@ -67,6 +67,13 @@ fn fits(view: &mut VisualTestContext, width: f32, height: f32, password: bool) {
         ("logo", view.debug_bounds("Lock logo")),
     ] {
         let Some(b) = rect else { continue };
+        if label == "logo" {
+            assert!(
+                layout.logo_width >= 160. && b.top() >= bottom + px(layout.logo_height * 0.25),
+                "logo {} at {width}×{height}: {b:?} after {bottom:?}",
+                layout.logo_width
+            );
+        }
         assert!(
             b.left() >= px(4.)
                 && b.right() <= px(width - 4.)
@@ -190,7 +197,7 @@ fn a_long_message_stays_clear_of_the_logo_at_every_height_change() {
     lock.update(&mut cx, |v, cx| {
         v.answered(Err("The unlock helper did not answer".into()), cx);
     });
-    for height in [133., 179., 180., 181., 255., 256., 257., 499., 500.] {
+    for height in [133., 179., 180., 181., 255., 256., 257., 299., 300., 301., 499., 500.] {
         for width in [213., 318., 425., 639., 640., 1024.] {
             fits(&mut view, width, height, true);
         }
