@@ -92,7 +92,7 @@ impl Picker {
                 let focused = self.action_focus.is_focused(w);
                 d.child(
                     div()
-                        .id("history-action")
+                        .id(("history-action", revision))
                         .role(Role::Button)
                         .aria_label(label)
                         .track_focus(&self.action_focus)
@@ -140,7 +140,7 @@ impl Picker {
             .child(div().flex_1().min_w_0().child(self.input.clone()))
             .when(!self.query.is_empty(), |d| {
                 let reset = div()
-                    .id("reset-search")
+                    .id(("reset-search", revision))
                     .role(Role::Button)
                     .aria_label("Reset search")
                     .size(px(28.))
@@ -348,7 +348,7 @@ impl Render for Picker {
         self.input.update(cx, |input, _| input.set_palette(p.ui));
         let revision = self.revision;
         let mut body = div()
-            .id("picker-body")
+            .id(("picker-body", revision))
             .px(px(8.))
             .pt(px(8.))
             .flex()
