@@ -46,8 +46,10 @@ For research, give `delegate` exactly one assignment and include
 `"research":{}` beside `key` and `assignments`. Include `context` inside
 `research` only for text selected to go with the brief. Do not copy the
 conversation, clipboard or desktop shares. The whole message, including
-quoted context, must fit in 64 KiB. Keep working or finish the turn to wait
-for the automatic return. Omit `research` for independent reviews.
+quoted context, must fit in 64 KiB. When confirmation is required, all
+`delegate` arguments together must fit in 16 KiB of JSON so the person can
+inspect them. Keep working or finish the turn to wait for the automatic
+return. Omit `research` for independent reviews.
 
 ## Independent reviews
 

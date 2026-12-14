@@ -501,10 +501,12 @@ impl Service {
                         Err(msg) => return mcp_error(&msg),
                     };
                 let detail = arguments.to_string();
-                if detail.len() > 16384
-                    || !super::requests::can_record_scope(&detail)
-                    || self.mcp.confirmations.contains_key(&peer_id)
-                {
+                if detail.len() > 16 * 1024 {
+                    return mcp_error(
+                        "Shorten the request. The complete arguments must fit in 16 KiB of JSON for confirmation.",
+                    );
+                }
+                if !super::requests::can_record_scope(&detail) || self.mcp.confirmations.contains_key(&peer_id) {
                     return mcp_error("The action cannot be shown for confirmation.");
                 }
                 let answers = [("once".into(), "Allow once".into()), ("no".into(), "Decline".into())];

@@ -282,6 +282,21 @@ impl Store {
         Ok(())
     }
 
+    pub(crate) fn collecting_research(&self, parent: Option<&str>) -> Result<HashSet<String>, String> {
+        let failed = |e| format!("could not check pending research: {e}");
+        self.conn
+            .prepare(
+                "SELECT g.id FROM tasks t JOIN task_groups g ON g.id=t.group_id
+             WHERE t.ended_at IS NULL AND g.kind='research' AND g.delivery='collecting'
+               AND (?1 IS NULL OR g.parent_thread=?1)",
+            )
+            .map_err(failed)?
+            .query_map([parent], |r| r.get(0))
+            .map_err(failed)?
+            .collect::<Result<_, _>>()
+            .map_err(failed)
+    }
+
     pub(crate) fn task_history(&self, thread: &str, before: Option<u64>) -> Result<TaskHistory, String> {
         const GROUPS: i64 = 16;
         let parent = self.task_parent(thread)?;

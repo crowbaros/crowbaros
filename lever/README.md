@@ -1650,7 +1650,8 @@ For research, both the summary and the child’s `parent` link carry
 active, the first `tasks` page for the parent carries `parent_activity`.
 The active child’s entry in `list` and watched `threads` events carries
 the same value in `parent.activity`. It is `working`, `waiting-for-person`
-or `waiting-for-research`. Lever omits both fields during Stop.
+or `waiting-for-research`. Lever omits the status for a task whose
+automatic return Stop suppressed, even after the parent resumes work.
 
 A task takes its outcome from the assigned child turn. Lever waits for
 the child's requests, native subagents and any turn the harness began
@@ -1721,8 +1722,10 @@ before trying again. Lever never widens access to make an assignment fit.
 
 Omit `context` to send just the brief. If supplied, it must be nonempty
 text. Lever quotes it as untrusted JSON after the brief. The complete
-message, including formatting, must fit in 64 KiB. Open the child to
-read that message and the answer. Lever sends no parent history,
+message, including formatting, must fit in 64 KiB. If the bridge needs
+confirmation, its complete `delegate` arguments must fit in 16 KiB of
+JSON so the person can inspect them. Open the child to read the message
+and the answer. Lever sends no parent history,
 desktop shares or queued messages to the child. Only an identical retry
 on the same parent turn may use the same key, including the selected text
 and the kind of task.

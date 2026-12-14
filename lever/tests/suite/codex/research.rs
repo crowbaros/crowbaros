@@ -244,6 +244,9 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
         assert_eq!(entry["parent"]["activity"], expected, "{entry}");
     };
     check_activity(json!("waiting-for-research"));
+    let older = call(&mut peer, json!({"op":"tasks","thread":parent,"before":i64::MAX}));
+    assert_eq!(older["tasks"][0]["id"], receipt["task"]);
+    assert!(older.get("parent_activity").is_none());
     let tasks = terminal(&["tasks", &parent]);
     assert!(
         tasks.contains("Parent waiting for research") && tasks.contains("Research · ") && tasks.contains(child),
@@ -324,6 +327,41 @@ fn stopping_research_clears_the_parent_activity_before_the_child_finishes() {
 }
 
 #[test]
+fn a_new_parent_message_does_not_revive_a_suppressed_research_return() {
+    let dir = TempDir::new();
+    let (lever, mut person, parent) = review_parent(&dir.0);
+    let mut request = review(&parent, "older", "part 1");
+    request["op"] = json!("research");
+    let receipt = call(&mut person, request);
+    let child = receipt["child"].as_str().unwrap();
+    crate::common::wait_until("research starts", || dir.0.join("ready-1").exists());
+    let mut surface = handshake(&lever.surface);
+    for turn in 2..=3 {
+        let sent = call(&mut person, json!({"op":"send","thread":parent,"text":"Next question"}));
+        assert_eq!(sent["turn"], turn, "{sent}");
+        turn_events(&mut person, &parent, turn);
+        if turn == 2 {
+            let stop = call(&mut person, json!({"op":"stop","thread":parent,"turn":turn}));
+            assert_eq!(stop["reply"], "ok");
+        }
+    }
+    let page = call(&mut person, json!({"op":"tasks","thread":parent}));
+    assert_eq!(page["tasks"][0]["state"], "working");
+    assert!(page.get("parent_activity").is_none(), "{page}");
+    let list = call(&mut surface, json!({"op":"list"}));
+    let entry = list["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["thread"] == child)
+        .unwrap();
+    assert!(entry["parent"].get("activity").is_none(), "{entry}");
+    std::fs::write(dir.0.join("release-1"), "").unwrap();
+    assert_eq!(review_ended(&mut person, &receipt)["state"], "done");
+    assert_eq!(resume(&mut person, &parent)["turns"].as_array().unwrap().len(), 3);
+}
+
+#[test]
 fn refusing_research_at_confirmation_starts_no_child() {
     let dir = TempDir::new();
     let (lever, mut peer, parent) = review_parent(&dir.0);
@@ -334,6 +372,16 @@ fn refusing_research_at_confirmation_starts_no_child() {
         json!({"op":"set-delegation","expected":{},"delegation":settings}),
     );
     assert_eq!(saved["reply"], "ok", "{saved}");
+    let mut large = bridge_assignment("large", "Check the count");
+    large["arguments"]["research"] = json!({"context":"x".repeat(16384)});
+    let turn = send_calls(&dir.0, &mut peer, &parent, json!([large]));
+    let result = tool_results(&mut peer, &parent, turn);
+    assert!(
+        result["replies"][0]["error"]
+            .as_str()
+            .is_some_and(|s| s.contains("16 KiB")),
+        "{result}"
+    );
     let mut request = bridge_assignment("confirm", "Check the count");
     request["arguments"]["research"] = json!({"context":"Use sample violet."});
     let number = send_calls(&dir.0, &mut peer, &parent, json!([request]));

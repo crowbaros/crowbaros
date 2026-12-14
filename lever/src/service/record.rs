@@ -19,7 +19,7 @@ use crate::store::{
 };
 use crowbar_protocol::lever::{
     Event as WireEvent, NoteWire, ParentActivity, QueuedState, RequestState, ReviewReceipt, SubagentState, TaskChild,
-    TaskHistory, TaskKind, TaskSummary, TurnOrigin, TurnState,
+    TaskHistory, TaskSummary, TurnOrigin, TurnState,
 };
 use std::collections::HashMap;
 use std::time::{Duration, Instant};
@@ -386,7 +386,7 @@ impl<'a> Recorded<'a> {
             return Ok(None);
         }
         let mut page = self.store.task_history(thread, before)?;
-        if before.is_none() && self.turns.active_research_for(thread) {
+        if before.is_none() && !self.store.collecting_research(Some(thread))?.is_empty() {
             page.parent_activity = self.parent_activity(thread);
         }
         Ok(Some(page))
@@ -490,10 +490,10 @@ impl<'a> Recorded<'a> {
     /// yet to take and with what works and waits now.
     pub(super) fn threads(&self) -> Result<Vec<ThreadSummary>, String> {
         let mut threads = self.store.list_threads()?;
+        let collecting = self.store.collecting_research(None)?;
         for thread in &mut threads {
-            if self.turns.doing_research(&thread.id)
-                && let Some(parent) = &mut thread.parent
-                && parent.kind == TaskKind::Research
+            if let Some(parent) = &mut thread.parent
+                && collecting.contains(&parent.group)
             {
                 parent.activity = self.parent_activity(&parent.thread);
             }

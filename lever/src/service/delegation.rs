@@ -161,7 +161,7 @@ impl Service {
         self.review_permission(instance, Some(limits))
             .map_err(|status| refused(status.label()))?;
         let Some(inst) = self.instance_config(instance) else {
-            return Ok(ReviewChoice::Unavailable("There is no such review harness."));
+            return Ok(ReviewChoice::Unavailable("There is no such harness."));
         };
         let target = self.review_target(inst, cwd, true, Some(limits));
         if target.status != ReviewStatus::Available {
@@ -178,7 +178,7 @@ impl Service {
             .is_some_and(|options| options.iter().any(|e| e == effort))
         {
             return Ok(ReviewChoice::Unavailable(
-                "That effort is unavailable for reviews. Check the choices with crowbar-agent reviewers THREAD.",
+                "That effort is unavailable for this task. Check the choices with crowbar-agent reviewers THREAD.",
             ));
         }
         Ok(ReviewChoice::Available(target.name))
@@ -240,16 +240,14 @@ impl Service {
         let (thread, task) = record
             .task_for_child(child)
             .map_err(storage)?
-            .ok_or_else(|| refused("The review is no longer attached."))?;
+            .ok_or_else(|| refused("The child is no longer attached."))?;
         if record.stop_pending(Some(child))
             || record.being_deleted(child)
             || record.archived(child).map_err(storage)?
             || task.instance != instance
             || record.review_session(child, instance).map_err(storage)?.as_ref() != Some(session)
         {
-            return Err(refused(
-                "The review or its harness changed before the message was sent.",
-            ));
+            return Err(refused("The task or its harness changed before the message was sent."));
         }
         let parent = self.review_parent(&thread)?;
         let limits = self.review_limits(&thread, &parent, &session.cwd, folders, resolved)?;

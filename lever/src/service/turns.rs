@@ -13,7 +13,7 @@ use crate::log::Log;
 use crate::store::{NewThreadMove, QueuedRecord, RequestRecord, StreamingPngRedactor, SubagentRecord, ThreadMeta};
 use crowbar_protocol::lever::{
     ActState, ErrorCode, Event as WireEvent, HarnessKind, RequestState, ShareAudit, ShareRequestState, SubagentState,
-    TaskKind, TaskSummary, TurnOrigin, TurnState,
+    TaskSummary, TurnOrigin, TurnState,
 };
 use std::collections::{HashMap, HashSet, VecDeque, hash_map};
 use std::time::{Duration, Instant};
@@ -239,18 +239,6 @@ pub(super) struct PendingDelete {
     pub(super) warning: Option<String>,
 }
 
-struct TaskOwner {
-    thread: String,
-    active_turn: Option<u64>,
-    kind: TaskKind,
-}
-
-impl TaskOwner {
-    fn active_research(&self) -> bool {
-        self.kind == TaskKind::Research && self.active_turn.is_some()
-    }
-}
-
 #[derive(Default)]
 pub(super) struct TurnTracker {
     working_turns: HashMap<String, WorkingTurn>,
@@ -301,7 +289,7 @@ pub(super) struct TurnTracker {
     /// next message: a turn the harness begins on one is stopped as it
     /// begins, as what reports to it was.
     held_stops: HashSet<String>,
-    task_parents: HashMap<String, TaskOwner>,
+    task_parents: HashMap<String, (String, Option<u64>)>,
     /// The harness session IDs of the subagents heard of per thread since that
     /// thread's harness last started.
     harness_children: HashMap<String, HashSet<String>>,
@@ -668,31 +656,23 @@ impl TurnTracker {
         if let Some((parent, task)) = assignment {
             self.task_parents.insert(
                 child.to_owned(),
-                TaskOwner {
-                    thread: parent.clone(),
-                    active_turn: task.state.is_active().then_some(task.turn),
-                    kind: task.kind.clone(),
-                },
+                (parent.clone(), task.state.is_active().then_some(task.turn)),
             );
         } else {
             self.task_parents.remove(child);
         }
     }
 
-    pub(super) fn active_research_for(&self, thread: &str) -> bool {
+    fn has_active_assignment(&self, thread: &str, turn: Option<u64>) -> bool {
         self.task_parents
             .values()
-            .any(|owner| owner.thread == thread && owner.active_research())
-    }
-
-    pub(super) fn doing_research(&self, child: &str) -> bool {
-        self.task_parents.get(child).is_some_and(TaskOwner::active_research)
+            .any(|(parent, active)| parent == thread && active.is_some() && (turn.is_none() || *active == turn))
     }
 
     pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
         self.task_parents
             .iter()
-            .filter(|(_, owner)| owner.thread == thread && (turn.is_none() || turn == owner.active_turn))
+            .filter(|(_, (parent, active))| parent == thread && (turn.is_none() || turn == *active))
             .map(|(child, _)| child.clone())
             .collect()
     }
@@ -1303,10 +1283,13 @@ impl Service {
                 && self.turns.working_turn(thread_id).is_none_or(|active| {
                     active.stop_asked.is_some() || requested_turn.is_none_or(|t| active.turn == t)
                 });
-        let newly_held = leaves_nothing
-            && (current || !child_sessions_to_cancel.is_empty())
-            && self.turns.hold_stop(thread_id.to_string());
-        if newly_held && self.turns.active_research_for(thread_id) {
+        if leaves_nothing && (current || !child_sessions_to_cancel.is_empty()) {
+            self.turns.hold_stop(thread_id.to_string());
+        }
+        if self
+            .turns
+            .has_active_assignment(thread_id, requested_turn.filter(|_| !current))
+        {
             broadcasts.push(thread_updated(thread_id, ThreadChange::default()));
         }
         let has_working_turn = self.turns.has_working_turn(thread_id);

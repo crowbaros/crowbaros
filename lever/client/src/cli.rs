@@ -379,7 +379,7 @@ fn parse_assignment(args: &[String], research: bool) -> Result<Command, String> 
     while let [name, value, tail @ ..] = rest {
         let allowed = match name.as_str() {
             "--harness" | "--model" | "--effort" | "--key" => valid(value),
-            "--context" if research => !value.trim().is_empty() && !value.starts_with("--") && value.len() <= 64 * 1024,
+            "--context" if research => !value.trim().is_empty() && value.len() <= 64 * 1024,
             _ => false,
         };
         if !allowed || values.insert(name.as_str(), value.clone()).is_some() {
@@ -873,6 +873,35 @@ mod tests {
 
     fn read(line: &[&str]) -> Result<Command, String> {
         command(&line.iter().map(ToString::to_string).collect::<Vec<_>>())
+    }
+
+    #[test]
+    fn only_research_accepts_selected_text_including_lines_that_look_like_options() {
+        let parse = |op: &str, context: &str| {
+            read(&[
+                op,
+                "parent",
+                "1",
+                "--harness",
+                "work",
+                "--model",
+                "example",
+                "--effort",
+                "high",
+                "--context",
+                context,
+                "Summarize the sample",
+            ])
+        };
+        for sample in ["--- a/old\n+++ b/new", "--model", "-- SQL comment"] {
+            let Command::Assign(_, Assignment::Research { context }) = parse("research", sample).unwrap() else {
+                panic!("expected a research task");
+            };
+            assert_eq!(context.as_deref(), Some(sample));
+        }
+        assert!(parse("research", " ").is_err());
+        assert!(parse("research", &"x".repeat(65537)).is_err());
+        assert!(parse("review", "selected text").is_err());
     }
 
     #[test]

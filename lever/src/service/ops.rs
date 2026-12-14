@@ -807,7 +807,7 @@ impl Service {
                 && let Some((turn, _)) = self.steerable_turn(thread)
             {
                 let Some((_, session, false)) = self.review_slot(thread) else {
-                    return error_outcome(ErrorCode::Refused, "The review harness changed.");
+                    return error_outcome(ErrorCode::Refused, "The child’s harness changed.");
                 };
                 return self.check_project_folders(
                     client.peer_id,
@@ -2036,7 +2036,7 @@ impl Service {
     ) -> Result<String, RequestOutcome> {
         let refused = |message| error_outcome(ErrorCode::Refused, message);
         let Some((instance, session, false)) = self.review_slot(child) else {
-            return Err(refused("The review harness changed before the message was sent."));
+            return Err(refused("The child’s harness changed before the message was sent."));
         };
         let Some((harness, sid)) = self
             .thread_harness(child)
