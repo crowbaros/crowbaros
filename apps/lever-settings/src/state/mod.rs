@@ -460,7 +460,6 @@ impl LeverSettingsState {
             return None;
         }
         match self.offers.get(&cfg.id) {
-            None if self.refreshing_models.contains(&cfg.id) => Some("Checking Models…"),
             None => Some("Check Models"),
             Some(offer) if offer.models.iter().all(|m| m.added) => Some("No Models listed"),
             Some(_) => None,

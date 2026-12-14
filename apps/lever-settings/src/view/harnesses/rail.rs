@@ -29,7 +29,10 @@ pub(super) fn render_left_rail(
         let id_toggle = id.clone();
         let next_enabled = !inst.config.enabled;
         let label = state.instance_label(&id);
-        let notice = state.model_notice(inst);
+        let notice = match state.model_notice(inst) {
+            Some(_) if state.refreshing_models.contains(&id) => Some("Refreshing…"),
+            note => note,
+        };
         let short = if let Some(note) = notice {
             note
         } else if state.install.running().is_some_and(|run| run.expected.id == id) {
