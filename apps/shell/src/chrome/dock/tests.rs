@@ -94,11 +94,14 @@ fn shelf_menu(cx: &mut TestAppContext) -> (gpui::Entity<crate::model::Model>, gp
     });
     cx.update(|cx| {
         crate::ui::bind_keys(cx);
-        super::toggle_shelf_menu(model.clone(), entry, 0., cx);
+        super::toggle_shelf_menu(model.clone(), entry.address, 0., cx);
     });
     cx.run_until_parked();
-    let handle = model.read_with(cx, |m, _| m.popover::<super::DockShelfMenu>().unwrap());
-    (model, gpui::VisualTestContext::from_window(*handle, cx))
+    let handle = model.read_with(cx, |m, _| m.popover::<super::menu::DockMenu>().unwrap());
+    let win = gpui::VisualTestContext::from_window(*handle, cx);
+    win.simulate_resize(gpui::size(px(800.), px(640.)));
+    win.run_until_parked();
+    (model, win)
 }
 
 fn assert_focused(win: &mut gpui::VisualTestContext, label: &str) {
@@ -107,7 +110,7 @@ fn assert_focused(win: &mut gpui::VisualTestContext, label: &str) {
     let item = report
         .find(gpui::Role::Button, label)
         .unwrap_or_else(|| panic!("{label} was missing: {report:?}"));
-    assert!(!item.hidden && item.bounds.is_some());
+    assert!(!item.hidden && item.bounds.is_some(), "{label}: {report:?}");
     assert_eq!(tree.focus, item.id, "{label}");
 }
 
