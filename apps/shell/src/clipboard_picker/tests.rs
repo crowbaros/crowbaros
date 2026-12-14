@@ -174,8 +174,19 @@ fn composing_text_cannot_move_or_copy_a_choice(cx: &mut TestAppContext) {
             });
         })
         .unwrap();
+    panel.win.run_until_parked();
+    let selected = |win: &mut VisualTestContext| {
+        crowbar_ui::assert_window_tree(win)
+            .controls
+            .into_iter()
+            .find(|item| item.selected == Some(true))
+            .unwrap()
+            .name
+    };
+    let before = selected(&mut panel.win);
     panel.win.simulate_keystrokes("pagedown down enter");
     assert!(copied(cx).is_none());
+    assert_eq!(selected(&mut panel.win), before);
     assert!(panel.model.read_with(cx, |m, _| m.popover::<Picker>().is_some()));
 }
 
@@ -412,4 +423,38 @@ fn releasing_retry_after_a_read_does_not_clear_the_result(cx: &mut TestAppContex
         .win
         .simulate_mouse_up(retry, MouseButton::Left, Default::default());
     assert!(panel.handle.read_with(cx, |v, _| v.history.can_copy()).unwrap());
+}
+
+#[gpui::test]
+fn a_new_match_after_an_empty_refresh_still_needs_a_choice(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(
+        cx,
+        vec![
+            (
+                READ,
+                &[r#"{"reply":"clipboard_history","items":["ticket X","ticket A"]}"#],
+            ),
+            (READ, &[r#"{"reply":"clipboard_history","items":["unrelated"]}"#]),
+            (
+                READ,
+                &[r#"{"reply":"clipboard_history","items":["ticket B","unrelated"]}"#],
+            ),
+        ],
+    );
+    panel.win.simulate_input("ticket");
+    panel.win.simulate_keystrokes("down");
+    refresh(&mut panel, cx);
+    assert!(
+        crowbar_ui::assert_window_tree(&mut panel.win)
+            .find(Role::Status, "No matches")
+            .is_some()
+    );
+    refresh(&mut panel, cx);
+    peer.join().unwrap();
+    panel.win.simulate_keystrokes("enter");
+    assert!(copied(cx).is_none());
+    let report = crowbar_ui::assert_window_tree(&mut panel.win);
+    assert!(!report.controls.iter().any(|item| item.selected == Some(true)));
+    panel.win.simulate_keystrokes("down enter");
+    assert_eq!(copied(cx).as_deref(), Some("ticket B"));
 }
