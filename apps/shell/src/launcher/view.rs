@@ -1,0 +1,501 @@
+// SPDX-License-Identifier: MIT
+
+use super::{DockAction, DockMenu, Launcher, PAGE_SIZE, ROW_GAP, ROW_HEIGHT, pinnable};
+use crate::{
+    icons::app_icon,
+    model::Popover,
+    theme::Palette,
+    ui::{BAR_HEIGHT, Close, DOCK_HEIGHT, Next, Previous, hint, icon},
+};
+use crowbar_ui::{
+    TextInput, bind_activate,
+    compact::{shortcut, signal},
+};
+use gpui::{prelude::*, *};
+
+const HEADER: f32 = 52.;
+const FOOTER: f32 = 38.;
+const STRIDE: f32 = ROW_HEIGHT + ROW_GAP;
+
+#[derive(Clone, Copy)]
+struct Page {
+    revision: u64,
+    offset: usize,
+    rows: usize,
+}
+
+impl Page {
+    fn can_select(self, view: &Launcher, cx: &App) -> bool {
+        view.results_revision == self.revision
+            && view.offset() == self.offset
+            && view.page_size == self.rows
+            && view.can_choose(cx)
+    }
+}
+
+fn app_details(app: &crate::catalog::AppEntry, m: &crate::model::Model, ink: u32, p: Palette) -> Div {
+    div()
+        .flex_1()
+        .min_w_0()
+        .flex()
+        .items_center()
+        .gap(px(10.))
+        .child(
+            div()
+                .size(px(28.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(app_icon(app, &m.icons, ink, 20.)),
+        )
+        .child(
+            div()
+                .flex_1()
+                .min_w_0()
+                .child(
+                    div()
+                        .text_size(px(13.5))
+                        .line_height(px(18.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .text_ellipsis()
+                        .child(app.name.clone()),
+                )
+                .when(!app.description.is_empty(), |d| {
+                    d.child(
+                        div()
+                            .text_size(px(12.))
+                            .line_height(px(16.))
+                            .text_color(rgb(p.muted))
+                            .text_ellipsis()
+                            .child(app.description.clone()),
+                    )
+                }),
+        )
+}
+
+impl Launcher {
+    fn search(&self, p: Palette, cx: &mut Context<Self>) -> Div {
+        let clear = !self.query.is_empty();
+        let label = if clear { "Clear search" } else { "Close launcher" };
+        let button = div()
+            .id(if clear { "launcher-clear" } else { "launcher-close" })
+            .role(Role::Button)
+            .aria_label(label)
+            .h(px(28.))
+            .w(px(if clear { 50. } else { 28. }))
+            .flex_none()
+            .rounded(px(7.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.bg(rgb(p.surface)))
+            .when(clear, |d| {
+                d.text_color(rgb(signal(p.ui)))
+                    .text_size(px(12.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("Clear")
+            })
+            .when(!clear, |d| d.child(icon("close", p.muted, 15.)))
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if this.menu.is_none() && clear != this.query.is_empty() && event.click_count() == 1 {
+                    if clear {
+                        this.input.update(cx, TextInput::clear);
+                        w.focus(&this.input.focus_handle(cx), cx);
+                    } else {
+                        this.close(w, cx);
+                    }
+                }
+            }));
+        div()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .pl(px(18.))
+            .pr(px(12.))
+            .h(px(HEADER))
+            .child(icon("search", p.muted, 18.))
+            .child(div().flex_1().min_w_0().child(self.input.clone()))
+            .child(hint(button, label.into(), p))
+    }
+
+    fn row(&self, i: usize, page: Page, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let app = &self.apps[self.matches[i]];
+        let selected = self.selected == i;
+        let enabled = self.can_choose(cx);
+        let dock = pinnable(app);
+        let m = self.model.read(cx);
+        let color = signal(p.ui);
+        let ink = if selected { color } else { p.muted };
+        let bg = crowbar_theme::mix(p.canvas, color, 0.10);
+        let name = app.name.clone();
+        div()
+            .id(SharedString::from(format!("launcher-result-{}", app.id)))
+            .role(Role::ListBoxOption)
+            .aria_label(name.clone())
+            .aria_selected(selected)
+            .aria_disabled(!enabled)
+            .h(px(ROW_HEIGHT))
+            .flex_none()
+            .pl(px(10.))
+            .pr(px(8.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(8.))
+            .overflow_hidden()
+            .when(selected, |d| d.bg(rgb(bg)))
+            .when(enabled, gpui::Styled::cursor_pointer)
+            .child(app_details(app, m, ink, p))
+            .when(selected && m.dock.is_pinned(&app.id), |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .text_size(px(11.5))
+                        .text_color(rgb(ink))
+                        .child("In Dock"),
+                )
+            })
+            .when(selected && dock && enabled, |d| {
+                let more = div()
+                    .id("launcher-actions")
+                    .role(Role::Button)
+                    .aria_label(format!("Dock actions for {name}"))
+                    .size(px(28.))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded(px(6.))
+                    .hover(move |s| s.bg(rgb(p.canvas)))
+                    .child(icon("more", ink, 17.))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                        cx.stop_propagation();
+                        if event.click_count() == 1 && page.can_select(this, cx) && this.selected == i {
+                            this.show_menu(w, cx);
+                        }
+                    }));
+                d.child(hint(more, "Dock actions · Shift+F10".into(), p))
+            })
+            .on_mouse_move(cx.listener(move |this, _, _, cx| {
+                if page.can_select(this, cx) && this.selected != i {
+                    this.selected = i;
+                    cx.notify();
+                }
+            }))
+            .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                if page.can_select(this, cx) && event.click_count() == 1 {
+                    this.selected = i;
+                    this.open(w, cx);
+                }
+            }))
+            .when(dock, |d| {
+                d.on_aux_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                    if event.is_right_click() && page.can_select(this, cx) {
+                        this.selected = i;
+                        this.show_menu(w, cx);
+                    }
+                }))
+            })
+    }
+
+    fn render_menu(&self, menu: &DockMenu, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        let action = self.menu_action(menu, cx);
+        let name = &menu.name;
+        let (label, spoken) = match action {
+            DockAction::Keep => ("Keep in Dock", format!("Keep {name} in Dock")),
+            DockAction::Remove => ("Remove from Dock", format!("Remove {name} from Dock")),
+            DockAction::Full => ("Dock is full", "Dock is full".into()),
+            DockAction::Unavailable => ("Unavailable", format!("Dock action for {name} unavailable")),
+        };
+        let enabled = matches!(action, DockAction::Keep | DockAction::Remove);
+        let control = div()
+            .id("launcher-menu-pin")
+            .role(Role::MenuItem)
+            .aria_label(spoken)
+            .aria_disabled(!enabled)
+            .track_focus(&self.menu_focus)
+            .flex_none()
+            .h(px(30.))
+            .px(px(10.))
+            .flex()
+            .items_center()
+            .rounded(px(7.))
+            .text_size(px(12.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(label)
+            .when(enabled, |d| {
+                d.bg(rgb(p.accent)).text_color(rgb(p.on_accent)).cursor_pointer()
+            })
+            .when(!enabled, |d| d.text_color(rgb(p.muted)));
+        let view = cx.weak_entity();
+        let top = HEADER + (self.selected - self.offset()) as f32 * STRIDE;
+        div()
+            .id("launcher-menu")
+            .absolute()
+            .inset_0()
+            .occlude()
+            .on_click(cx.listener(|this, _, w, cx| {
+                this.close_menu(w, cx);
+            }))
+            .child(
+                div()
+                    .id("launcher-menu-row")
+                    .on_mouse_down_out(cx.listener(|this, event: &MouseDownEvent, w, cx| {
+                        if event.button == MouseButton::Right {
+                            cx.stop_propagation();
+                            this.close_menu(w, cx);
+                        }
+                    }))
+                    .role(Role::Menu)
+                    .aria_label(format!("Dock actions for {name}"))
+                    .absolute()
+                    .left(px(8.))
+                    .right(px(8.))
+                    .top(px(top))
+                    .h(px(ROW_HEIGHT))
+                    .rounded(px(8.))
+                    .bg(rgb(p.surface))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .pl(px(10.))
+                    .pr(px(8.))
+                    .when_some(
+                        self.selected_app().filter(|_| action != DockAction::Unavailable),
+                        |d, app| d.child(app_details(app, self.model.read(cx), signal(p.ui), p)),
+                    )
+                    .when(action == DockAction::Unavailable, |d| {
+                        d.child(div().flex_1().min_w_0().text_ellipsis().child(name.clone()))
+                    })
+                    .child(bind_activate(control, enabled, move |w, cx| {
+                        let _ = view.update(cx, |this, cx| this.activate_menu(w, cx));
+                    }))
+                    .child(
+                        div()
+                            .id("launcher-dismiss-menu")
+                            .role(Role::Button)
+                            .aria_label("Back to search")
+                            .size(px(28.))
+                            .flex_none()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .rounded(px(6.))
+                            .cursor_pointer()
+                            .hover(move |s| s.bg(rgb(p.canvas)))
+                            .child(icon("close", p.muted, 15.)),
+                    ),
+            )
+    }
+
+    fn math(
+        &self,
+        result: Result<crowbar_calc::Value, crowbar_calc::Error>,
+        page: Page,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let valid = result.is_ok();
+        let text = result.map_or_else(|e| e.to_string(), |v| v.to_string());
+        div()
+            .id("math-result")
+            .role(if valid { Role::Button } else { Role::Status })
+            .aria_label(if valid { format!("Copy {text}") } else { text.clone() })
+            .flex()
+            .items_center()
+            .h(px(60.))
+            .px(px(14.))
+            .gap(px(8.))
+            .rounded(px(8.))
+            .bg(rgb(p.surface))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .when(valid, |d| d.font_family(crowbar_ui::FONT_MONO).text_size(px(23.)))
+                    .text_ellipsis()
+                    .child(text),
+            )
+            .when(valid, |d| {
+                d.child(icon("copy", signal(p.ui), 17.))
+                    .cursor_pointer()
+                    .on_click(cx.listener(move |this, _, w, cx| {
+                        if page.can_select(this, cx) {
+                            this.open(w, cx);
+                        }
+                    }))
+            })
+    }
+
+    fn footer(&self, width: f32, math: Option<bool>, p: Palette, cx: &App) -> Div {
+        let total = self.matches.len();
+        let mut bar = div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .px(px(14.))
+            .h(px(FOOTER))
+            .gap(px(10.))
+            .text_size(px(12.))
+            .text_color(rgb(p.muted));
+        if let Some(menu) = &self.menu {
+            let enabled = matches!(self.menu_action(menu, cx), DockAction::Keep | DockAction::Remove);
+            return bar
+                .when(enabled, |d| d.child(shortcut("Enter", "apply", p.ui)))
+                .child(shortcut("Esc", "back", p.ui));
+        }
+        if let Some(error) = &self.error {
+            return bar.child(
+                div()
+                    .id("launch-error")
+                    .min_w_0()
+                    .role(Role::Alert)
+                    .aria_label(error.clone())
+                    .text_color(rgb(p.text))
+                    .text_ellipsis()
+                    .child(error.clone()),
+            );
+        }
+        if self.busy {
+            return bar.child("Opening application…");
+        }
+        if self.input.read(cx).is_composing() {
+            return bar.child("Finish typing to choose");
+        }
+        if math.is_some() || total == 0 {
+            let prompt = match math {
+                Some(true) => "Calculator",
+                Some(false) => "Edit the expression to try again",
+                None => "Try a shorter name or clear your search",
+            };
+            return bar
+                .child(div().min_w_0().text_ellipsis().child(prompt))
+                .when(math == Some(true), |d| d.child(shortcut("Enter", "copy", p.ui)));
+        }
+        let offset = self.offset();
+        let count = if total > self.page_size {
+            format!("{}–{} of {total}", offset + 1, offset + self.page_size)
+        } else if total == 1 {
+            "1 result".into()
+        } else {
+            format!("{total} results")
+        };
+        bar = bar.child(div().min_w_0().text_ellipsis().child(count));
+        let dock = self.selected_app().is_some_and(pinnable);
+        let label = if self.selected_app().is_some_and(|app| {
+            self.model
+                .read(cx)
+                .snapshot
+                .clients
+                .iter()
+                .any(|c| app.matches_class(&c.class))
+        }) {
+            "switch"
+        } else {
+            "open"
+        };
+        bar.child(
+            div()
+                .flex()
+                .flex_none()
+                .items_center()
+                .gap(px(12.))
+                .when(total > 1 && width >= 355., |d| d.child(shortcut("↑ ↓", "choose", p.ui)))
+                .when(dock && width >= 462., |d| d.child(shortcut("Shift+F10", "dock", p.ui)))
+                .child(shortcut("Enter", label, p.ui))
+                .when(width >= 355., |d| d.child(shortcut("Esc", "close", p.ui))),
+        )
+    }
+}
+
+impl Render for Launcher {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = w.viewport_size();
+        let width = (f32::from(size.width) - 24.).clamp(1., 520.);
+        let height = f32::from(size.height);
+        let available = height - HEADER - FOOTER - BAR_HEIGHT - DOCK_HEIGHT - 16.;
+        let rows = ((available / STRIDE) as usize).clamp(1, PAGE_SIZE);
+        let space = height - HEADER - FOOTER - rows as f32 * STRIDE;
+        let top = (space / 2.).min(space - DOCK_HEIGHT - 8.).clamp(8., 56.);
+        if self.page_size != rows {
+            self.page_size = rows;
+            self.reveal();
+        }
+        let page = Page {
+            revision: self.results_revision,
+            offset: self.offset(),
+            rows,
+        };
+        let p = self.model.read(cx).palette();
+        self.input.update(cx, |input, _| input.set_palette(p.ui));
+        let calculation = crowbar_calc::launcher_result(&self.query);
+        let math = calculation.as_ref().map(Result::is_ok);
+        let mut body = div().id("launcher-body").px(px(8.)).flex().flex_col().gap(px(ROW_GAP));
+        if let Some(result) = calculation {
+            body = body.child(self.math(result, page, p, cx));
+        } else if self.matches.is_empty() {
+            body = body.child(
+                div()
+                    .id("launcher-empty")
+                    .role(Role::Status)
+                    .aria_label("No applications found")
+                    .flex()
+                    .items_center()
+                    .rounded(px(8.))
+                    .bg(rgb(p.surface))
+                    .h(px(54.))
+                    .px(px(12.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child("No applications found"),
+            );
+        } else {
+            body = body.role(Role::ListBox).aria_label("Applications");
+            body = body.children(
+                (page.offset..self.matches.len())
+                    .take(rows)
+                    .map(|i| self.row(i, page, p, cx)),
+            );
+        }
+        let panel = div()
+            .id("launcher-panel")
+            .relative()
+            .w(px(width))
+            .flex()
+            .flex_col()
+            .rounded(px(13.))
+            .bg(rgb(p.canvas))
+            .border_1()
+            .border_color(rgba((p.text << 8) | 0x24))
+            .overflow_hidden()
+            .on_scroll(cx.listener(move |this, event, _, cx| {
+                if page.revision == this.results_revision {
+                    this.scroll(event, cx);
+                }
+            }))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(self.search(p, cx))
+            .child(body)
+            .child(self.footer(width, math, p, cx))
+            .when_some(self.menu.as_ref(), |d, menu| d.child(self.render_menu(menu, p, cx)));
+        div()
+            .id("launcher-backdrop")
+            .size_full()
+            .flex()
+            .items_start()
+            .justify_center()
+            .pt(px(top))
+            .bg(rgba(0x080d1270))
+            .font_family("Manrope")
+            .text_color(rgb(p.text))
+            .text_size(px(13.))
+            .key_context("Launcher")
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.step(1, cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.step(-1, cx)))
+            .on_action(cx.listener(|this, _: &Close, w, cx| this.dismiss(w, cx)))
+            .on_key_down(cx.listener(Self::key))
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.dismiss(w, cx)))
+            .child(panel)
+    }
+}

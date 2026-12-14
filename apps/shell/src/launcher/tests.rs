@@ -1,0 +1,628 @@
+// SPDX-License-Identifier: MIT
+
+use std::sync::{Arc, Mutex};
+
+use gpui::{AppContext, Entity, WindowHandle};
+
+use super::{Launcher, preload, toggle};
+use crate::{
+    agent::{AgentController, AgentViewSnapshot},
+    catalog::AppEntry,
+    compositor::CompositorClient,
+    events,
+    launcher_client::LauncherClient,
+    model::{Model, ModelInit},
+    theme,
+    unlock::UnlockClient,
+};
+
+fn test_model(apps: Vec<AppEntry>, cx: &mut gpui::TestAppContext) -> Entity<Model> {
+    let (tx, _rx) = events::channel();
+    let controller = AgentController::new(false);
+    let agent_view = Arc::new(Mutex::new(AgentViewSnapshot {
+        state: controller.state().clone(),
+        ..Default::default()
+    }));
+    cx.new(|_| {
+        let mut model = Model::new(ModelInit {
+            preferences: theme::before_any_is_read(),
+            agent: controller,
+            agent_tx: None,
+            agent_view,
+            tx,
+            compositor: CompositorClient::disconnected(),
+            launcher_client: LauncherClient::default(),
+            unlock_client: UnlockClient::default(),
+            notify_link: None,
+            agent_surface_moved: |_, _| {},
+            person: "crowbar".into(),
+        });
+        model.apps = apps;
+        model
+    })
+}
+
+fn app_entry(id: &str, name: &str) -> AppEntry {
+    AppEntry {
+        id: id.into(),
+        name: name.into(),
+        description: String::new(),
+        keywords: String::new(),
+        path: Default::default(),
+        wm_class: String::new(),
+        icon_name: String::new(),
+    }
+}
+
+fn kept_handle(model: &Entity<Model>, cx: &mut gpui::TestAppContext) -> WindowHandle<Launcher> {
+    model
+        .read_with(cx, |m, _| m.launcher_window.and_then(|w| w.downcast::<Launcher>()))
+        .expect("kept launcher window")
+}
+
+#[gpui::test]
+fn wheel_ignores_open_menus_and_a_stale_results_list(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, VisualTestContext, point, px};
+
+    let apps = (0..10)
+        .map(|i| app_entry(&format!("{i}.desktop"), &format!("App {i}")))
+        .collect();
+    let model = test_model(apps, cx);
+    cx.update(|cx| toggle(model.clone(), cx));
+    let handle = kept_handle(&model, cx);
+    let mut window = VisualTestContext::from_window(*handle, cx);
+    window.simulate_resize(gpui::size(px(800.), px(600.)));
+    window.run_until_parked();
+    let position = point(px(400.), px(130.));
+    let wheel = ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., -3.)),
+        ..Default::default()
+    };
+    window.update(|w, cx| {
+        let view = w.root::<Launcher>().unwrap().unwrap();
+        view.update(cx, |view, cx| view.show_menu(w, cx));
+        w.dispatch_event(gpui::PlatformInput::Scroll(wheel.clone()), cx);
+        view.update(cx, |view, cx| {
+            assert_eq!((view.offset(), view.selected), (0, 0));
+            view.close_menu(w, cx);
+            view.set_apps(Vec::new(), cx);
+        });
+        w.dispatch_event(gpui::PlatformInput::Scroll(wheel), cx);
+        assert_eq!(view.read(cx).offset(), 0);
+    });
+}
+
+#[gpui::test]
+fn launcher_ignores_old_rows_until_redraw_and_pages_to_the_last_app(cx: &mut gpui::TestAppContext) {
+    use gpui::{MouseMoveEvent, PlatformInput, ScrollDelta, ScrollEvent, VisualTestContext, point, px};
+
+    let apps = (0..6)
+        .map(|i| app_entry(&format!("{i}.desktop"), &format!("App {i}")))
+        .collect();
+    let model = test_model(apps, cx);
+    cx.update(|cx| toggle(model.clone(), cx));
+    let handle = kept_handle(&model, cx);
+    let mut window = VisualTestContext::from_window(*handle, cx);
+    window.simulate_resize(gpui::size(px(800.), px(600.)));
+    window.run_until_parked();
+    let position = point(px(400.), px(130.));
+    window.simulate_mouse_move(position, None, Default::default());
+    window.update(|w, cx| {
+        w.dispatch_event(
+            PlatformInput::Scroll(ScrollEvent {
+                position,
+                delta: ScrollDelta::Lines(point(0., -3.)),
+                ..Default::default()
+            }),
+            cx,
+        );
+        w.dispatch_event(
+            PlatformInput::MouseMove(MouseMoveEvent {
+                position: point(px(401.), px(130.)),
+                ..Default::default()
+            }),
+            cx,
+        );
+    });
+    cx.update(|cx| {
+        handle
+            .update(cx, |view, _, cx| {
+                assert_eq!((view.offset(), view.selected), (1, 1));
+                view.page(false, cx);
+                assert_eq!((view.offset(), view.selected), (0, 0));
+                view.page(true, cx);
+                assert_eq!((view.offset(), view.selected), (1, 6));
+            })
+            .unwrap();
+    });
+}
+
+#[gpui::test]
+fn wheel_scrolls_the_results_and_stops_at_both_ends(cx: &mut gpui::TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, VisualTestContext, point, px};
+
+    let apps = (0..14)
+        .map(|i| app_entry(&format!("{i}.desktop"), &format!("App {i}")))
+        .collect();
+    let model = test_model(apps, cx);
+    cx.update(|cx| toggle(model.clone(), cx));
+    let handle = kept_handle(&model, cx);
+    let mut window = VisualTestContext::from_window(*handle, cx);
+    window.simulate_resize(gpui::size(px(800.), px(600.)));
+    window.run_until_parked();
+    let position = window.update(|w, _| point(w.viewport_size().width / 2., px(130.)));
+    window.simulate_mouse_move(position, None, Default::default());
+    let state = || handle.read_with(cx, |view, _| (view.offset(), view.selected)).unwrap();
+    window.dispatch_action(crate::ui::Previous);
+    assert_eq!(state(), (9, 14));
+    window.dispatch_action(crate::ui::Next);
+    assert_eq!(state(), (0, 0));
+    let mut scroll = |delta| {
+        window.simulate_event(ScrollEvent {
+            position,
+            delta,
+            ..Default::default()
+        });
+        state()
+    };
+    let lines = |y| ScrollDelta::Lines(point(0., y));
+    let pixels = |y| ScrollDelta::Pixels(point(px(0.), px(y)));
+    assert_eq!(scroll(lines(-1.)), (1, 1));
+    assert_eq!(scroll(lines(-100.)), (9, 9));
+    assert_eq!(scroll(lines(100.)), (0, 0));
+    assert_eq!(scroll(pixels(-15.)), (0, 0));
+    assert_eq!(scroll(pixels(-15.)), (1, 1));
+    assert_eq!(scroll(lines(-2.)), (3, 3));
+    window.dispatch_action(crate::ui::Previous);
+    assert_eq!(state(), (2, 2));
+    window.dispatch_action(crate::ui::Next);
+    assert_eq!(state(), (2, 3));
+    cx.update(|cx| {
+        handle
+            .update(cx, |view, _, cx| {
+                view.input.update(cx, |input, cx| input.set_text("App 1", cx));
+            })
+            .unwrap();
+    });
+    assert_eq!(
+        handle.read_with(cx, |view, _| (view.offset(), view.selected)).unwrap(),
+        (0, 0)
+    );
+}
+
+#[gpui::test]
+fn preload_creates_an_unmapped_kept_launcher_window(cx: &mut gpui::TestAppContext) {
+    let model = test_model(vec![app_entry("foot.desktop", "Foot")], cx);
+
+    cx.update(|cx| preload(model.clone(), cx));
+
+    let handle = kept_handle(&model, cx);
+    assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_none()));
+    let mapped = cx.update(|cx| handle.update(cx, |_, w, _| w.is_layer_mapped()).unwrap());
+    assert!(!mapped);
+}
+
+#[gpui::test]
+fn toggle_reuses_the_kept_window_resets_state_and_unmaps_on_close(cx: &mut gpui::TestAppContext) {
+    let model = test_model(
+        vec![app_entry("foot.desktop", "Foot"), app_entry("editor.desktop", "Editor")],
+        cx,
+    );
+    cx.update(|cx| preload(model.clone(), cx));
+    let first_handle = kept_handle(&model, cx);
+
+    cx.update(|cx| toggle(model.clone(), cx));
+    assert_eq!(model.read_with(cx, |m, _| m.popover::<Launcher>()), Some(first_handle));
+    let mapped_after_open = cx.update(|cx| {
+        first_handle
+            .update(cx, |view, w, cx| {
+                view.input.update(cx, |input, cx| input.set_text("ed", cx));
+                view.selected = 1;
+                view.show_menu(w, cx);
+                assert!(view.menu.is_some());
+                view.busy = true;
+                view.error = Some("launch failed".into());
+                w.is_layer_mapped()
+            })
+            .unwrap()
+    });
+    assert!(mapped_after_open);
+
+    cx.update(|cx| toggle(model.clone(), cx));
+    assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_none()));
+    assert_eq!(kept_handle(&model, cx), first_handle);
+    let (mapped_after_close, busy, error, menu_open) = cx.update(|cx| {
+        first_handle
+            .update(cx, |view, w, _| {
+                (w.is_layer_mapped(), view.busy, view.error.clone(), view.menu.is_some())
+            })
+            .unwrap()
+    });
+    assert!(!mapped_after_close);
+    assert!(!busy);
+    assert_eq!(error, None);
+    assert!(!menu_open);
+
+    model.update(cx, |m, _| {
+        m.apps.push(app_entry("files.desktop", "Files"));
+    });
+    cx.update(|cx| toggle(model.clone(), cx));
+    assert_eq!(kept_handle(&model, cx), first_handle);
+    assert_eq!(model.read_with(cx, |m, _| m.popover::<Launcher>()), Some(first_handle));
+    let (mapped_again, query, input_text, selected, app_count) = cx.update(|cx| {
+        first_handle
+            .update(cx, |view, w, cx| {
+                (
+                    w.is_layer_mapped(),
+                    view.query.clone(),
+                    view.input.read(cx).text().to_string(),
+                    view.selected,
+                    view.apps.len(),
+                )
+            })
+            .unwrap()
+    });
+    assert!(mapped_again);
+    assert_eq!(query, "");
+    assert_eq!(input_text, "");
+    assert_eq!(selected, 0);
+    assert_eq!(app_count, 4);
+}
+
+#[gpui::test]
+fn toggle_recreates_the_kept_window_if_the_compositor_closed_it(cx: &mut gpui::TestAppContext) {
+    let model = test_model(vec![app_entry("foot.desktop", "Foot")], cx);
+    cx.update(|cx| preload(model.clone(), cx));
+    let first_handle = kept_handle(&model, cx);
+
+    cx.update(|cx| {
+        first_handle.update(cx, |_, w, _| w.remove_window()).unwrap();
+    });
+
+    cx.update(|cx| toggle(model.clone(), cx));
+    let second_handle = kept_handle(&model, cx);
+    assert_ne!(second_handle, first_handle);
+    assert_eq!(model.read_with(cx, |m, _| m.popover::<Launcher>()), Some(second_handle));
+    let mapped = cx.update(|cx| second_handle.update(cx, |_, w, _| w.is_layer_mapped()).unwrap());
+    assert!(mapped);
+}
+
+fn opened(cx: &mut gpui::TestAppContext) -> (Entity<Model>, WindowHandle<Launcher>, gpui::VisualTestContext) {
+    cx.update(|cx| {
+        crowbar_ui::bind_text_input_keys(cx);
+        crate::ui::bind_keys(cx);
+    });
+    let apps = (0..12)
+        .map(|i| app_entry(&format!("{i}.desktop"), &format!("App {i:02}")))
+        .collect();
+    let model = test_model(apps, cx);
+    cx.update(|cx| toggle(model.clone(), cx));
+    let handle = kept_handle(&model, cx);
+    let win = gpui::VisualTestContext::from_window(*handle, cx);
+    win.simulate_resize(gpui::size(gpui::px(800.), gpui::px(600.)));
+    win.run_until_parked();
+    (model, handle, win)
+}
+
+fn context_menu(win: &mut gpui::VisualTestContext) {
+    let at = gpui::point(gpui::px(400.), gpui::px(130.));
+    win.simulate_mouse_move(at, None, Default::default());
+    win.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+    win.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn enter_on_the_dock_menu_pins_without_launching(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    context_menu(&mut win);
+    assert!(handle.read_with(cx, |v, _| v.menu.is_some()).unwrap());
+    win.simulate_keystrokes("down enter");
+    assert!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
+    assert!(
+        handle
+            .read_with(cx, |v, _| v.menu.is_none() && !v.busy && v.selected == 0)
+            .unwrap()
+    );
+    win.simulate_keystrokes("shift-f10");
+    let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert_eq!(
+        tree.focus,
+        report.find(gpui::Role::MenuItem, "Remove App 00 from Dock").unwrap().id
+    );
+    win.simulate_keystrokes("space");
+    assert!(!model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
+    win.simulate_input("App 02");
+    assert_eq!(handle.read_with(cx, |v, _| v.query.clone()).unwrap(), "App 02");
+}
+
+#[gpui::test]
+fn a_menu_takes_input_and_an_outside_click_only_dismisses_it(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    context_menu(&mut win);
+    win.simulate_keystrokes("a p p down tab");
+    assert!(
+        handle
+            .read_with(cx, |v, _| v.query.is_empty() && v.selected == 0 && v.menu.is_some())
+            .unwrap()
+    );
+    win.simulate_click(gpui::point(gpui::px(196.), gpui::px(180.)), Default::default());
+    win.run_until_parked();
+    assert!(
+        handle
+            .read_with(cx, |v, _| v.menu.is_none() && !v.busy && v.selected == 0)
+            .unwrap()
+    );
+    assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
+    win.simulate_keystrokes("shift-f10 escape");
+    assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
+    win.simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn selection_follows_the_app_when_the_catalog_refreshes(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    win.simulate_keystrokes("down down");
+    let mut apps = model.read_with(cx, |m, _| m.apps.clone());
+    apps.insert(0, app_entry("new.desktop", "A new app"));
+    handle.update(cx, |v, _, cx| v.set_apps(apps, cx)).unwrap();
+    let selected = handle
+        .read_with(cx, |v, _| v.selected_app().unwrap().id.clone())
+        .unwrap();
+    assert_eq!(selected, "2.desktop");
+    win.simulate_keystrokes("shift-f10");
+    handle
+        .update(cx, |v, _, cx| {
+            v.set_apps(vec![app_entry("alt.desktop", "Different")], cx);
+        })
+        .unwrap();
+    win.run_until_parked();
+    win.simulate_keystrokes("enter");
+    assert!(!model.read_with(cx, |m, _| m.dock.is_pinned("2.desktop")
+        || m.dock.is_pinned("alt.desktop")));
+    assert!(!handle.read_with(cx, |v, _| v.busy).unwrap());
+}
+
+#[gpui::test]
+fn paging_and_resizing_keep_the_keyboard_choice_visible(cx: &mut gpui::TestAppContext) {
+    let (_, handle, mut win) = opened(cx);
+    win.simulate_keystrokes("pagedown");
+    assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 6);
+    win.simulate_keystrokes("pagedown");
+    assert_eq!(handle.read_with(cx, |v, _| v.selected).unwrap(), 12);
+    win.simulate_resize(gpui::size(gpui::px(384.), gpui::px(244.)));
+    win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    let selected = tree.find(gpui::Role::ListBoxOption, "Screenshot").unwrap();
+    assert_eq!(selected.selected, Some(true));
+    assert!(!selected.hidden && selected.bounds.is_some());
+    win.simulate_keystrokes("pageup");
+    assert!(handle.read_with(cx, |v, _| v.selected < 12 && v.selected > 6).unwrap());
+}
+
+fn control_center(win: &mut gpui::VisualTestContext, role: gpui::Role, label: &str) -> gpui::Point<gpui::Pixels> {
+    let scale = win.update(|w, _| w.scale_factor());
+    let at = crowbar_ui::assert_window_tree(win)
+        .find(role, label)
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    win.simulate_mouse_move(at, None, Default::default());
+    win.run_until_parked();
+    at
+}
+
+fn second_click(win: &mut gpui::VisualTestContext, position: gpui::Point<gpui::Pixels>) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+    win.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    win.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn repeating_the_dock_menu_click_neither_pins_nor_opens_an_app(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    let more = control_center(&mut win, gpui::Role::Button, "Dock actions for App 00");
+    win.simulate_click(more, Default::default());
+    win.run_until_parked();
+    assert!(handle.read_with(cx, |v, _| v.menu.is_some()).unwrap());
+    second_click(&mut win, more);
+    assert!(!model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
+    assert!(!handle.read_with(cx, |v, _| v.busy).unwrap());
+}
+
+#[gpui::test]
+fn repeating_a_pin_click_does_not_launch_the_result_under_it(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    win.simulate_keystrokes("shift-f10");
+    let pin = control_center(&mut win, gpui::Role::MenuItem, "Keep App 00 in Dock");
+    win.simulate_click(pin, Default::default());
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
+    second_click(&mut win, pin);
+    assert!(handle.read_with(cx, |v, _| !v.busy && v.menu.is_none()).unwrap());
+}
+
+#[gpui::test]
+fn pin_state_changes_do_not_reverse_an_open_action(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    win.simulate_keystrokes("shift-f10");
+    model.update(cx, |m, _| assert!(m.dock.pin("0.desktop")));
+    win.simulate_keystrokes("enter");
+    assert!(model.read_with(cx, |m, _| m.dock.is_pinned("0.desktop")));
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    assert!(
+        tree.find(gpui::Role::MenuItem, "Dock action for App 00 unavailable")
+            .unwrap()
+            .disabled
+    );
+    win.simulate_keystrokes("escape");
+    assert!(handle.read_with(cx, |v, _| !v.busy && v.menu.is_none()).unwrap());
+}
+
+#[gpui::test]
+fn empty_search_and_math_errors_can_be_edited_and_only_a_result_copies(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    win.simulate_input("missing");
+    win.simulate_keystrokes("enter pagedown shift-f10");
+    let empty = crowbar_ui::assert_window_tree(&mut win);
+    assert!(empty.find(gpui::Role::Status, "No applications found").is_some());
+    assert!(empty.controls.iter().all(|c| c.role != gpui::Role::ListBoxOption));
+    let clear = control_center(&mut win, gpui::Role::Button, "Clear search");
+    win.simulate_click(clear, Default::default());
+    win.run_until_parked();
+    assert!(
+        handle
+            .read_with(cx, |v, _| v.query.is_empty() && v.selected == 0)
+            .unwrap()
+    );
+    win.simulate_input("7+");
+    win.simulate_keystrokes("enter");
+    assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
+    assert!(cx.read_from_clipboard().is_none());
+    win.simulate_input("17");
+    let copy = control_center(&mut win, gpui::Role::Button, "Copy 24");
+    win.simulate_click(copy, Default::default());
+    win.run_until_parked();
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("24")
+    );
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn wheel_bursts_move_the_list_until_its_results_change(cx: &mut gpui::TestAppContext) {
+    use gpui::{PlatformInput, ScrollDelta, ScrollEvent, point, px};
+    let (_, handle, mut win) = opened(cx);
+    let position = point(px(400.), px(130.));
+    win.simulate_mouse_move(position, None, Default::default());
+    let wheel = || {
+        PlatformInput::Scroll(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., -1.)),
+            ..Default::default()
+        })
+    };
+    win.update(|w, cx| {
+        let view = w.root::<Launcher>().unwrap().unwrap();
+        w.dispatch_event(wheel(), cx);
+        w.dispatch_event(wheel(), cx);
+        assert_eq!((view.read(cx).offset(), view.read(cx).selected), (2, 2));
+        view.update(cx, |v, cx| {
+            let mut apps = v.model.read(cx).apps.clone();
+            apps[0].description = "New description".into();
+            v.set_apps(apps, cx);
+        });
+        w.dispatch_event(wheel(), cx);
+    });
+    assert_eq!(handle.read_with(cx, |v, _| (v.offset(), v.selected)).unwrap(), (2, 2));
+}
+
+#[gpui::test]
+fn a_second_click_on_back_to_search_leaves_the_menu_closed(cx: &mut gpui::TestAppContext) {
+    let (_, handle, mut win) = opened(cx);
+    win.simulate_keystrokes("shift-f10");
+    let back = control_center(&mut win, gpui::Role::Button, "Back to search");
+    win.simulate_click(back, Default::default());
+    win.run_until_parked();
+    assert!(handle.read_with(cx, |v, _| v.menu.is_none()).unwrap());
+    second_click(&mut win, back);
+    assert!(handle.read_with(cx, |v, _| v.menu.is_none() && !v.busy).unwrap());
+}
+
+#[gpui::test]
+fn a_right_click_elsewhere_leaves_the_search_open_and_the_menu_closed(cx: &mut gpui::TestAppContext) {
+    let (model, handle, mut win) = opened(cx);
+    for at in [
+        gpui::point(gpui::px(365.), gpui::px(180.)),
+        gpui::point(gpui::px(60.), gpui::px(200.)),
+    ] {
+        context_menu(&mut win);
+        assert!(handle.read_with(cx, |v, _| v.menu.is_some()).unwrap());
+        win.simulate_mouse_move(at, None, Default::default());
+        win.simulate_mouse_down(at, gpui::MouseButton::Right, Default::default());
+        win.simulate_mouse_up(at, gpui::MouseButton::Right, Default::default());
+        win.run_until_parked();
+        assert!(handle.read_with(cx, |v, _| v.menu.is_none() && !v.busy).unwrap());
+        assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
+    }
+}
+
+#[gpui::test]
+fn a_short_launcher_leaves_the_bar_and_dock_visible(cx: &mut gpui::TestAppContext) {
+    use crate::ui::{BAR_HEIGHT, DOCK_HEIGHT};
+    use gpui::{px, size};
+    let (_, handle, mut win) = opened(cx);
+    for (height, rows) in [(480., 6), (440., 5), (400., 4), (244., 1)] {
+        win.simulate_resize(size(px(640.), px(height)));
+        win.run_until_parked();
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        let report = crowbar_ui::assert_window_tree(&mut win);
+        let options: Vec<_> = report
+            .controls
+            .iter()
+            .filter(|c| c.role == gpui::Role::ListBoxOption)
+            .collect();
+        assert_eq!(options.len(), rows);
+        let first = options[0].bounds.unwrap().y0 / scale;
+        let last = options[rows - 1].bounds.unwrap().y1 / scale;
+        assert!(first >= f64::from(BAR_HEIGHT + 52.));
+        assert!(last <= f64::from(height - DOCK_HEIGHT - 38.));
+        assert_eq!(handle.read_with(cx, |v, _| v.page_size).unwrap(), rows);
+    }
+}
+
+#[gpui::test]
+fn a_marked_search_cannot_open_a_menu_or_copy_an_unconfirmed_calculation(cx: &mut gpui::TestAppContext) {
+    use gpui::EntityInputHandler;
+    let (model, handle, mut win) = opened(cx);
+    let mark = |text: &str, cx: &mut gpui::TestAppContext| {
+        handle
+            .update(cx, |v, w, cx| {
+                v.input.update(cx, |input, cx| {
+                    input.replace_and_mark_text_in_range(None, text, Some(0..text.len()), w, cx);
+                });
+            })
+            .unwrap();
+        cx.run_until_parked();
+    };
+    mark("App", cx);
+    win.simulate_keystrokes("down pagedown shift-f10");
+    assert!(
+        handle
+            .read_with(cx, |v, _| v.selected == 0 && v.menu.is_none())
+            .unwrap()
+    );
+    mark("7+17", cx);
+    win.simulate_keystrokes("enter");
+    assert!(cx.read_from_clipboard().is_none());
+    assert!(model.read_with(cx, |m, _| m.popover::<Launcher>().is_some()));
+    handle
+        .update(cx, |v, w, cx| {
+            v.input.update(cx, |input, cx| {
+                assert!(input.is_composing());
+                input.unmark_text(w, cx);
+            });
+        })
+        .unwrap();
+    win.simulate_keystrokes("enter");
+    assert_eq!(
+        cx.read_from_clipboard().and_then(|item| item.text()).as_deref(),
+        Some("24")
+    );
+}

@@ -142,7 +142,10 @@ historical behavior evidence, not a current Fedora workflow.
   Home and End reach the first and last rows. Press Enter or Space to act,
   or Escape to dismiss. In long lists the heading shows the visible range
   and the app commands stay in place as the window list scrolls.
-- A right click on an app in the launcher keeps it in the dock or removes it.
+- To keep an app in the dock or remove it, right-click its launcher row,
+  choose the ellipsis on the selected row, or press Shift+F10. The action
+  opens beside the app. Click it or press Enter or Space to apply it.
+  Escape or a click elsewhere returns to search.
   The pins are kept in `~/.config/crowbaros/dock.json`, which Base's launcher
   service writes and reads for the shell (`save_dock_pins`, `dock_pins`),
   at most 32 launcher entry IDs that fit one request; a full dock offers no
@@ -181,8 +184,15 @@ historical behavior evidence, not a current Fedora workflow.
   [Quick Timer in One Dark](docs/assets/quick-timer.webp) ·
   [Completion beside the clock](docs/assets/timer-complete.webp)
 - A shield just left of the clock is YOLO mode's switch, described below.
-- Scroll through application results with the mouse wheel or use the arrow keys to
-  choose an app. Closing the launcher returns focus.
+- In the launcher, type to search. Up and Down or Tab and Shift+Tab move
+  through results. The wheel scrolls the list. Page Up and Page Down move
+  by the number of rows that fit. Enter opens the chosen app or switches to
+  its window. Clear returns to the full list. Escape closes the launcher
+  and returns focus to the previous window.
+- Type a calculation in the search field. Click the result or press Enter
+  to copy it. Start with `=` to treat the input as an expression.
+  [Launcher in One Light](docs/assets/launcher.webp) ·
+  [Keep in Dock in One Dark](docs/assets/launcher-dock.webp)
 - The launcher lists the system's launcher entries and the person's own, in
   `~/.local/share/applications`, which Base's launcher service reads for the
   shell.
