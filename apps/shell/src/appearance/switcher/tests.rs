@@ -44,14 +44,20 @@ fn quick_themes_replaces_the_dock_until_dismissal(cx: &mut TestAppContext) {
     let model = test_model(LauncherClient::default(), cx);
     let (dock, window) = cx.add_window_view(|_, _| crate::chrome::Dock {
         model: model.clone(),
-        hovered: Some("Applications".into()),
+        hovered: None,
         width: crate::ui::DOCK_WIDTH,
         drawn: false,
         pulse_redraw: None,
     });
     window.run_until_parked();
-    window.update(|w, _| assert!(!w.painted_quads().is_empty()));
-    window.update(|_, cx| toggle(model.clone(), cx));
+    let at = window.update(|w, _| gpui::point(w.viewport_size().width / 2., w.viewport_size().height - gpui::px(24.)));
+    window.simulate_mouse_move(at, None, Default::default());
+    window.run_until_parked();
+    window.update(|w, cx| {
+        assert!(!w.painted_quads().is_empty());
+        assert!(dock.read(cx).hovered.is_some());
+        toggle(model.clone(), cx);
+    });
     window.run_until_parked();
     window.update(|w, cx| {
         assert!(w.painted_quads().is_empty());
