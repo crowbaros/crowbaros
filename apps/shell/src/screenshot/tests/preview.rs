@@ -174,3 +174,97 @@ fn a_save_error_leaves_the_draft_and_its_actions_available(cx: &mut TestAppConte
     click(&mut view, "Copy");
     assert!(image::load_from_memory(&clipboard(cx)).is_ok());
 }
+
+#[test]
+fn the_smallest_preview_keeps_the_thumbnail_and_each_result_legible() {
+    use super::super::{Saved, notice};
+    use gpui::{FontWeight, TestDispatcher, TextRun, font};
+    let platform = gpui_platform::current_platform(true);
+    let mut cx = TestAppContext::build_with_text_system(TestDispatcher::new(0), None, platform.text_system());
+    cx.update(crowbar_ui::load_fonts);
+    display(&cx, 213, 133);
+    let model = test_model(LauncherClient::default(), &mut cx);
+    let picture = Saved::encode(super::editor().document).unwrap();
+    for (file, copied, message) in [
+        (false, None, "Unsaved draft"),
+        (false, Some(true), "Screenshot copied"),
+        (false, Some(false), "Copy failed"),
+        (true, None, "Screenshot saved"),
+        (true, Some(true), "Saved and copied"),
+        (true, Some(false), "Saved · Copy failed"),
+    ] {
+        let mut saved = picture.clone();
+        saved.name = file.then(|| "screenshot-20261204-120000.png".into());
+        saved.copied = copied;
+        cx.update(|cx| notice(&model, Some(saved), cx));
+        let handle = model.read_with(&cx, |m, _| m.screenshot_notice.unwrap());
+        let mut view = VisualTestContext::from_window(handle, &cx);
+        view.run_until_parked();
+        fits(&mut view, 213, 133, if file { "Open" } else { "Save" });
+        let thumbnail = view.debug_bounds("Screenshot thumbnail").unwrap();
+        assert!(thumbnail.left() >= px(2.) && thumbnail.size.width >= px(32.) && thumbnail.size.height >= px(32.));
+        let tree = crowbar_ui::assert_window_tree(&mut view);
+        let b = tree.find(Role::Status, message).unwrap().bounds.unwrap();
+        let width = view.update(|w, _| {
+            let mut face = font(crowbar_ui::FONT_UI);
+            face.weight = FontWeight::SEMIBOLD;
+            let run = TextRun {
+                font: face,
+                len: message.len(),
+                ..Default::default()
+            };
+            w.text_system()
+                .shape_line(message.into(), px(12.), &[run], None)
+                .width()
+        });
+        assert!(
+            f64::from(f32::from(width)) <= b.x1 - b.x0,
+            "{message} needs {width:?}, got {b:?}"
+        );
+        assert!(b.x0 >= f64::from(f32::from(thumbnail.right())));
+    }
+}
+
+#[gpui::test]
+fn a_preview_expires_seven_seconds_after_the_pointer_leaves_its_window(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut view = draft(&model, cx);
+    click(&mut view, "Copy");
+    let position = view.debug_bounds("Copy").unwrap().center();
+    view.simulate_mouse_move(position, None, Default::default());
+    view.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(15));
+    cx.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_some()));
+    view.simulate_event(gpui::MouseExitEvent {
+        position,
+        pressed_button: None,
+        modifiers: Default::default(),
+    });
+    view.run_until_parked();
+    cx.executor().advance_clock(Duration::from_secs(6));
+    cx.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_some()));
+    cx.executor().advance_clock(Duration::from_secs(1));
+    cx.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.screenshot_notice.is_none()));
+}
+
+#[gpui::test]
+fn an_idle_draft_ignores_other_displays_and_does_not_redraw(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut view = draft(&model, cx);
+    let handle = model.read_with(cx, |m, _| m.screenshot_notice.unwrap());
+    let frame = view.update(|w, _| w.bounds().size);
+    let before = cx.frame_wake_count(handle);
+    cx.simulate_display_added(DisplayId::new(2), None);
+    cx.simulate_display_geometry_change(
+        DisplayId::new(2),
+        Bounds::new(point(px(1280.), px(0.)), size(px(213.), px(133.))),
+        None,
+    );
+    cx.simulate_display_refresh_interval_change(DisplayId::new(1), Some(Duration::from_millis(16)));
+    cx.run_until_parked();
+    assert_eq!(view.update(|w, _| w.bounds().size), frame);
+    assert_eq!(cx.frame_wake_count(handle), before);
+}
