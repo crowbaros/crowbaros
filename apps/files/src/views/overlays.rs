@@ -84,38 +84,40 @@ fn render_view_menu(app: &FilesApp, p: UiPalette, cx: &mut Context<FilesApp>) ->
                 })),
         );
     }
-    menu = menu.child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line))).child(
-        div()
-            .id("view-split-toggle")
-            .h(px(30.))
-            .px(px(10.))
-            .rounded(px(4.))
-            .flex()
-            .items_center()
-            .justify_between()
-            .cursor_pointer()
-            .hover(move |s| s.bg(rgb(p.canvas)))
-            .text_size(px(TEXT_BODY))
-            .text_color(rgb(p.text))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(icon("split", if is_split { p.signal_fg() } else { p.muted }, 13.5))
-                    .child("Split pane"),
-            )
-            .child(
-                div()
-                    .text_size(px(TEXT_SUPPORTING))
-                    .text_color(rgb(if is_split { p.signal_fg() } else { p.muted }))
-                    .child(if is_split { "On" } else { "Off" }),
-            )
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.dismiss_overlay(cx);
-                this.toggle_split(cx);
-            })),
-    );
+    if app.save_form.is_none() {
+        menu = menu.child(div().my(px(4.)).h(px(1.)).bg(rgb(p.line))).child(
+            div()
+                .id("view-split-toggle")
+                .h(px(30.))
+                .px(px(10.))
+                .rounded(px(4.))
+                .flex()
+                .items_center()
+                .justify_between()
+                .cursor_pointer()
+                .hover(move |s| s.bg(rgb(p.canvas)))
+                .text_size(px(TEXT_BODY))
+                .text_color(rgb(p.text))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .child(icon("split", if is_split { p.signal_fg() } else { p.muted }, 13.5))
+                        .child("Split pane"),
+                )
+                .child(
+                    div()
+                        .text_size(px(TEXT_SUPPORTING))
+                        .text_color(rgb(if is_split { p.signal_fg() } else { p.muted }))
+                        .child(if is_split { "On" } else { "Off" }),
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.dismiss_overlay(cx);
+                    this.toggle_split(cx);
+                })),
+        );
+    }
 
     div()
         .id("view-backdrop")

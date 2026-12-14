@@ -10,9 +10,15 @@ use std::path::PathBuf;
 
 #[derive(PartialEq, Eq)]
 pub(crate) struct Destination {
-    pub(crate) path: PathBuf,
+    path: PathBuf,
     pane: u64,
     generation: u64,
+}
+
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) enum DestinationCheck {
+    Ready(PathBuf),
+    Review(FileTarget),
 }
 
 impl Destination {
@@ -30,17 +36,21 @@ impl Destination {
         })
     }
 
-    pub(crate) fn check(&self, approved: Option<FileTarget>) -> Result<Option<FileTarget>, String> {
+    pub(crate) fn check(&self, approved: Option<FileTarget>) -> Result<DestinationCheck, String> {
         let current = FileTarget::inspect(&self.path);
         if let Some(target) = approved {
             return if current.is_ok_and(|file| file == target && file.exists()) {
-                Ok(None)
+                Ok(DestinationCheck::Ready(target.path().to_owned()))
             } else {
                 Err("That file changed. Review it again.".into())
             };
         }
         let target = current.map_err(|e| e.to_string())?;
-        Ok(target.exists().then_some(target))
+        if target.exists() {
+            Ok(DestinationCheck::Review(target))
+        } else {
+            Ok(DestinationCheck::Ready(target.path().to_owned()))
+        }
     }
 }
 
@@ -112,7 +122,7 @@ mod tests {
         let name = " Frost notes #2.md ";
         let dest = Destination::new(&pane, name).unwrap();
         assert_eq!(dest.path, dir.path().join(name));
-        assert!(dest.check(None).unwrap().is_none());
+        assert_eq!(dest.check(None).unwrap(), DestinationCheck::Ready(dest.path.clone()));
         assert!(!dest.path.exists());
         let generation = pane.begin_reload(None);
         assert!(Destination::new(&pane, name).is_none());
@@ -128,6 +138,27 @@ mod tests {
     }
 
     #[test]
+    fn save_returns_the_inspected_path_for_both_new_and_reviewed_names() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().canonicalize().unwrap();
+        fs::create_dir_all(root.join("B/sub")).unwrap();
+        fs::create_dir(root.join("A")).unwrap();
+        std::os::unix::fs::symlink(root.join("B/sub"), root.join("A/link")).unwrap();
+        fs::write(root.join("A/notes.txt"), b"unreviewed").unwrap();
+        let pane = Pane::new(8, root.join("A/link/.."));
+        let chosen = Destination::new(&pane, "notes.txt").unwrap();
+        let expected = root.join("B/notes.txt");
+        assert_eq!(chosen.check(None).unwrap(), DestinationCheck::Ready(expected.clone()));
+        fs::write(&expected, b"existing").unwrap();
+        let DestinationCheck::Review(approval) = chosen.check(None).unwrap() else {
+            panic!("expected review");
+        };
+        assert_eq!(approval.path(), expected);
+        assert_eq!(chosen.check(Some(approval)).unwrap(), DestinationCheck::Ready(expected));
+        assert_eq!(fs::read(root.join("A/notes.txt")).unwrap(), b"unreviewed");
+    }
+
+    #[test]
     fn a_replacement_needs_a_fresh_review_for_this_file() {
         let dir = tempfile::tempdir().unwrap();
         let pane = Pane::new(8, dir.path().to_owned());
@@ -135,13 +166,20 @@ mod tests {
         let other = Destination::new(&pane, "a c.md").unwrap();
         fs::write(&chosen.path, b"draft").unwrap();
         fs::write(&other.path, b"other").unwrap();
-        let approval = chosen.check(None).unwrap().unwrap();
-        assert!(chosen.check(Some(approval.clone())).unwrap().is_none());
+        let DestinationCheck::Review(approval) = chosen.check(None).unwrap() else {
+            panic!("expected review");
+        };
+        assert_eq!(
+            chosen.check(Some(approval.clone())).unwrap(),
+            DestinationCheck::Ready(chosen.path.clone())
+        );
         assert!(other.check(Some(approval.clone())).is_err());
         fs::write(&chosen.path, b"changed").unwrap();
         assert!(chosen.check(Some(approval)).is_err());
         assert_eq!(fs::read(&chosen.path).unwrap(), b"changed");
-        let approval = chosen.check(None).unwrap().unwrap();
+        let DestinationCheck::Review(approval) = chosen.check(None).unwrap() else {
+            panic!("expected review");
+        };
         fs::remove_file(&chosen.path).unwrap();
         std::os::unix::fs::symlink(&other.path, &chosen.path).unwrap();
         assert!(chosen.check(Some(approval)).is_err());

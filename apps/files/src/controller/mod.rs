@@ -196,17 +196,21 @@ impl FilesController {
         self.overlay = Some(Overlay::ContextMenu(entry));
     }
 
+    pub(crate) fn invalidate_path_resolve(&mut self) {
+        self.path_resolve_gen = self.path_resolve_gen.wrapping_add(1);
+    }
+
     pub(crate) fn begin_prompt(&mut self, mode: PromptMode) {
         self.dismiss_overlay();
         self.clear_notices();
-        self.path_resolve_gen = self.path_resolve_gen.wrapping_add(1);
+        self.invalidate_path_resolve();
         self.prompt = Some(mode);
         self.prompt_pane = self.active_pane;
     }
 
     pub(crate) fn cancel_prompt(&mut self) -> bool {
         if self.prompt.take().is_some() {
-            self.path_resolve_gen = self.path_resolve_gen.wrapping_add(1);
+            self.invalidate_path_resolve();
             true
         } else {
             false
@@ -313,7 +317,7 @@ impl FilesController {
         }
         self.dismiss_overlay();
         self.prompt = None;
-        self.path_resolve_gen = self.path_resolve_gen.wrapping_add(1);
+        self.invalidate_path_resolve();
         self.pane_load_job(self.pane(), generation)
     }
 
@@ -756,7 +760,7 @@ impl FilesController {
                     .location
                     .directory()
                     .map_or_else(|| self.home.clone(), Path::to_path_buf);
-                self.path_resolve_gen = self.path_resolve_gen.wrapping_add(1);
+                self.invalidate_path_resolve();
                 PromptSubmitAction::ResolvePath(PathResolveJob {
                     pane_id: self.pane().id,
                     generation: self.path_resolve_gen,

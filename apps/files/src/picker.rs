@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crate::{
     FilesApp, fs_model,
-    save::SaveForm,
+    save::{DestinationCheck, SaveForm},
     state::{Location, Pane},
 };
 use crowbar_protocol::picker::{Picker, Selection};
@@ -61,6 +61,7 @@ impl SaveForm {
             TextInputEvent::Changed => {
                 if let Some(save) = &mut app.save_form {
                     save.invalidate();
+                    app.controller.invalidate_path_resolve();
                     app.controller.error = None;
                     cx.notify();
                 }
@@ -201,6 +202,7 @@ impl FilesApp {
             .map(|(_, target)| target.clone());
         let revision = save.revision;
         save.checking = true;
+        self.controller.invalidate_path_resolve();
         self.controller.error = None;
         cx.notify();
         let task = cx.background_executor().spawn(async move {
@@ -223,8 +225,8 @@ impl FilesApp {
                 }
                 save.review = None;
                 match result {
-                    Ok(None) => Self::finish_picker(&mut app.picker_output, &[&candidate.path], cx),
-                    Ok(Some(target)) => save.review = Some((candidate, target)),
+                    Ok(DestinationCheck::Ready(path)) => Self::finish_picker(&mut app.picker_output, &[&path], cx),
+                    Ok(DestinationCheck::Review(target)) => save.review = Some((candidate, target)),
                     Err(message) => app.controller.error = Some(message),
                 }
             });
@@ -346,6 +348,72 @@ mod tests {
     use super::*;
     use crate::state::{ListingOptions, load_location};
     use std::{ffi::OsStr, fs, os::unix::ffi::OsStrExt};
+
+    #[gpui::test]
+    fn editing_the_name_supersedes_a_slow_location_lookup(cx: &mut gpui::TestAppContext) {
+        use crate::{
+            controller::PromptSubmitAction,
+            state::{PromptMode, SavedState},
+        };
+        let dir = tempfile::tempdir().unwrap();
+        fs::create_dir(dir.path().join("other")).unwrap();
+        fs::write(dir.path().join("other/old.txt"), b"old").unwrap();
+        let spec = Picker {
+            title: "Save File".into(),
+            accept: "Save".into(),
+            directory: false,
+            multiple: false,
+            folder: None,
+            wayland_parent: None,
+            save_name: Some("notes.txt".into()),
+        };
+        cx.update(|cx| {
+            crowbar_ui::bootstrap_app(cx);
+            crowbar_ui::bind_text_input_keys(cx);
+            cx.bind_keys(crate::key_bindings(true));
+        });
+        let (app, cx) = cx.add_window_view(|w, cx| {
+            FilesApp::new(dir.path().to_owned(), false, Some(spec), SavedState::default(), w, cx)
+        });
+        cx.run_until_parked();
+        let pending = cx.update(|_, cx| {
+            app.update(cx, |app, _| {
+                app.controller.begin_prompt(PromptMode::Path);
+                let PromptSubmitAction::ResolvePath(job) = app.controller.submit_prompt("other/old.txt".into()) else {
+                    panic!("expected location lookup");
+                };
+                job
+            })
+        });
+        cx.simulate_keystrokes("n e w");
+        cx.run_until_parked();
+        let result = pending.run(true);
+        cx.update(|_, cx| {
+            app.update(cx, |app, cx| {
+                assert_eq!(app.save_form.as_ref().unwrap().name.read(cx).text(), "new.txt");
+                assert!(app.controller.resolved_file(&result).is_none());
+                assert!(app.controller.apply_path_resolve(result).is_none());
+                assert_eq!(app.controller.pane().location.directory(), Some(dir.path()));
+            })
+        });
+        cx.simulate_keystrokes("ctrl-l");
+        cx.update(|_, cx| {
+            app.read(cx)
+                .prompt_input
+                .clone()
+                .update(cx, |input, cx| input.set_text("other/old.txt", cx));
+        });
+        cx.simulate_keystrokes("enter");
+        cx.run_until_parked();
+        cx.update(|_, cx| {
+            let app = app.read(cx);
+            assert_eq!(app.save_form.as_ref().unwrap().name.read(cx).text(), "old.txt");
+            assert_eq!(
+                app.controller.pane().location,
+                Location::Directory(dir.path().join("other"))
+            );
+        });
+    }
 
     #[gpui::test]
     fn a_missing_save_folder_stays_unavailable_until_the_person_navigates(cx: &mut gpui::TestAppContext) {

@@ -24,10 +24,12 @@ Press Ctrl+3 for the thumbnail grid and Ctrl+2 to return to the list.
 **Save** in a folder with the name at the bottom of the window. Type over
 the selected part of the name to keep its extension. Tab moves between
 the name and the browser. Choosing a file or entering its path with Ctrl+L
-fills in the name. Press Enter in the name field or click Save. For an
+fills in the name. Editing the name cancels any pending location lookup.
+Press Enter in the name field or click Save. For an
 existing file, review the name and choose Replace or press Ctrl+Enter.
 Escape backs out of that review. Files checks the destination again and
-asks for a fresh choice if it changed. The calling app writes the file.
+asks for a fresh choice if it changed. It returns the full path it checked,
+with the containing folder resolved. The calling app writes the file.
 
 ![Reviewing an existing filename with Replace and Go back](docs/assets/replace.webp)
 
