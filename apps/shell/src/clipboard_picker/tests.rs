@@ -45,7 +45,7 @@ fn history(
     let model = test_model(LauncherClient::default(), cx);
     let (adapter, peer) = scripted(script);
     model.update(cx, |m, _| {
-        m.compositor = CompositorClient::from_adapter(Arc::new(adapter))
+        m.compositor = CompositorClient::from_adapter(Arc::new(adapter));
     });
     (open(model, Kind::History, cx), peer)
 }
@@ -105,10 +105,7 @@ fn refreshed_history_tracks_the_chosen_text_and_preserves_newlines(cx: &mut Test
         ],
     );
     panel.win.simulate_keystrokes("down");
-    cx.update(|cx| {
-        crate::handle_events(&panel.model, vec![Event::ClipboardChanged], cx);
-    });
-    panel.win.run_until_parked();
+    refresh(&mut panel, cx);
     peer.join().unwrap();
     panel.win.simulate_keystrokes("enter");
     assert_eq!(copied(cx).as_deref(), Some("second\nline"));
@@ -173,7 +170,7 @@ fn composing_text_cannot_move_or_copy_a_choice(cx: &mut TestAppContext) {
         .handle
         .update(cx, |picker, w, cx| {
             picker.input.update(cx, |input, cx| {
-                input.replace_and_mark_text_in_range(None, "emoji", Some(0..5), w, cx)
+                input.replace_and_mark_text_in_range(None, "emoji", Some(0..5), w, cx);
             });
         })
         .unwrap();
@@ -192,10 +189,7 @@ fn a_lost_selection_requires_a_new_choice(cx: &mut TestAppContext) {
         ],
     );
     panel.win.simulate_keystrokes("down");
-    cx.update(|cx| {
-        crate::handle_events(&panel.model, vec![Event::ClipboardChanged], cx);
-    });
-    panel.win.run_until_parked();
+    refresh(&mut panel, cx);
     peer.join().unwrap();
     panel.win.simulate_keystrokes("enter");
     assert!(copied(cx).is_none());
@@ -246,4 +240,123 @@ fn clicking_a_previous_page_during_navigation_cannot_copy_its_text(cx: &mut Test
     assert!(copied(cx).is_none());
     panel.win.simulate_keystrokes("enter");
     assert_eq!(copied(cx).as_deref(), Some("’"));
+}
+
+const FAILED: &[&str] = &[r#"{"reply":"error","message":"unavailable"}"#];
+
+fn refresh(panel: &mut Panel, cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::handle_events(&panel.model, vec![Event::ClipboardChanged], cx);
+    });
+    panel.win.run_until_parked();
+}
+
+#[gpui::test]
+fn retry_reads_the_list_without_repeating_an_unconfirmed_clear(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(
+        cx,
+        vec![
+            (READ, HISTORY),
+            (r#"{"op":"clipboard_clear"}"#, FAILED),
+            (READ, HISTORY),
+        ],
+    );
+    panel.win.simulate_keystrokes("tab enter");
+    let report = crowbar_ui::assert_window_tree(&mut panel.win);
+    assert!(report.find(Role::Status, "Clear was not confirmed.").is_some());
+    assert!(report.find(Role::Button, "Retry").is_some());
+    assert!(report.find(Role::Button, "Clear history").is_none());
+    let item = report
+        .find(Role::ListBoxOption, "Clipboard item 1, 5 characters")
+        .unwrap();
+    assert!(item.disabled);
+    panel.win.simulate_keystrokes("enter");
+    assert!(copied(cx).is_none());
+    panel.win.simulate_keystrokes("tab enter");
+    let report = crowbar_ui::assert_window_tree(&mut panel.win);
+    assert!(report.find(Role::Button, "Clear history").is_some());
+    peer.join().unwrap();
+    panel.win.simulate_keystrokes("enter");
+    assert_eq!(copied(cx).as_deref(), Some("first"));
+}
+
+#[gpui::test]
+fn automatic_recovery_does_not_give_clear_the_focus_from_retry(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(cx, vec![(READ, HISTORY), (READ, FAILED), (READ, HISTORY)]);
+    refresh(&mut panel, cx);
+    panel.win.simulate_keystrokes("tab");
+    let tree = crowbar_ui::capture_window_tree(&mut panel.win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert_eq!(tree.focus, report.find(Role::Button, "Retry").unwrap().id);
+    refresh(&mut panel, cx);
+    peer.join().unwrap();
+    let tree = crowbar_ui::capture_window_tree(&mut panel.win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert!(report.find(Role::Button, "Clear history").is_some());
+    assert_eq!(
+        tree.focus,
+        report.find(Role::TextInput, "Search copied text").unwrap().id
+    );
+}
+
+#[gpui::test]
+fn a_failed_first_read_offers_retry_and_does_not_report_empty_history(cx: &mut TestAppContext) {
+    let (mut panel, peer) = history(cx, vec![(READ, FAILED), (READ, HISTORY)]);
+    let report = crowbar_ui::assert_window_tree(&mut panel.win);
+    assert!(report.find(Role::Status, "Could not read history.").is_some());
+    assert!(report.find(Role::Status, "Nothing copied yet").is_none());
+    panel.win.simulate_keystrokes("tab space");
+    let tree = crowbar_ui::capture_window_tree(&mut panel.win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert!(
+        report
+            .find(Role::ListBoxOption, "Clipboard item 2, 11 characters")
+            .is_some()
+    );
+    assert!(tree.nodes.iter().all(|(_, node)| {
+        [node.label(), node.value()]
+            .into_iter()
+            .flatten()
+            .all(|text| !["first", "second", "third"].iter().any(|s| text.contains(s)))
+    }));
+    peer.join().unwrap();
+}
+
+#[gpui::test]
+fn a_short_desktop_keeps_the_panel_between_the_bar_and_dock(cx: &mut TestAppContext) {
+    let mut panel = characters(cx);
+    panel.win.simulate_resize(size(px(640.), px(480.)));
+    panel.win.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut panel.win);
+    let scale = f64::from(panel.win.update(|w, _| w.scale_factor()));
+    let items: Vec<_> = tree.controls.iter().filter(|c| c.role == Role::ListBoxOption).collect();
+    assert_eq!(items.len(), 6);
+    let end = items.last().unwrap().bounds.unwrap().y1 / scale + f64::from(super::view::FOOTER);
+    assert!(end <= 480. - f64::from(crate::ui::DOCK_HEIGHT), "{end}");
+}
+
+#[gpui::test]
+fn wheel_input_rounds_to_the_nearest_row_and_stops_at_the_edges(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent};
+    let mut panel = characters(cx);
+    let position = point(px(415.), px(191.));
+    panel.win.simulate_mouse_move(position, None, Default::default());
+    let mut scroll = |delta, control| {
+        panel.win.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+            modifiers: gpui::Modifiers {
+                control,
+                ..Default::default()
+            },
+            ..Default::default()
+        });
+        panel.handle.read_with(cx, |picker, _| picker.first).unwrap()
+    };
+    assert_eq!(scroll(100., false), 0);
+    assert_eq!(scroll(-35., false), 1);
+    assert_eq!(scroll(-11., true), 1);
+    assert_eq!(scroll(-13., false), 1);
+    assert_eq!(scroll(-13., false), 2);
+    assert_eq!(scroll(1000., false), 0);
 }

@@ -12,7 +12,7 @@ use crowbar_ui::{
 };
 use gpui::{prelude::*, *};
 
-const FOOTER: f32 = 38.;
+pub(super) const FOOTER: f32 = 38.;
 const STRIDE: f32 = ROW_HEIGHT + ROW_GAP;
 
 struct Layout {
