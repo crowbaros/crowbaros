@@ -308,6 +308,16 @@ impl Render for Settings {
         let save_busy = self.pages.any_save_busy();
         let active = self.pages.active(self.page);
         let footer_mode = active.footer_mode();
+        let live_comparison = if self.page == PageId::Appearance && self.appearance_watch.is_some() {
+            self.pages.appearance.ready_comparison()
+        } else {
+            None
+        };
+        if self.footer_refresh_focus.is_focused(window)
+            && let Some(comparison) = live_comparison
+        {
+            window.focus(comparison, cx);
+        }
         let active_dirty = active.dirty();
         let can_primary = active.can_primary();
         let primary_label = active.primary_label();
@@ -455,7 +465,7 @@ impl Render for Settings {
                         status_footer(status, p)
                     }
                 })
-                .when(footer_mode == FooterMode::Refresh, |d| {
+                .when(footer_mode == FooterMode::Refresh && live_comparison.is_none(), |d| {
                     d.child(
                         page_action_button(
                             PageAction {
@@ -695,6 +705,7 @@ fn bind_settings_keys(cx: &mut App) {
         KeyBinding::new("tab", Next, Some("StudioSettings")),
         KeyBinding::new("shift-tab", Previous, Some("StudioSettings")),
         KeyBinding::new("ctrl-h", AppearanceHistory, Some("StudioSettings")),
+        KeyBinding::new("f5", Reload, Some("AppearanceHistory")),
         KeyBinding::new("ctrl-f", SearchThemes, Some("StudioSettings")),
         KeyBinding::new("ctrl-i", InspectTheme, Some("StudioSettings")),
         KeyBinding::new("alt-r", ResetTheme, Some("StudioSettings")),

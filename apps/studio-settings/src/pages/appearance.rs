@@ -1024,6 +1024,10 @@ impl AppearancePage {
         }
     }
 
+    pub(crate) fn ready_comparison(&self) -> Option<&FocusHandle> {
+        self.history.as_ref()?.ready_comparison()
+    }
+
     pub(crate) fn history_footer(&self, p: Palette) -> Option<Div> {
         let history = self.history.as_ref()?;
         if self.state.busy {

@@ -62,6 +62,50 @@ fn a_single_saved_desktop_is_shown_once_without_unavailable_history_actions(cx: 
 }
 
 #[gpui::test]
+fn a_live_comparison_shares_matching_settings_and_only_offers_refresh_for_recovery(cx: &mut TestAppContext) {
+    let dir = tempfile::tempdir().unwrap();
+    let (paths, backends) = setup(&dir);
+    cx.update(crate::bind_settings_keys);
+    let (view, cx) = cx.add_window_view(|w, cx| Settings::new(paths.clone(), backends, w, cx));
+    cx.simulate_resize(size(px(980.), px(720.)));
+    cx.run_until_parked();
+    let watch = crowbar_actions::watch::AppearanceWatcher::spawn_with_catalog(paths.clone(), |_| true).unwrap();
+    view.update(cx, |settings, _| settings.appearance_watch = Some(watch));
+    keypress(cx, "ctrl-h");
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Button, "Refresh").is_none());
+    assert_eq!(
+        report
+            .controls
+            .iter()
+            .filter(|c| c.name.contains("Reduced motion on"))
+            .count(),
+        1
+    );
+    let remove = report.find(Role::Button, "Remove").unwrap().bounds.unwrap();
+    let restore = report.find(Role::Button, "Review restore…").unwrap().bounds.unwrap();
+    let selected = report
+        .find(Role::Image, "Selected desktop color sample")
+        .unwrap()
+        .bounds
+        .unwrap();
+    assert!(remove.x0 >= selected.x0 - 32. && remove.x1 + 80. < restore.x0);
+    fs::remove_dir_all(paths.theme_store().user_themes_dir().join("harbor")).unwrap();
+    keypress(cx, "f5");
+    status(cx, "Design unavailable · saved colors");
+    assert!(assert_window_tree(cx).find(Role::Button, "Refresh").is_some());
+    super::add_harbor(&paths);
+    cx.update(|w, cx| w.focus(&view.read(cx).footer_refresh_focus.clone(), cx));
+    keypress(cx, "enter");
+    let report = assert_window_tree(cx);
+    assert!(report.find(Role::Button, "Refresh").is_none());
+    assert_eq!(
+        capture_window_tree(cx).unwrap().focus,
+        report.find(Role::Group, "Compare appearances").unwrap().id
+    );
+}
+
+#[gpui::test]
 fn repeating_the_review_click_cannot_confirm_a_history_change(cx: &mut TestAppContext) {
     let root = tempfile::tempdir().unwrap();
     let (paths, backends) = setup(&root);

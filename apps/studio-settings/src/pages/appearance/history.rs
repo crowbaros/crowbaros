@@ -180,6 +180,14 @@ impl Browser {
         }
     }
 
+    pub(super) fn ready_comparison(&self) -> Option<&FocusHandle> {
+        let page = self.comparison.as_ref()?;
+        [&page.current, &page.selected]
+            .iter()
+            .all(|card| card.scene.in_catalog && card.scene.picture_available)
+            .then_some(&self.controls.compare)
+    }
+
     pub(super) fn confirming(&self) -> bool {
         self.prompt.is_some()
     }

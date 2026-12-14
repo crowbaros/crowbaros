@@ -70,7 +70,15 @@ fn status(id: &'static str, text: impl Into<String>, color: u32) -> Stateful<Div
         .child(text)
 }
 
-fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32, focus: bool) -> Div {
+fn switches(entry: &HistoryEntry) -> String {
+    format!(
+        "Studio {} · Reduced motion {}",
+        if entry.after.studio { "on" } else { "off" },
+        if entry.after.reduced_motion { "on" } else { "off" }
+    )
+}
+
+fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32, focus: bool, shared: bool) -> Div {
     let side = if current { "Current" } else { "Selected" };
     let entry = &card.entry;
     let other = card
@@ -80,11 +88,6 @@ fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32,
     let name = format!("{side} · Revision {} · {}", entry.revision, card.scene.name);
     let accent = entry.after.accent;
     let desktop = Palette::from_colors(&card.scene.colors, card.scene.dark);
-    let switches = format!(
-        "Studio {} · Reduced motion {}",
-        if entry.after.studio { "on" } else { "off" },
-        if entry.after.reduced_motion { "on" } else { "off" }
-    );
     let label = if current { "history-current" } else { "history-selected" };
     let picture_id = if current { "current-picture" } else { "selected-picture" };
     let asset_id = if current { "current-design" } else { "selected-design" };
@@ -189,7 +192,9 @@ fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32,
             };
             d.child(status(id, edit.to_string(), p.muted))
         })
-        .child(status(switch_id, switches, p.muted).truncate())
+        .when(!shared, |d| {
+            d.child(status(switch_id, switches(entry), p.muted).truncate())
+        })
         .when(!card.scene.in_catalog, |d| {
             d.child(status(asset_id, "Design unavailable · saved colors", p.focus))
         })
@@ -291,6 +296,7 @@ impl Browser {
             .flex_shrink_0();
         let focus = controls.compare.is_focused(window) && window.last_input_was_keyboard();
         let mut panel = div()
+            .key_context("AppearanceHistory")
             .flex()
             .flex_col()
             .gap_3()
@@ -306,6 +312,9 @@ impl Browser {
             .child(header);
         if let Some(page) = &self.comparison {
             let same = page.current.entry.revision == page.selected.entry.revision;
+            let shared = !same
+                && page.current.entry.after.studio == page.selected.entry.after.studio
+                && page.current.entry.after.reduced_motion == page.selected.entry.after.reduced_motion;
             let can_browse = page.step(&page.position, Step::Older).is_some() || !same;
             let width = ((super::super::content_width(window) - 12.) / 2. - 28.).clamp(196., 430.);
             let mut browse = row().h(px(32.)).child(
@@ -332,11 +341,15 @@ impl Browser {
                 }
             }
             let compare = compare.child(browse);
-            let cards =
-                div()
-                    .flex()
-                    .gap_3()
-                    .child(card(&page.current, true, p, self.accent_index, width, same && focus));
+            let cards = div().flex().gap_3().child(card(
+                &page.current,
+                true,
+                p,
+                self.accent_index,
+                width,
+                same && focus,
+                shared,
+            ));
             panel = panel.child(compare.child(if same {
                 cards.child(
                     div()
@@ -367,8 +380,12 @@ impl Browser {
                         })),
                 )
             } else {
-                cards.child(card(&page.selected, false, p, self.accent_index, width, focus))
+                cards.child(card(&page.selected, false, p, self.accent_index, width, focus, shared))
             }));
+            if shared {
+                let text = format!("Both · {}", switches(&page.current.entry));
+                panel = panel.child(status("history-common", text, p.muted));
+            }
             if let Some(prompt) = self.prompt {
                 let label = match prompt.change {
                     Change::Unpin => "Unpin",
@@ -420,14 +437,19 @@ impl Browser {
                                         .text_color(rgb(p.muted))
                                         .child(format!("{} stays in history.", page.current.scene.name))
                                 }))
-                                .child(button(
-                                    "history-cancel",
-                                    "Cancel",
-                                    &controls.cancel,
-                                    Command::Cancel,
-                                    true,
-                                    false,
-                                ))
+                                .child(
+                                    button(
+                                        "history-cancel",
+                                        "Cancel",
+                                        &controls.cancel,
+                                        Command::Cancel,
+                                        true,
+                                        false,
+                                    )
+                                    .when(controls.cancel.is_focused(window), |b| {
+                                        b.shadow_none().border_2().border_color(rgb(p.text))
+                                    }),
+                                )
                                 .child(button(
                                     "history-confirm",
                                     label,
@@ -441,27 +463,41 @@ impl Browser {
             } else {
                 let edit = |change| self.loading.is_none() && page.action(change).is_some();
                 let pin = self.toggle_pin();
+                let content = super::super::content_width(window);
+                let action_width = if page.current.entry.source == ChangeSource::Restore {
+                    410.
+                } else {
+                    282.
+                };
+                let start = (content * 0.5 + 6.).min((content - action_width).max(0.));
                 let mut actions = row()
                     .flex_wrap()
-                    .child(div().flex_1())
-                    .child(button(
-                        "history-pin",
-                        if pin == Change::Pin { "Pin" } else { "Unpin" },
-                        &controls.pin,
-                        Command::Edit(pin),
-                        edit(pin),
-                        false,
-                    ))
+                    .when(!same, |d| d.ml(px(start)))
                     .when(page.action(Change::Remove).is_some(), |row| {
-                        row.child(button(
-                            "history-remove",
-                            "Remove",
-                            &controls.remove,
-                            Command::Edit(Change::Remove),
-                            edit(Change::Remove),
+                        row.child(
+                            button(
+                                "history-remove",
+                                "Remove",
+                                &controls.remove,
+                                Command::Edit(Change::Remove),
+                                edit(Change::Remove),
+                                false,
+                            )
+                            .aria_description("Review removing this saved appearance from history."),
+                        )
+                    })
+                    .when(!same, |d| d.child(div().flex_1()))
+                    .child(
+                        button(
+                            "history-pin",
+                            if pin == Change::Pin { "Pin" } else { "Unpin" },
+                            &controls.pin,
+                            Command::Edit(pin),
+                            edit(pin),
                             false,
-                        ))
-                    });
+                        )
+                        .aria_description("A pinned appearance stays in history until you unpin it."),
+                    );
                 if page.current.entry.source == ChangeSource::Restore {
                     actions = actions.child(button(
                         "history-undo",

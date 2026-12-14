@@ -148,6 +148,10 @@ card starts on the preceding one when available. The current choice
 appears just once at the head of the list. Each card shows local time,
 the theme, the source of the change, its pin and any Agent attribution.
 Each card explains its accent and shows any local choice beneath a lock.
+Shared Studio Mode and reduced motion choices appear together below
+the samples. The comparison updates when the saved appearance changes.
+Press **F5** in the comparison to check again. **Refresh** appears when a
+source is unavailable, history cannot load or live updates are unavailable.
 If a save also changed other themes, the card names the affected theme,
 its origin and both colors. Choose **Next accent** to see each edit.
 Restore brings back the selected design's adjustment and the saved lock.
