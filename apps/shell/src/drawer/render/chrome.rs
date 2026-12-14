@@ -500,7 +500,10 @@ impl AgentSurface {
             !controller.project_form_open,
             p,
         )
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .on_mouse_down(MouseButton::Left, |_, w, cx| {
+            w.prevent_default();
+            cx.stop_propagation();
+        })
         .child(tracked(
             &self.frame,
             if popped { "dock".into() } else { "pop-out".into() },
@@ -522,6 +525,7 @@ impl AgentSurface {
                 .child(
                     style::icon_button("close-agent-surface", "close", "Put away (Super+Space)", true, p)
                         .child(tracked(&self.frame, "close".into(), false))
+                        .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                         .on_click(cx.listener(|this, _, w, cx| this.put_away(w, cx))),
                 );
         }

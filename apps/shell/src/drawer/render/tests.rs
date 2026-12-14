@@ -2561,7 +2561,18 @@ fn going_back_from_a_review_restores_the_parent_and_keeps_the_child_place_separa
         }
     }
     let saved = anchor(win);
-    win.update(|w, cx| view.update(cx, |v, cx| v.put_away(w, cx)));
+    let close = view.read_with(win, |v, _| {
+        v.frame
+            .borrow()
+            .controls
+            .iter()
+            .find(|(id, _, _)| id == "close")
+            .unwrap()
+            .1
+            .center()
+    });
+    win.simulate_click(close, Default::default());
+    win.run_until_parked();
     let surface_model = model.clone();
     let (popped, popup) =
         cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 1600., true, cx));
