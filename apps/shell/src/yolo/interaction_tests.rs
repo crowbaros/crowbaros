@@ -93,20 +93,14 @@ fn resizing_keeps_the_menu_under_the_shield(cx: &mut TestAppContext) {
     for (width, height) in [(640., 400.), (1280., 800.), (320., 196.)] {
         win.simulate_resize(size(px(width), px(height)));
         win.run_until_parked();
-        win.update(|w, _| {
-            let quads = w.painted_quads();
-            let panel = quads.iter().max_by_key(|q| q.bounds.size.height).unwrap();
-            let center = panel.bounds.center().x.0 / w.scale_factor();
-            if width >= 640. {
-                assert!((center - f32::from(x) + (1280. - width) / 2.).abs() < 1., "{center}");
-            }
-            assert!(
-                panel.bounds.bottom().0 / w.scale_factor() < height,
-                "{width} {height} {:?} {}",
-                panel.bounds,
-                w.scale_factor()
-            );
-        });
+        let scale = win.update(|w, _| w.scale_factor());
+        let report = crowbar_ui::assert_window_tree(&mut win);
+        let panel = report.find(Role::Menu, "YOLO mode duration").unwrap();
+        let center = panel.center_logical(scale).unwrap().x;
+        if width >= 640. {
+            assert!((center - x + px((1280. - width) / 2.)).abs() < px(1.), "{center:?}");
+        }
+        assert!(panel.bounds.unwrap().y1 as f32 / scale < height, "{panel:?}");
     }
     focused(&mut win, Some(YoloDuration::UntilOff));
 }
@@ -209,7 +203,9 @@ fn a_very_short_menu_keeps_the_focused_choice_visible(cx: &mut TestAppContext) {
         let item = tree.find(Role::MenuItem, label).unwrap();
         let bounds = item.bounds.unwrap();
         assert!(
-            bounds.y0 as f32 / scale >= 34. && bounds.y1 as f32 / scale <= 122.,
+            bounds.y0 as f32 / scale >= 34.
+                && bounds.y1 as f32 / scale <= 122.
+                && bounds.height() as f32 / scale >= 22.,
             "{item:?}"
         );
     }
@@ -258,4 +254,27 @@ fn scrolling_away_from_the_last_duration_drops_focus_before_enter(cx: &mut TestA
     let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
     assert_eq!(tree.focus, report.find(Role::MenuItem, "15 minutes").unwrap().id);
+}
+
+#[gpui::test]
+fn secondary_presses_dismiss_only_outside_the_duration_menu(cx: &mut TestAppContext) {
+    for button in [MouseButton::Right, MouseButton::Middle] {
+        let (model, mut win, _) = menu(cx);
+        win.simulate_keystrokes("end");
+        let scale = win.update(|w, _| w.scale_factor());
+        let inside = crowbar_ui::assert_window_tree(&mut win)
+            .find(Role::MenuItem, "15 minutes")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        win.simulate_mouse_move(inside, None, Default::default());
+        win.simulate_mouse_down(inside, button, Default::default());
+        assert!(model.read_with(cx, |m, _| m.popover::<YoloPopover>().is_some()));
+        win.simulate_mouse_up(inside, button, Default::default());
+        focused(&mut win, Some(YoloDuration::UntilOff));
+        let outside = point(px(34.), px(106.));
+        win.simulate_mouse_move(outside, None, Default::default());
+        win.simulate_mouse_down(outside, button, Default::default());
+        assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+    }
 }
