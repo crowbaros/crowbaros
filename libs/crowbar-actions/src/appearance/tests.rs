@@ -1035,6 +1035,32 @@ fn editing_only_the_current_designs_background_records_a_wallpaper_change() {
 }
 
 #[test]
+fn a_catalog_picture_and_accent_edit_is_an_appearance_change() {
+    let fx = Fixture::new("mixed-accent-picture");
+    save_own_themes(&fx);
+    apply_theme(&fx.paths, "fixture", Some("first.png")).unwrap();
+    let base = revision(&fx);
+    let store = fx.paths.theme_store();
+    let theme = store.get_theme("fixture").unwrap();
+    let mut draft = base.choice().personalization().draft();
+    draft.values.set_accent(&theme, Some("#ff8c42".parse().unwrap()));
+    let edit = CatalogEdit {
+        personalization: Some(&draft),
+        expected_revision: None,
+        theme: &theme,
+        background: Some("second.png"),
+        digest: None,
+        studio: None,
+        reduced_motion: None,
+    };
+    let saved = save_catalog_checked(&fx.paths, &base, edit, &NoAnimations).unwrap();
+    let history = store.appearance_history().unwrap();
+    assert_eq!(history[0].revision, saved.appearance.revision);
+    assert_eq!(history[0].fields, [AppearanceField::Accent, AppearanceField::Wallpaper]);
+    assert_eq!(history[0].source, ChangeSource::Appearance);
+}
+
+#[test]
 fn desktop_preview_keeps_committed_pixels_after_a_catalog_replacement_and_honors_a_photo() {
     let fx = Fixture::new("desktop-preview");
     save_own_themes(&fx);

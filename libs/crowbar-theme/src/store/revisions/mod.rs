@@ -786,7 +786,11 @@ impl AppearanceLock {
             self.current.last_reset
         };
         next.remember_backgrounds(&self.current)?;
-        next.source = source;
+        next.source = if source == ChangeSource::Wallpaper && next.personalization != self.current.personalization {
+            ChangeSource::Appearance
+        } else {
+            source
+        };
         next.from_agent = self.from_agent;
         next.unix_seconds = SystemTime::now()
             .duration_since(SystemTime::UNIX_EPOCH)
