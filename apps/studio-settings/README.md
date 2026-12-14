@@ -122,7 +122,7 @@ accepts any six-digit hex color.
 different fill for contrast, the inspector shows the adjusted color
 and the one you chose. Studio Mode hides the color dots and shows the
 neutral accent. You can still edit an individual theme under the lock.
-Turn the lock off to reveal that theme's choice. **Use default accent**
+Turn the lock off to reveal that theme's choice. **Default accent**
 removes its local adjustment and leaves any lock alone.
 
 Save changes to recall your choices next time. A personal copy has

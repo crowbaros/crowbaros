@@ -205,7 +205,7 @@ impl Controls {
                         button(
                             "inherit-accent",
                             &self.inherit,
-                            if narrow { "Default accent" } else { "Use default accent" },
+                            "Default accent",
                             accents.adjustment.is_some(),
                             Edit::Inherit,
                         )

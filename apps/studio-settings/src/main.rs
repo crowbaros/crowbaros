@@ -321,10 +321,12 @@ impl Render for Settings {
         } else {
             24.
         };
-        let vertical_inset = if self.page == PageId::Appearance && pages::appearance::short_window(window) {
+        let vertical_inset = if self.page != PageId::Appearance {
+            24.
+        } else if pages::appearance::short_window(window) {
             12.
         } else {
-            24.
+            16.
         };
         let content = active.render(p, window, cx);
         let content = if self.page == PageId::Appearance {

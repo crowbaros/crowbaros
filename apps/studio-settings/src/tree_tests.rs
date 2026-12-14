@@ -653,12 +653,14 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
         cx.update(crate::bind_settings_keys);
-        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
         cx.simulate_resize(size(px(980.), px(720.)));
         cx.run_until_parked();
         keypress(cx, "right");
         keypress(cx, "ctrl-i");
+        let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
         let report = assert_window_tree(cx);
+        assert_eq!(scroll.max_offset().y, px(0.));
         let tiles = report
             .controls
             .iter()
