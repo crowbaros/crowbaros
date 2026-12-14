@@ -129,20 +129,24 @@ impl Grid {
         }
     }
 
-    fn vertical(&self, i: usize, down: bool) -> Option<usize> {
-        if i >= self.count || self.groups == 1 {
+    fn vertical(&self, i: usize, down: bool, len: usize) -> Option<usize> {
+        if i >= self.first_tool {
+            return Some(if down { 0 } else { self.first_tool - 1 });
+        }
+        if i >= self.count || (self.groups == 1 && self.count == len) {
             return None;
         }
         let line = i / self.columns;
-        if down && line + 1 < self.groups {
-            Some((i + self.columns).min(self.count - 1))
-        } else if down {
-            Some(self.count)
-        } else if line > 0 {
-            Some(i - self.columns)
-        } else {
-            None
-        }
+        let col = i % self.columns;
+        let to = match (down, line) {
+            (true, line) if line + 1 < self.groups => (i + self.columns).min(self.count - 1),
+            (true, _) if self.count < len => self.count,
+            (true, _) => col,
+            (false, 0) if self.count < len => len - 1,
+            (false, 0) => ((self.groups - 1) * self.columns + col).min(self.count - 1),
+            (false, _) => i - self.columns,
+        };
+        Some(to)
     }
 }
 
@@ -200,7 +204,7 @@ impl Menu {
                 let next = rows
                     .iter()
                     .position(|r| self.controls.get(&r.action).is_some_and(|h| h.is_focused(w)))
-                    .and_then(|i| grid.vertical(i, down))
+                    .and_then(|i| grid.vertical(i, down, rows.len()))
                     .and_then(|i| rows.get(i));
                 if let Some(row) = next {
                     w.focus(&self.controls.handle(row.action.clone(), cx), cx);
@@ -268,7 +272,7 @@ impl Render for Menu {
         let accent = signal(p.ui);
         let rows = rows(m, size.width);
         let grid = Grid::new(&rows, size.width);
-        let labeled = rows.len() - grid.first_tool == 2;
+        let labeled = !rows.iter().any(|row| row.action == Action::Apps);
         let mut tools = Vec::new();
         let mut numbers = Vec::new();
         let mut list = div()
@@ -305,7 +309,7 @@ impl Render for Menu {
                 shortcut(symbol, row.title, labeled, focused, p)
             } else if let Action::Workspace(id) = &action {
                 super::Workspace::from_model(self.model.read(cx), *id)
-                    .chip(p, Role::MenuItem)
+                    .chip(p, Role::MenuItemRadio)
                     .w(px(30.))
                     .h(px(28.))
                     .text_size(px(12.5))
@@ -317,9 +321,13 @@ impl Render for Menu {
             } else {
                 div()
                     .id(format!("bar-row-{action:?}"))
-                    .role(Role::MenuItem)
-                    .aria_label(row.title.clone())
-                    .aria_selected(row.selected)
+                    .role(Role::MenuItemRadio)
+                    .aria_label(if row.attention {
+                        format!("{}, in use", row.title)
+                    } else {
+                        row.title.clone()
+                    })
+                    .aria_toggled(if row.selected { Toggled::True } else { Toggled::False })
                     .flex()
                     .flex_none()
                     .items_center()

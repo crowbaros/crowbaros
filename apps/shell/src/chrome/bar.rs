@@ -94,6 +94,7 @@ impl Workspace {
         let dot = self.occupancy == WorkspaceOccupancy::Visible && !self.selected && !self.attention;
         let line = || {
             div()
+                .flex_none()
                 .w(px(if ring { 4. } else { 11. }))
                 .h(px(2.))
                 .rounded_full()
@@ -113,6 +114,7 @@ impl Workspace {
             .when(ring || dot, |d| {
                 d.child(
                     div()
+                        .flex_none()
                         .size(px(3.))
                         .rounded_full()
                         .when(ring, |d| d.border_1().border_color(rgb(ink)))
@@ -135,7 +137,11 @@ impl Workspace {
             .id(("workspace", self.id as usize))
             .role(role)
             .aria_label(self.label())
-            .aria_selected(selected)
+            .when_else(
+                role == Role::Tab,
+                |d| d.aria_selected(selected),
+                |d| d.aria_toggled(if selected { Toggled::True } else { Toggled::False }),
+            )
             .flex_none()
             .relative()
             .w(px(CHIP))
