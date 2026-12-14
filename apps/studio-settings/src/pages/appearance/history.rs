@@ -166,26 +166,22 @@ impl Browser {
         self.prompt.is_some()
     }
 
-    pub(super) fn shortcuts(&self) -> String {
+    pub(super) fn shortcuts(&self) -> Vec<(&'static str, &'static str)> {
+        if self.prompt.is_some() {
+            return vec![("Tab", "Choose an action"), ("Enter", "Select"), ("Esc", "Cancel")];
+        }
         let Some(page) = &self.comparison else {
-            return "Esc Back".into();
+            return vec![("Esc", "Back")];
         };
         let mut hints = Vec::new();
         if page.step(&page.position, Step::Older).is_some() || page.step(&page.position, Step::Newer).is_some() {
-            hints.push("← → Browse");
+            hints.push(("← →", "Browse"));
         }
-        hints.push(if page.selected.entry.pinned { "P Unpin" } else { "P Pin" });
-        for (change, label) in [
-            (Change::Remove, "Del Remove"),
-            (Change::Restore, "Enter Restore"),
-            (Change::Undo, "U Undo"),
-        ] {
-            if page.action(change).is_some() {
-                hints.push(label);
-            }
+        if page.action(Change::Restore).is_some() {
+            hints.push(("Enter", "Review restore"));
         }
-        hints.push("Esc Back");
-        hints.join("   ")
+        hints.push(("Esc", "Back"));
+        hints
     }
 
     pub(super) fn can_refresh(&self) -> bool {
@@ -292,7 +288,7 @@ impl Browser {
                     Some(request)
                 } else {
                     self.prompt = Some(request);
-                    let focus = if request.permanent {
+                    let focus = if request.permanent || change == Change::Restore {
                         &self.controls.cancel
                     } else {
                         &self.controls.confirm

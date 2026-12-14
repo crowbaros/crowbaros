@@ -407,21 +407,41 @@ impl Render for Settings {
                 ),
             )
         } else {
-            status_footer(status, p)
+            let hints = (self.page == PageId::Appearance)
+                .then(|| self.pages.appearance.history_footer(p))
+                .flatten();
+            hints
+                .unwrap_or_else(|| status_footer(status, p))
                 .when(footer_mode == FooterMode::Refresh, |d| {
-                    d.child(page_action_button(
-                        PageAction {
-                            id: "footer-refresh".into(),
-                            focus: &self.footer_refresh_focus,
-                            label: "Refresh".into(),
-                            p,
-                            primary: false,
-                            enabled: can_refresh && !save_busy,
-                        },
-                        window,
-                        cx,
-                        |this, w, cx| this.reload(&Reload, w, cx),
-                    ))
+                    d.child(
+                        page_action_button(
+                            PageAction {
+                                id: "footer-refresh".into(),
+                                focus: &self.footer_refresh_focus,
+                                label: if self.page == PageId::Appearance {
+                                    "↻".into()
+                                } else {
+                                    "Refresh".into()
+                                },
+                                p,
+                                primary: false,
+                                enabled: can_refresh && !save_busy,
+                            },
+                            window,
+                            cx,
+                            |this, w, cx| this.reload(&Reload, w, cx),
+                        )
+                        .when(self.page == PageId::Appearance, |button| {
+                            crowbar_ui::compact::quiet_action(button, p)
+                                .aria_label("Refresh")
+                                .w(px(32.))
+                                .px_0()
+                                .text_size(px(18.))
+                                .when(self.footer_refresh_focus.is_focused(window), |b| {
+                                    crowbar_ui::compact::focus_ring(b, p)
+                                })
+                        }),
+                    )
                 })
                 .when(
                     footer_mode == FooterMode::SaveUndo

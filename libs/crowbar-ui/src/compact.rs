@@ -32,6 +32,27 @@ fn ink(p: UiPalette, opacity: u8) -> gpui::Rgba {
     rgba((p.text << 8) | u32::from(opacity))
 }
 
+/// A shortcut hint with its keystroke separated from the action.
+pub fn shortcut(key: &'static str, action: &'static str, p: UiPalette) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(6.))
+        .text_size(px(12.))
+        .text_color(rgb(p.muted))
+        .child(
+            div()
+                .rounded(px(4.))
+                .px(px(6.))
+                .py(px(2.))
+                .bg(ink(p, 19))
+                .text_color(rgb(p.text))
+                .font_weight(gpui::FontWeight::SEMIBOLD)
+                .child(key),
+        )
+        .child(action)
+}
+
 /// A small secondary action with a tinted surface and room for a short label.
 pub fn quiet_action(button: Stateful<Div>, p: UiPalette) -> Stateful<Div> {
     let mut button = button

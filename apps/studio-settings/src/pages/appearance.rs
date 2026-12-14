@@ -956,9 +956,26 @@ impl AppearancePage {
         }
     }
 
+    pub(crate) fn history_footer(&self, p: Palette) -> Option<Div> {
+        let history = self.history.as_ref()?;
+        if self.state.busy {
+            return None;
+        }
+        Some(
+            div().flex_shrink_0().flex().items_center().gap_3().child(
+                div().flex_1().min_w_0().flex().flex_wrap().gap_4().children(
+                    history
+                        .shortcuts()
+                        .into_iter()
+                        .map(|(key, action)| crowbar_ui::compact::shortcut(key, action, p)),
+                ),
+            ),
+        )
+    }
+
     pub(crate) fn needs_footer(&self) -> bool {
-        if let Some(history) = &self.history {
-            return !history.confirming();
+        if self.history.is_some() {
+            return true;
         }
         self.state.read != ReadState::Ready
             || self.state.has_unsaved_edits()
@@ -1148,7 +1165,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn footer_mode(&self) -> FooterMode {
-        if self.browsing_history() {
+        if self.history.as_ref().is_some_and(|history| !history.confirming()) {
             FooterMode::Refresh
         } else {
             FooterMode::SaveUndo
@@ -1176,13 +1193,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn footer_status(&self) -> String {
-        if let Some(history) = &self.history {
-            if self.state.busy {
-                "Saving…".into()
-            } else {
-                history.shortcuts()
-            }
-        } else if self.state.status.is_empty()
+        if self.state.status.is_empty()
             && self.state.dirty()
             && (self.state.targets_theme() || self.state.selection.personalization.is_some())
         {

@@ -159,7 +159,10 @@ documents or personal pictures.
 | Escape | Cancel a question or return to Appearance |
 
 **Older** and **Newer** keep focus while you browse, even at the end of
-the list. Press Tab to move to another control.
+the list. Press Tab to move to another control. **Restore** shows the
+design and picture you are about to bring back. Focus starts on
+**Cancel**. Press Tab and then Enter to **Confirm restore**. The current
+appearance stays in history.
 
 This account keeps a rolling history of 30 changes. A pin keeps an
 older entry until you unpin it. Removing an entry is permanent.

@@ -237,9 +237,14 @@ fn outcome(result: HistoryResult) -> String {
         HistoryStatus::NeedsDecision => "Review the latest appearance before undoing.".into(),
         HistoryStatus::Applied => {
             let mut message = format!("Saved revision {}.", result.appearance.revision);
+            let reopen = result.applications.and_then(appearance::AppReport::restart_notice);
             for warning in result.warnings {
-                message.push(' ');
-                message.push_str(&warning);
+                if reopen.as_ref() == Some(&warning) {
+                    message.push_str(" Reopen affected apps to see the new colors.");
+                } else {
+                    message.push(' ');
+                    message.push_str(&warning);
+                }
             }
             message
         }

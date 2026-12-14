@@ -11,6 +11,7 @@ use crate::{
 };
 use chrono::{DateTime, Local};
 use crowbar_actions::appearance::{ChangeSource, HistoryEntry, WallpaperOrigin};
+use crowbar_ui::compact::{SWATCHES, focus_ring, signal};
 use gpui::{Context, Div, FocusHandle, FontWeight, KeyDownEvent, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 fn time(entry: &HistoryEntry) -> String {
@@ -76,7 +77,17 @@ fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32,
         .other_accents()
         .nth(accent_index)
         .or_else(|| card.other_accents().last());
-    let name = format!("{side} · {} · {}", entry.revision, card.scene.name);
+    let name = format!("{side} · Revision {} · {}", entry.revision, card.scene.name);
+    let accent = entry.after.accent;
+    let color = SWATCHES
+        .iter()
+        .find(|(_, color)| *color == accent.choice)
+        .map_or_else(|| "Accent".to_owned(), |(name, _)| (*name).to_owned());
+    let mut accent_label = format!("{color} · {}", accent.choice_source.label());
+    if accent.source != accent.choice_source {
+        accent_label.push_str(" · ");
+        accent_label.push_str(accent.source.label());
+    }
     let desktop = Palette::from_colors(&card.scene.colors, card.scene.dark);
     let switches = format!(
         "Studio {} · Reduced motion {}",
@@ -102,7 +113,8 @@ fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32,
         .rounded(px(12.))
         .border_2()
         .border_color(gpui::transparent_black())
-        .when(focus, |d| d.border_color(rgb(p.focus)).border_dashed())
+        .when(!current, |d| d.border_color(rgb(signal(p))))
+        .when(focus, |d| focus_ring(d, p))
         .bg(rgb(p.surface))
         .child(
             div()
@@ -120,8 +132,8 @@ fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32,
                 .child(
                     div()
                         .text_size(px(12.))
-                        .text_color(rgb(if current { p.muted } else { p.focus }))
-                        .child(format!("{side} · {}", entry.revision)),
+                        .text_color(rgb(if current { p.muted } else { signal(p) }))
+                        .child(format!("{side} · Revision {}", entry.revision)),
                 ),
         )
         .child(
@@ -162,9 +174,10 @@ fn card(card: &Card, current: bool, p: Palette, accent_index: usize, width: f32,
                 .child(
                     status(
                         if current { "current-accent" } else { "selected-accent" },
-                        format!("Accent: {}", entry.after.accent.explanation()),
+                        accent_label,
                         p.text,
                     )
+                    .aria_label(format!("Accent: {}", accent.explanation()))
                     .flex_1(),
                 ),
         )
@@ -225,6 +238,7 @@ impl Browser {
                 .h(px(34.))
                 .whitespace_nowrap()
                 .rounded(px(8.))
+                .when(focus.is_focused(window), |b| focus_ring(b, p))
             } else {
                 tools.link(id, focus, label, enabled && !busy, activate)
             }
@@ -233,6 +247,13 @@ impl Browser {
         let accents = self.comparison.as_ref().map_or(0, Comparison::accent_count);
         let header = row()
             .flex_wrap()
+            .child(
+                button("history-back", "←", &controls.back, Command::Back, true, false)
+                    .aria_label("Back to Appearance")
+                    .w(px(34.))
+                    .px_0()
+                    .text_size(px(20.)),
+            )
             .child(
                 div()
                     .text_size(px(21.))
@@ -257,15 +278,7 @@ impl Browser {
                     )
                     .aria_description("Press A to cycle through changes to other themes."),
                 )
-            })
-            .child(button(
-                "history-back",
-                "Back to Appearance",
-                &controls.back,
-                Command::Back,
-                true,
-                false,
-            ));
+            });
         let compare = div()
             .id("history-compare")
             .track_focus(&controls.compare)
@@ -277,6 +290,7 @@ impl Browser {
                 Delete removes an entry. U reviews Undo restore.",
             )
             .flex()
+            .flex_col()
             .gap_3()
             .flex_shrink_0();
         let focus = controls.compare.is_focused(window) && window.last_input_was_keyboard();
@@ -293,20 +307,42 @@ impl Browser {
                     this.pages.appearance.history_command(command, w, cx);
                 }
             }))
-            .child(header)
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child("Compare saved colors. Samples keep your windows and personal pictures private."),
-            );
+            .child(header);
         if let Some(page) = &self.comparison {
             let same = page.current.entry.revision == page.selected.entry.revision;
             let can_browse = page.step(&page.position, Step::Older).is_some() || !same;
             let width = ((super::super::content_width(window) - 12.) / 2. - 28.).clamp(196., 430.);
-            let compare = compare.child(card(&page.current, true, p, self.accent_index, width, same && focus));
-            panel = panel.child(if same {
-                compare.child(
+            let mut browse = row().h(px(32.)).child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(12.))
+                    .text_color(rgb(p.muted))
+                    .child("Samples keep your windows and personal pictures private."),
+            );
+            if can_browse && self.prompt.is_none() {
+                for (id, label, focus, step) in [
+                    ("history-newer", "Newer", &controls.newer, Step::Newer),
+                    ("history-older", "Older", &controls.older, Step::Older),
+                ] {
+                    browse = browse.child(button(
+                        id,
+                        label,
+                        focus,
+                        Command::Move(step),
+                        page.step(&self.wanted, step).is_some(),
+                        false,
+                    ));
+                }
+            }
+            let compare = compare.child(browse);
+            let cards =
+                div()
+                    .flex()
+                    .gap_3()
+                    .child(card(&page.current, true, p, self.accent_index, width, same && focus));
+            panel = panel.child(compare.child(if same {
+                cards.child(
                     div()
                         .flex_1()
                         .flex()
@@ -335,19 +371,64 @@ impl Browser {
                         })),
                 )
             } else {
-                compare.child(card(&page.selected, false, p, self.accent_index, width, focus))
-            });
+                cards.child(card(&page.selected, false, p, self.accent_index, width, focus))
+            }));
             if let Some(prompt) = self.prompt {
                 let label = match prompt.change {
                     Change::Unpin => "Unpin",
                     Change::Pin => "Pin",
                     Change::Remove => "Remove",
-                    Change::Restore => "Restore",
+                    Change::Restore => "Confirm restore",
                     Change::Undo => "Undo restore",
+                };
+                let restore = prompt.change == Change::Restore;
+                let title = if restore {
+                    let selected = &page.selected;
+                    let artwork = if selected.entry.after.personal_theme {
+                        "its saved artwork".into()
+                    } else if selected
+                        .entry
+                        .after
+                        .picture
+                        .as_ref()
+                        .is_some_and(|pic| pic.origin != WallpaperOrigin::Bundled)
+                    {
+                        "your pinned picture".into()
+                    } else {
+                        picture(selected)
+                    };
+                    format!("Restore {} with {artwork}?", selected.scene.name)
+                } else {
+                    prompt.prompt()
                 };
                 panel = panel.child(
                     row()
-                        .child(status("history-question", prompt.prompt(), p.text).flex_1())
+                        .rounded(px(12.))
+                        .bg(gpui::rgba((signal(p) << 8) | 0x18))
+                        .px_4()
+                        .py_3()
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap_1()
+                                .child(
+                                    status("history-question", title, p.text)
+                                        .aria_description(prompt.prompt())
+                                        .text_size(px(15.))
+                                        .font_weight(FontWeight::SEMIBOLD),
+                                )
+                                .when(restore, |d| {
+                                    d.child(
+                                        div()
+                                            .text_size(px(12.))
+                                            .text_color(rgb(p.muted))
+                                            .child(format!("{} stays in history.", page.current.scene.name)),
+                                    )
+                                }),
+                        )
                         .child(button(
                             "history-cancel",
                             "Cancel",
@@ -366,29 +447,10 @@ impl Browser {
                         )),
                 );
             } else {
-                let nav = |step| page.step(&self.wanted, step).is_some();
                 let edit = |change| self.loading.is_none() && page.action(change).is_some();
                 let pin = self.toggle_pin();
                 let mut actions = row()
                     .flex_wrap()
-                    .when(can_browse, |row| {
-                        row.child(button(
-                            "history-newer",
-                            "Newer",
-                            &controls.newer,
-                            Command::Move(Step::Newer),
-                            nav(Step::Newer),
-                            false,
-                        ))
-                        .child(button(
-                            "history-older",
-                            "Older",
-                            &controls.older,
-                            Command::Move(Step::Older),
-                            nav(Step::Older),
-                            false,
-                        ))
-                    })
                     .child(div().flex_1())
                     .child(button(
                         "history-pin",
@@ -431,24 +493,20 @@ impl Browser {
             }
         } else {
             panel = panel.child(
-                compare
-                    .when(focus, |el| {
-                        el.border_2().rounded(px(8.)).border_dashed().border_color(rgb(p.focus))
-                    })
-                    .child(
-                        status(
-                            "history-empty",
-                            if self.loading.is_some() {
-                                "Loading history…"
-                            } else if self.note.is_some() {
-                                "History unavailable"
-                            } else {
-                                "No saved appearances yet"
-                            },
-                            p.muted,
-                        )
-                        .p_3(),
-                    ),
+                compare.when(focus, |el| focus_ring(el.rounded(px(8.)), p)).child(
+                    status(
+                        "history-empty",
+                        if self.loading.is_some() {
+                            "Loading history…"
+                        } else if self.note.is_some() {
+                            "History unavailable"
+                        } else {
+                            "No saved appearances yet"
+                        },
+                        p.muted,
+                    )
+                    .p_3(),
+                ),
             );
         }
         if let Some(message) = &self.note {
