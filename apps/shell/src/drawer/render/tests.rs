@@ -1932,7 +1932,11 @@ fn review_group_progress_keeps_the_work_first_and_only_folds_success() {
         tasks[1].state = state;
         let problem = ReviewGroup::new(&tasks, &[], true, Some(false), 70);
         assert!(problem.open && problem.attention, "{}", problem.progress);
-        assert_eq!(problem.incomplete.as_deref(), Some("2 of 3 reviews completed"));
+        assert_eq!(problem.incomplete.as_deref(), Some("2 of 3 results available"));
+        let saved = tasks[0].child.take();
+        let removed = ReviewGroup::new(&tasks, &[], true, None, 70);
+        assert_eq!(removed.incomplete.as_deref(), Some("1 of 3 results available"));
+        tasks[0].child = saved;
     }
     tasks[1].state = TaskState::Done;
     tasks[1].child = None;
@@ -2151,6 +2155,57 @@ fn review_group_controls_expand_collapse_and_open_the_selected_child(cx: &mut gp
         assert!(model.read(cx).agent.render_snapshot().place.unwrap().composer);
         assert!(view.read(cx).input.focus_handle(cx).is_focused(w));
     });
+}
+
+#[gpui::test]
+fn a_partial_review_opens_its_only_available_result(cx: &mut gpui::TestAppContext) {
+    use crate::agent::wire::parse_agent_event;
+    use gpui::{px, size};
+    use serde_json::json;
+    let model = review_drawer(cx);
+    let surface = model.clone();
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface, "Virtual-1".into(), 0., 360., false, cx));
+    win.simulate_resize(size(px(360.), px(800.)));
+    for available in [2, 0, 1] {
+        let tasks = (0..3)
+            .map(|i| {
+                let mut task = json!({"id":format!("test-{i}"), "group":"check","turn":1, "position":i,
+                "state":if i == 2 {"failed"} else {"done"}, "instance":"work","model":"example",
+                "started":1,"ended":5});
+                if i < available || i == 2 {
+                    task["child"] = json!({"thread":format!("review-{i}"),"turn":1});
+                }
+                task
+            })
+            .collect::<Vec<_>>();
+        model.update(win, |m, _| {
+            m.agent.handle_event(
+                parse_agent_event(&json!({"reply":"resumed","thread":"parent",
+                "turns":[{"turn":1,"message":"Review","state":"done","tasks":tasks}]}))
+                .unwrap(),
+            );
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        let result = view.read_with(win, |v, _| {
+            let frame = v.frame.borrow();
+            frame
+                .controls
+                .iter()
+                .find(|(id, _, _)| id.starts_with("review-result:"))
+                .map(|(id, bounds, _)| (id.clone(), bounds.center()))
+        });
+        if available == 1 {
+            let (id, point) = result.unwrap();
+            assert_eq!(id, "review-result:test-0");
+            win.simulate_click(point, Default::default());
+            win.run_until_parked();
+            model.read_with(win, |m, _| assert_eq!(m.agent.state().thread(), Some("review-0")));
+        } else {
+            assert!(result.is_none());
+        }
+    }
 }
 
 #[gpui::test]

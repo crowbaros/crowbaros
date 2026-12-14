@@ -72,6 +72,10 @@ fn harness(task: &TaskSummary, state: &agent::AgentState) -> rows::HarnessMark {
         )
 }
 
+fn has_result(task: &TaskSummary) -> bool {
+    task.state == TaskState::Done && task.child.is_some()
+}
+
 fn duration(elapsed: String, p: Palette) -> Div {
     div()
         .flex_none()
@@ -164,11 +168,11 @@ impl ReviewGroup {
                 .iter()
                 .any(|t| matches!(t.state, TaskState::Failed | TaskState::Refused | TaskState::Interrupted)))
         .then(|| {
-            let done = tasks.iter().filter(|t| t.state == TaskState::Done).count();
-            if done == 0 {
-                "No reviews completed.".to_owned()
+            let available = tasks.iter().filter(|t| has_result(t)).count();
+            if available == 0 {
+                "No results available".to_owned()
             } else {
-                format!("{done} of {} reviews completed", tasks.len())
+                format!("{available} of {} results available", tasks.len())
             }
         });
         Self {
@@ -589,8 +593,8 @@ impl AgentSurface {
                     .font_weight(FontWeight::MEDIUM)
                     .child(icon("alert", p.warning(), 14.))
                     .child(div().flex_1().min_w_0().child(note));
-                let mut finished = tasks.iter().filter(|t| t.state == TaskState::Done && t.child.is_some());
-                let fill = style::mix(p.canvas, p.warning(), 0.075);
+                let mut finished = tasks.iter().filter(|t| has_result(t));
+                let fill = style::mix(style::block_fill(p), p.text, 0.035);
                 group = if let Some(task) = finished.next()
                     && let Some(child) = &task.child
                     && finished.next().is_none()
@@ -601,13 +605,16 @@ impl AgentSurface {
                         div()
                             .text_color(rgb(style::accent_ink(p)))
                             .font_weight(FontWeight::SEMIBOLD)
-                            .child("Read result"),
+                            .child("Read partial result"),
                     );
                     group.child(
                         self.task_link(ReviewLink::Result(&task.id), &child.thread, state, body, p, cx)
                             .rounded_b(px(style::RADIUS_M))
                             .bg(rgb(fill))
-                            .aria_label("Read the completed review"),
+                            .aria_label(format!(
+                                "Read partial result · {}",
+                                task.purpose.as_deref().unwrap_or("Completed review")
+                            )),
                     )
                 } else {
                     group.child(footer.pr(px(12.)).bg(rgb(fill)))
