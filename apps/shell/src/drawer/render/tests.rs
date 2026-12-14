@@ -3033,6 +3033,7 @@ fn a_delayed_choice_cannot_answer_another_review_with_the_same_question(cx: &mut
 #[gpui::test]
 fn column_drags_keep_the_active_draft_and_restore_the_preferred_widths(cx: &mut gpui::TestAppContext) {
     use gpui::{Focusable, MouseButton, point, px, size};
+    cx.update(crate::composer::bind);
     for popped in [true, false] {
         let model = open_review(cx);
         let surface = model.clone();
@@ -3071,6 +3072,17 @@ fn column_drags_keep_the_active_draft_and_restore_the_preferred_widths(cx: &mut 
         assert_eq!(preferred.review.unwrap().get(), 582);
         let list = divider(win, "resize-threads").unwrap();
         let review = divider(win, "resize-review").unwrap();
+        let preview = point(review.x + px(49.), review.y);
+        win.simulate_mouse_down(review, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(preview, MouseButton::Left, Default::default());
+        win.run_until_parked();
+        assert_eq!(divider(win, "resize-review"), Some(preview));
+        assert_eq!(model.read_with(win, |m, _| m.drawer_columns), preferred);
+        win.simulate_keystrokes("escape");
+        win.simulate_mouse_up(preview, MouseButton::Left, Default::default());
+        win.run_until_parked();
+        assert_eq!(divider(win, "resize-review"), Some(review));
+        win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
         for width in [1040., 960., 427., 1400.] {
             win.simulate_resize(size(px(width), px(880.)));
             win.run_until_parked();

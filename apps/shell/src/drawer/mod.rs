@@ -1955,6 +1955,15 @@ impl AgentSurface {
         cx.notify();
     }
 
+    fn cancel_column_drag(&mut self, cx: &mut Context<Self>) -> bool {
+        if !matches!(self.resize_grab, Some(columns::Grab::Column { .. })) {
+            return false;
+        }
+        self.resize_grab = None;
+        cx.notify();
+        true
+    }
+
     fn keep_column(&self, column: columns::Column, width: Option<f32>, cx: &mut Context<Self>) {
         self.model.update(cx, |m, _| {
             let mut saved = m.drawer_columns;

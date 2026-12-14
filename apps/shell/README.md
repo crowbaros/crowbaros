@@ -279,11 +279,12 @@ historical behavior evidence, not a current Fedora workflow.
   open review takes that space for the parent. At 1,024 pixels the list
   fits alongside both.
 - Drag either column edge to make room for thread names or a longer review.
-  Double-click the edge to reset that width. With the keyboard, Tab to
-  the edge, move it with Left or Right, and hold Shift for one pixel at a
-  time. Home and End move the edge to its limits. Enter resets it. The
-  thread list starts at 288 pixels and the conversations divide the
-  remaining room evenly. The launcher keeps chosen widths in logical
+  Escape cancels a drag. Double-click the edge to reset that width. With
+  the keyboard, Tab to the edge, move it with Left or Right, and hold
+  Shift for one pixel at a time. Home and End move the edge to its
+  limits. Enter resets it. The thread list starts at 288 pixels and the
+  conversations divide the remaining room evenly.
+  The launcher keeps chosen widths in logical
   pixels, separately from the drawer width and placement. Smaller windows
   fit the columns without erasing those choices. See the
   [column walkthrough](../../docs/development/lever-columns-2026-12-14.md).

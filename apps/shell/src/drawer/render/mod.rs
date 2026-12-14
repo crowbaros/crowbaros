@@ -822,6 +822,9 @@ impl Render for AgentSurface {
                 }
             }))
             .on_action(cx.listener(|this, _: &composer::Dismiss, w, cx| {
+                if this.cancel_column_drag(cx) {
+                    return;
+                }
                 if this.input.read(cx).has_context_menu() {
                     this.input.update(cx, crate::composer::Composer::close_context_menu);
                 } else if this.quote_comment_entity().read(cx).has_context_menu() {
@@ -848,6 +851,10 @@ impl Render for AgentSurface {
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, w, cx| {
                 let key = event.keystroke.key.as_str();
                 let modifiers = &event.keystroke.modifiers;
+                if key == "escape" && this.cancel_column_drag(cx) {
+                    cx.stop_propagation();
+                    return;
+                }
                 if key == "escape" && this.input.read(cx).has_context_menu() {
                     cx.stop_propagation();
                     this.input.update(cx, crate::composer::Composer::close_context_menu);

@@ -2220,7 +2220,12 @@ impl AgentSurface {
             .cursor_col_resize()
             .flex()
             .justify_center()
-            .focus_visible(move |s| s.bg(rgb(style::mix(p.canvas, p.focus, 0.32))))
+            .focus_visible(move |s| {
+                s.bg(rgb(p.focus))
+                    .border_l_4()
+                    .border_r_4()
+                    .border_color(rgb(style::mix(p.canvas, p.focus, 0.10)))
+            })
             .child(
                 div()
                     .h_full()

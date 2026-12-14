@@ -1,3 +1,4 @@
+// SPDX-License-Identifier: MIT
 use super::style;
 use crate::drawer_place::{DrawerColumns, MIN_WIDTH};
 use gpui::Pixels;
