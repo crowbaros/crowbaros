@@ -453,7 +453,6 @@ impl Render for CalendarPopover {
             .p(px(if compact { 6. } else { 12. }))
             .flex()
             .flex_col()
-            .gap(px(if compact { 4. } else { 10. }))
             .rounded(px(12.))
             .bg(rgb(p.canvas))
             .border_1()
@@ -461,9 +460,20 @@ impl Render for CalendarPopover {
             .text_color(rgb(p.text))
             .text_size(px(13.))
             .line_height(px(18.))
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let content = div()
+            .id("calendar-content")
+            .flex()
+            .flex_col()
+            .gap(px(10.))
             .overflow_y_scroll()
             .track_scroll(&self.scroll)
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, w, cx| {
+                if this.scroll.max_offset().y > px(0.) {
+                    w.focus(&this.focus, cx);
+                    cx.notify();
+                }
+            }))
             .child(self.header(window, cx))
             .child(self.calendar(p))
             .child(self.timer(timer, p, window, cx));
@@ -483,7 +493,7 @@ impl Render for CalendarPopover {
             .on_action(cx.listener(|this, _: &NextMonth, w, cx| this.step(true, w, cx)))
             .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .child(panel)
+            .child(panel.child(content))
     }
 }
 
