@@ -15804,9 +15804,19 @@ fn a_model_a_new_thread_gave_way_from_is_still_the_persons_pick() {
 }
 
 fn assigned_turn(dir: &TempDir) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
+    assigned_turn_with_desktop(dir, None)
+}
+
+fn assigned_turn_with_desktop(
+    dir: &TempDir,
+    desktop: Option<PathBuf>,
+) -> (Service, FakeHarnessHandle, Log, rusqlite::Connection, String) {
     let mut caps = full_capabilities();
     caps.supports_steering = false;
-    let (mut svc, handle, mut log, db_path) = build_service(dir, caps, None);
+    let (mut svc, handle, mut log, db_path) = match desktop {
+        Some(socket) => build_service_with_fulcrum(dir, caps, socket),
+        None => build_service(dir, caps, None),
+    };
     let thread = svc
         .handle_request(1, true, false, &json!({"op":"send","text":"Private brief"}), &mut log)
         .reply
