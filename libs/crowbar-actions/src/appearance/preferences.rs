@@ -29,8 +29,8 @@ pub fn set_with_motion(
     }
     if args.theme.is_some() && args.wallpaper.is_none() {
         let (expected, _) = super::load_for_edit(paths)?;
-        let edits = args.adjustments(expected.choice());
-        return save_changes(paths, &expected, args.clone(), edits.as_ref(), motion)
+        return args
+            .save_preset(paths, &expected, motion)
             .map_err(|error| ActionError::new(error.kind(), error.to_string()));
     }
     let mut lock = lock_at(paths, args.expected_revision)?;
@@ -43,6 +43,16 @@ pub fn set_with_motion(
 }
 
 impl AppearanceSetArgs {
+    pub(super) fn save_preset(
+        &self,
+        paths: &AppearancePaths,
+        expected: &AppearanceRevision,
+        motion: &(impl Motion + ?Sized),
+    ) -> Result<SaveResult, AppearanceError> {
+        let edits = self.adjustments(expected.choice());
+        save_changes(paths, expected, self.clone(), edits.as_ref(), motion)
+    }
+
     fn adjustments(&self, base: &SavedAppearance) -> Option<PersonalizationDraft> {
         if self.accent.is_none() && self.lock_accent.is_none() {
             return None;
@@ -75,6 +85,12 @@ impl AppearanceSetArgs {
                 };
                 next.locked_accent = Some(local.choice);
             }
+        }
+        if self.theme.is_some() {
+            draft.include_requested_accents(
+                selected.as_ref().filter(|_| self.accent.is_some()),
+                self.lock_accent.is_some(),
+            );
         }
         Some(draft)
     }

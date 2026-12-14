@@ -3384,6 +3384,76 @@ fn a_personal_accent_stays_with_its_saved_design_after_removal_and_a_same_id_pre
 }
 
 #[test]
+fn explicit_preset_accent_requests_recheck_unchanged_fields_before_publication() {
+    for remembered in [false, true] {
+        for lock in [false, true] {
+            let fx = Fixture::new("preset-accent-overlap");
+            let paths = &fx.paths;
+            if remembered {
+                let pictures = paths.theme_store().system_dir().join("nullkeel-light/backgrounds");
+                fs::create_dir_all(&pictures).unwrap();
+                fs::write(pictures.join("hoarfrost.png"), ONE_ORANGE_PIXEL_PNG).unwrap();
+                apply_theme_result(paths, "nullkeel-light", Some("hoarfrost.png")).unwrap();
+            }
+            set(
+                paths,
+                &AppearanceSetArgs {
+                    theme: Some(Theme::Dark),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+            let base = revision(&fx);
+            let request = AppearanceSetArgs {
+                theme: Some(Theme::Light),
+                accent: (!lock).then_some(AccentEdit::Inherit),
+                lock_accent: lock.then_some(false),
+                ..Default::default()
+            };
+            let mut draft = base.choice().personalization().draft();
+            let green = "#46c992".parse().unwrap();
+            if lock {
+                draft.values.locked_accent = Some(green);
+            } else {
+                draft.values.set_accent(&Theme::Light.builtin(), Some(green));
+            }
+            let latest = save_checked(
+                paths,
+                base.preferences(),
+                &base,
+                AppearanceEdits {
+                    personalization: Some(draft),
+                    ..Default::default()
+                },
+                &NoAnimations,
+            )
+            .unwrap();
+            assert_eq!(
+                request.save_preset(paths, &base, &NoAnimations).unwrap_err(),
+                AppearanceError::Conflict {
+                    fields: vec![AppearanceField::Accent],
+                    latest: Box::new(latest.revision.clone()),
+                },
+                "remembered={remembered} lock={lock}"
+            );
+            assert_eq!(revision(&fx), latest.revision);
+            let disjoint = AppearanceSetArgs {
+                theme: Some(Theme::Light),
+                accent: lock.then_some(AccentEdit::Inherit),
+                lock_accent: (!lock).then_some(false),
+                ..Default::default()
+            };
+            let applied = disjoint.save_preset(paths, &base, &NoAnimations).unwrap().appearance;
+            assert_eq!(applied.accent.choice, green);
+            assert_eq!(applied.theme_accent, (!lock).then_some(green));
+            if remembered {
+                assert_eq!(applied.selected_background.as_deref(), Some("hoarfrost.png"));
+            }
+        }
+    }
+}
+
+#[test]
 fn a_remembered_picture_and_an_accent_use_one_reviewed_preset_save() {
     let fx = Fixture::new("accent-preset-picture");
     let pictures = fx.paths.theme_store().system_dir().join("nullkeel-light/backgrounds");

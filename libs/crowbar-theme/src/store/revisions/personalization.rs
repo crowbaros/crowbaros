@@ -32,17 +32,31 @@ pub struct Personalization {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PersonalizationDraft {
     reviewed: Personalization,
-    contested: AccentChanges,
+    retained: AccentChanges,
     pub values: Personalization,
 }
 
 impl PersonalizationDraft {
+    /// Keep explicit action inputs in the next save even when their values match the reviewed choice.
+    pub fn include_requested_accents(&mut self, theme: Option<&Theme>, lock: bool) {
+        if let Some(theme) = theme {
+            let id = key(&theme.id, !theme.builtin);
+            let value = self.values.accents.get(&id).copied();
+            self.retained.themes.insert(id, value);
+        }
+        if lock {
+            self.retained.lock = Some(Lock {
+                accent: self.values.locked_accent,
+            });
+        }
+    }
+
     pub fn changed(&self) -> bool {
-        self.reviewed != self.values || !self.contested.is_empty()
+        self.reviewed != self.values || !self.retained.is_empty()
     }
 
     fn edits(&self) -> AccentChanges {
-        let mut edits = self.contested.clone();
+        let mut edits = self.retained.clone();
         let choices = AccentChanges::between(&self.reviewed, &self.values);
         edits.lock = choices.lock.or(edits.lock);
         edits.themes.extend(choices.themes);
@@ -100,7 +114,7 @@ impl PersonalizationDraft {
         updates.exclude_overlaps(&self.edits());
         updates.apply(&mut self.reviewed);
         updates.apply(&mut self.values);
-        self.contested = AccentChanges::between(latest, &self.reviewed);
+        self.retained = AccentChanges::between(latest, &self.reviewed);
     }
 }
 
@@ -108,7 +122,7 @@ impl Personalization {
     pub fn draft(&self) -> PersonalizationDraft {
         PersonalizationDraft {
             reviewed: self.clone(),
-            contested: AccentChanges::default(),
+            retained: AccentChanges::default(),
             values: self.clone(),
         }
     }

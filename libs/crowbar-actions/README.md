@@ -772,6 +772,9 @@ The equivalent JSON input for a first save is
 `{"accent":"#ff8c42","lock_accent":true,"expected_revision":0}`.
 Omit settings you want to keep. The fields `accent`, `lock_accent`
 and `expected_revision` reject an explicit `null`.
+When selecting a preset, an explicit accent or lock request conflicts
+with a concurrent edit to that choice, even if the request was to
+inherit an already inherited accent or release an absent lock.
 
 ### Recover a readable desktop
 
