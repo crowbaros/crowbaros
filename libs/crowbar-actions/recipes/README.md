@@ -109,7 +109,7 @@ the place of a shipped one of the same name, and the command says so. A
 key the command does not know, or one a recipe must have and lacks, is
 refused, and the message names it.
 
-CrowbarOS ships five. [`recipes/codex.toml`](codex.toml) takes the
+[`recipes/codex.toml`](codex.toml) takes the
 package Codex's own installer takes, from its release on GitHub, not the
 bare program beside it: the program looks for what it needs, such as its
 `rg` and its sandbox, around itself, and without them only `--version` and
@@ -195,6 +195,12 @@ package from Google's apt repository; see
 [`recipes/antigravity-cli.toml`](antigravity-cli.toml) takes the
 Antigravity CLI, `agy`, from the tarball Google's release manifest names;
 see [Release manifests](#release-manifests).
+
+[`recipes/cursor.toml`](cursor.toml) takes the stable editor from Cursor's
+apt repository on x86-64 and ARM64. Run `crowbar vendor-apps install cursor`,
+then open a project with `cursor .`. The launcher uses the name in
+`cursor.desktop`, which is **Grok Build** in Cursor 3.34.14.
+Removing the editor leaves `~/.config/Cursor` and `~/.cursor` in place.
 
 Every key:
 
@@ -520,8 +526,10 @@ pgp = "dists/stable/InRelease"
 - **The icons** are the package's own, for the icon its entry names: each
   size in its `usr/share/icons/hicolor`, PNG or, in `scalable`, SVG. With
   none there (or when `Icon=` is absent or a file path), each size
-  `desktop.icons` names, as Chrome keeps its icons beside its program. They
-  are written where an AppImage's are.
+  `desktop.icons` names, as Chrome keeps its icons beside its program.
+  If neither supplies an icon, the command looks for a square PNG by the
+  entry's icon name in `usr/share/pixmaps`, where Cursor keeps its icon.
+  The command writes the icons where it writes an AppImage's icons.
 - **Updates.** A package placed this way does not update itself
   (`updates_itself = false`): no apt runs. `--update` reads the index,
   checks the package's file, SHA-256, and full Debian version (so Debian
@@ -654,9 +662,9 @@ cargo clippy --locked --all-targets --all-features -- -D warnings
 cargo test --locked --all-features
 ```
 
-The command's tests serve a stand-in for Codex's and T3 Code's releases on
-GitHub, for Claude Code's own site, and for Google's apt repository, on the
-loopback address, from a thread of their own, and run `crowbar vendor-apps`
+The command's tests serve stand-ins for Codex's and T3 Code's releases on
+GitHub, Claude Code's site, and the apt repositories of Google and Cursor.
+They serve them on the loopback address and run `crowbar vendor-apps`
 in a home of their own with a clean environment
 ([`cli/README.md`](../cli/README.md)). They download nothing from a vendor.
 They put a stand-in `xbps-query` first on `PATH`, and point the shipped

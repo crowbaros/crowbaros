@@ -6,6 +6,7 @@ const CODEX: &str = include_str!("../../../recipes/codex.toml");
 const T3_CODE: &str = include_str!("../../../recipes/t3-code.toml");
 const CLAUDE_CODE: &str = include_str!("../../../recipes/claude-code.toml");
 const GOOGLE_CHROME: &str = include_str!("../../../recipes/google-chrome.toml");
+const CURSOR: &str = include_str!("../../../recipes/cursor.toml");
 const ANTIGRAVITY_CLI: &str = include_str!("../../../recipes/antigravity-cli.toml");
 
 const MANIFESTS: &str =
@@ -104,6 +105,22 @@ fn the_shipped_google_chrome_recipe_reads_and_is_supported() {
         desktop.icons.as_deref(),
         Some("opt/google/chrome/product_logo_{size}.png")
     );
+}
+
+#[test]
+fn the_shipped_cursor_recipe_installs_the_stable_editor_on_both_architectures() {
+    let recipe = parse(CURSOR).unwrap();
+    recipe.check_supported().unwrap();
+    assert_eq!(recipe.format, Format::Deb);
+    assert_eq!(recipe.checksum, Checksum::Apt {});
+    assert_eq!(recipe.origin.package.as_deref(), Some("cursor"));
+    assert_eq!(recipe.version, ["cursor", "--version"]);
+    assert!(recipe.root.is_none());
+    for (arch, deb) in [("x86_64", "amd64"), ("aarch64", "arm64")] {
+        assert_eq!(recipe.asset(arch).unwrap(), deb);
+        assert_eq!(recipe.links_for(arch)["cursor"], "usr/share/cursor/bin/cursor");
+    }
+    assert_eq!(parse(&recipe.to_toml()).unwrap(), recipe);
 }
 
 #[test]

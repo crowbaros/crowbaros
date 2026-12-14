@@ -289,7 +289,7 @@ pub(crate) fn is_kind(bytes: &[u8], extension: &str) -> bool {
 }
 
 /// A PNG's edge, from its header, when it is square.
-fn png_square_edge(bytes: &[u8]) -> Option<u32> {
+pub(super) fn png_square_edge(bytes: &[u8]) -> Option<u32> {
     if !bytes.starts_with(PNG) || bytes.len() < 24 || &bytes[12..16] != b"IHDR" {
         return None;
     }

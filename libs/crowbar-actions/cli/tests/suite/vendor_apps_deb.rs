@@ -535,3 +535,51 @@ fn a_repository_whose_index_lists_no_package_for_this_machine_installs_nothing()
     assert!(out.contains("lists no google-chrome-stable"), "{out}");
     assert_eq!(person.files_in_local(), Vec::<String>::new());
 }
+
+#[test]
+fn cursor_installs_its_command_main_launcher_and_pixmap() {
+    let person = Person::new();
+    let shipped = include_str!("../../../recipes/cursor.toml");
+    let origin = "https://downloads.cursor.com/aptrepo";
+    assert!(shipped.contains(origin));
+    let recipe = shipped.replace(origin, &format!("http://127.0.0.1:{}/aptrepo", person.stand_in.port));
+    std::fs::write(person.root.join("shipped/cursor.toml"), recipe).unwrap();
+    let icon = png(1024);
+    let data = tar(&[
+        ("./usr/share/cursor/bin/cursor", 0o755, b"#!/bin/sh\necho 3.34.14\n"),
+        (
+            "./usr/share/applications/cursor.desktop",
+            0o644,
+            b"[Desktop Entry]\nName=Cursor\nType=Application\nExec=/usr/share/cursor/cursor %F\nIcon=co.anysphere.cursor\n",
+        ),
+        ("./usr/share/applications/cursor-url-handler.desktop", 0o644, b"NoDisplay=true\n"),
+        ("./usr/share/pixmaps/co.anysphere.cursor.png", 0o644, &icon),
+    ]);
+    let package = ar(&[("debian-binary", b"2.0\n"), ("data.tar.xz", &xz(&data))]);
+    let arch = architecture();
+    let file = format!("pool/stable/c/cu/cursor_3.34.14_{arch}.deb");
+    let index = format!(
+        "Package: cursor\nVersion: 3.34.14-1797029231\nArchitecture: {arch}\nFilename: {file}\nSHA256: {}\n",
+        hex(&Sha256::digest(&package))
+    );
+    {
+        let mut routes = person.stand_in.routes.lock().unwrap();
+        routes.insert(
+            format!("/aptrepo/dists/stable/main/binary-{arch}/Packages"),
+            index.into_bytes(),
+        );
+        routes.insert(format!("/aptrepo/{file}"), package);
+    }
+    person.ok(&["vendor-apps", "install", "cursor"]);
+    let program = person.at(".local/share/crowbaros/apps/cursor/usr/share/cursor/bin/cursor");
+    assert_eq!(std::fs::read_link(person.at(".local/bin/cursor")).unwrap(), program);
+    let entry = std::fs::read_to_string(person.at(".local/share/applications/cursor.desktop")).unwrap();
+    assert!(entry.contains(&format!("Exec={} %F\n", program.display())));
+    assert!(entry.contains("\nIcon=cursor\n"));
+    assert_eq!(
+        std::fs::read(person.at(".local/share/icons/hicolor/1024x1024/apps/cursor.png")).unwrap(),
+        icon
+    );
+    person.ok(&["vendor-apps", "remove", "cursor"]);
+    assert!(person.files_in_local().is_empty());
+}

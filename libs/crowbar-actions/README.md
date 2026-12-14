@@ -561,10 +561,8 @@ it, unpacks it, and keeps its record is
 [`crowbar-vendor-apps`](../crowbar-vendor-apps/README.md), which depends on
 this crate and implements the port. This crate does not depend on the engine,
 so a program that links the actions and installs nothing links no HTTP client
-and no archive reader. CrowbarOS's five shipped recipes are in
-[`recipes/`](recipes/) (`antigravity-cli.toml`, `claude-code.toml`,
-`codex.toml`, `google-chrome.toml`, and `t3-code.toml`, installed to
-`/usr/share/crowbaros/recipes/`). See
+and no archive reader. Base installs the TOML files in
+[`recipes/`](recipes/) to `/usr/share/crowbaros/recipes/`. See
 [`recipes/README.md`](recipes/README.md) for the complete recipe key reference,
 format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
 
@@ -586,7 +584,7 @@ format/origin/checksum rules, `[root]` schema, and crash-recovery guarantees.
   checksum before saving) into `~/.config/crowbaros/recipes/<name>.toml` without
   guessing paths or TOML keys.
 - **Root acts behind one ask.** What a recipe does as the person runs as the
-  person with no root and no ask (all five shipped recipes need no root). A
+  person with no root and no ask (all shipped recipes need no root). A
   recipe may declare an optional `[root]` table (`packages = [...]` for Void
   XBPS prerequisites and `[[root.install]]` / `[[root.remove]]` explicit
   `argv` + `cwd` commands, never shell strings). Before downloading or changing
