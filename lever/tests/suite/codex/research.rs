@@ -188,6 +188,28 @@ fn malformed_research_cannot_become_a_bridge_assignment() {
     assert!(!dir.0.join("review-opened").exists());
 }
 
+fn watched_research(surface: &mut UnixStream, parent: &str, child: &str, expected: Value) -> Value {
+    write_frame(surface, &json!({"op":"tasks","thread":parent})).unwrap();
+    let mut latest = None;
+    let page = read_until(surface, |frame| {
+        if frame["event"] == "threads" {
+            latest = Some(frame.clone());
+        }
+        frame.get("reply").is_some()
+    });
+    assert_eq!(page["reply"], "tasks", "{page}");
+    assert_eq!(page["parent_activity"], expected, "{page}");
+    let list = latest.expect("The list watch should receive the change before the task history reply");
+    let entry = list["threads"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|t| t["thread"] == child)
+        .unwrap();
+    assert_eq!(entry["parent"]["activity"], expected, "{entry}");
+    entry.clone()
+}
+
 #[test]
 fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     let dir = TempDir::new();
@@ -211,6 +233,9 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
         let stderr = String::from_utf8(output.stderr).unwrap();
         format!("{stdout}\n{stderr}")
     };
+    let mut surface = handshake(&lever.surface);
+    let initial = call(&mut surface, json!({"op":"list","watch":true}));
+    assert!(initial["threads"].is_array());
     let result = terminal(&[
         "research",
         &parent,
@@ -234,19 +259,7 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
         "{result}"
     );
     crate::common::wait_until("research starts", || dir.0.join("ready-1").exists());
-    let mut surface = handshake(&lever.surface);
-    let mut check_activity = |expected: Value| {
-        let page = call(&mut surface, json!({"op":"tasks","thread":parent}));
-        let list = call(&mut surface, json!({"op":"list"}));
-        let entry = list["threads"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["thread"] == child)
-            .unwrap();
-        assert_eq!(page["parent_activity"], expected, "{page}");
-        assert_eq!(entry["parent"]["activity"], expected, "{entry}");
-    };
+    let mut check_activity = |expected| watched_research(&mut surface, &parent, child, expected);
     check_activity(json!("waiting-for-research"));
     let older = call(&mut peer, json!({"op":"tasks","thread":parent,"before":i64::MAX}));
     assert_eq!(older["tasks"][0]["id"], receipt["task"]);
@@ -269,6 +282,7 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
     );
     assert_eq!(answer["reply"], "ok");
     assert_eq!(text_of(&turn_events(&mut peer, &parent, 2)), "decline");
+    check_activity(json!("waiting-for-research"));
     let next = call(&mut peer, json!({"op":"send","thread":parent,"text":"wait"}));
     assert_eq!(next["turn"], 3, "{next}");
     read_until(&mut peer, |f| f["event"] == "text" && f["text"] == "waiting");
@@ -306,16 +320,13 @@ fn stopping_research_clears_the_parent_activity_before_the_child_finishes() {
         crate::common::wait_until("research starts", || dir.0.join("ready-1").exists());
         let mut surface = handshake(&lever.surface);
         let before = call(&mut surface, json!({"op":"list","watch":true}));
-        let entry = |list: &Value| {
-            list["threads"]
-                .as_array()
-                .unwrap()
-                .iter()
-                .find(|t| t["thread"] == child)
-                .unwrap()
-                .clone()
-        };
-        assert_eq!(entry(&before)["parent"]["activity"], "waiting-for-research");
+        let entry = before["threads"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|t| t["thread"] == child)
+            .unwrap();
+        assert_eq!(entry["parent"]["activity"], "waiting-for-research");
         let stop = call(
             &mut person,
             if all {
@@ -331,13 +342,8 @@ fn stopping_research_clears_the_parent_activity_before_the_child_finishes() {
         let page = call(&mut person, json!({"op":"tasks","thread":parent}));
         assert_eq!(page["tasks"][0]["state"], "working");
         assert!(page.get("parent_activity").is_none());
-        write_frame(&mut surface, &json!({"op":"status"})).unwrap();
-        let after = read_until(&mut surface, |value| {
-            value["reply"] == "status"
-                || (value["event"] == "threads" && entry(value)["parent"].get("activity").is_none())
-        });
-        assert_eq!(after["event"], "threads", "all={all} {after}");
-        assert_eq!(entry(&after)["working"], true);
+        let after = watched_research(&mut surface, &parent, child, Value::Null);
+        assert_eq!(after["working"], true, "all={all} {after}");
         std::fs::write(dir.0.join("release-1"), "").unwrap();
         assert_eq!(review_ended(&mut person, &receipt)["state"], "stopped");
     }
@@ -389,8 +395,16 @@ fn refusing_research_at_confirmation_starts_no_child() {
         json!({"op":"set-delegation","expected":{},"delegation":settings}),
     );
     assert_eq!(saved["reply"], "ok", "{saved}");
-    let mut large = bridge_assignment("large", "Check the count");
-    large["arguments"]["research"] = json!({"context":"x".repeat(16384)});
+    let sized = |bytes: usize| {
+        let mut request = bridge_assignment("confirm", "Check the count");
+        let mut context = "Use sample violet.".to_string();
+        request["arguments"]["research"] = json!({"context":context});
+        context.push_str(&"x".repeat(bytes - request["arguments"].to_string().len()));
+        request["arguments"]["research"]["context"] = json!(context);
+        assert_eq!(request["arguments"].to_string().len(), bytes);
+        request
+    };
+    let large = sized(16 * 1024 + 1);
     let turn = send_calls(&dir.0, &mut peer, &parent, json!([large]));
     let result = tool_results(&mut peer, &parent, turn);
     assert!(
@@ -399,9 +413,12 @@ fn refusing_research_at_confirmation_starts_no_child() {
             .is_some_and(|s| s.contains("16 KiB")),
         "{result}"
     );
-    let mut request = bridge_assignment("confirm", "Check the count");
-    request["arguments"]["research"] = json!({"context":"Use sample violet."});
-    let number = send_calls(&dir.0, &mut peer, &parent, json!([request]));
+    let record = resume(&mut person, &parent);
+    assert_eq!(
+        record["turns"].as_array().unwrap().last().unwrap()["requests"],
+        json!([])
+    );
+    let number = send_calls(&dir.0, &mut peer, &parent, json!([sized(16 * 1024)]));
     let event = read_until(&mut peer, |v| {
         matches!(v["event"].as_str(), Some("request" | "failed" | "done"))
     });

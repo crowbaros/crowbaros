@@ -3012,8 +3012,11 @@ which the examples below leave out:
   titled. It carries what changed: `title`, `cwd`, `instance`,
   `session_instance`, `harness_name`, `pending_move`, `mode`, `model`,
   `effort` (which is `null` for a thread that now has none), `unread`, and
-  `titling`. A thread's Model and effort are told as soon as Lever knows them,
-  the first time as its first turn's session begins:
+  `titling`. When Stop or Stop All suppresses a task return, the parent
+  can receive this event with no changed fields. List watchers get a
+  fresh `threads` snapshot so they can clear the parent’s activity.
+  Lever reports a thread's Model and effort as soon as it knows them,
+  first when the thread’s initial session begins.
 
   ```json
   {"event":"thread-updated","thread":"t-01a2b3c4d5e6","title":"Inspect workspace"}
