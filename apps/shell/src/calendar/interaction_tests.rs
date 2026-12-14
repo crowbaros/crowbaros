@@ -104,20 +104,23 @@ fn the_bar_keeps_the_clock_centered_and_the_running_timer_visible(cx: &mut TestA
     model.update(cx, |model, _| model.clock = "Mon, Dec 14 · 16:40".into());
     let (_, bar) = cx.add_window_view(|_, _| crate::chrome::Bar { model: model.clone() });
     bar.simulate_resize(size(px(800.), px(24.)));
+    let scale = bar.update(|w, _| w.scale_factor());
     let clock = |bar: &mut VisualTestContext| {
         let tree = crowbar_ui::assert_window_tree(bar);
         tree.find(Role::Button, "Calendar, Mon, Dec 14 · 16:40")
             .unwrap()
-            .center_logical(1.)
+            .center_logical(scale)
             .unwrap()
     };
     let before = clock(bar);
+    assert!((f32::from(before.x) - 400.).abs() < 1., "{before:?}");
     win.simulate_keystrokes("shift-tab enter escape");
     assert_eq!(clock(bar), before);
     let report = crowbar_ui::assert_window_tree(bar);
     let timer = report.find(Role::Button, "Timer running, 05:00").unwrap();
     assert!(!timer.hidden);
-    let point = timer.center_logical(1.).unwrap();
+    let point = timer.center_logical(scale).unwrap();
+    assert!(point.x > before.x && point.x < px(685.), "{point:?}");
     bar.simulate_click(point, Default::default());
     bar.run_until_parked();
     assert!(model.read_with(bar, |m, _| m.popover::<CalendarPopover>().is_some()));

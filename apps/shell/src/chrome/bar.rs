@@ -7,7 +7,9 @@ use crate::{
     launcher,
     model::Model,
     quick_settings,
-    ui::icon,
+    quick_timer::{Phase, QuickTimer},
+    theme::Palette,
+    ui::{hint, icon},
     yolo,
 };
 
@@ -49,6 +51,58 @@ pub(crate) fn bar_workspaces(active: i32, clients: &[compositor::Client]) -> Vec
 
 pub(crate) struct Bar {
     pub(crate) model: Entity<Model>,
+}
+
+fn timer_button(timer: QuickTimer, p: Palette) -> Option<Stateful<Div>> {
+    let (label, value) = match timer.phase {
+        Phase::Ready => return None,
+        Phase::Running(_) => ("Timer running", timer.formatted()),
+        Phase::Paused => ("Timer paused", timer.formatted()),
+        Phase::Finished => ("Timer complete", "Done".to_owned()),
+    };
+    let finished = timer.phase == Phase::Finished;
+    let color = crowbar_ui::compact::signal(p.ui);
+    let name = if finished {
+        label.to_owned()
+    } else {
+        format!("{label}, {value}")
+    };
+    let button = div()
+        .id("bar-timer")
+        .role(Role::Button)
+        .aria_label(name.clone())
+        .flex()
+        .items_center()
+        .h(px(19.))
+        .gap(px(4.))
+        .px(px(5.))
+        .rounded(px(5.))
+        .cursor_pointer()
+        .text_color(rgb(color))
+        .font_weight(FontWeight::SEMIBOLD)
+        .when(finished, |d| d.bg(rgba((color << 8) | 0x18)))
+        .hover(move |s| s.bg(rgba((color << 8) | 0x25)))
+        .when(timer.phase == Phase::Paused, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(13.))
+                    .gap(px(2.))
+                    .children((0..2).map(|_| div().w(px(2.)).h(px(9.)).rounded(px(1.)).bg(rgb(color)))),
+            )
+        })
+        .when(timer.phase != Phase::Paused, |d| {
+            d.child(icon(if finished { "check" } else { "clock" }, color, 13.))
+        })
+        .child(
+            div()
+                .whitespace_nowrap()
+                .when(!finished, |d| d.font_family(crowbar_ui::FONT_MONO))
+                .child(value),
+        );
+    Some(hint(button, name, p))
 }
 
 impl Render for Bar {
@@ -273,6 +327,9 @@ impl Render for Bar {
             .child(
                 div()
                     .id("clock")
+                    .role(Role::Button)
+                    .aria_label(format!("Calendar, {clock}"))
+                    .aria_expanded(calendar_open)
                     .flex_none()
                     .h(px(18.))
                     .px(px(6.))
@@ -296,6 +353,13 @@ impl Render for Bar {
                     .items_center()
                     .justify_end()
                     .gap(px(4.))
+                    .when(!calendar_open, |d| {
+                        d.when_some(timer_button(m.timer, p), |d, button| {
+                            d.child(div().flex_1().min_w_0().flex().overflow_hidden().child(
+                                button.on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))),
+                            ))
+                        })
+                    })
                     .when_some(
                         m.agent
                             .state()

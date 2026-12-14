@@ -1,19 +1,36 @@
 // SPDX-License-Identifier: MIT
 //! Bar clock month calendar and quick timer popover.
 
-use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
-
 use super::{CalendarMonth, TIMER_PRESETS_SECS, WEEKDAY_HEADERS, month_grid};
 use crate::{
     model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
     quick_timer::{Phase, QuickTimer},
-    ui::{BAR_HEIGHT, Close, NextMonth, PrevMonth, layer},
+    theme::Palette,
+    ui::{BAR_HEIGHT, Close, NextMonth, PrevMonth, hint, icon, layer},
 };
+use crowbar_ui::{
+    FocusPool, bind_activate,
+    compact::{focus_ring, signal},
+};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+enum Control {
+    Today,
+    Previous,
+    Next,
+    Duration(u32),
+    Reset,
+    Toggle,
+}
 
 pub(crate) struct CalendarPopover {
     model: Entity<Model>,
     focus: FocusHandle,
     month: CalendarMonth,
+    controls: FocusPool<Control>,
+    scroll: ScrollHandle,
+    viewport: Size<Pixels>,
 }
 
 impl Popover for CalendarPopover {
@@ -27,240 +44,383 @@ impl Popover for CalendarPopover {
     }
 }
 
-impl Render for CalendarPopover {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let m = self.model.read(cx);
-        let p = m.palette();
-        let timer = m.timer;
+impl CalendarPopover {
+    fn order(&self, timer: QuickTimer) -> Vec<Control> {
+        let mut order = Vec::new();
+        if self.month != CalendarMonth::current() {
+            order.push(Control::Today);
+        }
+        order.extend([Control::Previous, Control::Next]);
+        order.push(if timer.phase == Phase::Ready {
+            Control::Duration(timer.preset_secs)
+        } else {
+            Control::Reset
+        });
+        order.push(Control::Toggle);
+        order
+    }
+
+    fn focused(&self, id: Control, w: &Window) -> bool {
+        self.controls.get(&id).is_some_and(|handle| handle.is_focused(w))
+    }
+
+    fn reveal(&self, id: Control) {
+        match id {
+            Control::Today | Control::Previous | Control::Next => self.scroll.scroll_to_item(0),
+            Control::Duration(_) | Control::Reset | Control::Toggle => self.scroll.scroll_to_item(2),
+        }
+    }
+
+    fn select(&mut self, id: Control, w: &mut Window, cx: &mut Context<Self>) {
+        w.focus(&self.controls.handle(id, cx), cx);
+        self.reveal(id);
+        cx.notify();
+    }
+
+    fn activate(&mut self, id: Control, w: &mut Window, cx: &mut Context<Self>) {
+        let target = match id {
+            Control::Previous => {
+                self.month = self.month.prev();
+                Control::Previous
+            }
+            Control::Next => {
+                self.month = self.month.next();
+                Control::Next
+            }
+            Control::Today => {
+                self.month = CalendarMonth::current();
+                w.focus(&self.focus, cx);
+                self.reveal(id);
+                cx.notify();
+                return;
+            }
+            Control::Duration(secs) => {
+                self.model.update(cx, |m, _| m.timer = QuickTimer::with_preset(secs));
+                id
+            }
+            Control::Reset => {
+                self.model.update(cx, |m, _| m.timer.reset());
+                Control::Duration(self.model.read(cx).timer.preset_secs)
+            }
+            Control::Toggle => {
+                self.model
+                    .update(cx, |m, cx| m.timer.toggle(cx.background_executor().now()));
+                id
+            }
+        };
+        self.select(target, w, cx);
+    }
+
+    fn step(&mut self, forward: bool, w: &mut Window, cx: &mut Context<Self>) {
+        let presets = TIMER_PRESETS_SECS;
+        if let Some(index) = presets.iter().position(|s| self.focused(Control::Duration(*s), w)) {
+            let offset = if forward { 1 } else { presets.len() - 1 };
+            self.activate(Control::Duration(presets[(index + offset) % presets.len()]), w, cx);
+        } else {
+            self.month = if forward { self.month.next() } else { self.month.prev() };
+            if self.focused(Control::Today, w) && self.month == CalendarMonth::current() {
+                w.focus(&self.focus, cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        if mods.control || mods.platform || mods.function || mods.alt || (mods.shift && key.key != "tab") {
+            return;
+        }
+        let timer = self.model.read(cx).timer;
+        match key.key.as_str() {
+            "home" => self.activate(Control::Today, w, cx),
+            "tab" => {
+                let order = self.order(timer);
+                let current = order.iter().position(|id| self.focused(*id, w));
+                let next = if mods.shift {
+                    (current.unwrap_or(0) + order.len() - 1) % order.len()
+                } else {
+                    current.map_or(0, |ix| (ix + 1) % order.len())
+                };
+                self.select(order[next], w, cx);
+            }
+            "up" | "down" if self.focused(Control::Duration(timer.preset_secs), w) => {
+                self.step(key.key == "down", w, cx);
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+    }
+}
+
+impl CalendarPopover {
+    fn control(&mut self, id: Control, name: &str, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
+        let handle = self.controls.handle(id, cx);
+        let model = self.model.read(cx);
+        let p = model.palette();
+        let control = div()
+            .id(SharedString::from(format!("calendar-{id:?}")))
+            .track_focus(&handle)
+            .aria_label(name.to_owned())
+            .flex()
+            .items_center()
+            .justify_center()
+            .h(px(28.))
+            .rounded(px(7.))
+            .cursor_pointer()
+            .text_size(px(12.5))
+            .font_weight(FontWeight::SEMIBOLD)
+            .when(handle.is_focused(w) && w.last_input_was_keyboard(), |d| {
+                focus_ring(d, p.ui)
+            });
+        let control = match id {
+            Control::Duration(secs) => {
+                let selected = model.timer.preset_secs == secs;
+                control
+                    .role(Role::RadioButton)
+                    .aria_toggled(if selected { Toggled::True } else { Toggled::False })
+                    .flex_1()
+                    .min_w_0()
+                    .when(selected, |d| d.bg(rgb(p.canvas)).text_color(rgb(signal(p.ui))))
+                    .when(!selected, |d| d.hover(move |s| s.bg(rgba((p.text << 8) | 0x0f))))
+                    .child(format!("{} min", secs / 60))
+            }
+            Control::Toggle => control
+                .role(Role::Button)
+                .w(px(76.))
+                .h(px(32.))
+                .bg(rgb(p.accent))
+                .text_color(rgb(p.on_accent))
+                .hover(|s| s.opacity(0.88))
+                .child(name.to_owned()),
+            Control::Previous | Control::Next => {
+                let chevron = if id == Control::Previous {
+                    "chevron-left"
+                } else {
+                    "chevron-right"
+                };
+                hint(
+                    control
+                        .role(Role::Button)
+                        .w(px(28.))
+                        .hover(move |s| s.bg(rgb(p.surface)))
+                        .child(icon(chevron, p.text, 16.)),
+                    name.into(),
+                    p,
+                )
+            }
+            Control::Today | Control::Reset => control
+                .role(Role::Button)
+                .px(px(7.))
+                .when(id == Control::Today, |d| d.text_color(rgb(signal(p.ui))))
+                .hover(move |s| s.bg(rgba((p.text << 8) | 0x12)))
+                .child(name.to_owned()),
+        };
+        let weak = cx.weak_entity();
+        bind_activate(control, true, move |w, cx| {
+            let _ = weak.update(cx, |this, cx| this.activate(id, w, cx));
+        })
+    }
+
+    fn header(&mut self, w: &Window, cx: &mut Context<Self>) -> Div {
+        let title = self.month.title();
+        div()
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(6.))
+            .pl(px(8.))
+            .child(
+                div()
+                    .id("calendar-month")
+                    .role(Role::Heading)
+                    .aria_label(title.clone())
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(16.))
+                    .line_height(px(22.))
+                    .font_weight(FontWeight::BOLD)
+                    .child(title),
+            )
+            .when(self.month != CalendarMonth::current(), |row| {
+                row.child(self.control(Control::Today, "Today", w, cx))
+            })
+            .child(self.control(Control::Previous, "Previous month", w, cx))
+            .child(self.control(Control::Next, "Next month", w, cx))
+    }
+
+    fn calendar(&self, p: Palette) -> Div {
         let today = chrono::Local::now().date_naive();
         let cells = month_grid(self.month.year, self.month.month, today);
-
-        let mut grid = div().flex().flex_col().gap(px(4.));
-        grid = grid.child(div().flex().children(WEEKDAY_HEADERS.into_iter().map(|day| {
-            div()
-                .flex_1()
-                .h(px(22.))
-                .flex()
-                .items_center()
-                .justify_center()
-                .text_size(px(10.5))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(rgb(p.muted))
-                .child(day)
-        })));
-        for week in cells.chunks(7) {
-            grid = grid.child(div().flex().gap(px(2.)).children(week.iter().map(|cell| {
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(div().flex().children(WEEKDAY_HEADERS.into_iter().map(|day| {
                 div()
                     .flex_1()
-                    .h(px(28.))
-                    .rounded(px(6.))
+                    .h(px(22.))
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(12.))
-                    .when(cell.is_today, |d| {
-                        d.bg(rgb(p.accent))
-                            .text_color(rgb(p.on_accent))
-                            .font_weight(FontWeight::BOLD)
-                    })
-                    .when(!cell.is_today, |d| {
-                        d.text_color(rgb(if cell.in_month { p.text } else { p.muted }))
-                            .when(!cell.in_month, |d| d.opacity(0.45))
-                    })
-                    .child(cell.day.to_string())
-            })));
-        }
+                    .text_size(px(11.5))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child(day)
+            })))
+            .children(cells.chunks(7).map(|week| {
+                div().flex().children(week.iter().map(|cell| {
+                    div().flex_1().flex().justify_center().child(
+                        div()
+                            .size(px(28.))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .when(cell.is_today, |d| {
+                                d.rounded_full()
+                                    .bg(rgb(p.accent))
+                                    .text_color(rgb(p.on_accent))
+                                    .font_weight(FontWeight::BOLD)
+                            })
+                            .when(!cell.is_today && !cell.in_month, |d| d.text_color(rgb(p.muted)))
+                            .child(cell.day.to_string()),
+                    )
+                }))
+            }))
+    }
 
-        let panel = div()
-            .id("calendar-panel")
-            .w(px(312.))
-            .p(px(14.))
+    fn timer(&mut self, timer: QuickTimer, p: Palette, w: &Window, cx: &mut Context<Self>) -> Div {
+        let (state, action) = match timer.phase {
+            Phase::Ready => ("Quick Timer", "Start"),
+            Phase::Running(_) => ("Running", "Pause"),
+            Phase::Paused => ("Paused", "Resume"),
+            Phase::Finished => ("Timer complete", "Restart"),
+        };
+        let ready = timer.phase == Phase::Ready;
+        let time = timer.formatted();
+        let row = div()
+            .flex()
+            .items_center()
+            .gap(px(9.))
+            .child(
+                div()
+                    .id("timer-state")
+                    .role(Role::Timer)
+                    .aria_label(format!("{state}, {time}"))
+                    .flex_1()
+                    .flex()
+                    .flex_col()
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .text_color(rgb(if timer.phase == Phase::Finished {
+                                signal(p.ui)
+                            } else {
+                                p.muted
+                            }))
+                            .child(state),
+                    )
+                    .child(
+                        div()
+                            .font_family(crowbar_ui::FONT_MONO)
+                            .text_size(px(22.))
+                            .line_height(px(27.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(time),
+                    ),
+            )
+            .when(!ready, |row| row.child(self.control(Control::Reset, "Reset", w, cx)))
+            .child(self.control(Control::Toggle, action, w, cx));
+        let detail = div().flex().h(px(28.)).items_center().gap(px(6.));
+        let detail = if ready {
+            detail
+                .id("timer-duration")
+                .role(Role::RadioGroup)
+                .aria_label("Timer duration")
+                .children(TIMER_PRESETS_SECS.into_iter().map(|secs| {
+                    let name = format!("{} minute{}", secs / 60, if secs == 60 { "" } else { "s" });
+                    self.control(Control::Duration(secs), &name, w, cx)
+                }))
+                .into_any_element()
+        } else {
+            detail
+                .gap(px(12.))
+                .child(
+                    div()
+                        .flex_1()
+                        .h(px(5.))
+                        .rounded_full()
+                        .bg(rgba((p.text << 8) | 0x25))
+                        .child(
+                            div()
+                                .w(relative(timer.progress()))
+                                .h_full()
+                                .rounded_full()
+                                .bg(rgb(signal(p.ui))),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(12.))
+                        .text_color(rgb(p.muted))
+                        .child(format!("{} min", timer.preset_secs / 60)),
+                )
+                .into_any_element()
+        };
+        div()
+            .flex_none()
             .flex()
             .flex_col()
-            .gap(px(12.))
+            .p(px(12.))
+            .gap(px(10.))
+            .rounded(px(10.))
+            .bg(rgb(p.surface))
+            .child(row)
+            .child(detail)
+    }
+}
+
+impl Render for CalendarPopover {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let model = self.model.read(cx);
+        let p = model.palette();
+        let timer = model.timer;
+        let viewport = window.viewport_size();
+        let order = self.order(timer);
+        let focused = order.into_iter().find(|id| self.focused(*id, window));
+        if focused.is_none() && !self.focus.is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
+        if self.viewport != viewport {
+            self.viewport = viewport;
+            if let Some(id) = focused {
+                self.reveal(id);
+            }
+        }
+        let panel = div()
+            .id("calendar-panel")
+            .w((viewport.width - px(24.)).clamp(px(1.), px(336.)))
+            .max_h((viewport.height - px(BAR_HEIGHT + 16.)).max(px(40.)))
+            .p(px(12.))
+            .flex()
+            .flex_col()
+            .gap(px(10.))
             .rounded(px(12.))
             .bg(rgb(p.canvas))
             .border_1()
-            .border_color(rgb(p.line))
+            .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.22)))
             .text_color(rgb(p.text))
+            .text_size(px(13.))
+            .line_height(px(18.))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(
-                        div()
-                            .id("cal-prev")
-                            .w(px(26.))
-                            .h(px(26.))
-                            .rounded(px(6.))
-                            .bg(rgb(p.surface))
-                            .border_1()
-                            .border_color(rgb(p.line))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.85))
-                            .child("‹")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.month = this.month.prev();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("cal-today")
-                            .px(px(8.))
-                            .py(px(3.))
-                            .rounded(px(6.))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(p.surface)))
-                            .text_size(px(13.))
-                            .font_weight(FontWeight::BOLD)
-                            .child(self.month.title())
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.month = CalendarMonth::current();
-                                cx.notify();
-                            })),
-                    )
-                    .child(
-                        div()
-                            .id("cal-next")
-                            .w(px(26.))
-                            .h(px(26.))
-                            .rounded(px(6.))
-                            .bg(rgb(p.surface))
-                            .border_1()
-                            .border_color(rgb(p.line))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .cursor_pointer()
-                            .hover(|s| s.opacity(0.85))
-                            .child("›")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.month = this.month.next();
-                                cx.notify();
-                            })),
-                    ),
-            )
-            .child(grid)
-            .child(
-                div()
-                    .pt(px(10.))
-                    .border_t_1()
-                    .border_color(rgb(p.line))
-                    .flex()
-                    .flex_col()
-                    .gap(px(8.))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .child(div().text_size(px(12.)).font_weight(FontWeight::SEMIBOLD).child(
-                                if timer.phase == Phase::Finished {
-                                    "Timer complete"
-                                } else {
-                                    "Quick Timer"
-                                },
-                            ))
-                            .child(
-                                div()
-                                    .font_family("IBM Plex Mono")
-                                    .text_size(px(14.))
-                                    .font_weight(FontWeight::BOLD)
-                                    .text_color(rgb(if matches!(timer.phase, Phase::Running(_) | Phase::Finished) {
-                                        p.accent
-                                    } else {
-                                        p.text
-                                    }))
-                                    .child(timer.formatted()),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .gap(px(6.))
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(px(4.))
-                                    .children(TIMER_PRESETS_SECS.into_iter().map(|secs| {
-                                        let selected = timer.preset_secs == secs;
-                                        div()
-                                            .id(("timer-preset", secs as usize))
-                                            .h(px(24.))
-                                            .px(px(6.))
-                                            .rounded(px(5.))
-                                            .bg(rgb(if selected { p.accent } else { p.surface }))
-                                            .text_color(rgb(if selected { p.on_accent } else { p.muted }))
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .text_size(px(10.5))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(format!("{}m", secs / 60))
-                                            .on_click(cx.listener(move |this, _, _, cx| {
-                                                this.model.update(cx, |m, _| m.timer = QuickTimer::with_preset(secs));
-                                                cx.notify();
-                                            }))
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex()
-                                    .gap(px(4.))
-                                    .child(
-                                        div()
-                                            .id("timer-toggle")
-                                            .h(px(24.))
-                                            .px(px(8.))
-                                            .rounded(px(5.))
-                                            .bg(rgb(p.accent))
-                                            .text_color(rgb(p.on_accent))
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .text_size(px(11.))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .child(if matches!(timer.phase, Phase::Running(_)) {
-                                                "Pause"
-                                            } else {
-                                                "Start"
-                                            })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.model
-                                                    .update(cx, |m, cx| m.timer.toggle(cx.background_executor().now()));
-                                                cx.notify();
-                                            })),
-                                    )
-                                    .child(
-                                        div()
-                                            .id("timer-reset")
-                                            .h(px(24.))
-                                            .px(px(7.))
-                                            .rounded(px(5.))
-                                            .bg(rgb(p.surface))
-                                            .border_1()
-                                            .border_color(rgb(p.line))
-                                            .flex()
-                                            .items_center()
-                                            .cursor_pointer()
-                                            .text_size(px(11.))
-                                            .child("Reset")
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.model.update(cx, |m, _| m.timer.reset());
-                                                cx.notify();
-                                            })),
-                                    ),
-                            ),
-                    ),
-            );
+            .child(self.header(window, cx))
+            .child(self.calendar(p))
+            .child(self.timer(timer, p, window, cx));
 
         div()
             .id("calendar-backdrop")
@@ -271,16 +431,11 @@ impl Render for CalendarPopover {
             .flex()
             .items_start()
             .justify_center()
-            .font_family("Manrope")
+            .font_family(crowbar_ui::FONT_UI)
             .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
-            .on_action(cx.listener(|this, _: &PrevMonth, _, cx| {
-                this.month = this.month.prev();
-                cx.notify();
-            }))
-            .on_action(cx.listener(|this, _: &NextMonth, _, cx| {
-                this.month = this.month.next();
-                cx.notify();
-            }))
+            .on_action(cx.listener(|this, _: &PrevMonth, w, cx| this.step(false, w, cx)))
+            .on_action(cx.listener(|this, _: &NextMonth, w, cx| this.step(true, w, cx)))
+            .on_key_down(cx.listener(Self::key))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .child(panel)
     }
@@ -311,6 +466,9 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
                 model: model2,
                 focus,
                 month: CalendarMonth::current(),
+                controls: FocusPool::new(),
+                scroll: ScrollHandle::new(),
+                viewport: Size::default(),
             })
         },
     );
