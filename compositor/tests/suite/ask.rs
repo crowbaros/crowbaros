@@ -634,20 +634,21 @@ fn a_waiting_ask_takes_the_desktop_tone_when_it_opens() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut control = Control::connect(&compositor);
     let mut rh = RootHelperClient::connect(&socket);
-    for id in ["first", "second", "third"] {
+    for id in ["first", "second", "third", "fourth"] {
         rh.send(&person_ask(id, &install_act("tree")));
     }
     let deadline = Instant::now() + Duration::from_secs(2);
-    while wait_for_ask(&compositor).count.as_deref() != Some("2 more waiting") {
+    while wait_for_ask(&compositor).count.as_deref() != Some("3 more waiting") {
         assert!(Instant::now() < deadline, "asks did not queue");
         thread::sleep(Duration::from_millis(10));
     }
-    for (id, canvas, ground, well) in [
+    for (id, next_canvas, ground, well) in [
         ("first", "#fefefe", ASK_CARD_BG, ASK_ROWS_BG),
         ("second", "#111111", 0xfff7_f8fb, 0xffe9_edf4),
         ("third", "#ff0000", 0xff1c_1c1c, 0xff12_1212),
+        ("fourth", "#feeeee", ASK_CARD_BG, ASK_ROWS_BG),
     ] {
-        set_canvas(&mut control, canvas);
+        set_canvas(&mut control, next_canvas);
         let shown = wait_for_ask(&compositor);
         assert_eq!(shown.id, id);
         let card = shown.card_rect;

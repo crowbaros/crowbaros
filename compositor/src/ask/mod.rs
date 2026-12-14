@@ -297,6 +297,19 @@ mod tests {
                 assert_eq!(*first.get_or_insert(geometry), geometry);
                 let (_, image) = state.ask_rendered_image().unwrap();
                 assert!(image.pixels.contains(&ASK_AUTHORITY_MARK));
+                let layout = active.card.as_ref().unwrap();
+                if scale == 120 && !layout.head_scrolls {
+                    let x = ASK_SHADOW + layout.authority.x + layout.authority.width / 2;
+                    let y = ASK_SHADOW + layout.authority.y;
+                    let rim = image.pixel(x, y).unwrap();
+                    let header = image.pixel(x, y - 2).unwrap();
+                    assert!(
+                        crate::image::contrast(rim, header) >= 3.0,
+                        "{rim:#x} against {header:#x}"
+                    );
+                    assert_eq!(image.pixel(x, y + 2), Some(ASK_AUTHORITY_MARK));
+                    assert_eq!(image.pixel(x, ASK_SHADOW + look::MARK_BAND - 1), Some(rim));
+                }
                 assert!(
                     image.pixels.iter().filter(|&&pixel| pixel == card).count() > 1000,
                     "{canvas:#x} at {scale}"

@@ -950,8 +950,16 @@ fn draw_card(fonts: &mut TrustedFonts, layout: &CardLayout, p: &look::Palette, n
         image.fill(Rect::new(edge, head - edge, width - 2 * edge, edge), p.band_edge);
     }
     image.fill_rounded_in(card, radius, colour::AMBER, Rect::new(0, 0, width, mark));
+    if p.mark_edge != colour::AMBER {
+        image.fill_rounded_in(card, radius, p.mark_edge, Rect::new(0, mark - edge, width, edge));
+    }
     if !layout.head_scrolls {
-        draw_authority(&mut image, on_card(layout.authority), px(look::MARK_RADIUS));
+        let tile = on_card(layout.authority);
+        let radius = px(look::MARK_RADIUS);
+        draw_authority(&mut image, tile, radius);
+        if p.mark_edge != colour::AMBER {
+            image.stroke_rounded(tile, radius, edge, p.mark_edge);
+        }
     }
 
     let viewport = on_card(layout.viewport);
