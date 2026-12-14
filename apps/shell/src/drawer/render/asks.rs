@@ -738,7 +738,9 @@ impl AgentSurface {
         match &ask.kind {
             agent::PendingAskKind::Question(pq) => {
                 let room = window.viewport_size().height - self.input.read(cx).text_height(window);
-                let limit = (room - px(304.)).clamp(px(84.), px(280.));
+                let alert = controller.state.error().is_some() || !controller.state.connected();
+                let reserved = if alert { 362. } else { 304. };
+                let limit = (room - px(reserved)).clamp(px(72.), px(280.));
                 self.pending_question_panel(pq, ask.pending_count, limit, p, cx)
             }
             agent::PendingAskKind::Request {

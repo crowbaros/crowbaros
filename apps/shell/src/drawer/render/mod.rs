@@ -743,8 +743,15 @@ impl Render for AgentSurface {
                             )))
                             .child(
                                 div()
+                                    .id("agent-thread-error")
                                     .flex_1()
                                     .min_w_0()
+                                    .max_h(px(if controller.pending_question.is_some() {
+                                        36.
+                                    } else {
+                                        90.
+                                    }))
+                                    .overflow_y_scroll()
                                     .text_size(px(style::SMALL))
                                     .line_height(px(18.))
                                     .text_color(rgb(p.text))

@@ -1860,18 +1860,20 @@ impl AgentSurface {
                                 .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {
                                     box_div.child(strip)
                                 })
-                                .when_some(
-                                    self.staged_quotes_strip(
-                                        controller,
-                                        column - 2. * style::GUTTER - 2.,
-                                        p,
-                                        window,
-                                        cx,
-                                    ),
-                                    gpui::ParentElement::child,
-                                )
-                                .when_some(self.staged_attachments_strip(controller, p, cx), |box_div, strip| {
-                                    box_div.child(strip)
+                                .when(question.is_none(), |b| {
+                                    b.when_some(
+                                        self.staged_quotes_strip(
+                                            controller,
+                                            column - 2. * style::GUTTER - 2.,
+                                            p,
+                                            window,
+                                            cx,
+                                        ),
+                                        gpui::ParentElement::child,
+                                    )
+                                    .when_some(self.staged_attachments_strip(controller, p, cx), |box_div, strip| {
+                                        box_div.child(strip)
+                                    })
                                 })
                                 .child(if let Some(q) = question {
                                     self.answer_field(q, focused && self.reachable, p, cx)
