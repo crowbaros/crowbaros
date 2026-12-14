@@ -177,7 +177,7 @@ fn the_small_slider_accepts_a_click_and_cancels_a_drag_at_resize(cx: &mut TestAp
 fn body(win: &mut VisualTestContext) -> Bounds<Pixels> {
     win.update(|w, cx| {
         let panel = w.root::<super::QuickSettingsPopover>().unwrap().unwrap();
-        panel.read(cx).scroll.bounds()
+        panel.read(cx).scroll.handle.bounds()
     })
 }
 

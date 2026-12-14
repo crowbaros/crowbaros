@@ -74,9 +74,7 @@ pub(crate) struct QuickSettingsPopover {
     drag: Option<Drag>,
     devices: DeviceRead,
     error: Option<Change>,
-    scroll: ScrollHandle,
-    thumb: Option<scroll::Thumb>,
-    scroll_grab: Option<Pixels>,
+    scroll: scroll::ControlList,
     reveal: bool,
     viewport: Size<Pixels>,
 }
@@ -172,9 +170,7 @@ pub(crate) fn toggle(model: Entity<Model>, cx: &mut App) {
                 drag: None,
                 devices: DeviceRead::Checking,
                 error: None,
-                scroll: ScrollHandle::new(),
-                thumb: None,
-                scroll_grab: None,
+                scroll: scroll::ControlList::default(),
                 reveal: false,
                 viewport: Size::default(),
             })

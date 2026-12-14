@@ -5,7 +5,7 @@ use crate::theme::Palette;
 use gpui::{prelude::*, *};
 
 #[derive(Clone, Copy, PartialEq)]
-pub(super) struct Thumb {
+struct Thumb {
     visible: Pixels,
     hidden: Pixels,
     offset: Pixels,
@@ -39,14 +39,27 @@ impl Thumb {
     }
 }
 
-impl QuickSettingsPopover {
-    fn grab_thumb(&mut self, event: &MouseDownEvent, w: &mut Window, cx: &mut Context<Self>) {
-        let Some(thumb) = Thumb::read(&self.scroll) else { return };
-        let distance = event.position.y - self.scroll.bounds().top() - thumb.top();
-        self.drag = None;
-        w.focus(&self.focus, cx);
+#[derive(Default)]
+pub(super) struct ControlList {
+    pub(super) handle: ScrollHandle,
+    thumb: Option<Thumb>,
+    grip: Option<Pixels>,
+}
+
+impl ControlList {
+    pub(super) fn dragging(&self) -> bool {
+        self.grip.is_some()
+    }
+
+    pub(super) fn release(&mut self) -> bool {
+        self.grip.take().is_some()
+    }
+
+    fn press(&mut self, y: Pixels) {
+        let Some(thumb) = Thumb::read(&self.handle) else { return };
+        let distance = y - self.handle.bounds().top() - thumb.top();
         if (px(0.)..=thumb.height()).contains(&distance) {
-            self.scroll_grab = Some(distance);
+            self.grip = Some(distance);
         } else {
             let page = if distance < px(0.) {
                 -thumb.visible
@@ -54,29 +67,25 @@ impl QuickSettingsPopover {
                 thumb.visible
             };
             let offset = (thumb.offset + page).clamp(px(0.), thumb.hidden);
-            self.scroll.set_offset(point(px(0.), -offset));
+            self.handle.set_offset(point(px(0.), -offset));
         }
-        cx.stop_propagation();
-        cx.notify();
     }
 
-    pub(super) fn move_thumb(&mut self, event: &MouseMoveEvent, cx: &mut Context<Self>) {
-        if let Some(grab) = self.scroll_grab
-            && let Some(thumb) = Thumb::read(&self.scroll)
+    pub(super) fn drag(&mut self, event: &MouseMoveEvent) {
+        if let Some(grab) = self.grip
+            && let Some(thumb) = Thumb::read(&self.handle)
             && event.pressed_button == Some(MouseButton::Left)
         {
-            let top = event.position.y - self.scroll.bounds().top() - grab;
-            self.scroll
+            let top = event.position.y - self.handle.bounds().top() - grab;
+            self.handle
                 .set_offset(point(px(0.), -thumb.hidden * (top / thumb.travel()).clamp(0., 1.)));
         } else {
-            self.scroll_grab = None;
+            self.grip = None;
         }
-        cx.stop_propagation();
-        cx.notify();
     }
 
-    pub(super) fn scroll_area(&self, content: Stateful<Div>, p: Palette, cx: &Context<Self>) -> Div {
-        let scroll = self.scroll.clone();
+    pub(super) fn area(&self, content: Stateful<Div>, p: Palette, cx: &Context<QuickSettingsPopover>) -> Div {
+        let scroll = self.handle.clone();
         let last = self.thumb;
         let panel = cx.weak_entity();
         div()
@@ -91,9 +100,9 @@ impl QuickSettingsPopover {
                     let panel = panel.clone();
                     cx.defer(move |cx| {
                         let _ = panel.update(cx, |this, cx| {
-                            this.thumb = current;
+                            this.scroll.thumb = current;
                             if current.is_none() {
-                                this.scroll_grab = None;
+                                this.scroll.release();
                             }
                             cx.notify();
                         });
@@ -101,7 +110,7 @@ impl QuickSettingsPopover {
                 }
             })
             .when_some(self.thumb, |d, thumb| {
-                let active = self.scroll_grab.is_some();
+                let active = self.dragging();
                 d.pr(px(10.)).child(
                     div()
                         .id("quick-scroll")
@@ -119,7 +128,16 @@ impl QuickSettingsPopover {
                         .flex()
                         .justify_center()
                         .pt(thumb.top())
-                        .on_mouse_down(MouseButton::Left, cx.listener(Self::grab_thumb))
+                        .on_mouse_down(
+                            MouseButton::Left,
+                            cx.listener(|panel, event: &MouseDownEvent, w, cx| {
+                                panel.drag = None;
+                                w.focus(&panel.focus, cx);
+                                panel.scroll.press(event.position.y);
+                                cx.stop_propagation();
+                                cx.notify();
+                            }),
+                        )
                         .child(
                             div()
                                 .w(px(if active { 6. } else { 4. }))

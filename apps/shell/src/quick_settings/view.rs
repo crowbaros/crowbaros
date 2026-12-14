@@ -107,8 +107,10 @@ impl Drag {
 
 impl QuickSettingsPopover {
     fn move_drag(&mut self, event: &MouseMoveEvent, _: &mut Window, cx: &mut Context<Self>) {
-        if self.scroll_grab.is_some() {
-            self.move_thumb(event, cx);
+        if self.scroll.dragging() {
+            self.scroll.drag(event);
+            cx.stop_propagation();
+            cx.notify();
             return;
         }
         let Some(drag) = &mut self.drag else { return };
@@ -128,7 +130,7 @@ impl QuickSettingsPopover {
         if event.button != MouseButton::Left {
             return;
         }
-        if self.scroll_grab.take().is_some() {
+        if self.scroll.release() {
             cx.stop_propagation();
             cx.notify();
             return;
@@ -144,7 +146,7 @@ impl QuickSettingsPopover {
     }
 
     fn escape(&mut self, _: &Close, window: &mut Window, cx: &mut Context<Self>) {
-        if self.drag.take().is_some() || self.scroll_grab.take().is_some() {
+        if self.drag.take().is_some() || self.scroll.release() {
             cx.notify();
         } else if self.power {
             self.switch_page(false, window, cx);
@@ -227,7 +229,7 @@ impl QuickSettingsPopover {
                             value: percent,
                         };
                         drag.value = drag.value_at(event.position.x);
-                        this.scroll_grab = None;
+                        this.scroll.release();
                         this.drag = Some(drag);
                         window.focus(&focus, cx);
                         cx.stop_propagation();
@@ -484,7 +486,7 @@ impl QuickSettingsPopover {
                 Control::Lock | Control::Mute => continue,
                 Control::Power | Control::Back => {
                     if target == Some(id) {
-                        self.scroll.scroll_to_item(0);
+                        self.scroll.handle.scroll_to_item(0);
                     }
                     continue;
                 }
@@ -530,7 +532,7 @@ impl QuickSettingsPopover {
                 _ => self.action(id, w, cx).into_any_element(),
             };
             if target == Some(id) {
-                self.scroll.scroll_to_item(rows.len());
+                self.scroll.handle.scroll_to_item(rows.len());
             }
             let error = self.error.filter(|request| {
                 request.control().row() == id && !(layout.compact && matches!(id, Control::Level(_)))
@@ -610,7 +612,7 @@ impl Render for QuickSettingsPopover {
         }
         if self.viewport != viewport {
             self.viewport = viewport;
-            self.scroll_grab = None;
+            self.scroll.release();
             self.drag = None;
             self.reveal = true;
         }
@@ -621,11 +623,11 @@ impl Render for QuickSettingsPopover {
             .flex_col()
             .min_h_0()
             .overflow_y_scroll()
-            .track_scroll(&self.scroll)
+            .track_scroll(&self.scroll.handle)
             .on_scroll(cx.listener(|this, _: &ScrollEvent, w, cx| {
-                if this.scroll.max_offset().y > px(0.) {
+                if this.scroll.handle.max_offset().y > px(0.) {
                     this.drag = None;
-                    this.scroll_grab = None;
+                    this.scroll.release();
                     w.focus(&this.focus, cx);
                     cx.notify();
                 }
@@ -651,7 +653,7 @@ impl Render for QuickSettingsPopover {
             .line_height(px(layout.line))
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .child(div().flex_none().p(px(layout.inset)).child(header))
-            .child(self.scroll_area(content, p, cx));
+            .child(self.scroll.area(content, p, cx));
         div()
             .id("quick-settings-backdrop")
             .key_context("QuickSettings")
