@@ -92,7 +92,7 @@ impl Own {
     }
 
     fn named(name: &str) -> Option<Own> {
-        Own::ALL.into_iter().find(|own| own.name() == name)
+        Own::ALL.into_iter().find(|own| own.name().eq_ignore_ascii_case(name))
     }
 
     /// Whether the list offers the command at all, as the thread now is.
@@ -416,7 +416,7 @@ fn commands(query: &str, state: &AgentState) -> Menu {
     let mut items: Vec<(Item, String)> = Vec::new();
     for own in Own::ALL
         .into_iter()
-        .filter(|own| own.offered(state) || own.name() == query)
+        .filter(|own| own.offered(state) || own.name().eq_ignore_ascii_case(query))
     {
         let refusal = own.refusal(state);
         let take = match &refusal {

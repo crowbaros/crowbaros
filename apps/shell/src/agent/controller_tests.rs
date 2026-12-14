@@ -8323,7 +8323,17 @@ fn a_review_never_accepts_an_attachment_or_grants_access_while_its_history_opens
 
 #[test]
 fn typing_an_exact_locked_review_command_never_selects_a_different_command() {
-    for command in ["/mode", "/model", "/effort", "/project"] {
+    for command in [
+        "/mode",
+        "/model",
+        "/effort",
+        "/project",
+        "/MODE",
+        "/MoDe plan",
+        "/MODEL",
+        "/EfFoRt low",
+        "/ProJECT",
+    ] {
         let mut ctrl = connected_controller();
         ctrl.handle_intent(AgentIntent::DrawerOpened);
         act(&mut ctrl, ThreadAction::Open("child".into()));
