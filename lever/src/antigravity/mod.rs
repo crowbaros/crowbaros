@@ -36,6 +36,7 @@ fn builtin_instance() -> HarnessInstanceConfig {
         env: Default::default(),
         sensitive_env: Vec::new(),
         free_hosted_models: false,
+        prompt_suggestions: true,
         models: Default::default(),
         watch_paths: Vec::new(),
     }

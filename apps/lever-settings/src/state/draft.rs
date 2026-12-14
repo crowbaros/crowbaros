@@ -163,6 +163,27 @@ pub(crate) fn parse_shell_args(raw: &str) -> Vec<String> {
 }
 
 impl LeverSettingsState {
+    pub(crate) fn toggle_suggestions(&mut self, id: &str, backend: &dyn LeverBackend) -> bool {
+        if !self.require_connected() {
+            return false;
+        }
+        let Some(mut config) = self.instance(id).map(|inst| inst.config.clone()) else {
+            return false;
+        };
+        config.prompt_suggestions = !config.prompt_suggestions;
+        self.refusal_error = None;
+        match backend.update_instance(config) {
+            Ok(updated) => {
+                self.upsert_status(updated, false);
+                true
+            }
+            Err(err) => {
+                self.handle_backend_error(err);
+                false
+            }
+        }
+    }
+
     pub(crate) fn discard_draft(&mut self) {
         self.reset_draft_from_selected();
         self.refusal_error = None;

@@ -51,6 +51,37 @@ fn send(peer: &mut UnixStream, thread: Option<&str>, text: &str) -> (String, u64
 }
 
 #[test]
+fn codex_suggestions_default_on_and_never_hold_a_new_turn() {
+    let dir = TempDir::new();
+    std::fs::write(dir.0.join("suggestions"), "").unwrap();
+    let lever = start(&dir.0);
+    let mut peer = handshake(&lever.person);
+    let (id, n) = send(&mut peer, None, "slow");
+    assert_eq!(text_of(&turn_events(&mut peer, &id, n)), "answered");
+    let (_, n) = send(&mut peer, Some(&id), "next");
+    assert_eq!(text_of(&turn_events(&mut peer, &id, n)), "answered");
+    let hint = read_until(&mut peer, |v| v["event"] == "prompt-suggestion");
+    assert_eq!(hint["turn"], n);
+    assert_eq!(hint["text"], "Check the build");
+    assert_eq!(resume(&mut peer, &id)["suggestion"]["text"], "Check the build");
+    let mut instance = codex_instance("fixture", "Fixture", &dir.0);
+    instance["prompt_suggestions"] = json!(false);
+    assert_eq!(
+        call(&mut peer, json!({"op":"update-instance","instance":instance}))["reply"],
+        "instance"
+    );
+    assert!(resume(&mut peer, &id).get("suggestion").is_none());
+    let (_, n) = send(&mut peer, Some(&id), "off");
+    assert_eq!(text_of(&turn_events(&mut peer, &id, n)), "answered");
+    let (_, n) = send(&mut peer, Some(&id), "again");
+    assert_eq!(text_of(&turn_events(&mut peer, &id, n)), "answered");
+    assert_eq!(
+        std::fs::read_to_string(dir.0.join("samples")).unwrap(),
+        "slow\ncancelled\nnext\n"
+    );
+}
+
+#[test]
 fn native_turns_stream_once_and_approvals_expire() {
     let dir = TempDir::new();
     let lever = start(&dir.0);

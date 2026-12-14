@@ -558,6 +558,7 @@ fn harness_instance_requests_replies_and_events_roundtrip() {
         env: BTreeMap::from([("FOO".into(), "bar".into())]),
         sensitive_env: vec!["OPENAI_API_KEY".into()],
         free_hosted_models: false,
+        prompt_suggestions: true,
         models: InstanceModelsConfig {
             hidden: vec!["old/model".into()],
             starred: vec!["openai/gpt-5".into()],
@@ -660,6 +661,7 @@ fn instance_for_env(kind: HarnessKind, config_dir: Option<&str>, env: &[(&str, &
         env: env.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())).collect(),
         sensitive_env: vec!["OPENAI_API_KEY".into()],
         free_hosted_models: false,
+        prompt_suggestions: true,
         models: InstanceModelsConfig::default(),
         watch_paths: Vec::new(),
     }
@@ -1861,6 +1863,7 @@ fn thread_moved_event_and_resumed_moves_roundtrip_and_keep_old_json_compatible()
         panic!("expected thread-moved event");
     };
     let resumed_with_moves = ResumedWire {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),

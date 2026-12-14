@@ -59,6 +59,7 @@ const MENU_ITEM_COUNT: usize = 4;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) enum ComposerEvent {
+    AcceptSuggestion(String),
     PasteRequested,
 }
 
@@ -213,6 +214,7 @@ impl Laid {
 }
 
 pub(crate) struct Composer {
+    suggestion: Option<String>,
     pub(crate) palette: crate::theme::Palette,
     /// A list is open above the box, and takes Up, Down, Tab, and Escape.
     pub(crate) list_open: bool,
@@ -239,6 +241,7 @@ pub(crate) struct Composer {
 impl Composer {
     pub(crate) fn new(placeholder: impl Into<String>, max_len: usize, cx: &mut Context<Self>) -> Self {
         Self {
+            suggestion: None,
             palette: crate::theme::Palette::default(),
             list_open: false,
             rail_open: false,
@@ -299,6 +302,22 @@ impl Composer {
         }
         self.state.set_placeholder(placeholder);
         cx.notify();
+    }
+
+    pub(crate) fn set_suggestion(&mut self, text: Option<String>, cx: &mut Context<Self>) {
+        if self.suggestion != text {
+            self.suggestion = text;
+            cx.notify();
+        }
+    }
+
+    fn offered_suggestion(&self) -> Option<&str> {
+        self.suggestion.as_deref().filter(|_| {
+            self.state.is_empty()
+                && self.state.marked_range().is_none()
+                && !self.list_open
+                && self.context_menu.is_none()
+        })
     }
 
     fn move_to(&mut self, offset: usize, cx: &mut Context<Self>) {
@@ -444,6 +463,8 @@ impl Composer {
     fn take(&mut self, _: &Take, window: &mut Window, cx: &mut Context<Self>) {
         if self.list_open {
             cx.propagate();
+        } else if let Some(text) = self.offered_suggestion() {
+            cx.emit(ComposerEvent::AcceptSuggestion(text.into()));
         } else if !self.trap_tab {
             window.focus_next(cx);
         }
@@ -839,7 +860,11 @@ impl ComposerText {
         let style = window.text_style();
         let (display_text, text_color): (SharedString, Hsla) = if is_empty {
             (
-                input.state.placeholder().to_string().into(),
+                input
+                    .offered_suggestion()
+                    .unwrap_or_else(|| input.state.placeholder())
+                    .to_owned()
+                    .into(),
                 rgb(input.palette.muted).into(),
             )
         } else {
@@ -1133,11 +1158,42 @@ impl Render for Composer {
             .text_size(px(TEXT_SIZE))
             .child(
                 div()
-                    .w_full()
+                    .flex_1()
+                    .min_w_0()
                     .py(px(3.))
                     .overflow_hidden()
                     .child(ComposerElement { input: cx.entity() }),
             )
+            .when_some(self.offered_suggestion().map(str::to_owned), |row, text| {
+                row.child(
+                    div()
+                        .id("accept-suggestion")
+                        .debug_selector(|| "accept-suggestion".into())
+                        .role(Role::Button)
+                        .aria_label(format!("Insert suggested message: {text}"))
+                        .flex_none()
+                        .ml(px(6.))
+                        .mt(px(2.))
+                        .px(px(6.))
+                        .h(px(21.))
+                        .rounded(px(4.))
+                        .border_1()
+                        .border_color(rgb(self.palette.line))
+                        .text_color(rgb(self.palette.muted))
+                        .text_size(px(12.))
+                        .line_height(px(19.))
+                        .cursor_pointer()
+                        .hover(|d| d.text_color(rgb(self.palette.text)).bg(rgb(self.palette.surface)))
+                        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                        .on_click(cx.listener(move |this, _, w, cx| {
+                            if this.offered_suggestion() == Some(text.as_str()) {
+                                w.focus(&this.focus_handle, cx);
+                                cx.emit(ComposerEvent::AcceptSuggestion(text.clone()));
+                            }
+                        }))
+                        .child("↹ Tab"),
+                )
+            })
     }
 }
 

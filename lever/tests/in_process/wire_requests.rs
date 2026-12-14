@@ -107,6 +107,7 @@ fn an_instance() -> HarnessInstanceConfig {
         env: BTreeMap::new(),
         sensitive_env: Vec::new(),
         free_hosted_models: false,
+        prompt_suggestions: true,
         models: InstanceModelsConfig::default(),
         watch_paths: Vec::new(),
     }

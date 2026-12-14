@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 use crate::state::LeverSettingsState;
 use crate::view::icons::Icon;
-use crate::view::widgets::{WidgetCtx, attach_activation, ghost_action, ghost_icon_action, subtle_button, switch};
+use crate::view::widgets::{
+    WidgetCtx, attach_activation, ghost_action, ghost_icon_action, settings_row, subtle_button, switch,
+};
 use crate::view::{Editor, LeverSettingsView};
 use crowbar_protocol::lever::HarnessInstanceStatus;
 use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
@@ -49,7 +51,30 @@ pub(super) fn render_models_section(
         )
     };
 
-    let mut section = div().w_full().pt(px(4.)).flex().flex_col().child(
+    let mut section = div().w_full().pt(px(4.)).flex().flex_col();
+    let suggestion_id = id.clone();
+    let key = format!("harness-suggestions-{id}");
+    let focus = view.focus_for(&key, cx);
+    section = section.child(
+        settings_row(
+            "Suggest next message",
+            Some("Show a prediction after a reply when supported. May use extra tokens."),
+            switch(
+                key,
+                "Suggest next message",
+                inst.config.prompt_suggestions,
+                connected && state.snapshot().settings_error.is_none(),
+                WidgetCtx::new(&focus, focus.is_focused(window), palette),
+                view.action_cb(cx, move |this, _, cx| {
+                    this.state.toggle_suggestions(&suggestion_id, this.backend.as_ref());
+                    cx.notify();
+                }),
+            ),
+            palette,
+        )
+        .pb(px(12.)),
+    );
+    section = section.child(
         div()
             .px(px(16.))
             .pb(px(6.0))

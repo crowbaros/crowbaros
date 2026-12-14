@@ -414,6 +414,7 @@ pub(super) fn resumed_thread(
         .cloned()
         .collect();
     ResumedWire {
+        suggestion: None,
         parent: r.parent.clone().map(Box::new),
         earlier_tasks,
         thread: r.id.clone(),

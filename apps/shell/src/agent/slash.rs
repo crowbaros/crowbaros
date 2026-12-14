@@ -1581,6 +1581,7 @@ mod tests {
                 env: Default::default(),
                 sensitive_env: Vec::new(),
                 free_hosted_models: id == "opencode",
+                prompt_suggestions: true,
                 models: InstanceModelsConfig::default(),
                 watch_paths: Vec::new(),
             },

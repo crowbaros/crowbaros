@@ -73,6 +73,7 @@ pub(crate) fn builtin_instance() -> HarnessInstanceConfig {
         env: BTreeMap::new(),
         sensitive_env: Vec::new(),
         free_hosted_models: false,
+        prompt_suggestions: true,
         models: InstanceModelsConfig::default(),
         watch_paths: Vec::new(),
     }
@@ -277,6 +278,7 @@ pub(crate) struct ClaudeHarness {
     action_permissions: Vec<ActionPermission>,
 
     active_turn: Option<(u64, String)>,
+    suggestion_source: Option<(u64, String)>,
     deferred_turn_finish: Option<(u64, String, TurnOutcome)>,
     stop_requested: bool,
     main_stream_saw_text: bool,
@@ -370,6 +372,7 @@ impl ClaudeHarness {
                 .as_ref()
                 .map_or_default(|m| m.action_permissions.clone()),
             active_turn: None,
+            suggestion_source: None,
             deferred_turn_finish: None,
             stop_requested: false,
             main_stream_saw_text: false,
@@ -754,6 +757,7 @@ impl Harness for ClaudeHarness {
     ) {
         self.stop_requested = false;
         self.main_stream_saw_text = false;
+        self.suggestion_source = None;
         self.active_turn = Some((turn, thread_id.to_string()));
         let msg_uuid = new_uuid_v4();
         self.caller.begin(&msg_uuid);

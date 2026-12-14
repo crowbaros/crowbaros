@@ -1006,3 +1006,40 @@ fn review_sessions_cannot_list_or_change_ordinary_sessions_and_stop_at_a_violati
     assert!(harness.transport.inbox.is_empty());
     Box::new(harness).kill_tree(&[]);
 }
+
+#[test]
+fn acp_suggestions_replace_the_list_and_only_offer_plain_text_from_a_live_prompt() {
+    let config = HarnessConfig {
+        id: "cat-test".into(),
+        name: "test".into(),
+        program: "/bin/cat".into(),
+        args: vec![],
+        env: vec![],
+        watch_paths: vec![],
+        kind: HarnessKind::Acp,
+    };
+    let options = HarnessLaunchOptions {
+        thread_id: Some("t".into()),
+        prompt_suggestions: true,
+        ..Default::default()
+    };
+    let mut h = AcpHarness::spawn_with_dialect(&config, options, Box::new(GenericAcpDialect)).unwrap();
+    assert!(h.bind_session("t", "main"));
+    let mut events = vec![];
+    let hint = |session, suggestions: Value| json!({"jsonrpc":"2.0","method":"session/update","params":{"sessionId":session,"update":{"sessionUpdate":"prompt_suggestions_update","suggestions":suggestions}}});
+    let choices = json!([{"prompt":[{"type":"resource_link","uri":"file:///tmp/test","name":"test"}]},
+      {"prompt":[{"type":"text","text":"Run "},{"type":"text","text":"tests"}]}]);
+    h.handle_message(hint("main", choices.clone()), &mut events);
+    h.send_prompt("t", 5, "main", None, Default::default(), "Start");
+    h.handle_message(hint("other", choices.clone()), &mut events);
+    h.loading_sessions.insert("main".into());
+    h.handle_message(hint("main", choices.clone()), &mut events);
+    h.loading_sessions.clear();
+    assert!(events.is_empty());
+    h.handle_message(hint("main", choices), &mut events);
+    h.handle_message(hint("main", json!([])), &mut events);
+    assert!(
+        matches!(events.as_slice(),[HarnessEvent::PromptSuggestion{turn:5,text:Some(text),..},HarnessEvent::PromptSuggestion{turn:5,text:None,..}] if text=="Run tests")
+    );
+    Box::new(h).kill_tree(&[]);
+}

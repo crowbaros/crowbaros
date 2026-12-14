@@ -650,6 +650,8 @@ impl Service {
                     if !new_inst.enabled || !settings::launch_settings_equal(old, new_inst) {
                         stale_ids.push(old.id.clone());
                         self.catalog.clear_instance_catalog(&old.id);
+                    } else if old.prompt_suggestions != new_inst.prompt_suggestions {
+                        stale_ids.push(old.id.clone());
                     }
                 }
             }

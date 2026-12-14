@@ -21,6 +21,13 @@ use crowbar_protocol::lever::{
 impl Service {
     pub(super) fn apply_harness_event(&mut self, key: &HarnessKey, event: HarnessEvent, log: &mut Log) -> Effects {
         match event {
+            HarnessEvent::PromptSuggestion { session_id, turn, text } => Effects {
+                broadcasts: self
+                    .update_suggestion(key, &session_id, turn, text)
+                    .into_iter()
+                    .collect(),
+                replies: Vec::new(),
+            },
             HarnessEvent::TurnBound {
                 thread_id,
                 turn,
@@ -1503,6 +1510,7 @@ impl Service {
                     thread_id: thread_id.to_string(),
                     message: turn_ended(TurnEnd::Done, thread_id, turn),
                 });
+                broadcasts.extend(self.suggest_after_turn(&HarnessKey::Thread(thread_id.into()), turn));
                 if turn == 1 {
                     broadcasts.extend(self.ask_for_first_title(
                         thread_id,

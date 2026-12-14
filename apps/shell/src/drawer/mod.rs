@@ -320,6 +320,7 @@ impl AgentSurface {
             let mut composer = Composer::new(initial_placeholder, 16384, cx);
             composer.palette = palette;
             composer.is_thread_input = true;
+            composer.set_suggestion(model.read(cx).agent.suggestion().map(str::to_owned), cx);
             composer
         });
         let quotes = selection::QuoteSelection::new(palette, cx);
@@ -416,6 +417,14 @@ impl AgentSurface {
         let input_events_sub = cx.subscribe(
             &input,
             |this, _, event: &crate::composer::ComposerEvent, cx| match event {
+                crate::composer::ComposerEvent::AcceptSuggestion(text) => {
+                    if this.input.read(cx).text().is_empty() {
+                        let effects = this.model.update(cx, |m, _| {
+                            m.agent.handle_intent(AgentIntent::AcceptSuggestion(text.clone()))
+                        });
+                        this.apply_effects(effects, None, cx);
+                    }
+                }
                 crate::composer::ComposerEvent::PasteRequested => this.handle_composer_paste(cx),
             },
         );
@@ -649,6 +658,11 @@ impl AgentSurface {
     }
 
     fn apply_view_effect(&mut self, effect: ViewEffect, window: Option<&mut Window>, cx: &mut Context<Self>) {
+        if matches!(effect, ViewEffect::NotifyDrawer | ViewEffect::SyncComposerMenu { .. }) {
+            self.input.update(cx, |input, cx| {
+                input.set_suggestion(self.model.read(cx).agent.suggestion().map(str::to_owned), cx);
+            });
+        }
         match effect {
             ViewEffect::SetComposerText(text) => {
                 if self.input.read(cx).text() != text {

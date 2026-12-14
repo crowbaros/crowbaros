@@ -223,6 +223,7 @@ impl AgentState {
                 self.sign_in_launched = false;
                 self.efforts.clear();
                 self.catalog_epoch = self.catalog_epoch.wrapping_add(1);
+                self.thread_instance.suggestion = None;
                 self.connected = false;
                 self.sending = false;
                 self.active_turn = None;
@@ -242,6 +243,19 @@ impl AgentState {
                 self.missing_model = None;
                 self.thread_mark = Mark::Idle;
                 changed
+            }
+            AgentEvent::PromptSuggestion { thread, turn, text } => {
+                if self.thread() != Some(&thread)
+                    || self
+                        .turns
+                        .last()
+                        .is_none_or(|t| t.turn != turn || !matches!(t.state, TurnState::Done))
+                {
+                    return false;
+                }
+                self.thread_instance.suggestion =
+                    text.map(|text| crowbar_protocol::lever::PromptSuggestion { turn, text });
+                true
             }
             AgentEvent::Status(status) => self.apply_status(status),
             AgentEvent::Recovered(ref resumed) if self.thread.as_deref() != Some(resumed.thread.as_str()) => false,
@@ -316,6 +330,7 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
+                self.thread_instance.suggestion = None;
                 let from_harness = origin == Some(TurnOrigin::Harness);
                 let from_wait = origin == Some(TurnOrigin::Wait);
                 let from_task = origin == Some(TurnOrigin::TaskResult);
@@ -744,6 +759,7 @@ impl AgentState {
                 if self.thread.as_deref() != Some(thread.as_str()) {
                     return false;
                 }
+                self.thread_instance.suggestion = None;
                 self.apply_thread_moved(moved)
             }
             AgentEvent::ProjectMade { thread, cwd, .. } => {
@@ -1123,6 +1139,9 @@ impl AgentState {
                 let mut catalog_invalidated = false;
                 let mut active_offer_invalidated = false;
                 for next in &snapshot.instances {
+                    if prev_active.as_deref() == Some(&next.config.id) && !next.config.prompt_suggestions {
+                        self.thread_instance.suggestion = None;
+                    }
                     let prev = self.instances.iter().find(|p| p.config.id == next.config.id);
                     let offer_changed = match prev {
                         Some(old) => {

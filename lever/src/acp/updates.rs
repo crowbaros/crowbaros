@@ -933,6 +933,36 @@ impl AcpHarness {
         let Some(raw_update) = params.get("update") else {
             return;
         };
+        if raw_update["sessionUpdate"] == "prompt_suggestions_update" {
+            if let Some((turn, source)) = &self.session_modes.suggestion_source
+                && session_id == source
+                && !self.loading_sessions.contains(session_id)
+                && !self.history_loads.contains_key(session_id)
+                && self.session_to_thread.contains_key(session_id)
+                && self.dialect.extract_child_meta(raw_update).is_none()
+                && self.dialect.extract_child_meta(params).is_none()
+                && let Ok(SessionUpdate::PromptSuggestionsUpdate(update)) =
+                    session_update(raw_update, self.dialect.as_ref())
+            {
+                let text = update.suggestions.into_iter().find_map(|suggestion| {
+                    let text = suggestion
+                        .prompt
+                        .into_iter()
+                        .map(|block| match block {
+                            agent_client_protocol_schema::v1::ContentBlock::Text(t) => Some(t.text),
+                            _ => None,
+                        })
+                        .collect::<Option<String>>()?;
+                    (!text.trim().is_empty()).then_some(text)
+                });
+                events.push(HarnessEvent::PromptSuggestion {
+                    session_id: session_id.into(),
+                    turn: *turn,
+                    text,
+                });
+            }
+            return;
+        }
         // Route replayed updates into HistoryBuilder during external session import instead of dropping or emitting live.
         if self.history_loads.contains_key(session_id) {
             if let Ok(SessionUpdate::AvailableCommandsUpdate(update)) =

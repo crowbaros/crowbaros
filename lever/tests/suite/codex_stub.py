@@ -404,6 +404,26 @@ for line in sys.stdin:
         else:
             done("answered")
         continue
+    elif method == "thread/sample":
+        assert not review and owner
+        assert params["expectedTurnId"] == str(turn) and params["threadId"] == sid
+        assert params["effort"] == "low"
+        if (home / "suggestions").exists():
+            with (home / "samples").open("a") as samples:
+                samples.write(text + "\n")
+            if text == "slow":
+                slow_sample = i
+                continue
+            result = {"sourceTurnId": str(turn), "text": "Check the build"}
+        else:
+            send(id=i, error={"code": -32601, "message": "Unsupported"})
+            continue
+    elif method == "thread/sample/cancel":
+        if (home / "suggestions").exists():
+            assert params["requestId"] == slow_sample
+            with (home / "samples").open("a") as samples:
+                samples.write("cancelled\n")
+            send(id=slow_sample, result={"sourceTurnId": str(turn), "text": "Stale suggestion"})
     elif method == "turn/interrupt":
         assert params["turnId"] == str(turn)
         done("", "interrupted")

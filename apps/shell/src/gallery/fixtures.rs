@@ -245,6 +245,7 @@ pub(super) fn answers() -> Vec<RequestAnswer> {
 pub(super) fn resumed(thread: &str, title: &str, cwd: &str, turns: Vec<Turn>) -> ResumedThread {
     let working = turns.last().is_some_and(|t| matches!(t.state, TurnState::Working));
     ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: thread.into(),
@@ -746,6 +747,7 @@ pub(super) fn instances() -> AgentEvent {
             env: Default::default(),
             sensitive_env: Vec::new(),
             free_hosted_models: false,
+            prompt_suggestions: true,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         },
@@ -1009,6 +1011,7 @@ pub(super) fn moved_thread() -> ResumedThread {
         ),
     ];
     ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-moved".into(),

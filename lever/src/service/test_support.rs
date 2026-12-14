@@ -213,6 +213,7 @@ impl Service {
                 env: cfg.env.into_iter().collect(),
                 sensitive_env: Vec::new(),
                 free_hosted_models: legacy_free && factory::describe(kind).supports_free_hosted_models,
+                prompt_suggestions: true,
                 models: InstanceModelsConfig::default(),
                 watch_paths: cfg
                     .watch_paths

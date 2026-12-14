@@ -1932,3 +1932,17 @@ fn model_refresh_only_marks_the_requested_instance_busy(cx: &mut TestAppContext)
             .is_none()
     );
 }
+
+#[gpui::test]
+fn suggestions_start_on_and_can_be_switched_off(cx: &mut TestAppContext) {
+    let (_, window) = open("harnesses", cx);
+    click(window, Role::Tab, "Models");
+    let label = "Suggest next message";
+    for expected in [gpui::Toggled::True, gpui::Toggled::False] {
+        assert_eq!(
+            assert_window_tree(window).find(Role::Switch, label).unwrap().toggled,
+            Some(expected)
+        );
+        click(window, Role::Switch, label);
+    }
+}

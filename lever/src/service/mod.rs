@@ -36,6 +36,7 @@ mod slots;
 mod socket;
 mod stop;
 mod subagents;
+mod suggestions;
 mod terminal;
 #[cfg(any(test, feature = "test-support"))]
 mod test_support;

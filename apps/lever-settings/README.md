@@ -67,6 +67,10 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   checks the selected instance. When a harness chooses its own Model,
   **Harness default** lets you clear a saved Model for new threads or titles.
   The harness can still take work.
+- **Suggest next message** on the **Models** tab starts on for each
+  harness. When supported, the harness predicts a follow-up for the empty
+  message box. This can use extra tokens even if you ignore the prediction.
+  The switch saves immediately and lets a running turn finish.
 - **Environment** lists plain values and the state of each sensitive
   variable. Turn on **Store in keyring** before entering a secret. The masked
   field exposes a password input to AccessKit. Lever stores the value in

@@ -575,6 +575,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
         AgentCommand::Select { thread } if thread.as_deref() == Some("t-1")
     )));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
@@ -598,6 +599,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     assert_eq!(ctrl.draft_for("t-1"), Some("draft one"));
 
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-2".into(),
@@ -680,6 +682,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
     let effects = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     assert!(effects.contains(&AgentEffect::SetComposerText("draft one".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
@@ -819,6 +822,7 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("saved new draft".into()));
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
@@ -854,6 +858,7 @@ fn run_coalesces_composer_text_reconciles_blocked_actions_and_preserves_menu_cli
 
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
@@ -1033,6 +1038,7 @@ fn controller_scopes_catalog_fetches_to_active_thread_instance() {
     let _ = ctrl.handle_event(AgentEvent::Connected {
         status: st,
         resumed: Some(Box::new(crate::agent::types::ResumedThread {
+            suggestion: None,
             parent: None,
             earlier_tasks: Vec::new(),
             thread: "t-b".into(),
@@ -1360,6 +1366,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-clip".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-clip".into(),
@@ -1961,6 +1968,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-cap".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-cap".into(),
@@ -2115,6 +2123,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-calc".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-calc".into(),
@@ -2408,6 +2417,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
 
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-busy".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-busy".into(),
@@ -3342,6 +3352,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
@@ -3570,6 +3581,7 @@ fn a_send_stopped_before_lever_frees_the_composer_and_revokes_only_its_own_grant
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
@@ -3809,6 +3821,7 @@ fn the_threads_root_allowance_control_acts_on_the_thread_in_front() {
 
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
@@ -3964,6 +3977,7 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
                     env: Default::default(),
                     sensitive_env: Vec::new(),
                     free_hosted_models: true,
+                    prompt_suggestions: true,
                     models: InstanceModelsConfig::default(),
                     watch_paths: Vec::new(),
                 },
@@ -3989,6 +4003,7 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
                     env: Default::default(),
                     sensitive_env: Vec::new(),
                     free_hosted_models: false,
+                    prompt_suggestions: true,
                     models: InstanceModelsConfig::default(),
                     watch_paths: Vec::new(),
                 },
@@ -4014,6 +4029,7 @@ fn multi_instance_picker_fetches_each_enabled_instance_and_sends_chosen_instance
                     env: Default::default(),
                     sensitive_env: Vec::new(),
                     free_hosted_models: false,
+                    prompt_suggestions: true,
                     models: InstanceModelsConfig::default(),
                     watch_paths: Vec::new(),
                 },
@@ -4100,6 +4116,7 @@ fn pending_instance_does_not_leak_to_later_threads_after_send_or_new_thread() {
             env: Default::default(),
             sensitive_env: Vec::new(),
             free_hosted_models: true,
+            prompt_suggestions: true,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         },
@@ -4173,6 +4190,7 @@ fn instances_update_invalidates_cached_offers_when_models_config_changes() {
             env: Default::default(),
             sensitive_env: Vec::new(),
             free_hosted_models: true,
+            prompt_suggestions: true,
             models: InstanceModelsConfig {
                 hidden,
                 ..Default::default()
@@ -4497,6 +4515,7 @@ fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready
                     env: Default::default(),
                     sensitive_env: Vec::new(),
                     free_hosted_models: false,
+                    prompt_suggestions: true,
                     models: InstanceModelsConfig::default(),
                     watch_paths: Vec::new(),
                 },
@@ -4522,6 +4541,7 @@ fn empty_offer_on_unready_instance_does_not_block_when_another_instance_is_ready
                     env: Default::default(),
                     sensitive_env: Vec::new(),
                     free_hosted_models: false,
+                    prompt_suggestions: true,
                     models: InstanceModelsConfig::default(),
                     watch_paths: Vec::new(),
                 },
@@ -4603,6 +4623,7 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
                 env: Default::default(),
                 sensitive_env: Vec::new(),
                 free_hosted_models: false,
+                prompt_suggestions: true,
                 models: InstanceModelsConfig::default(),
                 watch_paths: Vec::new(),
             },
@@ -4645,6 +4666,7 @@ fn live_instances_broadcast_dismisses_first_run_card_and_focuses_composer() {
                 env: Default::default(),
                 sensitive_env: Vec::new(),
                 free_hosted_models: false,
+                prompt_suggestions: true,
                 models: InstanceModelsConfig::default(),
                 watch_paths: Vec::new(),
             },
@@ -4687,6 +4709,7 @@ fn disabling_pending_instance_and_pinning_another_harness_do_not_leak_model_or_e
             env: Default::default(),
             sensitive_env: Vec::new(),
             free_hosted_models: true,
+            prompt_suggestions: true,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         },
@@ -4773,6 +4796,7 @@ fn switching_instances_with_same_model_id_refetches_efforts() {
             env: Default::default(),
             sensitive_env: Vec::new(),
             free_hosted_models: true,
+            prompt_suggestions: true,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         },
@@ -4848,6 +4872,7 @@ fn disabling_pinned_harness_clears_its_pinned_model_and_launch_edits_evict_offer
             env: Default::default(),
             sensitive_env: Vec::new(),
             free_hosted_models: false,
+            prompt_suggestions: true,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         },
@@ -4942,6 +4967,7 @@ fn answering_structured_question_emits_answer_question_command() {
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-q".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-q".into(),
@@ -5048,6 +5074,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-qa".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-qa".into(),
@@ -5255,6 +5282,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
     let mut ctrl = connected_controller();
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-asks".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-asks".into(),
@@ -5485,6 +5513,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
     let open_thread = |ctrl: &mut AgentController, tid: &str| {
         let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open(tid.into())));
         let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+            suggestion: None,
             parent: None,
             earlier_tasks: Vec::new(),
             thread: tid.into(),
@@ -5676,6 +5705,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
         sending: None,
     };
     let resumed_thread = ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-prog".into(),
@@ -5804,6 +5834,7 @@ fn controller_with_two_threads() -> AgentController {
     });
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-1".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
@@ -5965,6 +5996,7 @@ fn controller_with_a_draft_behind() -> AgentController {
     let _ = ctrl.handle_intent(AgentIntent::DraftChanged("keep me".into()));
     let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-2".into(),
@@ -6144,6 +6176,7 @@ fn the_thread_the_drawer_shows_is_seen_once_and_one_marked_unread_stays_so_while
     let effects = act(&mut ctrl, ThreadAction::Open("t-2".into()));
     assert!(!seen(&effects, "t-2"), "{effects:?}");
     let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-2".into(),
@@ -6199,6 +6232,7 @@ fn lever_is_told_again_that_a_thread_was_looked_at_after_a_lost_connection() {
     effects.extend(ctrl.handle_event(unread_first()));
     assert!(!seen(&effects), "{effects:?}");
     let effects = ctrl.handle_event(AgentEvent::Recovered(super::types::ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
@@ -6305,6 +6339,7 @@ fn a_thread_that_could_not_be_opened_is_not_looked_at() {
     let _ = ctrl.handle_event(list.clone());
     let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
     let effects = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-2".into(),
@@ -6387,6 +6422,7 @@ fn staged_quotes_compose_markdown_send_without_composer_text_and_survive_thread_
 
     let resume = |id: &str, title: &str| {
         AgentEvent::Resumed(super::types::ResumedThread {
+            suggestion: None,
             parent: None,
             earlier_tasks: Vec::new(),
             thread: id.into(),
@@ -6465,6 +6501,7 @@ fn unsent_new_threads_appear_as_draft_when_typed_vanish_when_empty_and_support_m
     assert!(ctrl.render_snapshot().unsent_threads.is_empty());
     let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
@@ -6705,6 +6742,7 @@ fn new_and_open_draft_are_ignored_while_a_send_is_in_flight() {
 
     let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
@@ -6864,6 +6902,7 @@ fn global_quote_to_new_thread_creates_sticky_draft_composes_attribution_and_send
 
     let _ = act(&mut ctrl, ThreadAction::Open("t-2".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-2".into(),
@@ -7136,6 +7175,7 @@ fn composer_attachments_persist_per_thread_and_unsent_draft_reconcile_on_send_an
 
     let _ = act(&mut ctrl, ThreadAction::Open("t-1".into()));
     let _ = ctrl.handle_event(AgentEvent::Resumed(super::types::ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-1".into(),
@@ -7476,6 +7516,7 @@ fn unusable_instance_skips_fetch_syncs_placeholder_blocks_send_and_allows_model_
                 env: Default::default(),
                 sensitive_env: Vec::new(),
                 free_hosted_models: id == "opencode",
+                prompt_suggestions: true,
                 models: InstanceModelsConfig::default(),
                 watch_paths: Vec::new(),
             },
@@ -7493,6 +7534,7 @@ fn unusable_instance_skips_fetch_syncs_placeholder_blocks_send_and_allows_model_
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-off".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-off".into(),
@@ -7608,6 +7650,7 @@ fn new_thread_sent_sets_session_instance_so_cancel_move_works() {
             env: Default::default(),
             sensitive_env: Vec::new(),
             free_hosted_models: id == "opencode",
+            prompt_suggestions: true,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         },
@@ -7698,6 +7741,7 @@ fn ambiguous_slash_model_refuses_on_enter_until_user_navigates_menu() {
             env: Default::default(),
             sensitive_env: Vec::new(),
             free_hosted_models: id == "opencode",
+            prompt_suggestions: true,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         },
@@ -7857,6 +7901,7 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
             env: Default::default(),
             sensitive_env: Vec::new(),
             free_hosted_models: id == "opencode",
+            prompt_suggestions: true,
             models: InstanceModelsConfig::default(),
             watch_paths: Vec::new(),
         },
@@ -7887,6 +7932,7 @@ fn target_instance_change_clears_cached_commands_and_stale_move_event_keeps_sess
     }));
     let _ = ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("t-cmd".into())));
     let _ = ctrl.handle_event(AgentEvent::Resumed(ResumedThread {
+        suggestion: None,
         parent: None,
         earlier_tasks: Vec::new(),
         thread: "t-cmd".into(),
@@ -8106,6 +8152,7 @@ fn a_removed_quote_is_no_longer_offered_back_once_another_thread_has_been_in_fro
     let mut ctrl = controller_with_two_threads();
     let resumed = |thread: &str| {
         AgentEvent::Resumed(ResumedThread {
+            suggestion: None,
             parent: None,
             earlier_tasks: Vec::new(),
             thread: thread.into(),
@@ -9284,4 +9331,32 @@ fn review_evidence_an_orphaned_draft_can_be_cleared_but_never_sent_as_a_plain_me
     act(&mut ctrl, ThreadAction::ClearRecheck("child".into()));
     assert!(!ctrl.render_snapshot().recheck);
     assert!(ctrl.current_draft().is_empty());
+}
+
+#[test]
+fn prompt_suggestions_never_send_or_overwrite_a_draft_and_dismissal_survives_resume() {
+    use super::wire::parse_agent_event;
+    use serde_json::json;
+    let mut ctrl = controller_with_two_threads();
+    let resume = || {
+        parse_agent_event(&json!({"reply":"resumed","thread":"t-1","suggestion":{"turn":1,"text":"Add tests"},"turns":[{"turn":1,"message":"Build it","state":"done"}]})).unwrap()
+    };
+    ctrl.handle_event(resume());
+    assert_eq!(ctrl.suggestion(), Some("Add tests"));
+    let effects = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(!has_command(&effects, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Mine".into()));
+    assert_eq!(ctrl.suggestion(), None);
+    ctrl.handle_intent(AgentIntent::AcceptSuggestion("Add tests".into()));
+    assert_eq!(ctrl.current_draft(), "Mine");
+    ctrl.handle_intent(AgentIntent::DraftChanged(String::new()));
+    ctrl.handle_event(AgentEvent::PromptSuggestion {
+        thread: "t-1".into(),
+        turn: 2,
+        text: Some("Wrong turn".into()),
+    });
+    assert_eq!(ctrl.suggestion(), Some("Add tests"));
+    ctrl.handle_intent(AgentIntent::Dismiss);
+    ctrl.handle_event(resume());
+    assert_eq!(ctrl.suggestion(), None);
 }

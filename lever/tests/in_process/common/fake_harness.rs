@@ -426,6 +426,7 @@ impl FakeHarness {
     fn event_belongs_to_self(&self, ev: &HarnessEvent) -> bool {
         match ev {
             HarnessEvent::Initialized | HarnessEvent::InitializeFailed { .. } => !self.initialized,
+            HarnessEvent::PromptSuggestion { session_id, .. } => self.session_to_thread.contains_key(session_id),
             HarnessEvent::ModelsProbed { .. } | HarnessEvent::EffortsProbed { .. } => self.owner.is_none(),
             HarnessEvent::Commands { thread_id: None, .. } => self.owner.is_none(),
             HarnessEvent::Commands {

@@ -355,6 +355,8 @@ pub struct HarnessInstanceConfig {
     /// Whether OpenCode's free hosted Models are enabled for this instance.
     #[serde(default, skip_serializing_if = "is_false")]
     pub free_hosted_models: bool,
+    #[serde(default = "default_true")]
+    pub prompt_suggestions: bool,
     #[serde(default, skip_serializing_if = "InstanceModelsConfig::is_empty")]
     pub models: InstanceModelsConfig,
     /// Optional on-disk store paths watched for sessions started outside Lever

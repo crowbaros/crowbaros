@@ -24,6 +24,7 @@ struct ManagedHarness {
     harness: Box<dyn Harness>,
     generation: u64,
     idle_since: Option<Instant>,
+    suggestion: Option<super::suggestions::Suggestion>,
     /// True when launch settings, `free_hosted_models`, or OS action
     /// permissions changed while this harness was running, so it should be
     /// stopped once idle.
@@ -453,6 +454,24 @@ impl HarnessSlots {
 }
 
 impl Service {
+    pub(super) fn slot_suggestion(&self, key: &HarnessKey) -> Option<&super::suggestions::Suggestion> {
+        self.harnesses
+            .slots
+            .get(key)
+            .filter(|slot| !slot.env_stale)?
+            .suggestion
+            .as_ref()
+    }
+
+    pub(super) fn slot_suggestion_mut(&mut self, key: &HarnessKey) -> Option<&mut super::suggestions::Suggestion> {
+        self.harnesses
+            .slots
+            .get_mut(key)
+            .filter(|slot| !slot.env_stale)?
+            .suggestion
+            .as_mut()
+    }
+
     pub(super) fn review_parent_slot(&self, thread: &str) -> Option<&str> {
         let slot = self.harnesses.slots.get(&HarnessKey::Thread(thread.into()))?;
         (slot.review.is_none() && !slot.env_stale && slot.kill_wanted.is_none()).then_some(slot.instance_id.as_str())
@@ -771,6 +790,13 @@ impl Service {
             cfg.env.retain(|(name, _)| name != crate::sys::ENV_WAYLAND_DISPLAY);
         }
         let free_hosted_models = self.free_hosted_models_for(instance_id);
+        let prompt_suggestions = thread_id.as_deref().is_some_and(|thread| {
+            review.is_none()
+                && self
+                    .instance_config(instance_id)
+                    .is_some_and(|inst| inst.prompt_suggestions)
+                && matches!(self.recorded().task_for_child(thread), Ok(None))
+        });
         self.refresh_actions();
         let cgroup_dir = thread_id
             .as_deref()
@@ -790,6 +816,7 @@ impl Service {
             review: review.clone(),
             session_continuation_key: session_continuation_key.clone(),
             free_hosted_models,
+            prompt_suggestions,
             mcp_server: mcp_server.clone(),
             thread_id: thread_id.clone(),
             cgroup_dir: cgroup_dir.clone(),
@@ -809,6 +836,7 @@ impl Service {
                         review: review.clone(),
                         session_continuation_key,
                         free_hosted_models,
+                        prompt_suggestions,
                         mcp_server,
                         thread_id: thread_id.clone(),
                         cgroup_dir: None,
@@ -855,6 +883,7 @@ impl Service {
                 harness,
                 generation,
                 idle_since: None,
+                suggestion: prompt_suggestions.then(Default::default),
                 env_stale: false,
                 free_models_stale: false,
                 kill_wanted: None,

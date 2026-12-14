@@ -999,6 +999,7 @@ mod tests {
             env: BTreeMap::from([("A".to_string(), "b".to_string())]),
             sensitive_env: vec!["EXAMPLE_KEY".into()],
             free_hosted_models: true,
+            prompt_suggestions: true,
             models: InstanceModelsConfig {
                 hidden: vec!["a/hidden".into()],
                 starred: vec!["a/starred".into()],

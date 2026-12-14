@@ -631,6 +631,7 @@ pub(crate) enum AgentIntent {
     },
     TakeKeyboard,
     DraftChanged(String),
+    AcceptSuggestion(String),
     ProjectNameChanged(String),
     ProjectFolderChanged(String),
     Enter,

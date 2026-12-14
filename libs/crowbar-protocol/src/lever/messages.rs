@@ -612,6 +612,11 @@ pub struct WaitMessage {
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "event", rename_all = "kebab-case")]
 pub enum Event {
+    PromptSuggestion {
+        thread: String,
+        turn: u64,
+        text: Option<String>,
+    },
     Activity {
         #[serde(default)]
         working: Vec<String>,

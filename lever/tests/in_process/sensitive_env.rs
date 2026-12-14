@@ -373,6 +373,7 @@ fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
         env: BTreeMap::new(),
         sensitive_env: vec!["API_KEY".into()],
         free_hosted_models: false,
+        prompt_suggestions: true,
         models: Default::default(),
         watch_paths: Vec::new(),
     });
@@ -388,6 +389,7 @@ fn locked_state_refusals_and_automatic_recovery_at_unlock_without_a_bus() {
         env: BTreeMap::new(),
         sensitive_env: Vec::new(),
         free_hosted_models: false,
+        prompt_suggestions: true,
         models: Default::default(),
         watch_paths: Vec::new(),
     });
@@ -1000,6 +1002,7 @@ fn keyring_wake_refreshes_keyring_only_without_running_full_harness_probes() {
         env: BTreeMap::new(),
         sensitive_env: vec!["API_KEY".into()],
         free_hosted_models: false,
+        prompt_suggestions: true,
         models: Default::default(),
         watch_paths: Vec::new(),
     });
@@ -1056,6 +1059,7 @@ fn send_succeeds_during_initial_quick_probe_when_unlocked_and_leaves_no_thread_i
         env: BTreeMap::new(),
         sensitive_env: vec!["API_KEY".into()],
         free_hosted_models: false,
+        prompt_suggestions: true,
         models: Default::default(),
         watch_paths: Vec::new(),
     });

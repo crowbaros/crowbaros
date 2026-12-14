@@ -1030,7 +1030,9 @@ impl Service {
             seq: self.event_seq(),
             more,
         };
-        Ok(Some(resumed_thread(&record, name, pending_move, part)))
+        let mut snapshot = resumed_thread(&record, name, pending_move, part);
+        snapshot.suggestion = self.current_suggestion(thread_id);
+        Ok(Some(snapshot))
     }
 
     /// The turns of a thread older than `before` that the next part of its

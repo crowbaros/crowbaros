@@ -16803,3 +16803,120 @@ fn attached_work_waits_to_retry_an_unreadable_queue_without_spinning() {
     );
     svc.shutdown(&mut log).unwrap();
 }
+
+#[test]
+fn finished_assignments_do_not_suppress_future_suggestions_in_the_parent() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _db, child) = assigned_turn(&dir);
+    finish_turn(&mut svc, &handle, &mut log, &child, 1);
+    assert_eq!(task_events(&mut svc, &mut log)[0]["state"], "done");
+    let reply = svc
+        .handle_request(
+            2,
+            true,
+            false,
+            &json!({"op":"send","thread":"parent","text":"Explain the findings"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(reply["turn"], 2, "{reply}");
+    drive_init_and_session(&mut svc, &handle, &mut log, "parent", "s-parent", "ask-first");
+    finish_turn(&mut svc, &handle, &mut log, "parent", 2);
+    handle.push_event(HarnessEvent::PromptSuggestion {
+        session_id: "s-parent".into(),
+        turn: 2,
+        text: Some("Fix the first issue".into()),
+    });
+    let effects = svc.on_harness_readable(&mut log);
+    assert!(
+        effects
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "prompt-suggestion" && b.message["thread"] == "parent")
+    );
+}
+
+#[test]
+fn suggestions_are_live_only_after_the_latest_person_turn_succeeds() {
+    let dir = TempDir::new();
+    let (mut svc, handle, mut log, _) = build_service(&dir, full_capabilities(), None);
+    let reply = svc
+        .handle_request(1, true, false, &json!({"op":"send","text":"hello"}), &mut log)
+        .reply
+        .unwrap();
+    let thread = reply["thread"].as_str().unwrap();
+    drive_init_and_session(&mut svc, &handle, &mut log, thread, "s", "ask-first");
+    let update = |turn, text: Option<&str>| HarnessEvent::PromptSuggestion {
+        session_id: "s".into(),
+        turn,
+        text: text.map(str::to_owned),
+    };
+    let resume = |svc: &mut Service, log: &mut Log| {
+        svc.handle_request(1, true, false, &json!({"op":"resume","thread":thread}), log)
+            .reply
+            .unwrap()
+    };
+    handle.push_event(update(1, Some("  Run the tests   ")));
+    assert!(svc.on_harness_readable(&mut log).broadcasts.is_empty());
+    assert!(resume(&mut svc, &mut log).get("suggestion").is_none());
+    handle.push_event(HarnessEvent::PromptFinished {
+        thread_id: thread.into(),
+        turn: 1,
+        outcome: TurnOutcome::Done,
+    });
+    let events = svc.on_harness_readable(&mut log).broadcasts;
+    let kinds = events
+        .iter()
+        .map(|e| e.message["event"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert!(
+        kinds.windows(2).any(|pair| pair == ["done", "prompt-suggestion"]),
+        "{kinds:?}"
+    );
+    let snapshot = resume(&mut svc, &mut log);
+    assert_eq!(snapshot["suggestion"], json!({"turn":1,"text":"Run the tests"}));
+    assert!(!snapshot["turns"].to_string().contains("Run the tests"));
+    handle.push_event(update(1, None));
+    let withdrawn = svc.on_harness_readable(&mut log);
+    assert!(
+        withdrawn
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "prompt-suggestion" && b.message["text"].is_null())
+    );
+    for text in ["…", "hello", "/compact", "one\ntwo"] {
+        handle.push_event(update(1, Some(text)));
+        assert!(svc.on_harness_readable(&mut log).broadcasts.is_empty());
+    }
+    handle.push_event(update(1, Some("Explain the output")));
+    svc.on_harness_readable(&mut log);
+    assert_eq!(resume(&mut svc, &mut log)["suggestion"]["text"], "Explain the output");
+    let reply = svc
+        .handle_request(
+            1,
+            true,
+            false,
+            &json!({"op":"send","thread":thread,"text":"Go on"}),
+            &mut log,
+        )
+        .reply
+        .unwrap();
+    assert_eq!(reply["turn"], 2);
+    handle.push_events([
+        update(1, Some("Too late")),
+        update(2, Some("Too early")),
+        HarnessEvent::PromptFinished {
+            thread_id: thread.into(),
+            turn: 2,
+            outcome: TurnOutcome::Stopped,
+        },
+    ]);
+    assert!(
+        !svc.on_harness_readable(&mut log)
+            .broadcasts
+            .iter()
+            .any(|b| b.message["event"] == "prompt-suggestion")
+    );
+    assert!(resume(&mut svc, &mut log).get("suggestion").is_none());
+}
