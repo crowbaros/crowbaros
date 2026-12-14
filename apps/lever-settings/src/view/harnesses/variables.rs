@@ -29,14 +29,11 @@ pub(super) fn plain(key: &str, value: &str, palette: UiPalette) -> Div {
         div()
             .flex()
             .items_center()
-            .gap(px(8.))
-            .child(
-                div()
-                    .flex_none()
-                    .text_color(rgb(palette.muted))
-                    .text_size(px(TEXT_SUPPORTING))
-                    .child("Plain text ·"),
-            )
+            .gap(px(6.))
+            .text_color(rgb(palette.muted))
+            .text_size(px(TEXT_SUPPORTING))
+            .child(div().flex_none().child("Plain text"))
+            .child("·")
             .child(
                 crate::view::widgets::mono_value(
                     if value.is_empty() {
