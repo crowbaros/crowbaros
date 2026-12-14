@@ -497,7 +497,7 @@ impl Render for Bar {
         } else {
             let active = m.snapshot.workspace;
             let visiting = workspaces.threads.iter().find(|c| c.visiting);
-            let mut current = Workspace::from_model(m, active);
+            let current = Workspace::from_model(m, active);
             let mut label = if let Some(thread) = visiting {
                 format!("Agent workspace, {}", thread.title)
             } else {
@@ -508,7 +508,7 @@ impl Render for Bar {
                     let _ = write!(label, ", Workspace {} needs attention", ws.id);
                 }
             }
-            current.attention = workspaces.numbered.iter().any(|ws| ws.attention);
+            let elsewhere = workspaces.numbered.iter().any(|ws| ws.attention && !ws.selected);
             let using = workspaces.threads.iter().any(|c| c.using);
             if using {
                 label.push_str(", Agent using a window");
@@ -537,7 +537,7 @@ impl Render for Bar {
                     },
                 )
                 .child(icon("chevron-down", p.on_accent, 10.))
-                .when(using || visiting.is_some() && current.attention, |d| {
+                .when(using || elsewhere, |d| {
                     d.child(
                         div()
                             .absolute()
@@ -548,7 +548,7 @@ impl Render for Bar {
                             .bg(rgb(p.on_accent)),
                     )
                 })
-                .on_click(cx.listener(move |this, _, _, cx| menu::toggle(this.model.clone(), fit.group, cx)))
+                .on_click(cx.listener(move |this, _, _, cx| menu::toggle(this.model.clone(), cx)))
         };
         let time = if fit.clock >= 120. {
             m.clock.clone()

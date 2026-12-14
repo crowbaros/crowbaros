@@ -52,8 +52,10 @@ impl Row {
     }
 }
 
-fn rows(m: &Model, group: Group) -> Vec<Row> {
-    let Workspaces { numbered, threads } = Workspaces::read(m);
+fn rows(m: &Model, width: Pixels) -> Vec<Row> {
+    let spaces = Workspaces::read(m);
+    let group = spaces.layout(m, f32::from(width)).group;
+    let Workspaces { numbered, threads } = spaces;
     let mut rows: Vec<_> = numbered
         .into_iter()
         .map(|ws| Row {
@@ -146,7 +148,6 @@ impl Grid {
 
 pub(super) struct Menu {
     model: Entity<Model>,
-    group: Group,
     focus: FocusHandle,
     controls: FocusPool<Action>,
     scroll: ScrollHandle,
@@ -163,7 +164,10 @@ impl Popover for Menu {
 impl Menu {
     fn activate(&mut self, action: &Action, window: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.clone();
-        if !rows(model.read(cx), self.group).iter().any(|row| row.action == *action) {
+        if !rows(model.read(cx), window.viewport_size().width)
+            .iter()
+            .any(|row| row.action == *action)
+        {
             return;
         }
         let width = f32::from(window.viewport_size().width);
@@ -190,7 +194,7 @@ impl Menu {
             "tab" | "right" => w.focus_next(cx),
             "left" => w.focus_prev(cx),
             "up" | "down" => {
-                let rows = rows(self.model.read(cx), self.group);
+                let rows = rows(self.model.read(cx), w.viewport_size().width);
                 let grid = Grid::new(&rows, w.viewport_size().width);
                 let down = key.key == "down";
                 let next = rows
@@ -207,7 +211,7 @@ impl Menu {
                 }
             }
             "home" | "end" => {
-                let rows = rows(self.model.read(cx), self.group);
+                let rows = rows(self.model.read(cx), w.viewport_size().width);
                 if let Some(row) = if key.key == "home" { rows.first() } else { rows.last() } {
                     w.focus(&self.controls.handle(row.action.clone(), cx), cx);
                 }
@@ -262,8 +266,9 @@ impl Render for Menu {
         let m = self.model.read(cx);
         let p = m.palette();
         let accent = signal(p.ui);
-        let rows = rows(m, self.group);
+        let rows = rows(m, size.width);
         let grid = Grid::new(&rows, size.width);
+        let labeled = rows.len() - grid.first_tool == 2;
         let mut tools = Vec::new();
         let mut numbers = Vec::new();
         let mut list = div()
@@ -297,7 +302,7 @@ impl Render for Menu {
             let keyboard = action.clone();
             let ink = if row.selected { accent } else { p.text };
             let item = if let Some(symbol) = action.icon() {
-                shortcut(symbol, row.title, self.group == Group::Tools, focused, p)
+                shortcut(symbol, row.title, labeled, focused, p)
             } else if let Action::Workspace(id) = &action {
                 super::Workspace::from_model(self.model.read(cx), *id)
                     .chip(p, Role::MenuItem)
@@ -428,7 +433,7 @@ impl Render for Menu {
     }
 }
 
-pub(super) fn toggle(model: Entity<Model>, group: Group, cx: &mut App) {
+pub(super) fn toggle(model: Entity<Model>, cx: &mut App) {
     let open = model.read(cx).popover::<Menu>().is_some();
     close_active_popover(&model, cx);
     if open {
@@ -449,7 +454,6 @@ pub(super) fn toggle(model: Entity<Model>, group: Group, cx: &mut App) {
         w.focus(&focus, cx);
         cx.new(|_| Menu {
             model: target,
-            group,
             focus,
             controls: FocusPool::new(),
             scroll: ScrollHandle::new(),

@@ -250,7 +250,11 @@ impl Popover for WindowMenu {
 }
 
 impl Render for WindowMenu {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = w.viewport_size();
+        let width = (size.width - px(12.)).clamp(px(1.), px(368.));
+        let left = px(self.left - 8.).clamp(px(6.), (size.width - width - px(6.)).max(px(6.)));
+        let narrow = width < px(280.);
         let m = self.model.read(cx);
         let p = m.palette();
         let snapshot = m.snapshot.clone();
@@ -260,10 +264,13 @@ impl Render for WindowMenu {
             .find(|chip| chip.thread == self.thread)
             .map_or_else(|| self.thread.clone(), |chip| chip.title);
         let compositor = m.compositor.clone();
-        let mut panel = div()
+        let panel = div()
             .id("agent-window-menu")
-            .w(px(368.))
-            .p(px(8.))
+            .role(Role::Group)
+            .aria_label(title.clone())
+            .w(width)
+            .max_h((size.height - px(BAR_HEIGHT + 10.)).max(px(40.)))
+            .p(px(if narrow { 5. } else { 8. }))
             .flex()
             .flex_col()
             .gap(px(2.))
@@ -273,19 +280,27 @@ impl Render for WindowMenu {
             .border_color(rgb(p.line))
             .text_color(rgb(p.text))
             .text_size(px(12.))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .line_height(px(15.))
+            .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
             .child(
                 div()
+                    .flex_none()
                     .px(px(6.))
-                    .pb(px(4.))
+                    .pb(px(3.))
                     .text_size(px(11.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.muted))
-                    .text_ellipsis()
+                    .truncate()
                     .child(title),
             );
+        let mut list = div()
+            .id("thread-window-list")
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .overflow_y_scroll();
         if entries.is_empty() {
-            panel = panel.child(div().px(px(6.)).py(px(4.)).text_color(rgb(p.muted)).child("No windows"));
+            list = list.child(div().px(px(6.)).py(px(4.)).text_color(rgb(p.muted)).child("No windows"));
         }
         for (index, entry) in entries.into_iter().enumerate() {
             let requests = requests_for(&entry, &snapshot);
@@ -296,34 +311,30 @@ impl Render for WindowMenu {
             let move_compositor = compositor.clone();
             let vis_window = entry.window.clone();
             let move_window = entry.window.clone();
-            panel = panel.child(
+            list = list.child(
                 div()
                     .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .px(px(6.))
-                    .py(px(4.))
+                    .flex_none()
+                    .when(narrow, |d| d.flex_col())
+                    .when(!narrow, |d| d.items_center())
+                    .gap(px(if narrow { 3. } else { 8. }))
+                    .px(px(if narrow { 3. } else { 6. }))
+                    .py(px(if narrow { 2. } else { 4. }))
                     .child(
                         div()
-                            .flex_1()
+                            .when(!narrow, |d| d.flex_1())
                             .min_w_0()
                             .flex()
                             .flex_col()
                             .gap(px(1.))
                             .child(
                                 div()
-                                    .text_ellipsis()
+                                    .truncate()
                                     .text_color(rgb(if entry.minimized { p.muted } else { p.text }))
                                     .child(entry.label.clone()),
                             )
                             .when_some(subtitle, |d, sub| {
-                                d.child(
-                                    div()
-                                        .text_size(px(10.5))
-                                        .text_color(rgb(p.muted))
-                                        .text_ellipsis()
-                                        .child(sub),
-                                )
+                                d.child(div().text_size(px(10.5)).text_color(rgb(p.muted)).truncate().child(sub))
                             }),
                     )
                     .child(
@@ -335,9 +346,12 @@ impl Render for WindowMenu {
                             .child(
                                 div()
                                     .id(("agent-window-visibility", index))
+                                    .role(Role::Button)
+                                    .aria_label(format!("{} {}", visibility_action.label(), entry.label))
                                     .flex_none()
-                                    .px(px(8.))
+                                    .px(px(if narrow { 6. } else { 8. }))
                                     .py(px(3.))
+                                    .whitespace_nowrap()
                                     .rounded(px(5.))
                                     .bg(rgb(p.surface))
                                     .border_1()
@@ -356,9 +370,12 @@ impl Render for WindowMenu {
                             .child(
                                 div()
                                     .id(("agent-window-action", index))
+                                    .role(Role::Button)
+                                    .aria_label(format!("{} {}", entry.action.label(), entry.label))
                                     .flex_none()
-                                    .px(px(8.))
+                                    .px(px(if narrow { 6. } else { 8. }))
                                     .py(px(3.))
+                                    .whitespace_nowrap()
                                     .rounded(px(5.))
                                     .bg(rgb(p.surface))
                                     .border_1()
@@ -383,14 +400,14 @@ impl Render for WindowMenu {
             .track_focus(&self.focus)
             .size_full()
             .pt(px(BAR_HEIGHT + 4.))
-            .pl(px((self.left - 8.).max(8.)))
+            .pl(left)
             .flex()
             .items_start()
             .font_family("Manrope")
             .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
             .on_mouse_down(MouseButton::Right, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .child(panel)
+            .child(panel.child(list))
     }
 }
 
