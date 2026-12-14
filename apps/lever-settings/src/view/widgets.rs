@@ -203,11 +203,6 @@ pub(crate) fn accent_u32(accent: &str, kind: HarnessKind) -> u32 {
     harness_marks::accent_color_for(kind, accent)
 }
 
-/// A harness's icon, `size_px` high: its kind's mark in the mark's own
-/// colour, as the shell draws it, or, for a kind with no mark, its letters
-/// on the accent. `twin` says another of the person's harnesses is of the
-/// same kind, so a mark carries the accent at its corner to tell the two
-/// apart; `ground` is what the icon is drawn on, which rings that accent.
 pub(crate) fn harness_icon(
     kind: HarnessKind,
     accent: &str,
@@ -216,7 +211,21 @@ pub(crate) fn harness_icon(
     ground: u32,
     palette: UiPalette,
 ) -> Div {
-    harness_marks::harness_icon(kind, accent, twin, size_px, ground, palette.is_dark)
+    harness_marks::harness_icon(kind, accent, false, size_px, ground, palette.is_dark).when(
+        twin && harness_marks::for_kind(kind).is_some(),
+        |mark| {
+            mark.child(
+                div()
+                    .absolute()
+                    .bottom(px(-6.))
+                    .left(px(2.))
+                    .right(px(2.))
+                    .h(px(3.))
+                    .rounded_full()
+                    .bg(rgb(accent_u32(accent, kind))),
+            )
+        },
+    )
 }
 
 /// Whether another of `instances` is of the same kind as `inst`, so its icon
@@ -242,14 +251,6 @@ pub(crate) fn state_tone(state: InstanceState, palette: UiPalette) -> u32 {
 
 /// An instance's state, with a dot where it has one, read as `label`.
 pub(crate) fn status_line(status: &HarnessInstanceStatus, label: String, palette: UiPalette) -> Div {
-    let show_dot = matches!(
-        status.state,
-        InstanceState::SignedIn
-            | InstanceState::Ready
-            | InstanceState::NotSignedIn
-            | InstanceState::Locked
-            | InstanceState::UnsupportedVersion
-    );
     let tone = state_tone(status.state, palette);
     div()
         .flex_1()
@@ -257,9 +258,7 @@ pub(crate) fn status_line(status: &HarnessInstanceStatus, label: String, palette
         .flex()
         .items_center()
         .gap(px(6.0))
-        .when(show_dot, |d| {
-            d.child(div().flex_none().w(px(6.0)).h(px(6.0)).rounded_full().bg(rgb(tone)))
-        })
+        .child(div().flex_none().size(px(6.)).rounded_full().bg(rgb(tone)))
         .child(
             div()
                 .flex_1()

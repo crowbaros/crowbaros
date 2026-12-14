@@ -53,7 +53,9 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   added instance asks for confirmation.
 - **Setup** holds the display name, accent, program path, config folder and
   launch arguments. **Allow delegation** lets other threads give tasks to
-  this instance when it is enabled. Switch it off to keep the instance for
+  this instance when it is available. The switch keeps your choice while
+  the harness is off, missing, locked or needs an update. Its hint names
+  the next step. Switch delegation off to keep the instance for
   ordinary threads. A saved restriction follows the instance ID across
   removal. OpenCode also has a **Free hosted Models** switch.
 - **Models** lists names and IDs. Choose which Models appear in the picker,
@@ -70,8 +72,8 @@ directly to Lever over the person socket (`$XDG_RUNTIME_DIR/crowbar-lever/person
   step, choose **Add** for each variable, then **Add harness** to save the
   instance. Cancel leaves the instance list unchanged.
 - **Antigravity** starts off. Settings and the drawer show the same
-  multicolour mark. With two Antigravity instances, a dot shows each
-  one's accent. Choose different accents to tell them apart.
+  multicolour mark. With two Antigravity instances, Settings shows an
+  accent bar below each mark. Choose different accents to tell them apart.
   If Lever finds `agy` on its `PATH`, switch the instance on. Otherwise
   choose **Install** to get Google's CLI or enter the path to an existing
   copy. If the CLI is already in `~/.local/bin` and the instance's `PATH`

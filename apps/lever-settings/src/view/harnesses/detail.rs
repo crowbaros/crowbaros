@@ -8,7 +8,7 @@ use crate::view::widgets::{
     settings_row, status_line, subtle_button, switch,
 };
 use crate::view::{Editor, LeverSettingsView};
-use crowbar_protocol::lever::{HarnessInstanceStatus, SecretValue};
+use crowbar_protocol::lever::{HarnessInstanceStatus, InstanceState, SecretValue};
 use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
 use gpui::{Context, Div, FontWeight, Role, Window, div, prelude::*, px, rgb};
 
@@ -62,18 +62,20 @@ pub(super) fn render_instance_detail(
                 .gap(px(2.))
                 .child(
                     div()
+                        .w_full()
+                        .line_clamp(2)
+                        .overflow_hidden()
+                        .text_size(px(16.))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(rgb(palette.text))
+                        .child(inst.config.name.clone()),
+                )
+                .child(
+                    div()
                         .flex()
-                        .items_baseline()
+                        .items_center()
                         .gap(px(8.))
-                        .child(
-                            div()
-                                .min_w_0()
-                                .truncate()
-                                .text_size(px(16.))
-                                .font_weight(FontWeight::BOLD)
-                                .text_color(rgb(palette.text))
-                                .child(inst.config.name.clone()),
-                        )
+                        .child(status_line(inst, state.instance_label(&id), palette))
                         .when_some(inst.version.as_ref(), |d, v| {
                             d.child(
                                 div()
@@ -86,8 +88,7 @@ pub(super) fn render_instance_detail(
                                     .child(format!("v{v}")),
                             )
                         }),
-                )
-                .child(status_line(inst, state.instance_label(&id), palette)),
+                ),
         )
         .when(offer_install, |d| {
             let install_id = format!("harness-install-{id}");
@@ -289,6 +290,25 @@ pub(super) fn render_instance_detail(
         })
 }
 
+fn delegation_requirement(inst: &HarnessInstanceStatus) -> Option<&'static str> {
+    let off = !inst.config.enabled || inst.state == InstanceState::Off;
+    if !inst.installed || inst.state == InstanceState::NotInstalled {
+        Some(if off {
+            "Install and switch on to receive tasks."
+        } else {
+            "Install to receive tasks."
+        })
+    } else if off {
+        Some("Switch on this harness to receive tasks.")
+    } else {
+        match inst.state {
+            InstanceState::Locked => Some("Unlock the keyring to receive tasks."),
+            InstanceState::UnsupportedVersion => Some("Update this harness to receive tasks."),
+            _ => None,
+        }
+    }
+}
+
 fn render_setup(
     view: &LeverSettingsView,
     state: &LeverSettingsState,
@@ -386,17 +406,17 @@ fn render_setup(
     let delegation_focus = view.focus_for(&delegation_id, cx);
     let target = id.clone();
     let allowed = !state.snapshot().delegation.disabled.contains(&id);
+    let requirement = delegation_requirement(inst);
     pane = pane.child(
         settings_row(
             "Allow delegation",
-            Some(if inst.config.enabled {
-                "Let other threads assign tasks here."
-            } else {
-                "Switch on this harness to receive tasks."
-            }),
+            Some(requirement.unwrap_or("Let other threads assign tasks here.")),
             switch(
                 delegation_id,
-                format!("Allow delegation to {}", inst.config.name),
+                match requirement {
+                    Some(note) => format!("Allow delegation to {}. {note}", inst.config.name),
+                    None => format!("Allow delegation to {}", inst.config.name),
+                },
                 allowed,
                 connected && state.snapshot().settings_error.is_none(),
                 WidgetCtx::new(&delegation_focus, delegation_focus.is_focused(window), palette),
@@ -404,7 +424,15 @@ fn render_setup(
                     this.state.allow_delegation(&target, !allowed, this.backend.as_ref());
                     cx.notify();
                 }),
-            ),
+            )
+            .when(allowed && requirement.is_some(), |d| {
+                d.bg(rgb(palette.muted))
+                    .border_color(rgb(if delegation_focus.is_focused(window) {
+                        palette.focus
+                    } else {
+                        palette.muted
+                    }))
+            }),
             palette,
         )
         .py(px(4.0)),

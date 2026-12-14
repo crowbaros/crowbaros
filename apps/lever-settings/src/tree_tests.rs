@@ -547,6 +547,30 @@ fn setup_keeps_the_last_field_and_its_actions_visible_as_edits_arrive(cx: &mut T
 }
 
 #[gpui::test]
+fn an_uninstalled_harness_keeps_its_delegation_preference_separate_from_availability(cx: &mut TestAppContext) {
+    let (view, window) = open("add-step-3", cx);
+    click(window, Role::Button, "Add harness");
+    let permission = "Allow delegation to Claude Work. Install to receive tasks.";
+    let tree = assert_window_tree(window);
+    assert_eq!(
+        tree.find(Role::Switch, permission).unwrap().toggled,
+        Some(gpui::Toggled::True)
+    );
+    click(window, Role::Switch, permission);
+    view.read_with(window, |v, _| {
+        assert!(
+            v.state
+                .snapshot()
+                .delegation
+                .disabled
+                .iter()
+                .any(|id| id == "claude-work")
+        );
+        assert!(!v.state.selected_instance().unwrap().installed);
+    });
+}
+
+#[gpui::test]
 fn a_new_harness_keeps_its_own_model_and_permission_defaults(cx: &mut TestAppContext) {
     let (view, window) = open("threads", cx);
     let harness = "Default harness for new threads";
