@@ -163,7 +163,7 @@ fn malformed_research_cannot_become_a_bridge_assignment() {
     let dir = TempDir::new();
     let (_lever, mut peer, parent) = review_parent(&dir.0);
     let malformed = [Value::Null, json!(["sample"]), json!({"context":null})];
-    let calls = malformed
+    let mut calls = malformed
         .iter()
         .enumerate()
         .map(|(index, value)| {
@@ -172,10 +172,14 @@ fn malformed_research_cannot_become_a_bridge_assignment() {
             call
         })
         .collect::<Vec<_>>();
+    let mut positional = bridge_assignment("positional", "Find the label");
+    positional["arguments"]["research"] = json!({});
+    positional["arguments"]["assignments"] = json!([[null, "fixture", "fixture", "high", "Find the label"]]);
+    calls.push(positional);
     let turn = send_calls(&dir.0, &mut peer, &parent, Value::Array(calls));
     let results = tool_results(&mut peer, &parent, turn);
     let replies = results["replies"].as_array().unwrap();
-    assert_eq!(replies.len(), malformed.len());
+    assert_eq!(replies.len(), malformed.len() + 1);
     assert!(replies.iter().all(|reply| reply["error"].is_string()), "{replies:?}");
     assert_eq!(
         call(&mut peer, json!({"op":"tasks","thread":parent}))["tasks"],
@@ -292,38 +296,51 @@ fn terminal_research_shows_the_parent_and_returns_behind_queued_input() {
 
 #[test]
 fn stopping_research_clears_the_parent_activity_before_the_child_finishes() {
-    let dir = TempDir::new();
-    let (lever, mut person, parent) = review_parent(&dir.0);
-    let mut request = review(&parent, "stop", "part 1");
-    request["op"] = json!("research");
-    let receipt = call(&mut person, request);
-    let child = receipt["child"].as_str().unwrap();
-    crate::common::wait_until("research starts", || dir.0.join("ready-1").exists());
-    let mut surface = handshake(&lever.surface);
-    let before = call(&mut surface, json!({"op":"list","watch":true}));
-    let entry = |list: &Value| {
-        list["threads"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|t| t["thread"] == child)
-            .unwrap()
-            .clone()
-    };
-    assert_eq!(entry(&before)["parent"]["activity"], "waiting-for-research");
-    let stop = call(&mut person, json!({"op":"stop","thread":parent}));
-    assert_eq!(stop["reply"], "ok");
-    let page = call(&mut person, json!({"op":"tasks","thread":parent}));
-    assert_eq!(page["tasks"][0]["state"], "working");
-    assert!(page.get("parent_activity").is_none());
-    write_frame(&mut surface, &json!({"op":"status"})).unwrap();
-    let after = read_until(&mut surface, |value| {
-        value["reply"] == "status" || (value["event"] == "threads" && entry(value)["parent"].get("activity").is_none())
-    });
-    assert_eq!(after["event"], "threads", "{after}");
-    assert_eq!(entry(&after)["working"], true);
-    std::fs::write(dir.0.join("release-1"), "").unwrap();
-    assert_eq!(review_ended(&mut person, &receipt)["state"], "stopped");
+    for all in [false, true] {
+        let dir = TempDir::new();
+        let (lever, mut person, parent) = review_parent(&dir.0);
+        let mut request = review(&parent, "stop", "part 1");
+        request["op"] = json!("research");
+        let receipt = call(&mut person, request);
+        let child = receipt["child"].as_str().unwrap();
+        crate::common::wait_until("research starts", || dir.0.join("ready-1").exists());
+        let mut surface = handshake(&lever.surface);
+        let before = call(&mut surface, json!({"op":"list","watch":true}));
+        let entry = |list: &Value| {
+            list["threads"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|t| t["thread"] == child)
+                .unwrap()
+                .clone()
+        };
+        assert_eq!(entry(&before)["parent"]["activity"], "waiting-for-research");
+        let stop = call(
+            &mut person,
+            if all {
+                json!({"op":"stop-all"})
+            } else {
+                json!({"op":"stop","thread":parent})
+            },
+        );
+        assert_eq!(stop["reply"], "ok");
+        if all {
+            assert_eq!(stop["stopped"], json!([child]));
+        }
+        let page = call(&mut person, json!({"op":"tasks","thread":parent}));
+        assert_eq!(page["tasks"][0]["state"], "working");
+        assert!(page.get("parent_activity").is_none());
+        write_frame(&mut surface, &json!({"op":"status"})).unwrap();
+        let after = read_until(&mut surface, |value| {
+            value["reply"] == "status"
+                || (value["event"] == "threads" && entry(value)["parent"].get("activity").is_none())
+        });
+        assert_eq!(after["event"], "threads", "all={all} {after}");
+        assert_eq!(entry(&after)["working"], true);
+        std::fs::write(dir.0.join("release-1"), "").unwrap();
+        assert_eq!(review_ended(&mut person, &receipt)["state"], "stopped");
+    }
 }
 
 #[test]

@@ -3,9 +3,9 @@
 use super::share_ledger::ShareLedger;
 use super::shares::{AttachedShareImage, WaitingShare};
 use super::wire::{
-    ACTIVITY, Broadcast, HARNESS_EXITED_SOURCE, NOT_SENT_MESSAGE, PeerReply, ThreadChange, TurnEnd, UNSAVED_MESSAGE,
-    error_reply, refusal_about, share_request_event, store_failed, subagent_event, thread_moved, thread_updated,
-    to_wire, turn_ended, turn_failed, turn_shares_event, unix_now,
+    ACTIVITY, Broadcast, HARNESS_EXITED_SOURCE, NOT_SENT_MESSAGE, PeerReply, TurnEnd, UNSAVED_MESSAGE, error_reply,
+    refusal_about, share_request_event, store_failed, subagent_event, thread_moved, to_wire, turn_ended, turn_failed,
+    turn_shares_event, unix_now,
 };
 use super::{HarnessKey, Service};
 use crate::fulcrum::{self, DesktopContext};
@@ -663,10 +663,14 @@ impl TurnTracker {
         }
     }
 
-    fn has_active_assignment(&self, thread: &str, turn: Option<u64>) -> bool {
+    pub(super) fn active_task_parents(&self, thread: Option<&str>, turn: Option<u64>) -> HashSet<&str> {
         self.task_parents
             .values()
-            .any(|(parent, active)| parent == thread && active.is_some() && (turn.is_none() || *active == turn))
+            .filter_map(|(parent, active)| {
+                let active = (*active)?;
+                (thread.is_none_or(|t| t == parent) && turn.is_none_or(|n| n == active)).then_some(parent.as_str())
+            })
+            .collect()
     }
 
     pub(super) fn known_children(&self, thread: &str, turn: Option<u64>) -> Vec<String> {
@@ -1285,12 +1289,6 @@ impl Service {
                 });
         if leaves_nothing && (current || !child_sessions_to_cancel.is_empty()) {
             self.turns.hold_stop(thread_id.to_string());
-        }
-        if self
-            .turns
-            .has_active_assignment(thread_id, requested_turn.filter(|_| !current))
-        {
-            broadcasts.push(thread_updated(thread_id, ThreadChange::default()));
         }
         let has_working_turn = self.turns.has_working_turn(thread_id);
         if !child_sessions_to_cancel.is_empty()

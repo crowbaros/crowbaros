@@ -6,6 +6,7 @@ use crate::log::Log;
 use crate::store::{ReviewGroup, ReviewResult};
 use crowbar_protocol::lever::{DelegationWhen, ErrorCode, ReviewAssignment, TaskChild};
 use serde::Serialize;
+use serde_json::Value;
 
 impl ReviewCaller {
     pub(in super::super) fn valid(&self, service: &Service, thread: &str) -> bool {
@@ -164,6 +165,13 @@ impl Service {
                     return Err(bad_request(
                         "Use a research object with optional context text or omit it for independent reviews.",
                     ));
+                }
+                if !args
+                    .get("assignments")
+                    .and_then(Value::as_array)
+                    .is_some_and(|values| values.iter().all(Value::is_object))
+                {
+                    return Err(bad_request("Give assignments as a list of objects."));
                 }
                 let Submission {
                     key,
