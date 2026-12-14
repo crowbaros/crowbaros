@@ -486,3 +486,124 @@ fn holding_an_arrow_in_the_picker_does_not_pan_the_new_picture(cx: &mut TestAppC
     win.simulate_keystrokes("right");
     assert!(origin(cx).x > at.x);
 }
+
+#[gpui::test]
+fn holding_left_over_finish_cannot_choose_an_output_or_discard(cx: &mut TestAppContext) {
+    use gpui::{KeyDownEvent, Keystroke, Role};
+    let mut win = open(cx);
+    fit(&mut win, 213., 133.);
+    win.simulate_keystrokes("d");
+    drag(&mut win, (90., 33.), (123., 63.));
+    let key = |is_held| KeyDownEvent {
+        keystroke: Keystroke::parse("left").unwrap(),
+        is_held,
+        prefer_character_input: false,
+    };
+    win.simulate_event(key(false));
+    click(&mut win, "Finish");
+    for _ in 0..2 {
+        win.simulate_event(key(true));
+    }
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    for name in ["Copy", "Save", "Copy and save", "Discard"] {
+        assert_ne!(tree.focus, report.find(Role::Button, name).unwrap().id, "{name}");
+    }
+    win.simulate_keystrokes("enter");
+    bounds(&mut win, "Close finish menu");
+    win.simulate_event(key(false));
+    win.simulate_event(key(true));
+    win.run_until_parked();
+    let tree = crowbar_ui::capture_window_tree(&mut win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert_eq!(tree.focus, report.find(Role::Button, "Discard").unwrap().id);
+    win.simulate_keystrokes("escape");
+    editing(&mut win).read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert_eq!(e.picture().layers.len(), 1);
+    });
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn a_primary_action_is_not_an_accessibility_selection(cx: &mut TestAppContext) {
+    let mut win = open(cx);
+    fit(&mut win, 213., 133.);
+    win.simulate_keystrokes("o");
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    assert!(report.find(gpui::Role::Button, "Copy and save").is_some());
+    assert!(report.controls.iter().all(|c| c.selected != Some(true)));
+}
+
+#[gpui::test]
+fn keyboard_zoom_keeps_the_middle_of_the_canvas_still(cx: &mut TestAppContext) {
+    let mut win = open(cx);
+    let view = editing(&mut win);
+    for (width, height) in [(213., 133.), (320., 200.), (640., 400.)] {
+        fit(&mut win, width, height);
+        win.simulate_keystrokes("0");
+        let center = |cx: &TestAppContext| {
+            view.read_with(cx, |v, _| {
+                let Screen::Edit(e) = &v.screen else {
+                    panic!("not editing")
+                };
+                e.viewport(Pt::from_xy(width, height)).screen(Pt::from_xy(600., 450.))
+            })
+        };
+        let before = center(cx);
+        win.simulate_keystrokes("= = = = = = =");
+        assert!(center(cx).distance(before) < 0.01, "{before:?} to {:?}", center(cx));
+        win.simulate_keystrokes("- - -");
+        assert!(center(cx).distance(before) < 0.01, "{before:?} to {:?}", center(cx));
+    }
+}
+
+#[gpui::test]
+fn a_label_being_composed_keeps_focus_until_the_text_is_confirmed(cx: &mut TestAppContext) {
+    use gpui::{EntityInputHandler, Focusable};
+    let mut win = open(cx);
+    fit(&mut win, 213., 133.);
+    win.simulate_keystrokes("t");
+    win.simulate_click(point(px(110.), px(70.)), Default::default());
+    win.run_until_parked();
+    let view = editing(&mut win);
+    let input = view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        e.label.as_ref().unwrap().input.clone()
+    });
+    win.update(|w, cx| {
+        input.update(cx, |field, cx| {
+            field.replace_and_mark_text_in_range(None, "Orbit", Some(0..5), w, cx);
+        })
+    });
+    win.run_until_parked();
+    for control in ["Color and size", "Finish label"] {
+        click(&mut win, control);
+        assert!(win.debug_bounds("Close style").is_none());
+        win.update(|w, cx| {
+            assert!(input.focus_handle(cx).is_focused(w));
+            assert!(input.read(cx).is_composing());
+        });
+    }
+    win.update(|w, cx| input.update(cx, |field, cx| field.unmark_text(w, cx)));
+    win.run_until_parked();
+    click(&mut win, "Color and size");
+    click(&mut win, "Color 3");
+    click(&mut win, "Close style");
+    click(&mut win, "Finish label");
+    view.read_with(cx, |v, _| {
+        let Screen::Edit(e) = &v.screen else {
+            panic!("not editing")
+        };
+        assert!(e.label.is_none());
+        let mark = &e.picture().layers[0];
+        assert!(matches!(&mark.shape,super::Shape::Text {text,..} if text.as_ref()=="Orbit"));
+        assert_eq!(mark.color, COLORS[2]);
+    });
+    assert!(cx.read_from_clipboard().is_none());
+}
