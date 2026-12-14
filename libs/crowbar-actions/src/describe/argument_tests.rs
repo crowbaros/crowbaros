@@ -334,7 +334,12 @@ fn value_for(id: ActionId, schema: &Value, fill: Fill, at: &str) -> Value {
                     "required",
                     "additionalProperties",
                     "minProperties",
+                    "anyOf",
                 ],
+            );
+            assert!(
+                at.is_empty() || !map.contains_key("anyOf"),
+                "{at}: only top-level alternatives are supported"
             );
             let required = required(map, at);
             let mut object = Map::new();
@@ -359,6 +364,21 @@ fn value_for(id: ActionId, schema: &Value, fill: Fill, at: &str) -> Value {
 }
 
 fn smallest_objects(id: ActionId, schema: &Value) -> Vec<Value> {
+    if let Some(alternatives) = schema.get("anyOf") {
+        assert!(schema.get("required").is_none());
+        let alternatives = alternatives.as_array().unwrap();
+        assert!(!alternatives.is_empty());
+        return alternatives
+            .iter()
+            .flat_map(|alternative| {
+                let branch = keywords(alternative, "anyOf", &["required"]);
+                let mut variant = schema.clone();
+                variant.as_object_mut().unwrap().remove("anyOf");
+                variant["required"] = branch["required"].clone();
+                smallest_objects(id, &variant)
+            })
+            .collect();
+    }
     let smallest = value_for(id, schema, Fill::Required, "");
     let map = keywords(
         schema,
@@ -467,6 +487,32 @@ fn this_test_decodes_each_actions_arguments_into_the_type_dispatch_decodes_them_
             id.act()
         );
     }
+}
+
+#[test]
+fn the_accent_revision_guard_needs_a_setting_in_the_discovered_input() {
+    let id = ActionId::AppearanceSet;
+    let schema = descriptor_for(id).input_schema;
+    let mut names = Vec::new();
+    for args in smallest_objects(id, &schema) {
+        let one = args.as_object().unwrap();
+        assert_eq!(one.len(), 1);
+        let edit: AppearanceSetArgs = serde_json::from_value(args.clone()).unwrap();
+        assert!(!edit.is_empty(), "{args}");
+        names.push(one.keys().next().unwrap().clone());
+    }
+    names.sort();
+    assert_eq!(
+        names,
+        [
+            "accent",
+            "lock_accent",
+            "reduced_motion",
+            "studio",
+            "theme",
+            "wallpaper"
+        ]
+    );
 }
 
 #[test]

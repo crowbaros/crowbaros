@@ -296,7 +296,14 @@ pub(super) fn describe(id: ActionId, action: Action) -> ActionDescriptor {
                         "description": "Enable or disable the reduced motion preference."
                     }
                 },
-                "minProperties": 1,
+                "anyOf": [
+                    { "required": ["theme"] },
+                    { "required": ["wallpaper"] },
+                    { "required": ["accent"] },
+                    { "required": ["lock_accent"] },
+                    { "required": ["studio"] },
+                    { "required": ["reduced_motion"] }
+                ],
                 "additionalProperties": false
             }),
             output_schema: appearance_set_output_schema(),
