@@ -117,6 +117,10 @@ fn the_smallest_picker_keeps_failed_refresh_and_retry_visible(cx: &mut TestAppCo
     let report = fit(&mut panel, 213., 133.);
     let tree = crowbar_ui::capture_window_tree(&mut panel.win).unwrap();
     assert_eq!(tree.focus, report.find(Role::Button, "Retry").unwrap().id);
+    assert!(report.find(Role::Status, "Enter to retry").is_some());
+    panel.win.simulate_keystrokes("tab");
+    let report = fit(&mut panel, 213., 133.);
+    assert!(report.find(Role::Status, "Could not refresh history.").is_some());
 }
 
 #[test]
