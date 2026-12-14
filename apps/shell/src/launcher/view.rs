@@ -79,6 +79,14 @@ impl Layout {
         }
     }
 
+    fn show_pin(self) -> bool {
+        self.width >= 262.
+    }
+
+    fn row_start(self) -> f32 {
+        if self.compact { 6. } else { 10. }
+    }
+
     fn menu_heading(self) -> bool {
         self.width < 340.
     }
@@ -238,7 +246,7 @@ impl Launcher {
             .aria_disabled(!enabled)
             .h(px(self.layout.row))
             .flex_none()
-            .pl(px(if compact { 6. } else { 10. }))
+            .pl(px(self.layout.row_start()))
             .pr(px(if compact { 2. } else { 8. }))
             .flex()
             .items_center()
@@ -248,7 +256,7 @@ impl Launcher {
             .when(selected, |d| d.bg(rgb(bg)))
             .when(enabled, gpui::Styled::cursor_pointer)
             .child(app_details(app, m, ink, p, compact))
-            .when(selected && pinned && self.layout.width >= 262., |d| {
+            .when(selected && pinned && self.layout.show_pin(), |d| {
                 d.child(
                     div()
                         .flex_none()
@@ -276,7 +284,7 @@ impl Launcher {
                             this.show_menu(w, cx);
                         }
                     }));
-                let tip = if pinned && self.layout.width < 262. {
+                let tip = if pinned && !self.layout.show_pin() {
                     "In Dock · Shift+F10"
                 } else {
                     "Dock actions · Shift+F10"
@@ -370,7 +378,7 @@ impl Launcher {
                     .flex()
                     .items_center()
                     .gap(px(if layout.compact { 4. } else { 8. }))
-                    .pl(px(if layout.compact { 2. } else { 10. }))
+                    .pl(px(if layout.menu_heading() { 2. } else { layout.row_start() }))
                     .pr(px(if layout.compact { 2. } else { 8. }))
                     .when(layout.menu_heading(), gpui::Styled::justify_between)
                     .when_some(
