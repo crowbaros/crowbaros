@@ -76,6 +76,7 @@ impl AssetSource for Assets {
             "chevron-left" => include_bytes!("../assets/chevron-left.svg"),
             "chevron-right" => include_bytes!("../assets/chevron-right.svg"),
             "chevron-down" => include_bytes!("../assets/chevron-down.svg"),
+            "chevron-up" => include_bytes!("../assets/chevron-up.svg"),
             "plus" => include_bytes!("../assets/plus.svg"),
             "arrow-up" => include_bytes!("../assets/arrow-up.svg"),
             "stop" => include_bytes!("../assets/stop.svg"),

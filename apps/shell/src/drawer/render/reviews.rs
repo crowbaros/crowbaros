@@ -274,7 +274,7 @@ impl AgentSurface {
             .child(
                 div()
                     .id("review-model")
-                    .flex_1()
+                    .flex_shrink(1.)
                     .min_w_0()
                     .text_ellipsis()
                     .child(identity)
@@ -295,7 +295,9 @@ impl AgentSurface {
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Access to this folder", p)).into()),
                 )
             })
-            .when(state.can_stop(), |line| line.child(self.stop_control(state, p, cx)))
+            .when(state.can_stop(), |line| {
+                line.child(div().flex_1()).child(self.stop_control(state, p, cx))
+            })
     }
 
     pub(super) fn waiting_reviews(
@@ -337,6 +339,7 @@ impl AgentSurface {
             links.push(
                 self.task_link(ReviewLink::Waiting(&link.task), &child.thread, state, text, p, cx)
                     .flex_none()
+                    .pr(px(style::column_inset(width) - 4.))
                     .bg(rgb(style::mix(
                         p.canvas,
                         p.warning(),
@@ -545,15 +548,39 @@ impl AgentSurface {
                     )
                     .child(
                         div()
+                            .flex()
+                            .flex_wrap()
+                            .items_center()
+                            .gap_x(px(10.))
                             .text_size(px(style::SMALL))
                             .line_height(px(16.))
                             .font_weight(FontWeight::MEDIUM)
                             .text_color(rgb(p.muted))
-                            .child(StyledText::new(summary.progress).with_highlights(accents)),
+                            .child(
+                                div()
+                                    .min_w_0()
+                                    .child(StyledText::new(summary.progress).with_highlights(accents)),
+                            )
+                            .when(!summary.attention, |line| {
+                                line.child(
+                                    div()
+                                        .flex_none()
+                                        .flex()
+                                        .items_center()
+                                        .gap(px(3.))
+                                        .text_color(rgb(style::accent_ink(p)))
+                                        .child(if summary.open { "Hide details" } else { "Show details" })
+                                        .child(icon(
+                                            if summary.open { "chevron-up" } else { "chevron-down" },
+                                            style::accent_ink(p),
+                                            13.,
+                                        )),
+                                )
+                            }),
                     ),
             )
             .child(duration(summary.elapsed, p).self_start())
-            .when(summary.attention, |head| head.child(div().flex_none().w(px(14.))));
+            .when(summary.open, |head| head.child(div().flex_none().w(px(14.))));
         group = if summary.attention {
             group.child(header)
         } else {
@@ -568,11 +595,6 @@ impl AgentSurface {
                     .cursor_pointer()
                     .focus(move |s| s.border_color(rgb(p.focus)))
                     .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                    .child(div().flex_none().child(icon(
-                        if summary.open { "chevron-down" } else { "chevron-right" },
-                        p.muted,
-                        14.,
-                    )))
                     .child(self.thread_control(control))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
@@ -751,13 +773,14 @@ impl AgentSurface {
                             .w_full()
                             .flex()
                             .flex_wrap()
-                            .gap_x(px(16.))
+                            .gap_x(px(12.))
                             .gap_y(px(2.))
                             .child(
                                 div()
                                     .flex()
                                     .items_start()
                                     .gap(px(4.))
+                                    .min_w(px(66.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(activity.colour(p)))
                                     .child(activity.symbol(p))
@@ -769,7 +792,7 @@ impl AgentSurface {
                             }),
                     )
                     .when_some(task.error.as_ref().filter(|s| !s.is_empty()), |row, error| {
-                        row.child(div().pt(px(3.)).text_color(rgb(p.text)).child(error.clone()))
+                        row.child(div().pt(px(5.)).text_color(rgb(p.text)).child(error.clone()))
                     })
                     .when(
                         failed
@@ -792,6 +815,7 @@ impl AgentSurface {
             );
         if let Some(link) = &task.child {
             self.task_link(ReviewLink::Task(&task.id), &link.thread, state, body, p, cx)
+                .when(failed, |row| row.mt(px(4.)))
                 .when(last, |row| row.rounded_b(px(style::RADIUS_M)))
                 .aria_label(label)
                 .into_any_element()

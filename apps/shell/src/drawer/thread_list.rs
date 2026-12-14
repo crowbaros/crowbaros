@@ -265,7 +265,9 @@ impl AgentSurface {
                     .gap(px(5.))
                     .text_color(rgb(stand_color))
                     .when(stands, |stand| stand.font_weight(FontWeight::MEDIUM))
-                    .when(stand_dot, |stand| stand.child(style::state_dot(stand_color)))
+                    .when(stand_dot && !child_status, |stand| {
+                        stand.child(style::state_dot(stand_color))
+                    })
                     .when(!child_status, |stand| stand.child(row.stand.label().to_string())),
             );
 

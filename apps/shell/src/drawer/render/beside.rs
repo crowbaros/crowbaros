@@ -80,7 +80,11 @@ impl AgentSurface {
                 None
             };
             if turn.from_task {
-                record = record.child(super::turn::result_heading(&turn.message, p));
+                record = record
+                    .when(parent.turns().first().is_some_and(|t| t.turn != turn.turn), |d| {
+                        d.mt(px(-10.))
+                    })
+                    .child(super::turn::result_heading(&turn.message, p));
             } else if let Some(origin) = origin {
                 record = record.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child(origin));
             } else if !turn.message.is_empty() {

@@ -896,7 +896,12 @@ impl AgentSurface {
         let assignment = controller.state.task_parent().filter(|_| turn.turn == 1);
         let mut turn_col = div().w_full().flex().flex_col().gap(px(12.));
         if turn.from_task {
-            turn_col = turn_col.child(result_heading(&turn.message, p));
+            turn_col = turn_col
+                .when(
+                    controller.state.turns().first().is_some_and(|t| t.turn != turn.turn),
+                    |d| d.mt(px(-10.)),
+                )
+                .child(result_heading(&turn.message, p));
         } else if turn.from_harness {
             turn_col = turn_col.child(
                 div()

@@ -591,11 +591,21 @@ impl AgentSurface {
         ))
         .on_click(cx.listener(move |this, _, w, cx| this.move_to(!popped, w, cx)));
 
-        if !popped || beside {
+        if beside || (!popped && state.task_parent().is_none()) {
+            let space = if beside {
+                let controls = if popped {
+                    style::CONTROL
+                } else {
+                    style::CONTROL * 2. + 4.
+                };
+                ((style::column_inset(width) - controls - 17.) / 2.).max(8.)
+            } else {
+                4.
+            };
             bar = bar.child(
                 div()
                     .flex_none()
-                    .mx(px(4.))
+                    .mx(px(space))
                     .w(px(1.))
                     .h(px(16.))
                     .bg(rgb(style::mix(p.canvas, p.line, 0.45))),
@@ -2169,7 +2179,11 @@ impl AgentSurface {
                         .w(px(3.))
                         .h(px(40.))
                         .rounded_full()
-                        .bg(rgb(if grabbed { p.accent } else { p.line }))
+                        .bg(rgb(if grabbed {
+                            p.accent
+                        } else {
+                            style::mix(p.canvas, p.line, 0.62)
+                        }))
                         .group_hover("agent-resize", move |s| s.bg(rgb(p.accent))),
                 )
             })
