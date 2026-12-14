@@ -1,0 +1,299 @@
+// SPDX-License-Identifier: MIT
+
+use super::{Group, Workspaces};
+use crate::{
+    agent_workspaces, appearance, drawer, launcher,
+    model::{ActivePopover, Model, Popover, clear_active_popover_if, close_active_popover},
+    quick_settings,
+    ui::{BAR_HEIGHT, Close, icon, layer},
+};
+use crowbar_ui::{FocusPool, compact::signal, is_activate_key};
+use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
+
+#[derive(Clone, Debug, Eq, Hash, PartialEq)]
+enum Action {
+    Workspace(i32),
+    Thread(String),
+    Apps,
+    Agent,
+    Themes,
+    Lock,
+    Settings,
+}
+
+struct Row {
+    action: Action,
+    title: String,
+    selected: bool,
+    attention: bool,
+}
+
+impl Row {
+    fn tool(action: Action, title: &str) -> Self {
+        Self {
+            action,
+            title: title.to_string(),
+            selected: false,
+            attention: false,
+        }
+    }
+}
+
+fn rows(m: &Model, group: Group) -> Vec<Row> {
+    let Workspaces { numbered, threads } = Workspaces::read(m);
+    let mut rows: Vec<_> = numbered
+        .into_iter()
+        .map(|ws| Row {
+            action: Action::Workspace(ws.id),
+            title: ws.label(),
+            selected: ws.selected,
+            attention: ws.attention,
+        })
+        .collect();
+    rows.extend(threads.into_iter().map(|chip| Row {
+        action: Action::Thread(chip.thread),
+        title: format!("Agent · {}", chip.title),
+        selected: chip.visiting,
+        attention: chip.using,
+    }));
+    if group == Group::All {
+        rows.push(Row::tool(Action::Apps, "Applications"));
+        rows.push(Row::tool(Action::Agent, "Agent"));
+    }
+    if matches!(group, Group::Tools | Group::All) {
+        rows.push(Row::tool(Action::Themes, "Quick Themes"));
+        rows.push(Row::tool(Action::Lock, "Lock"));
+    }
+    if group == Group::All {
+        rows.push(Row::tool(Action::Settings, "Quick Settings"));
+    }
+    rows
+}
+
+pub(super) struct Menu {
+    model: Entity<Model>,
+    group: Group,
+    focus: FocusHandle,
+    controls: FocusPool<Action>,
+    scroll: ScrollHandle,
+}
+
+impl Popover for Menu {
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
+        window.remove_window();
+        cx.refresh_windows();
+    }
+}
+
+impl Menu {
+    fn activate(&mut self, action: &Action, window: &mut Window, cx: &mut Context<Self>) {
+        let model = self.model.clone();
+        if !rows(model.read(cx), self.group).iter().any(|row| row.action == *action) {
+            return;
+        }
+        let width = f32::from(window.viewport_size().width);
+        self.close(window, cx);
+        match action {
+            Action::Workspace(id) => model.read(cx).compositor.focus_workspace(*id),
+            Action::Thread(thread) => model.read(cx).compositor.show_agent_workspace(thread.clone()),
+            Action::Apps => launcher::toggle(model, cx),
+            Action::Agent => drawer::toggle_from_bar(&model, width, cx),
+            Action::Themes => appearance::toggle_theme_switcher(model, cx),
+            Action::Lock => model.read(cx).compositor.lock(true),
+            Action::Settings => quick_settings::toggle(model, cx),
+        }
+    }
+
+    fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
+        let key = &event.keystroke;
+        let mods = key.modifiers;
+        if mods.control || mods.alt || mods.platform || mods.function || (mods.shift && key.key != "tab") {
+            return;
+        }
+        match key.key.as_str() {
+            "tab" if mods.shift => w.focus_prev(cx),
+            "tab" | "down" => w.focus_next(cx),
+            "up" => w.focus_prev(cx),
+            "home" | "end" => {
+                let rows = rows(self.model.read(cx), self.group);
+                if let Some(row) = if key.key == "home" { rows.first() } else { rows.last() } {
+                    w.focus(&self.controls.handle(row.action.clone(), cx), cx);
+                }
+            }
+            _ => return,
+        }
+        cx.stop_propagation();
+        cx.notify();
+    }
+}
+
+impl Render for Menu {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let size = w.viewport_size();
+        let top = px(BAR_HEIGHT + 4.);
+        let m = self.model.read(cx);
+        let p = m.palette();
+        let accent = signal(p.ui);
+        let rows = rows(m, self.group);
+        let mut list = div()
+            .id("bar-choices")
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .overflow_y_scroll()
+            .track_scroll(&self.scroll)
+            .on_scroll(cx.listener(|this, _: &ScrollEvent, w, cx| {
+                if this.scroll.max_offset().y > px(0.) {
+                    w.focus(&this.focus, cx);
+                    cx.notify();
+                }
+            }));
+        self.controls.retain(|id| rows.iter().any(|r| &r.action == id));
+        for (i, row) in rows.into_iter().enumerate() {
+            let action = row.action;
+            let handle = self.controls.handle(action.clone(), cx);
+            let focused = handle.is_focused(w);
+            if focused {
+                self.scroll.scroll_to_item(i);
+            }
+            let keyboard = action.clone();
+            let workspace = matches!(action, Action::Thread(_) | Action::Workspace(_));
+            let ink = if row.selected { accent } else { p.text };
+            list = list.child(
+                div()
+                    .id(format!("bar-row-{action:?}"))
+                    .role(Role::MenuItem)
+                    .aria_label(row.title.clone())
+                    .when(workspace, |d| d.aria_selected(row.selected))
+                    .track_focus(&handle)
+                    .flex()
+                    .flex_none()
+                    .items_center()
+                    .h(px(29.))
+                    .px(px(7.))
+                    .gap(px(6.))
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(transparent_black())
+                    .cursor_pointer()
+                    .text_color(rgb(ink))
+                    .when(row.selected, |d| d.font_weight(FontWeight::SEMIBOLD))
+                    .when(focused, |d| {
+                        d.border_dashed()
+                            .border_color(rgb(accent))
+                            .bg(rgb(crowbar_theme::mix(p.canvas, accent, 0.1)))
+                    })
+                    .when(!focused, |d| d.hover(move |s| s.bg(rgb(p.surface))))
+                    .child(div().flex_1().min_w_0().truncate().child(row.title))
+                    .when(row.attention, |d| {
+                        d.child(div().size(px(5.)).rounded_full().bg(rgb(accent)))
+                    })
+                    .when(row.selected, |d| d.child(icon("check", ink, 14.)))
+                    .when_some(
+                        match &action {
+                            Action::Thread(id) => Some(id.clone()),
+                            _ => None,
+                        },
+                        |d, thread| {
+                            d.on_mouse_down(
+                                MouseButton::Right,
+                                cx.listener(move |this, event: &MouseDownEvent, w, cx| {
+                                    let model = this.model.clone();
+                                    if !agent_workspaces::thread_has_windows(&model.read(cx).snapshot, &thread) {
+                                        return;
+                                    }
+                                    this.close(w, cx);
+                                    agent_workspaces::toggle_menu(
+                                        model,
+                                        thread.clone(),
+                                        f32::from(event.position.x),
+                                        cx,
+                                    );
+                                }),
+                            )
+                        },
+                    )
+                    .on_any_mouse_down(|_, w, _| w.prevent_default())
+                    .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
+                        if is_activate_key(event) {
+                            cx.stop_propagation();
+                            this.activate(&keyboard, w, cx);
+                        }
+                    }))
+                    .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
+                        if !event.is_keyboard() && event.click_count() == 1 {
+                            this.activate(&action, w, cx);
+                        }
+                    })),
+            );
+        }
+        div()
+            .id("workspace-backdrop")
+            .key_context("Workspaces")
+            .track_focus(&self.focus)
+            .size_full()
+            .pt(top)
+            .pl(px(6.))
+            .flex()
+            .items_start()
+            .font_family(crowbar_ui::FONT_UI)
+            .text_size(px(12.5))
+            .line_height(px(17.))
+            .on_key_down(cx.listener(Self::key))
+            .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
+            .on_any_mouse_down(cx.listener(|this, _, w, cx| this.close(w, cx)))
+            .child(
+                div()
+                    .id("workspace-menu")
+                    .role(Role::Menu)
+                    .aria_label("Workspaces")
+                    .flex()
+                    .flex_col()
+                    .w((size.width - px(12.)).clamp(px(1.), px(268.)))
+                    .max_h((size.height - top - px(6.)).max(px(42.)))
+                    .rounded(px(10.))
+                    .p(px(5.))
+                    .bg(rgb(p.canvas))
+                    .border_1()
+                    .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.21)))
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .child(list),
+            )
+    }
+}
+
+pub(super) fn toggle(model: Entity<Model>, group: Group, cx: &mut App) {
+    let open = model.read(cx).popover::<Menu>().is_some();
+    close_active_popover(&model, cx);
+    if open {
+        return;
+    }
+    let target = model.clone();
+    let options = layer(
+        "workspaces",
+        Layer::Overlay,
+        Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+        0.,
+        0.,
+        Some(-1.),
+        KeyboardInteractivity::Exclusive,
+    );
+    match cx.open_window(options, move |w, cx| {
+        let focus = cx.focus_handle();
+        w.focus(&focus, cx);
+        cx.new(|_| Menu {
+            model: target,
+            group,
+            focus,
+            controls: FocusPool::new(),
+            scroll: ScrollHandle::new(),
+        })
+    }) {
+        Ok(handle) => {
+            model.update(cx, |m, _| m.active_popover = Some(ActivePopover::new(handle)));
+            cx.refresh_windows();
+        }
+        Err(error) => log::error!("Opening the workspace menu: {error}"),
+    }
+}

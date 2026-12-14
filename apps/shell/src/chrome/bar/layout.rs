@@ -39,7 +39,7 @@ pub(super) struct Layout {
 }
 
 impl Layout {
-    pub fn fit(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool) -> Self {
+    pub(super) fn fit(m: &Model, width: f32, numbers: usize, threads: usize, timer: bool) -> Self {
         let state = m.agent.state();
         let marked = state.mark() != Mark::Idle || state.mark_highlighted();
         let access = state.root_sign() == Some(RootSign::Allowance);
@@ -47,70 +47,23 @@ impl Layout {
         let quotes = m.agent.total_staged_quotes() > 0 && m.agent_window.is_none();
         let narrow = width < 600.;
         let tiny = width < 320.;
-        let pad = if tiny {
-            1.
-        } else if narrow {
-            4.
-        } else {
-            10.
-        };
-        let gap = if tiny {
-            1.
-        } else if narrow {
-            4.
-        } else {
-            12.
-        };
         let timer_left = timer && (width < 800. || (width < 940. && stop));
-        let space = if tiny {
-            1.
-        } else if narrow || timer_left {
-            4.
-        } else {
-            8.
-        };
-        let tools_gap = if tiny {
-            1.
+        let (pad, gap, space, tools_gap, clock, menu) = if tiny {
+            (1., 1., 1., 1., 36., 24.)
         } else if narrow {
-            2.
+            (4., 4., 4., 2., 42., 32.)
         } else {
-            4.
+            (10., 12., if timer_left { 4. } else { 8. }, 4., 120., 32.)
         };
-        let clock = if tiny {
-            36.
-        } else if narrow {
-            42.
-        } else {
-            120.
+        let timer = match (timer, narrow) {
+            (false, _) => 0.,
+            (true, true) => 48.,
+            (true, false) => 88.,
         };
-        let menu = if tiny { 24. } else { 32. };
-        let timer = if !timer {
-            0.
-        } else if narrow {
-            48.
+        let (mark, root, stop) = if width < 360. {
+            (54. * f32::from(marked), 30. * f32::from(access), 38. * f32::from(stop))
         } else {
-            88.
-        };
-        let mark = if !marked {
-            0.
-        } else if tiny {
-            54.
-        } else {
-            72.
-        };
-        let root = if !access {
-            0.
-        } else if tiny {
-            30.
-        } else {
-            40.
-        };
-        let stop = if !stop {
-            0.
-        } else if tiny {
-            38.
-        } else {
-            50.
+            (72. * f32::from(marked), 40. * f32::from(access), 50. * f32::from(stop))
         };
         let agent = if quotes { 50. } else { APP };
         let status: f32 = [root, mark, stop]
