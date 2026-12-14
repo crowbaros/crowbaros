@@ -106,8 +106,6 @@ impl Picker {
                 _ => "Refresh failed",
             };
             (short.into(), status.into())
-        } else if self.selected == super::Selection::Lost && !self.rows.is_empty() {
-            ("Choose again".into(), "Selection removed".into())
         } else if self.action_focus.is_focused(w) {
             let hint = if self.history.failed.is_some() {
                 "Enter to retry"
@@ -115,6 +113,8 @@ impl Picker {
                 "Enter clears all"
             };
             (hint.into(), hint.into())
+        } else if self.selected == super::Selection::Lost && !self.rows.is_empty() {
+            ("Choose again".into(), "Selection removed".into())
         } else if self.rows.is_empty() {
             ("Clipboard".into(), self.title().to_owned())
         } else {
