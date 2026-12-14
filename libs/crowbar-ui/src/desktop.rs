@@ -27,33 +27,43 @@ fn windows(p: Palette, scale: f32) -> Div {
         .relative()
         .size_full()
         .child(
-            frame(p.line, p.surface)
+            frame(p.line, p.surface_elevated)
                 .left(s(14.))
-                .bottom(s(29.))
-                .w(s(64.))
-                .h(s(39.))
+                .bottom(s(33.))
+                .w(s(68.))
+                .h(s(41.))
                 .child(line(25., p.text))
                 .child(line(35., p.muted))
                 .child(line(23., p.muted))
                 .child(line(15., p.accent)),
         )
         .child(
-            frame(p.focus, p.surface_elevated)
-                .left(s(54.))
-                .bottom(s(19.))
-                .w(s(68.))
-                .h(s(38.))
+            frame(p.focus, p.canvas)
+                .left(s(50.))
+                .bottom(s(18.))
+                .w(s(84.))
+                .h(s(45.))
+                .flex_row()
+                .items_center()
+                .justify_around()
+                .child(
+                    div()
+                        .text_color(rgb(p.text))
+                        .text_size(s(18.))
+                        .line_height(s(23.))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .child("Aa"),
+                )
                 .child(
                     div()
                         .flex()
-                        .justify_between()
-                        .items_center()
-                        .child(line(25., p.text))
-                        .child(div().size(s(4.)).rounded_full().bg(rgb(p.focus))),
-                )
-                .child(line(45., p.muted))
-                .child(line(32., p.muted))
-                .child(div().mt(s(2.)).w(s(20.)).h(s(6.)).rounded(s(2.)).bg(rgb(p.accent))),
+                        .flex_col()
+                        .gap(s(4.))
+                        .child(line(31., p.text))
+                        .child(line(35., p.muted))
+                        .child(line(23., p.muted))
+                        .child(div().mt(s(1.)).w(s(19.)).h(s(6.)).rounded(s(2.)).bg(rgb(p.accent))),
+                ),
         )
 }
 
@@ -155,7 +165,35 @@ pub fn artwork_title(name: &str) -> String {
 
 #[cfg(test)]
 mod tests {
-    use super::artwork_title;
+    use super::*;
+
+    struct Sample(Palette);
+
+    impl Render for Sample {
+        fn render(&mut self, _: &mut gpui::Window, _: &mut gpui::Context<Self>) -> impl IntoElement {
+            let artwork = crate::render_image_from_rgba(1, 1, vec![45, 82, 140, 255]).unwrap();
+            desktop_scene(Some(artwork), self.0, 196.)
+        }
+    }
+
+    #[gpui::test]
+    fn a_sample_window_shows_the_canvas_even_when_the_desktop_has_artwork(cx: &mut gpui::TestAppContext) {
+        let palette = Palette {
+            canvas: 0xf2e5bc,
+            ..Palette::default()
+        };
+        let (_, cx) = cx.add_window_view(|_, _| Sample(palette));
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            let scale = window.scale_factor();
+            assert!(window.painted_quads().iter().any(|q| {
+                q.background.as_solid() == Some(rgb(palette.canvas).into())
+                    && q.bounds.size.width >= px(75.).scale(scale)
+                    && q.bounds.size.width < px(130.).scale(scale)
+                    && q.bounds.size.height >= px(40.).scale(scale)
+            }));
+        });
+    }
 
     #[test]
     fn the_desktop_shows_artwork_titles_and_preserves_non_slug_names() {

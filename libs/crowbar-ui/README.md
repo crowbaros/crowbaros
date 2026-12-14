@@ -14,10 +14,11 @@ Shared GPUI UI library for native CrowbarOS apps following `DESIGN.md`. It build
 - **Window tree audit** (`src/tree_check/`, #542): `audit_tree` (always available) and, under `test-support`, `capture_window_tree`, `check_window_tree`, and `assert_window_tree` fail any app window that emits no tree, emits no controls, or leaves a control unnamed, and return each control's role, name, state, value, and logical center for tree-driven click tests. Because GPUI only emits AccessKit nodes for elements with `.role(...)`, custom interactive elements must declare a role and app tests should assert their expected controls in the returned `TreeReport`.
 
 The [desktop scene](src/desktop.rs) draws a supplied wallpaper and palette
-behind two sample windows, a bar and a dock. Studio Settings and the
-shell's switcher scale the same 16∶9 scene to the available space without
-reading any window content. Pass no image to compare saved palettes in
-History. For installed themes, `artwork_title` turns simple filenames
+behind two sample windows, a bar and a dock. The front window shows the
+design's text on its canvas, even when variants share a wallpaper. Studio
+Settings and the shell's switcher scale the same 16∶9 scene to the available
+space without reading any window content. In history, include artwork only
+for verified bundled pictures outside Studio Mode. For installed themes, `artwork_title` turns simple filenames
 like `blue-vent.webp` into **Blue Vent**. Keep personal filenames intact.
 
 ## Following Appearance
