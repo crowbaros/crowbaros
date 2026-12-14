@@ -357,7 +357,7 @@ pub(super) fn result_heading(message: &str, p: Palette) -> Div {
         .w_full()
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(px(6.))
         .child(
             div()
                 .text_size(px(style::BODY))
@@ -370,7 +370,7 @@ pub(super) fn result_heading(message: &str, p: Palette) -> Div {
                 div()
                     .text_size(px(style::SMALL))
                     .text_color(rgb(p.muted))
-                    .child(format!("·  Turn {n}")),
+                    .child(format!("·  From turn {n}")),
             )
         })
 }

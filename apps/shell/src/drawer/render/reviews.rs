@@ -45,6 +45,24 @@ impl Activity {
         !matches!(self, Self::Done | Self::Working | Self::Offline | Self::Stopped)
     }
 
+    fn symbol(self, p: Palette) -> Div {
+        let color = self.colour(p);
+        let area = div()
+            .flex_none()
+            .w(px(12.))
+            .h(px(16.))
+            .flex()
+            .items_center()
+            .justify_center();
+        match self {
+            Self::Waiting => area.child(icon("clock", color, 13.)),
+            Self::Working => area.child(style::state_dot(color)),
+            Self::Done => area.child(icon("check", color, 14.)),
+            Self::Stopped => area.child(div().size(px(7.)).rounded(px(1.5)).bg(rgb(color))),
+            _ => area.child(icon("alert", color, 13.)),
+        }
+    }
+
     fn colour(self, p: Palette) -> u32 {
         match self {
             Self::Waiting => p.warning(),
@@ -318,7 +336,11 @@ impl AgentSurface {
             links.push(
                 self.task_link(ReviewLink::Waiting(&link.task), &child.thread, state, text, p, cx)
                     .flex_none()
-                    .bg(rgb(style::mix(p.canvas, p.warning(), 0.09)))
+                    .bg(rgb(style::mix(
+                        p.canvas,
+                        p.warning(),
+                        if p.is_dark() { 0.09 } else { 0.055 },
+                    )))
                     .tooltip(move |_, cx| cx.new(|_| style::Tip::new(title.clone(), p)).into())
                     .aria_label(label),
             );
@@ -492,17 +514,6 @@ impl AgentSurface {
         };
         let control = controls::control_id(&action);
         let title = format!("{} · {} · {}", summary.purpose, summary.progress, summary.elapsed);
-        let mut marks = div().flex_none().flex().items_center().gap(px(4.));
-        if !summary.open {
-            for task in tasks.iter().take(crowbar_protocol::lever::MAX_ACTIVE_REVIEWS) {
-                marks = marks.child(thread_list::harness_icon(
-                    &harness(task, state),
-                    14.,
-                    style::block_fill(p),
-                    p,
-                ));
-            }
-        }
         let header = div()
             .relative()
             .w_full()
@@ -516,7 +527,13 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(8.))
-            .when(!summary.open, |head| head.child(marks))
+            .when(!summary.attention, |head| {
+                head.child(div().flex_none().child(icon(
+                    if summary.open { "chevron-down" } else { "chevron-right" },
+                    p.muted,
+                    15.,
+                )))
+            })
             .child(
                 div()
                     .flex_1()
@@ -542,7 +559,7 @@ impl AgentSurface {
                     ),
             )
             .child(duration(summary.elapsed, p).self_start())
-            .when(summary.attention, |head| head.child(div().flex_none().w(px(14.))));
+            .child(div().flex_none().w(px(14.)));
         group = if summary.attention {
             group.child(header)
         } else {
@@ -557,11 +574,6 @@ impl AgentSurface {
                     .cursor_pointer()
                     .focus(move |s| s.border_color(rgb(p.focus)))
                     .hover(move |s| s.bg(rgb(style::hover_fill(p))))
-                    .child(icon(
-                        if summary.open { "chevron-down" } else { "chevron-right" },
-                        p.muted,
-                        14.,
-                    ))
                     .child(self.thread_control(control))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
@@ -739,9 +751,13 @@ impl AgentSurface {
                             .gap_y(px(2.))
                             .child(
                                 div()
+                                    .flex()
+                                    .items_start()
+                                    .gap(px(4.))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .text_color(rgb(activity.colour(p)))
-                                    .child(info),
+                                    .child(activity.symbol(p))
+                                    .child(div().min_w_0().child(info)),
                             )
                             .child(div().text_color(rgb(p.muted)).child(identity))
                             .when_some(turn.filter(|_| child.is_some_and(|t| t.turns > 1)), |row, turn| {
