@@ -209,6 +209,13 @@ impl Overlay {
             return;
         }
         if !event.is_held
+            && !event.keystroke.modifiers.modified()
+            && EditMenu::for_key(&event.keystroke.key) == Some(*menu)
+        {
+            self.close_sheet(w, cx);
+            return;
+        }
+        if !event.is_held
             && let Some(choice) = menu.shortcut(&event.keystroke.key)
         {
             self.use_choice(choice, w, cx);
@@ -359,17 +366,12 @@ impl Overlay {
                 if editor.label.is_some() || editor.dragging() {
                     return;
                 }
-                if !event.is_held && !modifiers.modified() {
-                    let menu = match key {
-                        "m" => Some(EditMenu::Tools),
-                        "p" => Some(EditMenu::Style),
-                        "o" => Some(EditMenu::Finish),
-                        _ => None,
-                    };
-                    if let Some(menu) = menu {
-                        self.edit_menu(menu, w, cx);
-                        return;
-                    }
+                if !event.is_held
+                    && !modifiers.modified()
+                    && let Some(menu) = EditMenu::for_key(key)
+                {
+                    self.edit_menu(menu, w, cx);
+                    return;
                 }
                 let step = if modifiers.shift { 10. } else { 1. };
                 let action = match key {

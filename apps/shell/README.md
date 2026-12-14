@@ -1209,7 +1209,7 @@ arrow keys to see its name and shortcut. A filled tile marks the tool in
 use. A dashed outline shows where Enter or Space will act.
 
 Click the color dot or press `P` to choose a color and size. Use `+` and
-`−` in this menu to adjust the size. While typing a label, click the dot
+`-` in this menu to adjust the size. While typing a label, click the dot
 to style it, then close the menu to resume typing. **Done** places the
 label and **Cancel** abandons that label edit.
 
@@ -1217,7 +1217,7 @@ On a short or narrow desktop, the controls share one row below the
 picture. **Finish** (`O`) offers **Copy**, **Save**, **Copy and save**
 and **Discard**. Choose an action by clicking it, or move with the arrow
 keys or Tab and press Enter. The menu opens without a choice. Escape
-closes it and leaves the picture open.
+or the same menu key closes a menu and leaves the picture open.
 
 ![A label and arrow on a screenshot](docs/assets/screenshot-editor.webp)
 

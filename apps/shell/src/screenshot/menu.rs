@@ -24,6 +24,15 @@ pub(super) enum Choice {
 }
 
 impl EditMenu {
+    pub(super) fn for_key(key: &str) -> Option<Self> {
+        match key {
+            "m" => Some(Self::Tools),
+            "p" => Some(Self::Style),
+            "o" => Some(Self::Finish),
+            _ => None,
+        }
+    }
+
     pub(super) fn rows(self, editor: &Editor) -> Vec<Vec<Choice>> {
         match self {
             Self::Tools => {

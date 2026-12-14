@@ -2,7 +2,6 @@
 
 use super::{Overlay, Palette, Pt, Screen, Sheet, button, hint, icon};
 use crate::screenshot::{
-    Output,
     editor::{COLORS, Editor},
     menu::{Choice, EditMenu},
 };
@@ -84,9 +83,7 @@ impl Choice {
             Self::Help => button("keys", "Shortcuts", p, false)
                 .aria_keyshortcuts("?")
                 .child("Shortcuts"),
-            Self::Export(output) => {
-                button(output.label(), output.label(), p, output == Output::Both).child(output.label())
-            }
+            Self::Export(output) => button(output.label(), output.label(), p, false).child(output.label()),
             Self::Discard => button("discard", "Discard", p, false).child("Discard"),
         }
     }
