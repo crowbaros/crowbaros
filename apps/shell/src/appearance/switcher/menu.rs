@@ -159,7 +159,7 @@ pub(super) fn render(
             div()
                 .flex()
                 .justify_end()
-                .when(!compact, |el| el.pr_4())
+                .when(!compact, gpui::Styled::pr_4)
                 .w(px(width))
                 .child(menu.child(list)),
         );
