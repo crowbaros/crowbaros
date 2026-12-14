@@ -63,6 +63,7 @@ impl Overlay {
             .absolute()
             .inset_0()
             .occlude()
+            .capture_any_mouse_down(cx.listener(|s, _, _, _| s.pressed_on_sheet = true))
             .flex()
             .items_center()
             .justify_center()

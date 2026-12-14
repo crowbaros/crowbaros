@@ -54,7 +54,7 @@ pub(super) enum Action {
 
 impl Overlay {
     pub(super) fn discard(&mut self, w: &mut Window, cx: &mut Context<Self>) {
-        if !self.busy && self.active(w, cx) {
+        if !self.busy && self.sheet.is_none() && self.active(w, cx) {
             self.close(w, cx);
             if let Some(previous) = self.previous.take() {
                 super::notice(&self.model, Some(*previous), cx);
@@ -142,6 +142,7 @@ impl Overlay {
             Screen::Edit(editor) => editor.label.is_none() && !editor.dragging(),
         };
         if !self.busy && available {
+            self.repeat_key = None;
             self.sheet = if matches!(self.sheet, Some(Sheet::Shortcuts(_))) {
                 None
             } else {
@@ -209,6 +210,15 @@ impl Overlay {
         if self.busy {
             return;
         }
+        if self.sheet.is_some() {
+            self.repeat_key = None;
+        } else if event.is_held {
+            if self.repeat_key.as_ref() != Some(&event.keystroke) {
+                return;
+            }
+        } else {
+            self.repeat_key = Some(event.keystroke.clone());
+        }
         let modifiers = event.keystroke.modifiers;
         let key = event.keystroke.key.as_str();
         if !event.is_held
@@ -260,8 +270,8 @@ impl Overlay {
                     "y" | "z" if modifiers.control => Action::Redo,
                     "d" if modifiers.alt => Action::Duplicate,
                     "x" if modifiers.control => Action::InsertBand,
-                    "c" if modifiers.control => Action::Export(Output::Copy),
-                    "s" if modifiers.control && !modifiers.shift => Action::Export(Output::Save),
+                    "c" if modifiers.control && !event.is_held => Action::Export(Output::Copy),
+                    "s" if modifiers.control && !modifiers.shift && !event.is_held => Action::Export(Output::Save),
                     "+" | "=" => Action::Zoom(1.25),
                     "-" => Action::Zoom(0.8),
                     "0" => Action::Fit,

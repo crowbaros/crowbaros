@@ -81,6 +81,7 @@ impl Render for Overlay {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let p = self.model.read(cx).palette();
         let size = window_size(w);
+        let showing_sheet = self.sheet.is_some();
         let content = match &self.screen {
             Screen::Pick(picker, frozen) => self.picker(picker, frozen, p, size, cx),
             Screen::Edit(editor) => self.editor(editor, p, size, cx),
@@ -99,6 +100,14 @@ impl Render for Overlay {
             .key_context("Screenshot")
             .on_action(cx.listener(|s, _: &Close, w, cx| s.escape(w, cx)))
             .on_key_down(cx.listener(Self::key))
+            .capture_any_mouse_down(cx.listener(move |s, event: &MouseDownEvent, _, cx| {
+                if s.sheet.is_some() != showing_sheet || (!showing_sheet && s.pressed_on_sheet && event.click_count > 1)
+                {
+                    cx.stop_propagation();
+                } else if !showing_sheet {
+                    s.pressed_on_sheet = false;
+                }
+            }))
             .on_any_mouse_down(cx.listener(Self::down))
             .on_mouse_move(cx.listener(|s, e: &MouseMoveEvent, w, cx| s.motion(e.position, e.modifiers, None, w, cx)))
             .capture_any_mouse_up(cx.listener(Self::release))

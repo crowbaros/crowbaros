@@ -134,6 +134,7 @@ impl Overlay {
                         if event.button == MouseButton::Left
                             && event.click_count == 1
                             && !s.busy
+                            && s.sheet.is_none()
                             && let Screen::Pick(picker, _) = &mut s.screen
                         {
                             picker.press_guide(coords(&picker.target, event.position, w));
@@ -208,22 +209,27 @@ impl Overlay {
             })
             .when(picker.mode != Mode::Smart && pixels.is_some(), |el| {
                 el.child(
-                    button(if edit { "capture-edit" } else { "capture-save" }, "Capture", p, true)
-                        .aria_description(if edit { "Open in the editor" } else { "Save and copy" })
-                        .h(height)
-                        .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
-                        .on_mouse_move(|_, _, cx| cx.stop_propagation())
-                        .aria_keyshortcuts("Enter")
-                        .child(if edit { "Capture to edit" } else { "Capture" })
-                        .on_click(cx.listener(move |s, event, w, cx| {
-                            if fresh(event)
-                                && let Screen::Pick(picker, _) = &s.screen
-                                && picker.annotate == edit
-                                && picker.selection() == selection
-                            {
-                                s.enter(w, cx);
-                            }
-                        })),
+                    button(
+                        (if edit { "capture-edit" } else { "capture-save" }, picker.mode as usize),
+                        "Capture",
+                        p,
+                        true,
+                    )
+                    .aria_description(if edit { "Open in the editor" } else { "Save and copy" })
+                    .h(height)
+                    .on_any_mouse_down(|_, _, cx| cx.stop_propagation())
+                    .on_mouse_move(|_, _, cx| cx.stop_propagation())
+                    .aria_keyshortcuts("Enter")
+                    .child(if edit { "Capture to edit" } else { "Capture" })
+                    .on_click(cx.listener(move |s, event, w, cx| {
+                        if fresh(event)
+                            && let Screen::Pick(picker, _) = &s.screen
+                            && picker.annotate == edit
+                            && picker.selection() == selection
+                        {
+                            s.enter(w, cx);
+                        }
+                    })),
                 )
             })
     }
