@@ -2,8 +2,12 @@ use super::{
     NewThread, ReviewGroup, ReviewPlan, ReviewResult, ReviewReturn, Store, TASK_COLUMNS, TurnOrigin, task_summary,
 };
 use crate::harness::{REVIEW_ACCESS, ReviewSession};
+use crate::observation::Observation;
 use crate::sys;
-use crowbar_protocol::lever::{MAX_ACTIVE_REVIEWS, ReviewMember, ReviewMembers, ReviewReceipt, TaskState, TaskSummary};
+use crowbar_protocol::lever::{
+    MAX_ACTIVE_REVIEWS, REVIEW_EXCERPT_BYTES, ReviewEvidence, ReviewMember, ReviewMembers, ReviewReceipt, ReviewTurn,
+    TaskState, TaskSummary,
+};
 use rusqlite::{OptionalExtension, params};
 use sha2::{Digest, Sha256};
 use std::collections::HashSet;
@@ -108,6 +112,77 @@ impl Store {
             .map_err(failed)?
             .collect::<Result<_, _>>()
             .map_err(failed)
+    }
+
+    pub(crate) fn record_review_source(&self, thread: &str, turn: u64, source: &Observation) -> Result<(), String> {
+        let saved = self
+            .conn
+            .execute(
+                "UPDATE turns SET review_source=?3 WHERE thread_id=?1 AND turn_number=?2 AND state='working'
+             AND review_source IS NULL AND EXISTS (SELECT 1 FROM tasks WHERE child_thread=?1 AND access=turns.mode)",
+                params![
+                    thread,
+                    turn as i64,
+                    serde_json::to_string(source).map_err(|e| e.to_string())?
+                ],
+            )
+            .map_err(|e| format!("could not save the review source: {e}"))?;
+        if saved != 1 {
+            return Err("This review no longer matches the turn.".into());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn review_evidence(
+        &self,
+        thread: &str,
+        task: &TaskSummary,
+        current: Option<&Observation>,
+    ) -> Result<Option<ReviewEvidence>, String> {
+        let Some(child) = task.child.as_ref().filter(|c| c.thread == thread) else {
+            return Ok(None);
+        };
+        let failed = |e| format!("could not read the review source: {e}");
+        let mut query = self
+            .conn
+            .prepare(
+                "SELECT turn_number, length(CAST(answer AS BLOB)), review_source, mode
+             FROM turns WHERE thread_id=?1 AND turn_number IN
+             (?2, (SELECT max(turn_number) FROM turns WHERE thread_id=?1))
+             ORDER BY turn_number",
+            )
+            .map_err(failed)?;
+        let mut turns = query
+            .query_map(params![thread, child.turn as i64], |row| {
+                let saved: Option<String> = row.get(2)?;
+                let access: Option<String> = row.get(3)?;
+                let source = saved
+                    .and_then(|s| serde_json::from_str::<Observation>(&s).ok())
+                    .zip(access)
+                    .map(|(snapshot, mode)| snapshot.compare(current, mode));
+                Ok(ReviewTurn {
+                    turn: row.get::<_, i64>(0)? as u64,
+                    answer_bytes: row.get::<_, i64>(1)? as u64,
+                    source,
+                })
+            })
+            .map_err(failed)?;
+        let Some(assigned) = turns
+            .next()
+            .transpose()
+            .map_err(failed)?
+            .filter(|t| t.turn == child.turn)
+        else {
+            return Ok(None);
+        };
+        Ok(Some(ReviewEvidence {
+            task: task.id.clone(),
+            outcome: task.state.clone(),
+            assigned,
+            latest: turns.next().transpose().map_err(failed)?,
+            checked: current.map(|c| c.at),
+            revision: current.and_then(|c| c.revision.clone()),
+        }))
     }
 
     pub(crate) fn review_session(&self, thread: &str, instance: &str) -> Result<Option<ReviewSession>, String> {
@@ -269,7 +344,7 @@ impl Store {
     }
 
     fn results_for(&self, parent: &str, group: Option<&str>, task: Option<&str>) -> Result<Vec<ReviewResult>, String> {
-        const LIMIT: usize = 4096;
+        const LIMIT: usize = REVIEW_EXCERPT_BYTES;
         let failed = |e| format!("could not read the review results: {e}");
         let mut statement = self
             .conn

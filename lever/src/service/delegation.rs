@@ -15,6 +15,20 @@ enum ReviewChoice {
     Unavailable(&'static str),
 }
 
+fn evidence_reply(thread: String, evidence: Option<crowbar_protocol::lever::ReviewEvidence>) -> RequestOutcome {
+    RequestOutcome {
+        reply: Some(
+            Reply::ReviewEvidence {
+                thread,
+                evidence: evidence.map(Box::new),
+            }
+            .into(),
+        ),
+        subscribe: None,
+        broadcasts: Vec::new(),
+    }
+}
+
 fn storage(err: String) -> RequestOutcome {
     error_outcome(ErrorCode::StorageError, &err)
 }
@@ -286,6 +300,52 @@ impl Service {
              A missing child is unavailable.\n{data}",
             target.turn
         )))
+    }
+
+    fn evidence_target(&self, child: &str) -> Option<(crowbar_protocol::lever::TaskSummary, String)> {
+        let record = self.recorded();
+        let (parent, task) = record.task_for_child(child).ok()??;
+        if record.being_deleted(child)
+            || record.being_deleted(&parent)
+            || record.archived(child).ok()?
+            || record.archived(&parent).ok()?
+        {
+            return None;
+        }
+        let session = record.review_session(child, &task.instance).ok()??;
+        Some((task, session.cwd))
+    }
+
+    pub(super) fn handle_review_evidence(&mut self, peer: u64, child: String) -> RequestOutcome {
+        if let Some((task, cwd)) = self.evidence_target(&child) {
+            let outcome = self.check_project_folders(
+                peer,
+                ProjectCheck::Evidence {
+                    child: child.clone(),
+                    task: task.id.clone(),
+                    cwd: cwd.clone(),
+                },
+            );
+            if outcome.reply.is_none() {
+                return outcome;
+            }
+            return self.review_evidence_reply(child, &task.id, &cwd, None);
+        }
+        evidence_reply(child, None)
+    }
+
+    pub(super) fn review_evidence_reply(
+        &self,
+        child: String,
+        task_id: &str,
+        cwd: &str,
+        current: Option<&crate::observation::Observation>,
+    ) -> RequestOutcome {
+        let evidence = self
+            .evidence_target(&child)
+            .filter(|(task, folder)| task.id == task_id && folder == cwd)
+            .and_then(|(task, _)| self.recorded().review_evidence(&child, &task, current).ok().flatten());
+        evidence_reply(child, evidence)
     }
 
     pub(super) fn handle_tasks(&self, thread: &str, before: Option<u64>) -> RequestOutcome {

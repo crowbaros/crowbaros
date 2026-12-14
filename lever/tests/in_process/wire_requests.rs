@@ -86,7 +86,9 @@ fn sockets_that_take(request: &ClientRequest) -> &'static [Socket] {
         | ClientRequest::SetDelegation { .. }
         | ClientRequest::SetTitleModel { .. }
         | ClientRequest::TerminalText { .. } => PERSON,
-        ClientRequest::Notified { .. } | ClientRequest::ReviewParent { .. } => SURFACE,
+        ClientRequest::Notified { .. } | ClientRequest::ReviewParent { .. } | ClientRequest::ReviewEvidence { .. } => {
+            SURFACE
+        }
         ClientRequest::McpListTools { .. } | ClientRequest::McpCall { .. } => TOOL,
     }
 }
@@ -120,6 +122,7 @@ fn one_request_of_each_kind(folder: &Path) -> Vec<ClientRequest> {
         },
         ClientRequest::Resume { thread: thread() },
         ClientRequest::ReviewParent { thread: thread() },
+        ClientRequest::ReviewEvidence { thread: thread() },
         ClientRequest::Tasks {
             thread: thread(),
             before: None,

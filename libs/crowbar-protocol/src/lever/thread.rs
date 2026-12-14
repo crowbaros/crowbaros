@@ -25,6 +25,43 @@ pub struct TaskParent {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewEvidence {
+    pub task: String,
+    pub outcome: TaskState,
+    pub assigned: ReviewTurn,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub latest: Option<ReviewTurn>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub checked: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewTurn {
+    pub turn: u64,
+    pub answer_bytes: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source: Option<ReviewSource>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReviewSource {
+    pub observed: i64,
+    pub access: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub revision: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub entries: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub folder_changed: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub settings_changed: Option<bool>,
+}
+
+pub const REVIEW_EXCERPT_BYTES: usize = 4096;
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskChild {
     pub thread: String,
     pub turn: u64,

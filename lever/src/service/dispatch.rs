@@ -313,11 +313,12 @@ impl Service {
             ClientRequest::EndWait { wait } => self.handle_end_wait(&wait, log),
             ClientRequest::Unqueue { thread, queued } => self.handle_unqueue(&thread, &queued, log),
             ClientRequest::Resume { thread } => self.handle_resume(peer_id, &thread, log),
-            ClientRequest::ReviewParent { .. } if from_thread => error_outcome(
+            ClientRequest::ReviewParent { .. } | ClientRequest::ReviewEvidence { .. } if from_thread => error_outcome(
                 ErrorCode::Unauthorized,
                 "Only the drawer can open a review beside its parent.",
             ),
             ClientRequest::ReviewParent { thread } => self.handle_review_parent(thread, log),
+            ClientRequest::ReviewEvidence { thread } => self.handle_review_evidence(peer_id, thread),
             ClientRequest::Tasks { thread, before } => self.handle_tasks(&thread, before),
             ClientRequest::ReadTurns { thread, before } => self.handle_read_turns(&thread, before),
             ClientRequest::ReadText {
@@ -482,7 +483,7 @@ fn taken_from_a_client(op: &str, is_person: bool) -> bool {
         | "remove-instance-secret"
         | "set-new-thread"
         | "terminal-text" => is_person,
-        "notified" | "review-parent" => !is_person,
+        "notified" | "review-parent" | "review-evidence" => !is_person,
         "mcp-list-tools" | "mcp-call" => false,
         _ => true,
     }

@@ -1,6 +1,7 @@
 use super::super::decode::{ReviewCaller, SendRequest};
 use super::super::wire::{PeerReply, RequestOutcome, error_outcome, error_reply};
 use super::super::{SendClient, Service};
+use crate::observation::Observation;
 use crate::store::ReviewGroup;
 use crowbar_protocol::lever::{ErrorCode, ProjectDelegation};
 use std::os::fd::{AsRawFd, RawFd};
@@ -17,6 +18,11 @@ pub(in super::super) struct ReviewFolders {
 }
 
 pub(in super::super) enum ProjectCheck {
+    Evidence {
+        child: String,
+        task: String,
+        cwd: String,
+    },
     Assign {
         caller: Option<Box<ReviewCaller>>,
         request: Box<ReviewGroup>,
@@ -50,6 +56,7 @@ pub(in super::super) enum ProjectCheck {
 impl ProjectCheck {
     fn folders(&self) -> (Option<PathBuf>, Vec<PathBuf>) {
         match self {
+            Self::Evidence { cwd, .. } => (Some(PathBuf::from(cwd)), Vec::new()),
             Self::Assign { folders, .. } | Self::Prompt { folders, .. } | Self::Steer { folders, .. } => (
                 Some(PathBuf::from(&folders.cwd)),
                 folders.rules.iter().map(|r| PathBuf::from(&r.folder)).collect(),
@@ -135,11 +142,17 @@ fn resolve(
     (current == real).then_some(matched)
 }
 
+#[derive(Default)]
+pub(in super::super) struct ProjectResult {
+    pub(in super::super) resolved: Option<Vec<bool>>,
+    pub(in super::super) observation: Option<Observation>,
+}
+
 pub(super) struct PendingProject {
     request: Option<(Option<u64>, ProjectCheck)>,
     deadline: Instant,
     wake: UnixStream,
-    result: Receiver<Option<Vec<bool>>>,
+    result: Receiver<ProjectResult>,
 }
 
 impl PendingProject {
@@ -193,12 +206,15 @@ impl Service {
                 .and_then(crate::harness::Harness::review_process_cwd),
             _ => None,
         };
+        let evidence = matches!(check, ProjectCheck::Evidence { .. });
         let pending = &mut self.instances.projects;
-        if pending.len() >= 8
+        if pending.len() >= if evidence { 3 } else { 8 }
             || peer.is_some()
-                && pending
-                    .iter()
-                    .any(|p| p.request.as_ref().is_some_and(|(id, _)| *id == peer))
+                && pending.iter().any(|p| {
+                    p.request.as_ref().is_some_and(|(id, other)| {
+                        *id == peer && (evidence || !matches!(other, ProjectCheck::Evidence { .. }))
+                    })
+                })
         {
             return error_outcome(
                 ErrorCode::Refused,
@@ -215,9 +231,16 @@ impl Service {
             check,
             ProjectCheck::Assign { .. } | ProjectCheck::Prompt { .. } | ProjectCheck::Steer { .. }
         );
+        let observe = evidence || matches!(check, ProjectCheck::Prompt { .. });
+        let settings = self.instances.settings.path().map(Path::to_path_buf);
         if std::thread::Builder::new()
             .spawn(move || {
-                let _ = tx.send(resolve(cwd, folders, require_real, process_cwd));
+                let observation = cwd
+                    .as_deref()
+                    .filter(|_| observe)
+                    .map(|path| Observation::take(path, settings.as_deref(), super::super::wire::unix_now()));
+                let resolved = resolve(cwd, folders, require_real, process_cwd);
+                let _ = tx.send(ProjectResult { resolved, observation });
                 drop(signal);
             })
             .is_err()
@@ -250,7 +273,7 @@ impl Service {
             .min()
     }
 
-    pub(in super::super) fn checked_projects(&mut self) -> Vec<(Option<u64>, ProjectCheck, Option<Vec<bool>>)> {
+    pub(in super::super) fn checked_projects(&mut self) -> Vec<(Option<u64>, ProjectCheck, ProjectResult)> {
         let mut ready = Vec::new();
         let now = Instant::now();
         self.instances.projects.retain_mut(|job| {
@@ -259,12 +282,12 @@ impl Service {
             if (!pending || now >= job.deadline)
                 && let Some((peer, check)) = job.request.take()
             {
-                let matches = if now < job.deadline {
-                    result.ok().flatten()
+                let result = if now < job.deadline {
+                    result.unwrap_or_default()
                 } else {
-                    None
+                    ProjectResult::default()
                 };
-                ready.push((peer, check, matches));
+                ready.push((peer, check, result));
             }
             pending
         });

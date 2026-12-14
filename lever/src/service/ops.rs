@@ -2066,6 +2066,7 @@ impl Service {
         turn: u64,
         folders: &ReviewFolders,
         resolved: Option<&[bool]>,
+        observation: Option<&crate::observation::Observation>,
         log: &mut Log,
     ) -> Vec<Broadcast> {
         let Some(active) = self.turns.working_turn(child).filter(|active| {
@@ -2087,6 +2088,12 @@ impl Service {
             }
         };
         let message = active.message.clone();
+        let Some(source) = observation else {
+            return self.fail_turn(child, turn, "Could not check the review folder.", log);
+        };
+        if let Err(err) = self.record().record_review_source(child, turn, source) {
+            return self.fail_turn(child, turn, &err, log);
+        }
         if let Some(harness) = self.thread_harness_mut(child) {
             harness.send_prompt(
                 child,

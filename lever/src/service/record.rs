@@ -381,6 +381,15 @@ impl<'a> Recorded<'a> {
         self.store.task_for_child(thread)
     }
 
+    pub(super) fn review_evidence(
+        &self,
+        thread: &str,
+        task: &TaskSummary,
+        current: Option<&crate::observation::Observation>,
+    ) -> Result<Option<crowbar_protocol::lever::ReviewEvidence>, String> {
+        self.store.review_evidence(thread, task, current)
+    }
+
     pub(super) fn review_session(&self, thread: &str, instance: &str) -> Result<Option<ReviewSession>, String> {
         self.store.review_session(thread, instance)
     }
@@ -550,6 +559,15 @@ impl<'a> Recorder<'a> {
 
     pub(super) fn take_stops(&mut self) -> Vec<PendingStop> {
         self.journal.take_stops()
+    }
+
+    pub(super) fn record_review_source(
+        &self,
+        thread: &str,
+        turn: u64,
+        source: &crate::observation::Observation,
+    ) -> Result<(), String> {
+        self.store.record_review_source(thread, turn, source)
     }
 
     pub(super) fn begin_review(
