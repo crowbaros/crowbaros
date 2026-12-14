@@ -123,7 +123,8 @@ impl ThemeSwitcher {
         match control {
             Control::More => self.open_menu(Control::Filter(self.browser.filter), w, cx),
             Control::Themes | Control::Wallpapers => {
-                self.browser.wallpapers = control == Control::Wallpapers && !self.backgrounds().is_empty();
+                self.browser.wallpapers =
+                    control == Control::Wallpapers && (!self.backgrounds().is_empty() || self.can_follow());
                 self.focus_cursor(w, cx);
                 cx.notify();
             }
@@ -234,8 +235,7 @@ impl ThemeSwitcher {
         let items = super::menu::items(&self.browser);
         let index = items
             .iter()
-            .position(|item| self.controls.get(&item.control).is_some_and(|h| h.is_focused(w)))
-            .unwrap_or(0);
+            .position(|item| self.controls.get(&item.control).is_some_and(|h| h.is_focused(w)));
         let last = items.len() - 1;
         let next = match key {
             "escape" | "tab" => {
@@ -245,8 +245,8 @@ impl ThemeSwitcher {
                 }
                 return;
             }
-            "down" => (index + 1) % items.len(),
-            "up" => index.checked_sub(1).unwrap_or(last),
+            "down" => index.map_or(0, |i| (i + 1) % items.len()),
+            "up" => index.and_then(|i| i.checked_sub(1)).unwrap_or(last),
             "home" => 0,
             "end" => last,
             _ => return,

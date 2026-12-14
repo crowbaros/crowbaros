@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 
 use super::{Browser, Filter, SwitcherControl as Control, ThemeSwitcher};
-use crowbar_ui::{FocusPool, UiPalette, bind_activate};
+use crowbar_ui::{UiPalette, bind_activate};
 use gpui::{prelude::*, *};
 
 pub(super) struct Item {
@@ -58,21 +58,25 @@ pub(super) fn items(browser: &Browser) -> Vec<Item> {
 }
 
 pub(super) fn render(
-    browser: &Browser,
-    controls: &mut FocusPool<Control>,
+    view: &mut ThemeSwitcher,
     width: f32,
     p: UiPalette,
     w: &Window,
     cx: &mut Context<ThemeSwitcher>,
 ) -> (Div, bool) {
-    let mut has_focus = false;
-    let mut menu = div()
+    let height = f32::from(w.viewport_size().height);
+    let compact = width < 300. || height < 300.;
+    let narrow = width < 260.;
+    let mut has_focus = view.menu_focus.is_focused(w);
+    let menu = div()
         .id("theme-actions")
         .role(Role::Group)
         .aria_label("Theme options")
         .occlude()
-        .w(px(260.))
-        .p_2()
+        .track_focus(&view.menu_focus)
+        .w(px(width.min(260.)))
+        .max_h(px((height - 12.).max(36.)))
+        .p(px(if compact { 5. } else { 8. }))
         .border_1()
         .border_color(rgb(p.line))
         .rounded(px(12.))
@@ -80,26 +84,42 @@ pub(super) fn render(
         .flex()
         .flex_col()
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
-    for (i, item) in items(browser).into_iter().enumerate() {
-        if i == 3 {
-            menu = menu.child(div().h(px(6.)));
-        }
+    let mut list = div()
+        .id("theme-option-list")
+        .flex()
+        .flex_col()
+        .overflow_y_scroll()
+        .track_scroll(&view.menu_scroll)
+        .on_scroll(cx.listener(|this, _: &ScrollEvent, w, cx| {
+            if this.menu_scroll.max_offset().y > px(0.) {
+                w.focus(&this.menu_focus, cx);
+                cx.notify();
+            }
+            cx.stop_propagation();
+        }));
+    for (i, item) in items(&view.browser).into_iter().enumerate() {
         let control = item.control;
-        let handle = controls.handle(control.clone(), cx);
+        let handle = view.controls.handle(control.clone(), cx);
         let focused = handle.is_focused(w);
-        has_focus |= focused;
-        let selected = matches!(control, Control::Filter(filter) if browser.filter == filter);
+        if focused {
+            has_focus = true;
+            view.menu_scroll.scroll_to_item(i);
+        }
+        let selected = matches!(control, Control::Filter(filter) if view.browser.filter == filter);
         let option = div()
-            .id(("theme-option", i))
+            .id(SharedString::from(format!("theme-option-{control:?}")))
             .role(Role::Button)
             .aria_label(item.title)
             .track_focus(&handle)
             .flex()
             .items_center()
-            .gap_2()
-            .px_2()
+            .flex_none()
+            .when(i == 3 && !compact, |el| el.mt(px(6.)))
+            .gap(px(if compact { 4. } else { 8. }))
+            .px(px(if compact { 4. } else { 8. }))
             .rounded(px(7.))
-            .h(px(36.))
+            .h(px(if compact { 27. } else { 36. }))
+            .text_size(px(if compact { 12. } else { 13. }))
             .cursor_pointer()
             .border_2()
             .border_color(transparent_black())
@@ -111,11 +131,13 @@ pub(super) fn render(
                     .text_color(rgb(crowbar_ui::compact::signal(p)))
                     .child(if selected { "✓" } else { "" }),
             )
-            .child(div().flex_1().child(item.title))
-            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(item.shortcut));
-        let view = cx.weak_entity();
-        menu = menu.child(bind_activate(option, true, move |w, cx| {
-            let _ = view.update(cx, |this, cx| this.activate(control.clone(), w, cx));
+            .child(div().flex_1().min_w_0().truncate().child(item.title))
+            .when(!narrow, |el| {
+                el.child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(item.shortcut))
+            });
+        let weak = cx.weak_entity();
+        list = list.child(bind_activate(option, true, move |w, cx| {
+            let _ = weak.update(cx, |this, cx| this.activate(control.clone(), w, cx));
         }));
     }
     let layer = div()
@@ -125,7 +147,7 @@ pub(super) fn render(
         .flex()
         .items_end()
         .justify_center()
-        .pb(px((f32::from(w.viewport_size().height) - 256.).clamp(8., 292.)))
+        .pb(px(if compact { 6. } else { (height - 256.).clamp(8., 292.) }))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(|this, _, w, cx| {
@@ -133,6 +155,13 @@ pub(super) fn render(
                 this.close_menu(w, cx);
             }),
         )
-        .child(div().flex().justify_end().pr_4().w(px(width)).child(menu));
+        .child(
+            div()
+                .flex()
+                .justify_end()
+                .when(!compact, |el| el.pr_4())
+                .w(px(width))
+                .child(menu.child(list)),
+        );
     (layer, has_focus)
 }

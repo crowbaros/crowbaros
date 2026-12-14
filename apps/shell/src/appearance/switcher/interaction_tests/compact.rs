@@ -34,6 +34,14 @@ fn visible(ui: &mut Switcher, role: Role, name: &str, min_width: f64, min_height
     target
 }
 
+fn try_next(ui: &mut Switcher, name: &str) {
+    ui.click_button(name);
+    ui.window
+        .executor()
+        .advance_clock(std::time::Duration::from_millis(100));
+    ui.window.run_until_parked();
+}
+
 fn focus(ui: &mut Switcher, name: &str) {
     let tree = capture_window_tree(&mut ui.window).unwrap();
     let report = audit_tree(Some(&tree)).unwrap();
@@ -66,7 +74,7 @@ fn a_small_preview_keeps_cancel_in_place_and_offers_keep_only_when_shown(cx: &mu
     let mut ui = Switcher::open(false, cx);
     resize(&mut ui, 213., 133.);
     let close = visible(&mut ui, Role::Button, "Close", 42., 22.).bounds;
-    ui.click_button("Next theme");
+    try_next(&mut ui, "Next theme");
     assert_eq!(ui.trials()[0]["id"], "nullkeel-light");
     assert!(assert_window_tree(&mut ui.window).find(Role::Button, "Keep").is_none());
     ui.observe(1);
@@ -76,7 +84,7 @@ fn a_small_preview_keeps_cancel_in_place_and_offers_keep_only_when_shown(cx: &mu
     assert!(keep.x1 < cancel.unwrap().x0);
     ui.keys("down");
     visible(&mut ui, Role::RadioButton, "Wallpaper:", 88., 24.);
-    ui.click_button("Next wallpaper");
+    try_next(&mut ui, "Next wallpaper");
     assert_eq!(ui.trials()[1]["background"], "signal-feather.png");
     ui.observe(2);
     resize(&mut ui, 320., 200.);
