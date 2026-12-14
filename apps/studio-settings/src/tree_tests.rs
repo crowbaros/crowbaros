@@ -641,7 +641,10 @@ pub(crate) mod tests {
         assert_eq!(choose.bounds.unwrap().size(), disabled.bounds.unwrap().size());
         let tree = capture_window_tree(cx).unwrap();
         let (_, node) = tree.nodes.iter().find(|(id, _)| *id == disabled.id).unwrap();
-        assert_eq!(node.description(), Some("Save or undo your changes before choosing an image."));
+        assert_eq!(
+            node.description(),
+            Some("Save or undo your changes before choosing an image.")
+        );
         let preview = report.find(Role::Status, "Unsaved changes").unwrap().bounds.unwrap();
         let saved = report
             .find(Role::Status, "Active theme: Nullkeel Dark")
@@ -2057,11 +2060,7 @@ pub(crate) mod tests {
                 .unwrap()
                 .bounds
                 .unwrap();
-            let hint = report
-                .find(Role::Button, "Choose image…")
-                .unwrap()
-                .bounds
-                .unwrap();
+            let hint = report.find(Role::Button, "Choose image…").unwrap().bounds.unwrap();
             assert!(next.x1 <= (f64::from(width) - 23.) * scale, "{next:?}");
             assert!(hint.x1 + 32. * scale < previous.x0, "{hint:?} {previous:?}");
         }

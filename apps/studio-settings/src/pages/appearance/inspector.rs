@@ -161,12 +161,27 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
                     .flex_1(),
             )
     };
+    let reset = match (
+        state.photo_lock(),
+        state.accents(state.chosen_design()).locked.is_some(),
+    ) {
+        (true, true) => "Reset keeps your picture and locked accent.",
+        (true, false) => "Reset changes only the theme’s accent.",
+        (false, true) => "Reset keeps your locked accent.",
+        (false, false) => "Reset restores the original accent and wallpaper.",
+    };
     let sources = div()
         .flex_1()
         .min_w_0()
         .flex()
         .flex_col()
         .gap_1()
+        .child(
+            div()
+                .text_size(px(15.))
+                .font_weight(FontWeight::SEMIBOLD)
+                .child("Theme details"),
+        )
         .child(item(
             "variant-source",
             "Variant",
@@ -180,17 +195,14 @@ fn details(state: &AppearanceState, accents: Div, tools: Div, p: Palette) -> Div
             ),
         ))
         .child(item("wallpaper-source", "Wallpaper", (wallpaper.clone(), wallpaper)))
-        .child(tools)
-        .child(
-            div()
-                .text_size(px(12.))
-                .text_color(rgb(p.muted))
-                .child("Reset restores the original accent and wallpaper. Locks stay on."),
-        );
+        .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(reset))
+        .child(div().flex_1())
+        .child(tools);
     div()
         .flex()
-        .gap_4()
-        .p_3()
+        .gap(px(24.))
+        .px_3()
+        .py(px(10.))
         .bg(rgb(p.surface))
         .rounded(px(10.))
         .child(accents.min_w(px(278.)).flex_1())

@@ -21,11 +21,11 @@ pub const SWATCHES: [(&str, Accent); 5] = [
 
 /// The chosen swatch and its source, including any adjustment on this desktop.
 pub fn accent_caption(accent: Resolved<Accent>) -> String {
-    let name = SWATCHES
+    let source = accent.choice_source.label();
+    let mut caption = SWATCHES
         .iter()
         .find(|(_, color)| *color == accent.choice)
-        .map_or("Accent", |(name, _)| *name);
-    let mut caption = format!("{name} · {}", accent.choice_source.label());
+        .map_or_else(|| source.to_owned(), |(name, _)| format!("{name} · {source}"));
     if accent.source != accent.choice_source {
         caption.push_str(" · ");
         caption.push_str(accent.source.label());

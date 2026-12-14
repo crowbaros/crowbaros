@@ -9,16 +9,20 @@ use crowbar_ui::{
 };
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Role, Window, div, prelude::*, px, rgb};
 
+const OPTIONS: usize = SWATCHES.len() + 1;
+
+fn swatches() -> impl Iterator<Item = (&'static str, Option<Accent>)> {
+    std::iter::once(("Default", None)).chain(SWATCHES.into_iter().map(|(name, color)| (name, Some(color))))
+}
+
 pub(super) struct Controls {
-    choices: [FocusHandle; SWATCHES.len()],
-    inherit: FocusHandle,
+    choices: [FocusHandle; OPTIONS],
     lock: FocusHandle,
 }
 
 #[derive(Clone, Copy)]
 enum Edit {
     Choose(usize),
-    Inherit,
     ToggleLock,
 }
 
@@ -26,16 +30,12 @@ impl Controls {
     pub(super) fn new(cx: &mut Context<Settings>) -> Self {
         Self {
             choices: std::array::from_fn(|_| cx.focus_handle()),
-            inherit: tab_focus(cx),
             lock: tab_focus(cx),
         }
     }
 
     pub(super) fn focused(&self, window: &Window) -> bool {
-        self.choices
-            .iter()
-            .chain([&self.inherit, &self.lock])
-            .any(|f| f.is_focused(window))
+        self.choices.iter().chain([&self.lock]).any(|f| f.is_focused(window))
     }
 
     fn activate(this: &mut Settings, edit: Edit, window: &mut Window, cx: &mut Context<Settings>) {
@@ -48,11 +48,7 @@ impl Controls {
         match edit {
             Edit::Choose(index) => {
                 window.focus(&controls.choices[index], cx);
-                state.set_theme_accent(Some(SWATCHES[index].1));
-            }
-            Edit::Inherit => {
-                window.focus(&controls.inherit, cx);
-                state.set_theme_accent(None);
+                state.set_theme_accent(swatches().nth(index).unwrap().1);
             }
             Edit::ToggleLock => {
                 window.focus(&controls.lock, cx);
@@ -92,10 +88,14 @@ impl Controls {
             .aria_label("Accent for this theme")
             .flex()
             .gap_1();
-        let choice = SWATCHES
-            .iter()
-            .position(|(_, color)| Some(*color) == accents.adjustment);
-        for (index, (name, color)) in SWATCHES.into_iter().enumerate() {
+        let choice = swatches().position(|(_, color)| color == accents.adjustment);
+        let default = state
+            .chosen_design()
+            .map(|design| design.colors.accent)
+            .or_else(|| state.latest_revision().map(|r| r.choice().colors().accent))
+            .unwrap_or(p.accent);
+        for (index, (name, swatch)) in swatches().enumerate() {
+            let color = swatch.map_or(default, Accent::rgb);
             let selected = choice == Some(index);
             let focus = self.choices[index].clone().tab_stop(index == choice.unwrap_or(0));
             let focused = focus.is_focused(window);
@@ -103,11 +103,11 @@ impl Controls {
                 .id(("accent", index))
                 .role(Role::RadioButton)
                 .aria_label(format!("Accent: {name}"))
-                .aria_description(format!("{color} for this theme"))
+                .aria_description(format!("#{color:06x} for this theme"))
                 .aria_disabled(!editable)
                 .aria_toggled(toggled(selected))
                 .aria_position_in_set(index + 1)
-                .aria_size_of_set(SWATCHES.len())
+                .aria_size_of_set(OPTIONS)
                 .track_focus(&focus)
                 .flex_1()
                 .min_w_0()
@@ -116,7 +116,7 @@ impl Controls {
                 .justify_center()
                 .flex_col()
                 .gap_1()
-                .h(px(58.))
+                .h(px(54.))
                 .text_size(px(12.))
                 .border_2()
                 .rounded(px(7.))
@@ -134,7 +134,7 @@ impl Controls {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(div().size(px(19.)).rounded_full().bg(rgb(color.rgb()))),
+                            .child(div().size(px(19.)).rounded_full().bg(rgb(color))),
                     )
                 })
                 .child(div().when(selected, gpui::Styled::underline).child(name))
@@ -144,7 +144,7 @@ impl Controls {
                     if event.keystroke.modifiers.modified() {
                         return;
                     }
-                    let count = SWATCHES.len();
+                    let count = OPTIONS;
                     let target = match event.keystroke.key.as_str() {
                         "left" | "up" => (index + count - 1) % count,
                         "right" | "down" => (index + 1) % count,
@@ -159,13 +159,8 @@ impl Controls {
             choices = choices.child(button);
         }
         let tools = Tools { palette: p, window, cx };
-        let button = |id, focus, label, enabled, edit| {
-            tools.link(id, focus, label, editable && enabled, move |this, w, cx| {
-                Self::activate(this, edit, w, cx);
-            })
-        };
         let local = Accent::adjustment_label(accents.adjustment);
-        let narrow = super::narrow_window(window);
+        let locked = accents.locked.is_some();
         div()
             .flex()
             .flex_col()
@@ -182,8 +177,15 @@ impl Controls {
                     .text_size(px(13.))
                     .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
-                    .child(accent_caption(accent))
-                    .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(codes)),
+                    .child(div().text_size(px(15.)).child("Accent"))
+                    .child(div().text_color(rgb(p.muted)).child(accent_caption(accent)))
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .text_color(rgb(p.muted))
+                            .child(codes),
+                    ),
             )
             .children(conflicts.into_iter().enumerate().map(|(index, message)| {
                 div()
@@ -199,36 +201,31 @@ impl Controls {
                 div()
                     .flex()
                     .items_center()
-                    .gap_1()
+                    .gap_2()
                     .flex_wrap()
                     .child(
-                        button(
-                            "inherit-accent",
-                            &self.inherit,
-                            "Default accent",
-                            accents.adjustment.is_some(),
-                            Edit::Inherit,
-                        )
-                        .aria_label("Use default accent")
-                        .aria_description("Remove this theme's accent adjustment. Keep the cross-theme lock."),
+                        tools
+                            .link(
+                                "lock-accent",
+                                &self.lock,
+                                "Lock across themes",
+                                editable,
+                                |this, w, cx| Self::activate(this, Edit::ToggleLock, w, cx),
+                            )
+                            .role(Role::Switch)
+                            .aria_toggled(toggled(locked))
+                            .aria_description("Keep this accent when the theme changes.")
+                            .bg(gpui::transparent_black())
+                            .px_0()
+                            .gap_2()
+                            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(if locked {
+                                "On"
+                            } else {
+                                "Off"
+                            }))
+                            .child(toggle_pill(locked, p)),
                     )
-                    .child(
-                        button(
-                            "lock-accent",
-                            &self.lock,
-                            if narrow { "Across themes" } else { "Lock across themes" },
-                            true,
-                            Edit::ToggleLock,
-                        )
-                        .aria_label("Lock across themes")
-                        .role(Role::Switch)
-                        .aria_toggled(toggled(accents.locked.is_some()))
-                        .aria_description("Keep this accent when the theme changes.")
-                        .bg(gpui::transparent_black())
-                        .gap_2()
-                        .child(toggle_pill(accents.locked.is_some(), p)),
-                    )
-                    .when(accents.locked.is_some(), |d| {
+                    .when(locked, |d| {
                         d.child(
                             div()
                                 .id("theme-accent-source")

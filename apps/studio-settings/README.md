@@ -111,8 +111,8 @@ draft after a successful read.
 
 Choose **Accent & details** or press **Ctrl+I**. The **Accent** line names the
 color on screen and what sets it. **This theme** shows the local choice
-even under a lock. Try Blue, Orange, Green, Violet or Rose. Tab enters
-the group at the selected swatch or at Blue if none matches. Use the
+even under a lock. Choose Default, Blue, Orange, Green, Violet or Rose. Tab enters
+the group at the selected swatch or at Default if none matches. Use the
 arrow keys to change the color, Home or End to reach the first or last swatch,
 or Enter or Space to select the focused swatch. A line under the name
 marks the selection. The [command line](../../libs/crowbar-actions/README.md#personal-accents)
@@ -122,7 +122,7 @@ accepts any six-digit hex color.
 different fill for contrast, the inspector shows the adjusted color
 and the one you chose. Studio Mode hides the color dots and shows the
 neutral accent. You can still edit an individual theme under the lock.
-Turn the lock off to reveal that theme's choice. **Default accent**
+Turn the lock off to reveal that theme's choice. **Default**
 removes its local adjustment and leaves any lock alone.
 
 Save changes to recall your choices next time. A personal copy has
