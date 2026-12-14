@@ -277,6 +277,31 @@ fn the_colour_picker_stays_on_the_name_row_and_fits_the_editor(cx: &mut TestAppC
 }
 
 #[gpui::test]
+fn instance_switches_stay_centred_beside_short_and_long_names(cx: &mut TestAppContext) {
+    for scene in ["harnesses", "many-models"] {
+        let (_, window) = open(scene, cx);
+        let tree = assert_window_tree(window);
+        let rows = tree.controls.iter().filter(|c| c.role == Role::ListItem);
+        assert_eq!(rows.clone().count(), 3);
+        for row in rows {
+            let name = row.name.split(',').next().unwrap();
+            let switch = tree
+                .find(Role::Switch, &format!("Enable {name}"))
+                .unwrap()
+                .bounds
+                .unwrap();
+            let bounds = row.bounds.unwrap();
+            assert!(
+                (bounds.y0 + bounds.y1 - switch.y0 - switch.y1).abs() < 3.,
+                "{name} {bounds:?} {switch:?}"
+            );
+            assert!(switch.x1 < bounds.x1);
+        }
+        window.update(|w, _| w.remove_window());
+    }
+}
+
+#[gpui::test]
 fn models_can_be_reordered_and_shown_without_changing_the_chosen_harness(cx: &mut TestAppContext) {
     let (view, window) = open("harnesses", cx);
     click(window, Role::Tab, "Models");
@@ -603,7 +628,7 @@ fn removing_a_limit_focuses_cancel_and_escape_returns_to_remove(cx: &mut TestApp
 }
 
 #[gpui::test]
-fn a_long_account_name_gets_a_second_line_at_the_minimum_width(cx: &mut TestAppContext) {
+fn a_long_account_name_gets_room_to_wrap_at_the_minimum_width(cx: &mut TestAppContext) {
     let mut top = |scene| {
         let (_, window) = open(scene, cx);
         let scale = f64::from(window.update(|w, _| w.scale_factor()));
@@ -621,9 +646,8 @@ fn a_long_account_name_gets_a_second_line_at_the_minimum_width(cx: &mut TestAppC
     };
     let normal = top("harnesses");
     let long = top("many-models");
-    for (one, two) in normal.into_iter().zip(long) {
-        assert!((16. ..=30.).contains(&(two - one)), "{normal:?} {long:?}");
-    }
+    assert!((16. ..=30.).contains(&(long[0] - normal[0])), "{normal:?} {long:?}");
+    assert!((32. ..=50.).contains(&(long[1] - normal[1])), "{normal:?} {long:?}");
 }
 
 #[gpui::test]

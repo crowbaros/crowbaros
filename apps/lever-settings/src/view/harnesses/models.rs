@@ -274,7 +274,8 @@ pub(super) fn render_models_section(
                                         .text_size(px(TEXT_BODY))
                                         .font_weight(FontWeight::SEMIBOLD)
                                         .text_color(rgb(if row.hidden { palette.muted } else { palette.text }))
-                                        .truncate()
+                                        .line_clamp(2)
+                                        .overflow_hidden()
                                         .child(row.name),
                                 )
                                 .child(

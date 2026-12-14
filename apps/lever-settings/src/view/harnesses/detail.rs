@@ -72,21 +72,22 @@ pub(super) fn render_instance_detail(
                         .text_color(rgb(palette.text))
                         .child(inst.config.name.clone()),
                 )
-                .child(status_line(state, inst, state.instance_label(&id), palette).when_some(
-                    inst.version.as_ref(),
-                    |d, v| {
-                        d.child(
-                            div()
-                                .flex_none()
-                                .max_w(px(96.))
-                                .truncate()
-                                .font_family(FONT_MONO)
-                                .text_size(px(TEXT_TECHNICAL))
-                                .text_color(rgb(palette.muted))
-                                .child(format!("· v{v}")),
-                        )
-                    },
-                )),
+                .child(
+                    status_line(state, inst, state.instance_label(&id), palette)
+                        .gap(px(4.))
+                        .when_some(inst.version.as_ref(), |d, v| {
+                            d.child(
+                                div()
+                                    .flex_none()
+                                    .max_w(px(96.))
+                                    .truncate()
+                                    .font_family(FONT_MONO)
+                                    .text_size(px(TEXT_TECHNICAL))
+                                    .text_color(rgb(palette.muted))
+                                    .child(format!("· v{v}")),
+                            )
+                        }),
+                ),
         )
         .when(installing.is_some(), |d| {
             d.child(

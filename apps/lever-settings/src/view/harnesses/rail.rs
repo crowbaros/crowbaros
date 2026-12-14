@@ -45,7 +45,7 @@ pub(super) fn render_left_rail(
             .version
             .as_ref()
             .map_or_else(String::new, |v| format!(", version {v}"));
-        let label = notice.map_or_else(|| label.clone(), |note| format!("{label}, {note}"));
+        let extra = notice.map_or_else(String::new, |note| format!(", {note}"));
         let row_id = format!("harness-row-{id}");
         let row_focus = view.focus_for(&row_id, cx);
         let row_focused = row_focus.is_focused(window);
@@ -73,9 +73,9 @@ pub(super) fn render_left_rail(
         let row = div()
             .id(row_id)
             .role(Role::ListItem)
-            .aria_label(format!("{}, {id}, {label}{version}", inst.config.name))
+            .aria_label(format!("{}, {id}, {label}{extra}{version}", inst.config.name))
             .tooltip(crate::view::widgets::tip(
-                format!("{} · {id}\n{label}{version}", inst.config.name),
+                format!("{} · {id}\n{label}{extra}{version}", inst.config.name),
                 palette,
             ))
             .aria_selected(selected)
@@ -88,9 +88,9 @@ pub(super) fn render_left_rail(
             .when(!selected, |d| d.hover(move |s| s.bg(rgb(palette.surface))))
             .cursor_pointer()
             .flex()
-            .items_start()
-            .gap(px(8.0))
-            .child(div().pt(px(2.0)).child(harness_icon(
+            .items_center()
+            .gap(px(6.0))
+            .child(div().pb(px(4.0)).child(harness_icon(
                 inst.config.kind,
                 &inst.config.accent,
                 has_twin(inst, &state.snapshot().instances),
@@ -115,19 +115,13 @@ pub(super) fn render_left_rail(
                                 FontWeight::SEMIBOLD
                             })
                             .text_color(rgb(palette.text))
-                            .line_clamp(2)
+                            .line_clamp(3)
                             .overflow_hidden()
                             .child(inst.config.name.clone()),
                     )
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(status_line(state, inst, short.to_string(), palette))
-                            .child(toggle),
-                    ),
-            );
+                    .child(status_line(state, inst, short.to_owned(), palette).flex_none()),
+            )
+            .child(toggle);
 
         rail = rail.child(attach_activation(
             row,
