@@ -291,3 +291,85 @@ fn scrolling_during_a_press_does_not_run_a_command_from_the_previous_row(cx: &mu
     });
     assert!(visible(&mut win).find(Role::Button, "New Window").is_some());
 }
+
+#[gpui::test]
+fn the_only_window_keeps_its_workspace_when_minimized_on_another_desktop(cx: &mut TestAppContext) {
+    let (model, mut win) = open_app_menu(true, cx);
+    win.update(|_, cx| {
+        model.update(cx, |m, _| {
+            m.snapshot.active = Default::default();
+            m.snapshot.clients[0].minimized = true;
+            m.snapshot.clients[0].workspace.id = 2;
+        });
+        cx.refresh_windows();
+    });
+    for (w, h) in [(213., 133.), (320., 200.)] {
+        resize(&mut win, w, h);
+        let row = visible(&mut win)
+            .find(Role::Button, "Terminal · Workspace 2 · Minimized")
+            .unwrap()
+            .bounds
+            .unwrap();
+        let text = win.debug_bounds("W2 · Minimized").unwrap();
+        let scale = f64::from(win.update(|w, _| w.scale_factor()));
+        assert!(f64::from(f32::from(text.right())) * scale <= row.x1);
+    }
+}
+
+#[gpui::test]
+fn a_second_click_does_not_close_the_next_minimized_window(cx: &mut TestAppContext) {
+    use gpui::{MouseButton, MouseDownEvent, MouseUpEvent};
+    let model = test_model(LauncherClient::default(), cx);
+    model.update(cx, |m, _| {
+        m.snapshot.clients = (0..7)
+            .map(|i| {
+                let mut c = minimized(&i.to_string());
+                c.title = format!("Document {i}");
+                c
+            })
+            .collect();
+    });
+    cx.update(|cx| {
+        crate::ui::bind_keys(cx);
+        super::super::toggle_minimized_overflow(model.clone(), cx);
+    });
+    let mut win = open_menu_window(&model, cx);
+    resize(&mut win, 213., 133.);
+    let position = visible(&mut win)
+        .find(Role::Button, "Close Document 5 · Workspace 1")
+        .unwrap()
+        .center_logical(win.update(|w, _| w.scale_factor()))
+        .unwrap();
+    win.simulate_mouse_move(position, None, Default::default());
+    win.simulate_click(position, Default::default());
+    win.update(|_, cx| {
+        model.update(cx, |m, _| {
+            m.snapshot.clients.remove(5);
+        });
+        cx.refresh_windows();
+    });
+    win.run_until_parked();
+    assert!(
+        visible(&mut win)
+            .find(Role::Button, "Close Document 6 · Workspace 1")
+            .is_some()
+    );
+    win.simulate_event(MouseDownEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+        first_mouse: false,
+    });
+    win.simulate_event(MouseUpEvent {
+        position,
+        button: MouseButton::Left,
+        modifiers: Default::default(),
+        click_count: 2,
+    });
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_some()));
+    win.simulate_click(position, Default::default());
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}

@@ -498,6 +498,7 @@ impl DockMenu {
                         .flex_none()
                         .text_size(px(11.5))
                         .text_color(rgb(p.muted))
+                        .debug_selector(|| place.clone())
                         .child(place),
                 )
             });
