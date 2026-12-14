@@ -1087,6 +1087,17 @@ Open **•••** for favorites, recent choices, the author's defaults and
 **Create theme…**. Use the arrow keys in the menu. Escape dismisses
 the menu first and a second Escape leaves the switcher.
 
+On a small desktop, the arrows frame one choice. Use the picture button
+beside search for **Wallpapers** and **‹ Themes** to return. On the
+shortest screens the name and check mark take the place of the thumbnail.
+Open **•••** for **Customize**. If a search hides the preview, clear
+the search to bring back **Keep**, or choose **Cancel** to go back to
+the saved desktop.
+
+![Browsing wallpapers at 200% scale](docs/assets/quick-themes-wallpaper.webp)
+
+![Theme options at 300% scale](docs/assets/quick-themes-options.webp)
+
 | In the switcher | What happens |
 | --- | --- |
 | Left or Right, Home or End | Try a choice in the current row |
@@ -1114,9 +1125,9 @@ desktop.
 
 The cards show [personal accents](../studio-settings/README.md#personal-accents)
 when you have chosen one for a design or locked one across themes.
-The line beneath the cards explains the desktop's adjustment or lock
-and any effect of contrast or Studio Mode. Searching leaves this line
-with the desktop until you try a result.
+In the full strip, the line beneath the cards explains the desktop's
+adjustment or lock and any effect of contrast or Studio Mode. Searching
+leaves this line with the desktop until you try a result.
 **See theme defaults** shows the original card colors. In Studio Mode
 you can compare them while the desktop stays neutral.
 
@@ -1135,8 +1146,9 @@ hides the focused tile, focus returns to the selection.
 A warning about an app that needs attention stays visible when the save
 arrives. When the saved design matches the catalog, choosing a wallpaper
 changes only the picture. A pinned picture stays visible across themes.
-**Follow theme wallpaper** checks the saved revision, design ID and
-picture revision before releasing the pin.
+On a small desktop, open **Wallpapers** to see which saved theme will
+supply the picture. **Follow theme wallpaper** checks the saved revision,
+design ID and picture revision before releasing the pin.
 
 The launcher supplies catalog details and bounded pixels without giving
 the shell access to the person's home. The switcher requests one
