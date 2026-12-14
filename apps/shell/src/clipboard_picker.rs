@@ -236,6 +236,7 @@ impl Picker {
     fn finish(&mut self, result: Result<Vec<String>, ()>, w: &mut Window, cx: &mut Context<Self>) {
         let preserve = self.history.pending == Some(Operation::Read) && self.selected != Selection::Empty;
         let prior = self.selected.index().map(|i| self.text(self.rows[i]).to_owned());
+        let slot = self.selected.index().filter(|_| self.first > 0).map(|i| i - self.first);
         let reload = self.history.finish(result);
         log::info!(
             "SHELL picker history loaded={} error={}",
@@ -248,6 +249,9 @@ impl Picker {
                 self.selected = prior
                     .and_then(|text| self.rows.iter().position(|&row| self.text(row) == text))
                     .map_or(Selection::Lost, Selection::Chosen);
+                if let (Some(slot), Selection::Chosen(i)) = (slot, self.selected) {
+                    self.first = i.saturating_sub(slot);
+                }
                 self.reveal();
             }
         }

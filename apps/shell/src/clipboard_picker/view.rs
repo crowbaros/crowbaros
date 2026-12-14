@@ -137,6 +137,13 @@ impl Picker {
             .gap(px(9.))
             .pl(px(18.))
             .pr(px(12.))
+            .cursor_text()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, w, cx| {
+                    w.focus(&this.input.focus_handle(cx), cx);
+                }),
+            )
             .child(icon("search", p.muted, 18.))
             .child(div().flex_1().min_w_0().child(self.input.clone()))
             .when(!self.query.is_empty(), |d| {
