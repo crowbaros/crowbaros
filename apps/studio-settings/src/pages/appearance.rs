@@ -1327,9 +1327,7 @@ impl SettingsPage for AppearancePage {
                 div()
                     .flex()
                     .flex_shrink_0()
-                    .when(self.show_switch_descriptions(window), |row| {
-                        row.pt(px(if short_window(window) { 12. } else { 8. }))
-                    })
+                    .pt(px(if short_window(window) { 12. } else { 8. }))
                     .gap_4()
                     .child(self.toggle_row(
                         ToggleRowSpec {

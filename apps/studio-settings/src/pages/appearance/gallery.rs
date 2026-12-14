@@ -744,7 +744,7 @@ impl AppearancePage {
         let mut height = width * 9. / 16.;
         if strip.capacity > strip.columns && self.state.results().len() > strip.columns {
             let available = f32::from(window.viewport_size().height);
-            height = height.min(82. + (available - 640.) * 0.5);
+            height = height.min(78. + (available - 640.) * 0.5);
         }
         let sample = desktop_scene(image, colors, width.min(height * 16. / 9.))
             .w_full()

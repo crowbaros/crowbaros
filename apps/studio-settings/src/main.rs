@@ -334,6 +334,7 @@ impl Render for Settings {
         } else {
             24.
         };
+        let frame_margin = if framed { (inset - 20.).clamp(8., 24.) } else { 0. };
         let vertical_inset = if self.page != PageId::Appearance {
             24.
         } else if pages::appearance::short_window(window) {
@@ -355,8 +356,8 @@ impl Render for Settings {
             .flex_col()
             .relative()
             .when(framed, |d| {
-                d.mt_2()
-                    .mr_2()
+                d.mt_1()
+                    .mx(px(frame_margin))
                     .rounded(px(12.))
                     .overflow_hidden()
                     .bg(rgb(content_palette.canvas))
@@ -371,8 +372,8 @@ impl Render for Settings {
                     .overflow_y_scroll()
                     .py(px(vertical_inset))
                     .when(vertical_inset < 16., gpui::Styled::pb_2)
-                    .px(px(inset))
-                    .when(framed, |d| d.pt(px(vertical_inset - 8.)).pr(px(inset - 8.))),
+                    .px(px(inset - frame_margin))
+                    .when(framed, |d| d.pt(px(vertical_inset - 4.))),
             )
             .when(self.page == PageId::Appearance, |d| {
                 d.child(scroll::bar(&self.pages.appearance.scroll, content_palette))

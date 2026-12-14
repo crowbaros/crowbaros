@@ -517,6 +517,15 @@ pub(crate) mod tests {
             for name in ["Studio Mode", "Reduced motion preference"] {
                 let bounds = report.find(Role::Switch, name).unwrap().bounds.unwrap();
                 assert!(bounds.y1 < footer.y0, "{width} {name} {bounds:?} {footer:?}");
+                let scale = cx.update(|w, _| f64::from(w.scale_factor()));
+                for tile in report
+                    .controls
+                    .iter()
+                    .filter(|c| c.role == Role::RadioButton && c.name.starts_with("Theme: "))
+                {
+                    let card = tile.bounds.unwrap();
+                    assert!(card.y1 + 16. * scale <= bounds.y0, "{width} {card:?} {bounds:?}");
+                }
             }
             let scroll = cx.read(|cx| view.read(cx).pages.appearance.scroll.clone());
             assert_eq!(scroll.max_offset().y, px(0.), "{width}");
