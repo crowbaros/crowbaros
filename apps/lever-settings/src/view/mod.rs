@@ -4,6 +4,7 @@
 
 pub(crate) mod general;
 pub(crate) mod harnesses;
+mod icons;
 mod inputs;
 mod tasks;
 pub(crate) mod threads;
@@ -449,7 +450,8 @@ impl LeverSettingsView {
                 .aria_selected(active)
                 .w_full()
                 .h(px(36.0))
-                .px(px(10.0))
+                .px(px(8.0))
+                .gap(px(8.))
                 .rounded(px(8.0))
                 .border_1()
                 .border_color(if focused {
@@ -471,6 +473,14 @@ impl LeverSettingsView {
                 })
                 .text_color(rgb(if active { palette.text } else { palette.muted }))
                 .cursor_pointer()
+                .child(
+                    match page {
+                        PageId::Harnesses => icons::Icon::Harnesses,
+                        PageId::Threads => icons::Icon::Threads,
+                        PageId::General => icons::Icon::General,
+                    }
+                    .draw(16., if active { palette.signal_fg() } else { palette.muted }),
+                )
                 .child(label);
             nav = nav.child(attach_activation_custom_border(
                 item,

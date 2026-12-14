@@ -4,6 +4,7 @@
 //! is keyboard-focusable (Tab + Enter/Space) and sets AccessKit roles and
 //! labels for Fulcrum.
 
+use super::icons::Icon;
 use crowbar_protocol::lever::{HarnessInstanceStatus, HarnessKind, InstanceState};
 use crowbar_ui::{
     FONT_MONO, RADIUS_CARD, RADIUS_CONTROL, TEXT_BODY, TEXT_LABEL, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette,
@@ -262,7 +263,7 @@ pub(crate) fn ghost_action(
 /// for icon/glyph-only controls like `×`, `+`, `↺`, `↑`, `↓`).
 pub(crate) fn ghost_icon_action(
     id: impl Into<SharedString>,
-    glyph: impl Into<SharedString>,
+    glyph: impl IntoElement,
     aria_label: impl Into<SharedString>,
     danger: bool,
     enabled: bool,
@@ -297,7 +298,7 @@ pub(crate) fn ghost_icon_action(
             })
         })
         .when(!enabled, |d| d.opacity(0.4))
-        .child(glyph.into());
+        .child(glyph);
     attach_activation_custom_border(el, ctx.focus, enabled, false, on_click)
 }
 
@@ -412,13 +413,7 @@ pub(crate) fn select_trigger(
                 .text_color(rgb(palette.text))
                 .child(value_label),
         )
-        .child(
-            div()
-                .flex_none()
-                .text_size(px(11.0))
-                .text_color(rgb(palette.muted))
-                .child(if open { "▴" } else { "▾" }),
-        );
+        .child(div().flex_none().child(Icon::Expand(open).draw(14., palette.muted)));
     attach_activation_custom_border(el, ctx.focus, enabled, false, on_click)
 }
 
@@ -468,13 +463,7 @@ pub(crate) fn select_option(
                 .child(label),
         )
         .when(selected, |d| {
-            d.child(
-                div()
-                    .flex_none()
-                    .text_size(px(12.0))
-                    .text_color(rgb(palette.accent))
-                    .child("✓"),
-            )
+            d.child(div().flex_none().child(Icon::Check.draw(14., palette.signal_fg())))
         });
     attach_activation_custom_border(el, ctx.focus, true, false, on_click)
 }

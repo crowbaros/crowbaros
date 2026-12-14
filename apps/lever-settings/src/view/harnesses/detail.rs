@@ -3,6 +3,7 @@ use super::models::render_models_section;
 use super::{ColorStripSpec, Detail, render_inline_color_strip};
 use crate::state::{LeverSettingsState, SensitiveVarState, sensitive_var_state};
 use crate::view::LeverSettingsView;
+use crate::view::icons::Icon;
 use crate::view::widgets::{
     WidgetCtx, accent_u32, attach_activation_custom_border, ghost_action, ghost_icon_action, harness_icon, has_twin,
     settings_row, status_line, subtle_button, switch,
@@ -614,7 +615,7 @@ fn render_environment(
                 )
                 .child(ghost_icon_action(
                     rm_env_id,
-                    "×",
+                    Icon::Close.draw(16., palette.muted),
                     format!("Remove environment variable {k}"),
                     false,
                     connected,
@@ -727,7 +728,7 @@ fn render_environment(
                         })
                         .child(ghost_icon_action(
                             rm_sec_id,
-                            "×",
+                            Icon::Close.draw(16., palette.muted),
                             format!("Remove sensitive variable {key}"),
                             false,
                             connected && !is_locked,

@@ -1,0 +1,47 @@
+// SPDX-License-Identifier: MIT
+use gpui::{Styled, Svg, px, rgb, svg};
+
+#[derive(Clone, Copy)]
+pub(super) enum Icon {
+    Harnesses,
+    Threads,
+    General,
+    Star(bool),
+    Earlier,
+    Later,
+    Expand(bool),
+    Check,
+    Close,
+}
+
+impl Icon {
+    pub(super) fn draw(self, size: f32, color: u32) -> Svg {
+        let path = match self {
+            Self::Harnesses => "M3 7 12 3 21 7 12 11Z M3 12 12 16 21 12 M3 17 12 21 21 17",
+            Self::Threads => "M8 18 3 21V6Q3 3 6 3H18Q21 3 21 6V15Q21 18 18 18Z M8 8H16 M8 13H13",
+            Self::General => {
+                "M3 7H7 M13 7H21 M3 17H12 M18 17H21 M7 7a3 3 0 1 0 6 0a3 3 0 1 0-6 0 M12 17a3 3 0 1 0 6 0a3 3 0 1 0-6 0"
+            }
+            Self::Star(_) => "M12 2.5 15 8.6 21.7 9.6 16.9 14.3 18 21 12 17.8 6 21 7.1 14.3 2.3 9.6 9 8.6Z",
+            Self::Earlier => "M5 10 12 3 19 10 M12 4V21",
+            Self::Later => "M5 14 12 21 19 14 M12 20V3",
+            Self::Expand(true) => "M5 15 12 8 19 15",
+            Self::Expand(false) => "M5 9 12 16 19 9",
+            Self::Check => "M4 12 10 18 20 6",
+            Self::Close => "M6 6 18 18 M18 6 6 18",
+        };
+        let fill = if matches!(self, Self::Star(true)) {
+            "black"
+        } else {
+            "none"
+        };
+        let data = format!(
+            r#"<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><path d="{path}" fill="{fill}" stroke="black" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round"/></svg>"#
+        );
+        svg()
+            .data(data.as_bytes())
+            .size(px(size))
+            .flex_none()
+            .text_color(rgb(color))
+    }
+}

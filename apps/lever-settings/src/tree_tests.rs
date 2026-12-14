@@ -168,3 +168,33 @@ fn the_colour_picker_stays_on_the_name_row_and_fits_the_editor(cx: &mut TestAppC
         crate::state::ACCENT_SWATCHES.len()
     );
 }
+
+#[gpui::test]
+fn models_can_be_reordered_and_shown_without_changing_the_chosen_harness(cx: &mut TestAppContext) {
+    let (view, window) = open("harnesses", cx);
+    click(window, Role::Tab, "Models");
+    let tree = assert_window_tree(window);
+    let first_up = tree
+        .find(Role::Button, "Move Model anthropic/claude-sonnet-4 up")
+        .unwrap();
+    assert!(first_up.disabled);
+    let next_up = tree.find(Role::Button, "Move Model openai/gpt-5 up").unwrap();
+    assert!(!next_up.disabled);
+    assert_eq!(first_up.bounds.unwrap().x0, next_up.bounds.unwrap().x0);
+    assert_eq!(
+        next_up.bounds.unwrap().x0,
+        tree.find(Role::Button, "Move Model local/qwen-coder up")
+            .unwrap()
+            .bounds
+            .unwrap()
+            .x0
+    );
+    click(window, Role::Button, "Move Model openai/gpt-5 up");
+    click(window, Role::Switch, "Show Model openai/gpt-4o-mini");
+    view.read_with(window, |v, _| {
+        assert_eq!(v.state.selected_id.as_deref(), Some("opencode"));
+        let rows = v.state.resolved_models_for("opencode");
+        assert_eq!(rows[0].id, "openai/gpt-5");
+        assert!(rows.iter().all(|row| !row.hidden));
+    });
+}

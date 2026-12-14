@@ -13,20 +13,23 @@ pub(crate) struct ResolvedModel {
 impl LeverSettingsState {
     pub(crate) fn empty_models_hint(&self, inst: &HarnessInstanceStatus) -> &'static str {
         let kind = inst.config.kind;
-        if !self.connected
-            || !inst.config.enabled
-            || !inst.installed
-            || !matches!(
-                inst.state,
-                InstanceState::Ready | InstanceState::NotSignedIn | InstanceState::SignedIn
-            )
-        {
-            "No Models listed yet."
+        if !self.connected {
+            "Models are unavailable until Lever reconnects."
+        } else if inst.state == InstanceState::Locked {
+            "Unlock the desktop keyring, then choose Refresh."
+        } else if can_install(inst) {
+            "Choose Install or enter the program path in Setup, then check again."
+        } else if !inst.installed || inst.state == InstanceState::NotInstalled {
+            "Check the program path in Setup, then choose Check again."
+        } else if !inst.config.enabled || inst.state == InstanceState::Off {
+            "Switch on this harness to check its Models."
+        } else if inst.state == InstanceState::UnsupportedVersion {
+            "Update this harness, then choose Check again."
         } else if kind.supports_free_hosted_models() && !inst.config.free_hosted_models {
             if inst.state == InstanceState::SignedIn {
-                "No Models listed yet. Switch free hosted Models on or add a Model."
+                "No Models listed yet. Switch on free hosted Models in Setup or add a Model."
             } else {
-                "No Models listed yet. Sign in, switch free hosted Models on, or add a Model."
+                "No Models listed yet. Sign in, switch on free hosted Models in Setup, or add a Model."
             }
         } else if kind.offers_signin() && inst.state != InstanceState::SignedIn {
             "No Models listed yet. Sign in if needed, then choose Refresh."

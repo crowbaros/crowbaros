@@ -308,7 +308,12 @@ impl LeverSettingsState {
         }
         let name = run.expected.name.clone();
         if let Err(err) = res {
-            self.refusal_error = Some(format!("{name} was not installed: {}", err.message()));
+            let retry = if self.connected && self.instance(&run.expected.id).is_some_and(can_install) {
+                " Choose Install to try again."
+            } else {
+                ""
+            };
+            self.refusal_error = Some(format!("{name} was not installed.{retry}\n{}", err.message()));
             // Re-check after failure because rollback may have removed the binary.
             return self.connected;
         }

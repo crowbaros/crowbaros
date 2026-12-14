@@ -741,6 +741,7 @@ fn a_failed_download_says_what_went_wrong_and_switches_nothing_on() {
     let error = state.refusal_error.clone().expect("the window says what went wrong");
     assert!(error.contains("Claude Code was not installed"), "{error}");
     assert!(error.contains("HTTP status 503"), "{error}");
+    assert!(error.contains("Choose Install"), "{error}");
 
     let inner = backend.inner.lock().unwrap();
     assert_eq!(inner.installs, vec!["claude-code"]);
@@ -1487,11 +1488,11 @@ fn antigravity_offers_terminal_sign_in_without_claiming_an_account() {
 fn an_empty_model_list_only_suggests_choices_this_harness_offers() {
     let (backend, mut state) = missing_antigravity();
     let off = state.instance(ANTIGRAVITY_INSTANCE_ID).unwrap();
-    assert_eq!(state.empty_models_hint(off), "No Models listed yet.");
+    assert!(state.empty_models_hint(off).contains("Install"));
     let mut inst = state.instance("opencode").unwrap().clone();
     assert_eq!(
         state.empty_models_hint(&inst),
-        "No Models listed yet. Switch free hosted Models on or add a Model."
+        "No Models listed yet. Switch on free hosted Models in Setup or add a Model."
     );
     inst.state = InstanceState::NotSignedIn;
     assert!(state.empty_models_hint(&inst).contains("free hosted Models"));
@@ -1505,11 +1506,11 @@ fn an_empty_model_list_only_suggests_choices_this_harness_offers() {
         "No Models listed yet. Choose Refresh or add a Model."
     );
     inst.state = InstanceState::Locked;
-    assert_eq!(state.empty_models_hint(&inst), "No Models listed yet.");
+    assert!(state.empty_models_hint(&inst).contains("Unlock"));
     assert!(state.toggle_instance_enabled(ANTIGRAVITY_INSTANCE_ID, true, &backend));
     assert_eq!(
         state.empty_models_hint(state.instance(ANTIGRAVITY_INSTANCE_ID).unwrap()),
-        "No Models listed yet."
+        "Choose Install or enter the program path in Setup, then check again."
     );
 }
 

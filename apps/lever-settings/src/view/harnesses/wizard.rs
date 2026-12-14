@@ -3,6 +3,7 @@ use super::detail::flat_input_row;
 use super::{ColorStripSpec, render_inline_color_strip};
 use crate::state::{AddHarnessWizard, AddStep};
 use crate::view::LeverSettingsView;
+use crate::view::icons::Icon;
 use crate::view::widgets::{
     WidgetCtx, attach_activation_custom_border, ghost_action, ghost_icon_action, harness_icon, subtle_button, switch,
 };
@@ -131,7 +132,7 @@ pub(super) fn render_add_wizard(
                     let close_focused = close_focus.is_focused(window);
                     ghost_icon_action(
                         "add-wizard-close",
-                        "×",
+                        Icon::Close.draw(16., palette.muted),
                         "Close Add harness",
                         false,
                         true,
@@ -226,7 +227,7 @@ pub(super) fn render_add_wizard(
                                 .flex()
                                 .items_center()
                                 .justify_center()
-                                .child("✓"),
+                                .child(Icon::Check.draw(13., palette.on_accent)),
                         )
                     });
                 list = list.child(attach_activation_custom_border(
@@ -309,7 +310,7 @@ pub(super) fn render_add_wizard(
                         )
                         .child(ghost_icon_action(
                             rm_id,
-                            "×",
+                            Icon::Close.draw(16., palette.muted),
                             format!("Remove environment variable {k}"),
                             false,
                             connected,
@@ -361,7 +362,7 @@ pub(super) fn render_add_wizard(
                         )
                         .child(ghost_icon_action(
                             rm_id,
-                            "×",
+                            Icon::Close.draw(16., palette.muted),
                             format!("Remove sensitive variable {k}"),
                             false,
                             connected,

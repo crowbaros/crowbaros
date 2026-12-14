@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 use crate::state::LeverSettingsState;
 use crate::view::LeverSettingsView;
+use crate::view::icons::Icon;
 use crate::view::widgets::{WidgetCtx, attach_activation, ghost_action, ghost_icon_action, subtle_button, switch};
 use crowbar_protocol::lever::HarnessInstanceStatus;
 use crowbar_ui::{FONT_MONO, TEXT_BODY, TEXT_SECTION, TEXT_SUPPORTING, TEXT_TECHNICAL, UiPalette};
@@ -28,9 +29,9 @@ pub(super) fn render_models_section(
     let toggle_add_focus = view.focus_for("models-toggle-add", cx);
     let toggle_add_focused = toggle_add_focus.is_focused(window);
 
-    let mut section = div().w_full().pt(px(20.0)).flex().flex_col().child(
+    let mut section = div().w_full().pt(px(4.)).flex().flex_col().child(
         div()
-            .px(px(20.0))
+            .px(px(16.))
             .pb(px(6.0))
             .flex()
             .items_center()
@@ -38,27 +39,17 @@ pub(super) fn render_models_section(
             .gap(px(8.0))
             .child(
                 div()
-                    .flex()
-                    .items_baseline()
-                    .gap(px(8.0))
-                    .child(
-                        div()
-                            .text_size(px(TEXT_SECTION))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(palette.text))
-                            .child("Models"),
-                    )
-                    .when(total > 0, |d| {
-                        d.child(
-                            div()
-                                .text_size(px(TEXT_SUPPORTING))
-                                .text_color(rgb(palette.muted))
-                                .child(if hidden_count > 0 {
-                                    format!("{total} Models · {hidden_count} hidden")
-                                } else {
-                                    format!("{total} Models")
-                                }),
-                        )
+                    .flex_1()
+                    .min_w_0()
+                    .text_size(px(TEXT_SECTION))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(palette.text))
+                    .child(if total == 0 {
+                        "Model picker".into()
+                    } else if hidden_count > 0 {
+                        format!("{} shown · {hidden_count} hidden", total - hidden_count)
+                    } else {
+                        format!("{total} shown")
                     }),
             )
             .child(
@@ -98,7 +89,7 @@ pub(super) fn render_models_section(
         section = section.child(
             div()
                 .w_full()
-                .px(px(20.0))
+                .px(px(16.))
                 .py(px(8.0))
                 .flex()
                 .items_center()
@@ -133,7 +124,7 @@ pub(super) fn render_models_section(
     if total == 0 {
         return section.child(
             div()
-                .px(px(20.0))
+                .px(px(16.))
                 .py(px(8.0))
                 .text_size(px(TEXT_SUPPORTING))
                 .text_color(rgb(palette.muted))
@@ -141,6 +132,15 @@ pub(super) fn render_models_section(
         );
     }
 
+    section = section.child(
+        div()
+            .w_full()
+            .px(px(16.))
+            .pb(px(8.))
+            .text_size(px(TEXT_SUPPORTING))
+            .text_color(rgb(palette.muted))
+            .child("Star favourites and choose which Models appear in the picker."),
+    );
     for (idx, row) in rows.into_iter().enumerate() {
         let mid = row.id.clone();
         let inst_star = id.clone();
@@ -154,16 +154,16 @@ pub(super) fn render_models_section(
         let mid_down = mid.clone();
         let mid_rm = mid.clone();
 
-        let star_id = format!("model-star-{idx}");
+        let star_id = format!("model-star-{mid}");
         let star_focus = view.focus_for(&star_id, cx);
         let star_focused = star_focus.is_focused(window);
-        let up_id = format!("model-up-{idx}");
+        let up_id = format!("model-up-{mid}");
         let up_focus = view.focus_for(&up_id, cx);
         let up_focused = up_focus.is_focused(window);
-        let down_id = format!("model-down-{idx}");
+        let down_id = format!("model-down-{mid}");
         let down_focus = view.focus_for(&down_id, cx);
         let down_focused = down_focus.is_focused(window);
-        let vis_id = format!("model-vis-{idx}");
+        let vis_id = format!("model-vis-{mid}");
         let vis_focus = view.focus_for(&vis_id, cx);
         let vis_focused = vis_focus.is_focused(window);
 
@@ -176,13 +176,21 @@ pub(super) fn render_models_section(
                 } else {
                     format!("Star Model {mid}")
                 })
+                .aria_toggled(if row.starred {
+                    gpui::Toggled::True
+                } else {
+                    gpui::Toggled::False
+                })
                 .flex_none()
-                .px(px(2.0))
-                .rounded(px(4.0))
-                .text_size(px(13.0))
-                .text_color(rgb(if row.starred { palette.accent } else { palette.muted }))
-                .when(connected, |d| d.cursor_pointer().hover(|s| s.opacity(0.8)))
-                .child(if row.starred { "★" } else { "☆" }),
+                .size(px(28.))
+                .rounded(px(6.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .when(connected, |d| {
+                    d.cursor_pointer().hover(move |s| s.bg(rgb(palette.canvas)))
+                })
+                .child(Icon::Star(row.starred).draw(17., if row.starred { palette.accent } else { palette.muted })),
             &star_focus,
             star_focused,
             connected,
@@ -198,9 +206,10 @@ pub(super) fn render_models_section(
         section = section.child(
             div()
                 .w_full()
-                .px(px(20.0))
+                .px(px(16.))
                 .py(px(6.0))
-                .when(row.hidden, |d| d.opacity(0.55))
+                .rounded(px(8.))
+                .hover(move |s| s.bg(rgb(palette.surface_elevated)))
                 .flex()
                 .items_center()
                 .justify_between()
@@ -215,18 +224,29 @@ pub(super) fn render_models_section(
                         .child(star_btn)
                         .child(
                             div()
-                                .text_size(px(TEXT_BODY))
-                                .text_color(rgb(palette.text))
-                                .truncate()
-                                .child(row.name),
-                        )
-                        .child(
-                            div()
-                                .font_family(FONT_MONO)
-                                .text_size(px(TEXT_TECHNICAL))
-                                .text_color(rgb(palette.muted))
-                                .truncate()
-                                .child(row.id),
+                                .flex_1()
+                                .min_w_0()
+                                .flex()
+                                .flex_col()
+                                .gap(px(2.))
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .text_size(px(TEXT_BODY))
+                                        .font_weight(FontWeight::SEMIBOLD)
+                                        .text_color(rgb(if row.hidden { palette.muted } else { palette.text }))
+                                        .truncate()
+                                        .child(row.name),
+                                )
+                                .child(
+                                    div()
+                                        .w_full()
+                                        .truncate()
+                                        .font_family(FONT_MONO)
+                                        .text_size(px(TEXT_TECHNICAL))
+                                        .text_color(rgb(palette.muted))
+                                        .child(row.id),
+                                ),
                         ),
                 )
                 .child(
@@ -235,9 +255,26 @@ pub(super) fn render_models_section(
                         .flex()
                         .items_center()
                         .gap(px(4.0))
+                        .when(row.added, |d| {
+                            let rm_id = format!("model-rm-{mid}");
+                            let rm_focus = view.focus_for(&rm_id, cx);
+                            let rm_focused = rm_focus.is_focused(window);
+                            d.child(ghost_icon_action(
+                                rm_id,
+                                Icon::Close.draw(16., palette.muted),
+                                format!("Remove added Model {mid}"),
+                                true,
+                                connected,
+                                WidgetCtx::new(&rm_focus, rm_focused, palette),
+                                view.action_cb(cx, move |this, _, cx| {
+                                    this.state.remove_custom_model(&inst_rm, &mid_rm, this.backend.as_ref());
+                                    cx.notify();
+                                }),
+                            ))
+                        })
                         .child(ghost_icon_action(
                             up_id,
-                            "↑",
+                            Icon::Earlier.draw(15., palette.text),
                             format!("Move Model {mid} up"),
                             false,
                             connected && idx > 0,
@@ -249,7 +286,7 @@ pub(super) fn render_models_section(
                         ))
                         .child(ghost_icon_action(
                             down_id,
-                            "↓",
+                            Icon::Later.draw(15., palette.text),
                             format!("Move Model {mid} down"),
                             false,
                             connected && idx + 1 < total,
@@ -259,23 +296,6 @@ pub(super) fn render_models_section(
                                 cx.notify();
                             }),
                         ))
-                        .when(row.added, |d| {
-                            let rm_id = format!("model-rm-{idx}");
-                            let rm_focus = view.focus_for(&rm_id, cx);
-                            let rm_focused = rm_focus.is_focused(window);
-                            d.child(ghost_icon_action(
-                                rm_id,
-                                "×",
-                                format!("Remove added Model {mid}"),
-                                true,
-                                connected,
-                                WidgetCtx::new(&rm_focus, rm_focused, palette),
-                                view.action_cb(cx, move |this, _, cx| {
-                                    this.state.remove_custom_model(&inst_rm, &mid_rm, this.backend.as_ref());
-                                    cx.notify();
-                                }),
-                            ))
-                        })
                         .child(switch(
                             vis_id,
                             format!("Show Model {mid_hide}"),
