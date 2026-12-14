@@ -1203,6 +1203,26 @@ Enter or Space to choose. Escape returns to the same selection.
 
 ### Editing a screenshot
 
+Click the current tool or press `M` to see the drawing tools, **Fit** and
+**Shortcuts**. On a small screen, point at a tool or move to it with the
+arrow keys to see its name and shortcut. A filled tile marks the tool in
+use. A dashed outline shows where Enter or Space will act.
+
+Click the color dot or press `P` to choose a color and size. Use `+` and
+`−` in this menu to adjust the size. While typing a label, click the dot
+to style it, then close the menu to resume typing. **Done** places the
+label and **Cancel** abandons that label edit.
+
+On a short or narrow desktop, the controls share one row below the
+picture. **Finish** (`O`) offers **Copy**, **Save**, **Copy and save**
+and **Discard**. Choose an action by clicking it, or move with the arrow
+keys or Tab and press Enter. The menu opens without a choice. Escape
+closes it and leaves the picture open.
+
+![A label and arrow on a screenshot](docs/assets/screenshot-editor.webp)
+
+![Choosing a drawing tool at 300% scale](docs/assets/screenshot-tools.webp)
+
 The preview opens on the captured display. After you save or copy, it stays
 for seven seconds, pausing while you hover over it or use its controls.
 **Open** shows a saved PNG in the person's default viewer. **Copy** copies
@@ -1212,10 +1232,11 @@ editor cannot open, the preview stays available for another try.
 
 Escape deselects a mark first. With edits and nothing selected, Escape keeps
 a draft in memory without saving or copying. Its preview waits for **Edit**,
-**Save** or **Copy**. **Cancel** discards the current changes and returns to
-the preview you opened, if any. Closing the preview, starting another capture
-or locking the desktop discards a draft. Clipboard history can open over the
-editor while you type a label.
+**Save** or **Copy**. To abandon the current edits, click **Cancel** or
+choose **Discard** from **Finish**. This returns to the preview you opened,
+if any. Closing the preview, starting another capture or locking the desktop
+discards a draft. Clipboard history can open over the editor while you type
+a label.
 
 Drawing tools stay active so you can add several marks in a row. You can
 start a stroke on top of an existing mark. With `C` active, drag a numbered

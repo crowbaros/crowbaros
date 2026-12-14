@@ -260,6 +260,10 @@ Keep capture mode, **Edit first**, shortcuts and Cancel in a fixed order along o
 
 Show the four modes together. Distinguish the mode in use from the one with keyboard focus. On a short desktop keep the Shortcuts heading and close control visible while the rows scroll.
 
+Give the screenshot its own opaque background in the editor. Fit the picture and its eight crop handles between the controls. Keep the active tool, color, Undo and Redo together. Separate drawing from output. On a short or narrow desktop keep one strip below the picture and put the output choices in **Finish**, with no action selected on opening. Hide the controls during a drag and show crop or strip measurements in the space below the fitted picture.
+
+Name each drawing tool. Where only the icons fit, show the name and key in the heading on hover or keyboard focus. Keep color and size together and return to the label after styling text.
+
 ### Theme choices
 
 The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** and **Wallpapers** tabs share a strip of up to five previews. Only show arrows when more choices are available. Keep search beside the options menu, which holds filters, favorites, defaults and Theme Studio. The footer names the saved design or the trial and its artwork. Offer **Keep** once the trial appears on the desktop. **Close** reads **Cancel** during the trial and stays in place. Show the theme name in place of search on the **Wallpapers** tab.
