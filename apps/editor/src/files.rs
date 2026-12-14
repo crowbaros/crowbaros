@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: MIT
-use super::{Editor, FileTarget, Prompt, document};
+use super::{Editor, FileTarget, document};
 use gpui::{Context, Window};
 use std::path::{Path, PathBuf};
 
@@ -129,8 +129,6 @@ impl Editor {
                             .any(|(i, tab)| i != s.active && tab.path() == Some(target.path()))
                         {
                             s.message = "That file is open in another tab. Choose another name.".into();
-                        } else if target.exists() && s.tab().target.as_ref() != Some(&target) {
-                            s.ask(Prompt::Overwrite(target), String::new(), w, cx);
                         } else {
                             s.write(target, w, cx);
                         }

@@ -19,15 +19,18 @@ for plain text, Markdown, and JSON. Editor reads UTF-8 regular files up to
 | Ctrl+Shift+P | Switch between the buffer and Markdown preview |
 | Alt+L, Alt+Z | Toggle line numbers or soft wrap |
 | Esc | Cancel a prompt |
-| Ctrl+Enter | Confirm discarding edits or replacing an existing Save As destination |
+| Ctrl+Enter | Confirm discarding edits in Editor or replacing an existing name in Files |
 
-Editor syncs a temporary file in the destination directory before renaming it
-over the original and syncing the directory. Open paths resolve to their
-target. Opening, inspecting and writing files run off the UI thread. When a
-file or its folder changes on disk, the editor keeps the draft and asks for
-a fresh choice. A file created during a save cannot take the place of a new
-destination. Edits made during a write remain unsaved. The buffer and syntax
-colors follow the active CrowbarOS theme.
+Files asks before replacing an existing name. Editor resolves paths on
+open and inspects the destination returned by Save as. It writes a
+temporary file in the same folder, syncs it and rechecks the destination
+before renaming the file and syncing the folder. A detected change leaves
+the draft open. New names use an atomic no-replace rename. For an existing
+file, the last check and rename are separate operations.
+
+Opening, inspecting and writing files run off the UI thread. Edits made
+during a write remain unsaved. The buffer and syntax colors follow the
+active CrowbarOS theme.
 
 ## Build and run on Void
 

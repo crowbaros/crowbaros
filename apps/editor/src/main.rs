@@ -69,7 +69,6 @@ enum Prompt {
     Line,
     FindForReplace,
     Replacement(String),
-    Overwrite(FileTarget),
     Discard { quit: bool },
 }
 
@@ -79,12 +78,11 @@ impl Prompt {
             Self::Line => "Go to line",
             Self::FindForReplace => "Find text to replace",
             Self::Replacement(_) => "Replace with",
-            Self::Overwrite(_) => "Replace the existing file?",
             Self::Discard { .. } => "Discard unsaved changes?",
         }
     }
     fn confirmation(&self) -> bool {
-        matches!(self, Self::Overwrite(_) | Self::Discard { .. })
+        matches!(self, Self::Discard { .. })
     }
 }
 
@@ -189,12 +187,12 @@ impl Editor {
         self.focus_buffer(w, cx);
         cx.notify();
     }
-    fn ask(&mut self, prompt: Prompt, initial: String, w: &mut Window, cx: &mut Context<Self>) {
+    fn ask(&mut self, prompt: Prompt, w: &mut Window, cx: &mut Context<Self>) {
         if prompt.confirmation() {
             self.focus.focus(w, cx);
         } else {
             self.field.update(cx, |input, cx| {
-                input.set_value(initial, w, cx);
+                input.set_value("", w, cx);
                 input.focus(w, cx);
             });
         }
@@ -213,7 +211,7 @@ impl Editor {
         };
         if let Some(i) = dirty {
             self.active = i;
-            self.ask(Prompt::Discard { quit }, String::new(), w, cx);
+            self.ask(Prompt::Discard { quit }, w, cx);
         } else if quit {
             w.remove_window();
         } else {
@@ -232,7 +230,6 @@ impl Editor {
         let Some(prompt) = self.prompt.clone() else { return };
         let value = self.field.read(cx).value().to_string();
         match prompt {
-            Prompt::Overwrite(target) => self.write(target, w, cx),
             Prompt::Discard { quit } => {
                 if self.tabs.len() == 1 {
                     w.remove_window();
@@ -257,7 +254,7 @@ impl Editor {
             }
             Prompt::FindForReplace => {
                 if !value.is_empty() {
-                    self.ask(Prompt::Replacement(value), String::new(), w, cx);
+                    self.ask(Prompt::Replacement(value), w, cx);
                 }
             }
             Prompt::Replacement(query) => {
@@ -326,8 +323,8 @@ impl Render for Editor {
             .on_action(
                 cx.listener(|s, _: &PreviousTab, w, cx| s.select((s.active + s.tabs.len() - 1) % s.tabs.len(), w, cx)),
             )
-            .on_action(cx.listener(|s, _: &Replace, w, cx| s.ask(Prompt::FindForReplace, String::new(), w, cx)))
-            .on_action(cx.listener(|s, _: &GoTo, w, cx| s.ask(Prompt::Line, String::new(), w, cx)))
+            .on_action(cx.listener(|s, _: &Replace, w, cx| s.ask(Prompt::FindForReplace, w, cx)))
+            .on_action(cx.listener(|s, _: &GoTo, w, cx| s.ask(Prompt::Line, w, cx)))
             .on_action(cx.listener(|s, _: &Preview, w, cx| {
                 s.tabs[s.active].preview = !s.tab().preview;
                 s.focus_buffer(w, cx);
@@ -417,19 +414,10 @@ impl Render for Editor {
         if let Some(prompt) = &self.prompt {
             let mut bar = prompt_bar(prompt.label(), p);
             if prompt.confirmation() {
-                let detail = match prompt {
-                    Prompt::Overwrite(target) => target.path().display().to_string(),
-                    _ => self.tab().name(),
-                };
-                bar = bar.child(detail).child(control("Cancel", Dismiss, p)).child(control(
-                    if matches!(prompt, Prompt::Discard { .. }) {
-                        "Discard"
-                    } else {
-                        "Replace"
-                    },
-                    Confirm,
-                    p,
-                ));
+                bar = bar
+                    .child(self.tab().name())
+                    .child(control("Cancel", Dismiss, p))
+                    .child(control("Discard", Confirm, p));
             } else {
                 bar = bar
                     .child(crowbar_ui::component_input(&self.field, w, cx))
@@ -569,7 +557,7 @@ mod tests {
     }
 
     #[gpui::test]
-    fn picker_round_trip_preserves_dirty_work_and_checks_overwrites(cx: &mut TestAppContext) {
+    fn picker_round_trip_preserves_dirty_work_and_uses_the_reviewed_destination(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("Field notes.md");
         let other = dir.path().join("Travel notes.txt");
@@ -623,23 +611,7 @@ mod tests {
             Some(other.clone())
         });
         cx.run_until_parked();
-        cx.update(|_, cx| assert!(matches!(editor.read(cx).prompt, Some(Prompt::Overwrite(_)))));
-        std::fs::write(&other, "changed by another app").unwrap();
-        cx.simulate_keystrokes("ctrl-enter");
-        cx.run_until_parked();
-        assert_eq!(std::fs::read_to_string(&other).unwrap(), "changed by another app");
-        cx.update(|_, cx| {
-            let e = editor.read(cx);
-            assert!(e.message.contains("changed"));
-            assert!(e.tab().dirty(cx));
-            assert_eq!(e.tab().path(), Some(path.as_path()));
-            assert!(e.prompt.is_none());
-        });
-        cx.simulate_keystrokes("ctrl-shift-s");
-        cx.simulate_new_path_selection(|_| Some(other.clone()));
-        cx.run_until_parked();
-        cx.simulate_keystrokes("ctrl-enter");
-        cx.run_until_parked();
+        cx.update(|_, cx| assert!(editor.read(cx).prompt.is_none()));
         assert_eq!(std::fs::read_to_string(&other).unwrap(), "new");
         assert_eq!(std::fs::read_to_string(&path).unwrap(), "original");
         cx.update(|_, cx| {

@@ -1,4 +1,5 @@
 // SPDX-License-Identifier: MIT
+mod save;
 use crate::{
     FilesApp,
     state::{Location, Pane},
@@ -6,6 +7,7 @@ use crate::{
 use crowbar_protocol::picker::{Picker, Selection};
 use crowbar_ui::{ButtonVariant, TEXT_BODY, UiPalette, button, compact};
 use gpui::{Context, Div, Window, div, prelude::*, px, rgb};
+pub(crate) use save::SaveForm;
 use std::{
     io::{self, Write},
     path::Path,
@@ -54,6 +56,10 @@ impl FilesApp {
     }
 
     pub(crate) fn accept_picker(&mut self, cx: &mut Context<Self>) {
+        if self.save_form.is_some() {
+            self.check_destination(false, cx);
+            return;
+        }
         let Some(spec) = &self.picker else { return };
         let paths = selection(self.controller.pane(), spec);
         if paths.is_empty() || self.controller.prompt.is_some() || self.controller.overlay.is_some() {
@@ -65,7 +71,11 @@ impl FilesApp {
     pub(crate) fn picker_bar(&self, spec: &Picker, window: &Window, p: UiPalette, cx: &mut Context<Self>) -> Div {
         let paths = selection(self.controller.pane(), spec);
         let count = paths.len();
-        let enabled = count > 0 && self.controller.prompt.is_none() && self.controller.overlay.is_none();
+        let pane = self.controller.pane();
+        let saving = self.save_form.as_ref();
+        let enabled = saving.map_or(count > 0, |form| form.can_save(pane, cx))
+            && self.controller.prompt.is_none()
+            && self.controller.overlay.is_none();
         let summary = match count {
             0 if spec.directory => "Select a folder".to_string(),
             0 if spec.multiple => "Select one or more files".to_string(),
@@ -75,7 +85,7 @@ impl FilesApp {
                 .map_or_else(|| "/".into(), |name| name.to_string_lossy().into_owned()),
             n => format!("{n} selected"),
         };
-        div()
+        let row = div()
             .flex()
             .items_center()
             .flex_shrink_0()
@@ -83,18 +93,19 @@ impl FilesApp {
             .px(px(16.))
             .py(px(10.))
             .bg(rgb(p.surface))
-            .child(
-                div()
+            .child(match saving {
+                Some(form) => form.field(pane, window, p, cx),
+                None => div()
                     .flex_1()
                     .min_w(px(0.))
                     .truncate()
                     .text_size(px(TEXT_BODY))
                     .child(summary),
-            )
-            .when(enabled && count == 1 && !spec.directory, |d| {
+            })
+            .when(saving.is_none() && enabled && count == 1 && !spec.directory, |d| {
                 d.child(compact::shortcut("Space", "Preview", p))
             })
-            .when(enabled && (spec.directory || count > 1), |d| {
+            .when(saving.is_none() && enabled && (spec.directory || count > 1), |d| {
                 d.child(compact::keycap("Ctrl+Enter", p))
             })
             .child(
@@ -137,7 +148,16 @@ impl FilesApp {
                 .when(enabled, |b| {
                     b.on_click(cx.listener(|this, _, _, cx| this.accept_picker(cx)))
                 }),
+            );
+        div()
+            .flex()
+            .flex_col()
+            .flex_shrink_0()
+            .when_some(
+                saving.and_then(|form| form.review_bar(pane, window, p, cx)),
+                gpui::ParentElement::child,
             )
+            .child(row)
     }
 }
 
@@ -181,6 +201,7 @@ mod tests {
             directory: false,
             folder: None,
             wayland_parent: None,
+            save_name: None,
         };
         let index = |name: &str| pane.entries.iter().position(|e| e.name == name).unwrap();
         let broken = index("broken");

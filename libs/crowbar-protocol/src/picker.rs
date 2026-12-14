@@ -12,6 +12,8 @@ pub struct Picker {
     pub folder: Option<Vec<u8>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wayland_parent: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub save_name: Option<String>,
 }
 
 #[derive(Debug, Deserialize, Serialize)]

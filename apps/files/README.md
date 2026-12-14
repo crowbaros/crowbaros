@@ -10,11 +10,21 @@ demand.
 The desktop portal opens Files in picker mode for requests such as Attach
 in the Agent drawer and Choose image in Studio Settings. The picker stays
 above the requesting Wayland window and closes if that window goes away.
-Pick a file with Enter, a double-click or the action
-button. Ctrl+click and Shift+click select several when the caller allows it.
-Ctrl+Enter confirms a selection, including a folder. Ctrl+L accepts a local file path directly. Escape from the browser, Cancel and
-closing the window leave the caller's selection empty. Browsing in the
-picker leaves saved preferences alone. Archives are selected as files.
+Space previews a selection. Escape from the browser, Cancel and closing
+the window leave the caller's selection empty. Browsing in the picker
+leaves saved preferences alone. Archives are selected as files.
+
+**Open** a file with Enter, a double-click or the action button. Ctrl+click
+and Shift+click select several when the caller allows it. Ctrl+Enter
+confirms a selection, including a folder. Ctrl+L accepts a local path.
+
+**Save** in a folder with the name at the bottom of the window. Type over
+the selected part of the name to keep its extension. Tab moves between
+the name and the browser. Choosing a file or entering its path with Ctrl+L
+fills in the name. Press Enter in the name field or click Save. For an
+existing file, review the name and choose Replace or press Ctrl+Enter.
+Escape backs out of that review. Files checks the destination again and
+asks for a fresh choice if it changed. The calling app writes the file.
 
 ## Features
 

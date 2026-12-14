@@ -45,7 +45,7 @@ impl Request {
     }
 }
 
-fn accept_label(label: &str) -> String {
+fn accept_label(label: &str, fallback: &str) -> String {
     let mut chars = label.chars().peekable();
     let mut text = String::new();
     while let Some(c) = chars.next() {
@@ -53,10 +53,27 @@ fn accept_label(label: &str) -> String {
             text.push(c);
         }
     }
-    if text.trim().is_empty() { "Open".into() } else { text }
+    if text.trim().is_empty() { fallback.into() } else { text }
 }
 
-fn picker(parent: &str, title: &str, options: &Options) -> Option<Picker> {
+fn picker(method: &str, parent: &str, title: &str, options: &Options) -> Option<Picker> {
+    let save_name = match method {
+        "OpenFile" => None,
+        "SaveFile" => {
+            let name = options
+                .get("current_name")
+                .map_or(Some(""), |v| <&str>::try_from(v).ok())?;
+            if name.len() > 255
+                || name.contains('/')
+                || name.chars().any(char::is_control)
+                || matches!(name, "." | "..")
+            {
+                return None;
+            }
+            Some(name.to_owned())
+        }
+        _ => return None,
+    };
     let wayland_parent = if parent.is_empty() {
         None
     } else {
@@ -69,17 +86,21 @@ fn picker(parent: &str, title: &str, options: &Options) -> Option<Picker> {
     if options.get("modal").is_some_and(|v| bool::try_from(v) != Ok(true)) {
         return None;
     }
-    if ["filters", "choices", "current_filter"]
+    if ["filters", "choices", "current_filter", "current_file"]
         .iter()
         .any(|k| options.contains_key(*k))
     {
         return None;
     }
     let flag = |key: &str| options.get(key).and_then(|v| bool::try_from(v).ok()).unwrap_or(false);
+    if save_name.is_some() && (flag("directory") || flag("multiple")) {
+        return None;
+    }
+    let fallback = if save_name.is_some() { "Save" } else { "Open" };
     let accept = options
         .get("accept_label")
         .and_then(|v| <&str>::try_from(v).ok())
-        .unwrap_or("Open");
+        .unwrap_or(fallback);
     let folder = options
         .get("current_folder")
         .and_then(|v| Vec::<u8>::try_from(v.try_clone().ok()?).ok())
@@ -89,9 +110,13 @@ fn picker(parent: &str, title: &str, options: &Options) -> Option<Picker> {
             }
             (bytes.starts_with(b"/") && !bytes.contains(&0)).then_some(bytes)
         });
+    if options.contains_key("current_folder") && folder.is_none() {
+        return None;
+    }
     Some(Picker {
         title: title.to_owned(),
-        accept: accept_label(accept),
+        accept: accept_label(accept, fallback),
+        save_name,
         multiple: flag("multiple"),
         directory: flag("directory"),
         folder,
@@ -159,11 +184,7 @@ async fn choose(
     (app, parent, title): (&str, &str, &str),
     options: Options,
 ) -> fdo::Result<(u32, Options)> {
-    let spec = if method == "OpenFile" {
-        picker(parent, title, &options)
-    } else {
-        None
-    };
+    let spec = picker(method, parent, title, &options);
     let (cancel, cancelled) = async_channel::bounded(1);
     let request = if spec.is_some() {
         Request::Files(cancel)
@@ -252,7 +273,7 @@ mod tests {
             ("", "Open"),
             ("  ", "Open"),
         ] {
-            assert_eq!(accept_label(raw), expected);
+            assert_eq!(accept_label(raw, "Open"), expected);
         }
     }
 
@@ -265,13 +286,13 @@ mod tests {
                 OwnedValue::try_from(Value::from(b"/tmp/\xff\0".to_vec())).unwrap(),
             ),
         ]);
-        let spec = picker("", "Select folder", &options).unwrap();
+        let spec = picker("OpenFile", "", "Select folder", &options).unwrap();
         assert!(spec.directory && !spec.multiple);
         assert_eq!(spec.folder.unwrap(), b"/tmp/\xff");
         assert_eq!(spec.accept, "Open");
         for key in ["filters", "current_filter", "choices"] {
             options.insert(key.into(), OwnedValue::from(true));
-            assert!(picker("wayland:parent", "Open", &options).is_none());
+            assert!(picker("OpenFile", "wayland:parent", "Open", &options).is_none());
             options.remove(key);
         }
     }
@@ -284,11 +305,48 @@ mod tests {
             "wayland:broken\n",
             &format!("wayland:{}", "a".repeat(4097)),
         ] {
-            assert!(picker(parent, "Open", &Options::new()).is_none());
+            assert!(picker("OpenFile", parent, "Open", &Options::new()).is_none());
         }
         let modal = Options::from([("modal".into(), OwnedValue::from(true))]);
-        let spec = picker("wayland:token", "Open", &modal).unwrap();
+        let spec = picker("OpenFile", "wayland:token", "Open", &modal).unwrap();
         assert_eq!(spec.wayland_parent.as_deref(), Some("token"));
+    }
+
+    #[test]
+    fn save_is_one_suggested_name_and_extra_options_reach_gtk() {
+        let mut options = Options::new();
+        assert!(picker("SaveFiles", "", "Export", &options).is_none());
+        assert_eq!(
+            picker("SaveFile", "", "Save", &options).unwrap().save_name.as_deref(),
+            Some("")
+        );
+        for key in [
+            "current_file",
+            "filters",
+            "choices",
+            "current_filter",
+            "multiple",
+            "directory",
+        ] {
+            options.insert(key.into(), OwnedValue::from(true));
+            assert!(picker("SaveFile", "wayland:x", "Save", &options).is_none());
+            options.remove(key);
+        }
+        for invalid in [b"relative".as_slice(), b"/bad\0folder\0", b""] {
+            options.insert(
+                "current_folder".into(),
+                OwnedValue::try_from(Value::from(invalid.to_vec())).unwrap(),
+            );
+            assert!(picker("SaveFile", "", "Save", &options).is_none());
+        }
+        options.remove("current_folder");
+        for invalid in ["folder/file", "..", ".", "a\nb", &"x".repeat(256)] {
+            options.insert(
+                "current_name".into(),
+                OwnedValue::try_from(Value::from(invalid)).unwrap(),
+            );
+            assert!(picker("SaveFile", "", "Save", &options).is_none());
+        }
     }
 
     #[test]

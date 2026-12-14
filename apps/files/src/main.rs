@@ -154,7 +154,13 @@ fn key_bindings(picking: bool) -> Vec<KeyBinding> {
         KeyBinding::new("ctrl-q", Quit, Some("FilesOverlay")),
     ];
     if picking {
-        keys.push(KeyBinding::new("ctrl-enter", AcceptPicker, Some("FilesBrowser")));
+        keys.extend([
+            KeyBinding::new("ctrl-enter", AcceptPicker, Some("FilesBrowser")),
+            KeyBinding::new("tab", SwitchPane, Some("FilesNaming")),
+            KeyBinding::new("ctrl-l", FocusPath, Some("FilesNaming")),
+            KeyBinding::new("ctrl-enter", AcceptPicker, Some("FilesNaming")),
+            KeyBinding::new("ctrl-q", Quit, Some("FilesNaming")),
+        ]);
     } else {
         keys.extend([
             KeyBinding::new("ctrl-c", CopyItem, Some("FilesBrowser")),
@@ -207,7 +213,7 @@ fn main() -> std::process::ExitCode {
                 .folder
                 .take()
                 .map(|bytes| PathBuf::from(OsString::from_vec(bytes)))
-                .filter(|dir| dir.is_absolute() && dir.is_dir())
+                .filter(|dir| dir.is_absolute())
                 .unwrap_or(home);
             (dir, false, Some(spec))
         }

@@ -683,8 +683,9 @@ asks.
   asks the portal to open a link or a file, as the
   portal offers that, `OpenURI`, only with a backend that chooses one.
 - Ours, `crowbar-portal` ([`portal/`](portal/README.md)), answers how the
-  desktop looks and serves the file chooser. It starts Files for Open and
-  Attach, including multiple selections and Wayland parents. It passes Save,
+  desktop looks and serves the file chooser. It starts Files for Open,
+  Attach and single-file saves, including Wayland parents. Open can return
+  several selections. It passes multi-file saves, a preset `current_file`,
   filters, extra choices, nonmodal dialogs and other parent types to GTK.
   It reports the appearance the person saved in Studio
   Settings as the portal's colour scheme: Dark and Studio mode are dark, Light

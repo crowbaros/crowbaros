@@ -5,15 +5,20 @@ It tells apps whether the desktop is dark or light. Base's
 [README](../README.md#the-portal) says how it fits with the portal and GTK's
 backend.
 
-For `org.freedesktop.impl.portal.FileChooser.OpenFile`, the backend starts
+For ordinary `OpenFile` and `SaveFile` requests on
+`org.freedesktop.impl.portal.FileChooser`, the backend starts
 `crowbaros-files --pick` as the person. It writes a JSON `Picker` to standard
 input and reads a JSON `Selection` of local file URIs from standard output.
 Both types live in `crowbar_protocol::picker`. Closing Files without a
 selection leaves the pipe empty and returns cancellation. Closing the portal
 request stops its own Files process. For a Wayland parent the picker imports
-the caller's handle and closes when the parent goes away. Both Save methods,
-nonmodal dialogs, other parent types, filters and additional choices go to
-GTK's backend with their options intact.
+the caller's handle and closes when the parent goes away.
+
+For a single save, Files takes the suggested folder and name, asks before
+replacing a regular file and checks the choice again on confirmation. The
+caller receives a local URI and does the writing. GTK's backend handles
+`SaveFiles`, `current_file`, filters, additional choices, nonmodal dialogs
+and other parent types with their options intact.
 
 It serves `org.freedesktop.impl.portal.Settings` at
 `/org/freedesktop/portal/desktop`, under the name

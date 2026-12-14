@@ -54,6 +54,15 @@ impl InitialOpenJob {
         } else {
             (self.home.clone(), None)
         };
+        self.read(start_dir, select_file)
+    }
+
+    pub(crate) fn open_folder(self) -> InitialOpenResult {
+        let folder = self.initial_dir.clone();
+        self.read(folder, None)
+    }
+
+    fn read(self, start_dir: PathBuf, select_file: Option<PathBuf>) -> InitialOpenResult {
         let entries = fs_model::read_directory(
             &start_dir,
             self.listing.show_hidden,
