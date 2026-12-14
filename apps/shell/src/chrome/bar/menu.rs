@@ -219,6 +219,41 @@ impl Menu {
     }
 }
 
+fn shortcut(
+    symbol: &'static str,
+    title: String,
+    labeled: bool,
+    focused: bool,
+    p: crate::theme::Palette,
+) -> Stateful<Div> {
+    let accent = signal(p.ui);
+    let item = div()
+        .id(format!("bar-tool-{symbol}"))
+        .role(Role::MenuItem)
+        .aria_label(title.clone())
+        .flex()
+        .items_center()
+        .justify_center()
+        .h(px(26.))
+        .gap(px(4.))
+        .rounded(px(5.))
+        .border_1()
+        .border_color(transparent_black())
+        .cursor_pointer()
+        .child(icon(symbol, p.text, 14.))
+        .when(focused, |d| {
+            d.border_dashed()
+                .border_color(rgb(accent))
+                .bg(rgb(crowbar_theme::mix(p.canvas, accent, 0.1)))
+        })
+        .when(!focused, |d| d.hover(move |s| s.bg(rgb(p.surface))));
+    if labeled {
+        item.px(px(5.)).whitespace_nowrap().text_size(px(11.5)).child(title)
+    } else {
+        crate::ui::hint(item.w(px(30.)), title, p)
+    }
+}
+
 impl Render for Menu {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let size = w.viewport_size();
@@ -261,31 +296,7 @@ impl Render for Menu {
             let keyboard = action.clone();
             let ink = if row.selected { accent } else { p.text };
             let item = if let Some(symbol) = action.icon() {
-                let item = div()
-                    .id(format!("bar-tool-{action:?}"))
-                    .role(Role::MenuItem)
-                    .aria_label(row.title.clone())
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .h(px(26.))
-                    .gap(px(4.))
-                    .rounded(px(5.))
-                    .border_1()
-                    .border_color(transparent_black())
-                    .cursor_pointer()
-                    .child(icon(symbol, ink, 14.))
-                    .when(focused, |d| {
-                        d.border_dashed()
-                            .border_color(rgb(accent))
-                            .bg(rgb(crowbar_theme::mix(p.canvas, accent, 0.1)))
-                    })
-                    .when(!focused, |d| d.hover(move |s| s.bg(rgb(p.surface))));
-                if self.group == Group::Tools {
-                    item.px(px(5.)).whitespace_nowrap().text_size(px(11.5)).child(row.title)
-                } else {
-                    crate::ui::hint(item.w(px(30.)), row.title, p)
-                }
+                shortcut(symbol, row.title, self.group == Group::Tools, focused, p)
             } else if let Action::Workspace(id) = &action {
                 super::Workspace::from_model(self.model.read(cx), *id)
                     .chip(p, Role::MenuItem)
@@ -448,5 +459,26 @@ pub(super) fn toggle(model: Entity<Model>, group: Group, cx: &mut App) {
             cx.refresh_windows();
         }
         Err(error) => log::error!("Opening the workspace menu: {error}"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::shortcut;
+    use crate::theme::{Palette, Preferences, Theme};
+    use gpui::{Styled, rgb};
+
+    #[test]
+    fn folded_shortcut_labels_use_the_desktop_text_color() {
+        for theme in [Theme::Dark, Theme::Light] {
+            let palette = Palette::for_preferences(&Preferences {
+                theme,
+                ..Default::default()
+            });
+            for focused in [false, true] {
+                let mut button = shortcut("lock", "Lock".into(), true, focused, palette);
+                assert_eq!(button.text_style().color, Some(rgb(palette.text).into()));
+            }
+        }
     }
 }
