@@ -1039,7 +1039,25 @@ fn review_evidence_compares_the_assigned_turn_and_a_focused_follow_up_without_co
     assert_eq!(after["latest"]["source"]["folder_changed"], false);
     assert_eq!(resume(&mut peer, child)["turns"][0]["answer"], finding);
     assert_eq!(resume(&mut peer, &parent)["turns"][1]["message"], prompt);
-    assert!(check(&mut surface).is_object());
+    for target in [parent.as_str(), child] {
+        for archived in [true, false] {
+            assert_eq!(
+                call(&mut peer, json!({"op":"archive","thread":target,"archived":archived}))["reply"],
+                "archived"
+            );
+            assert_eq!(check(&mut surface).is_null(), archived);
+        }
+    }
+    let db = rusqlite::Connection::open(lever.state.join("lever.sqlite")).unwrap();
+    db.execute(
+        "UPDATE turns SET review_source=NULL WHERE thread_id=?1 AND turn_number=1",
+        [child],
+    )
+    .unwrap();
+    let earlier = check(&mut surface);
+    assert!(earlier["assigned"]["source"].is_null());
+    assert_eq!(earlier["assigned"]["turn"], 1);
+    assert_eq!(earlier["latest"]["source"]["revision"], new);
     assert_eq!(
         call(&mut peer, json!({"op":"delete","thread":child}))["reply"],
         "deleted"
