@@ -30,9 +30,18 @@ fn theme_grid(window: &Window, expanded: bool, count: usize) -> (usize, usize) {
     } else {
         3
     };
-    let rows = if expanded || window.viewport_size().height < px(640.) {
+    let height = window.viewport_size().height;
+    let rows = if expanded {
+        let header = super::HeaderLayout::new(window);
+        let extra_row = if header.stack {
+            960.
+        } else {
+            696. + header.width * 9. / 16.
+        };
+        1 + usize::from(height >= px(extra_row)) + usize::from(height >= px(extra_row + 176.))
+    } else if height < px(640.) {
         1
-    } else if window.viewport_size().height >= px(960.) {
+    } else if height >= px(960.) {
         MAX_ROWS
     } else {
         2

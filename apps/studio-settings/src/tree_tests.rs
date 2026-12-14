@@ -706,10 +706,24 @@ pub(crate) mod tests {
         }
     }
 
+    fn add_personal_themes(paths: &AppearancePaths, count: usize) {
+        let store = paths.theme_store();
+        for i in 0..count {
+            let mut theme = crowbar_theme::builtin::nord();
+            theme.id = format!("custom-{i:03}");
+            theme.name = format!("Custom {i:03}");
+            theme.backgrounds.clear();
+            let root = store.user_themes_dir().join(&theme.id);
+            fs::create_dir_all(&root).unwrap();
+            fs::write(root.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
+        }
+    }
+
     #[gpui::test]
     fn maximized_appearance_keeps_the_desktop_and_theme_grid_in_proportion(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
+        add_personal_themes(&paths, 6);
         let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
         cx.simulate_resize(size(px(1920.), px(1080.)));
         cx.run_until_parked();
@@ -730,6 +744,30 @@ pub(crate) mod tests {
             .unwrap();
         assert!(preview.width() >= 390. * scale, "{preview:?}");
         assert!((tile.x0 - preview.x0).abs() < 2. * scale);
+        click_control(cx, Role::Button, "Accent & details");
+        let report = assert_window_tree(cx);
+        assert!(report.find(Role::Button, "Reset theme").is_some());
+        for (width, height, shown) in [
+            (1920., 1080., 10),
+            (1280., 960., 10),
+            (1920., 1200., 15),
+            (980., 896., 8),
+        ] {
+            cx.simulate_resize(size(px(width), px(height)));
+            cx.run_until_parked();
+            let report = assert_window_tree(cx);
+            let themes = report
+                .controls
+                .iter()
+                .filter(|c| c.role == Role::RadioButton && c.name.starts_with("Theme: "));
+            assert!(report.find(Role::Button, "Reset theme").is_some());
+            assert_eq!(themes.count(), shown, "{width} × {height}");
+            let toggle = report.find(Role::Switch, "Studio Mode").unwrap().bounds.unwrap();
+            assert!(
+                toggle.y1 < (f64::from(height) - 56.) * scale,
+                "{width} × {height}: {toggle:?}"
+            );
+        }
     }
 
     #[gpui::test]
@@ -2086,15 +2124,7 @@ pub(crate) mod tests {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);
         let store = paths.theme_store();
-        for i in 0..130 {
-            let mut theme = crowbar_theme::builtin::nord();
-            theme.id = format!("custom-{i:03}");
-            theme.name = format!("Custom {i:03}");
-            theme.backgrounds.clear();
-            let root = store.user_themes_dir().join(&theme.id);
-            fs::create_dir_all(&root).unwrap();
-            fs::write(root.join("theme.json"), serde_json::to_vec(&theme).unwrap()).unwrap();
-        }
+        add_personal_themes(&paths, 130);
         let pictures = (1..=16)
             .map(|i| {
                 let file = dir.path().join(format!("evening-{i:02}.png"));
