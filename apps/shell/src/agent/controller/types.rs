@@ -188,6 +188,18 @@ pub(crate) enum ThreadAction {
     /// Fold or show again the list of a turn's subagents.
     Subagents(u64),
     EarlierTurns,
+    ReviewDetails(String),
+    CheckReview(String),
+    CopyRevision(String),
+    DraftRecheck(String),
+    ReviewSource {
+        child: String,
+        parent: bool,
+    },
+    ReadAnswer {
+        thread: String,
+        turn: u64,
+    },
     ReviewGroup {
         group: String,
         open: bool,

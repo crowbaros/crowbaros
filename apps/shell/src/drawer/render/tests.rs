@@ -118,6 +118,7 @@ fn an_answered_request_is_told_in_its_acts_row_and_a_waiting_one_is_not() {
         from_harness: false,
         from_wait: false,
         from_task: false,
+        cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
     };
@@ -227,6 +228,7 @@ fn a_failed_newest_turn_offers_to_send_its_message_again() {
         from_harness: false,
         from_wait: false,
         from_task: false,
+        cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
     };
@@ -584,6 +586,7 @@ fn turn_contexts_include_steer_deltas_in_delivery_order() {
         from_harness: false,
         from_wait: false,
         from_task: false,
+        cut_answer: None,
         steered: vec![crate::agent::types::Steer {
             text: "look at ws 2".into(),
             at: 4,
@@ -837,6 +840,7 @@ fn visual_share_popover_prefers_requested_then_active_window_and_maps_scroll_ind
         from_harness: false,
         from_wait: false,
         from_task: false,
+        cut_answer: None,
         steered: Vec::new(),
         queued: Vec::new(),
     });
@@ -3253,4 +3257,100 @@ fn a_narrow_thread_list_prioritizes_a_disconnect_over_a_waiting_count(cx: &mut g
         assert_eq!(badge("1 waiting"), !offline);
         assert_eq!(badge("Offline"), offline);
     }
+}
+
+#[gpui::test]
+fn review_evidence_keeps_the_actions_in_reach_and_the_recheck_in_the_composer(cx: &mut gpui::TestAppContext) {
+    use crate::agent::{AgentIntent, wire::parse_agent_event};
+    use gpui::{Focusable, px, size};
+    use serde_json::json;
+    let model = open_review(cx);
+    let surface_model = model.clone();
+    let report = |settings: bool| {
+        parse_agent_event(&json!({
+            "reply":"review-evidence","thread":"child",
+            "evidence":{"task":"test","outcome":"done","assigned":{"turn":1,"answer_bytes":18,
+                "source":{"observed":127,"access":"read-only+never","revision":"ab".repeat(20),"entries":10,
+                "folder_changed":!settings,"settings_changed":settings}},"checked":140,"revision":"ab".repeat(20)}
+        }))
+        .unwrap()
+    };
+    model.update(cx, |m, _| {
+        m.agent.handle_intent(AgentIntent::DraftChanged(String::new()));
+        m.agent.handle_event(report(false));
+    });
+    let (view, win) =
+        cx.add_window_view(|_, cx| super::AgentSurface::new(surface_model, "Virtual-1".into(), 0., 1280., true, cx));
+    let control = |win: &mut gpui::VisualTestContext, id: &str| {
+        view.read_with(win, |view, _| {
+            view.frame
+                .borrow()
+                .controls
+                .iter()
+                .find(|(name, _, _)| name == id)
+                .map(|(_, bounds, _)| *bounds)
+        })
+    };
+    win.simulate_resize(size(px(420.), px(480.)));
+    win.run_until_parked();
+    let tree = win.activate_a11y().unwrap();
+    assert!(tree.nodes.iter().any(|(_, n)| {
+        n.label()
+            .is_some_and(|s| s.contains("Files changed") && s.contains("stale"))
+    }));
+    assert!(control(win, "review-origin").is_none());
+    let show = control(win, "review-evidence").unwrap();
+    win.simulate_click(show.center(), Default::default());
+    win.run_until_parked();
+    assert!(model.read_with(win, |m, _| m.agent.render_snapshot().checking_review));
+    model.update(win, |m, _| {
+        m.agent.handle_event(report(true));
+    });
+    win.update(|w, _| w.refresh());
+    win.run_until_parked();
+    let tree = win.activate_a11y().unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label().is_some_and(|s| s.contains("settings changed")))
+    );
+    for id in [
+        "copy-revision",
+        "review-assigned",
+        "review-origin",
+        "check-review",
+        "review-evidence",
+        "draft-recheck",
+    ] {
+        let rect = control(win, id).unwrap_or_else(|| panic!("{id}"));
+        assert!(
+            rect.left() >= px(0.) && rect.right() <= px(420.) && rect.top() >= px(72.) && rect.bottom() <= px(390.),
+            "{id}: {rect:?}"
+        );
+    }
+    let draft = control(win, "draft-recheck").unwrap();
+    win.simulate_click(draft.center(), Default::default());
+    win.run_until_parked();
+    win.update(|w, cx| assert!(view.read(cx).input.focus_handle(cx).is_focused(w)));
+    model.read_with(win, |m, _| {
+        assert!(m.agent.current_draft().contains("turn 1"));
+        assert_eq!(m.agent.state().turns().len(), 1);
+        assert_eq!(m.agent.draft_for("parent"), Some("Note in the parent"));
+    });
+    let tree = win.activate_a11y().unwrap();
+    assert!(
+        tree.nodes
+            .iter()
+            .any(|(_, n)| n.label().is_some_and(|s| s.contains("can’t be recalled")))
+    );
+    assert!(control(win, "draft-recheck").is_none());
+    let parent = control(win, "review-origin").unwrap();
+    win.simulate_click(parent.center(), Default::default());
+    win.run_until_parked();
+    model.read_with(win, |m, _| {
+        assert_eq!(m.agent.state().thread(), Some("parent"));
+        assert_eq!(m.agent.current_draft(), "Note in the parent");
+        assert!(m.agent.draft_for("child").unwrap().contains("turn 1"));
+        assert_eq!(m.agent.render_snapshot().place.unwrap().turn, 1);
+    });
 }

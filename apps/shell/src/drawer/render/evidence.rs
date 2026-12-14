@@ -1,0 +1,448 @@
+// SPDX-License-Identifier: MIT
+use super::*;
+use chrono::TimeZone;
+use crowbar_protocol::lever::{REVIEW_EXCERPT_BYTES, ReviewEvidence, ReviewSource, TaskState, access_label};
+
+fn when(at: i64) -> String {
+    chrono::Local
+        .timestamp_opt(at, 0)
+        .single()
+        .map_or_else(|| "Time unknown".into(), |t| t.format("%b %-d, %H:%M").to_string())
+}
+
+fn changed(source: &ReviewSource, evidence: &ReviewEvidence) -> Option<&'static str> {
+    if source.revision.is_some() && evidence.revision.is_some() && source.revision != evidence.revision {
+        Some("Revision changed")
+    } else if source.folder_changed == Some(true) && source.settings_changed == Some(true) {
+        Some("Files and settings changed")
+    } else if source.folder_changed == Some(true) {
+        Some("Files changed")
+    } else if source.settings_changed == Some(true) {
+        Some("Lever settings changed")
+    } else {
+        None
+    }
+}
+
+fn headline(evidence: &ReviewEvidence) -> (String, bool) {
+    let Some(source) = evidence.assigned.source.as_ref() else {
+        return ("No observation for this turn".into(), false);
+    };
+    if let Some(reason) = changed(source, evidence) {
+        return (format!("{reason} · Turn {} may be stale", evidence.assigned.turn), true);
+    }
+    if source.revision != evidence.revision || source.folder_changed.is_none() {
+        return ("Couldn’t verify the folder".into(), true);
+    }
+    if source.settings_changed.is_none() {
+        return ("Couldn’t check Lever settings".into(), true);
+    }
+    (
+        source.revision.as_deref().map_or_else(
+            || "Revision unknown · This folder can change".into(),
+            |id| format!("Revision {} · No change detected", short(id)),
+        ),
+        false,
+    )
+}
+
+fn short(id: &str) -> &str {
+    &id[..id.floor_char_boundary(8)]
+}
+
+fn work_summary(turn: &agent::Turn) -> String {
+    let mut edits = 0;
+    let mut commands = 0;
+    let mut tests = 0;
+    let mut captures = 0;
+    let mut reads = 0;
+    for act in &turn.acts {
+        if act.is_capture() {
+            captures += 1;
+        } else if !act.is_share_read() && !act.is_desktop_context() {
+            match act.kind.as_str() {
+                "edit" | "delete" | "move" => edits += 1,
+                "command" | "execute" if is_test_command(&act.title) => tests += 1,
+                "command" | "execute" => commands += 1,
+                "read" | "search" => reads += 1,
+                _ => {}
+            }
+        }
+    }
+    [
+        (edits, "edit"),
+        (tests, "test command"),
+        (commands, "command"),
+        (captures, "capture"),
+        (reads, "read"),
+    ]
+    .into_iter()
+    .filter(|(n, _)| *n > 0)
+    .map(|(n, label)| format!("{n} {label}{}", if n == 1 { "" } else { "s" }))
+    .collect::<Vec<_>>()
+    .join(" · ")
+}
+
+fn is_test_command(title: &str) -> bool {
+    let mut words = title.split_ascii_whitespace();
+    match words.next() {
+        Some("cargo" | "go" | "npm" | "pnpm" | "bun" | "yarn") => words.next() == Some("test"),
+        Some("python" | "python3") => words.next() == Some("-m") && matches!(words.next(), Some("pytest" | "unittest")),
+        Some("pytest" | "jest" | "vitest") => true,
+        _ => false,
+    }
+}
+
+fn row() -> Div {
+    div().w_full().min_w_0().flex().items_center().gap_x(px(6.))
+}
+
+fn line(text: impl Into<SharedString>, p: Palette) -> Div {
+    div()
+        .min_w_0()
+        .text_size(px(style::SMALL))
+        .line_height(px(18.))
+        .text_color(rgb(p.muted))
+        .child(text.into())
+}
+
+impl AgentSurface {
+    pub(super) fn evidence_action(
+        &self,
+        action: ThreadAction,
+        text: String,
+        enabled: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Stateful<Div> {
+        let id = controls::control_id(&action);
+        let click = action.clone();
+        div()
+            .id(SharedString::from(id.clone()))
+            .role(Role::Button)
+            .aria_label(text.clone())
+            .aria_disabled(!enabled)
+            .relative()
+            .flex()
+            .items_center()
+            .gap(px(4.))
+            .min_h(px(26.))
+            .px(px(3.))
+            .text_size(px(style::SMALL))
+            .line_height(px(18.))
+            .font_weight(FontWeight::SEMIBOLD)
+            .text_color(rgb(if enabled { style::accent_ink(p) } else { p.muted }))
+            .rounded(px(style::RADIUS_S))
+            .border_1()
+            .border_color(transparent_black())
+            .when(enabled, |b| {
+                b.tab_index(0)
+                    .cursor_pointer()
+                    .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    .focus(move |s| s.border_color(rgb(p.focus)))
+                    .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
+                    .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
+                    .on_action(cx.listener(move |this, _: &SendMessage, w, cx| {
+                        cx.stop_propagation();
+                        this.action(action.clone(), w, cx);
+                    }))
+            })
+            .child(text)
+            .child(self.thread_control(id))
+    }
+
+    fn review_observation(
+        &self,
+        controller: &AgentRenderSnapshot,
+        record: &ReviewEvidence,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let state = &controller.state;
+        let child = state.thread()?;
+        let source = record.assigned.source.as_ref()?;
+        let access = access_label(&source.access).unwrap_or("Access unknown");
+        let mut block = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .child(line(format!("Lever observed {} · {access}", when(source.observed)), p));
+        let mut revision = row();
+        if let Some(id) = &source.revision {
+            let full = id.clone();
+            revision = revision.child(
+                self.evidence_action(
+                    ThreadAction::CopyRevision(child.into()),
+                    format!("Revision {}", short(id)),
+                    true,
+                    p,
+                    cx,
+                )
+                .ml(px(-4.))
+                .flex_none()
+                .text_color(rgb(p.text))
+                .child(icon("copy", p.muted, 13.))
+                .aria_label(format!("Copy the observed revision {id}"))
+                .tooltip(move |_, cx| cx.new(|_| style::Tip::new(format!("Copy {full}"), p)).into()),
+            );
+            if record.revision != source.revision {
+                let current = record.revision.as_deref().map_or_else(
+                    || "Current revision unknown".into(),
+                    |now| format!("Current revision {}", short(now)),
+                );
+                block = block.child(line(current, p));
+            }
+        } else {
+            revision = revision.child(line("No Git revision recorded", p).flex_none());
+        }
+        if let Some(path) = state.cwd() {
+            let path = display_folder_path(path, controller.project.browse_home.as_deref());
+            revision = revision.child(
+                line(path.clone(), p)
+                    .flex_1()
+                    .font_family("IBM Plex Mono")
+                    .text_ellipsis()
+                    .id("evidence-folder")
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(path.clone(), p)).into()),
+            );
+        }
+        block = block.child(revision);
+        if source.folder_changed.is_none() {
+            block = block.child(line("Folder comparison unavailable", p));
+        }
+        if source.settings_changed.is_none() {
+            block = block.child(line("Lever settings unavailable", p));
+        }
+        if source.settings_changed == Some(true) && source.revision != record.revision {
+            block = block.child(line("Lever settings changed", p));
+        }
+        Some(block)
+    }
+
+    fn review_details(
+        &self,
+        controller: &AgentRenderSnapshot,
+        record: &ReviewEvidence,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let state = &controller.state;
+        let child = state.thread()?;
+        let link = state.task_parent()?;
+        let enabled = state.connected() && !state.is_busy();
+        let turn = record.assigned.turn;
+        let parent = controller
+            .review_parent
+            .as_deref()
+            .and_then(|parent| parent.turns().iter().find(|t| t.turn == link.turn));
+        let result = match record.outcome {
+            TaskState::Done => "Done",
+            TaskState::Working => "Working",
+            TaskState::Starting => "Starting",
+            TaskState::Interrupted => "Interrupted",
+            TaskState::Refused => "Refused",
+            TaskState::Stopped => "Stopped",
+            TaskState::Failed => "Failed",
+            TaskState::Other(_) => "Unknown",
+        };
+        let mut detail = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .when_some(self.review_observation(controller, record, p, cx), |d, observation| {
+                d.child(observation)
+            });
+        if let Some(follow) = &record.latest {
+            let text = follow.source.as_ref().map_or_else(
+                || "No observation".into(),
+                |src| {
+                    let revision = src.revision.as_deref().map_or("Revision unknown", short);
+                    format!(
+                        "{revision} · {}",
+                        changed(src, record).unwrap_or(
+                            if src.folder_changed == Some(false)
+                                && src.settings_changed == Some(false)
+                                && src.revision == record.revision
+                            {
+                                "No change detected"
+                            } else {
+                                "Check incomplete"
+                            }
+                        )
+                    )
+                },
+            );
+            detail = detail.child(line(format!("Follow-up {} · {text}", follow.turn), p));
+        }
+        for (is_parent, label, source) in [
+            (
+                false,
+                format!("Turn {turn} · {result}"),
+                state.turns().iter().find(|t| t.turn == turn),
+            ),
+            (true, format!("Parent turn {}", link.turn), parent),
+        ] {
+            let available = enabled && (!is_parent || controller.review_parent.is_some());
+            let summary = source.map_or_default(work_summary);
+            detail = detail.child(
+                row()
+                    .ml(px(-4.))
+                    .flex_wrap()
+                    .child(
+                        self.evidence_action(
+                            ThreadAction::ReviewSource {
+                                child: child.into(),
+                                parent: is_parent,
+                            },
+                            label,
+                            available,
+                            p,
+                            cx,
+                        )
+                        .child(icon(
+                            "chevron-right",
+                            if available { style::accent_ink(p) } else { p.muted },
+                            12.,
+                        )),
+                    )
+                    .when(!summary.is_empty(), |d| d.child(line(summary, p))),
+            );
+        }
+        if record.assigned.answer_bytes > REVIEW_EXCERPT_BYTES as u64 && record.outcome == TaskState::Done {
+            detail = detail.child(line("Only an excerpt of this answer fits in the parent.", p));
+        }
+        if record.assigned.source.is_some() {
+            detail = detail.child(line("Messages and files sent to a Model can’t be recalled.", p));
+        }
+        let text = match record.checked {
+            Some(at) => format!("Checked {}", when(at)),
+            None => "Comparison unavailable".into(),
+        };
+        let caption = if controller.checking_review {
+            "Refreshing…"
+        } else {
+            "Refresh"
+        };
+        let scope = match record.assigned.source.as_ref().and_then(|s| s.entries) {
+            Some(n) => format!("Compare file metadata ({n} entries at assignment) and Lever settings"),
+            None => "Check the revision, file metadata and Lever settings".into(),
+        };
+        Some(
+            detail.child(
+                row().child(line(text, p)).child(
+                    self.evidence_action(
+                        ThreadAction::CheckReview(child.into()),
+                        caption.into(),
+                        enabled && !controller.checking_review,
+                        p,
+                        cx,
+                    )
+                    .aria_description(scope.clone())
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(scope.clone(), p)).into()),
+                ),
+            ),
+        )
+    }
+
+    pub(super) fn review_evidence(
+        &self,
+        controller: &AgentRenderSnapshot,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Option<Div> {
+        let state = &controller.state;
+        let link = state.task_parent()?;
+        let child = state.thread()?;
+        let enabled = state.connected() && !state.is_busy();
+        let evidence = controller.review_evidence.as_deref().filter(|e| e.task == link.task);
+        let (title, caution) = if !state.connected() {
+            ("Offline · Check on reconnect".into(), false)
+        } else if controller.checking_review && evidence.is_none() {
+            ("Checking the folder…".into(), false)
+        } else {
+            evidence.map_or_else(|| ("Evidence unavailable".into(), false), headline)
+        };
+        let color = if caution { p.warning() } else { p.muted };
+        let expanded = controller.review_details;
+        let mut panel = div()
+            .w_full()
+            .rounded(px(style::RADIUS_M))
+            .bg(rgb(style::block_fill(p)))
+            .px(px(12.))
+            .py(px(8.))
+            .flex()
+            .flex_col()
+            .gap(px(3.))
+            .child(
+                div()
+                    .id("review-freshness")
+                    .role(Role::Label)
+                    .aria_label(title.clone())
+                    .flex()
+                    .items_center()
+                    .gap(px(6.))
+                    .text_size(px(style::UI))
+                    .line_height(px(19.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(color))
+                    .child(
+                        div()
+                            .flex_none()
+                            .child(icon(if caution { "alert" } else { "clock" }, color, 14.)),
+                    )
+                    .child(div().flex_1().min_w_0().child(title)),
+            );
+        if expanded
+            && let Some(record) = evidence
+            && let Some(detail) = self.review_details(controller, record, p, cx)
+        {
+            panel = panel.child(detail);
+        }
+        let clear =
+            controller.draft.is_empty() && controller.staged_quotes.is_empty() && controller.pending_ask.is_none();
+        let mut actions = row().ml(px(-4.)).justify_between().flex_wrap();
+        if evidence.is_some() {
+            actions = actions.child(
+                self.evidence_action(
+                    ThreadAction::ReviewDetails(child.into()),
+                    if expanded { "Hide evidence" } else { "Show evidence" }.into(),
+                    true,
+                    p,
+                    cx,
+                )
+                .aria_expanded(expanded)
+                .child(icon(
+                    if expanded { "chevron-up" } else { "chevron-down" },
+                    style::accent_ink(p),
+                    12.,
+                )),
+            );
+            if !state.can_stop() && clear {
+                let tip = "Edit a new message to this reviewer before sending";
+                actions = actions.child(
+                    self.evidence_action(
+                        ThreadAction::DraftRecheck(child.into()),
+                        "Draft recheck".into(),
+                        enabled && state.can_send(),
+                        p,
+                        cx,
+                    )
+                    .aria_description(tip)
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into()),
+                );
+            }
+        } else if enabled && !controller.checking_review {
+            actions = actions.child(self.evidence_action(
+                ThreadAction::CheckReview(child.into()),
+                "Try again".into(),
+                true,
+                p,
+                cx,
+            ));
+        } else {
+            return Some(panel);
+        }
+        Some(panel.child(actions))
+    }
+}

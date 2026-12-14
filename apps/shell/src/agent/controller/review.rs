@@ -1,12 +1,17 @@
 // SPDX-License-Identifier: MIT
 use super::{AgentEffect, AgentState};
 use crate::agent::types::{AgentCommand, AgentEvent, ResumedThread};
+use crowbar_protocol::lever::ReviewEvidence;
 use std::sync::Arc;
 
 #[derive(Debug, Default)]
 pub(super) struct Review {
     waiting: Option<(String, String)>,
     parent: Option<Arc<AgentState>>,
+    pub(super) evidence: Option<Arc<ReviewEvidence>>,
+    pub(super) details: bool,
+    pub(super) checking: bool,
+    again: bool,
 }
 
 impl Review {
@@ -22,6 +27,27 @@ impl Review {
         *self = Self::default();
     }
 
+    pub(super) fn check(&mut self, state: &AgentState, effects: &mut Vec<AgentEffect>) {
+        if state.connected()
+            && state.task_parent().is_some()
+            && !state.list_view()
+            && let Some(thread) = state.thread()
+        {
+            self.request(thread, effects);
+        }
+    }
+
+    fn request(&mut self, thread: &str, effects: &mut Vec<AgentEffect>) {
+        if self.checking {
+            self.again = true;
+            return;
+        }
+        self.checking = true;
+        effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReviewEvidence {
+            thread: thread.to_owned(),
+        }));
+    }
+
     fn open(&mut self, child: &ResumedThread, effects: &mut Vec<AgentEffect>) {
         self.clear();
         if let Some(link) = &child.parent {
@@ -29,6 +55,9 @@ impl Review {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReviewParent {
                 thread: child.thread.clone(),
             }));
+            if !child.working {
+                self.request(&child.thread, effects);
+            }
         }
     }
 
@@ -59,6 +88,23 @@ impl Review {
             } => self.open(record, effects),
             AgentEvent::Resumed(r) | AgentEvent::Recovered(r) if state.thread() == Some(&r.thread) => {
                 self.open(r, effects);
+            }
+            AgentEvent::ReviewEvidence { thread, evidence } => {
+                if !self.checking
+                    || state.thread() != Some(thread)
+                    || state
+                        .task_parent()
+                        .is_none_or(|link| evidence.as_ref().is_some_and(|e| e.task != link.task))
+                {
+                    return false;
+                }
+                self.checking = false;
+                self.evidence = evidence.clone().map(Arc::from);
+                effects.push(AgentEffect::ScrollToBottomIfNearBottom);
+                if std::mem::take(&mut self.again) {
+                    self.check(state, effects);
+                }
+                return true;
             }
             AgentEvent::ReviewParent { thread, parent } => return self.receive(state, thread, parent.as_deref()),
             AgentEvent::Connected { resumed: None, .. } | AgentEvent::Disconnected => self.clear(),

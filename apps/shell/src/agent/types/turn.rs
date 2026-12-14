@@ -385,6 +385,8 @@ pub(crate) struct Turn {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) mode: Option<String>,
     pub(crate) answer: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) cut_answer: Option<u64>,
     pub(crate) state: TurnState,
     /// When the turn began and ended, in seconds: Lever's for a turn read
     /// from its record, and the shell's clock for one it watched.
@@ -477,6 +479,30 @@ pub(super) fn words(text: &str) -> Option<&str> {
 }
 
 impl Turn {
+    pub(crate) fn next_answer_offset(&self) -> Option<u64> {
+        let bytes = self.cut_answer?;
+        let offset = self.answer.strip_suffix('…')?.len() as u64;
+        (offset < bytes).then_some(offset)
+    }
+
+    pub(crate) fn append_answer(&mut self, part: crowbar_protocol::lever::TextSliceWire) -> bool {
+        if self.cut_answer != Some(part.bytes)
+            || self.next_answer_offset() != Some(part.offset)
+            || part.slice.is_empty()
+            || part.slice.len() as u64 > part.bytes.saturating_sub(part.offset)
+        {
+            return false;
+        }
+        self.answer.pop();
+        self.answer.push_str(&part.slice);
+        if self.answer.len() as u64 == part.bytes {
+            self.cut_answer = None;
+        } else {
+            self.answer.push('…');
+        }
+        true
+    }
+
     /// The turn's work and its answer. What the Agent said before an act is
     /// work, with the act; what it said after its last act is the answer.
     /// While the turn works, the words coming now are so the answer until

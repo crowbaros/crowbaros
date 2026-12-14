@@ -1897,6 +1897,26 @@ impl AgentSurface {
                                         .min_h(px(40.))
                                         .child(self.input.clone())
                                 })
+                                .when(
+                                    state.task_parent().is_some()
+                                        && ask.is_none()
+                                        && (!controller.draft.trim().is_empty()
+                                            || !controller.staged_quotes.is_empty()),
+                                    |b| {
+                                        b.child(
+                                            div()
+                                                .id("review-send-effect")
+                                                .role(Role::Label)
+                                                .aria_label("Messages sent to a Model can’t be recalled.")
+                                                .px(px(12.))
+                                                .pb(px(4.))
+                                                .text_size(px(style::SMALL))
+                                                .line_height(px(17.))
+                                                .text_color(rgb(p.muted))
+                                                .child("Messages sent to a Model can’t be recalled."),
+                                        )
+                                    },
+                                )
                                 .child(toolbar),
                         ),
                 ),

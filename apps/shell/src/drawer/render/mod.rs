@@ -37,6 +37,7 @@ mod asks;
 mod beside;
 mod chrome;
 mod controls;
+mod evidence;
 mod markdown_view;
 mod picker;
 mod quotes;

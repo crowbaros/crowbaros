@@ -62,7 +62,7 @@ pub(crate) use dock::run_dock;
 #[cfg(test)]
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 
-pub(crate) const SCENES: [&str; 62] = [
+pub(crate) const SCENES: [&str; 67] = [
     "thread",
     "thread-more",
     "quotes-one",
@@ -112,6 +112,11 @@ pub(crate) const SCENES: [&str; 62] = [
     "reviews-failed",
     "review-child",
     "review-question",
+    "review-finding",
+    "review-stale",
+    "review-proof",
+    "review-recheck",
+    "review-unknown",
     "subagents",
     "subagents-open",
     "failed",
@@ -547,6 +552,12 @@ mod tests {
                 }
                 "reviews" | "reviews-done" | "reviews-failed" => {
                     assert_eq!(state.turns()[1].tasks.len(), 3, "{name}");
+                }
+                "review-finding" | "review-stale" | "review-proof" | "review-recheck" | "review-unknown" => {
+                    let display = controller.render_snapshot();
+                    assert_eq!(display.review_evidence.as_deref().unwrap().task, "restart");
+                    assert_eq!(display.review_details, name == "review-proof");
+                    assert_eq!(display.draft.starts_with("Recheck"), name == "review-recheck");
                 }
                 "review-child" | "review-question" => {
                     assert!(controller.render_snapshot().review_parent.is_some(), "{name}");

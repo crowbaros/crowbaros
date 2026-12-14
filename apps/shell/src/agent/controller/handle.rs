@@ -127,6 +127,9 @@ impl AgentController {
         }
         let sign_in_finished =
             self.drawer_up && was_sign_in_launched && !self.state.sign_in_launched() && self.state.error().is_none();
+        if changed && turn_ended && self.drawer_up && !self.state.working() {
+            self.in_hand.review.check(&self.state, &mut effects);
+        }
         let needs_status_refresh = changed && (turn_ended || (is_sent && !self.state.harness_started()));
         if needs_status_refresh && self.state.configured() {
             effects.push(AgentEffect::SendLeverCommand(AgentCommand::RefreshStatus));
@@ -291,6 +294,9 @@ impl AgentController {
             AgentIntent::DrawerOpened => {
                 self.drawer_up = true;
                 self.reset_ephemeral_drawer_ui();
+                if !self.state.working() && !self.in_hand.review.checking {
+                    self.in_hand.review.check(&self.state, &mut effects);
+                }
                 let prev_mark = self.state.mark();
                 if self.state.on_drawer_opened() {
                     effects.push(AgentEffect::LogMarkChange {

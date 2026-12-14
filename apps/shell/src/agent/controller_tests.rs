@@ -657,6 +657,7 @@ fn thread_switching_preserves_drafts_and_alt_digit_answers_waiting_request() {
             from_harness: false,
             from_wait: false,
             from_task: false,
+            cut_answer: None,
         }],
     }));
 
@@ -1403,6 +1404,7 @@ fn inline_share_card_grants_before_answering_handles_alt_digits_and_surfaces_fai
             from_harness: false,
             from_wait: false,
             from_task: false,
+            cut_answer: None,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -2015,6 +2017,7 @@ fn inline_visual_share_card_grants_exact_window_or_display_target() {
             from_harness: false,
             from_wait: false,
             from_task: false,
+            cut_answer: None,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -2151,6 +2154,7 @@ fn a_window_cards_grant_holds_once_answered_and_is_revoked_when_its_answer_cross
             from_harness: false,
             from_wait: false,
             from_task: false,
+            cut_answer: None,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -2448,6 +2452,7 @@ fn round2_revoke_while_busy_token_scoped_card_cleanup_and_off_workspace_refusal(
             from_harness: false,
             from_wait: false,
             from_task: false,
+            cut_answer: None,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -3369,6 +3374,7 @@ fn global_stop_from_mark_or_key_stops_hands_interrupts_lever_preserves_shares_an
             from_harness: false,
             from_wait: false,
             from_task: false,
+            cut_answer: None,
             steered: Vec::new(),
             queued: Vec::new(),
         }],
@@ -4973,6 +4979,7 @@ fn answering_structured_question_emits_answer_question_command() {
             from_harness: false,
             from_wait: false,
             from_task: false,
+            cut_answer: None,
         }],
     }));
     let _ = ctrl.handle_event(AgentEvent::Request {
@@ -5078,6 +5085,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
             from_harness: false,
             from_wait: false,
             from_task: false,
+            cut_answer: None,
         }],
     }));
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -5284,6 +5292,7 @@ fn waiting_permission_and_share_requests_dock_in_pending_ask_queue_without_hijac
             from_harness: false,
             from_wait: false,
             from_task: false,
+            cut_answer: None,
         }],
     }));
     let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -5513,6 +5522,7 @@ fn custom_question_answer_clears_composer_and_does_not_leak_when_no_prior_draft(
                 from_harness: false,
                 from_wait: false,
                 from_task: false,
+                cut_answer: None,
             }],
         }));
         let _ = ctrl.handle_intent(AgentIntent::DrawerOpened);
@@ -5703,6 +5713,7 @@ fn multi_question_progress_persists_across_drawer_close_and_thread_list() {
             from_harness: false,
             from_wait: false,
             from_task: false,
+            cut_answer: None,
         }],
     };
     let _ = ctrl.handle_event(AgentEvent::Resumed(resumed_thread.clone()));
@@ -8711,4 +8722,137 @@ fn a_saved_place_reloads_only_the_needed_pages_in_the_parent_and_beside_a_review
     ctrl.handle_intent(AgentIntent::Action(ThreadAction::Open("parent".into())));
     assert!(!before(&ctrl.handle_event(resume(5)), 5));
     assert_eq!(ctrl.render_snapshot().place, None);
+}
+
+fn finding(thread: &str, task: &str) -> AgentEvent {
+    super::wire::parse_agent_event(&serde_json::json!({
+        "reply":"review-evidence","thread":thread,
+        "evidence":{"task":task,"outcome":"done","assigned":{"turn":1,"answer_bytes":8,
+            "source":{"observed":127,"access":"read-only+never","revision":"ab".repeat(20),"entries":10,
+            "folder_changed":true,"settings_changed":false}},"checked":140,"revision":"ab".repeat(20)}
+    }))
+    .unwrap()
+}
+
+fn completed_assignment(thread: &str) -> AgentEvent {
+    super::wire::parse_agent_event(&serde_json::json!({
+        "reply":"resumed","thread":thread,"parent":{"thread":"parent","turn":2,"task":"retry","group":"retry-group"},
+        "mode":"read-only+never","turns":[{"turn":1,"message":"Check retry","state":"done","answer":"café",
+        "cut":[{"text":"answer","bytes":8}]}]
+    }))
+    .unwrap()
+}
+
+#[test]
+fn review_evidence_stays_with_its_assignment_and_a_recheck_begins_as_an_editable_draft() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    let effects = ctrl.handle_event(completed_assignment("child"));
+    assert!(has_command(
+        &effects,
+        |cmd| matches!(cmd,AgentCommand::ReviewEvidence{thread} if thread=="child")
+    ));
+    ctrl.handle_event(finding("other", "retry"));
+    ctrl.handle_event(finding("child", "wrong"));
+    assert!(ctrl.render_snapshot().review_evidence.is_none());
+    ctrl.handle_event(finding("child", "retry"));
+    assert!(!ctrl.render_snapshot().checking_review);
+    assert!(act(&mut ctrl, ThreadAction::CopyRevision("child".into())).contains(&AgentEffect::Copy("ab".repeat(20))));
+    ctrl.handle_intent(AgentIntent::DraftChanged("Unfinished".into()));
+    act(&mut ctrl, ThreadAction::DraftRecheck("child".into()));
+    assert_eq!(ctrl.current_draft(), "Unfinished");
+    ctrl.handle_intent(AgentIntent::DraftChanged(String::new()));
+    act(&mut ctrl, ThreadAction::DraftRecheck("other".into()));
+    assert_eq!(ctrl.current_draft(), "");
+    let draft = act(&mut ctrl, ThreadAction::DraftRecheck("child".into()));
+    assert!(draft.contains(&AgentEffect::Focus(FocusTarget::Composer)));
+    assert!(!has_command(&draft, |cmd| matches!(cmd, AgentCommand::Send { .. })));
+    assert!(ctrl.current_draft().contains("turn 1"));
+    assert_eq!(ctrl.state().turns().len(), 1);
+    let focus = "Recheck only the updated retry count.";
+    ctrl.handle_intent(AgentIntent::DraftChanged(focus.into()));
+    let send = ctrl.handle_intent(AgentIntent::Enter);
+    assert!(
+        send.iter().any(|e| matches!(e,
+            AgentEffect::SendLeverCommand(AgentCommand::Send {thread:Some(t),text,shares,images,documents,..}) |
+            AgentEffect::ResumeAndSend{command:AgentCommand::Send {thread:Some(t),text,shares,images,documents,..},..} |
+            AgentEffect::SendWithShare{command:AgentCommand::Send {thread:Some(t),text,shares,images,documents,..},..}
+            if t=="child" && text==focus && shares.is_empty() && images.is_empty() && documents.is_empty()
+        )),
+        "{send:?}"
+    );
+    ctrl.handle_event(AgentEvent::Disconnected);
+    assert!(ctrl.render_snapshot().review_evidence.is_none());
+    ctrl.handle_event(finding("child", "retry"));
+    assert!(ctrl.render_snapshot().review_evidence.is_none());
+}
+
+#[test]
+fn review_evidence_reopens_only_the_linked_turn_even_when_it_is_on_an_earlier_page() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_event(completed_assignment("child"));
+    ctrl.handle_event(finding("child", "retry"));
+    let source = |parent| ThreadAction::ReviewSource {
+        child: "child".into(),
+        parent,
+    };
+    act(&mut ctrl, source(false));
+    assert_eq!(ctrl.render_snapshot().place.unwrap().turn, 1);
+    ctrl.handle_intent(AgentIntent::DraftChanged("Mine".into()));
+    act(&mut ctrl, source(true));
+    let effects = ctrl.handle_event(
+        super::wire::parse_agent_event(&serde_json::json!({
+            "reply":"resumed","thread":"parent","more":true,"turns":[{"turn":30,"message":"Later"}]
+        }))
+        .unwrap(),
+    );
+    assert!(has_command(
+        &effects,
+        |cmd| matches!(cmd,AgentCommand::EarlierTurns{thread,before:30} if thread=="parent")
+    ));
+    let snap = ctrl.render_snapshot();
+    assert_eq!(snap.place.unwrap().turn, 2);
+    assert!(snap.opened_turns.contains(&2) && snap.expanded_context.contains(&2));
+    assert!(snap.review_evidence.is_none());
+    assert_eq!(ctrl.draft_for("child"), Some("Mine"));
+}
+
+#[test]
+fn review_evidence_reads_a_cut_answer_in_order_and_ignores_stale_and_duplicate_slices() {
+    let mut ctrl = connected_controller();
+    ctrl.handle_intent(AgentIntent::DrawerOpened);
+    act(&mut ctrl, ThreadAction::Open("child".into()));
+    ctrl.handle_event(completed_assignment("child"));
+    let read = || ThreadAction::ReadAnswer {
+        thread: "child".into(),
+        turn: 1,
+    };
+    assert!(has_command(
+        &act(&mut ctrl, read()),
+        |cmd| matches!(cmd,AgentCommand::ReadAnswer{thread,turn:1,offset:5} if thread=="child")
+    ));
+    let slice = |thread: &str, turn: u64, offset: u64, text: &str| {
+        super::wire::parse_agent_event(&serde_json::json!({
+            "reply":"text","thread":thread,"turn":turn,"text":"answer","offset":offset,"bytes":8,"slice":text
+        }))
+        .unwrap()
+    };
+    ctrl.handle_event(slice("other", 1, 5, "bad"));
+    ctrl.handle_event(slice("child", 2, 5, "bad"));
+    ctrl.handle_event(slice("child", 1, 4, "bad"));
+    ctrl.handle_event(slice("child", 1, 5, "oversize"));
+    assert_eq!(ctrl.state().turns()[0].answer, "café…");
+    ctrl.handle_event(slice("child", 1, 5, " 1"));
+    ctrl.handle_event(slice("child", 1, 5, " 1"));
+    assert_eq!(ctrl.state().turns()[0].answer, "café 1…");
+    ctrl.handle_event(slice("child", 1, 7, "!"));
+    assert_eq!(ctrl.state().turns()[0].answer, "café 1!");
+    assert!(ctrl.state().turns()[0].cut_answer.is_none());
+    assert!(!has_command(&act(&mut ctrl, read()), |cmd| matches!(
+        cmd,
+        AgentCommand::ReadAnswer { .. }
+    )));
 }

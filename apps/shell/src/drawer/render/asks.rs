@@ -258,6 +258,20 @@ impl AgentSurface {
     }
 
     fn append_request_meta_and_body<E: ParentElement>(&self, mut container: E, req: &agent::Request, p: Palette) -> E {
+        if req.title == crowbar_protocol::lever::TOOL_DELEGATE {
+            container = container.child(
+                div()
+                    .id(SharedString::from(format!("delegation-effect-{}", req.id)))
+                    .role(Role::Label)
+                    .aria_label("A Model can receive the brief and files it reads. You can’t recall them.")
+                    .flex_none()
+                    .w_full()
+                    .text_size(px(style::UI))
+                    .line_height(px(19.))
+                    .text_color(rgb(p.warning()))
+                    .child("A Model can receive the brief and files it reads. You can’t recall them."),
+            );
+        }
         if let Some(action) = self.action_request(req) {
             container = container.child(
                 div()

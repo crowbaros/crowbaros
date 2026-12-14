@@ -379,6 +379,112 @@ impl AgentController {
             ThreadAction::Acts(turn) => self.unfolded.toggle_acts(turn),
             ThreadAction::Subagent(id) => self.unfolded.toggle_subagent(id),
             ThreadAction::Subagents(turn) => self.unfolded.toggle_subagent_group(turn),
+            ThreadAction::ReviewDetails(thread) => {
+                if !self.open_assignment(&thread) {
+                    return false;
+                }
+                let review = &mut self.in_hand.review;
+                review.details = !review.details;
+                if review.details {
+                    effects.push(AgentEffect::ScrollToBottomIfNearBottom);
+                    if !review.checking {
+                        review.check(&self.state, effects);
+                    }
+                }
+            }
+            ThreadAction::CopyRevision(thread) => {
+                if !self.open_assignment(&thread) {
+                    return false;
+                }
+                let Some(revision) = self
+                    .in_hand
+                    .review
+                    .evidence
+                    .as_ref()
+                    .and_then(|r| r.assigned.source.as_ref())
+                    .and_then(|s| s.revision.as_ref())
+                else {
+                    return false;
+                };
+                effects.push(AgentEffect::Copy(revision.clone()));
+            }
+            ThreadAction::CheckReview(thread) => {
+                if !self.open_assignment(&thread) || self.in_hand.review.checking {
+                    return false;
+                }
+                self.in_hand.review.check(&self.state, effects);
+            }
+            ThreadAction::DraftRecheck(thread) => {
+                if !self.open_assignment(&thread)
+                    || !self.state.can_send()
+                    || self.state.can_stop()
+                    || self.composer.has_current_content(&self.state)
+                    || !self.composer.current_draft.is_empty()
+                    || !active_ask_queue(&self.state).is_empty()
+                {
+                    return false;
+                }
+                let Some(turn) = self.in_hand.review.evidence.as_ref().map(|e| e.assigned.turn) else {
+                    return false;
+                };
+                self.set_composer_text(format!("Recheck the finding from turn {turn} against the current files. What changed and what still holds?"), effects);
+                effects.push(AgentEffect::Focus(FocusTarget::Composer));
+            }
+            ThreadAction::ReviewSource { child, parent } => {
+                if !self.open_assignment(&child) || !self.state.connected() {
+                    return false;
+                }
+                let (thread, turn) = if parent {
+                    let Some(link) = self.state.visible_parent() else {
+                        return false;
+                    };
+                    let target = (link.thread.clone(), link.turn);
+                    if !self.apply_action(ThreadAction::Open(target.0.clone()), effects) {
+                        return false;
+                    }
+                    target
+                } else {
+                    let Some(turn) = self.in_hand.review.evidence.as_ref().map(|e| e.assigned.turn) else {
+                        return false;
+                    };
+                    effects.push(AgentEffect::ResetScroll);
+                    (child, turn)
+                };
+                self.unfolded.opened_turns.insert(turn);
+                self.unfolded.expanded_context.insert(turn);
+                self.in_hand.remember(
+                    thread,
+                    ReadingPlace {
+                        turn,
+                        offset: 0,
+                        distance: 8,
+                        height: 0,
+                        at_bottom: false,
+                        composer: false,
+                    },
+                );
+                self.in_hand.restore_history(&self.state, effects);
+                effects.push(AgentEffect::Focus(FocusTarget::Surface));
+            }
+            ThreadAction::ReadAnswer { thread, turn } => {
+                if !self.open_assignment(&thread) || !self.state.connected() {
+                    return false;
+                }
+                let Some(offset) = self
+                    .state
+                    .turns()
+                    .iter()
+                    .find(|t| t.turn == turn)
+                    .and_then(crate::agent::Turn::next_answer_offset)
+                else {
+                    return false;
+                };
+                effects.push(AgentEffect::SendLeverCommand(AgentCommand::ReadAnswer {
+                    thread,
+                    turn,
+                    offset,
+                }));
+            }
             ThreadAction::ReviewGroup { group, open } => {
                 self.unfolded.review_groups.insert(group, open);
             }
@@ -440,6 +546,10 @@ impl AgentController {
         effects.push(AgentEffect::SyncAgentView);
         effects.push(AgentEffect::NotifyDrawer);
         true
+    }
+
+    fn open_assignment(&self, thread: &str) -> bool {
+        self.state.thread() == Some(thread) && self.state.task_parent().is_some() && !self.state.list_view()
     }
 
     fn end_thread(&mut self, thread: String, delete: bool, effects: &mut Vec<AgentEffect>) {

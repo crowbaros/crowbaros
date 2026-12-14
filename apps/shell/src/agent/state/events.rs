@@ -97,6 +97,16 @@ impl AgentState {
             }
             // The controller puts it on the clipboard: nothing on screen changes.
             AgentEvent::Transcript { .. } | AgentEvent::Attachment { .. } | AgentEvent::ReviewParent { .. } => false,
+            AgentEvent::ReviewEvidence { .. } => false,
+            AgentEvent::AnswerSlice(part) => {
+                self.thread() == Some(&part.thread)
+                    && self.task_parent().is_some()
+                    && self
+                        .turns
+                        .iter_mut()
+                        .find(|t| t.turn == part.turn)
+                        .is_some_and(|turn| turn.append_answer(part))
+            }
             AgentEvent::Lifecycle {
                 thread,
                 deleted,
@@ -350,6 +360,7 @@ impl AgentState {
                         ended: None,
                         from_harness,
                         from_wait,
+                        cut_answer: None,
                         from_task,
                         steered: Vec::new(),
                         queued: Vec::new(),

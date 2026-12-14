@@ -1039,7 +1039,7 @@ impl AgentSurface {
             let opened = acts_open && !turn.acts.is_empty();
             let mut header = div()
                 .w_full()
-                .when(!opened, |header| {
+                .when(!opened && controller.state.task_parent().is_none(), |header| {
                     header.pb(px(8.)).border_b_1().border_color(rgb(style::hairline(p)))
                 })
                 .flex()
@@ -1216,7 +1216,7 @@ impl AgentSurface {
                 });
             }
             turn_col = turn_col.child(list);
-            if !working {
+            if !working && controller.state.task_parent().is_none() {
                 turn_col = turn_col.child(div().w_full().h(px(1.)).bg(rgb(style::hairline(p))));
             }
         } else {
@@ -1271,6 +1271,27 @@ impl AgentSurface {
         for req in turn.share_requests.iter().filter(|req| !is_active_share(req)) {
             turn_col = turn_col.child(self.share_request_card(controller, &turn.state, req, p));
         }
+        if !working
+            && !parts.answer.is_empty()
+            && let Some(parent) = controller.state.task_parent()
+        {
+            let heading = if turn.turn != 1 {
+                "Follow-up"
+            } else if parent.kind.is_review() {
+                "Reviewer’s answer"
+            } else {
+                "Research answer"
+            };
+            turn_col = turn_col.child(
+                div()
+                    .w_full()
+                    .mb(px(-6.))
+                    .text_size(px(style::SMALL))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(rgb(p.muted))
+                    .child(format!("{heading} · Turn {}", turn.turn)),
+            );
+        }
         for (part_ix, part) in parts.answer.into_iter().enumerate() {
             turn_col = turn_col.child(match part {
                 agent::AnswerPart::Text(text) if part_ix == 0 => {
@@ -1292,6 +1313,34 @@ impl AgentSurface {
                     cx,
                 ),
             });
+        }
+        if turn.next_answer_offset().is_some()
+            && controller.state.task_parent().is_some()
+            && let Some(thread) = controller.state.thread()
+        {
+            turn_col = turn_col.child(
+                div()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        div()
+                            .text_size(px(style::SMALL))
+                            .text_color(rgb(p.muted))
+                            .child("Partial answer"),
+                    )
+                    .child(self.evidence_action(
+                        ThreadAction::ReadAnswer {
+                            thread: thread.into(),
+                            turn: turn.turn,
+                        },
+                        "Read more".into(),
+                        controller.state.connected(),
+                        p,
+                        cx,
+                    )),
+            );
         }
         for group in turn.tasks.chunk_by(|a, b| a.group == b.group) {
             turn_col = turn_col.child(self.review_group(controller, group, p, now, cx));
@@ -1411,6 +1460,16 @@ impl AgentSurface {
                     )
                     .child(note),
             );
+        }
+        if !working
+            && controller
+                .state
+                .turns()
+                .last()
+                .is_some_and(|last| last.turn == turn.turn)
+            && let Some(detail) = self.review_evidence(controller, p, cx)
+        {
+            turn_col = turn_col.child(detail);
         }
         turn_col
     }
