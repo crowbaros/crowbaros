@@ -77,6 +77,7 @@ fn a_lone_notification_uses_the_space_for_its_summary(cx: &mut TestAppContext) {
         );
         assert!(!layout.inline);
         assert_eq!(layout.rows[0].summary, 1);
+        assert_eq!(layout.rows[0].body, 1);
     });
 }
 
