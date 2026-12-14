@@ -504,3 +504,43 @@ fn empty_search_and_math_errors_can_be_edited_and_only_a_result_copies(cx: &mut 
     );
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
+
+#[gpui::test]
+fn wheel_bursts_move_the_list_until_its_results_change(cx: &mut gpui::TestAppContext) {
+    use gpui::{PlatformInput, ScrollDelta, ScrollEvent, point, px};
+    let (_, handle, mut win) = opened(cx);
+    let position = point(px(400.), px(130.));
+    win.simulate_mouse_move(position, None, Default::default());
+    let wheel = || {
+        PlatformInput::Scroll(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., -1.)),
+            ..Default::default()
+        })
+    };
+    win.update(|w, cx| {
+        let view = w.root::<Launcher>().unwrap().unwrap();
+        w.dispatch_event(wheel(), cx);
+        w.dispatch_event(wheel(), cx);
+        assert_eq!((view.read(cx).offset(), view.read(cx).selected), (2, 2));
+        view.update(cx, |v, cx| {
+            let mut apps = v.model.read(cx).apps.clone();
+            apps[0].description = "New description".into();
+            v.set_apps(apps, cx);
+        });
+        w.dispatch_event(wheel(), cx);
+    });
+    assert_eq!(handle.read_with(cx, |v, _| (v.offset(), v.selected)).unwrap(), (2, 2));
+}
+
+#[gpui::test]
+fn a_second_click_on_back_to_search_leaves_the_menu_closed(cx: &mut gpui::TestAppContext) {
+    let (_, handle, mut win) = opened(cx);
+    win.simulate_keystrokes("shift-f10");
+    let back = control_center(&mut win, gpui::Role::Button, "Back to search");
+    win.simulate_click(back, Default::default());
+    win.run_until_parked();
+    assert!(handle.read_with(cx, |v, _| v.menu.is_none()).unwrap());
+    second_click(&mut win, back);
+    assert!(handle.read_with(cx, |v, _| v.menu.is_none() && !v.busy).unwrap());
+}
