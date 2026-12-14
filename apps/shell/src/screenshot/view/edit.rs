@@ -185,11 +185,7 @@ fn edit_strip(editor: &Editor, layout: EditorLayout, size: Pt, p: Palette, cx: &
         .id("edit-tools")
         .role(Role::Group)
         .aria_label("Screenshot tools")
-        .child(hint(
-            tools,
-            format!("{} · Drawing tools · M", editor.tool_name(false)),
-            p,
-        ))
+        .child(hint(tools, format!("{} · Tools (M)", editor.tool_name(false)), p))
         .child(style_button(editor, layout, p, narrow, cx))
         .children(
             [
