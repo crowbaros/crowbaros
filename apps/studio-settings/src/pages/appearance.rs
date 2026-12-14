@@ -607,7 +607,7 @@ impl AppearanceState {
         self.catalog_draft = None;
         self.trial = None;
         self.previewing = false;
-        self.status = "Preview reset.".into();
+        self.status = format!("Back to {}.", self.saved_name());
         if !self.load_error {
             self.error = None;
         }

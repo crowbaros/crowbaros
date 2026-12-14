@@ -138,7 +138,18 @@ impl Controls {
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(div().size(px(19.)).rounded_full().bg(rgb(color))),
+                            .child(
+                                div()
+                                    .size(px(19.))
+                                    .rounded_full()
+                                    .bg(rgb(color))
+                                    .when(swatch.is_none(), |d| {
+                                        d.flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(div().size(px(9.)).rounded_full().bg(rgb(p.surface)))
+                                    }),
+                            ),
                     )
                 })
                 .child(div().when(selected, gpui::Styled::underline).child(name))
@@ -183,6 +194,7 @@ impl Controls {
                     .text_color(rgb(p.text))
                     .child(div().text_size(px(15.)).child("Accent"))
                     .child(div().text_color(rgb(p.muted)).child(accent_caption(accent)))
+                    .child(div().flex_1())
                     .child(
                         div()
                             .text_size(px(12.))

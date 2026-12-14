@@ -283,15 +283,14 @@ impl AppearancePage {
                     .link(
                         "inspect-theme",
                         &inspector.details,
-                        if inspector.expanded {
-                            "Hide details"
-                        } else {
-                            "Accent & details"
-                        },
+                        "Accent & details",
                         true,
                         |this, window, cx| this.pages.appearance.inspect(window, cx),
                     )
                     .aria_expanded(inspector.expanded)
+                    .when(inspector.expanded, |d| {
+                        d.bg(gpui::rgba((crowbar_ui::compact::signal(p) << 8) | 0x24))
+                    })
                     .gap_2()
                     .child(disclosure(inspector.expanded))
                     .on_key_down(cx.listener(|this, event: &gpui::KeyDownEvent, window, cx| {

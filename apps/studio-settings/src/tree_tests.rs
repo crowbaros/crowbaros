@@ -759,7 +759,9 @@ pub(crate) mod tests {
             .unwrap();
         assert!(preview.y1 <= saved.y0);
         keypress(cx, "ctrl-z");
-        assert!(assert_window_tree(cx).find(Role::Button, "Choose image…").is_some());
+        let undone = assert_window_tree(cx);
+        assert!(undone.find(Role::Button, "Choose image…").is_some());
+        assert!(undone.find(Role::Status, "Back to Nullkeel Dark.").is_some());
     }
 
     #[gpui::test]
@@ -1477,7 +1479,7 @@ pub(crate) mod tests {
         let report = assert_window_tree(cx);
         assert_eq!(
             capture_window_tree(cx).unwrap().focus,
-            report.find(Role::Button, "Hide details").unwrap().id
+            report.find(Role::Button, "Accent & details").unwrap().id
         );
         assert_eq!(
             report.find(Role::RadioButton, "Theme: Zenith").unwrap().toggled,
@@ -1609,10 +1611,13 @@ pub(crate) mod tests {
             focus.name,
             focus.bounds
         );
-        assert_eq!(focus.name, "Hide details");
+        assert_eq!(focus.name, "Accent & details");
+        assert_eq!(focus.expanded, Some(true));
         keypress(cx, "space");
         let closed = assert_window_tree(cx);
-        assert!(closed.find(Role::Button, "Accent & details").is_some());
+        let collapsed = closed.find(Role::Button, "Accent & details").unwrap();
+        assert_eq!(collapsed.expanded, Some(false));
+        assert_eq!(collapsed.bounds, focus.bounds);
         assert!(closed.find(Role::Status, "Unsaved changes").is_none());
     }
 
@@ -1657,7 +1662,10 @@ pub(crate) mod tests {
         cx.simulate_input("no matching theme");
         keypress(cx, "escape");
         let open = assert_window_tree(cx);
-        assert!(open.find(Role::Button, "Hide details").is_some());
+        assert_eq!(
+            open.find(Role::Button, "Accent & details").unwrap().expanded,
+            Some(true)
+        );
         assert!(
             open.find(Role::Status, "Wallpaper: Signal Feather · Saved choice")
                 .is_some()

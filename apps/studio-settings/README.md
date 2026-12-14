@@ -81,7 +81,7 @@ unreadable files and a newer selection leave the saved choice alone.
 
 **Accent & details** shows the variant, source and ID, the wallpaper choice
 and the personal accent. From a switch or a wallpaper,
-**Ctrl+I** moves focus to **Hide details** so the next keypress reaches
+**Ctrl+I** moves focus to **Accent & details** so the next keypress reaches
 a visible control. **Reset theme** clears the selected design's local
 accent and tries its first wallpaper. It keeps a locked accent, a pinned
 picture, Studio Mode and reduced motion, including changes you have
