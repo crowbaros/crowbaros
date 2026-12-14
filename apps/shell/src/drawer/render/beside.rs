@@ -173,7 +173,11 @@ impl AgentSurface {
                     .w_full()
                     .flex_none()
                     .h(px(AGENT_HEADER_HEIGHT))
-                    .pl(px(if sidebar { style::GUTTER } else { 8. }))
+                    .pl(px(if sidebar {
+                        style::column_inset(reading.width().into())
+                    } else {
+                        8.
+                    }))
                     .pr(px(style::GUTTER))
                     .flex()
                     .items_center()
@@ -206,7 +210,7 @@ impl AgentSurface {
                     )
                     .when(!sidebar, |bar| bar.child(self.new_thread_button(enabled, p, cx))),
             )
-            .children(self.waiting_reviews(&controller.state, parent.thread(), p, cx))
+            .children(self.waiting_reviews(&controller.state, parent.thread(), reading.width().into(), p, cx))
             .child(
                 div()
                     .id("review-parent")

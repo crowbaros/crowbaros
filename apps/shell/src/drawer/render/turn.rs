@@ -279,7 +279,7 @@ pub(crate) fn settled_status(state: &agent::TurnState, elapsed: Option<&str>, ac
     }
 }
 
-fn turn_status(label: String, color: u32) -> Div {
+fn turn_status(label: String, color: u32, waiting: bool) -> Div {
     div()
         .flex()
         .items_center()
@@ -287,7 +287,11 @@ fn turn_status(label: String, color: u32) -> Div {
         .text_size(px(style::SMALL))
         .font_weight(FontWeight::SEMIBOLD)
         .text_color(rgb(color))
-        .child(style::state_dot(color))
+        .child(if waiting {
+            div().flex_none().child(icon("clock", color, 13.))
+        } else {
+            style::state_dot(color)
+        })
         .child(label)
 }
 
@@ -366,12 +370,13 @@ pub(super) fn result_heading(message: &str, p: Palette) -> Div {
                 .child(title.to_owned()),
         )
         .when_some(turn, |row, n| {
-            row.child(
-                div()
-                    .text_size(px(style::SMALL))
-                    .text_color(rgb(p.muted))
-                    .child(format!("·  From turn {n}")),
-            )
+            row.child(div().text_size(px(style::SMALL)).text_color(rgb(p.muted)).child("·"))
+                .child(
+                    div()
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .child(format!("From turn {n}")),
+                )
         })
 }
 
@@ -1002,9 +1007,9 @@ impl AgentSurface {
                 .any(|req| agent::share_request_view(&turn.state, req) == agent::RequestView::Waiting);
         if working {
             let status = if !self.reachable {
-                turn_status("Paused".into(), p.muted)
+                turn_status("Paused".into(), p.muted, false)
             } else if asks {
-                turn_status("Waiting for you".into(), p.warning())
+                turn_status("Waiting for you".into(), p.warning(), true)
             } else {
                 turn_status(
                     match &elapsed {
@@ -1012,6 +1017,7 @@ impl AgentSurface {
                         None => "Working…".to_string(),
                     },
                     p.focus,
+                    false,
                 )
             };
             turn_col = turn_col.child(
@@ -1228,9 +1234,9 @@ impl AgentSurface {
         let subagent_working = turn.subagents.iter().any(|s| s.state.is_working());
         if !working && subagent_working {
             turn_col = turn_col.child(if self.reachable {
-                turn_status("Subagent working…".into(), p.focus)
+                turn_status("Subagent working…".into(), p.focus, false)
             } else {
-                turn_status("Paused".into(), p.muted)
+                turn_status("Paused".into(), p.muted, false)
             });
         }
         if !turn.subagents.is_empty() {

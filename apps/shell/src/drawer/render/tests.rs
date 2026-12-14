@@ -2301,6 +2301,18 @@ fn the_narrow_review_composer_leaves_room_for_the_model_and_only_offers_possible
             assert_eq!(control(win, id).is_some(), !assigned, "{id}");
         }
         assert!(control(win, "reference-files").is_some());
+        assert_eq!(control(win, "new-thread").is_none(), assigned);
+        assert_eq!(control(win, "thread-more").is_none(), assigned);
+        model.update(win, |m, _| {
+            m.agent.handle_intent(crate::agent::AgentIntent::Action(
+                crate::agent::ThreadAction::HeaderMenu,
+            ));
+        });
+        win.update(|w, _| w.refresh());
+        win.run_until_parked();
+        for id in ["make-project", "root-allowance"] {
+            assert_eq!(control(win, id).is_none(), assigned, "{id}");
+        }
     }
 }
 

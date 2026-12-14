@@ -311,18 +311,13 @@ impl AgentSurface {
             .map(|link| link.thread.clone());
         let split = layout == Layout::Split && back_to.is_none();
         let titled = matches!(view, View::Thread | View::Form);
-        let title_inset = if split {
-            ((width - style::COLUMN_MAX) / 2.).max(0.)
-        } else {
-            0.
-        } + style::GUTTER;
         let popped = self.popped;
         let client_frame = matches!(window.window_decorations(), Decorations::Client { .. });
         let mut bar = div()
             .flex_none()
             .h(px(AGENT_HEADER_HEIGHT))
             .pl(px(if beside || split {
-                title_inset
+                style::column_inset(width)
             } else if titled {
                 8.
             } else {
@@ -646,7 +641,7 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Option<Deferred> {
         let state = &controller.state;
-        if !controller.header_menu || state.thread().is_none() {
+        if !controller.header_menu || state.thread().is_none() || state.task_parent().is_some() {
             return None;
         }
         let can_root = state.connected();

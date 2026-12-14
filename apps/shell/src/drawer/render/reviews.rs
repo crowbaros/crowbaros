@@ -302,6 +302,7 @@ impl AgentSurface {
         &self,
         state: &agent::AgentState,
         parent: Option<&str>,
+        width: f32,
         p: Palette,
         cx: &mut Context<Self>,
     ) -> Vec<Stateful<Div>> {
@@ -317,14 +318,14 @@ impl AgentSurface {
             let title = rows::row_title_or_untitled(&child.title);
             let label = format!("Waiting for you · {title}");
             let text = div()
-                .pl(px(style::GUTTER - 1.))
+                .pl(px(style::column_inset(width) - 1.))
                 .py(px(8.))
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .text_size(px(style::SMALL))
                 .line_height(px(18.))
-                .child(style::state_dot(p.warning()))
+                .child(Activity::Waiting.symbol(p))
                 .child(
                     div()
                         .flex_none()
@@ -390,7 +391,7 @@ impl AgentSurface {
                 row.bg(rgb(style::mix(p.canvas, p.focus, 0.09))).child(
                     div()
                         .absolute()
-                        .left_0()
+                        .left(px(3.))
                         .top(px(6.))
                         .bottom(px(6.))
                         .w(px(3.))
@@ -527,13 +528,6 @@ impl AgentSurface {
             .flex()
             .items_center()
             .gap(px(8.))
-            .when(!summary.attention, |head| {
-                head.child(div().flex_none().child(icon(
-                    if summary.open { "chevron-down" } else { "chevron-right" },
-                    p.muted,
-                    15.,
-                )))
-            })
             .child(
                 div()
                     .flex_1()
@@ -559,7 +553,7 @@ impl AgentSurface {
                     ),
             )
             .child(duration(summary.elapsed, p).self_start())
-            .child(div().flex_none().w(px(14.)));
+            .when(summary.attention, |head| head.child(div().flex_none().w(px(14.))));
         group = if summary.attention {
             group.child(header)
         } else {
@@ -574,6 +568,11 @@ impl AgentSurface {
                     .cursor_pointer()
                     .focus(move |s| s.border_color(rgb(p.focus)))
                     .hover(move |s| s.bg(rgb(style::hover_fill(p))))
+                    .child(div().flex_none().child(icon(
+                        if summary.open { "chevron-down" } else { "chevron-right" },
+                        p.muted,
+                        14.,
+                    )))
                     .child(self.thread_control(control))
                     .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
                     .on_click(cx.listener(move |this, _, w, cx| this.action(click.clone(), w, cx)))
@@ -629,7 +628,7 @@ impl AgentSurface {
                             )),
                     )
                 } else {
-                    group.child(footer.pr(px(12.)).bg(rgb(fill)))
+                    group.child(footer.pr(px(12.)).bg(rgb(fill)).rounded_b(px(style::RADIUS_M)))
                 };
             }
         }
@@ -700,6 +699,11 @@ impl AgentSurface {
             || format!("{} · {model}", mark.name),
             |turn| format!("{} · {model} · {turn}", mark.name),
         );
+        let info = if activity == Activity::Waiting {
+            info.replacen("Waiting for you", "Waiting", 1)
+        } else {
+            info
+        };
         let identity = picker::short_model_name(&identity).to_owned();
         let failed = matches!(activity, Activity::Failed | Activity::Interrupted) && task.child.is_some();
         let body = div()
@@ -747,7 +751,7 @@ impl AgentSurface {
                             .w_full()
                             .flex()
                             .flex_wrap()
-                            .gap_x(px(14.))
+                            .gap_x(px(16.))
                             .gap_y(px(2.))
                             .child(
                                 div()

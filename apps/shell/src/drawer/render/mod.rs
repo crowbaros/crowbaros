@@ -620,7 +620,7 @@ impl Render for AgentSurface {
                 main.child(self.review_identity(state, column, p, cx))
             })
             .when(in_thread, |main| {
-                main.children(self.waiting_reviews(state, state.thread(), p, cx))
+                main.children(self.waiting_reviews(state, state.thread(), main_width, p, cx))
             })
             .child({
                 let frame = self.frame.clone();

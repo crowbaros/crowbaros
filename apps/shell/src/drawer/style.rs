@@ -37,6 +37,10 @@ pub(crate) const SIDEBAR_WIDTH: f32 = 288.;
 /// The widest a thread's column grows, so lines stay readable.
 pub(crate) const COLUMN_MAX: f32 = 680.;
 
+pub(crate) fn column_inset(width: f32) -> f32 {
+    ((width - COLUMN_MAX) / 2.).max(0.) + GUTTER
+}
+
 /// How the drawer lays out at a width.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Layout {
