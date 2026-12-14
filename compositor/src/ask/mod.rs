@@ -324,7 +324,7 @@ mod tests {
             own: Some(OwnAsk::YoloMode(YoloDuration::OneHour)),
         });
         let before_pixels = state.ask_rendered_image().unwrap().1.pixels.clone();
-        state.theme_colors = [0xff12_3456, 0xff65_4321, 0xffab_cdef];
+        state.set_theme_colors([0xff12_3456, 0xff65_4321, 0xffab_cdef]);
         state.rebuild_active_ask_layout_and_render();
         let after_pixels = &state.ask_rendered_image().unwrap().1.pixels;
         assert_eq!(before_pixels, *after_pixels);

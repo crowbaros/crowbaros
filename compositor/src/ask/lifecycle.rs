@@ -7,7 +7,7 @@ impl State {
     pub(super) fn activate_ask(&mut self, pending: PendingAsk) {
         let serial = self.asks.next_serial();
         self.asks.show(ActiveAsk {
-            tone: pending.tone.unwrap_or_else(|| look::tone(self.theme_colors[2])),
+            tone: pending.tone.unwrap_or_else(|| self.ask_tone()),
             conn_id: pending.conn_id,
             id: pending.id,
             act: pending.act,

@@ -623,8 +623,48 @@ fn caller_disconnect_and_cancel_end_the_ask() {
     wait_for_no_ask(&compositor);
 }
 
+fn set_canvas(control: &mut Control, background: &str) {
+    let request =
+        format!(r##"{{"op":"set_theme","focused":"#ff00ff","unfocused":"#00ff00","background":"{background}"}}"##);
+    assert_eq!(control_reply(control, &request), r#"{"reply":"ok"}"#);
+}
+
 #[test]
-fn ask_renders_from_root_owned_fonts_above_overlays_and_cannot_be_themed() {
+fn a_waiting_ask_takes_the_desktop_tone_when_it_opens() {
+    let (compositor, socket) = start_with_root_helper(own_uid());
+    let mut control = Control::connect(&compositor);
+    let mut rh = RootHelperClient::connect(&socket);
+    for id in ["first", "second", "third"] {
+        rh.send(&person_ask(id, &install_act("tree")));
+    }
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while wait_for_ask(&compositor).count.as_deref() != Some("2 more waiting") {
+        assert!(Instant::now() < deadline, "asks did not queue");
+        thread::sleep(Duration::from_millis(10));
+    }
+    for (id, canvas, ground, well) in [
+        ("first", "#fefefe", ASK_CARD_BG, ASK_ROWS_BG),
+        ("second", "#111111", 0xfff7_f8fb, 0xffe9_edf4),
+        ("third", "#ff0000", 0xff1c_1c1c, 0xff12_1212),
+    ] {
+        set_canvas(&mut control, canvas);
+        let shown = wait_for_ask(&compositor);
+        assert_eq!(shown.id, id);
+        let card = shown.card_rect;
+        let image = compositor.screen(0);
+        assert_eq!(image.pixel(card.x + 4, card.y + 32), Some(ground));
+        assert!(image.pixels.contains(&well));
+        compositor.with(|state| {
+            state.handle_key_from(InputSource::Human, KEY_ESC, true, 1);
+            state.handle_key_from(InputSource::Human, KEY_ESC, false, 2);
+        });
+        assert!(rh.recv().contains(r#""decision":"no""#));
+    }
+    wait_for_no_ask(&compositor);
+}
+
+#[test]
+fn ask_renders_from_root_owned_fonts_above_overlays_and_keeps_its_colours() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut control = Control::connect(&compositor);
 
@@ -1582,14 +1622,9 @@ fn the_persons_own_ask_goes_first_and_the_threads_waits_again_its_half_second_af
 fn a_thread_ask_keeps_its_light_card_when_it_returns_on_a_dark_desktop() {
     let (compositor, socket) = start_with_root_helper(own_uid());
     let mut control = Control::connect(&compositor);
-    let theme = |control: &mut Control, background: &str| {
-        let request =
-            format!(r##"{{"op":"set_theme","focused":"#ff00ff","unfocused":"#00ff00","background":"{background}"}}"##);
-        assert_eq!(control_reply(control, &request), r#"{"reply":"ok"}"#);
-    };
     let shell = open_drawer(&compositor);
     let mut rh = RootHelperClient::connect(&socket);
-    theme(&mut control, "#ffffff");
+    set_canvas(&mut control, "#ffffff");
     send_thread_ask(&mut rh, "light", THREAD, THREAD_ACT);
     let check = || {
         let shown = wait_for_ask(&compositor);
@@ -1605,7 +1640,7 @@ fn a_thread_ask_keeps_its_light_card_when_it_returns_on_a_dark_desktop() {
     check();
     drop(shell);
     wait_for_no_ask(&compositor);
-    theme(&mut control, "#10141c");
+    set_canvas(&mut control, "#10141c");
     let _shell = open_drawer(&compositor);
     check();
 }

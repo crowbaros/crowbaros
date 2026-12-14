@@ -1,17 +1,6 @@
 use crate::model::ask::AskTone;
 use cosmic_text::Weight;
 
-pub(super) fn tone(canvas: u32) -> AskTone {
-    let [_, red, green, blue] = canvas.to_be_bytes();
-    if crate::image::light_canvas(canvas) {
-        AskTone::Light
-    } else if red == green && green == blue {
-        AskTone::Neutral
-    } else {
-        AskTone::Dark
-    }
-}
-
 pub(super) fn palette(tone: AskTone) -> &'static Palette {
     match tone {
         AskTone::Dark => &DARK,
