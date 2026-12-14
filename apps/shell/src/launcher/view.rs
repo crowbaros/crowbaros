@@ -25,12 +25,12 @@ struct Page {
 }
 
 impl Page {
-    fn current(self, view: &Launcher) -> bool {
-        view.results_revision == self.revision && view.offset() == self.offset && view.page_size == self.rows
-    }
-
     fn can_select(self, view: &Launcher) -> bool {
-        self.current(view) && !view.busy && view.menu.is_none()
+        view.results_revision == self.revision
+            && view.offset() == self.offset
+            && view.page_size == self.rows
+            && !view.busy
+            && view.menu.is_none()
     }
 }
 
@@ -170,9 +170,9 @@ impl Launcher {
                     .rounded(px(6.))
                     .hover(move |s| s.bg(rgb(p.canvas)))
                     .child(icon("more", ink, 17.))
-                    .on_click(cx.listener(move |this, _, w, cx| {
+                    .on_click(cx.listener(move |this, event: &ClickEvent, w, cx| {
                         cx.stop_propagation();
-                        if page.can_select(this) && this.selected == i {
+                        if event.click_count() == 1 && page.can_select(this) && this.selected == i {
                             this.show_menu(w, cx);
                         }
                     }));
@@ -458,7 +458,7 @@ impl Render for Launcher {
             .border_color(rgba((p.text << 8) | 0x24))
             .overflow_hidden()
             .on_scroll(cx.listener(move |this, event, _, cx| {
-                if page.current(this) {
+                if page.revision == this.results_revision {
                     this.scroll(event, cx);
                 }
             }))
