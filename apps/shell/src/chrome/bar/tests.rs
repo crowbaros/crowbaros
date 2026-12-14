@@ -338,3 +338,81 @@ fn a_small_menu_shows_all_nine_workspaces_and_their_state_together(cx: &mut Test
     menu.simulate_keystrokes("enter");
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
+
+#[gpui::test]
+fn a_timer_leaves_both_folded_shortcuts_in_reach_on_the_shortest_menu(cx: &mut TestAppContext) {
+    let (model, mut bar) = bar(cx);
+    model.update(cx, |m, cx| {
+        m.timer.toggle(cx.background_executor().now());
+        m.snapshot.clients.extend((5..9).map(|id| Client {
+            workspace: Workspace { id },
+            ..Default::default()
+        }));
+    });
+    let mut menu = open_menu(&model, &mut bar, cx, 213.);
+    menu.simulate_resize(size(px(213.), px(133.)));
+    menu.run_until_parked();
+    let report = assert_window_tree(&mut menu);
+    let scale = menu.update(|w, _| w.scale_factor());
+    for name in [
+        "Workspace 1, occupied",
+        "Workspace 9, all minimized",
+        "Quick Themes",
+        "Lock",
+    ] {
+        let item = report.find(Role::MenuItem, name).unwrap();
+        assert!(
+            !item.hidden && item.bounds.unwrap().height() / f64::from(scale) >= 25.,
+            "{item:?}"
+        );
+    }
+    menu.simulate_keystrokes("home down");
+    focused(&mut menu, "Workspace 6, occupied");
+    menu.simulate_keystrokes("up");
+    focused(&mut menu, "Workspace 1, occupied");
+    menu.simulate_keystrokes("end shift-tab enter");
+    assert!(model.read_with(cx, |m, _| {
+        m.popover::<crate::appearance::switcher::ThemeSwitcher>().is_some()
+    }));
+}
+
+#[gpui::test]
+fn arrow_keys_move_between_the_two_rows_of_a_workspace_grid(cx: &mut TestAppContext) {
+    let (model, mut bar) = bar(cx);
+    model.update(cx, |m, _| {
+        m.snapshot.clients.extend((5..9).map(|id| Client {
+            workspace: Workspace { id },
+            ..Default::default()
+        }));
+    });
+    let mut menu = open_menu(&model, &mut bar, cx, 213.);
+    menu.simulate_keystrokes("home right down");
+    focused(&mut menu, "Workspace 7, occupied");
+    menu.simulate_keystrokes("up");
+    focused(&mut menu, "Workspace 2");
+}
+
+#[gpui::test]
+fn making_more_room_does_not_hide_the_numbered_workspaces(cx: &mut TestAppContext) {
+    let (model, mut bar) = bar(cx);
+    model.update(cx, |m, cx| {
+        m.timer.toggle(cx.background_executor().now());
+        let _ = m.agent.handle_event(AgentEvent::Activity {
+            working: vec!["notes".into()],
+            waiting: Vec::new(),
+        });
+        m.snapshot.clients.extend((5..9).map(|id| Client {
+            workspace: Workspace { id },
+            ..Default::default()
+        }));
+    });
+    for width in [599., 600., 639., 640., 720., 800., 940., 1280.] {
+        let report = resized(&mut bar, width);
+        assert_eq!(
+            report.controls.iter().filter(|c| c.role == Role::Tab).count(),
+            9,
+            "{width}"
+        );
+        no_overlaps(&mut bar, &report, width);
+    }
+}
