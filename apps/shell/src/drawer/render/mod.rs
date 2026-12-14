@@ -172,11 +172,7 @@ impl Render for AgentSurface {
             layout == Layout::Split
         };
         let room = viewport_width - if split { style::SIDEBAR_WIDTH } else { 0. };
-        let parent_width = if parent.is_some() {
-            (room * 0.45).clamp(drawer_place::MIN_WIDTH, style::COLUMN_MAX)
-        } else {
-            0.
-        };
+        let parent_width = if parent.is_some() { (room * 0.5).floor() } else { 0. };
         let main_width = room - parent_width;
         let layout = if parent.is_some() { Layout::Single } else { layout };
         let column = main_width.min(style::COLUMN_MAX);

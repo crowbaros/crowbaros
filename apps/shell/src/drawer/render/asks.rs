@@ -569,6 +569,7 @@ impl AgentSurface {
                     })
                     .when(!interactive, |d| d.opacity(0.45))
                     .child("Dismiss question")
+                    .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Decline to answer this question", p)).into())
                     .on_click(cx.listener(move |this, _, w, cx| {
                         cx.stop_propagation();
                         if !this.reachable || !interactive {
@@ -1017,7 +1018,16 @@ impl AgentSurface {
             .as_deref()
             .map(str::trim)
             .filter(|s| !s.is_empty())
-            .map_or_else(|| format!("Question {}", pq.question_index + 1), str::to_string);
+            .map_or_else(
+                || "Question".into(),
+                |topic| {
+                    if topic.eq_ignore_ascii_case("question") {
+                        "Question".to_string()
+                    } else {
+                        format!("Question · {topic}")
+                    }
+                },
+            );
 
         let mut badges = Vec::new();
         if !self.reachable {
@@ -1046,7 +1056,7 @@ impl AgentSurface {
             .border_l_1()
             .border_r_1()
             .border_t_1()
-            .border_color(rgb(style::mix(p.canvas, p.line, 0.6)))
+            .border_color(transparent_black())
             .overflow_hidden()
             .flex()
             .flex_col()

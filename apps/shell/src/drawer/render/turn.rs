@@ -370,7 +370,7 @@ pub(super) fn result_heading(message: &str, p: Palette) -> Div {
                 div()
                     .text_size(px(style::SMALL))
                     .text_color(rgb(p.muted))
-                    .child(format!("Turn {n}")),
+                    .child(format!("·  Turn {n}")),
             )
         })
 }
@@ -1163,9 +1163,9 @@ impl AgentSurface {
         if !turn.acts.is_empty() && acts_open {
             let mut list = div()
                 .w_full()
-                .pl(px(12.))
-                .border_l_2()
-                .border_color(rgb(style::hairline(p)))
+                .when(controller.state.task_parent().is_none(), |list| {
+                    list.pl(px(12.)).border_l_2().border_color(rgb(style::hairline(p)))
+                })
                 .flex()
                 .flex_col()
                 .gap(px(4.));

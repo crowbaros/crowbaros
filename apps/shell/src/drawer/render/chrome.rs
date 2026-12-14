@@ -152,7 +152,11 @@ impl AgentSurface {
             .rounded(px(style::RADIUS_M))
             .bg(rgb(field_fill(p)))
             .border_1()
-            .border_color(rgb(if focused { p.focus } else { style::hairline(p) }))
+            .border_color(rgb(if focused {
+                p.focus
+            } else {
+                style::mix(p.canvas, p.line, 0.30)
+            }))
             .flex()
             .items_center()
             .gap(px(4.))
@@ -313,21 +317,17 @@ impl AgentSurface {
         let mut bar = div()
             .flex_none()
             .h(px(AGENT_HEADER_HEIGHT))
-            .pl(px(if beside {
-                style::GUTTER
-            } else if split {
+            .pl(px(if beside || split {
                 title_inset
             } else if titled {
                 8.
             } else {
                 style::GUTTER
             }))
-            .pr(px(8.))
+            .pr(px(if beside { title_inset - 8. } else { 8. }))
             .flex()
             .items_center()
             .gap(px(4.))
-            .border_b_1()
-            .border_color(rgb(style::hairline(p)))
             .when(popped && client_frame, |d| {
                 d.on_mouse_down(MouseButton::Left, |event: &MouseDownEvent, window, _| {
                     if event.click_count >= 2 {
@@ -839,8 +839,6 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .bg(rgb(fill))
-            .border_r_1()
-            .border_color(rgb(style::hairline(p)))
             .child(
                 div()
                     .flex_none()
@@ -850,8 +848,6 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .border_b_1()
-                    .border_color(rgb(style::hairline(p)))
                     .child(self.brand("Threads", state, mark, p))
                     .child(self.new_thread_button(free, p, cx)),
             )
@@ -874,8 +870,6 @@ impl AgentSurface {
             .w_full()
             .h(px(40.))
             .px(px(8.))
-            .border_t_1()
-            .border_color(rgb(style::hairline(p)))
             .flex()
             .items_center()
             .child(
@@ -1491,14 +1485,17 @@ impl AgentSurface {
                     .font_weight(FontWeight::MEDIUM)
             })
             .rounded_full()
-            .bg(rgb(p.elevated()))
+            .bg(rgb(style::mix(p.canvas, p.text, 0.065)))
             .border_1()
-            .border_color(rgb(p.line))
+            .border_color(transparent_black())
             .flex()
             .items_center()
             .justify_center()
             .cursor_pointer()
-            .hover(move |s| s.border_color(rgb(p.text)))
+            .hover(move |s| {
+                s.bg(rgb(style::mix(p.canvas, p.danger(), 0.14)))
+                    .text_color(rgb(p.danger()))
+            })
             .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(p.danger())))
             .when(review, |b| b.child(label))
             .tooltip(move |_, cx| cx.new(|_| style::Tip::new(tip, p)).into())
@@ -1829,11 +1826,14 @@ impl AgentSurface {
                                         && !self.picker_open
                                         && controller.share_menu.is_none()
                                     {
-                                        style::mix(p.line, p.text, if p.is_dark() { 0.24 } else { 0.22 })
+                                        style::mix(p.canvas, p.line, 0.52)
                                     } else {
-                                        style::mix(p.canvas, p.line, 0.6)
+                                        style::mix(p.canvas, p.line, 0.2)
                                     },
                                 ))
+                                .when(question.is_some(), |d| {
+                                    d.bg(rgb(style::block_fill(p))).border_color(transparent_black())
+                                })
                                 .flex()
                                 .flex_col()
                                 .when_some(self.active_shares_strip(controller, p, cx), |box_div, strip| {

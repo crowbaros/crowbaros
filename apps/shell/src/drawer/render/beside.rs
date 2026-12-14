@@ -55,8 +55,10 @@ impl AgentSurface {
         cx: &mut Context<Self>,
     ) -> Div {
         let reading = &self.scroll.beside;
+        let column = reading.width().min(px(style::COLUMN_MAX));
         let mut body = div()
-            .w_full()
+            .w(column)
+            .mx_auto()
             .px(px(style::GUTTER))
             .pt(px(16.))
             .pb(px(24.))
@@ -165,9 +167,11 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .border_r_1()
-            .border_color(rgb(style::hairline(p)))
+            .border_color(rgb(style::mix(p.canvas, p.line, 0.28)))
             .child(
                 div()
+                    .w(column)
+                    .mx_auto()
                     .flex_none()
                     .h(px(AGENT_HEADER_HEIGHT))
                     .pl(px(if sidebar { style::GUTTER } else { 8. }))
@@ -175,8 +179,6 @@ impl AgentSurface {
                     .flex()
                     .items_center()
                     .gap(px(4.))
-                    .border_b_1()
-                    .border_color(rgb(style::hairline(p)))
                     .when(!sidebar, |bar| {
                         bar.child(self.thread_back_button(ThreadAction::List, reading.width() >= px(400.), p, cx))
                     })
@@ -205,7 +207,11 @@ impl AgentSurface {
                     )
                     .when(!sidebar, |bar| bar.child(self.new_thread_button(enabled, p, cx))),
             )
-            .children(self.waiting_reviews(&controller.state, parent.thread(), p, cx))
+            .children(
+                self.waiting_reviews(&controller.state, parent.thread(), p, cx)
+                    .into_iter()
+                    .map(|row| row.w(column).mx_auto()),
+            )
             .child(
                 div()
                     .id("review-parent")
@@ -217,13 +223,17 @@ impl AgentSurface {
             )
             .child(
                 div()
-                    .mx(px(style::GUTTER))
+                    .w(column - px(style::GUTTER * 2.))
+                    .mx_auto()
                     .mb(px(12.))
                     .mt(px(4.))
                     .flex_none()
                     .flex()
                     .items_center()
                     .gap(px(8.))
+                    .rounded(px(style::RADIUS_L))
+                    .bg(rgb(super::turn::field_fill(p)))
+                    .pr(px(8.))
                     .child(
                         div()
                             .id("review-parent-reply")
@@ -242,13 +252,11 @@ impl AgentSurface {
                             .gap(px(8.))
                             .text_size(px(style::UI))
                             .font_weight(FontWeight::MEDIUM)
-                            .bg(rgb(style::block_fill(p)))
                             .border_1()
-                            .border_color(rgb(style::mix(p.canvas, p.line, 0.58)))
+                            .border_color(transparent_black())
                             .focus(move |s| s.border_color(rgb(p.focus)))
                             .when(enabled, |b| {
-                                b.cursor_pointer()
-                                    .hover(move |h| h.bg(rgb(style::hover_fill(p))).border_color(rgb(p.muted)))
+                                b.cursor_pointer().hover(move |h| h.bg(rgb(style::hover_fill(p))))
                             })
                             .child(icon("reply", p.muted, 16.))
                             .child(label)
