@@ -85,3 +85,57 @@ fn the_overflow_label_counts_only_windows_still_in_the_overflow(cx: &mut TestApp
         assert!(hover.label(m, &entries, fit).is_none());
     });
 }
+
+fn shelf_menu(cx: &mut TestAppContext) -> (gpui::Entity<crate::model::Model>, gpui::VisualTestContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let entry = model.update(cx, |m, _| {
+        m.snapshot.clients.push(minimized("studio"));
+        crate::dock::minimized_shelf_entries(&[], &[], &[], &m.snapshot).remove(0)
+    });
+    cx.update(|cx| {
+        crate::ui::bind_keys(cx);
+        super::toggle_shelf_menu(model.clone(), entry, 0., cx);
+    });
+    cx.run_until_parked();
+    let handle = model.read_with(cx, |m, _| m.popover::<super::DockShelfMenu>().unwrap());
+    (model, gpui::VisualTestContext::from_window(*handle, cx))
+}
+
+fn assert_focused(win: &mut gpui::VisualTestContext, label: &str) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    let item = report
+        .find(gpui::Role::Button, label)
+        .unwrap_or_else(|| panic!("{label} was missing: {report:?}"));
+    assert!(!item.hidden && item.bounds.is_some());
+    assert_eq!(tree.focus, item.id, "{label}");
+}
+
+#[gpui::test]
+fn a_minimized_window_offers_restore_first_and_escape_leaves_it_minimized(cx: &mut TestAppContext) {
+    let (model, mut win) = shelf_menu(cx);
+    assert_focused(&mut win, "Restore");
+    win.simulate_keystrokes("down");
+    assert_focused(&mut win, "Close");
+    win.simulate_keystrokes("tab");
+    assert_focused(&mut win, "Restore");
+    win.simulate_keystrokes("shift-tab");
+    assert_focused(&mut win, "Close");
+    win.simulate_keystrokes("escape");
+    cx.run_until_parked();
+    model.read_with(cx, |m, _| {
+        assert!(m.active_popover.is_none());
+        assert!(m.snapshot.clients[0].minimized);
+    });
+}
+
+#[gpui::test]
+fn a_shelf_menu_closes_when_its_window_is_restored_elsewhere(cx: &mut TestAppContext) {
+    let (model, mut win) = shelf_menu(cx);
+    win.update(|_, cx| {
+        model.update(cx, |m, _| m.snapshot.clients[0].minimized = false);
+        cx.refresh_windows();
+    });
+    win.run_until_parked();
+    model.read_with(cx, |m, _| assert!(m.active_popover.is_none()));
+}
