@@ -238,6 +238,7 @@ impl Picker {
             })
             .child(
                 div()
+                    .debug_selector(|| "Picker result name".into())
                     .flex_1()
                     .min_w_0()
                     .text_ellipsis()
@@ -405,6 +406,7 @@ impl Render for Picker {
         }
         let panel = div()
             .id("picker-panel")
+            .debug_selector(|| "Picker panel".into())
             .w(px(layout.width))
             .flex()
             .flex_col()

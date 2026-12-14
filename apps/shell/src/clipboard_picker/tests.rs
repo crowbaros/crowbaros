@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: MIT
 
+mod compact;
+
 use super::{Kind, Picker, toggle};
 use crate::{
     compositor::{CompositorClient, test_support::scripted},
