@@ -183,7 +183,7 @@ pub(crate) fn run_dock(args: Vec<String>) -> anyhow::Result<()> {
             },
             cx,
         );
-        let (slot_count, shelf_slots, fit, dock_width) = model.update(cx, |m, _| {
+        let dock_width = model.update(cx, |m, _| {
             m.apps = dock_apps();
             m.dock = dock::Dock::default();
             m.snapshot = dock_snapshot(&scene);
@@ -192,9 +192,7 @@ pub(crate) fn run_dock(args: Vec<String>) -> anyhow::Result<()> {
             let shelf_entries =
                 dock::minimized_shelf_entries(&m.dock.pins, &m.apps, &m.dock.minimized_order, &m.snapshot);
             let shelf_slots = dock::shelf_slot_count(shelf_entries.len());
-            let fit = chrome::dock_fit_with_shelf(slot_count, shelf_slots, Some(display_width));
-            let dock_width = chrome::dock_layer_width_with_shelf(slot_count, shelf_slots, Some(display_width));
-            (slot_count, shelf_slots, fit, dock_width)
+            chrome::dock_layer_width_with_shelf(slot_count, shelf_slots, Some(display_width))
         });
         let dock_model = model.clone();
         let _ = cx.open_window(
@@ -218,19 +216,10 @@ pub(crate) fn run_dock(args: Vec<String>) -> anyhow::Result<()> {
             },
         );
         if scene == "overflow" {
-            let offset = chrome::shelf_slot_offset(slot_count, shelf_slots, dock::MAX_SHELF_ICONS, fit);
-            chrome::toggle_minimized_overflow(model.clone(), offset, cx);
+            chrome::toggle_minimized_overflow(model.clone(), cx);
         }
         if scene == "menu" {
-            let terminal_index = model
-                .read(cx)
-                .dock
-                .slots
-                .iter()
-                .position(|id| id == "foot.desktop")
-                .unwrap_or(2);
-            let offset = chrome::slot_offset_with_shelf(slot_count, shelf_slots, terminal_index + 1, fit);
-            chrome::toggle_dock_menu(model.clone(), "foot.desktop".into(), offset, cx);
+            chrome::toggle_dock_menu(model.clone(), "foot.desktop".into(), cx);
         }
         cx.refresh_windows();
     });

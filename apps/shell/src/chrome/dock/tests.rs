@@ -55,9 +55,11 @@ fn labels_follow_window_identity_and_position_even_when_titles_match(cx: &mut Te
     model.update(cx, |m, _| {
         m.snapshot.clients = vec![minimized("first"), minimized("second")];
         let shelf = |m: &crate::model::Model| crate::dock::minimized_shelf_entries(&[], &[], &[], &m.snapshot);
-        assert_eq!(hover.label(m, &shelf(m), fit).unwrap(), "Studio Settings · Workspace 1");
+        let label = hover.label(m, &shelf(m), fit).unwrap();
+        assert_eq!(label.title, "Studio Settings");
+        assert_eq!(label.place.as_deref(), Some("Workspace 1"));
         m.snapshot.clients[1].title = "Project".into();
-        assert_eq!(hover.label(m, &shelf(m), fit).unwrap(), "Project · Workspace 1");
+        assert_eq!(hover.label(m, &shelf(m), fit).unwrap().title, "Project");
         m.snapshot.clients.swap(0, 1);
         assert!(hover.label(m, &shelf(m), fit).is_none());
         m.snapshot.clients[1].title = "Project".into();
@@ -78,9 +80,9 @@ fn the_overflow_label_counts_only_windows_still_in_the_overflow(cx: &mut TestApp
     model.update(cx, |m, _| {
         m.snapshot.clients = (0..7).map(|i| minimized(&i.to_string())).collect();
         let mut entries = crate::dock::minimized_shelf_entries(&[], &[], &[], &m.snapshot);
-        assert_eq!(hover.label(m, &entries, fit).unwrap(), "2 more minimized");
+        assert_eq!(hover.label(m, &entries, fit).unwrap().title, "2 more minimized");
         entries.pop();
-        assert_eq!(hover.label(m, &entries, fit).unwrap(), "1 more minimized");
+        assert_eq!(hover.label(m, &entries, fit).unwrap().title, "1 more minimized");
         entries.pop();
         assert!(hover.label(m, &entries, fit).is_none());
     });
@@ -94,7 +96,7 @@ fn shelf_menu(cx: &mut TestAppContext) -> (gpui::Entity<crate::model::Model>, gp
     });
     cx.update(|cx| {
         crate::ui::bind_keys(cx);
-        super::toggle_shelf_menu(model.clone(), entry.address, 0., cx);
+        super::toggle_shelf_menu(model.clone(), entry.address, cx);
     });
     let win = open_menu_window(&model, cx);
     (model, win)
@@ -177,7 +179,7 @@ fn open_app_menu(
     });
     cx.update(|cx| {
         crate::ui::bind_keys(cx);
-        super::toggle_dock_menu(model.clone(), "foot.desktop".into(), 0., cx);
+        super::toggle_dock_menu(model.clone(), "foot.desktop".into(), cx);
     });
     let win = open_menu_window(&model, cx);
     (model, win)
@@ -241,7 +243,7 @@ fn overflow_scrolls_to_the_focused_window_and_survives_reordering(cx: &mut TestA
     });
     cx.update(|cx| {
         crate::ui::bind_keys(cx);
-        super::toggle_minimized_overflow(model.clone(), 0., cx);
+        super::toggle_minimized_overflow(model.clone(), cx);
     });
     let mut win = open_menu_window(&model, cx);
     win.simulate_resize(gpui::size(px(620.), px(360.)));
@@ -342,7 +344,7 @@ fn scrolling_moves_by_whole_windows_and_cannot_activate_a_hidden_choice(cx: &mut
     });
     cx.update(|cx| {
         crate::ui::bind_keys(cx);
-        super::toggle_minimized_overflow(model.clone(), 0., cx);
+        super::toggle_minimized_overflow(model.clone(), cx);
     });
     let mut win = open_menu_window(&model, cx);
     let top = |win: &mut gpui::VisualTestContext| {

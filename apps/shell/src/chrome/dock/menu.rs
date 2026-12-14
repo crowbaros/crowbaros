@@ -26,10 +26,17 @@ enum Command {
     Close(String),
 }
 
+enum Glyph {
+    Icon(ShelfIcon),
+    Current,
+    Running,
+    Minimized { workspace: Option<i32> },
+}
+
 struct Row {
     label: String,
     detail: Option<String>,
-    glyph: Option<ShelfIcon>,
+    glyph: Option<Glyph>,
     primary: Command,
     secondary: Option<Command>,
 }
@@ -55,6 +62,7 @@ const DETAIL_HEIGHT: f32 = 46.;
 const GAP: f32 = 2.;
 
 struct Menu {
+    offset: f32,
     title: Option<String>,
     context: Option<String>,
     rows: Vec<Row>,
@@ -62,43 +70,47 @@ struct Menu {
 }
 
 impl Menu {
-    fn for_target(target: &Target, model: &Model) -> Option<Self> {
-        match target {
-            Target::App(id) => return Self::app(id, model),
-            Target::Applications => return None,
-            Target::Window(_) | Target::Overflow => {}
-        }
+    fn for_target(target: &Target, model: &Model, display_width: Option<f32>) -> Option<Self> {
         let entries = dock::minimized_shelf_entries(
             &model.dock.pins,
             &model.apps,
             &model.dock.minimized_order,
             &model.snapshot,
         );
-        let (visible, overflow) = dock::shelf_split(&entries);
-        if let Target::Window(address) = target {
-            let entry = visible.iter().find(|entry| entry.address == *address)?;
-            return Some(Self {
-                title: Some(entry.title.clone()),
-                context: Some(entry.place.clone()),
-                rows: vec![
-                    Row::action("Restore", Command::Focus(address.clone())),
-                    Row::action("Close", Command::Close(address.clone())),
-                ],
-                width: 232.,
-            });
+        let fit = super::dock_fit_with_shelf(
+            model.dock.slots.len(),
+            dock::shelf_slot_count(entries.len()),
+            display_width,
+        );
+        let label = target.label(model, &entries, fit)?;
+        match target {
+            Target::Applications => return None,
+            Target::App(id) => return Self::app(id, model, label.offset),
+            Target::Overflow => {}
+            Target::Window(address) => {
+                return Some(Self {
+                    offset: label.offset,
+                    title: Some(label.title),
+                    context: label.place,
+                    rows: vec![
+                        Row::action("Restore", Command::Focus(address.clone())),
+                        Row::action("Close", Command::Close(address.clone())),
+                    ],
+                    width: 232.,
+                });
+            }
         }
-        if overflow.is_empty() {
-            return None;
-        }
+        let (_, overflow) = dock::shelf_split(&entries);
         Some(Self {
-            title: Some(format!("{} more minimized", overflow.len())),
+            offset: label.offset,
+            title: Some(label.title),
             context: None,
             rows: overflow
                 .iter()
                 .map(|entry| Row {
                     label: entry.title.clone(),
                     detail: Some(entry.place.clone()),
-                    glyph: Some(entry.icon.clone()),
+                    glyph: Some(Glyph::Icon(entry.icon.clone())),
                     primary: Command::Focus(entry.address.clone()),
                     secondary: Some(Command::Close(entry.address.clone())),
                 })
@@ -107,7 +119,7 @@ impl Menu {
         })
     }
 
-    fn app(id: &str, model: &Model) -> Option<Self> {
+    fn app(id: &str, model: &Model, offset: f32) -> Option<Self> {
         let app = model.apps.iter().find(|app| app.id == id)?;
         let windows = dock::windows_of(&model.dock.pins, &model.apps, id, &model.snapshot);
         let running = !windows.is_empty();
@@ -123,7 +135,7 @@ impl Menu {
             .map(|_| app.name.clone());
         if !running {
             let mut open = Row::action(format!("Open {}", app.name), Command::Open);
-            open.glyph = Some(ShelfIcon::App(app.id.clone()));
+            open.glyph = Some(Glyph::Icon(ShelfIcon::App(app.id.clone())));
             rows.push(open);
         }
         for win in listed {
@@ -131,7 +143,17 @@ impl Menu {
             rows.push(Row {
                 label: win.title,
                 detail,
-                glyph: (windows.len() == 1).then(|| ShelfIcon::App(app.id.clone())),
+                glyph: Some(if windows.len() == 1 {
+                    Glyph::Icon(ShelfIcon::App(app.id.clone()))
+                } else if win.minimized {
+                    Glyph::Minimized {
+                        workspace: win.workspace,
+                    }
+                } else if win.focused {
+                    Glyph::Current
+                } else {
+                    Glyph::Running
+                }),
                 secondary: (!win.minimized).then(|| Command::Minimize(win.address.clone())),
                 primary: Command::Focus(win.address),
             });
@@ -142,6 +164,7 @@ impl Menu {
                 .map(|item| Row::action(item.label(), Command::App(item))),
         );
         Some(Self {
+            offset,
             title,
             context: None,
             rows,
@@ -201,11 +224,10 @@ impl Menu {
 pub(super) struct DockMenu {
     model: Entity<Model>,
     target: Target,
-    offset: f32,
     focus: FocusHandle,
     controls: FocusPool<Command>,
-    scroll: ScrollHandle,
-    focused_row: Option<(usize, Pixels)>,
+    first: usize,
+    wheel_delta: f32,
 }
 
 impl Popover for DockMenu {
@@ -223,18 +245,47 @@ impl DockMenu {
             .find(|item| self.controls.get(item).is_some_and(|handle| handle.is_focused(w)))
     }
 
+    fn scroll(&mut self, event: &ScrollEvent, stride: f32, max_first: usize, w: &mut Window, cx: &mut Context<Self>) {
+        if event.modifiers.modified() {
+            self.wheel_delta = 0.;
+            return;
+        }
+        let delta = -event.delta.pixel_delta(px(stride)).y / px(stride);
+        if self.wheel_delta.signum() != delta.signum() {
+            self.wheel_delta = 0.;
+        }
+        self.wheel_delta += delta;
+        let next = self
+            .first
+            .saturating_add_signed(self.wheel_delta.trunc() as isize)
+            .min(max_first);
+        self.wheel_delta = self.wheel_delta.fract();
+        if next != self.first {
+            self.first = next;
+            w.focus(&self.focus, cx);
+            cx.notify();
+        }
+        cx.stop_propagation();
+    }
+
     fn key(&mut self, event: &KeyDownEvent, w: &mut Window, cx: &mut Context<Self>) {
         let key = &event.keystroke;
         let mods = key.modifiers;
         if mods.alt || mods.platform || mods.function || mods.control || (mods.shift && key.key != "tab") {
             return;
         }
-        let Some(menu) = Menu::for_target(&self.target, self.model.read(cx)) else {
+        let Some(menu) = Menu::for_target(&self.target, self.model.read(cx), None) else {
             self.close(w, cx);
             return;
         };
         let current = self.focused(&menu, w);
-        if let Some(command) = menu.step(current, &key.key, mods.shift) {
+        let next = if current.is_none() && !mods.shift && matches!(key.key.as_str(), "down" | "tab") {
+            menu.rows.get(self.first).map(|row| &row.primary)
+        } else {
+            menu.step(current, &key.key, mods.shift)
+        };
+        if let Some(command) = next {
+            self.wheel_delta = 0.;
             w.focus(&self.controls.handle(command.clone(), cx), cx);
             cx.stop_propagation();
             cx.notify();
@@ -243,7 +294,7 @@ impl DockMenu {
 
     fn activate(&mut self, command: &Command, w: &mut Window, cx: &mut Context<Self>) {
         let model = self.model.clone();
-        let Some(menu) = Menu::for_target(&self.target, model.read(cx)) else {
+        let Some(menu) = Menu::for_target(&self.target, model.read(cx), None) else {
             self.close(w, cx);
             return;
         };
@@ -254,21 +305,18 @@ impl DockMenu {
         if !(self.target == Target::Overflow && matches!(command, Command::Close(_)) && menu.rows.len() > 1) {
             self.close(w, cx);
         }
-        match command {
-            Command::Focus(address) => focus_window(&model, address, cx),
-            Command::Minimize(address) => minimize_window(&model, address, cx),
-            Command::Close(address) => close_window(&model, address, put_agent_surface_away, cx),
-            Command::Open | Command::App(_) => {
-                let Target::App(id) = &self.target else { return };
-                match command {
-                    Command::Open => activate_app(&model, id, cx),
-                    Command::App(DockMenuItem::NewWindow) => launch_app(&model, id, cx),
-                    Command::App(DockMenuItem::KeepInDock) => pin_app(&model, id, cx),
-                    Command::App(DockMenuItem::RemoveFromDock) => unpin_app(&model, id, cx),
-                    Command::App(DockMenuItem::Quit) => quit_app(&model, id, cx),
-                    _ => {}
-                }
-            }
+        match (command, &self.target) {
+            (Command::Focus(address), _) => focus_window(&model, address, cx),
+            (Command::Minimize(address), _) => minimize_window(&model, address, cx),
+            (Command::Close(address), _) => close_window(&model, address, put_agent_surface_away, cx),
+            (Command::Open, Target::App(id)) => activate_app(&model, id, cx),
+            (Command::App(item), Target::App(id)) => match item {
+                DockMenuItem::NewWindow => launch_app(&model, id, cx),
+                DockMenuItem::KeepInDock => pin_app(&model, id, cx),
+                DockMenuItem::RemoveFromDock => unpin_app(&model, id, cx),
+                DockMenuItem::Quit => quit_app(&model, id, cx),
+            },
+            (Command::Open | Command::App(_), _) => {}
         }
     }
 
@@ -294,7 +342,8 @@ impl DockMenu {
             .cursor_pointer()
             .when(active, |d| {
                 d.bg(rgb(crowbar_theme::mix(p.canvas, signal(p.ui), 0.14)))
-                    .text_color(rgb(signal(p.ui)))
+                    .text_color(rgb(p.text))
+                    .font_weight(FontWeight::SEMIBOLD)
             })
             .when(!active, |d| d.hover(move |s| s.bg(rgb(p.surface))));
         let view = cx.weak_entity();
@@ -314,10 +363,25 @@ impl DockMenu {
             .detail
             .as_ref()
             .map_or_else(|| label.clone(), |detail| format!("{label} · {detail}"));
-        let glyph = row.glyph.map(|kind| {
-            let model = self.model.read(cx);
-            let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&model.preferences).into()));
-            render_shelf_glyph(&kind, &model.apps, &model.icons, &mark, p.text, 17.)
+        let glyph = row.glyph.map(|kind| match kind {
+            Glyph::Minimized { .. } => div()
+                .size(px(6.))
+                .rounded_full()
+                .border_1()
+                .border_color(rgb(p.muted))
+                .into_any_element(),
+            Glyph::Current => div()
+                .w(px(11.))
+                .h(px(3.))
+                .rounded_full()
+                .bg(rgb(signal(p.ui)))
+                .into_any_element(),
+            Glyph::Running => div().size(px(6.)).rounded_full().bg(rgb(p.muted)).into_any_element(),
+            Glyph::Icon(kind) => {
+                let model = self.model.read(cx);
+                let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&model.preferences).into()));
+                render_shelf_glyph(&kind, &model.apps, &model.icons, &mark, p.text, 17.)
+            }
         });
         let primary = self
             .control(row.primary, name, p, w, cx)
@@ -325,7 +389,17 @@ impl DockMenu {
             .h(px(height))
             .px(px(9.))
             .gap(px(8.))
-            .when_some(glyph, |d, glyph| d.child(div().flex_none().size(px(17.)).child(glyph)))
+            .when_some(glyph, |d, glyph| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .size(px(17.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .child(glyph),
+                )
+            })
             .child(
                 div()
                     .flex_1()
@@ -383,7 +457,7 @@ impl Render for DockMenu {
     fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let model = self.model.read(cx);
         let p = model.palette();
-        let Some(mut menu) = Menu::for_target(&self.target, model) else {
+        let Some(mut menu) = Menu::for_target(&self.target, model, Some(f32::from(w.viewport_size().width))) else {
             cx.defer_in(w, Self::close);
             return div().size_full().into_any_element();
         };
@@ -397,46 +471,57 @@ impl Render for DockMenu {
         } else {
             ROW_HEIGHT
         };
-        if let Some(detail) = shared {
-            menu.context = Some(if detail == "Minimized" {
-                format!("{split} minimized")
-            } else {
-                detail
-            });
-        }
         let stride = row_height + GAP;
-        let fixed = DOCK_HEIGHT + 64. + action_count as f32 * (ROW_HEIGHT + GAP);
+        let fixed = DOCK_HEIGHT + 68. + action_count as f32 * (ROW_HEIGHT + GAP);
         let room = (f32::from(viewport.height) - fixed).clamp(stride, 360.);
-        let height = (room / stride).floor() * stride - GAP;
-        let left = (f32::from(viewport.width) / 2. + self.offset - width / 2.)
+        let visible = ((room / stride).floor() as usize).min(split);
+        let left = (f32::from(viewport.width) / 2. + menu.offset - width / 2.)
             .clamp(8., (f32::from(viewport.width) - width - 8.).max(8.));
-        let focused = self
-            .focused(&menu, w)
-            .and_then(|command| menu.row_index(command))
-            .map(|row| (row, px(height)));
-        if let Some((row, _)) = focused {
+        let focused = self.focused(&menu, w).and_then(|command| menu.row_index(command));
+        if let Some(row) = focused {
             if row < split {
-                if self.focused_row != focused {
-                    self.scroll.scroll_to_item(row);
-                } else if row < self.scroll.top_item() || row > self.scroll.bottom_item() {
-                    w.focus(&self.focus, cx);
-                }
+                self.first = self.first.min(row).max((row + 1).saturating_sub(visible));
             }
         } else if !self.focus.is_focused(w) {
             w.focus(&self.focus, cx);
         }
-        self.focused_row = focused;
+        self.first = self.first.min(split - visible);
+        let end = self.first + visible;
+        let limited = visible < split;
+        let count = if limited {
+            format!("{}–{end} of {split}", self.first + 1)
+        } else {
+            split.to_string()
+        };
+        if let Some(detail) = shared {
+            menu.context = Some(
+                if matches!(menu.rows[0].glyph, Some(Glyph::Minimized { workspace: None })) {
+                    format!("{count} minimized")
+                } else if limited {
+                    format!("{count} · {detail}")
+                } else {
+                    detail
+                },
+            );
+        } else if limited {
+            menu.context = Some(count);
+        }
+        if limited && self.target == Target::Overflow {
+            menu.title = Some("Minimized".into());
+        }
         self.controls.retain(|command| menu.row_index(command).is_some());
         let actions = menu.rows.split_off(split);
         let mut list = div()
             .id("dock-menu-rows")
-            .track_scroll(&self.scroll)
-            .max_h(px(height))
-            .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(GAP));
-        for row in menu.rows {
+            .gap(px(GAP))
+            .when(limited, |d| {
+                d.on_scroll(cx.listener(move |this, event, w, cx| {
+                    this.scroll(event, stride, split - visible, w, cx);
+                }))
+            });
+        for row in menu.rows.into_iter().skip(self.first).take(visible) {
             list = list.child(self.row(row, row_height, p, w, cx));
         }
         let mut panel = div()
@@ -482,7 +567,7 @@ impl Render for DockMenu {
             })
             .child(list);
         if !actions.is_empty() {
-            let mut group = div().flex_none().flex().flex_col().gap(px(GAP));
+            let mut group = div().flex_none().mt(px(4.)).flex().flex_col().gap(px(GAP));
             for row in actions {
                 group = group.child(self.row(row, ROW_HEIGHT, p, w, cx));
             }
@@ -505,13 +590,13 @@ impl Render for DockMenu {
     }
 }
 
-fn toggle(model: Entity<Model>, target: Target, offset: f32, cx: &mut App) {
+fn toggle(model: Entity<Model>, target: Target, cx: &mut App) {
     let open = model.read(cx).active_popover;
     close_active_popover(&model, cx);
     if open.is_some_and(ActivePopover::is::<DockMenu>) {
         return;
     }
-    let Some(menu) = Menu::for_target(&target, model.read(cx)) else {
+    let Some(menu) = Menu::for_target(&target, model.read(cx), None) else {
         return;
     };
     let Some(first) = menu.rows.into_iter().next() else {
@@ -541,10 +626,9 @@ fn toggle(model: Entity<Model>, target: Target, offset: f32, cx: &mut App) {
                 model: owner,
                 focus: cx.focus_handle(),
                 controls,
-                scroll: ScrollHandle::new(),
-                focused_row: None,
+                first: 0,
+                wheel_delta: 0.,
                 target,
-                offset,
             })
         },
     );
@@ -560,14 +644,14 @@ fn toggle(model: Entity<Model>, target: Target, offset: f32, cx: &mut App) {
     }
 }
 
-pub(crate) fn toggle_dock_menu(model: Entity<Model>, id: String, offset: f32, cx: &mut App) {
-    toggle(model, Target::App(id), offset, cx);
+pub(crate) fn toggle_dock_menu(model: Entity<Model>, id: String, cx: &mut App) {
+    toggle(model, Target::App(id), cx);
 }
 
-pub(super) fn toggle_shelf_menu(model: Entity<Model>, address: String, offset: f32, cx: &mut App) {
-    toggle(model, Target::Window(address), offset, cx);
+pub(super) fn toggle_shelf_menu(model: Entity<Model>, address: String, cx: &mut App) {
+    toggle(model, Target::Window(address), cx);
 }
 
-pub(crate) fn toggle_minimized_overflow(model: Entity<Model>, offset: f32, cx: &mut App) {
-    toggle(model, Target::Overflow, offset, cx);
+pub(crate) fn toggle_minimized_overflow(model: Entity<Model>, cx: &mut App) {
+    toggle(model, Target::Overflow, cx);
 }

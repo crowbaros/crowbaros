@@ -232,7 +232,6 @@ pub(crate) struct ShelfEntry {
     pub(crate) address: String,
     pub(crate) title: String,
     pub(crate) place: String,
-    pub(crate) tooltip: String,
     pub(crate) icon: ShelfIcon,
     pub(crate) attention: bool,
 }
@@ -284,12 +283,10 @@ pub(crate) fn minimized_shelf_entries(
                 }
             };
             let place = format!("Workspace {}", client.workspace.id);
-            let tooltip = format!("{title} · {place}");
             ShelfEntry {
                 address: client.address.clone(),
                 title,
                 place,
-                tooltip,
                 icon,
                 attention: client.attention,
             }
@@ -717,13 +714,17 @@ mod tests {
         assert_eq!(entries.len(), 7);
         assert!(!entries.iter().any(|e| e.address == "0x4"));
         assert_eq!(entries[0].icon, ShelfIcon::App("files.desktop".into()));
-        assert_eq!(entries[0].tooltip, "Docs · Workspace 2");
+        assert_eq!(entries[0].title, "Docs");
+        assert_eq!(entries[0].place, "Workspace 2");
         assert_eq!(entries[1].icon, ShelfIcon::AgentMark);
-        assert_eq!(entries[1].tooltip, "make check · Workspace 2");
+        assert_eq!(entries[1].title, "make check");
+        assert_eq!(entries[1].place, "Workspace 2");
         assert_eq!(entries[2].icon, ShelfIcon::Generic);
-        assert_eq!(entries[2].tooltip, "Scratch · Workspace 1");
+        assert_eq!(entries[2].title, "Scratch");
+        assert_eq!(entries[2].place, "Workspace 1");
         assert_eq!(entries[5].icon, ShelfIcon::AgentMark);
-        assert_eq!(entries[5].tooltip, "Agent · Workspace 1");
+        assert_eq!(entries[5].title, "Agent");
+        assert_eq!(entries[5].place, "Workspace 1");
 
         let (shown, overflow) = shelf_split(&entries);
         assert_eq!(shown.len(), MAX_SHELF_ICONS);

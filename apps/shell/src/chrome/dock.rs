@@ -56,31 +56,46 @@ pub(crate) struct Hover {
     offset: f32,
 }
 
-impl Hover {
-    fn label(&self, model: &Model, shelf: &[crate::dock::ShelfEntry], fit: DockFit) -> Option<String> {
+struct Label {
+    offset: f32,
+    title: String,
+    place: Option<String>,
+}
+
+impl Target {
+    fn label(&self, model: &Model, shelf: &[crate::dock::ShelfEntry], fit: DockFit) -> Option<Label> {
         let slots = &model.dock.slots;
         let count = crate::dock::shelf_slot_count(shelf.len());
-        let (visible, overflow) = crate::dock::shelf_split(shelf);
         let app_offset = |index| slot_offset_with_shelf(slots.len(), count, index, fit);
         let shelf_offset = |index| shelf_slot_offset(slots.len(), count, index, fit);
-        let (offset, text) = match &self.target {
-            Target::Applications => (app_offset(0), "Applications".into()),
-            Target::App(id) => {
+        let (visible, overflow) = crate::dock::shelf_split(shelf);
+        let (offset, title, place) = match self {
+            Self::Applications => (app_offset(0), "Applications".into(), None),
+            Self::App(id) => {
                 let index = slots.iter().position(|slot| slot == id)?;
                 let app = model.apps.iter().find(|app| &app.id == id)?;
-                (app_offset(index + 1), app.name.clone())
+                (app_offset(index + 1), app.name.clone(), None)
             }
-            Target::Window(address) => {
+            Self::Window(address) => {
                 let index = visible.iter().position(|entry| &entry.address == address)?;
-                (shelf_offset(index), visible[index].tooltip.clone())
+                let entry = &visible[index];
+                (shelf_offset(index), entry.title.clone(), Some(entry.place.clone()))
             }
-            Target::Overflow if !overflow.is_empty() => (
+            Self::Overflow if !overflow.is_empty() => (
                 shelf_offset(visible.len()),
                 format!("{} more minimized", overflow.len()),
+                None,
             ),
-            Target::Overflow => return None,
+            Self::Overflow => return None,
         };
-        ((offset - self.offset).abs() < 0.5).then_some(text)
+        Some(Label { offset, title, place })
+    }
+}
+
+impl Hover {
+    fn label(&self, model: &Model, shelf: &[crate::dock::ShelfEntry], fit: DockFit) -> Option<Label> {
+        let label = self.target.label(model, shelf, fit)?;
+        ((label.offset - self.offset).abs() < 0.5).then_some(label)
     }
 }
 
@@ -162,18 +177,18 @@ pub(crate) fn dock_fit_with_shelf(slots: usize, shelf_slots: usize, display_widt
         return full;
     };
     let room = display - 2. * (DOCK_MARGIN + DOCK_INSET);
-    let divider = if shelf_slots > 0 { SHELF_INSET } else { 0. };
+    let inset = if shelf_slots > 0 { SHELF_INSET } else { 0. };
     let total_slots = (1 + slots + shelf_slots) as f32;
     let gaps = if shelf_slots > 0 {
         (1 + slots + shelf_slots) as f32
     } else {
         slots as f32
     };
-    let needed = total_slots * SLOT_WIDTH + gaps * SLOT_GAP + divider;
+    let needed = total_slots * SLOT_WIDTH + gaps * SLOT_GAP + inset;
     if needed <= room {
         return full;
     }
-    let scale = ((room - divider) / (needed - divider)).clamp(MIN_SLOT_WIDTH / SLOT_WIDTH, 1.);
+    let scale = ((room - inset) / (needed - inset)).clamp(MIN_SLOT_WIDTH / SLOT_WIDTH, 1.);
     DockFit {
         slot: (SLOT_WIDTH * scale).floor(),
         gap: (SLOT_GAP * scale).floor(),
@@ -191,12 +206,12 @@ pub(crate) fn dock_fit(slots: usize, display_width: Option<f32>) -> DockFit {
 /// `shelf_slots` minimized shelf slots.
 pub(crate) fn dock_pill_width_with_shelf(slots: usize, shelf_slots: usize, fit: DockFit) -> f32 {
     let total_slots = (1 + slots + shelf_slots) as f32;
-    let (gaps, divider) = if shelf_slots > 0 {
+    let (gaps, inset) = if shelf_slots > 0 {
         ((1 + slots + shelf_slots) as f32, SHELF_INSET)
     } else {
         (slots as f32, 0.)
     };
-    total_slots * fit.slot + gaps * fit.gap + divider + 2. * DOCK_INSET
+    total_slots * fit.slot + gaps * fit.gap + inset + 2. * DOCK_INSET
 }
 
 /// How wide the dock's pill is with `slots` apps besides Applications.
@@ -326,7 +341,7 @@ impl Render for Dock {
             if m.active_popover.is_some() || cx.has_active_drag() || (width - self.width).abs() > 0.5 {
                 return None;
             }
-            Some((hover.label(m, &shelf_entries, fit)?, hover.offset))
+            hover.label(m, &shelf_entries, fit)
         });
         if tip.is_none() {
             self.hovered = None;
@@ -473,7 +488,7 @@ impl Render for Dock {
                             launch_app(&this.model, &aux_id, cx);
                         } else if event.is_right_click() {
                             this.hovered = None;
-                            toggle_dock_menu(this.model.clone(), aux_id.clone(), offset, cx);
+                            toggle_dock_menu(this.model.clone(), aux_id.clone(), cx);
                         }
                     })),
             )
@@ -531,7 +546,7 @@ impl Render for Dock {
                         .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                             if event.is_right_click() {
                                 this.hovered = None;
-                                toggle_shelf_menu(this.model.clone(), menu_address.clone(), offset, cx);
+                                toggle_shelf_menu(this.model.clone(), menu_address.clone(), cx);
                             }
                         }))
                         .into_any_element(),
@@ -563,7 +578,7 @@ impl Render for Dock {
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.hovered = None;
-                            toggle_minimized_overflow(this.model.clone(), overflow_offset, cx);
+                            toggle_minimized_overflow(this.model.clone(), cx);
                         }))
                         .into_any_element(),
                 );
@@ -581,11 +596,11 @@ impl Render for Dock {
             .pb(px(5.))
             .font_family("Manrope")
             .text_color(rgb(p.text))
-            .when_some(tip, |d, (label, offset)| {
+            .when_some(tip, |d, label| {
                 d.child(
                     anchored()
                         .anchor(gpui::Anchor::BottomCenter)
-                        .position(point(viewport.width / 2. + px(offset), viewport.height - px(50.)))
+                        .position(point(viewport.width / 2. + px(label.offset), viewport.height - px(50.)))
                         .snap_to_window_with_margin(px(2.))
                         .child(
                             div()
@@ -599,8 +614,13 @@ impl Render for Dock {
                                 .border_color(rgb(p.line))
                                 .text_size(px(12.))
                                 .line_height(px(16.))
-                                .truncate()
-                                .child(label.replace(['\r', '\n'], " ")),
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(div().min_w_0().truncate().child(label.title.replace(['\r', '\n'], " ")))
+                                .when_some(label.place, |d, place| {
+                                    d.child(div().flex_none().text_color(rgb(p.muted)).child(format!("·  {place}")))
+                                }),
                         ),
                 )
             })
