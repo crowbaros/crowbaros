@@ -203,7 +203,8 @@ fn focused(win: &mut VisualTestContext, expected: &str) {
     let tree = crowbar_ui::capture_window_tree(win).unwrap();
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
     let item = report
-        .find(Role::MenuItem, expected)
+        .find(Role::MenuItemRadio, expected)
+        .or_else(|| report.find(Role::MenuItem, expected))
         .unwrap_or_else(|| panic!("{expected} {report:?}"));
     assert_eq!(tree.focus, item.id, "{expected}");
     assert!(!item.hidden, "{item:?}");
@@ -220,14 +221,17 @@ fn the_workspace_menu_keeps_the_selected_number_and_names_hidden_tools(cx: &mut 
     let report = assert_window_tree(&mut menu);
     assert_eq!(
         report
-            .find(Role::MenuItem, "Workspace 9, all minimized")
+            .find(Role::MenuItemRadio, "Workspace 9, all minimized")
             .unwrap()
-            .selected,
-        Some(true)
+            .toggled,
+        Some(gpui::Toggled::True)
     );
     for (key, label) in [
         ("tab", "Workspace 1, occupied"),
-        ("down", "Workspace 2"),
+        ("right", "Workspace 2"),
+        ("down", "Quick Themes"),
+        ("end", "Lock"),
+        ("up", "Workspace 9, all minimized"),
         ("end", "Lock"),
         ("shift-tab", "Quick Themes"),
         ("home", "Workspace 1, occupied"),
@@ -255,7 +259,7 @@ fn a_disappearing_workspace_cannot_hand_its_input_to_a_different_row(cx: &mut Te
     focused(&mut menu, "Workspace 6, occupied");
     let scale = menu.update(|w, _| w.scale_factor());
     let point = assert_window_tree(&mut menu)
-        .find(Role::MenuItem, "Workspace 6, occupied")
+        .find(Role::MenuItemRadio, "Workspace 6, occupied")
         .unwrap()
         .center_logical(scale)
         .unwrap();
@@ -325,7 +329,7 @@ fn a_small_menu_shows_all_nine_workspaces_and_their_state_together(cx: &mut Test
     let items: Vec<_> = report
         .controls
         .iter()
-        .filter(|c| c.role == Role::MenuItem && c.name.starts_with("Workspace "))
+        .filter(|c| c.role == Role::MenuItemRadio && c.name.starts_with("Workspace "))
         .collect();
     assert_eq!(items.len(), 9);
     for item in items {
@@ -365,7 +369,10 @@ fn a_timer_leaves_both_folded_shortcuts_in_reach_on_the_shortest_menu(cx: &mut T
         "Quick Themes",
         "Lock",
     ] {
-        let item = report.find(Role::MenuItem, name).unwrap();
+        let item = report
+            .find(Role::MenuItem, name)
+            .or_else(|| report.find(Role::MenuItemRadio, name))
+            .unwrap();
         assert!(
             !item.hidden && item.bounds.unwrap().height() / f64::from(scale) >= 26.,
             "{item:?}"
@@ -396,6 +403,10 @@ fn arrow_keys_move_between_the_two_rows_of_a_workspace_grid(cx: &mut TestAppCont
     menu.simulate_keystrokes("home right down");
     focused(&mut menu, "Workspace 7, occupied");
     menu.simulate_keystrokes("up");
+    focused(&mut menu, "Workspace 2");
+    menu.simulate_keystrokes("up");
+    focused(&mut menu, "Workspace 7, occupied");
+    menu.simulate_keystrokes("down");
     focused(&mut menu, "Workspace 2");
 }
 
@@ -456,14 +467,14 @@ fn a_folded_bar_announces_attention_and_the_workspace_in_view(cx: &mut TestAppCo
     );
     let mut menu = open_menu(&model, &mut bar, cx, 213.);
     let report = assert_window_tree(&mut menu);
-    let thread = report.find(Role::MenuItem, "Agent · Notes").unwrap();
-    assert_eq!(thread.selected, Some(true));
+    let thread = report.find(Role::MenuItemRadio, "Agent · Notes").unwrap();
+    assert_eq!(thread.toggled, Some(gpui::Toggled::True));
     assert_eq!(
         report
-            .find(Role::MenuItem, "Workspace 9, all minimized")
+            .find(Role::MenuItemRadio, "Workspace 9, all minimized")
             .unwrap()
-            .selected,
-        Some(false)
+            .toggled,
+        Some(gpui::Toggled::False)
     );
     let point = thread.center_logical(menu.update(|w, _| w.scale_factor())).unwrap();
     menu.simulate_mouse_move(point, None, Default::default());
@@ -570,5 +581,43 @@ fn thread_actions_stay_on_screen_from_the_far_edge_of_the_grid(cx: &mut TestAppC
         }
     }
     actions.simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn a_thread_window_press_cannot_jump_to_its_replacement(cx: &mut TestAppContext) {
+    let (model, _) = bar(cx);
+    model.update(cx, |m, _| {
+        m.snapshot.clients.push(Client {
+            workspace: Workspace { id: 0 },
+            thread: Some("Notes".into()),
+            address: "0x55".into(),
+            title: "Outline".into(),
+            ..Default::default()
+        });
+    });
+    cx.update(|cx| crate::agent_workspaces::toggle_menu(model.clone(), "Notes".into(), 150., cx));
+    let handle = model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().unwrap());
+    let mut actions = VisualTestContext::from_window(*handle, cx);
+    actions.simulate_resize(size(px(213.), px(133.)));
+    actions.run_until_parked();
+    let scale = actions.update(|w, _| w.scale_factor());
+    let point = assert_window_tree(&mut actions)
+        .find(Role::Button, "Minimize Outline")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    actions.simulate_mouse_move(point, None, Default::default());
+    actions.simulate_mouse_down(point, gpui::MouseButton::Left, Default::default());
+    model.update(cx, |m, cx| {
+        m.snapshot.clients.last_mut().unwrap().address = "0x56".into();
+        cx.refresh_windows();
+    });
+    actions.run_until_parked();
+    actions.simulate_mouse_up(point, gpui::MouseButton::Left, Default::default());
+    actions.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().is_some()));
+    actions.simulate_click(point, Default::default());
+    actions.run_until_parked();
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
