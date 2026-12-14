@@ -168,7 +168,7 @@ impl ReviewGroup {
             if done == 0 {
                 "No reviews completed.".to_owned()
             } else {
-                format!("Partial results from {done} of {} reviews.", tasks.len())
+                format!("{done} of {} reviews completed", tasks.len())
             }
         });
         Self {
@@ -202,6 +202,7 @@ pub(super) fn task_status(task: &TaskSummary, waiting: bool, online: bool) -> &'
 pub(super) enum ReviewLink<'a> {
     Task(&'a str),
     Waiting(&'a str),
+    Result(&'a str),
 }
 
 impl AgentSurface {
@@ -337,6 +338,7 @@ impl AgentSurface {
         };
         let (id, scrolls) = match link {
             ReviewLink::Task(task) => (format!("task:{task}"), true),
+            ReviewLink::Result(task) => (format!("review-result:{task}"), true),
             ReviewLink::Waiting(task) => (format!("review-waiting:{task}"), false),
         };
         let selected = state.thread() == Some(thread);
@@ -372,7 +374,16 @@ impl AgentSurface {
             })
             .when(enabled, |row| row.cursor_pointer().hover(move |s| s.bg(rgb(hover))))
             .child(body.flex_1().min_w_0())
-            .when(enabled, |row| row.child(icon("chevron-right", p.muted, 14.)))
+            .when(enabled, |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .when(matches!(link, ReviewLink::Task(_)), |arrow| {
+                            arrow.self_start().pt(px(10.))
+                        })
+                        .child(icon("chevron-right", p.muted, 14.)),
+                )
+            })
             .when(selected, |row| row.child(div().flex_none().w(px(14.))))
             .child(self.control(id, scrolls))
             .on_mouse_down(MouseButton::Left, |_, w, _| w.prevent_default())
@@ -468,11 +479,7 @@ impl AgentSurface {
             .min_w_0()
             .flex()
             .flex_col()
-            .bg(rgb(style::mix(
-                p.canvas,
-                p.text,
-                if p.is_dark() { 0.035 } else { 0.028 },
-            )))
+            .bg(rgb(style::block_fill(p)))
             .rounded(px(style::RADIUS_M))
             .overflow_hidden();
         let action = ThreadAction::ReviewGroup {
@@ -530,7 +537,7 @@ impl AgentSurface {
                             .child(StyledText::new(summary.progress).with_highlights(accents)),
                     ),
             )
-            .child(duration(summary.elapsed, p))
+            .child(duration(summary.elapsed, p).self_start())
             .when(summary.attention, |head| head.child(div().flex_none().w(px(14.))));
         group = if summary.attention {
             group.child(header)
@@ -562,32 +569,49 @@ impl AgentSurface {
         };
         if summary.open {
             for (index, task) in tasks.iter().enumerate() {
-                group = group
-                    .child(div().mx(px(12.)).h(px(1.)).bg(rgb(style::mix(p.canvas, p.line, 0.35))))
-                    .child(self.task_row(
-                        controller,
-                        task,
-                        index + 1 == tasks.len() && summary.incomplete.is_none(),
-                        p,
-                        now,
-                        cx,
-                    ));
+                group = group.child(self.task_row(
+                    controller,
+                    task,
+                    index + 1 == tasks.len() && summary.incomplete.is_none(),
+                    p,
+                    now,
+                    cx,
+                ));
             }
             if let Some(note) = summary.incomplete {
-                group = group.child(
-                    div()
-                        .px(px(12.))
-                        .py(px(9.))
-                        .border_t_1()
-                        .border_color(rgb(style::mix(p.canvas, p.line, 0.35)))
-                        .flex()
-                        .items_center()
-                        .gap(px(8.))
-                        .text_size(px(style::SMALL))
-                        .font_weight(FontWeight::MEDIUM)
-                        .child(icon("alert", p.warning(), 14.))
-                        .child(note),
-                );
+                let footer = div()
+                    .pl(px(12.))
+                    .py(px(10.))
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .text_size(px(style::SMALL))
+                    .font_weight(FontWeight::MEDIUM)
+                    .child(icon("alert", p.warning(), 14.))
+                    .child(div().flex_1().min_w_0().child(note));
+                let mut finished = tasks.iter().filter(|t| t.state == TaskState::Done && t.child.is_some());
+                let fill = style::mix(p.canvas, p.warning(), 0.075);
+                group = if let Some(task) = finished.next()
+                    && let Some(child) = &task.child
+                    && finished.next().is_none()
+                    && state.connected()
+                    && state.thread() != Some(&child.thread)
+                {
+                    let body = footer.child(
+                        div()
+                            .text_color(rgb(style::accent_ink(p)))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child("Read result"),
+                    );
+                    group.child(
+                        self.task_link(ReviewLink::Result(&task.id), &child.thread, state, body, p, cx)
+                            .rounded_b(px(style::RADIUS_M))
+                            .bg(rgb(fill))
+                            .aria_label("Read the completed review"),
+                    )
+                } else {
+                    group.child(footer.pr(px(12.)).bg(rgb(fill)))
+                };
             }
         }
         group
@@ -704,7 +728,7 @@ impl AgentSurface {
                             .w_full()
                             .flex()
                             .flex_wrap()
-                            .gap_x(px(10.))
+                            .gap_x(px(14.))
                             .gap_y(px(2.))
                             .child(
                                 div()

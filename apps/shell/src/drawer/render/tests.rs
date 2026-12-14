@@ -1932,10 +1932,7 @@ fn review_group_progress_keeps_the_work_first_and_only_folds_success() {
         tasks[1].state = state;
         let problem = ReviewGroup::new(&tasks, &[], true, Some(false), 70);
         assert!(problem.open && problem.attention, "{}", problem.progress);
-        assert_eq!(
-            problem.incomplete.as_deref(),
-            Some("Partial results from 2 of 3 reviews.")
-        );
+        assert_eq!(problem.incomplete.as_deref(), Some("2 of 3 reviews completed"));
     }
     tasks[1].state = TaskState::Done;
     tasks[1].child = None;
@@ -2352,6 +2349,7 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
         (440., false, false),
         (940., true, false),
         (1400., true, true),
+        (1862., true, true),
         (440., false, false),
     ] {
         win.simulate_resize(size(px(width), px(900.)));
@@ -2376,7 +2374,10 @@ fn review_navigation_keeps_the_child_while_the_drawer_gains_room_for_the_parent_
             assert!(reply.top() > sibling.bottom());
             let stop = control(win, "stop-parent").unwrap();
             assert!(reply.left() <= sibling.left() && reply.right() < stop.left());
-            assert!(stop.right() >= sibling.right());
+            assert!(
+                (stop.right() + px(8.) - sibling.right()).abs() <= px(1.),
+                "{stop:?} {sibling:?}"
+            );
         }
         model.read_with(win, |m, _| {
             assert_eq!(m.agent.state().thread(), Some("child"));
