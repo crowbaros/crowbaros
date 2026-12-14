@@ -414,3 +414,27 @@ fn an_edit_button_waiting_for_redraw_cannot_save_the_original(cx: &mut TestAppCo
     picking(&mut win, Mode::Display, false);
     assert!(cx.read_from_clipboard().is_none());
 }
+
+#[gpui::test]
+fn the_dimensions_leave_a_short_drag_visible_in_both_directions(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let mut win = show(&model, cx);
+    resize(&mut win, 213., 133.);
+    win.simulate_keystrokes("e r");
+    for (y1, y2) in [(36., 75.), (75., 36.), (52., 107.), (107., 52.)] {
+        let start = point(px(44.), px(y1));
+        let end = point(px(162.), px(y2));
+        win.simulate_mouse_down(start, MouseButton::Left, Default::default());
+        win.simulate_mouse_move(end, MouseButton::Left, Default::default());
+        win.run_until_parked();
+        let dimensions = inside(&mut win, "Selection dimensions");
+        assert!(
+            dimensions.bottom() <= start.y.min(end.y) || dimensions.top() >= start.y.max(end.y),
+            "{dimensions:?} over {start:?} to {end:?}"
+        );
+        win.simulate_keystrokes("escape");
+        win.simulate_mouse_up(end, MouseButton::Left, Default::default());
+        win.run_until_parked();
+        picking(&mut win, Mode::Region, true);
+    }
+}

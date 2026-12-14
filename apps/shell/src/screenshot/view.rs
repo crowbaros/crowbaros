@@ -202,6 +202,8 @@ impl Overlay {
                     d.child(
                         div()
                             .absolute()
+                            .id("selection-dimensions")
+                            .debug_selector(|| "Selection dimensions".to_owned())
                             .left(px(label_x))
                             .top(px(label_y))
                             .px(px(10.))
