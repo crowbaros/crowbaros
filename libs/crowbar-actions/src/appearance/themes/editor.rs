@@ -2,26 +2,17 @@
 
 use super::{
     AppearanceError, AppearanceField, AppearancePaths, AppearanceRevision, PreparedTheme, SaveResult, Selection, Theme,
-    finish, images, revision,
+    finish, revision,
 };
 use crate::{
     ActionError,
-    appearance::{Motion, store::with_motion},
+    appearance::{BackgroundPreview, Motion, store::with_motion},
 };
 use crowbar_theme::preferences::Theme as Preset;
-use sha2::{Digest, Sha256};
 
 /// All designs available to a local editor, including personal overrides.
 pub fn theme_catalog(paths: &AppearancePaths) -> Vec<Theme> {
     paths.theme_store().list_themes()
-}
-
-/// A bounded local preview and the fingerprint of its source file.
-pub struct BackgroundPreview {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-    pub digest: [u8; 32],
 }
 
 fn explicit_preset(theme: &Theme) -> bool {
@@ -45,15 +36,7 @@ pub fn preview_background(
     let source = store
         .resolve_background_path(theme, Some(name))
         .ok_or_else(|| ActionError::invalid_input("Theme background is missing."))?;
-    let bytes = images::read(&source).map_err(ActionError::io)?;
-    let digest = Sha256::digest(&bytes).into();
-    let picture = images::thumbnail(bytes).map_err(ActionError::invalid_input)?;
-    Ok(BackgroundPreview {
-        width: picture.width(),
-        height: picture.height(),
-        rgba: picture.into_raw(),
-        digest,
-    })
+    BackgroundPreview::file(&source)
 }
 
 /// Preview committed pixels or an explicit built-in wallpaper, independently of the catalog.
@@ -70,24 +53,11 @@ pub fn preview_wallpaper(
     } else {
         None
     };
-    let (picture, digest) = if let Some(bytes) = stored {
-        let digest = Sha256::digest(&bytes).into();
-        let picture = images::wallpaper_thumbnail(&bytes).map_err(ActionError::corrupt_state)?;
-        (picture, digest)
-    } else {
-        let wallpaper = builtin.unwrap_or(revision.preferences().wallpaper);
-        let path = crowbar_theme::store::shell_asset_path(wallpaper.asset_name());
-        let bytes = images::read(&path).map_err(ActionError::io)?;
-        let digest = Sha256::digest(&bytes).into();
-        let picture = images::thumbnail(bytes).map_err(ActionError::invalid_input)?;
-        (picture, digest)
-    };
-    Ok(BackgroundPreview {
-        width: picture.width(),
-        height: picture.height(),
-        rgba: picture.into_raw(),
-        digest,
-    })
+    if let Some(bytes) = stored {
+        return BackgroundPreview::stored(&bytes);
+    }
+    let wallpaper = builtin.unwrap_or(revision.preferences().wallpaper);
+    BackgroundPreview::file(&crowbar_theme::store::shell_asset_path(wallpaper.asset_name()))
 }
 
 /// A local catalog draft with the switches the person edited. An omitted

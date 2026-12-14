@@ -1,28 +1,28 @@
 // SPDX-License-Identifier: MIT
 
+use super::Tools;
 use super::{AppearanceState, Palette, Settings, choice_hover, tab_focus, toggled};
-use crate::pages::common::{PageAction, page_action_button};
 use crowbar_theme::personalization::Accent;
+use crowbar_ui::{
+    compact::{SWATCHES, accent_caption, focus_ring, signal},
+    toggle_pill,
+};
 use gpui::{Context, Div, FocusHandle, KeyDownEvent, Role, Window, div, prelude::*, px, rgb};
 
-const SWATCHES: [(&str, Accent); 5] = [
-    ("Blue", Accent::from_rgb(0x58, 0x7d, 0xfb)),
-    ("Orange", Accent::from_rgb(0xff, 0x8c, 0x42)),
-    ("Green", Accent::from_rgb(0x46, 0xc9, 0x92)),
-    ("Violet", Accent::from_rgb(0xae, 0x8a, 0xff)),
-    ("Rose", Accent::from_rgb(0xf4, 0x73, 0x96)),
-];
+const OPTIONS: usize = SWATCHES.len() + 1;
+
+fn swatches() -> impl Iterator<Item = (&'static str, Option<Accent>)> {
+    std::iter::once(("Default", None)).chain(SWATCHES.into_iter().map(|(name, color)| (name, Some(color))))
+}
 
 pub(super) struct Controls {
-    choices: [FocusHandle; SWATCHES.len()],
-    inherit: FocusHandle,
+    choices: [FocusHandle; OPTIONS],
     lock: FocusHandle,
 }
 
 #[derive(Clone, Copy)]
 enum Edit {
     Choose(usize),
-    Inherit,
     ToggleLock,
 }
 
@@ -30,16 +30,12 @@ impl Controls {
     pub(super) fn new(cx: &mut Context<Settings>) -> Self {
         Self {
             choices: std::array::from_fn(|_| cx.focus_handle()),
-            inherit: tab_focus(cx),
             lock: tab_focus(cx),
         }
     }
 
     pub(super) fn focused(&self, window: &Window) -> bool {
-        self.choices
-            .iter()
-            .chain([&self.inherit, &self.lock])
-            .any(|f| f.is_focused(window))
+        self.choices.iter().chain([&self.lock]).any(|f| f.is_focused(window))
     }
 
     fn activate(this: &mut Settings, edit: Edit, window: &mut Window, cx: &mut Context<Settings>) {
@@ -51,12 +47,11 @@ impl Controls {
         let controls = &page.inspector.accents;
         match edit {
             Edit::Choose(index) => {
+                let Some((_, value)) = swatches().nth(index) else {
+                    return;
+                };
                 window.focus(&controls.choices[index], cx);
-                state.set_theme_accent(Some(SWATCHES[index].1));
-            }
-            Edit::Inherit => {
-                window.focus(&controls.inherit, cx);
-                state.set_theme_accent(None);
+                state.set_theme_accent(value);
             }
             Edit::ToggleLock => {
                 window.focus(&controls.lock, cx);
@@ -80,7 +75,11 @@ impl Controls {
         let accents = state.accents(state.chosen_design());
         let editable = !state.in_flight() && !state.load_error;
         let studio = state.displayed().studio;
-        let label = format!("Accent: {}", accent.explanation());
+        let codes = if accent.choice == accent.value {
+            accent.value.to_string()
+        } else {
+            format!("{} → {}", accent.choice, accent.value)
+        };
         let conflicts = state
             .external
             .as_ref()
@@ -91,11 +90,15 @@ impl Controls {
             .role(Role::RadioGroup)
             .aria_label("Accent for this theme")
             .flex()
-            .gap_1();
-        let choice = SWATCHES
-            .iter()
-            .position(|(_, color)| Some(*color) == accents.adjustment);
-        for (index, (name, color)) in SWATCHES.into_iter().enumerate() {
+            .when(!super::narrow_window(window), gpui::Styled::gap_1);
+        let choice = swatches().position(|(_, color)| color == accents.adjustment);
+        let default = state
+            .chosen_design()
+            .map(|design| design.colors.accent)
+            .or_else(|| state.latest_revision().map(|r| r.choice().colors().accent))
+            .unwrap_or(p.accent);
+        for (index, (name, swatch)) in swatches().enumerate() {
+            let color = swatch.map_or(default, Accent::rgb);
             let selected = choice == Some(index);
             let focus = self.choices[index].clone().tab_stop(index == choice.unwrap_or(0));
             let focused = focus.is_focused(window);
@@ -103,36 +106,64 @@ impl Controls {
                 .id(("accent", index))
                 .role(Role::RadioButton)
                 .aria_label(format!("Accent: {name}"))
-                .aria_description(format!("{color} for this theme"))
+                .aria_description(format!("#{color:06x} for this theme"))
                 .aria_disabled(!editable)
                 .aria_toggled(toggled(selected))
                 .aria_position_in_set(index + 1)
-                .aria_size_of_set(SWATCHES.len())
+                .aria_size_of_set(OPTIONS)
                 .track_focus(&focus)
                 .flex_1()
                 .min_w_0()
                 .flex()
                 .items_center()
                 .justify_center()
+                .flex_col()
                 .gap_1()
-                .h(px(32.))
+                .whitespace_nowrap()
+                .h(px(54.))
                 .text_size(px(12.))
                 .border_2()
                 .rounded(px(7.))
-                .border_color(rgb(if focused || selected { p.focus } else { p.line }))
-                .when(focused, gpui::Styled::border_dashed)
+                .border_color(gpui::transparent_black())
+                .when(focused && window.last_input_was_keyboard(), |b| focus_ring(b, p))
                 .bg(rgb(if selected { p.surface_elevated } else { p.surface }))
                 .when(!studio, |b| {
-                    b.child(div().size(px(12.)).rounded_full().bg(rgb(color.rgb())))
+                    b.child(
+                        div()
+                            .size(px(27.))
+                            .rounded_full()
+                            .border_2()
+                            .border_color(gpui::transparent_black())
+                            .when(selected, |d| d.border_color(rgb(signal(p))))
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .child(
+                                div()
+                                    .size(px(19.))
+                                    .rounded_full()
+                                    .bg(rgb(color))
+                                    .when(swatch.is_none(), |d| {
+                                        d.flex()
+                                            .items_center()
+                                            .justify_center()
+                                            .child(div().size(px(9.)).rounded_full().bg(rgb(p.surface)))
+                                    }),
+                            ),
+                    )
                 })
-                .child(div().when(selected, gpui::Styled::underline).child(name))
+                .child(
+                    div()
+                        .when(selected, |d| d.font_weight(gpui::FontWeight::BOLD))
+                        .child(name),
+                )
                 .when(editable, |b| b.cursor_pointer().hover(choice_hover))
                 .on_click(cx.listener(move |this, _, w, cx| Self::activate(this, Edit::Choose(index), w, cx)))
                 .on_key_down(cx.listener(move |this, event: &KeyDownEvent, w, cx| {
                     if event.keystroke.modifiers.modified() {
                         return;
                     }
-                    let count = SWATCHES.len();
+                    let count = OPTIONS;
                     let target = match event.keystroke.key.as_str() {
                         "left" | "up" => (index + count - 1) % count,
                         "right" | "down" => (index + 1) % count,
@@ -146,37 +177,35 @@ impl Controls {
                 }));
             choices = choices.child(button);
         }
-        let button = |id: &'static str, focus, label: &'static str, enabled, edit| {
-            page_action_button(
-                PageAction {
-                    id: id.into(),
-                    focus,
-                    label: label.into(),
-                    p,
-                    primary: false,
-                    enabled: editable && enabled,
-                },
-                window,
-                cx,
-                move |this, w, cx| Self::activate(this, edit, w, cx),
-            )
-            .px_2()
-            .h(px(32.))
-            .text_size(px(12.))
-        };
+        let tools = Tools { palette: p, window, cx };
         let local = Accent::adjustment_label(accents.adjustment);
+        let locked = accents.locked.is_some();
         div()
             .flex()
             .flex_col()
-            .gap_1()
+            .gap_2()
             .child(
                 div()
                     .id("accent-source")
                     .role(Role::Status)
-                    .aria_label(label.clone())
-                    .text_size(px(12.))
+                    .aria_label(format!("Accent: {}", accent.explanation()))
+                    .flex()
+                    .flex_wrap()
+                    .items_center()
+                    .gap_2()
+                    .text_size(px(13.))
+                    .font_weight(gpui::FontWeight::SEMIBOLD)
                     .text_color(rgb(p.text))
-                    .child(label),
+                    .child(div().text_size(px(15.)).child("Accent"))
+                    .child(div().text_color(rgb(p.muted)).child(accent_caption(accent)))
+                    .child(div().flex_1())
+                    .child(
+                        div()
+                            .text_size(px(12.))
+                            .font_weight(gpui::FontWeight::NORMAL)
+                            .text_color(rgb(p.muted))
+                            .child(codes),
+                    ),
             )
             .children(conflicts.into_iter().enumerate().map(|(index, message)| {
                 div()
@@ -184,7 +213,7 @@ impl Controls {
                     .role(Role::Status)
                     .aria_label(message.clone())
                     .text_size(px(12.))
-                    .text_color(rgb(p.focus))
+                    .text_color(rgb(signal(p)))
                     .child(message)
             }))
             .child(choices)
@@ -193,36 +222,40 @@ impl Controls {
                     .flex()
                     .items_center()
                     .gap_2()
+                    .flex_wrap()
                     .child(
-                        button(
-                            "inherit-accent",
-                            &self.inherit,
-                            "Use inherited value",
-                            accents.adjustment.is_some(),
-                            Edit::Inherit,
-                        )
-                        .aria_description("Remove this theme's accent adjustment. Keep the cross-theme lock."),
+                        tools
+                            .link(
+                                "lock-accent",
+                                &self.lock,
+                                "Lock across themes",
+                                editable,
+                                |this, w, cx| Self::activate(this, Edit::ToggleLock, w, cx),
+                            )
+                            .role(Role::Switch)
+                            .aria_toggled(toggled(locked))
+                            .aria_description("Keep this accent when the theme changes.")
+                            .bg(gpui::transparent_black())
+                            .px_0()
+                            .gap_2()
+                            .child(div().text_size(px(12.)).text_color(rgb(p.muted)).child(if locked {
+                                "On"
+                            } else {
+                                "Off"
+                            }))
+                            .child(toggle_pill(locked, p)),
                     )
-                    .child(button(
-                        "lock-accent",
-                        &self.lock,
-                        if accents.locked.is_some() {
-                            "Unlock accent"
-                        } else {
-                            "Lock across themes"
-                        },
-                        true,
-                        Edit::ToggleLock,
-                    ))
-                    .child(
-                        div()
-                            .id("theme-accent-source")
-                            .role(Role::Status)
-                            .aria_label(local.clone())
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(local),
-                    ),
+                    .when(locked, |d| {
+                        d.child(
+                            div()
+                                .id("theme-accent-source")
+                                .role(Role::Status)
+                                .aria_label(local.clone())
+                                .text_size(px(12.))
+                                .text_color(rgb(p.muted))
+                                .child(local),
+                        )
+                    }),
             )
     }
 }

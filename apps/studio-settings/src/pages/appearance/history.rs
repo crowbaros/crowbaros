@@ -97,10 +97,10 @@ impl Browser {
                 match result {
                     Ok(compare) => {
                         history.wanted = compare.as_ref().map_or_default(|c| c.position.clone());
-                        history.comparison = compare;
+                        history.show(compare, cx);
                     }
                     Err(err) => {
-                        history.comparison = None;
+                        history.show(None, cx);
                         history.note = Some(err.message);
                     }
                 }
@@ -108,6 +108,24 @@ impl Browser {
             });
         }));
         cx.notify();
+    }
+
+    pub(super) fn close(mut self, cx: &mut gpui::App) {
+        self.show(None, cx);
+    }
+
+    fn show(&mut self, next: Option<Comparison>, cx: &mut gpui::App) {
+        let previous = std::mem::replace(&mut self.comparison, next);
+        if let Some(previous) = previous {
+            let kept = self.comparison.as_ref().and_then(|page| page.current.artwork.as_ref());
+            let same = previous.selected.entry.revision == previous.current.entry.revision;
+            let selected = previous.selected.artwork.filter(|_| !same);
+            for image in [previous.current.artwork, selected].into_iter().flatten() {
+                if kept.is_none_or(|current| current.id != image.id) {
+                    cx.defer(move |cx| cx.drop_image(image, None));
+                }
+            }
+        }
     }
 
     fn refresh(&mut self, paths: AppearancePaths, cx: &mut Context<Settings>) {
@@ -147,11 +165,52 @@ impl Browser {
             ]
             .into_iter()
             .any(|handle| handle.is_focused(window));
+        let lost_action = self.comparison.as_ref().is_some_and(|page| {
+            let at_head = page.current.entry.revision == page.selected.entry.revision;
+            controls.remove.is_focused(window) && page.action(Change::Remove).is_none()
+                || at_head
+                    && (controls.restore.is_focused(window)
+                        || page.step(&page.position, Step::Older).is_none()
+                            && (controls.older.is_focused(window) || controls.newer.is_focused(window)))
+        });
         let lost_accent = controls.next_accent.is_focused(window)
             && self.comparison.as_ref().is_none_or(|page| page.accent_count() < 2);
-        if lost_prompt || lost_undo || lost_page || lost_accent {
+        if lost_prompt || lost_undo || lost_page || lost_accent || lost_action {
             window.focus(&controls.compare, cx);
         }
+    }
+
+    pub(super) fn ready_comparison(&self) -> Option<&FocusHandle> {
+        let page = self.comparison.as_ref()?;
+        [&page.current, &page.selected]
+            .iter()
+            .all(|card| card.scene.in_catalog && card.scene.picture_available)
+            .then_some(&self.controls.compare)
+    }
+
+    pub(super) fn confirming(&self) -> bool {
+        self.prompt.is_some()
+    }
+
+    pub(super) fn shortcuts(&self, window: &Window) -> Vec<(&'static str, &'static str)> {
+        if self.prompt.is_some() {
+            return vec![("Tab", "Choose an action"), ("Enter", "Select"), ("Esc", "Cancel")];
+        }
+        let Some(page) = &self.comparison else {
+            return vec![("Esc", "Back")];
+        };
+        let mut hints = Vec::new();
+        if page.step(&page.position, Step::Older).is_some() || page.step(&page.position, Step::Newer).is_some() {
+            hints.push(("← →", "Browse"));
+        }
+        if self.loading.is_none()
+            && (self.controls.compare.is_focused(window) || self.controls.restore.is_focused(window))
+            && page.action(Change::Restore).is_some()
+        {
+            hints.push(("Enter", "Review restore"));
+        }
+        hints.push(("Esc", "Back"));
+        hints
     }
 
     pub(super) fn can_refresh(&self) -> bool {
@@ -258,7 +317,7 @@ impl Browser {
                     Some(request)
                 } else {
                     self.prompt = Some(request);
-                    let focus = if request.permanent {
+                    let focus = if request.permanent || change == Change::Restore {
                         &self.controls.cancel
                     } else {
                         &self.controls.confirm
@@ -276,5 +335,56 @@ impl Browser {
         window.focus(&self.controls.compare, cx);
         cx.notify();
         write
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui::{TestAppContext, VisualTestContext, px, size};
+
+    #[gpui::test]
+    fn comparing_another_entry_and_leaving_history_releases_the_sample_images(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = crate::tree_tests::tests::fake_backends(&dir);
+        for _ in 0..2 {
+            crowbar_actions::appearance::reset(&paths).unwrap();
+        }
+        cx.update(crate::bind_settings_keys);
+        let (settings, cx) = cx.add_window_view(|w, cx| Settings::new(paths, backends, w, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        cx.simulate_keystrokes("ctrl-h");
+        cx.run_until_parked();
+        let images = |cx: &VisualTestContext| {
+            cx.read(|cx| {
+                let state = &settings.read(cx).pages.appearance;
+                let page = state.history.as_ref().unwrap().comparison.as_ref().unwrap();
+                [
+                    page.current.artwork.clone().unwrap(),
+                    page.selected.artwork.clone().unwrap(),
+                ]
+            })
+        };
+        let [current, old] = images(cx);
+        cx.update(|window, _| {
+            assert!(window.has_image_atlas_entry(&current));
+            assert!(window.has_image_atlas_entry(&old));
+        });
+        cx.simulate_keystrokes("right");
+        cx.run_until_parked();
+        let [kept, next] = images(cx);
+        assert_eq!(kept.id, current.id);
+        cx.update(|window, _| {
+            assert!(!window.has_image_atlas_entry(&old));
+            assert!(window.has_image_atlas_entry(&next));
+            assert!(window.has_image_atlas_entry(&current));
+        });
+        cx.simulate_keystrokes("escape");
+        cx.run_until_parked();
+        cx.update(|window, _| {
+            assert!(!window.has_image_atlas_entry(&current));
+            assert!(!window.has_image_atlas_entry(&next));
+        });
     }
 }

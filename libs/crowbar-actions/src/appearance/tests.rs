@@ -3158,6 +3158,66 @@ fn recovery_restores_the_embedded_palette_and_retains_a_shadowing_design_and_its
 }
 
 #[test]
+fn history_scenes_show_the_installed_artwork_saved_with_the_design_and_hide_other_pixels() {
+    let fx = Fixture::new("history-installed");
+    let store = fx.paths.theme_store();
+    let pictures = store.system_dir().join("nullkeel-light/backgrounds");
+    fs::create_dir_all(&pictures).unwrap();
+    let source = pictures.join("hoarfrost.png");
+    fs::write(&source, ONE_ORANGE_PIXEL_PNG).unwrap();
+    apply_theme_result(&fx.paths, "nullkeel-light", Some("hoarfrost.png")).unwrap();
+    fs::write(&source, ONE_BLUE_PIXEL_PNG).unwrap();
+    let first = history_scene(&fx.paths, 1).unwrap();
+    let artwork = first.artwork.expect("stored installed artwork");
+    assert_eq!((artwork.width, artwork.height), (1, 1));
+    assert_eq!(artwork.rgba, [200, 100, 10, 255]);
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            studio: Some(true),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let studio = history_scene(&fx.paths, 2).unwrap();
+    assert!(studio.picture_available && studio.artwork.is_none());
+    set(
+        &fx.paths,
+        &AppearanceSetArgs {
+            studio: Some(false),
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    set_personal_wallpaper(&fx.paths, &revision(&fx), 1, 1, &[55; 4]).unwrap();
+    let personal = history_scene(&fx.paths, 4).unwrap();
+    assert!(personal.picture_available && personal.artwork.is_none());
+    reset(&fx.paths).unwrap();
+    let builtin = history_scene(&fx.paths, 5).unwrap().artwork.unwrap();
+    assert!(builtin.width <= 384 && builtin.height <= 216);
+}
+
+#[test]
+fn history_scenes_withhold_pictures_with_no_matching_background_revision() {
+    for origin in [WallpaperOrigin::Ambiguous, WallpaperOrigin::Bundled] {
+        let fx = Fixture::new("history-orphan");
+        let bytes = origin.encode(1, 1, [33; 16], &[21; 4]).unwrap();
+        fx.paths
+            .theme_store()
+            .lock_appearance()
+            .unwrap()
+            .commit(
+                &AppearancePreferences::default(),
+                None,
+                crowbar_theme::store::WallpaperEdit::Replace(&bytes),
+            )
+            .unwrap();
+        let scene = history_scene(&fx.paths, 1).unwrap();
+        assert!(scene.picture_available && scene.artwork.is_none());
+    }
+}
+
+#[test]
 fn history_scenes_use_retained_colors_without_returning_pixels_or_substituting_catalog_art() {
     let fx = Fixture::new("history-scenes");
     assert!(history_scene(&fx.paths, 1).is_err());
@@ -3167,6 +3227,7 @@ fn history_scenes_use_retained_colors_without_returning_pixels_or_substituting_c
     apply_theme(&fx.paths, "fixture", Some("second.png")).unwrap();
     let first = history_scene(&fx.paths, 1).unwrap();
     assert_eq!(first.name, "Fixture");
+    assert!(first.artwork.is_none());
     assert_eq!(first.colors, crowbar_theme::builtin::nord().colors);
     assert!(first.dark && first.in_catalog && first.picture_available);
     reset(&fx.paths).unwrap();
@@ -3174,6 +3235,7 @@ fn history_scenes_use_retained_colors_without_returning_pixels_or_substituting_c
     let before = fs::read(store.active_path()).unwrap();
     let missing_design = history_scene(&fx.paths, 1).unwrap();
     assert!(!missing_design.in_catalog);
+    assert!(missing_design.artwork.is_none());
     assert!(missing_design.picture_available);
     assert_eq!(missing_design.colors, first.colors);
     let picture = fs::read_dir(store.appearance_directory())
@@ -3188,8 +3250,10 @@ fn history_scenes_use_retained_colors_without_returning_pixels_or_substituting_c
         dark,
         in_catalog,
         picture_available,
+        artwork,
     } = history_scene(&fx.paths, 1).unwrap();
     assert_eq!(name, first.name);
+    assert!(artwork.is_none());
     assert_eq!(colors, first.colors);
     assert!(dark && !in_catalog && !picture_available);
     assert!(

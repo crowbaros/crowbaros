@@ -33,44 +33,56 @@ is retained as dated evidence.
 
 The desktop preview shows your wallpaper behind two sample windows, the
 bar and the dock. It uses the current draft's palette. The heading names
-the preview and the **Active theme** line names the saved choice. The
-page shows **Unsaved changes** as soon as you edit. A dashed outline
-marks keyboard focus. **Selected** stays with the chosen card when you
-move focus with Tab.
+the design. **Active** marks the saved desktop. After an edit, **Preview**
+and the name of the saved choice appear together. **Undo** and **Save
+changes** appear at the foot of the window. An outer ring marks
+keyboard focus. The check mark stays with the selected card as you Tab.
 
 **Super+Shift+A** opens Appearance. From the shell's
 [Quick Theme Switcher](../shell/README.md#quick-theme-switcher), choose
 **Customize** to bring a live preview here. Settings checks the saved
 revision, design and artwork before accepting the choice as an unsaved
-draft. The preview keeps its original deadline. Further edits stay local
-to Settings. Save publishes the draft and Undo returns to the latest
-saved choice. Closing the editor releases its preview.
+draft. **Desktop preview** means the desktop is trying the same choice.
+The preview keeps its original deadline. When the trial ends, Settings
+keeps the draft and labels it **Settings preview**. Editing the draft
+also ends the live preview. When the preview palette differs, the
+Appearance pane shows the local colors inside the saved window colors.
+Studio Mode keeps the whole window neutral during its preview.
+Save publishes the draft and Undo returns
+to the latest saved choice. Closing the editor releases its preview.
 
 Nullkeel Dark, Nullkeel Light and Warm Paper come first. The gallery
 also shows the rest of the [offline collection](../../docs/appearance/collection.md#offline-installation)
-and designs you make in Theme Studio. Search by name, catalog ID, variant,
+and designs you make in Theme Studio. A star marks favorites from Quick
+Themes. Settings reads them when the window opens and when you return
+to it. Search by name, catalog ID, variant,
 tone or source. For example, try `personal dark` or `mocha`. Enter tries
 the first match. **Clear search** reveals your choice again, even after
 a search with no results. Filtering leaves your draft alone.
 
-Browse six themes or three wallpapers at a time with **Previous** and
-**Next**. Turning the page leaves the draft alone. Choose a theme to try
-its colors in Settings. Choose a wallpaper to remember it for that
+Scroll by row, drag the theme scrollbar, or click above or below its
+thumb. The gallery fits one to three rows to the window and keeps the
+search field in place. **Accent & details** leaves a complete row in
+view and shows more rows when the window is tall enough.
+Use the arrows beside the wallpapers to see more pictures. Page Up
+and Page Down work on both sets of tiles. In a short window the wheel
+scrolls the page first. These gestures leave the draft alone. Choose a theme to try its colors
+in Settings. Choose a wallpaper to remember it for that
 design when you save. Studio Mode covers the colors and pictures with
 a neutral preview. The names and selection marks stay visible. Turn it
 off to see the underlying choice again.
 
 The Wallpapers section shows the saved source and pin, just as in Files
-and Viewer. **Pin a picture…** opens the file chooser. Choosing a
-picture immediately saves a private copy of its pixels. **Follow theme
-wallpaper** releases the pin and restores the theme's last background.
-Save or undo any draft before either action. While pinned, you can
+and Viewer. **Choose image…** opens the file chooser. Choosing a
+picture immediately saves a private copy of its pixels. **Replace…**
+chooses another picture. **Unpin** restores the theme's last background.
+Save or undo any draft before changing a pin. While pinned, you can
 browse wallpaper cards without changing the photo. Missing pictures,
 unreadable files and a newer selection leave the saved choice alone.
 
-**Inspect** shows the variant, source and ID, the wallpaper choice and
-whether you edited either global switch. From a switch or a wallpaper,
-**Ctrl+I** moves focus to **Hide details** so the next keypress reaches
+**Accent & details** shows the variant, source and ID, the wallpaper choice
+and the personal accent. From a switch or a wallpaper,
+**Ctrl+I** moves focus to **Accent & details** so the next keypress reaches
 a visible control. **Reset theme** clears the selected design's local
 accent and tries its first wallpaper. It keeps a locked accent, a pinned
 picture, Studio Mode and reduced motion, including changes you have
@@ -91,7 +103,7 @@ Undo and the theme kept across a reboot.
 Opening Settings and choosing **Reload saved** read the saved appearance
 and catalog in the background. You can leave the page or close the window
 as the controls load. A single worker decodes the desktop picture and
-up to three visible thumbnails at up to 384 × 216 pixels each. Saved
+up to fifteen theme and three wallpaper thumbnails at up to 384 × 216 pixels each. Saved
 artwork comes from its committed pixels, even if the catalog file changes.
 A missing preview leaves the name available. If a
 catalog file changes after its thumbnail loads, choose the picture again
@@ -102,20 +114,20 @@ draft after a successful read.
 
 ### Personal accents
 
-Choose **Inspect** or press **Ctrl+I**. The **Accent** line names the
+Choose **Accent & details** or press **Ctrl+I**. The **Accent** line names the
 color on screen and what sets it. **This theme** shows the local choice
-even under a lock. Try Blue, Orange, Green, Violet or Rose. Tab enters
-the group at the selected swatch or at Blue if none matches. Use the
+even under a lock. Choose Default, Blue, Orange, Green, Violet or Rose. Tab enters
+the group at the selected swatch or at Default if none matches. Use the
 arrow keys to change the color, Home or End to reach the first or last swatch,
-or Enter or Space to select the focused swatch. A line under the name
-marks the selection. The [command line](../../libs/crowbar-actions/README.md#personal-accents)
+or Enter or Space to select the focused swatch. The selected name is
+bold. The [command line](../../libs/crowbar-actions/README.md#personal-accents)
 accepts any six-digit hex color.
 
 **Lock across themes** keeps the color you chose. If a theme needs a
 different fill for contrast, the inspector shows the adjusted color
 and the one you chose. Studio Mode hides the color dots and shows the
 neutral accent. You can still edit an individual theme under the lock.
-**Unlock accent** reveals that theme's choice. **Use inherited value**
+Turn the lock off to reveal that theme's choice. **Default**
 removes its local adjustment and leaves any lock alone.
 
 Save changes to recall your choices next time. A personal copy has
@@ -133,14 +145,22 @@ against the latest saved appearance and save.
 
 Choose **History** or press **Ctrl+H** on Appearance after saving or
 undoing your draft. The left card shows the current revision. The right
-card starts on the preceding one when available. Each shows local time,
+card starts on the preceding one when available. The current choice
+appears just once at the head of the list. Each card shows local time,
 the theme, the source of the change, its pin and any Agent attribution.
 Each card explains its accent and shows any local choice beneath a lock.
+Shared Studio Mode and reduced motion choices appear together below
+the samples. The comparison updates when the saved appearance changes.
+Press **F5** in the comparison to check again. **Refresh** appears when a
+source is unavailable, history cannot load or live updates are unavailable.
 If a save also changed other themes, the card names the affected theme,
 its origin and both colors. Choose **Next accent** to see each edit.
 Restore brings back the selected design's adjustment and the saved lock.
-Other designs keep their adjustments. The samples never show your windows,
-documents or personal pictures.
+Other designs keep their adjustments. The samples show the saved artwork
+from installed designs. Personal themes, pinned pictures and Studio Mode
+use a color sample. Your windows, documents and personal pictures stay
+private. For a single page of history, the position counts the remaining
+entries from oldest to newest. Revision numbers stay the same after removal.
 
 | Key | In history |
 | --- | --- |
@@ -155,7 +175,10 @@ documents or personal pictures.
 | Escape | Cancel a question or return to Appearance |
 
 **Older** and **Newer** keep focus while you browse, even at the end of
-the list. Press Tab to move to another control.
+the list. Press Tab to move to another control. **Review restore…** shows the
+design and picture you are about to bring back. Focus starts on
+**Cancel**. Press Tab and then Enter to **Confirm restore**. The current
+appearance stays in history.
 
 This account keeps a rolling history of 30 changes. A pin keeps an
 older entry until you unpin it. Removing an entry is permanent.
@@ -213,6 +236,7 @@ Older shared-home images can display storage usage but cannot stage a restore.
 | Left / Right | Try the previous or next design or wallpaper, wrapping at either end |
 | Home / End | Try the first or last choice in the focused group |
 | Down / Up | Move from a theme to its wallpapers or back to the theme |
+| Page Down / Page Up | Browse more themes or wallpapers without changing the selection |
 | Ctrl+S | Save or apply draft changes on the active page (Appearance or Displays) |
 | Ctrl+Z | Undo draft changes on the active page (Appearance or Displays) |
 | Ctrl+Q | Close with unsaved-change protection |

@@ -37,6 +37,7 @@ pub(in crate::pages::appearance) enum Step {
 pub(super) struct Card {
     pub entry: HistoryEntry,
     pub scene: HistoryScene,
+    pub artwork: Option<std::sync::Arc<gpui::RenderImage>>,
 }
 
 impl Card {
@@ -49,8 +50,12 @@ impl Card {
     }
 
     fn read(paths: &AppearancePaths, entry: HistoryEntry) -> Result<Self, ActionError> {
-        let scene = appearance::history_scene(paths, entry.revision)?;
-        Ok(Self { entry, scene })
+        let mut scene = appearance::history_scene(paths, entry.revision)?;
+        let artwork = scene
+            .artwork
+            .take()
+            .and_then(|image| crowbar_ui::render_image_from_rgba(image.width, image.height, image.rgba));
+        Ok(Self { entry, scene, artwork })
     }
 }
 
@@ -109,6 +114,11 @@ impl Comparison {
             count,
             next: page.next_before,
         }))
+    }
+
+    pub(super) fn position_label(&self) -> Option<String> {
+        (self.position.before.is_empty() && self.next.is_none() && self.count > 1)
+            .then(|| format!("{} of {}", self.count - self.position.index, self.count))
     }
 
     pub(super) fn step(&self, from: &Position, step: Step) -> Option<Position> {
@@ -237,9 +247,14 @@ fn outcome(result: HistoryResult) -> String {
         HistoryStatus::NeedsDecision => "Review the latest appearance before undoing.".into(),
         HistoryStatus::Applied => {
             let mut message = format!("Saved revision {}.", result.appearance.revision);
+            let reopen = result.applications.and_then(appearance::AppReport::restart_notice);
             for warning in result.warnings {
-                message.push(' ');
-                message.push_str(&warning);
+                if reopen.as_ref() == Some(&warning) {
+                    message.push_str(" Reopen affected apps to see the new colors.");
+                } else {
+                    message.push(' ');
+                    message.push_str(&warning);
+                }
             }
             message
         }

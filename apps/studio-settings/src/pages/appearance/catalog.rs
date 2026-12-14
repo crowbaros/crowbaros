@@ -33,11 +33,14 @@ pub(super) fn ordered(mut catalog: Vec<Design>) -> Vec<Design> {
     ordered
 }
 
-pub(super) fn picture_label(name: &str) -> &str {
+pub(super) fn picture_label(bundled: bool, name: &str) -> String {
+    if !bundled {
+        return name.to_owned();
+    }
     Wallpaper::ALL
         .into_iter()
         .find(|w| w.background_filename() == name)
-        .map_or(name, |w| w.label())
+        .map_or_else(|| crowbar_ui::artwork_title(name), |w| w.label().to_owned())
 }
 
 pub(super) fn origin(design: &Design) -> &'static str {
@@ -51,8 +54,8 @@ pub(super) fn origin(design: &Design) -> &'static str {
 }
 
 impl AppearanceState {
-    pub(crate) fn accept_preview(&mut self, invitation: &str) {
-        let Some(revision) = self.latest_revision() else { return };
+    pub(crate) fn accept_preview(&mut self, invitation: &str) -> Option<async_channel::Receiver<()>> {
+        let revision = self.latest_revision()?;
         let received = appearance::accept_trial(&self.paths, invitation, revision.choice().revision());
         let draft = match received {
             Ok(draft)
@@ -62,7 +65,7 @@ impl AppearanceState {
             }
             _ => {
                 self.error = Some("Could not open that preview. Choose the theme again.".into());
-                return;
+                return None;
             }
         };
         let info = draft.owner.info();
@@ -73,7 +76,15 @@ impl AppearanceState {
         };
         self.stage_design(draft.design, background, draft.digest);
         self.mark_changed();
-        self.trial = Some(draft.owner);
+        let (tx, rx) = async_channel::bounded(1);
+        self.trial = draft
+            .owner
+            .watch_end(move || {
+                let _ = tx.try_send(());
+            })
+            .ok();
+        self.trial.as_ref()?;
+        Some(rx)
     }
 
     pub(super) fn design_name(&self, design: &Design) -> String {
@@ -214,9 +225,9 @@ impl AppearanceState {
         }
         if self.photo_lock() {
             self.status = if self.has_unsaved_edits() {
-                "Save or undo your draft, then choose Follow theme wallpaper."
+                "Save or undo your draft, then unpin the picture."
             } else {
-                "Choose Follow theme wallpaper to release the pinned picture first."
+                "Unpin your picture to choose a theme wallpaper."
             }
             .into();
             return false;
