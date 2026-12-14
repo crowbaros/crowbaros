@@ -360,3 +360,56 @@ fn wheel_input_rounds_to_the_nearest_row_and_stops_at_the_edges(cx: &mut TestApp
     assert_eq!(scroll(-13., false), 2);
     assert_eq!(scroll(1000., false), 0);
 }
+
+#[gpui::test]
+fn releasing_a_press_after_a_new_copy_arrives_does_not_copy_it(cx: &mut TestAppContext) {
+    use gpui::MouseButton;
+    let (mut panel, peer) = history(
+        cx,
+        vec![
+            (READ, HISTORY),
+            (
+                READ,
+                &[r#"{"reply":"clipboard_history","items":["new","first","second\nline","third"]}"#],
+            ),
+        ],
+    );
+    let scale = panel.win.update(|w, _| w.scale_factor());
+    let row = crowbar_ui::assert_window_tree(&mut panel.win)
+        .find(Role::ListBoxOption, "Clipboard item 1, 5 characters")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    panel.win.simulate_mouse_move(row, None, Default::default());
+    panel
+        .win
+        .simulate_mouse_down(row, MouseButton::Left, Default::default());
+    refresh(&mut panel, cx);
+    peer.join().unwrap();
+    panel.win.simulate_mouse_up(row, MouseButton::Left, Default::default());
+    assert!(copied(cx).is_none());
+    panel.win.simulate_keystrokes("enter");
+    assert_eq!(copied(cx).as_deref(), Some("first"));
+}
+
+#[gpui::test]
+fn releasing_retry_after_a_read_does_not_clear_the_result(cx: &mut TestAppContext) {
+    use gpui::MouseButton;
+    let (mut panel, peer) = history(cx, vec![(READ, FAILED), (READ, HISTORY)]);
+    let scale = panel.win.update(|w, _| w.scale_factor());
+    let retry = crowbar_ui::assert_window_tree(&mut panel.win)
+        .find(Role::Button, "Retry")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    panel.win.simulate_mouse_move(retry, None, Default::default());
+    panel
+        .win
+        .simulate_mouse_down(retry, MouseButton::Left, Default::default());
+    refresh(&mut panel, cx);
+    peer.join().unwrap();
+    panel
+        .win
+        .simulate_mouse_up(retry, MouseButton::Left, Default::default());
+    assert!(panel.handle.read_with(cx, |v, _| v.history.can_copy()).unwrap());
+}
