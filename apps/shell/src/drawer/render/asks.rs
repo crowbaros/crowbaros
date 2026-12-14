@@ -167,6 +167,35 @@ fn render_share_prompt_body(controller: &AgentRenderSnapshot, req: &agent::Share
     }
 }
 
+fn question_indicator(is_selected: bool, multi: bool, p: Palette) -> Div {
+    if multi {
+        div()
+            .flex_none()
+            .size(px(14.))
+            .rounded(px(3.))
+            .border_1()
+            .border_color(rgb(if is_selected { p.accent } else { p.muted }))
+            .when(is_selected, |b| b.bg(rgb(p.accent)))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(is_selected, |b| b.child(icon("check", p.on_accent, 10.)))
+    } else {
+        div()
+            .flex_none()
+            .size(px(14.))
+            .rounded(px(7.))
+            .border_1()
+            .border_color(rgb(if is_selected { p.accent } else { p.muted }))
+            .flex()
+            .items_center()
+            .justify_center()
+            .when(is_selected, |b| {
+                b.child(div().size(px(6.)).rounded(px(3.)).bg(rgb(p.accent)))
+            })
+    }
+}
+
 impl AgentSurface {
     pub(super) fn request_card(
         &self,
@@ -514,7 +543,7 @@ impl AgentSurface {
                     .child(badge),
             );
         }
-        right = right.child(div().flex_none().child(icon(
+        left = left.child(div().flex_none().child(icon(
             if collapsed { "chevron-right" } else { "chevron-down" },
             p.muted,
             13.,
@@ -541,7 +570,7 @@ impl AgentSurface {
                             .hover(move |s| s.bg(rgb(style::mix(style::block_fill(p), p.text, 0.08))))
                     })
                     .when(!interactive, |d| d.opacity(0.45))
-                    .child("Dismiss")
+                    .child("Dismiss question")
                     .on_click(cx.listener(move |this, _, w, cx| {
                         cx.stop_propagation();
                         if !this.reachable || !interactive {
@@ -922,6 +951,60 @@ impl AgentSurface {
         }
     }
 
+    pub(super) fn answer_field(
+        &self,
+        q: &agent::PendingQuestionSnapshot,
+        focused: bool,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let entered = !q.custom_answer.trim().is_empty();
+        let tone = if entered { style::accent_ink(p) } else { p.muted };
+        div()
+            .w_full()
+            .p(px(12.))
+            .pt(px(10.))
+            .flex()
+            .flex_col()
+            .gap(px(8.))
+            .when(!q.active_question.options.is_empty(), |col| {
+                col.child(
+                    div()
+                        .id("custom-answer")
+                        .pl(px(8.))
+                        .flex()
+                        .items_center()
+                        .gap(px(8.))
+                        .text_size(px(style::UI))
+                        .font_weight(FontWeight::MEDIUM)
+                        .text_color(rgb(tone))
+                        .child(question_indicator(entered, false, p))
+                        .child(if entered {
+                            "Custom answer"
+                        } else {
+                            "Or write your own answer"
+                        })
+                        .cursor_text()
+                        .on_click(cx.listener(|this, _, w, cx| {
+                            this.question_advance_task = None;
+                            w.focus(&this.input.focus_handle(cx), cx);
+                        })),
+                )
+            })
+            .child(
+                div()
+                    .w_full()
+                    .rounded(px(style::RADIUS_M))
+                    .bg(rgb(p.canvas))
+                    .border_1()
+                    .border_color(rgb(if focused { p.focus } else { style::hairline(p) }))
+                    .px(px(10.))
+                    .py(px(6.))
+                    .min_h(px(36.))
+                    .child(self.input.clone()),
+            )
+    }
+
     pub(super) fn pending_question_panel(
         &self,
         pq: &agent::PendingQuestionSnapshot,
@@ -1026,32 +1109,7 @@ impl AgentSurface {
                 let opt_label = opt.label.clone();
                 let multi = q.multi_select;
 
-                let indicator = if multi {
-                    div()
-                        .flex_none()
-                        .size(px(14.))
-                        .rounded(px(3.))
-                        .border_1()
-                        .border_color(rgb(if is_selected { p.accent } else { p.muted }))
-                        .when(is_selected, |b| b.bg(rgb(p.accent)))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(is_selected, |b| b.child(icon("check", p.on_accent, 10.)))
-                } else {
-                    div()
-                        .flex_none()
-                        .size(px(14.))
-                        .rounded(px(7.))
-                        .border_1()
-                        .border_color(rgb(if is_selected { p.accent } else { p.muted }))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .when(is_selected, |b| {
-                            b.child(div().size(px(6.)).rounded(px(3.)).bg(rgb(p.accent)))
-                        })
-                };
+                let indicator = question_indicator(is_selected, multi, p);
 
                 let mut text_col = div().flex_1().min_w_0().flex().flex_col().gap(px(2.)).child(
                     div()
@@ -1114,7 +1172,7 @@ impl AgentSurface {
                                 .font_family("IBM Plex Mono")
                                 .text_size(px(style::META))
                                 .text_color(rgb(p.muted))
-                                .child(format!("{}", opt_idx + 1)),
+                                .child(format!("Alt+{}", opt_idx + 1)),
                         ),
                     );
                 }

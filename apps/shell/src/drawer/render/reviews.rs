@@ -183,7 +183,13 @@ pub(super) enum ReviewLink<'a> {
 }
 
 impl AgentSurface {
-    pub(super) fn review_identity(&self, state: &agent::AgentState, column: f32, p: Palette) -> Div {
+    pub(super) fn review_identity(
+        &self,
+        state: &agent::AgentState,
+        column: f32,
+        p: Palette,
+        cx: &mut Context<Self>,
+    ) -> Div {
         let instance = state
             .active_instance()
             .and_then(|id| state.instances().iter().find(|i| i.config.id == id));
@@ -246,6 +252,7 @@ impl AgentSurface {
                         .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Access to this folder", p)).into()),
                 )
             })
+            .when(state.can_stop(), |line| line.child(self.stop_control(true, p, cx)))
     }
 
     pub(super) fn waiting_reviews(

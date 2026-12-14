@@ -202,7 +202,7 @@ impl Asks {
             return if q.active_question.options.is_empty() {
                 "Type your answer".to_string()
             } else {
-                "Type your own answer, or leave this blank to use the selected option".to_string()
+                "Type your own answer".to_string()
             };
         }
         if let Some(unusable) = state.instance_unusable() {

@@ -5147,9 +5147,7 @@ fn pending_question_docks_over_composer_stashes_draft_steps_and_submits() {
         },
     });
     assert!(effects.contains(&AgentEffect::SetComposerText(String::new())));
-    assert!(effects.contains(&AgentEffect::SetComposerPlaceholder(
-        "Type your own answer, or leave this blank to use the selected option".into()
-    )));
+    assert!(effects.contains(&AgentEffect::SetComposerPlaceholder("Type your own answer".into())));
     assert_eq!(ctrl.current_draft(), "");
     assert_eq!(ctrl.draft_for("t-qa"), Some("finish refactor later"));
     let snap = ctrl.render_snapshot();

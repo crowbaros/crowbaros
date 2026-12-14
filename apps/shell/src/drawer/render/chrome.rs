@@ -1389,6 +1389,43 @@ impl AgentSurface {
         )
     }
 
+    pub(super) fn stop_control(&self, review: bool, p: Palette, cx: &mut Context<Self>) -> Stateful<Div> {
+        div()
+            .id("stop-agent-turn")
+            .relative()
+            .flex_none()
+            .role(Role::Button)
+            .aria_label(if review { "Stop this review" } else { "Stop" })
+            .h(px(style::CONTROL))
+            .when(!review, |b| b.w(px(style::CONTROL)))
+            .when(review, |b| {
+                b.px(px(9.))
+                    .gap(px(6.))
+                    .text_size(px(style::SMALL))
+                    .font_weight(FontWeight::MEDIUM)
+            })
+            .rounded_full()
+            .bg(rgb(p.elevated()))
+            .border_1()
+            .border_color(rgb(p.line))
+            .flex()
+            .items_center()
+            .justify_center()
+            .cursor_pointer()
+            .hover(move |s| s.border_color(rgb(p.text)))
+            .child(div().size(px(9.)).rounded(px(2.)).bg(rgb(p.danger())))
+            .when(review, |b| b.child("Stop review"))
+            .tooltip(move |_, cx| {
+                cx.new(|_| style::Tip::new(if review { "Stop this review" } else { "Stop" }, p))
+                    .into()
+            })
+            .child(tracked(&self.frame, "stop".into(), false))
+            .on_click(cx.listener(|this, _, w, cx| {
+                this.dispatch_intent(AgentIntent::StopTurn, w, cx);
+                w.focus(&this.input.focus_handle(cx), cx);
+            }))
+    }
+
     /// The message box, with the list above it and what the thread runs on
     /// under what is typed.
     pub(super) fn composer_area(
@@ -1402,7 +1439,6 @@ impl AgentSurface {
     ) -> Div {
         let state = &controller.state;
         let review = state.task_parent().is_some();
-        let show_stop = state.can_stop();
         // Enter takes a row of an open list, so the send control is quiet then.
         let can_send = state.can_send()
             && (!controller.draft.trim().is_empty()
@@ -1410,49 +1446,7 @@ impl AgentSurface {
                 || !controller.staged_images.is_empty()
                 || !controller.staged_documents.is_empty())
             && controller.menu.is_none();
-        let mut stop_control = show_stop.then(|| {
-            div()
-                .id("stop-agent-turn")
-                .relative()
-                .flex_none()
-                .role(Role::Button)
-                .aria_label(if review { "Stop this review" } else { "Stop" })
-                .h(px(style::CONTROL))
-                .when(!review, |b| b.w(px(style::CONTROL)))
-                .when(review, |b| {
-                    b.px(px(9.))
-                        .gap(px(6.))
-                        .text_size(px(style::SMALL))
-                        .font_weight(FontWeight::MEDIUM)
-                })
-                .rounded_full()
-                .bg(rgb(p.elevated()))
-                .border_1()
-                .border_color(rgb(p.line))
-                .flex()
-                .items_center()
-                .justify_center()
-                .cursor_pointer()
-                .hover(move |s| s.border_color(rgb(p.text)))
-                .child(
-                    div()
-                        .size(px(9.))
-                        .rounded(px(2.))
-                        .bg(rgb(if review { p.danger() } else { p.text })),
-                )
-                .when(review, |b| b.child("Stop"))
-                .tooltip(move |_, cx| cx.new(|_| style::Tip::new("Stop", p)).into())
-                .child(tracked(&self.frame, "stop".into(), false))
-                .on_click(cx.listener(|this, _, w, cx| {
-                    this.dispatch_intent(AgentIntent::StopTurn, w, cx);
-                    w.focus(&this.input.focus_handle(cx), cx);
-                }))
-        });
-        let question_stop = if review && controller.pending_question.is_some() {
-            stop_control.take()
-        } else {
-            None
-        };
+        let stop_control = (state.can_stop() && !review).then(|| self.stop_control(false, p, cx));
         let send = if let Some(ref pq) = controller.pending_question {
             let compact = column < 520.;
             let primary_label = if pq.sending {
@@ -1619,8 +1613,25 @@ impl AgentSurface {
         let settings = (!review).then(|| self.settings(state, compact, p, cx));
         let buttons = self.composer_action_buttons(controller, p, cx);
         let mut toolbar = div().w_full().pl(px(12.)).pr(px(8.)).pb(px(8.)).flex();
-        toolbar = if let Some(stop) = question_stop {
-            toolbar.items_center().justify_between().child(stop).child(send)
+        toolbar = if review && let Some(q) = &controller.pending_question {
+            toolbar
+                .items_center()
+                .justify_between()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(style::SMALL))
+                        .text_color(rgb(p.muted))
+                        .when(
+                            !q.active_question.multi_select
+                                && !q.active_question.options.is_empty()
+                                && q.question_count == 1
+                                && !q.collapsed,
+                            |note| note.child("Pick an option to submit"),
+                        ),
+                )
+                .child(send)
         } else if review {
             toolbar
                 .items_center()
@@ -1746,37 +1757,17 @@ impl AgentSurface {
                                 .when_some(self.staged_attachments_strip(controller, p, cx), |box_div, strip| {
                                     box_div.child(strip)
                                 })
-                                .when_some(question, |d, q| {
-                                    let entered = !q.custom_answer.trim().is_empty();
-                                    d.child(
-                                        div()
-                                            .px(px(12.))
-                                            .pt(px(9.))
-                                            .flex()
-                                            .items_center()
-                                            .gap(px(6.))
-                                            .text_size(px(style::SMALL))
-                                            .font_weight(FontWeight::SEMIBOLD)
-                                            .text_color(rgb(if entered { style::accent_ink(p) } else { p.muted }))
-                                            .when(entered, |label| {
-                                                label.child(icon("check", style::accent_ink(p), 14.))
-                                            })
-                                            .child(if entered || q.active_question.options.is_empty() {
-                                                "Your answer"
-                                            } else {
-                                                "Or write your own answer"
-                                            }),
-                                    )
-                                })
-                                .child(
+                                .child(if let Some(q) = question {
+                                    self.answer_field(q, focused && self.reachable, p, cx)
+                                } else {
                                     div()
                                         .w_full()
                                         .px(px(12.))
-                                        .pt(px(if question.is_some() { 4. } else { 10. }))
+                                        .pt(px(10.))
                                         .pb(px(6.))
                                         .min_h(px(40.))
-                                        .child(self.input.clone()),
-                                )
+                                        .child(self.input.clone())
+                                })
                                 .child(toolbar),
                         ),
                 ),

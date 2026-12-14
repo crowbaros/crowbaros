@@ -617,7 +617,7 @@ impl Render for AgentSurface {
                 cx,
             ))
             .when(in_thread && state.task_parent().is_some(), |main| {
-                main.child(self.review_identity(state, column, p))
+                main.child(self.review_identity(state, column, p, cx))
             })
             .when(in_thread, |main| {
                 main.children(self.waiting_reviews(state, state.thread(), p, cx))
