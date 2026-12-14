@@ -171,3 +171,134 @@ fn crowded_bars_keep_stop_access_the_active_workspace_and_timer(cx: &mut TestApp
         no_overlaps(&mut win, &report, width);
     }
 }
+
+fn open_menu(
+    model: &Entity<Model>,
+    bar: &mut VisualTestContext,
+    cx: &mut TestAppContext,
+    width: f32,
+) -> VisualTestContext {
+    let scale = bar.update(|w, _| w.scale_factor());
+    let report = resized(bar, width);
+    let menu = report
+        .controls
+        .iter()
+        .find(|c| c.name.starts_with("Workspaces, "))
+        .unwrap();
+    let point = menu.center_logical(scale).unwrap();
+    bar.simulate_mouse_move(point, None, Default::default());
+    bar.simulate_click(point, Default::default());
+    let handle = model.read_with(cx, |m, _| m.popover::<super::menu::Menu>().unwrap());
+    let win = VisualTestContext::from_window(*handle, cx);
+    win.simulate_resize(size(px(width), px(196.)));
+    win.run_until_parked();
+    win
+}
+
+fn focused(win: &mut VisualTestContext, expected: &str) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    let item = report
+        .find(Role::MenuItem, expected)
+        .unwrap_or_else(|| panic!("{expected} {report:?}"));
+    assert_eq!(tree.focus, item.id, "{expected}");
+    assert!(!item.hidden, "{item:?}");
+    let scale = win.update(|w, _| w.scale_factor());
+    assert!(item.bounds.unwrap().height() / f64::from(scale) >= 28., "{item:?}");
+}
+
+#[gpui::test]
+fn the_workspace_menu_keeps_the_selected_number_and_names_hidden_tools(cx: &mut TestAppContext) {
+    let (model, mut bar) = bar(cx);
+    model.update(cx, |m, cx| m.timer.toggle(cx.background_executor().now()));
+    let mut menu = open_menu(&model, &mut bar, cx, 213.);
+    let report = assert_window_tree(&mut menu);
+    assert_eq!(
+        report
+            .find(Role::MenuItem, "Workspace 9, all minimized")
+            .unwrap()
+            .selected,
+        Some(true)
+    );
+    for (key, label) in [
+        ("tab", "Workspace 1, occupied"),
+        ("down", "Workspace 2"),
+        ("end", "Lock"),
+        ("shift-tab", "Quick Themes"),
+        ("home", "Workspace 1, occupied"),
+    ] {
+        menu.simulate_keystrokes(key);
+        focused(&mut menu, label);
+    }
+    menu.simulate_keystrokes("ctrl-enter shift-space");
+    assert!(model.read_with(cx, |m, _| m.popover::<super::menu::Menu>().is_some()));
+    menu.simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn a_disappearing_workspace_cannot_hand_its_input_to_a_different_row(cx: &mut TestAppContext) {
+    let (model, mut bar) = bar(cx);
+    model.update(cx, |m, _| {
+        m.snapshot.clients.push(Client {
+            workspace: Workspace { id: 6 },
+            ..Default::default()
+        })
+    });
+    let mut menu = open_menu(&model, &mut bar, cx, 213.);
+    menu.simulate_keystrokes("home down down down down");
+    focused(&mut menu, "Workspace 6, occupied");
+    let scale = menu.update(|w, _| w.scale_factor());
+    let point = assert_window_tree(&mut menu)
+        .find(Role::MenuItem, "Workspace 6, occupied")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    menu.simulate_mouse_move(point, None, Default::default());
+    menu.simulate_mouse_down(point, gpui::MouseButton::Left, Default::default());
+    model.update(cx, |m, cx| {
+        m.snapshot.clients.retain(|c| c.workspace.id != 6);
+        cx.refresh_windows();
+    });
+    menu.run_until_parked();
+    menu.simulate_mouse_up(point, gpui::MouseButton::Left, Default::default());
+    menu.simulate_keystrokes("enter");
+    assert!(model.read_with(cx, |m, _| m.popover::<super::menu::Menu>().is_some()));
+    menu.simulate_keystrokes("tab");
+    focused(&mut menu, "Workspace 1, occupied");
+    menu.simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn the_duration_menu_tracks_the_shield_when_the_date_collapses(cx: &mut TestAppContext) {
+    let (model, mut bar) = bar(cx);
+    let center = |win: &mut VisualTestContext, width: f32| {
+        let scale = win.update(|w, _| w.scale_factor());
+        resized(win, width)
+            .find(Role::Button, "YOLO mode")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap()
+    };
+    let at = center(&mut bar, 1280.);
+    bar.simulate_mouse_move(at, None, Default::default());
+    bar.simulate_click(at, Default::default());
+    let handle = model.read_with(cx, |m, _| m.popover::<crate::yolo::YoloPopover>().unwrap());
+    let mut menu = VisualTestContext::from_window(*handle, cx);
+    let scale = menu.update(|w, _| w.scale_factor());
+    for width in [1280., 480., 320., 640., 1280.] {
+        let at = center(&mut bar, width);
+        menu.simulate_resize(size(px(width), px(400.)));
+        menu.run_until_parked();
+        let menu_at = assert_window_tree(&mut menu)
+            .find(Role::Menu, "YOLO mode duration")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        assert!(
+            (at.x - menu_at.x).abs() <= px(1.),
+            "{width}: shield {at:?} vs {menu_at:?}"
+        );
+    }
+}
