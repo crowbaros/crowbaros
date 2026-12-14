@@ -56,7 +56,7 @@ fn headline(evidence: &ReviewEvidence) -> (String, bool) {
     }
     (
         source.revision.as_deref().map_or_else(
-            || "Revision unknown · Comparing folder metadata".into(),
+            || "Revision unknown · No file change detected".into(),
             |id| format!("Revision {} · No change detected", short(id)),
         ),
         false,
@@ -82,13 +82,45 @@ fn finding_lead(turn: &agent::Turn) -> Option<String> {
     (!lead.is_empty()).then(|| quotes::preview_snippet(lead, 96))
 }
 
+fn shared_edit<'a>(assigned: &'a agent::Turn, parent: &agent::Turn) -> Option<&'a str> {
+    use agent::types::ActState;
+    let edits = parent
+        .acts
+        .iter()
+        .filter(|a| a.kind == "edit" && a.state == ActState::Done)
+        .map(|a| a.title.as_str())
+        .collect::<std::collections::HashSet<_>>();
+    assigned
+        .acts
+        .iter()
+        .filter(|a| a.kind == "read" && a.state == ActState::Done)
+        .map(|a| a.title.as_str())
+        .find(|path| {
+            path.len() <= 120
+                && edits.contains(path)
+                && path.rsplit('/').next().is_some_and(|name| name.contains('.'))
+                && path.split('/').all(|part| {
+                    !part.is_empty()
+                        && !part.starts_with('.')
+                        && part.bytes().all(|c| c.is_ascii_alphanumeric() || b"._-".contains(&c))
+                })
+        })
+}
+
 fn work_summary(turn: &agent::Turn) -> String {
     let mut edits = 0;
     let mut commands = 0;
     let mut tests = 0;
     let mut captures = 0;
     let mut reads = 0;
+    let mut failures = 0;
     for act in &turn.acts {
+        if act.state != agent::types::ActState::Done {
+            if act.state == agent::types::ActState::Failed && !act.is_share_read() && !act.is_desktop_context() {
+                failures += 1;
+            }
+            continue;
+        }
         if act.is_capture() {
             captures += 1;
         } else if !act.is_share_read() && !act.is_desktop_context() {
@@ -107,6 +139,7 @@ fn work_summary(turn: &agent::Turn) -> String {
         (commands, "command"),
         (captures, "capture"),
         (reads, "read"),
+        (failures, "failed act"),
     ]
     .into_iter()
     .filter(|(n, _)| *n > 0)
@@ -311,12 +344,21 @@ impl AgentSurface {
             );
             detail = detail.child(line(format!("Follow-up {} · {text}", follow.turn), p));
         }
+        let assigned = state.turns().iter().find(|t| t.turn == turn);
+        if let Some((review, parent)) = assigned.zip(parent)
+            && let Some(path) = shared_edit(review, parent)
+        {
+            detail = detail.child(
+                row().child(line("Read here, edited in parent", p).flex_none()).child(
+                    line(path.to_owned(), p)
+                        .font_family("IBM Plex Mono")
+                        .text_color(rgb(p.text))
+                        .text_ellipsis(),
+                ),
+            );
+        }
         for (is_parent, label, source) in [
-            (
-                false,
-                format!("Turn {turn} · {result}"),
-                state.turns().iter().find(|t| t.turn == turn),
-            ),
+            (false, format!("Turn {turn} · {result}"), assigned),
             (true, format!("Parent turn {}", link.turn), parent),
         ] {
             let available = enabled && (!is_parent || controller.review_parent.is_some());
@@ -416,7 +458,7 @@ impl AgentSurface {
             .filter(|_| short_window && expanded)
             .and_then(|e| state.turns().iter().find(|t| t.turn == e.assigned.turn))
             .filter(|t| t.answer.len() > 96)
-            .and_then(finding_lead);
+            .and_then(|t| finding_lead(t).map(|text| (t.turn, text)));
         let mut panel = div()
             .w_full()
             .rounded(px(style::RADIUS_M))
@@ -426,9 +468,15 @@ impl AgentSurface {
             .flex()
             .flex_col()
             .gap(px(3.))
-            .when_some(lead, |d, lead| {
-                d.child(
+            .when_some(lead, |d, (turn, lead)| {
+                let source = if link.kind.is_review() {
+                    "Reviewer’s answer"
+                } else {
+                    "Answer"
+                };
+                d.child(line(format!("{source} · Turn {turn}"), p)).child(
                     line(format!("“{lead}”"), p)
+                        .mb(px(3.))
                         .text_color(rgb(p.text))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_ellipsis(),
@@ -509,5 +557,54 @@ impl AgentSurface {
             return Some(panel);
         }
         Some(panel.child(actions))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{shared_edit, work_summary};
+    use crate::agent;
+    use crate::agent::types::ActState;
+    use crate::agent::wire::parse_agent_event;
+    use serde_json::json;
+
+    #[test]
+    fn review_work_surfaces_only_a_project_path_recorded_in_both_turns_and_counts_completed_captures() {
+        let Some(agent::AgentEvent::Resumed(mut history)) = parse_agent_event(&json!({
+            "reply":"resumed","thread":"child","turns":[
+                {"turn":1,"message":"Review","acts":[
+                    {"act":"a","kind":"read","title":"lib/retry.rs","state":"done"},
+                    {"act":"b","kind":"command","title":"cargo test --locked","state":"done"},
+                    {"act":"c","kind":"other","title":"capture_window","state":"done"},
+                    {"act":"d","kind":"other","title":"capture_window","state":"failed"},
+                    {"act":"e","kind":"other","title":"read_clipboard","state":"done","detail":"private"},
+                    {"act":"f","kind":"command","title":"pytest","state":"failed"}]},
+                {"turn":2,"message":"Edit","acts":[{"act":"edit","kind":"edit","title":"lib/retry.rs","state":"done"}]}]
+        })) else {
+            panic!()
+        };
+        let (review, parent) = history.turns.split_at_mut(1);
+        let review = &mut review[0];
+        let parent = &mut parent[0];
+        assert_eq!(
+            work_summary(review),
+            "1 test command · 1 capture · 1 read · 1 failed act"
+        );
+        assert_eq!(shared_edit(review, parent), Some("lib/retry.rs"));
+        parent.acts[0].state = ActState::Failed;
+        assert!(shared_edit(review, parent).is_none());
+        parent.acts[0].state = ActState::Done;
+        for label in [
+            "/other/private.txt",
+            "../outside.txt",
+            "report\nnotes.txt",
+            "read text",
+            ".env",
+            "src/.hidden/key",
+        ] {
+            review.acts[0].title = label.into();
+            parent.acts[0].title = label.into();
+            assert!(shared_edit(review, parent).is_none());
+        }
     }
 }
