@@ -158,3 +158,56 @@ fn repeated_and_modified_clicks_leave_the_menu_open(cx: &mut TestAppContext) {
     win.simulate_click(position, Default::default());
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
+
+#[gpui::test]
+fn a_cancelled_pointer_press_does_not_arm_a_different_duration(cx: &mut TestAppContext) {
+    let (model, mut win, _) = menu(cx);
+    win.simulate_keystrokes("tab");
+    let scale = win.update(|w, _| w.scale_factor());
+    let last = crowbar_ui::assert_window_tree(&mut win)
+        .find(Role::MenuItem, "Until I turn it off")
+        .unwrap()
+        .center_logical(scale)
+        .unwrap();
+    win.simulate_mouse_move(last, None, Default::default());
+    win.simulate_mouse_down(last, MouseButton::Left, Default::default());
+    let outside = point(px(20.), px(78.));
+    win.simulate_mouse_move(outside, Some(MouseButton::Left), Default::default());
+    win.simulate_mouse_up(outside, MouseButton::Left, Default::default());
+    assert!(model.read_with(cx, |m, _| m.popover::<YoloPopover>().is_some()));
+    focused(&mut win, Some(YoloDuration::FifteenMinutes));
+    win.simulate_click(
+        last,
+        Modifiers {
+            shift: true,
+            ..Default::default()
+        },
+    );
+    focused(&mut win, Some(YoloDuration::FifteenMinutes));
+    win.simulate_click(outside, Default::default());
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
+
+#[gpui::test]
+fn a_very_short_menu_keeps_the_focused_choice_visible(cx: &mut TestAppContext) {
+    let (_, mut win, _) = menu(cx);
+    win.simulate_keystrokes("end");
+    win.simulate_resize(size(px(320.), px(136.)));
+    win.run_until_parked();
+    let scale = win.update(|w, _| w.scale_factor());
+    for (key, label) in [
+        ("end", "Until I turn it off"),
+        ("home", "15 minutes"),
+        ("shift-tab", "Until I turn it off"),
+    ] {
+        win.simulate_keystrokes(key);
+        win.run_until_parked();
+        let tree = crowbar_ui::assert_window_tree(&mut win);
+        let item = tree.find(Role::MenuItem, label).unwrap();
+        let bounds = item.bounds.unwrap();
+        assert!(
+            bounds.y0 as f32 / scale >= 28. && bounds.y1 as f32 / scale <= 136.,
+            "{item:?}"
+        );
+    }
+}
