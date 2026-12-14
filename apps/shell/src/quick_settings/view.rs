@@ -342,6 +342,7 @@ impl QuickSettingsPopover {
                     .child(
                         div()
                             .flex_none()
+                            .debug_selector(|| format!("{} readout", level.name()))
                             .text_color(rgb(if muted { p.muted } else { p.text }))
                             .child(if muted {
                                 format!("Muted · {percent}%")
@@ -516,6 +517,7 @@ impl Render for QuickSettingsPopover {
                 .min_w_0()
                 .truncate()
                 .pl(px(7.))
+                .debug_selector(|| "Quick Settings heading".into())
                 .font_weight(FontWeight::BOLD)
                 .text_size(px(15.))
                 .child(if self.power { "Power" } else { "Quick Settings" }),
@@ -537,6 +539,7 @@ impl Render for QuickSettingsPopover {
         let rows = self.rows(&status, header, p, window, cx);
         let panel = div()
             .id("quick-settings-panel")
+            .debug_selector(|| "Quick Settings panel".into())
             .w((viewport.width - px(24.)).clamp(px(1.), px(344.)))
             .max_h((viewport.height - px(BAR_HEIGHT + 16.)).max(px(40.)))
             .p(px(6.))

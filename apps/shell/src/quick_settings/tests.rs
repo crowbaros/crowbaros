@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: MIT
+mod compact;
+
 use super::{QuickSettingsPopover, toggle};
 use crate::{
     launcher_client::LauncherClient,
