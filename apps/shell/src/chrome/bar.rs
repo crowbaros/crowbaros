@@ -1,5 +1,11 @@
 // SPDX-License-Identifier: MIT
+mod layout;
+mod menu;
+
+use std::fmt::Write as _;
+
 use gpui::{prelude::*, *};
+use layout::{APP, CHIP, Group, Layout, SHIELD, THREAD, TOOL};
 
 use crate::{
     agent, agent_workspaces, appearance, calendar, compositor,
@@ -53,14 +59,215 @@ pub(crate) struct Bar {
     pub(crate) model: Entity<Model>,
 }
 
-fn timer_button(timer: QuickTimer, p: Palette) -> Option<Stateful<Div>> {
+#[derive(Clone, Copy)]
+struct Workspace {
+    id: i32,
+    occupancy: WorkspaceOccupancy,
+    attention: bool,
+    selected: bool,
+}
+
+impl Workspace {
+    fn from_model(m: &Model, id: i32) -> Self {
+        Self {
+            id,
+            occupancy: workspace_occupancy(&m.snapshot.clients, id),
+            attention: m.snapshot.clients.iter().any(|c| c.workspace.id == id && c.attention),
+            selected: agent_workspaces::numbered_chip_selected(&m.snapshot, id),
+        }
+    }
+
+    fn label(self) -> String {
+        let state = match self.occupancy {
+            WorkspaceOccupancy::Empty => "",
+            WorkspaceOccupancy::Visible => ", occupied",
+            WorkspaceOccupancy::AllMinimized => ", all minimized",
+        };
+        let attention = if self.attention { ", needs attention" } else { "" };
+        format!("Workspace {}{state}{attention}", self.id)
+    }
+
+    fn cue(self, p: Palette) -> Div {
+        let ink = if self.selected { p.on_accent } else { p.muted };
+        let accent = if self.selected { p.on_accent } else { p.accent };
+        let ring = self.occupancy == WorkspaceOccupancy::AllMinimized;
+        let dot = self.occupancy == WorkspaceOccupancy::Visible && !self.selected && !self.attention;
+        let line = || {
+            div()
+                .flex_none()
+                .w(px(if ring { 4. } else { 11. }))
+                .h(px(2.))
+                .rounded_full()
+                .bg(rgb(accent))
+        };
+        div()
+            .absolute()
+            .left_0()
+            .right_0()
+            .bottom(px(1.))
+            .h(px(3.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .gap(px(1.))
+            .when(self.attention, |d| d.child(line()))
+            .when(ring || dot, |d| {
+                d.child(
+                    div()
+                        .flex_none()
+                        .size(px(3.))
+                        .rounded_full()
+                        .when(ring, |d| d.border_1().border_color(rgb(ink)))
+                        .when(dot, |d| d.bg(rgb(ink))),
+                )
+            })
+            .when(self.attention && ring, |d| d.child(line()))
+    }
+
+    fn chip(self, p: Palette, role: Role) -> Stateful<Div> {
+        let selected = self.selected;
+        let ink = if selected {
+            p.on_accent
+        } else if self.occupancy == WorkspaceOccupancy::Visible {
+            p.text
+        } else {
+            p.muted
+        };
+        div()
+            .id(("workspace", self.id as usize))
+            .role(role)
+            .aria_label(self.label())
+            .when_else(
+                role == Role::Tab,
+                |d| d.aria_selected(selected),
+                |d| d.aria_toggled(if selected { Toggled::True } else { Toggled::False }),
+            )
+            .flex_none()
+            .relative()
+            .w(px(CHIP))
+            .h(px(19.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(5.))
+            .cursor_pointer()
+            .text_size(px(11.))
+            .line_height(px(14.))
+            .text_color(rgb(ink))
+            .when(selected, |d| d.bg(rgb(p.accent)).font_weight(FontWeight::SEMIBOLD))
+            .when(!selected, |d| d.hover(move |s| s.bg(rgb(p.surface))))
+            .child(div().pb(px(2.)).child(self.id.to_string()))
+            .child(self.cue(p))
+    }
+}
+
+struct Workspaces {
+    numbered: Vec<Workspace>,
+    threads: Vec<agent_workspaces::AgentChip>,
+}
+
+impl Workspaces {
+    fn read(m: &Model) -> Self {
+        Self {
+            numbered: bar_workspaces(m.snapshot.workspace, &m.snapshot.clients)
+                .into_iter()
+                .map(|id| Workspace::from_model(m, id))
+                .collect(),
+            threads: agent_workspaces::agent_chips(
+                &m.snapshot,
+                m.agent.state().threads(),
+                m.agent.state().active_uses(),
+            ),
+        }
+    }
+
+    fn layout(&self, m: &Model, width: f32) -> Layout {
+        let timer = m.popover::<calendar::CalendarPopover>().is_none() && m.timer.phase != Phase::Ready;
+        Layout::fit(m, width, self.numbered.len(), self.threads.len(), timer)
+    }
+
+    fn inline(self, model: &Entity<Model>, p: Palette, space: f32, cx: &App) -> Stateful<Div> {
+        let m = model.read(cx);
+        let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
+        let compositor = m.compositor.clone();
+        let thread_controls = self.threads.into_iter().map(|chip| {
+            let show = m.compositor.clone();
+            let model = model.clone();
+            let thread = chip.thread.clone();
+            let menu_thread = thread.clone();
+            let title: SharedString = chip.title.into();
+            div()
+                .id(format!("agent-workspace-{}", chip.thread))
+                .role(Role::Tab)
+                .aria_label(format!(
+                    "Agent workspace, {title}{}",
+                    if chip.using { ", in use" } else { "" }
+                ))
+                .aria_selected(chip.visiting)
+                .relative()
+                .w(px(THREAD))
+                .h(px(19.))
+                .flex_none()
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(5.))
+                .cursor_pointer()
+                .when(chip.visiting, |d| d.bg(rgb(p.accent)))
+                .when(!chip.visiting, |d| d.hover(move |s| s.bg(rgb(p.surface))))
+                .child(img(mark.clone()).size(px(11.)).object_fit(ObjectFit::Contain))
+                .when(chip.using && !chip.visiting, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .right(px(1.))
+                            .top(px(1.))
+                            .size(px(4.))
+                            .rounded_full()
+                            .bg(rgb(p.accent)),
+                    )
+                })
+                .tooltip(move |_, cx| {
+                    cx.new(|_| agent_workspaces::ChipTip {
+                        label: title.clone(),
+                        palette: p,
+                    })
+                    .into()
+                })
+                .on_click(move |_, _, _| show.show_agent_workspace(thread.clone()))
+                .on_mouse_down(MouseButton::Right, move |event, _, cx| {
+                    agent_workspaces::toggle_menu(model.clone(), menu_thread.clone(), f32::from(event.position.x), cx);
+                })
+        });
+        div()
+            .id("workspaces")
+            .role(Role::TabList)
+            .aria_label("Workspaces")
+            .flex_none()
+            .flex()
+            .items_center()
+            .gap(px(2.))
+            .children(self.numbered.into_iter().map(|ws| {
+                let compositor = compositor.clone();
+                ws.chip(p, Role::Tab)
+                    .on_click(move |_, _, _| compositor.focus_workspace(ws.id))
+            }))
+            .when(thread_controls.len() > 0, |d| {
+                d.child(div().flex().gap(px(2.)).ml(px(space - 2.)).children(thread_controls))
+            })
+    }
+}
+
+fn timer_button(timer: QuickTimer, fit: Layout, p: Palette) -> Option<Stateful<Div>> {
+    let compact = fit.timer <= 48.;
     let (label, value) = match timer.phase {
         Phase::Ready => return None,
         Phase::Running(_) => ("Timer running", timer.formatted()),
         Phase::Paused => ("Timer paused", timer.formatted()),
-        Phase::Finished => ("Timer complete", "Timer done".to_owned()),
+        Phase::Finished => ("Timer complete", if compact { "Done" } else { "Timer done" }.to_owned()),
     };
     let finished = timer.phase == Phase::Finished;
+    let paused = timer.phase == Phase::Paused;
     let color = crowbar_ui::compact::signal(p.ui);
     let name = if finished {
         label.to_owned()
@@ -71,29 +278,37 @@ fn timer_button(timer: QuickTimer, p: Palette) -> Option<Stateful<Div>> {
         .id("bar-timer")
         .role(Role::Button)
         .aria_label(name)
+        .flex_none()
         .flex()
         .items_center()
-        .h(px(19.))
+        .justify_center()
+        .h(px(if fit.timer == 0. { 11. } else { 19. }))
         .gap(px(4.))
-        .px(px(5.))
+        .when(compact, |d| {
+            d.text_size(px(10.))
+                .w(px(if fit.timer == 0. { fit.clock } else { fit.timer }))
+        })
+        .when(!compact, |d| d.px(px(5.)))
         .rounded(px(5.))
         .cursor_pointer()
         .text_color(rgb(color))
         .font_weight(FontWeight::SEMIBOLD)
-        .when(finished, |d| d.bg(rgba((color << 8) | 0x18)))
+        .when(finished || paused && fit.timer == 0., |d| {
+            d.bg(rgba((color << 8) | 0x18))
+        })
         .hover(move |s| s.bg(rgba((color << 8) | 0x25)))
-        .when(timer.phase == Phase::Paused, |d| {
+        .when(paused && fit.timer > 0., |d| {
             d.child(
                 div()
                     .flex()
                     .items_center()
                     .justify_center()
-                    .w(px(13.))
+                    .w(px(if compact { 6. } else { 13. }))
                     .gap(px(2.))
                     .children((0..2).map(|_| div().w(px(2.)).h(px(9.)).rounded(px(1.)).bg(rgb(color)))),
             )
         })
-        .when(timer.phase != Phase::Paused, |d| {
+        .when(!compact && !paused, |d| {
             d.child(icon(if finished { "check" } else { "clock" }, color, 13.))
         })
         .child(
@@ -105,379 +320,309 @@ fn timer_button(timer: QuickTimer, p: Palette) -> Option<Stateful<Div>> {
     Some(button)
 }
 
+fn button(id: &'static str, name: &'static str, width: f32, surface: u32, opened: Option<bool>) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(name)
+        .when_some(opened, |d, open| {
+            d.aria_expanded(open).when(open, |d| d.bg(rgb(surface)))
+        })
+        .flex_none()
+        .w(px(width))
+        .h(px(20.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded(px(5.))
+        .cursor_pointer()
+        .hover(move |s| s.bg(rgb(surface)))
+}
+
+fn agent_button(m: &Model, fit: Layout, p: Palette) -> Stateful<Div> {
+    let quotes = m.agent.total_staged_quotes();
+    let open = m.agent_window.is_some();
+    let staged = quotes > 0 && !open;
+    let waiting = m.agent.state().mark() == agent::Mark::Waiting && !open;
+    let color = if staged {
+        p.on_accent
+    } else if waiting {
+        p.accent
+    } else {
+        p.muted
+    };
+    button(
+        "agent-summon",
+        "Agent",
+        fit.agent,
+        if staged { p.accent } else { p.surface },
+        Some(open),
+    )
+    .gap(px(4.))
+    .when(waiting, |d| d.bg(rgb(p.surface)))
+    .when(staged, |d| d.bg(rgb(p.accent)))
+    .child(icon("robot", color, 15.))
+    .when(staged, |d| {
+        d.aria_label(format!("Agent, {quotes} quotes ready")).child(
+            div()
+                .text_size(px(10.5))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(rgb(p.on_accent))
+                .child(if quotes > 99 {
+                    "99+".to_string()
+                } else {
+                    quotes.to_string()
+                }),
+        )
+    })
+}
+
+fn status(item: Stateful<Div>, width: f32, compact: bool) -> Stateful<Div> {
+    item.flex_none()
+        .w(px(width))
+        .justify_center()
+        .whitespace_nowrap()
+        .when(compact, |d| d.px(px(1.)).gap(px(2.)).text_size(px(10.)))
+}
+
+impl Bar {
+    pub(crate) fn shield_center(m: &Model, width: Pixels) -> Pixels {
+        let fit = Workspaces::read(m).layout(m, f32::from(width));
+        px(fit.pad + fit.left - SHIELD / 2.)
+    }
+
+    fn tools(m: &Model, fit: Layout, bar_w: f32, p: Palette, after: Option<Stateful<Div>>, cx: &Context<Self>) -> Div {
+        let state = m.agent.state();
+        let mark = state.mark();
+        let track = || (m.mark_overlay.is_none()).then(|| (m.agent_view.clone(), 0., 0.));
+        let sign = state.root_sign().filter(|s| *s != agent::RootSign::Yolo);
+        let quick = m.popover::<quick_settings::QuickSettingsPopover>().is_some();
+        let themes = m.popover::<appearance::switcher::ThemeSwitcher>().is_some();
+        let lock = m.compositor.clone();
+        let pill = render_mark_pill(mark, state.mark_highlighted(), p);
+        div()
+            .flex_1()
+            .min_w_0()
+            .flex()
+            .items_center()
+            .justify_end()
+            .gap(px(fit.tools_gap))
+            .when_some(after, |d, timer| d.child(timer.mr_auto()))
+            .when_some(sign, |d, sign| {
+                d.child(
+                    status(render_root_sign(sign, p, track()), fit.root, fit.compact_status)
+                        .role(Role::Status)
+                        .aria_label("Root allowance"),
+                )
+            })
+            .when_some(pill, |d, pill| {
+                let label = if mark == agent::Mark::Idle {
+                    "looking"
+                } else {
+                    mark.label()
+                };
+                d.child(
+                    status(pill, fit.mark, fit.compact_status)
+                        .role(Role::Status)
+                        .aria_label(format!("Agent {label}")),
+                )
+                .when(state.mark_shows_stop(), |d| {
+                    d.child(
+                        status(render_mark_stop(p, track()), fit.stop, fit.compact_status)
+                            .role(Role::Button)
+                            .aria_label("Stop")
+                            .on_click(cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx))),
+                    )
+                })
+            })
+            .when(fit.group != Group::All, |d| {
+                d.child(
+                    agent_button(m, fit, p)
+                        .on_click(cx.listener(move |this, _, _, cx| drawer::toggle_from_bar(&this.model, bar_w, cx))),
+                )
+            })
+            .when(matches!(fit.group, Group::None | Group::Workspaces), |d| {
+                d.child(
+                    button("theme-switcher", "Quick Themes", APP, p.surface, Some(themes))
+                        .child(icon("palette", p.muted, 15.))
+                        .on_click(
+                            cx.listener(|this, _, _, cx| appearance::toggle_theme_switcher(this.model.clone(), cx)),
+                        ),
+                )
+                .child(
+                    button("lock", "Lock", TOOL, p.surface, None)
+                        .child(icon("lock", p.muted, 13.5))
+                        .on_click(move |_, _, _| lock.lock(true)),
+                )
+            })
+            .when(fit.group != Group::All, |d| {
+                d.child(
+                    button("quick-settings", "Quick Settings", TOOL, p.surface, Some(quick))
+                        .child(icon("settings", if quick { p.accent } else { p.muted }, 13.5))
+                        .on_click(cx.listener(|this, _, _, cx| quick_settings::toggle(this.model.clone(), cx))),
+                )
+            })
+    }
+}
+
 impl Render for Bar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
-        let bar_w: f32 = window.viewport_size().width.into();
-        if bar_w > 0.
+        let width = f32::from(window.viewport_size().width);
+        if width > 0.
             && let Ok(mut view) = m.agent_view.lock()
         {
-            view.bar_width = bar_w;
+            view.bar_width = width;
         }
         let p = m.palette();
         let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
-        let active = m.snapshot.workspace;
+        let workspaces = Workspaces::read(m);
+        let fit = workspaces.layout(m, width);
         let title = if m.snapshot.connected {
             m.snapshot.active.title.clone()
         } else {
             "Connecting to the compositor…".into()
         };
-        let clock = m.clock.clone();
-        let wanting: Vec<i32> = m
-            .snapshot
-            .clients
-            .iter()
-            .filter(|c| c.attention)
-            .map(|c| c.workspace.id)
-            .collect();
-        let workspaces = bar_workspaces(active, &m.snapshot.clients);
-        let agent_chips =
-            agent_workspaces::agent_chips(&m.snapshot, m.agent.state().threads(), m.agent.state().active_uses());
-        let chip_mark = mark.clone();
-        let calendar_open = m.popover::<calendar::CalendarPopover>().is_some();
-        let timer = if calendar_open { None } else { timer_button(m.timer, p) }.map(|button| {
-            button
-                .flex_none()
-                .on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx)))
-        });
-        let compact = timer.is_some() && (bar_w < 800. || (bar_w < 940. && m.agent.state().mark_shows_stop()));
-        let (before, after) = if compact { (timer, None) } else { (None, timer) };
-        let quick_settings_open = m.popover::<quick_settings::QuickSettingsPopover>().is_some();
-        let yolo_on = m.agent.state().yolo_mode();
+        let calendar = m.popover::<calendar::CalendarPopover>().is_some();
+        let timer = if calendar { None } else { timer_button(m.timer, fit, p) }
+            .map(|t| t.on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))));
+        let (before, after, below) = if fit.timer == 0. {
+            (None, None, timer)
+        } else if fit.timer_left {
+            (timer, None, None)
+        } else {
+            (None, timer, None)
+        };
+        let stacked = below.is_some();
+        let launcher = m.popover::<launcher::Launcher>().is_some();
         let yolo_open = m.popover::<yolo::YoloPopover>().is_some();
-        let compositor = m.compositor.clone();
-        let lock_compositor = compositor.clone();
+        let shield = yolo::switch(m.agent.state().yolo_mode(), yolo_open, p)
+            .on_click(cx.listener(|this, _, _, cx| yolo::press_switch(this.model.clone(), Self::shield_center, cx)));
+        let strip = if fit.group == Group::None {
+            workspaces.inline(&self.model, p, fit.space, cx)
+        } else {
+            let active = m.snapshot.workspace;
+            let visiting = workspaces.threads.iter().find(|c| c.visiting);
+            let current = Workspace::from_model(m, active);
+            let mut label = if let Some(thread) = visiting {
+                format!("Agent workspace, {}", thread.title)
+            } else {
+                current.label()
+            };
+            for ws in &workspaces.numbered {
+                if ws.attention && !ws.selected {
+                    let _ = write!(label, ", Workspace {} needs attention", ws.id);
+                }
+            }
+            let elsewhere = workspaces.numbered.iter().any(|ws| ws.attention && !ws.selected);
+            let using = workspaces.threads.iter().any(|c| c.using);
+            if using {
+                label.push_str(", Agent using a window");
+            }
+            let open = m.popover::<menu::Menu>().is_some();
+            button("workspace-menu-button", "Workspaces", fit.menu, p.accent, Some(open))
+                .aria_label(format!("Workspaces, {label}"))
+                .relative()
+                .gap(px(2.))
+                .text_color(rgb(p.on_accent))
+                .bg(rgb(p.accent))
+                .font_weight(FontWeight::SEMIBOLD)
+                .when_else(
+                    visiting.is_some(),
+                    |d| d.child(img(mark.clone()).size(px(11.))),
+                    |d| {
+                        d.child(
+                            div()
+                                .relative()
+                                .h(px(20.))
+                                .flex()
+                                .items_center()
+                                .child(div().pb(px(2.)).child(active.to_string()))
+                                .child(current.cue(p)),
+                        )
+                    },
+                )
+                .child(icon("chevron-down", p.on_accent, 10.))
+                .when(using || elsewhere, |d| {
+                    d.child(
+                        div()
+                            .absolute()
+                            .top(px(2.))
+                            .right(px(2.))
+                            .size(px(4.))
+                            .rounded_full()
+                            .bg(rgb(p.on_accent)),
+                    )
+                })
+                .on_click(cx.listener(move |this, _, _, cx| menu::toggle(this.model.clone(), cx)))
+        };
+        let time = if fit.clock >= 120. {
+            m.clock.clone()
+        } else {
+            m.lock_time.clone()
+        };
         div()
             .size_full()
             .flex()
             .items_center()
-            .px(px(10.))
-            .gap(px(12.))
-            .font_family("Manrope")
+            .px(px(fit.pad))
+            .gap(px(fit.gap))
+            .font_family(crowbar_ui::FONT_UI)
             .text_size(px(11.5))
+            .line_height(px(15.))
             .text_color(rgb(p.text))
             .bg(rgb(p.canvas))
             .border_b_1()
-            .border_color(rgb(p.line))
+            .border_color(rgb(crowbar_theme::mix(p.canvas, p.text, 0.16)))
             .child(
                 div()
-                    .flex_1()
-                    .min_w_0()
+                    .flex_none()
+                    .w(px(fit.left))
                     .flex()
                     .items_center()
-                    .gap(px(if compact { 4. } else { 8. }))
-                    .child(
-                        div()
-                            .id("applications")
-                            .w(px(24.))
-                            .h(px(18.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(p.surface)))
-                            .child(img(mark).size(px(15.)).object_fit(ObjectFit::Contain))
-                            .on_click(cx.listener(|this, _, _, cx| launcher::toggle(this.model.clone(), cx))),
-                    )
-                    .child(div().w(px(1.)).h(px(10.)).bg(rgb(p.line)))
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(2.))
-                            .children(workspaces.into_iter().map(|id| {
-                                let occupancy = workspace_occupancy(&m.snapshot.clients, id);
-                                let attention = wanting.contains(&id);
-                                let selected = agent_workspaces::numbered_chip_selected(&m.snapshot, id);
-                                let ws_compositor = compositor.clone();
-                                div()
-                                    .id(("workspace", id as usize))
-                                    .relative()
-                                    .border_b_2()
-                                    .border_color(if attention || selected {
-                                        rgb(p.accent)
-                                    } else {
-                                        rgba(0x00000000)
-                                    })
-                                    .w(px(18.))
-                                    .h(px(17.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .rounded(px(4.))
-                                    .cursor_pointer()
-                                    .text_size(px(11.))
-                                    .when(selected, |d| d.font_weight(FontWeight::SEMIBOLD))
-                                    .bg(rgb(if selected { p.accent } else { p.canvas }))
-                                    .text_color(rgb(if selected {
-                                        p.on_accent
-                                    } else if occupancy == WorkspaceOccupancy::Visible {
-                                        p.text
-                                    } else {
-                                        p.muted
-                                    }))
-                                    .hover(move |s| s.bg(rgb(if selected { p.accent } else { p.surface })))
-                                    .child(id.to_string())
-                                    .when(
-                                        matches!(
-                                            (occupancy, selected, attention),
-                                            (
-                                                WorkspaceOccupancy::Visible | WorkspaceOccupancy::AllMinimized,
-                                                false,
-                                                false
-                                            ) | (WorkspaceOccupancy::AllMinimized, true, _)
-                                        ),
-                                        |d| {
-                                            let indicator = match occupancy {
-                                                WorkspaceOccupancy::Visible => {
-                                                    div().size(px(3.)).rounded_full().bg(rgb(p.muted))
-                                                }
-                                                WorkspaceOccupancy::AllMinimized => div()
-                                                    .size(px(3.))
-                                                    .rounded_full()
-                                                    .border_1()
-                                                    .border_color(rgb(if selected { p.on_accent } else { p.muted })),
-                                                WorkspaceOccupancy::Empty => div(),
-                                            };
-                                            d.child(
-                                                div()
-                                                    .absolute()
-                                                    .left_0()
-                                                    .right_0()
-                                                    .bottom(px(0.))
-                                                    .flex()
-                                                    .justify_center()
-                                                    .child(indicator),
-                                            )
-                                        },
-                                    )
-                                    .on_click(move |_, _, _| ws_compositor.focus_workspace(id))
-                            })),
-                    )
-                    .when(!agent_chips.is_empty(), |d| {
-                        d.child(div().w(px(1.)).h(px(10.)).bg(rgb(p.line))).child(
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(2.))
-                                .children(agent_chips.into_iter().enumerate().map(|(index, chip)| {
-                                    let show_compositor = compositor.clone();
-                                    let show_thread = chip.thread.clone();
-                                    let menu_thread = chip.thread.clone();
-                                    let title: SharedString = chip.title.clone().into();
-                                    div()
-                                        .id(("agent-workspace", index))
-                                        .relative()
-                                        .w(px(22.))
-                                        .h(px(17.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .rounded(px(4.))
-                                        .cursor_pointer()
-                                        .bg(rgb(if chip.visiting { p.accent } else { p.canvas }))
-                                        .hover(move |s| s.bg(rgb(if chip.visiting { p.accent } else { p.surface })))
-                                        .child(img(chip_mark.clone()).size(px(11.)).object_fit(ObjectFit::Contain))
-                                        .when(chip.using && !chip.visiting, |d| {
-                                            d.child(
-                                                div()
-                                                    .absolute()
-                                                    .right(px(1.))
-                                                    .top(px(1.))
-                                                    .size(px(4.))
-                                                    .rounded_full()
-                                                    .bg(rgb(p.accent)),
-                                            )
-                                        })
-                                        .tooltip(move |_, cx| {
-                                            cx.new(|_| agent_workspaces::ChipTip {
-                                                label: title.clone(),
-                                                palette: p,
-                                            })
-                                            .into()
-                                        })
-                                        .on_click(move |_, _, _| {
-                                            show_compositor.show_agent_workspace(show_thread.clone());
-                                        })
-                                        .on_mouse_down(
-                                            MouseButton::Right,
-                                            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
-                                                agent_workspaces::toggle_menu(
-                                                    this.model.clone(),
-                                                    menu_thread.clone(),
-                                                    f32::from(event.position.x),
-                                                    cx,
-                                                );
-                                            }),
-                                        )
-                                })),
+                    .gap(px(fit.space))
+                    .when(fit.group != Group::All, |d| {
+                        d.child(
+                            button("applications", "Applications", APP, p.surface, Some(launcher))
+                                .child(img(mark).size(px(15.)).object_fit(ObjectFit::Contain))
+                                .on_click(cx.listener(|this, _, _, cx| launcher::toggle(this.model.clone(), cx))),
                         )
                     })
-                    .when(!title.is_empty() && (!compact || bar_w >= 720.), |d| {
-                        d.child(div().w(px(1.)).h(px(10.)).bg(rgb(p.line))).child(
+                    .child(strip)
+                    .when(fit.title && !title.is_empty(), |d| {
+                        d.child(
                             div()
                                 .flex_1()
                                 .min_w_0()
-                                .text_size(px(11.5))
+                                .truncate()
                                 .text_color(rgb(p.muted))
-                                .text_ellipsis()
                                 .child(title),
                         )
                     })
-                    .when_some(before, |d, button| d.child(button.ml_auto()))
-                    .child(yolo::switch(yolo_on, yolo_open, p).ml_auto().on_click(cx.listener(
-                        |this, event: &ClickEvent, w, cx| {
-                            let offset = event.position().x - w.viewport_size().width / 2.;
-                            yolo::press_switch(this.model.clone(), offset, cx);
-                        },
-                    ))),
+                    .when_some(before, |d, t| d.child(t.ml_auto()))
+                    .child(shield.ml_auto()),
             )
             .child(
                 div()
-                    .id("clock")
-                    .role(Role::Button)
-                    .aria_label(format!("Calendar, {clock}"))
-                    .aria_expanded(calendar_open)
+                    .w(px(fit.clock))
                     .flex_none()
-                    .h(px(18.))
-                    .px(px(6.))
-                    .rounded(px(4.))
                     .flex()
+                    .flex_col()
                     .items_center()
-                    .cursor_pointer()
-                    .when(calendar_open, |d| d.bg(rgb(p.surface)))
-                    .hover(move |s| s.bg(rgb(p.surface)))
-                    .text_size(px(11.5))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.text))
-                    .child(clock)
-                    .on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))),
+                    .child(
+                        button("clock", "Calendar", fit.clock, p.surface, Some(calendar))
+                            .aria_label(format!("Calendar, {}", m.clock))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .whitespace_nowrap()
+                            .when(stacked, |d| d.h(px(11.)).line_height(px(11.)).text_size(px(10.)))
+                            .child(time)
+                            .on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx))),
+                    )
+                    .when_some(below, |d, t| d.child(t.line_height(px(11.)))),
             )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .justify_end()
-                    .gap(px(4.))
-                    .when_some(after, |d, button| d.child(button.mr_auto()))
-                    .when_some(
-                        m.agent
-                            .state()
-                            .root_sign()
-                            .filter(|sign| *sign != agent::RootSign::Yolo),
-                        |d, sign| {
-                            let track = (m.mark_overlay.is_none()).then(|| (m.agent_view.clone(), 0., 0.));
-                            d.child(render_root_sign(sign, p, track))
-                        },
-                    )
-                    .when_some(
-                        render_mark_pill(m.agent.state().mark(), m.agent.state().mark_highlighted(), p),
-                        |d, pill| {
-                            let show_stop = m.agent.state().mark_shows_stop();
-                            let track = (m.mark_overlay.is_none()).then(|| (m.agent_view.clone(), 0., 0.));
-                            d.child(pill).when(show_stop, |d| {
-                                d.child(render_mark_stop(p, track).on_click(
-                                    cx.listener(|this, _, _, cx| drawer::stop_all_from_mark(&this.model, cx)),
-                                ))
-                            })
-                        },
-                    )
-                    .child({
-                        let staged_quotes = m.agent.total_staged_quotes();
-                        let drawer_up = m.agent_window.is_some();
-                        let has_waiting_quotes = staged_quotes > 0 && !drawer_up;
-                        let waiting_attention = matches!(m.agent.state().mark(), agent::Mark::Waiting) && !drawer_up;
-                        let highlight = has_waiting_quotes || waiting_attention;
-                        let icon_color = if has_waiting_quotes {
-                            p.on_accent
-                        } else if waiting_attention {
-                            p.accent
-                        } else {
-                            p.muted
-                        };
-                        let mut btn = div()
-                            .id("agent-summon")
-                            .h(px(20.))
-                            .px(px(if has_waiting_quotes { 6. } else { 4. }))
-                            .min_w(px(24.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .gap(px(4.))
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .when(has_waiting_quotes, |d| d.bg(rgb(p.accent)))
-                            .when(!has_waiting_quotes, |d| {
-                                d.hover(move |s| s.bg(rgb(p.surface)))
-                                    .when(highlight, |d| d.bg(rgb(p.surface)))
-                            })
-                            .child(icon("robot", icon_color, 15.))
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                drawer::toggle_from_bar(&this.model, bar_w, cx);
-                            }));
-                        if has_waiting_quotes {
-                            btn = btn.child(
-                                div()
-                                    .text_size(px(10.5))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .text_color(rgb(p.on_accent))
-                                    .child(staged_quotes.to_string()),
-                            );
-                        }
-                        btn
-                    })
-                    .child(
-                        div()
-                            .id("theme-switcher")
-                            .w(px(24.))
-                            .h(px(20.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(p.surface)))
-                            .child(icon("palette", p.muted, 15.))
-                            .on_click(
-                                cx.listener(|this, _, _, cx| appearance::toggle_theme_switcher(this.model.clone(), cx)),
-                            ),
-                    )
-                    .child(
-                        div()
-                            .id("lock")
-                            .w(px(22.))
-                            .h(px(18.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .hover(move |s| s.bg(rgb(p.surface)))
-                            .child(icon("lock", p.muted, 13.5))
-                            .on_click(move |_, _, _| lock_compositor.lock(true)),
-                    )
-                    .child(
-                        div()
-                            .id("quick-settings")
-                            .w(px(22.))
-                            .h(px(18.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .rounded(px(4.))
-                            .cursor_pointer()
-                            .when(quick_settings_open, |d| d.bg(rgb(p.surface)))
-                            .hover(move |s| s.bg(rgb(p.surface)))
-                            .child(icon(
-                                "settings",
-                                if quick_settings_open { p.accent } else { p.muted },
-                                13.5,
-                            ))
-                            .on_click(cx.listener(|this, _, _, cx| quick_settings::toggle(this.model.clone(), cx))),
-                    ),
-            )
+            .child(Self::tools(m, fit, width, p, after, cx))
     }
 }
+
+#[cfg(test)]
+mod tests;

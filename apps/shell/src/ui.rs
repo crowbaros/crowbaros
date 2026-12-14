@@ -220,6 +220,7 @@ fn key_bindings() -> Vec<KeyBinding> {
         KeyBinding::new("escape", Close, Some("DockMenu")),
         KeyBinding::new("escape", Close, Some("AgentWindowMenu")),
         KeyBinding::new("escape", Close, Some("Yolo")),
+        KeyBinding::new("escape", Close, Some("Workspaces")),
         KeyBinding::new("left", PrevMonth, Some("Calendar")),
         KeyBinding::new("right", NextMonth, Some("Calendar")),
         KeyBinding::new("enter", Unlock, Some("Lock")),
@@ -248,6 +249,7 @@ mod key_tests {
             "DockMenu",
             "AgentWindowMenu",
             "Yolo",
+            "Workspaces",
         ] {
             let contexts = [KeyContext::parse(context).unwrap()];
             let closes = key_bindings().iter().any(|binding| {

@@ -78,13 +78,13 @@ pub(crate) fn switch(on: bool, open: bool, p: Palette) -> Stateful<Div> {
         .child(icon("shield", if on { amber } else { p.muted }, 13.5))
 }
 
-pub(crate) fn press_switch(model: Entity<Model>, offset: Pixels, cx: &mut App) {
+pub(crate) fn press_switch(model: Entity<Model>, shield_center: fn(&Model, Pixels) -> Pixels, cx: &mut App) {
     match press(model.read(cx).agent.state().yolo_mode()) {
         Press::TurnOff => {
             log::info!("SHELL yolo-switch off=true");
             ask(&model, AgentIntent::YoloModeOff, cx);
         }
-        Press::ToggleMenu => toggle(model, offset, cx),
+        Press::ToggleMenu => toggle(model, shield_center, cx),
     }
 }
 
@@ -101,7 +101,7 @@ pub(crate) struct YoloPopover {
     focus: FocusHandle,
     choices: FocusPool<&'static str>,
     scroll: ScrollHandle,
-    offset: Pixels,
+    shield_center: fn(&Model, Pixels) -> Pixels,
 }
 
 impl YoloPopover {
@@ -172,9 +172,8 @@ impl Render for YoloPopover {
         let p = self.model.read(cx).palette();
         let viewport = window.viewport_size();
         let width = (viewport.width - px(16.)).clamp(px(1.), px(MENU_WIDTH));
-        let left = ((viewport.width - width) / 2. + self.offset)
-            .min(viewport.width - width - px(8.))
-            .max(px(8.));
+        let shield = (self.shield_center)(self.model.read(cx), viewport.width);
+        let left = (shield - width / 2.).min(viewport.width - width - px(8.)).max(px(8.));
         let top = px(BAR_HEIGHT + 4.);
         let panel = div()
             .id("yolo-menu")
@@ -302,7 +301,7 @@ impl Render for YoloPopover {
     }
 }
 
-fn toggle(model: Entity<Model>, offset: Pixels, cx: &mut App) {
+fn toggle(model: Entity<Model>, shield_center: fn(&Model, Pixels) -> Pixels, cx: &mut App) {
     if model.read(cx).popover::<YoloPopover>().is_some() {
         close_active_popover(&model, cx);
         return;
@@ -328,7 +327,7 @@ fn toggle(model: Entity<Model>, offset: Pixels, cx: &mut App) {
                 focus,
                 choices: FocusPool::new(),
                 scroll: ScrollHandle::new(),
-                offset,
+                shield_center,
             })
         },
     );
