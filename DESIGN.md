@@ -205,7 +205,7 @@ Page headings use the title role, setting names use section, and explanations an
 
 ## Layout
 
-Studio Settings opens at 980 × 720 logical pixels and has an 800 × 640 minimum. Below Fulcrum’s 30px titlebar, a 176px sidebar with 16px padding sits beside the content. Allow 24px around Appearance and center its content at up to 1056px on wide screens. Use three equal columns with 8px gaps for six themes or three wallpaper choices per page, and 12px between groups.
+Studio Settings opens at 980 × 720 logical pixels and has an 800 × 640 minimum. Below Fulcrum’s 30px titlebar, a 176px sidebar with 16px padding sits beside the content. Allow 24px around Appearance and center its content at up to 1056px on wide screens. Use three equal columns with 8px gaps for six themes or three wallpaper choices per page, and 12px between groups. With the accent inspector open, show a single complete row of three themes.
 
 The content scrolls vertically as space tightens. The titlebar, sidebar and footer remain outside that scrolling plane; the error band sits immediately above the footer when needed. The app retains its desktop composition at minimum size rather than shrinking the type or adopting a mobile navigation model. No web breakpoint or iOS/Android layout is implied.
 
@@ -221,7 +221,7 @@ Enabled buttons, chips and choice cards underline their labels on hover and keep
 
 Use gently rounded controls. Theme and wallpaper cards have a 10px radius and an inset preview. Switches use a 34 × 20px track, a circular 16px thumb and a 2px inset. Keep the whole row interactive.
 
-**The State Separation Rule.** Distinguish keyboard focus from selection. Use a dashed outline for focused controls and on-accent contrast for a primary button. Mark a selected tile with a check. Keep its solid outline as focus moves elsewhere. Give the switch row a focus outline independent of its On/Off state.
+**The State Separation Rule.** Distinguish keyboard focus from selection. In the Quick Theme Switcher and Appearance, an outer focus ring sits clear of the selection border. Use the legible accent or fall back to focus ink. Elsewhere, use a dashed outline for keyboard focus and on-accent contrast for a primary button. Mark a selected tile with a check. Keep its solid outline as focus moves elsewhere. Give the switch row a focus outline independent of its On/Off state.
 
 ## Components
 
@@ -250,17 +250,17 @@ The 24px bar stays quiet and carries no window taskbar; the dock is the primary 
 
 ### Theme choices
 
-The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** and **Wallpapers** tabs share a strip of up to five previews. Only show arrows when more choices are available. Keep search beside the options menu, which holds filters, favorites, defaults and Theme Studio. The footer names the saved or previewed design. Offer **Keep** once the trial appears on the desktop.
+The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** and **Wallpapers** tabs share a strip of up to five previews. Only show arrows when more choices are available. Keep search beside the options menu, which holds filters, favorites, defaults and Theme Studio. The footer names the saved design or the trial and its artwork. Offer **Keep** once the trial appears on the desktop, leaving **Cancel** in place. Show the theme name in place of search on the **Wallpapers** tab.
 
-The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 200 to 464px wide and places the design name, variant, status and wallpapers alongside. **Accent & details** reveals sources, locks, Reset theme and Theme Studio in place. Keep History close to the name. Place search beside the Themes heading. An empty result keeps the preview, wallpapers and Clear search available.
+The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 200 to 464px wide and places the design name, variant, status and wallpapers alongside. **Accent & details** reveals sources, locks, Reset theme and Theme Studio in place. Keep History close to the name. Place search beside the Themes heading. An empty result preserves the preview and keeps the tabs and search in place. Keep **Clear search** inside the field.
 
-The [accent inspector](apps/studio-settings/README.md#personal-accents) names each swatch and underlines the selected name. Keyboard focus has a dashed border. Show the displayed hex color and its source together. Keep the local choice visible under a lock. When a contrast adjustment changes the fill, show the requested color as well. Studio Mode hides the color dots and keeps their names.
+The [accent inspector](apps/studio-settings/README.md#personal-accents) names each swatch and underlines the selected name. Keyboard focus has an outer ring. Show the displayed hex color and its source together. Keep the local choice visible under a lock. When a contrast adjustment changes the fill, show the requested color as well. Studio Mode hides the color dots and keeps their names.
 
 Show the artwork above the theme name and three palette dots. Label the wallpaper with its title or personal filename. When the artwork is unavailable, show a palette sample in the theme tile. Duplicate design names include the source and catalog ID in the accessible label and heading.
 
 Tab moves focus without changing the draft. Keep the focused group in view above the footer. Choosing a tile previews the design in Settings. Paging, scrolling and filtering leave the selection alone. Studio Mode keeps the choice names visible against a neutral canvas.
 
-[Appearance history](apps/studio-settings/README.md#appearance-history) places the current and selected revisions side by side. Show a sample desktop in each palette with the theme, time, source and picture status. Keep personal windows and photos out of both samples. A dashed outline marks keyboard focus on the comparison. Confirm removal and restore in place. Start on **Cancel** whenever the action would permanently remove an entry.
+[Appearance history](apps/studio-settings/README.md#appearance-history) places the current and selected revisions side by side. Show a sample desktop in each palette with the theme, time, source and picture status. Keep personal windows and photos out of both samples. Keep the selected card marked while focus moves to its actions. Confirm removal and restore in place. Name the appearance being restored. Start on **Cancel** for a restore and whenever the action would permanently remove an entry.
 
 ### Setting rows and switches
 

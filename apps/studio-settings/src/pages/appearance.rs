@@ -530,7 +530,7 @@ impl AppearanceState {
                     |_| {
                         format!(
                             "{} saved. Reopen affected apps to see the new colors.",
-                            self.saved_name()
+                            self.live_theme.name
                         )
                     },
                 );
