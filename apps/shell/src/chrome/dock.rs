@@ -1,18 +1,21 @@
 // SPDX-License-Identifier: MIT
-use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer};
+mod menu;
+#[cfg(test)]
+mod tests;
+
+use menu::toggle_shelf_menu;
+pub(crate) use menu::{toggle_dock_menu, toggle_minimized_overflow};
+
 use gpui::{prelude::*, *};
 
 use crate::{
     compositor,
-    drawer::{bar_mark_asset, put_agent_surface_away},
+    drawer::bar_mark_asset,
     icons::app_icon,
     launcher,
-    model::{
-        ActivePopover, LAUNCH_PULSE, Model, Popover, activate_app, clear_active_popover_if, close_active_popover,
-        close_window, focus_window, launch_app, minimize_window, move_app, pin_app, quit_app, unpin_app,
-    },
+    model::{LAUNCH_PULSE, Model, activate_app, focus_window, launch_app, move_app},
     theme,
-    ui::{Close, DOCK_HEIGHT, DOCK_LAYER_HEIGHT, DOCK_WIDTH, icon, layer},
+    ui::{DOCK_LAYER_HEIGHT, DOCK_WIDTH, icon},
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -39,10 +42,66 @@ pub(crate) fn dock_pin_state(windows: &[&compositor::Client], active: &composito
     }
 }
 
+#[derive(Clone, Debug, PartialEq, Eq)]
+enum Target {
+    Applications,
+    App(String),
+    Window(String),
+    Overflow,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Hover {
+    target: Target,
+    offset: f32,
+}
+
+struct Label {
+    offset: f32,
+    title: String,
+    place: Option<String>,
+}
+
+impl Target {
+    fn label(&self, model: &Model, shelf: &[crate::dock::ShelfEntry], fit: DockFit) -> Option<Label> {
+        let slots = &model.dock.slots;
+        let count = crate::dock::shelf_slot_count(shelf.len());
+        let app_offset = |index| slot_offset_with_shelf(slots.len(), count, index, fit);
+        let shelf_offset = |index| shelf_slot_offset(slots.len(), count, index, fit);
+        let (visible, overflow) = crate::dock::shelf_split(shelf);
+        let (offset, title, place) = match self {
+            Self::Applications => (app_offset(0), "Applications".into(), None),
+            Self::App(id) => {
+                let index = slots.iter().position(|slot| slot == id)?;
+                let app = model.apps.iter().find(|app| &app.id == id)?;
+                (app_offset(index + 1), app.name.clone(), None)
+            }
+            Self::Window(address) => {
+                let index = visible.iter().position(|entry| &entry.address == address)?;
+                let entry = &visible[index];
+                (shelf_offset(index), entry.title.clone(), Some(entry.place.clone()))
+            }
+            Self::Overflow if !overflow.is_empty() => (
+                shelf_offset(visible.len()),
+                format!("{} more minimized", overflow.len()),
+                None,
+            ),
+            Self::Overflow => return None,
+        };
+        Some(Label { offset, title, place })
+    }
+}
+
+impl Hover {
+    fn label(&self, model: &Model, shelf: &[crate::dock::ShelfEntry], fit: DockFit) -> Option<Label> {
+        let label = self.target.label(model, shelf, fit)?;
+        ((label.offset - self.offset).abs() < 0.5).then_some(label)
+    }
+}
+
 pub(crate) struct Dock {
     pub(crate) model: Entity<Model>,
-    /// The name of the app under the pointer, shown above the dock.
-    pub(crate) hovered: Option<SharedString>,
+    pub(crate) hovered: Option<Hover>,
     /// The width the dock's layer was last asked to take.
     pub(crate) width: f32,
     /// Whether the dock has drawn a frame, so the compositor has configured
@@ -84,9 +143,7 @@ const SLOT_WIDTH: f32 = 36.;
 const SLOT_GAP: f32 = 4.;
 /// The dock's padding and border, each side, around its slots.
 const DOCK_INSET: f32 = 6.;
-/// The vertical divider's width plus horizontal margin separating the main
-/// dock slots from the right-hand minimized shelf.
-const SHELF_DIVIDER_SPACE: f32 = 5.;
+const SHELF_INSET: f32 = 5.;
 
 /// The least a slot shrinks to on a narrow display.
 const MIN_SLOT_WIDTH: f32 = 20.;
@@ -120,18 +177,18 @@ pub(crate) fn dock_fit_with_shelf(slots: usize, shelf_slots: usize, display_widt
         return full;
     };
     let room = display - 2. * (DOCK_MARGIN + DOCK_INSET);
-    let divider = if shelf_slots > 0 { SHELF_DIVIDER_SPACE } else { 0. };
+    let inset = if shelf_slots > 0 { SHELF_INSET } else { 0. };
     let total_slots = (1 + slots + shelf_slots) as f32;
     let gaps = if shelf_slots > 0 {
         (1 + slots + shelf_slots) as f32
     } else {
         slots as f32
     };
-    let needed = total_slots * SLOT_WIDTH + gaps * SLOT_GAP + divider;
+    let needed = total_slots * SLOT_WIDTH + gaps * SLOT_GAP + inset;
     if needed <= room {
         return full;
     }
-    let scale = ((room - divider) / (needed - divider)).clamp(MIN_SLOT_WIDTH / SLOT_WIDTH, 1.);
+    let scale = ((room - inset) / (needed - inset)).clamp(MIN_SLOT_WIDTH / SLOT_WIDTH, 1.);
     DockFit {
         slot: (SLOT_WIDTH * scale).floor(),
         gap: (SLOT_GAP * scale).floor(),
@@ -149,12 +206,12 @@ pub(crate) fn dock_fit(slots: usize, display_width: Option<f32>) -> DockFit {
 /// `shelf_slots` minimized shelf slots.
 pub(crate) fn dock_pill_width_with_shelf(slots: usize, shelf_slots: usize, fit: DockFit) -> f32 {
     let total_slots = (1 + slots + shelf_slots) as f32;
-    let (gaps, divider) = if shelf_slots > 0 {
-        ((1 + slots + shelf_slots) as f32, SHELF_DIVIDER_SPACE)
+    let (gaps, inset) = if shelf_slots > 0 {
+        ((1 + slots + shelf_slots) as f32, SHELF_INSET)
     } else {
         (slots as f32, 0.)
     };
-    total_slots * fit.slot + gaps * fit.gap + divider + 2. * DOCK_INSET
+    total_slots * fit.slot + gaps * fit.gap + inset + 2. * DOCK_INSET
 }
 
 /// How wide the dock's pill is with `slots` apps besides Applications.
@@ -195,7 +252,7 @@ pub(crate) fn slot_offset(slots: usize, index: usize, fit: DockFit) -> f32 {
 /// How far the centre of minimized shelf slot `shelf_index` is from the centre
 /// of the dock.
 pub(crate) fn shelf_slot_offset(slots: usize, shelf_slots: usize, shelf_index: usize, fit: DockFit) -> f32 {
-    let shelf_start = DOCK_INSET + (1 + slots) as f32 * (fit.slot + fit.gap) + SHELF_DIVIDER_SPACE + fit.gap;
+    let shelf_start = DOCK_INSET + (1 + slots) as f32 * (fit.slot + fit.gap) + SHELF_INSET + fit.gap;
     shelf_start + shelf_index as f32 * (fit.slot + fit.gap) + fit.slot / 2.
         - dock_pill_width_with_shelf(slots, shelf_slots, fit) / 2.
 }
@@ -273,8 +330,6 @@ impl Render for Dock {
             .map(|(id, (at, _))| (id.clone(), now.saturating_duration_since(*at)))
             .collect();
         let menu_for = m.dock_menu_for.clone();
-        let popover_open = m.active_popover.is_some();
-        let hovered = self.hovered.clone();
 
         let display_width = window
             .display(cx)
@@ -282,6 +337,16 @@ impl Render for Dock {
             .filter(|width| *width >= 1.);
         let fit = dock_fit_with_shelf(slots.len(), shelf_slots, display_width);
         let width = dock_layer_width_with_shelf(slots.len(), shelf_slots, display_width);
+        let tip = self.hovered.as_ref().and_then(|hover| {
+            if m.active_popover.is_some() || cx.has_active_drag() || (width - self.width).abs() > 0.5 {
+                return None;
+            }
+            hover.label(m, &shelf_entries, fit)
+        });
+        if tip.is_none() {
+            self.hovered = None;
+        }
+        let viewport = window.viewport_size();
         if !self.drawn {
             let dock = cx.entity();
             window.on_next_frame(move |_, cx| {
@@ -311,6 +376,7 @@ impl Render for Dock {
         }
 
         let slot_count = slots.len();
+        let start = slot_offset_with_shelf(slot_count, shelf_slots, 0, fit);
         let applications = div()
             .id("dock-apps")
             .w(px(fit.slot))
@@ -325,7 +391,7 @@ impl Render for Dock {
             .hover(move |s| s.bg(rgb(p.surface)))
             .child(icon(
                 "apps",
-                if hovered.as_deref() == Some("Applications") {
+                if self.hovered.as_ref().is_some_and(|h| h.target == Target::Applications) {
                     p.text
                 } else {
                     p.muted
@@ -333,7 +399,9 @@ impl Render for Dock {
                 20.,
             ))
             .child(div().h(px(4.)))
-            .on_hover(cx.listener(|this, entered: &bool, _, cx| this.hover("Applications".into(), *entered, cx)))
+            .on_hover(
+                cx.listener(move |this, entered: &bool, _, cx| this.hover(Target::Applications, start, *entered, cx)),
+            )
             .drag_over::<DockDrag>(move |s, _, _, _| s.bg(rgb(p.surface)))
             .on_drop(cx.listener(|this, drag: &DockDrag, _, cx| move_app(&this.model, &drag.id, 0, cx)))
             .on_click(cx.listener(|this, _, _, cx| launcher::toggle(this.model.clone(), cx)));
@@ -344,7 +412,7 @@ impl Render for Dock {
             let state = dock_pin_state(&windows, &snapshot.active);
             let pulse = pulses.get(&id).copied().and_then(launch_pulse_opacity);
             let is_focused = matches!(state, DockPinState::Focused { .. });
-            let label: SharedString = app.name.clone().into();
+            let offset = slot_offset_with_shelf(slot_count, shelf_slots, index + 1, fit);
             let indicator = div()
                 .h(px(4.))
                 .flex()
@@ -387,7 +455,7 @@ impl Render for Dock {
                 palette: p,
             };
             let (click_id, aux_id) = (id.clone(), id.clone());
-            let hover_label = label.clone();
+            let target = Target::App(id.clone());
             Some(
                 div()
                     .id(SharedString::from(format!("dock-{id}")))
@@ -406,9 +474,9 @@ impl Render for Dock {
                     .hover(move |s| s.bg(rgb(p.surface)))
                     .child(glyph)
                     .child(indicator)
-                    .on_hover(
-                        cx.listener(move |this, entered: &bool, _, cx| this.hover(hover_label.clone(), *entered, cx)),
-                    )
+                    .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
+                        this.hover(target.clone(), offset, *entered, cx);
+                    }))
                     .on_drag(drag, |drag, _, _, cx| cx.new(|_| drag.clone()))
                     .drag_over::<DockDrag>(move |s, _, _, _| s.border_1().border_color(rgb(p.focus)))
                     .on_drop(
@@ -420,12 +488,7 @@ impl Render for Dock {
                             launch_app(&this.model, &aux_id, cx);
                         } else if event.is_right_click() {
                             this.hovered = None;
-                            toggle_dock_menu(
-                                this.model.clone(),
-                                aux_id.clone(),
-                                slot_offset_with_shelf(slot_count, shelf_slots, index + 1, fit),
-                                cx,
-                            );
+                            toggle_dock_menu(this.model.clone(), aux_id.clone(), cx);
                         }
                     })),
             )
@@ -435,11 +498,11 @@ impl Render for Dock {
             Vec::new()
         } else {
             let mut items = Vec::with_capacity(shelf_slots + 1);
-            items.push(div().w(px(1.)).h(px(20.)).mx(px(2.)).bg(rgb(p.line)).into_any_element());
+            items.push(div().flex_none().w(px(SHELF_INSET)).into_any_element());
             for (shelf_index, entry) in visible_shelf.iter().enumerate() {
-                let tooltip: SharedString = entry.tooltip.clone().into();
+                let target = Target::Window(entry.address.clone());
                 let focus_addr = entry.address.clone();
-                let menu_entry = entry.clone();
+                let menu_address = entry.address.clone();
                 let offset = shelf_slot_offset(slot_count, shelf_slots, shelf_index, fit);
                 let glyph = render_shelf_glyph(&entry.icon, &apps, &icons, &mark, p.text, fit.icon());
                 let indicator = div().h(px(4.)).flex().items_center().justify_center().child(
@@ -472,14 +535,18 @@ impl Render for Dock {
                                 .child(glyph),
                         )
                         .child(indicator)
-                        .on_hover(
-                            cx.listener(move |this, entered: &bool, _, cx| this.hover(tooltip.clone(), *entered, cx)),
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| focus_window(&this.model, &focus_addr, cx)))
+                        .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
+                            this.hover(target.clone(), offset, *entered, cx);
+                        }))
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.hovered = None;
+                            cx.notify();
+                            focus_window(&this.model, &focus_addr, cx);
+                        }))
                         .on_aux_click(cx.listener(move |this, event: &ClickEvent, _, cx| {
                             if event.is_right_click() {
                                 this.hovered = None;
-                                toggle_shelf_menu(this.model.clone(), menu_entry.clone(), offset, cx);
+                                toggle_shelf_menu(this.model.clone(), menu_address.clone(), cx);
                             }
                         }))
                         .into_any_element(),
@@ -487,7 +554,6 @@ impl Render for Dock {
             }
             if !overflow_shelf.is_empty() {
                 let overflow_count = overflow_shelf.len();
-                let overflow_tip: SharedString = format!("{overflow_count} more minimized").into();
                 let overflow_offset = shelf_slot_offset(slot_count, shelf_slots, visible_shelf.len(), fit);
                 items.push(
                     div()
@@ -508,11 +574,11 @@ impl Render for Dock {
                         .text_color(rgb(p.text))
                         .child(format!("+{overflow_count}"))
                         .on_hover(cx.listener(move |this, entered: &bool, _, cx| {
-                            this.hover(overflow_tip.clone(), *entered, cx);
+                            this.hover(Target::Overflow, overflow_offset, *entered, cx);
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.hovered = None;
-                            toggle_minimized_overflow(this.model.clone(), overflow_offset, cx);
+                            toggle_minimized_overflow(this.model.clone(), cx);
                         }))
                         .into_any_element(),
                 );
@@ -530,20 +596,32 @@ impl Render for Dock {
             .pb(px(5.))
             .font_family("Manrope")
             .text_color(rgb(p.text))
-            .when_some(hovered.filter(|_| !popover_open), |d, label| {
+            .when_some(tip, |d, label| {
                 d.child(
-                    div()
-                        .max_w(px((self.width - 16.).max(200.)))
-                        .px(px(8.))
-                        .py(px(3.))
-                        .rounded(px(6.))
-                        .bg(rgb(p.canvas))
-                        .border_1()
-                        .border_color(rgb(p.line))
-                        .text_size(px(11.))
-                        .text_color(rgb(p.text))
-                        .text_ellipsis()
-                        .child(label),
+                    anchored()
+                        .anchor(gpui::Anchor::BottomCenter)
+                        .position(point(viewport.width / 2. + px(label.offset), viewport.height - px(50.)))
+                        .snap_to_window_with_margin(px(2.))
+                        .child(
+                            div()
+                                .id("dock-tip")
+                                .max_w((viewport.width - px(8.)).min(px(288.)))
+                                .px(px(9.))
+                                .py(px(3.))
+                                .rounded(px(7.))
+                                .bg(rgb(p.canvas))
+                                .border_1()
+                                .border_color(rgb(p.line))
+                                .text_size(px(12.))
+                                .line_height(px(16.))
+                                .flex()
+                                .items_center()
+                                .gap(px(6.))
+                                .child(div().min_w_0().truncate().child(label.title.replace(['\r', '\n'], " ")))
+                                .when_some(label.place, |d, place| {
+                                    d.child(div().flex_none().text_color(rgb(p.muted)).child(format!("·  {place}")))
+                                }),
+                        ),
                 )
             })
             .child(
@@ -566,42 +644,19 @@ impl Render for Dock {
 }
 
 impl Dock {
-    fn hover(&mut self, label: SharedString, entered: bool, cx: &mut Context<Self>) {
-        let next = if entered {
-            Some(label)
-        } else if self.hovered.as_ref() == Some(&label) {
+    fn hover(&mut self, target: Target, offset: f32, entered: bool, cx: &mut Context<Self>) {
+        let hover = Hover { target, offset };
+        let next = if entered && self.model.read(cx).active_popover.is_none() {
+            Some(hover)
+        } else if self.hovered.as_ref() == Some(&hover) {
             None
         } else {
-            self.hovered.clone()
+            return;
         };
         if self.hovered != next {
             self.hovered = next;
             cx.notify();
         }
-    }
-}
-
-/// The menu of one app in the dock, opened with a right click on it.
-pub(crate) struct DockMenu {
-    model: Entity<Model>,
-    focus: FocusHandle,
-    id: String,
-    /// How far the app's slot is from the centre of the dock.
-    offset: f32,
-}
-
-const DOCK_MENU_WIDTH: f32 = 184.;
-const DOCK_MENU_RUNNING_WIDTH: f32 = 256.;
-const DOCK_MENU_WINDOWS_MAX_HEIGHT: f32 = 280.;
-const DOCK_OVERFLOW_WIDTH: f32 = 276.;
-const DOCK_OVERFLOW_LIST_MAX_HEIGHT: f32 = 320.;
-
-impl Popover for DockMenu {
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
-        self.model.update(cx, |m, _| m.dock_menu_for = None);
-        window.remove_window();
-        cx.refresh_windows();
     }
 }
 
@@ -658,7 +713,7 @@ pub(crate) fn dock_menu_windows(
 }
 
 /// What an app's menu in the dock offers.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub(crate) enum DockMenuItem {
     NewWindow,
     KeepInDock,
@@ -693,607 +748,4 @@ pub(crate) fn dock_menu_items(running: bool, pinned: bool, can_pin: bool) -> Vec
         items.push(DockMenuItem::Quit);
     }
     items
-}
-
-impl Render for DockMenu {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let m = self.model.read(cx);
-        let p = m.palette();
-        let app_windows = crate::dock::windows_of(&m.dock.pins, &m.apps, &self.id, &m.snapshot);
-        let running = !app_windows.is_empty();
-        let pinned = m.dock.is_pinned(&self.id);
-        let can_pin = m.dock.can_pin(&self.id);
-        let name = m
-            .apps
-            .iter()
-            .find(|a| a.id == self.id)
-            .map_or_else(|| self.id.clone(), |a| a.name.clone());
-        let menu_windows = dock_menu_windows(&app_windows, &m.snapshot, &name);
-        let menu_width = if menu_windows.is_empty() {
-            DOCK_MENU_WIDTH
-        } else {
-            DOCK_MENU_RUNNING_WIDTH
-        };
-        let viewport = window.viewport_size();
-        let left = (f32::from(viewport.width) / 2. + self.offset - menu_width / 2.)
-            .clamp(8., (f32::from(viewport.width) - menu_width - 8.).max(8.));
-        let mut panel = div()
-            .id("dock-menu")
-            .absolute()
-            .left(px(left))
-            .bottom(px(DOCK_HEIGHT + 2.))
-            .w(px(menu_width))
-            .p(px(5.))
-            .flex()
-            .flex_col()
-            .gap(px(1.))
-            .rounded(px(10.))
-            .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(p.line))
-            .text_color(rgb(p.text))
-            .text_size(px(12.5))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .px(px(8.))
-                    .pt(px(3.))
-                    .pb(px(4.))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.muted))
-                    .text_ellipsis()
-                    .child(name),
-            );
-        if !menu_windows.is_empty() {
-            let list_max_h = (f32::from(viewport.height) - DOCK_HEIGHT - 160.).clamp(96., DOCK_MENU_WINDOWS_MAX_HEIGHT);
-            let mut window_list = div()
-                .id("dock-menu-windows")
-                .max_h(px(list_max_h))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(1.));
-            for (index, win) in menu_windows.into_iter().enumerate() {
-                let focus_addr = win.address.clone();
-                let min_addr = win.address.clone();
-                let subtitle = dock_menu_window_subtitle(&win);
-                let dot = if win.focused {
-                    div().flex_none().size(px(5.)).rounded_full().bg(rgb(p.focus))
-                } else if win.minimized {
-                    div()
-                        .flex_none()
-                        .size(px(5.))
-                        .rounded_full()
-                        .border_1()
-                        .border_color(rgb(p.muted))
-                } else {
-                    div().flex_none().size(px(5.)).rounded_full().bg(rgb(p.muted))
-                };
-                window_list = window_list.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.))
-                        .rounded(px(6.))
-                        .hover(move |s| s.bg(rgb(p.surface)))
-                        .child(
-                            div()
-                                .id(("dock-menu-window", index))
-                                .flex_1()
-                                .min_w_0()
-                                .px(px(8.))
-                                .py(px(5.))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .cursor_pointer()
-                                .child(dot)
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(1.))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_ellipsis()
-                                                .text_color(rgb(if win.minimized { p.muted } else { p.text }))
-                                                .child(win.title),
-                                        )
-                                        .when_some(subtitle, |d, sub| {
-                                            d.child(
-                                                div()
-                                                    .text_size(px(10.5))
-                                                    .text_color(rgb(p.muted))
-                                                    .text_ellipsis()
-                                                    .child(sub),
-                                            )
-                                        }),
-                                )
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    let model = this.model.clone();
-                                    this.close(w, cx);
-                                    focus_window(&model, &focus_addr, cx);
-                                })),
-                        )
-                        .when(!win.minimized, |row| {
-                            row.child(
-                                div()
-                                    .id(("dock-menu-minimize", index))
-                                    .role(Role::Button)
-                                    .aria_label("Minimize")
-                                    .flex_none()
-                                    .mr(px(4.))
-                                    .size(px(22.))
-                                    .rounded(px(5.))
-                                    .flex()
-                                    .items_center()
-                                    .justify_center()
-                                    .cursor_pointer()
-                                    .hover(move |s| s.bg(rgb(p.elevated())))
-                                    .child(div().w(px(9.)).h(px(1.5)).rounded_full().bg(rgb(p.muted)))
-                                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                    .on_click(cx.listener(move |this, _, w, cx| {
-                                        let model = this.model.clone();
-                                        this.close(w, cx);
-                                        minimize_window(&model, &min_addr, cx);
-                                    })),
-                            )
-                        }),
-                );
-            }
-            panel = panel
-                .child(window_list)
-                .child(div().my(px(3.)).mx(px(4.)).h(px(1.)).bg(rgb(p.line)));
-        }
-        panel = panel.children(dock_menu_items(running, pinned, can_pin).into_iter().map(|item| {
-            let id = self.id.clone();
-            div()
-                .id(item.label())
-                .px(px(8.))
-                .py(px(5.))
-                .rounded(px(6.))
-                .cursor_pointer()
-                .hover(move |s| s.bg(rgb(p.surface)))
-                .child(item.label())
-                .on_click(cx.listener(move |this, _, w, cx| {
-                    log::info!("SHELL dock menu {item:?} app={id}");
-                    let model = this.model.clone();
-                    this.close(w, cx);
-                    match item {
-                        DockMenuItem::NewWindow => launch_app(&model, &id, cx),
-                        DockMenuItem::KeepInDock => pin_app(&model, &id, cx),
-                        DockMenuItem::RemoveFromDock => unpin_app(&model, &id, cx),
-                        DockMenuItem::Quit => quit_app(&model, &id, cx),
-                    }
-                }))
-        }));
-        div()
-            .id("dock-menu-backdrop")
-            .key_context("DockMenu")
-            .track_focus(&self.focus)
-            .size_full()
-            .relative()
-            .font_family("Manrope")
-            .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .on_mouse_down(MouseButton::Middle, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .child(panel)
-    }
-}
-
-/// Opens the menu of an app in the dock above its slot, `offset` from the
-/// dock's centre, or closes the one that is open.
-pub(crate) fn toggle_dock_menu(model: Entity<Model>, id: String, offset: f32, cx: &mut App) {
-    let open = model.read(cx).active_popover;
-    close_active_popover(&model, cx);
-    if open.is_some_and(ActivePopover::is::<DockMenu>) {
-        return;
-    }
-    let model2 = model.clone();
-    let shown = id.clone();
-    let result = cx.open_window(
-        layer(
-            "dock-menu",
-            Layer::Overlay,
-            Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            0.,
-            0.,
-            Some(-1.),
-            KeyboardInteractivity::Exclusive,
-        ),
-        move |w, cx| {
-            let focus = cx.focus_handle();
-            w.focus(&focus, cx);
-            cx.new(|_| DockMenu {
-                model: model2,
-                focus,
-                id,
-                offset,
-            })
-        },
-    );
-    match result {
-        Ok(w) => {
-            model.update(cx, |m, _| {
-                m.active_popover = Some(ActivePopover::new(w));
-                m.dock_menu_for = Some(shown);
-            });
-            cx.refresh_windows();
-        }
-        Err(e) => log::error!("Opening the dock's menu: {e}"),
-    }
-}
-
-/// Right-click menu for one minimized window icon on the dock shelf.
-pub(crate) struct DockShelfMenu {
-    model: Entity<Model>,
-    focus: FocusHandle,
-    entry: crate::dock::ShelfEntry,
-    offset: f32,
-}
-
-impl Popover for DockShelfMenu {
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
-        window.remove_window();
-        cx.refresh_windows();
-    }
-}
-
-impl Render for DockShelfMenu {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let p = self.model.read(cx).palette();
-        let viewport = window.viewport_size();
-        let menu_width = DOCK_MENU_WIDTH;
-        let left = (f32::from(viewport.width) / 2. + self.offset - menu_width / 2.)
-            .clamp(8., (f32::from(viewport.width) - menu_width - 8.).max(8.));
-        let focus_addr = self.entry.address.clone();
-        let close_addr = self.entry.address.clone();
-        let panel = div()
-            .id("dock-shelf-menu")
-            .absolute()
-            .left(px(left))
-            .bottom(px(DOCK_HEIGHT + 2.))
-            .w(px(menu_width))
-            .p(px(5.))
-            .flex()
-            .flex_col()
-            .gap(px(1.))
-            .rounded(px(10.))
-            .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(p.line))
-            .text_color(rgb(p.text))
-            .text_size(px(12.5))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .px(px(8.))
-                    .pt(px(3.))
-                    .pb(px(4.))
-                    .flex()
-                    .flex_col()
-                    .gap(px(1.))
-                    .child(
-                        div()
-                            .text_size(px(11.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(rgb(p.muted))
-                            .text_ellipsis()
-                            .child(self.entry.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(10.5))
-                            .text_color(rgb(p.muted))
-                            .text_ellipsis()
-                            .child(self.entry.place.clone()),
-                    ),
-            )
-            .child(
-                div()
-                    .id("dock-shelf-restore")
-                    .px(px(8.))
-                    .py(px(5.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(p.surface)))
-                    .child("Restore")
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        let model = this.model.clone();
-                        this.close(w, cx);
-                        focus_window(&model, &focus_addr, cx);
-                    })),
-            )
-            .child(
-                div()
-                    .id("dock-shelf-close")
-                    .px(px(8.))
-                    .py(px(5.))
-                    .rounded(px(6.))
-                    .cursor_pointer()
-                    .hover(move |s| s.bg(rgb(p.surface)))
-                    .child("Close")
-                    .on_click(cx.listener(move |this, _, w, cx| {
-                        let model = this.model.clone();
-                        this.close(w, cx);
-                        close_window(&model, &close_addr, put_agent_surface_away, cx);
-                    })),
-            );
-        div()
-            .id("dock-shelf-menu-backdrop")
-            .key_context("DockMenu")
-            .track_focus(&self.focus)
-            .size_full()
-            .relative()
-            .font_family("Manrope")
-            .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .on_mouse_down(MouseButton::Middle, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .child(panel)
-    }
-}
-
-/// Opens the right-click menu for a minimized shelf window above its slot.
-pub(crate) fn toggle_shelf_menu(model: Entity<Model>, entry: crate::dock::ShelfEntry, offset: f32, cx: &mut App) {
-    let open = model.read(cx).active_popover;
-    close_active_popover(&model, cx);
-    if open.is_some_and(ActivePopover::is::<DockShelfMenu>) {
-        return;
-    }
-    let model2 = model.clone();
-    let result = cx.open_window(
-        layer(
-            "dock-shelf-menu",
-            Layer::Overlay,
-            Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            0.,
-            0.,
-            Some(-1.),
-            KeyboardInteractivity::Exclusive,
-        ),
-        move |w, cx| {
-            let focus = cx.focus_handle();
-            w.focus(&focus, cx);
-            cx.new(|_| DockShelfMenu {
-                model: model2,
-                focus,
-                entry,
-                offset,
-            })
-        },
-    );
-    match result {
-        Ok(w) => {
-            model.update(cx, |m, _| m.active_popover = Some(ActivePopover::new(w)));
-            cx.refresh_windows();
-        }
-        Err(e) => log::error!("Opening the minimized window menu: {e}"),
-    }
-}
-
-/// Popover opened from the dock's `+N` pill listing the remaining minimized
-/// windows beyond the five icons shown directly on the shelf.
-pub(crate) struct MinimizedOverflowPopover {
-    model: Entity<Model>,
-    focus: FocusHandle,
-    offset: f32,
-}
-
-impl Popover for MinimizedOverflowPopover {
-    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        clear_active_popover_if(&self.model, ActivePopover::is::<Self>, cx);
-        window.remove_window();
-        cx.refresh_windows();
-    }
-}
-
-impl Render for MinimizedOverflowPopover {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let m = self.model.read(cx);
-        let p = m.palette();
-        let apps = m.apps.clone();
-        let icons = m.icons.clone();
-        let mark = ImageSource::Resource(Resource::Embedded(bar_mark_asset(&m.preferences).into()));
-        let entries = crate::dock::minimized_shelf_entries(&m.dock.pins, &apps, &m.dock.minimized_order, &m.snapshot);
-        let (_, overflow) = crate::dock::shelf_split(&entries);
-        let remaining_count = overflow.len();
-        let viewport = window.viewport_size();
-        let left = (f32::from(viewport.width) / 2. + self.offset - DOCK_OVERFLOW_WIDTH / 2.)
-            .clamp(8., (f32::from(viewport.width) - DOCK_OVERFLOW_WIDTH - 8.).max(8.));
-        let mut panel = div()
-            .id("dock-minimized-overflow")
-            .absolute()
-            .left(px(left))
-            .bottom(px(DOCK_HEIGHT + 2.))
-            .w(px(DOCK_OVERFLOW_WIDTH))
-            .p(px(5.))
-            .flex()
-            .flex_col()
-            .gap(px(1.))
-            .rounded(px(10.))
-            .bg(rgb(p.canvas))
-            .border_1()
-            .border_color(rgb(p.line))
-            .text_color(rgb(p.text))
-            .text_size(px(12.5))
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-            .child(
-                div()
-                    .px(px(8.))
-                    .pt(px(3.))
-                    .pb(px(4.))
-                    .text_size(px(11.))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(rgb(p.muted))
-                    .child(if remaining_count == 1 {
-                        "1 more minimized".to_string()
-                    } else {
-                        format!("{remaining_count} more minimized")
-                    }),
-            );
-        if overflow.is_empty() {
-            panel = panel.child(
-                div()
-                    .px(px(8.))
-                    .py(px(6.))
-                    .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child("No other minimized windows"),
-            );
-        } else {
-            let list_max_h = (f32::from(viewport.height) - DOCK_HEIGHT - 64.).clamp(96., DOCK_OVERFLOW_LIST_MAX_HEIGHT);
-            let mut list = div()
-                .id("dock-minimized-overflow-list")
-                .max_h(px(list_max_h))
-                .overflow_y_scroll()
-                .flex()
-                .flex_col()
-                .gap(px(1.));
-            for (index, entry) in overflow.iter().enumerate() {
-                let focus_addr = entry.address.clone();
-                let close_addr = entry.address.clone();
-                let glyph = render_shelf_glyph(&entry.icon, &apps, &icons, &mark, p.text, 16.);
-                let close_popover_on_close = remaining_count <= 1;
-                list = list.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(2.))
-                        .rounded(px(6.))
-                        .hover(move |s| s.bg(rgb(p.surface)))
-                        .child(
-                            div()
-                                .id(("dock-overflow-window", index))
-                                .flex_1()
-                                .min_w_0()
-                                .px(px(8.))
-                                .py(px(5.))
-                                .flex()
-                                .items_center()
-                                .gap(px(8.))
-                                .cursor_pointer()
-                                .child(
-                                    div()
-                                        .flex_none()
-                                        .size(px(16.))
-                                        .flex()
-                                        .items_center()
-                                        .justify_center()
-                                        .opacity(0.75)
-                                        .child(glyph),
-                                )
-                                .child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .gap(px(1.))
-                                        .child(
-                                            div()
-                                                .text_size(px(12.))
-                                                .text_ellipsis()
-                                                .text_color(rgb(p.text))
-                                                .child(entry.title.clone()),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(px(10.5))
-                                                .text_color(rgb(p.muted))
-                                                .text_ellipsis()
-                                                .child(entry.place.clone()),
-                                        ),
-                                )
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    let model = this.model.clone();
-                                    this.close(w, cx);
-                                    focus_window(&model, &focus_addr, cx);
-                                })),
-                        )
-                        .child(
-                            div()
-                                .id(("dock-overflow-close", index))
-                                .role(Role::Button)
-                                .aria_label("Close")
-                                .flex_none()
-                                .mr(px(4.))
-                                .size(px(22.))
-                                .rounded(px(5.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .cursor_pointer()
-                                .hover(move |s| s.bg(rgb(p.elevated())))
-                                .child(icon("close", p.muted, 11.))
-                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                                .on_click(cx.listener(move |this, _, w, cx| {
-                                    let model = this.model.clone();
-                                    if close_popover_on_close {
-                                        this.close(w, cx);
-                                    }
-                                    close_window(&model, &close_addr, put_agent_surface_away, cx);
-                                })),
-                        ),
-                );
-            }
-            panel = panel.child(list);
-        }
-        div()
-            .id("dock-minimized-overflow-backdrop")
-            .key_context("DockMenu")
-            .track_focus(&self.focus)
-            .size_full()
-            .relative()
-            .font_family("Manrope")
-            .on_action(cx.listener(|this, _: &Close, w, cx| this.close(w, cx)))
-            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .on_mouse_down(MouseButton::Right, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .on_mouse_down(MouseButton::Middle, cx.listener(|this, _, w, cx| this.close(w, cx)))
-            .child(panel)
-    }
-}
-
-/// Opens the `+N` overflow popover of remaining minimized windows above the
-/// pill, or closes it if already open.
-pub(crate) fn toggle_minimized_overflow(model: Entity<Model>, offset: f32, cx: &mut App) {
-    let open = model.read(cx).active_popover;
-    close_active_popover(&model, cx);
-    if open.is_some_and(ActivePopover::is::<MinimizedOverflowPopover>) {
-        return;
-    }
-    let model2 = model.clone();
-    let result = cx.open_window(
-        layer(
-            "dock-minimized",
-            Layer::Overlay,
-            Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-            0.,
-            0.,
-            Some(-1.),
-            KeyboardInteractivity::Exclusive,
-        ),
-        move |w, cx| {
-            let focus = cx.focus_handle();
-            w.focus(&focus, cx);
-            cx.new(|_| MinimizedOverflowPopover {
-                model: model2,
-                focus,
-                offset,
-            })
-        },
-    );
-    match result {
-        Ok(w) => {
-            model.update(cx, |m, _| m.active_popover = Some(ActivePopover::new(w)));
-            cx.refresh_windows();
-        }
-        Err(e) => log::error!("Opening the minimized overflow popover: {e}"),
-    }
 }

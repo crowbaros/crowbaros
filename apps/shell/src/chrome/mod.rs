@@ -11,14 +11,16 @@ pub(crate) use background::{finish_transition, open_backgrounds, sync_native, tr
 pub(crate) use bar::Bar;
 #[cfg(test)]
 pub(crate) use bar::{WorkspaceOccupancy, bar_workspaces, workspace_occupancy};
+#[cfg(any(test, feature = "gallery"))]
+pub(crate) use dock::dock_layer_width_with_shelf;
 pub(crate) use dock::{Dock, dock_layer_width};
 #[cfg(test)]
 pub(crate) use dock::{
     DockMenuItem, DockMenuWindow, DockPinState, dock_fit, dock_menu_window_subtitle, dock_menu_windows,
     dock_pill_width, dock_pill_width_with_shelf, dock_pin_state, launch_pulse_opacity, pulse_redraw_in, slot_offset,
 };
-#[cfg(any(test, feature = "gallery"))]
-pub(crate) use dock::{dock_fit_with_shelf, dock_layer_width_with_shelf, shelf_slot_offset, slot_offset_with_shelf};
+#[cfg(test)]
+pub(crate) use dock::{dock_fit_with_shelf, shelf_slot_offset, slot_offset_with_shelf};
 #[cfg(feature = "gallery")]
 pub(crate) use dock::{toggle_dock_menu, toggle_minimized_overflow};
 
@@ -350,7 +352,7 @@ mod tests {
     }
 
     #[test]
-    fn dock_shelf_sizing_accounts_for_divider_and_stays_within_display() {
+    fn dock_shelf_sizing_accounts_for_the_gap_and_stays_within_display() {
         use super::{
             dock_fit, dock_fit_with_shelf, dock_layer_width_with_shelf, dock_pill_width, dock_pill_width_with_shelf,
             shelf_slot_offset, slot_offset_with_shelf,

@@ -67,6 +67,8 @@ open; and `menu`, with a running app's right-click window menu
 (`crowbaros-dock-menu`) listing visible and minimized windows alongside its app
 actions.
 
+[Window menu in One Light](docs/assets/dock-windows.webp) · [Minimized windows in One Dark](docs/assets/dock-overflow.webp)
+
 The shell builds on our copy of GPUI, `gpui-pre` 0.3.15 with our patches,
 which `third_party/gpui/packaging/prepare-gpui.py` makes in
 `third_party/gpui/gpui-source/` and every app of ours shares
@@ -119,28 +121,28 @@ historical behavior evidence, not a current Fedora workflow.
   current workspace before others) or restores a minimized window when none is
   visible, and never minimizes an already-focused window; when no window runs,
   it starts the app, and a middle click starts a new window. A right click
-  opens the app's menu (layer `crowbaros-dock-menu`), listing each window of
-  that app (title, workspace when not current, and minimized state, with
-  left-click to focus or restore and a subtle Minimize control on visible
-  windows) alongside New Window, Keep in Dock or Remove from Dock, and Quit
-  (which asks each window to close via `close_window`). To the right of a 1 px
-  vertical `line` divider — omitted entirely when zero windows are minimized —
-  the dock's minimized shelf lists every minimized window on person workspaces
-  in minimize order (including multi-window apps, windows without a `.desktop`
-  entry with the generic window icon, thread windows on person workspaces, and
-  the popped-out Agent window with the Agent mark; Agent-workspace-only thread
-  windows stay in the bar's Agent thread chip menu) at ~65% opacity with a
-  hollow dot underneath and a hover tooltip (`"<Title> · Workspace N"`).
-  Left-clicking a shelf icon restores it (`focus_window`); right-clicking opens
-  a menu offering Restore and Close (`close_window`, or putting away the
-  popped-out Agent window directly). Once more than five windows are minimized,
-  extras collapse into a `+N` pill that opens a scrollable popover listing the
-  remaining minimized windows to restore or close. An unpinned app that runs
-  stays until
-  its last window closes. Dragging an app to another slot moves it there and
-  pins it. On a display too narrow for every slot, the slots and their icons
-  shrink, and Escape closes the dock's popovers.
-  A right click on an app in the launcher keeps it in the dock or removes it.
+  opens the app's menu (layer `crowbaros-dock-menu`). Choose a window to
+  focus or restore it. Each visible window has a Minimize control. The
+  running app's commands include New Window and Quit, which asks each window
+  to close via `close_window`. An idle pin opens with Open selected. The menu
+  also offers Keep in Dock or Remove from Dock where available. An unpinned
+  app stays until its last window closes. Drag an app to another slot to move
+  and pin it. The slots and their icons shrink on narrow displays.
+- The minimized shelf follows the apps after a small gap. It lists each
+  minimized window on person workspaces in minimize order, even when several
+  belong to one app. A generic window icon stands for a missing launcher entry.
+  Thread windows on person workspaces and the popped-out Agent window use
+  the Agent mark. Thread windows on Agent workspaces stay in the bar's thread
+  chip menu. A shelf icon has a hollow dot below it. Hover for the title and
+  workspace, click to restore or right-click for Restore and Close. Close puts
+  away the popped-out Agent window. After five icons, `+N` opens a scrollable
+  list of the remaining windows. Hover or focus a row to reveal Close.
+- In dock menus, Up and Down move between rows. Left and Right move between a
+  window and its secondary action. Tab and Shift+Tab visit every action.
+  Home and End reach the first and last rows. Press Enter or Space to act,
+  or Escape to dismiss. In long lists the heading shows the visible range
+  and the app commands stay in place as the window list scrolls.
+- A right click on an app in the launcher keeps it in the dock or removes it.
   The pins are kept in `~/.config/crowbaros/dock.json`, which Base's launcher
   service writes and reads for the shell (`save_dock_pins`, `dock_pins`),
   at most 32 launcher entry IDs that fit one request; a full dock offers no
