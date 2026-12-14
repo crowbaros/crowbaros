@@ -32,9 +32,28 @@ pub(super) fn make_masked_input(
     })
 }
 
+fn field_palette(mut palette: UiPalette) -> UiPalette {
+    use crowbar_ui::crowbar_theme::contrast_ratio;
+
+    if !palette.is_dark
+        && contrast_ratio(palette.surface_elevated, palette.muted) >= 4.5
+        && contrast_ratio(palette.surface_elevated, palette.text) >= 4.5
+    {
+        palette.canvas = palette.surface_elevated;
+    }
+    for opacity in [0.76, 0.84, 0.92] {
+        let ink = u32::from(rgb(palette.canvas).blend(rgb(palette.muted).opacity(opacity))) >> 8;
+        if contrast_ratio(palette.canvas, ink) >= 4.5 {
+            palette.muted = ink;
+            break;
+        }
+    }
+    palette
+}
+
 fn styled_input(mut input: TextInput, mono: bool, palette: UiPalette) -> TextInput {
     input.set_monospace(mono);
-    input.set_palette(palette);
+    input.set_palette(field_palette(palette));
     input
         .with_style(crowbar_ui::TextInputStyle::Bare)
         .with_text_size(if mono {
@@ -212,7 +231,7 @@ impl LeverSettingsView {
     }
 
     pub(super) fn sync_input_palettes(&self, cx: &mut Context<Self>) {
-        let p = self.palette;
+        let p = field_palette(self.palette);
         for input in self.all_inputs() {
             input.update(cx, |i, cx| {
                 i.set_palette(p);
@@ -337,6 +356,25 @@ impl LeverSettingsView {
             w.program = program;
             w.config_dir = config_dir;
             w.args = args;
+        }
+    }
+}
+
+#[test]
+fn field_hints_remain_readable_and_quieter_than_values_in_every_builtin_theme() {
+    use crowbar_ui::crowbar_theme::{builtin::builtin_themes, contrast_ratio};
+
+    for theme in builtin_themes() {
+        let base = UiPalette::from_theme(&theme);
+        let field = field_palette(base);
+        let hint = contrast_ratio(field.canvas, field.muted);
+        let value = contrast_ratio(field.canvas, field.text);
+        assert!(hint >= 4.5 && hint < value, "{} {hint} {value}", theme.id);
+        if !base.is_dark {
+            assert_eq!(field.canvas, base.surface_elevated, "{}", theme.id);
+        }
+        if theme.id.starts_with("nullkeel-") {
+            assert!(hint < contrast_ratio(field.canvas, base.muted), "{}", theme.id);
         }
     }
 }
