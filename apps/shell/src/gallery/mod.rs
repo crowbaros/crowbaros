@@ -62,7 +62,7 @@ pub(crate) use dock::run_dock;
 #[cfg(test)]
 use dock::{DOCK_SCENES, dock_apps, dock_options, dock_snapshot};
 
-pub(crate) const SCENES: [&str; 57] = [
+pub(crate) const SCENES: [&str; 62] = [
     "thread",
     "thread-more",
     "quotes-one",
@@ -107,6 +107,11 @@ pub(crate) const SCENES: [&str; 57] = [
     "thread-instance-removed",
     "thread-no-harness",
     "trouble",
+    "reviews",
+    "reviews-done",
+    "reviews-failed",
+    "review-child",
+    "review-question",
     "subagents",
     "subagents-open",
     "failed",
@@ -539,6 +544,13 @@ mod tests {
                         Some("t-long"),
                         "{name}"
                     );
+                }
+                "reviews" | "reviews-done" | "reviews-failed" => {
+                    assert_eq!(state.turns()[1].tasks.len(), 3, "{name}");
+                }
+                "review-child" | "review-question" => {
+                    assert!(controller.render_snapshot().review_parent.is_some(), "{name}");
+                    assert_eq!(controller.pending_question().is_some(), name == "review-question");
                 }
                 "waits" | "waits-folded" => assert_eq!(state.waits_of("t-site").len(), 3, "{name}"),
                 "waits-many" => assert_eq!(state.waits_of("t-site").len(), 8, "{name}"),

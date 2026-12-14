@@ -1453,6 +1453,7 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(trouble_thread()),
             then: vec![action(ThreadAction::Subagent("sub-1".into()))],
         },
+        "reviews" | "reviews-done" | "reviews-failed" | "review-child" | "review-question" => reviews(name),
         "subagents" => Scene {
             events: with(subagents_thread()),
             then: Vec::new(),
@@ -1552,5 +1553,202 @@ pub(super) fn scene(name: &str) -> Scene {
             events: with(long_thread()),
             then: vec![action(ThreadAction::Acts(1))],
         },
+    }
+}
+
+fn reviews(name: &str) -> Scene {
+    use crowbar_protocol::lever::{TaskChild, TaskKind, TaskParent, TaskState, TaskSummary};
+    let cwd = "/home/crowbar/checkouts/tide";
+    let title = "Review the retry limit";
+    let done = name == "reviews-done";
+    let failed = name == "reviews-failed";
+    let now = unix_now();
+    let mut threads = vec![summary("parent", title, cwd, "done", 75, 0)];
+    let mut ask = turn(
+        2,
+        "Review the retry limit before we ship. Check recovery and test coverage too.",
+        "I split the review into three checks. I’ll bring the findings together here when everyone finishes.",
+        TurnState::Done,
+        (86, 75),
+    );
+    let mut front = None;
+    for (position, (id, purpose, secs)) in [
+        ("limit", "Check the attempt limit", 21),
+        ("restart", "Trace restart recovery", 54),
+        (
+            "tests",
+            if failed {
+                "Review test coverage for jobs that restart during a network outage"
+            } else {
+                "Review test coverage"
+            },
+            69,
+        ),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let (instance, harness, model) = if id == "limit" {
+            ("claude-code", "Claude Code", "Claude Opus 5.5")
+        } else {
+            ("opencode", "OpenCode", "anthropic/claude-sonnet-5-5")
+        };
+        let status = if done || id == "limit" {
+            "done"
+        } else if failed {
+            if id == "tests" { "failed" } else { "stopped" }
+        } else if id == "tests" {
+            "waiting"
+        } else {
+            "working"
+        };
+        let parent = TaskParent {
+            thread: "parent".into(),
+            task: id.into(),
+            group: "retry".into(),
+            kind: TaskKind::Review,
+            turn: 2,
+            activity: None,
+        };
+        let mut row = on(summary(id, purpose, cwd, status, 80, 0), instance, harness, model);
+        row.parent = Some(Box::new(parent.clone()));
+        row.mode = Some("read-only".into());
+        row.effort = Some("high".into());
+        row.turns = 1;
+        row.working |= row.waiting;
+        let state = if row.working { TaskState::Working } else { status.into() };
+        ask.tasks.push(TaskSummary {
+            id: id.into(),
+            kind: TaskKind::Review,
+            group: "retry".into(),
+            group_purpose: Some("Retry policy review".into()),
+            purpose: Some(purpose.into()),
+            turn: 2,
+            position: position as u64,
+            state,
+            instance: instance.into(),
+            model: model.into(),
+            effort: row.effort.clone(),
+            child: Some(TaskChild {
+                thread: id.into(),
+                turn: 1,
+            }),
+            started: now - 80,
+            ended: (!row.working).then_some(now - 80 + secs),
+            error: (status == "failed").then(|| "The connection closed before the review finished.".into()),
+        });
+        if (name == "review-child" && id == "restart") || (name == "review-question" && id == "tests") {
+            let mut work = turn(
+                1,
+                "Check how a restart affects a job with two failed attempts.",
+                "The worker restores the job ID after a restart. I’m checking whether it restores the attempt count too.",
+                TurnState::Working,
+                (80, 0),
+            );
+            if row.waiting {
+                work.message = "Find gaps in the tests for interrupted retries.".into();
+                work.answer =
+                    "The tests cover a successful retry and a permanent failure. One case needs a decision.".into();
+                work.requests.push(coverage_question());
+            }
+            work.context = None;
+            let mut child = resumed(id, purpose, cwd, vec![work]);
+            child.parent = Some(Box::new(parent));
+            child.effort = row.effort.clone();
+            child.mode = row.mode.clone();
+            front = Some(child);
+        }
+        threads.push(row);
+    }
+    let mut intro = turn(
+        1,
+        "Summarize the current retry policy.",
+        "A job gets three attempts. The worker waits longer after each timeout, then moves the job to the failed queue.",
+        TurnState::Done,
+        (182, 167),
+    );
+    intro.context = None;
+    ask.context = None;
+    let mut parent = resumed("parent", title, cwd, vec![intro, ask]);
+    if done {
+        let mut result = turn(
+            3,
+            "Review results for turn 2.",
+            "The limit holds in a single run. After a restart, the worker forgets the count and can try three more times. Save the count with the job and test a restart after the second attempt.",
+            TurnState::Done,
+            (10, 3),
+        );
+        result.context = None;
+        result.from_task = true;
+        parent.turns.push(result);
+    }
+    let mut events = Vec::new();
+    if let Some(child) = front {
+        let thread = child.thread.clone();
+        events.push(connected(Some(child)));
+        events.push(AgentEvent::ReviewParent {
+            thread,
+            parent: Some(Box::new(parent)),
+        });
+    } else {
+        events.push(connected(Some(parent)));
+    }
+    events.extend([
+        home(),
+        instances(),
+        AgentEvent::Threads {
+            threads,
+            finished: true,
+        },
+        offer(),
+        efforts(),
+    ]);
+    Scene {
+        events,
+        then: if name == "review-question" {
+            vec![Then::Draft("Restart after the second attempt")]
+        } else {
+            Vec::new()
+        },
+    }
+}
+
+fn coverage_question() -> Request {
+    Request {
+        id: "coverage".into(),
+        act: None,
+        subagent: None,
+        kind: "question".into(),
+        title: "Question".into(),
+        detail: "Which failure should I check first?".into(),
+        path: None,
+        answers: vec![RequestAnswer {
+            answer: "no".into(),
+            name: "Skip".into(),
+        }],
+        questions: vec![RequestQuestion {
+            id: "part".into(),
+            header: Some("Coverage".into()),
+            prompt: "Which failure should I check first?".into(),
+            multi_select: false,
+            options: [
+                (
+                    "Restart after a timeout",
+                    "Check that the retry count survives a restart.",
+                ),
+                ("Network loss", "Check when the next attempt runs."),
+            ]
+            .into_iter()
+            .map(|(label, description)| RequestQuestionOption {
+                id: label.into(),
+                label: label.into(),
+                description: Some(description.into()),
+                preview: None,
+            })
+            .collect(),
+        }],
+        state: RequestState::Waiting,
+        answer: None,
+        sending: None,
     }
 }
