@@ -921,7 +921,8 @@ A separate [lock reporter](src/theme_catalog/locks.rs) writes Fulcrum's
 lock state back over the open watch even during picture transfers.
 It preserves a lock followed immediately by an unlock and reports the
 current state again after reconnect. Only ordinary frame colors travel
-to Fulcrum. Its trusted asks retain their fixed palette.
+to Fulcrum. The desktop tone lets Fulcrum choose one of its own
+[system palettes](../../DESIGN.md#the-ask-card) when a question opens.
 
 Run `cargo test --locked --all-features -p crowbaros-shell theme_catalog`
 for startup, idle behavior, reconnection and missed updates.
@@ -1010,14 +1011,23 @@ license, asset, or Cargo lockfile was removed with the RPM recipe.
 ## Quick Theme Switcher
 
 Open the palette button in the bar or press **Super+Shift+T**. Use
-**Super+Shift+B** to start on the wallpaper row and **Super+Shift+A** to
+**Super+Shift+B** to start on **Wallpapers** and **Super+Shift+A** to
 open Appearance in Studio Settings. Fulcrum reserves Super+W for closing
 the focused window, with or without Shift.
+
+A strip along the bottom edge leaves the desktop visible. Click a tile
+or scroll over the strip to try a choice. The arrows at either end
+appear when there are more choices. **Keep** appears when the desktop
+has shown the preview. A check mark follows the selection.
+
+Open **•••** for favorites, recent choices, the author's defaults and
+**Create theme…**. Use the arrow keys in the menu. Escape dismisses
+the menu first and a second Escape leaves the switcher.
 
 | In the switcher | What happens |
 | --- | --- |
 | Left or Right, Home or End | Try a choice in the current row |
-| Down or Up | Move between the theme and wallpaper rows |
+| Down or Up | Switch between **Themes** and **Wallpapers** |
 | Type or Ctrl+F | Search by name or catalog ID. Enter tries the result |
 | Ctrl+1, Ctrl+2, Ctrl+3 | Show all themes, favorites or recent choices |
 | Ctrl+D | Add or remove a favorite |
@@ -1026,10 +1036,13 @@ the focused window, with or without Shift.
 | Ctrl+E or **Customize** | Open Appearance with the current preview as a draft |
 | Escape or a click outside | Drop the preview and return to your work |
 
-The dashed outline marks keyboard focus. Tab and Shift+Tab move it without
+The outer ring marks keyboard focus. Tab and Shift+Tab move it without
 trying a choice. Immediately after opening, Shift+Tab goes to **Create
 theme…**. While typing, Left and Right edit the search. Press Down to
-return to the themes. An empty result keeps the current preview in place.
+return to the themes. **Wallpapers** shows the design name in place of
+the search field. Press Ctrl+F to return to the same search. An empty
+result keeps the preview in place. Choose **Show all themes** to clear
+both the query and the filter.
 **Create theme…** opens Theme Studio. For example, try **Ember**, then
 press Down and Right to browse its five studies. Studio Mode keeps the
 desktop neutral. **See theme defaults** shows the author's colors and
@@ -1038,8 +1051,9 @@ desktop.
 
 The cards show [personal accents](../studio-settings/README.md#personal-accents)
 when you have chosen one for a design or locked one across themes.
-When the selected design has a personal accent, the line below the cards
-explains the adjustment or lock and any effect of contrast or Studio Mode.
+The line beneath the cards explains the desktop's adjustment or lock
+and any effect of contrast or Studio Mode. Searching leaves this line
+with the desktop until you try a result.
 **See theme defaults** shows the original card colors. In Studio Mode
 you can compare them while the desktop stays neutral.
 
@@ -1049,8 +1063,9 @@ Terminals and GTK apps wait for a save and may need reopening. A lock,
 dismissal or expiry brings back the latest saved desktop. If a preview
 does not reach the desktop within ten seconds of the launcher reply,
 the switcher releases it so you can try again. If a preview fails while
-you are on its wallpaper row, focus returns to the theme. Expiry leaves
-focus on **Cancel** if you moved there. A change to the saved picture
+you are on **Wallpapers**, focus returns to the theme. The **Close**
+button reads **Cancel** during a preview. It keeps its position and
+focus when the preview expires. A change to the saved picture
 never moves focus to **Follow theme wallpaper**. If a narrower window
 hides the focused tile, focus returns to the selection.
 
@@ -1062,7 +1077,7 @@ picture revision before releasing the pin.
 
 The launcher supplies catalog details and bounded pixels without giving
 the shell access to the person's home. The switcher requests one
-thumbnail at a time for up to three visible themes and three wallpapers.
+thumbnail at a time for up to five visible themes or wallpapers.
 It can reuse the desktop's decoded picture. Old replies cannot replace
 a newer choice.
 

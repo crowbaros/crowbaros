@@ -91,47 +91,47 @@ components:
     textColor: "{colors.void}"
     typography: "{typography.label}"
     rounded: "{rounded.control}"
-    padding: "0 16px"
-    height: "40px"
+    padding: "0 12px"
+    height: "34px"
   theme-card:
     backgroundColor: "{colors.abyss}"
     textColor: "{colors.frost}"
     typography: "{typography.label}"
     rounded: "{rounded.theme-card}"
-    padding: "8px"
+    padding: "4px"
   toggle-row:
     backgroundColor: "{colors.void}"
     textColor: "{colors.frost}"
     typography: "{typography.section}"
     rounded: "{rounded.control}"
-    padding: "8px 12px"
+    padding: "4px 8px"
   switch-off:
     backgroundColor: "{colors.dark-line}"
-    padding: "0 3px"
-    width: "44px"
-    height: "26px"
+    padding: "0 2px"
+    width: "34px"
+    height: "20px"
   switch-on:
     backgroundColor: "{colors.ice}"
-    padding: "0 3px"
-    width: "44px"
-    height: "26px"
+    padding: "0 2px"
+    width: "34px"
+    height: "20px"
   save-footer:
-    backgroundColor: "{colors.void}"
+    backgroundColor: "{colors.abyss}"
     textColor: "{colors.secondary-text}"
     typography: "{typography.supporting}"
-    padding: "16px 24px"
+    padding: "8px 24px"
   inline-error:
     backgroundColor: "{colors.void}"
     textColor: "{colors.frost}"
     typography: "{typography.supporting}"
     padding: "12px 24px"
   window-titlebar:
-    backgroundColor: "#2B2C30"
-    textColor: "#D6D7DA"
+    backgroundColor: "#181D22"
+    textColor: "#E5E5E5"
     padding: "0 10px"
     height: "30px"
   window-control:
-    textColor: "#D6D7DA"
+    textColor: "#E5E5E5"
     rounded: "0px"
     width: "20px"
     height: "20px"
@@ -149,7 +149,7 @@ This root record combines shared brand commitments with the implemented Studio S
 
 Sources are [the canonical brand tokens](docs/branding/crowbaros-brand-kit/tokens/crowbaros.tokens.json), [native palette mapping](apps/studio-settings/src/theme.rs), [native controls](apps/studio-settings/src/main.rs), [product commitments](PRODUCT.md) and the [surface brief](.impeccable/surfaces/apps-studio-settings-src-main-rs.md). The first-build captures in [.impeccable/review/studio-settings](.impeccable/review/studio-settings/) establish the four appearance variants, compact layout, About, close protection and error placement. Current source includes the subsequent focus, native-title and error-copy corrections; those captures predate them. This document records implementation, not a final build or validation verdict. Follow the [finish review](.impeccable/review/studio-settings/finish-review.md) for that evidence.
 
-Under the [vision](docs/archive/substrate-vision/VISION.md), this system has a wider job than one settings app. The shell draws every Tool's interface from these tokens and components, so they are the parts all Tool surfaces are made from. Trusted system surfaces (asks, the confirm gesture, previews and the powerbox) are part of Base: they cannot be themed, and a Tool must not be able to imitate them. The ask card is designed, under [Trusted surfaces](#trusted-surfaces); previews and the powerbox are not yet. [PRODUCT.md](PRODUCT.md) lists the constraints.
+Under the [vision](docs/archive/substrate-vision/VISION.md), this system has a wider job than one settings app. The shell draws every Tool's interface from these tokens and components, so they are the parts all Tool surfaces are made from. Base owns trusted system surfaces (asks, the confirm gesture, previews and the powerbox). A theme cannot style them and a Tool must never imitate them. The ask card is designed, under [Trusted surfaces](#trusted-surfaces); previews and the powerbox are not yet. [PRODUCT.md](PRODUCT.md) lists the constraints.
 
 **Key Characteristics:**
 
@@ -199,13 +199,13 @@ The sidecar's tonal ramps are generated swatch illustrations, not additional app
 
 **Interface:** Manrope Regular, Semibold and Bold, bundled as local static fonts. **Technical text:** bundled IBM Plex Mono Regular. The native application loads these fonts directly through GPUI. Browser-side component samples name the same families with generic fallbacks; they illustrate native styling, not a web implementation.
 
-The native hierarchy uses the title role for page headings, section for setting names, label for buttons/navigation/theme names, body for introductory and About copy, and supporting for explanations and status. The small technical role is confined to About's stack line. Appearance uses a 21px bold heading for the current choice. The second line of each theme card uses 11px type, and a selected wallpaper adds a 10px selection label. About also uses a regular-weight section-sized introduction. The source does not author a tracking or line-height scale, so neither is invented here.
+Page headings use the title role, setting names use section, and explanations and status use supporting. Appearance names the current choice in 23px bold type. Theme and wallpaper names use 13px and 12px semibold type. About uses a regular-weight section-sized introduction and reserves the technical role for its stack line.
 
 **The Human Type Rule.** Use Manrope for the interface and IBM Plex Mono for technical information. Use the supplied outlined logo master when a wordmark is required; typed UI text is not a substitute for that asset.
 
 ## Layout
 
-Studio Settings opens at 980 × 720 logical pixels and has an 800 × 640 minimum. Fulcrum’s 30px titlebar sits above a sidebar (176px) and flexible content column. The sidebar uses 16px padding; the content uses 24px padding. Three equal columns hold six themes or three wallpaper choices per page with 8px gaps. Appearance uses 12px between groups. These are observed native measurements, not a universal desktop-window template.
+Studio Settings requests a 980 × 720 window with an 800 × 640 minimum. On a compact display, open maximized to keep the controls clear of the bar and dock. Below Fulcrum’s 30px titlebar, a 176px sidebar with 16px padding sits beside the content. Allow 24px around Appearance and center its content at up to 1056px on wide screens. Reduce vertical padding to 12px in short windows. Show a slim draggable thumb at the edge when the page scrolls. Use three to five equal columns in the theme gallery, 8px between tiles and 16px between rows. Fit one to three complete rows below the preview and any open accent tools. Show up to three wallpapers at a time.
 
 The content scrolls vertically as space tightens. The titlebar, sidebar and footer remain outside that scrolling plane; the error band sits immediately above the footer when needed. The app retains its desktop composition at minimum size rather than shrinking the type or adopting a mobile navigation model. No web breakpoint or iOS/Android layout is implied.
 
@@ -219,9 +219,9 @@ Enabled buttons, chips and choice cards underline their labels on hover and keep
 
 ## Shapes
 
-Native controls use the established gently rounded control shape. Theme and wallpaper cards use the theme-card radius, with an inset preview at the theme-preview radius. Setting rows share the control radius, with their unfocused border matching the canvas. Switch tracks are fully rounded pills (44 × 26px) with a circular thumb (20px) and horizontal inset (3px). Small schematic rectangles inside theme previews are drawings of UI, not a separate card or icon system.
+Use gently rounded controls. Theme and wallpaper cards have a 10px radius and an inset preview. Switches use a 34 × 20px track, a circular 16px thumb and a 2px inset. Keep the whole row interactive.
 
-**The State Separation Rule.** Distinguish focus from selection. Native buttons and theme cards use a dashed focused border; primary buttons use on-accent contrast for that border. A selected theme retains its solid border and “Selected” label when unfocused. Toggle rows use a solid focus border independent of their On/Off state.
+**The State Separation Rule.** Distinguish keyboard focus from selection. In the Quick Theme Switcher and Appearance, an outer focus ring sits clear of the selection border. Use the legible accent or fall back to focus ink. Elsewhere, use a dashed outline for keyboard focus and on-accent contrast for a primary button. Mark a selected tile with a check. Keep its solid outline as focus moves elsewhere. Give the switch row a focus outline independent of its On/Off state.
 
 ## Components
 
@@ -229,11 +229,15 @@ Native controls use the established gently rounded control shape. Theme and wall
 
 Buttons are compact and direct: 40px high, with 16px horizontal padding, the control radius, a two-pixel border and semibold label type. Primary uses accent/on-accent; secondary uses surface/text with the line border. Focus uses the State Separation Rule. Enabled hover and disabled opacity are recorded under Elevation & Depth.
 
-Appearance and About reuse these controls in the sidebar; the active destination uses the primary fill. Native tab focus follows visible controls. Native focus/accessibility semantics are not inferred from the HTML examples in the sidecar.
+The Studio Settings sidebar uses left-aligned, 34px-high destinations. Use the primary fill for the active page and leave other destinations unframed. Use 32–34px actions for the theme tools, history and save controls. A single primary action anchors each decision.
 
 ### Window titlebar and controls
 
 Fulcrum draws the same 30px titlebar over floating, snapped and maximized windows, including the popped-out Agent’s surface. Fullscreen hides the bar. A 16px app icon sits at the left. The right end holds Minimize, Maximize, Tile and Close. Tile becomes Restore when the window is snapped or maximized. The controls are 20px squares, spaced 8px apart, with 10px at each end of the bar. The icons have no button fill until hover. Close hovers red. On exceptionally narrow windows the rightmost controls take priority.
+
+The titlebar follows the desktop canvas, including a live theme trial. Its built-in symbols and controls switch between light and dark ink. Studio Mode uses a neutral surface. The 2px frame carries the theme’s focus color. The titlebar colors in the token list describe the default desktop.
+
+![Studio Settings titlebars in One Light, Ember and Studio Mode, from top to bottom](compositor/docs/assets/titlebars.png)
 
 Drag the bar to move the window or double-click to toggle maximize. The resize cursor follows the edges and corners of a floating window and the divider between snapped windows. A drag on that divider adjusts both tiles. If the visible apps’ size limits conflict, the divider keeps enough space for both titlebars where possible. A tile moved to another workspace joins the split there. The dock restores minimized windows.
 
@@ -250,27 +254,27 @@ The 24px bar stays quiet and carries no window taskbar; the dock is the primary 
 
 ### Theme choices
 
-The shell centers the Quick Theme Switcher over the current work. Its two horizontal rows show up to three themes and three wallpapers at a time. A dashed outline follows focus. The Saved and Preview labels identify the saved design and the live trial. Comparing theme defaults changes only the cards.
+The Quick Theme Switcher sits at the bottom edge of the desktop. The **Themes** and **Wallpapers** tabs share a strip of up to five previews. Only show arrows when more choices are available. Keep search beside the options menu, which holds filters, favorites, defaults and Theme Studio. The footer names the saved design or the trial and its artwork. Offer **Keep** once the trial appears on the desktop. **Close** reads **Cancel** during the trial and stays in place. Show the theme name in place of search on the **Wallpapers** tab.
 
-A 196 × 116px desktop preview shared with the switcher uses the selected wallpaper, two sample windows, a bar and a dock. The samples use the draft palette and contain no personal content. Place the design name, active theme, variant and unsaved state beside the preview. Keep Inspect, Reset theme and Theme Studio together. Inspect expands the sources and locks in place. Search sits beside the Themes heading. An empty result keeps the preview, wallpapers and Clear search available.
+The switcher and Settings share a 16∶9 desktop with two sample windows, a bar and a dock. Settings scales it from 160 to 464px wide. In a tall tile, put the wallpapers below the sample. Short windows fit the tools beneath the sample. Distinguish a live **Desktop preview** from a local **Settings preview** even when a trial ends. **Accent & details** reveals sources, locks, Reset theme and Theme Studio in place. Keep History close to the name. Place search beside the Themes heading. An empty result preserves the preview and keeps the tabs and search in place. Keep **Clear search** inside the field.
 
-The [accent inspector](apps/studio-settings/README.md#personal-accents) names each swatch and underlines the selected name. Keyboard focus has a dashed border. Show the displayed hex color and its source together. Keep the local choice visible under a lock. When a contrast adjustment changes the fill, show the requested color as well. Studio Mode hides the color dots and keeps their names.
+The [accent inspector](apps/studio-settings/README.md#personal-accents) names each swatch and sets the selected name in bold. Keyboard focus has an outer ring. Show the displayed hex color and its source together. Keep the local choice visible under a lock. When a contrast adjustment changes the fill, show the requested color as well. Studio Mode hides the color dots and keeps their names.
 
-A 59px theme card pairs a 40 × 36px schematic in the design's colors with its name and source. Each wallpaper card shows a 57px-high crop and the picture's name. The active and previewed choices remain identifiable by name. Duplicate names include the source and catalog ID in the accessible label and heading.
+Show artwork behind the sample windows and five palette dots. Keep the name and trailing check below the scene. Label the wallpaper with its title or personal filename. When the artwork is unavailable, show a palette sample in the theme tile. Duplicate design names include the source and catalog ID in the accessible label and heading.
 
-Selection adds the focus-colored border and “Selected” text. Keyboard focus changes the border to dashed. Tab moves focus without changing the draft. The focused group scrolls into view above the footer. Choosing a card previews the design in Settings. Paging and filtering leave the selection alone. Studio Mode makes the schematics gray and replaces wallpaper images with a neutral canvas while keeping the underlying choices labeled.
+Tab moves focus without changing the draft. Keep the focused group in view above the footer. Choosing a tile previews the design in Settings. Paging, scrolling and filtering leave the selection alone. Studio Mode keeps the choice names visible against a neutral canvas.
 
-[Appearance history](apps/studio-settings/README.md#appearance-history) places the current and selected revisions side by side. Show a sample desktop in each palette with the theme, time, source and picture status. Keep personal windows and photos out of both samples. A dashed outline marks keyboard focus on the comparison. Confirm removal and restore in place. Start on **Cancel** whenever the action would permanently remove an entry.
+[Appearance history](apps/studio-settings/README.md#appearance-history) places the current and selected revisions side by side. Show a sample desktop in each palette with the theme, time, source and picture status. Include the saved artwork only for a verified installed wallpaper outside Studio Mode. Keep personal windows and photos out of both samples. Keep the selected card marked while focus moves to its actions. Confirm removal and restore in place. Name the appearance being restored. Place confirmation below the original target so a repeated click cannot apply the change. Start on **Cancel** for a restore and whenever the action would permanently remove an entry.
 
 ### Setting rows and switches
 
-Each setting row combines a semibold setting name, supporting explanation, explicit On/Off text and a pill switch. The entire row is the interactive control, with 8px vertical and 12px horizontal padding and 20px gaps. Off uses line/text for track/thumb; On uses accent/on-accent. On moves the thumb to the end without authored interpolation. Studio Mode neutralizes the window immediately. Studio Mode does not calibrate a display.
+A setting row pairs its semibold name and explanation with On/Off text and a switch. Group each Appearance switch with its label on a quiet surface with 8px vertical and 12px horizontal padding. Off uses line/text for the track and thumb. On uses accent/on-accent and moves the thumb to the end. Studio Mode uses neutral grays immediately and leaves display calibration alone.
 
-The **Reduced motion preference** row says “Skip the fade when switching wallpapers.” This switch is on by default. Saving it takes effect on the desktop. A line below the switches explains that some applications need to reopen to use new colors.
+The **Reduced motion** row says “Skip the fade between wallpapers.” This switch is on by default. Saving it takes effect on the desktop. The preview status explains when apps may need reopening.
 
 ### Status, errors and close protection
 
-The footer uses supporting text and a top divider, with 24px horizontal and 16px vertical padding. It distinguishes preview, saving and saved states beside Undo and Save changes. Saving disables the actions that would conflict with the in-flight operation. Undo discards the preview and reveals the latest saved choices.
+The footer uses supporting text on the surface color with 8px vertical padding. In Appearance, show the footer when a change, status or action needs attention. Keep Undo and Save changes together at the trailing edge while editing. Saving disables conflicting actions. Undo discards the preview and reveals the latest saved choices.
 
 Errors appear in a separate band above the footer, using the current text and line colors rather than an invented error palette. The source's write-permission message names the settings directory, asks the user to restore write permission, and directs them to Save changes again. The text column wraps within the available width while Reload saved retains its width; the error band does not shrink into the footer. The draft remains available. Reload saved re-reads storage and discards the current preview; it does not repair permissions.
 
@@ -286,7 +290,15 @@ The Rookslash vector masters, engraved crow, palette and font commitments remain
 
 Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its words are fixed; [#707](https://github.com/crowbaros/crowbaros/issues/707) is its spec. Every colour, type role and measure is named once, in [`compositor/src/ask/look.rs`](compositor/src/ask/look.rs), whose tests hold every text to 4.5 to 1 on its ground, the title and values to 7 to 1, and no text under 12 logical pixels. The values below are in logical pixels.
 
-**Palette.** One fixed dark palette that no theme, Studio Mode or appearance choice changes: a near-black card (#10161C) with a 1px slate edge, text from #F4F8FA (title) through #DCE5EB (sentences) to #A3B4C1 (labels and keys), and a darker well (#0A0F14) under an act's rows. Amber (#E8A838) is the system's own mark. Green (#1A7350) is Yes on a one-off act. The scrim behind the card is black at 77%.
+**Palette.** When a question first opens, Fulcrum uses the same light threshold as the titlebar. A dark canvas with equal red, green and blue channels, including Studio Mode, gets the neutral card. The question keeps that palette through a change of desktop or a return to the queue. Each palette has a 1px edge. The scrim behind the card is black at 77%.
+
+| System palette | Card | Title | Sentence | Act rows |
+| --- | --- | --- | --- | --- |
+| Light | #F7F8FB | #171D28 | #253041 | #E9EDF4 |
+| Dark | #10161C | #F4F8FA | #DCE5EB | #0A0F14 |
+| Neutral | #1C1C1C | #F6F6F6 | #E4E4E4 | #121212 |
+
+![The same protected question in One Light, One Dark and Studio Mode](compositor/docs/assets/ask-palettes.webp)
 
 **Type.** Manrope for words and IBM Plex Mono, at normal weight, for machine text alone: commands, paths, package and service names, thread IDs, and "sudo" where Fulcrum's own asks name it. Title 20/26 bold (16/22 on a narrow card); the line beneath it 14/20; a sentence 14/21; a row's label 12 semibold beside a 14 value, or 13 mono; the first sentence of an ask that turns asks off 16/24; buttons 14 semibold with their keys at 12.
 
@@ -297,7 +309,7 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 - The body: the act's sentence, then its rows in the well, with one label column for the whole card so values line up from act to act. A batch numbers its acts. A run of machine text that fits a line is kept whole; a longer one wraps at a `/`.
 - The foot: No (Esc) and Yes (Ctrl+Alt+Enter) at the right, each key inside its button; on a thread's ask, "Let this thread act as root…" as a quiet underlined link at the left.
 
-**Two weights.** A one-off act has the amber line, a slate edge and a green Yes. An ask that turns asks off (YOLO mode, a root allowance) adds a 5px amber band, a warm head (#332D20), an amber edge and an amber Yes with dark words.
+**Two weights.** A one-off act has the amber line (#E8A838), a quiet edge and a green Yes (#1A7350). An ask that turns asks off (YOLO mode, a root allowance) adds a 5px amber band, a warm head (#FFF0D2 on light, #332D20 otherwise), an amber edge and an amber Yes with dark words. When the head has to scroll, the amber band stays in place and the text moves over the card’s ground. The keyhole is always #332D20. On light cards, a 1px #936C30 edge separates the amber tile and stripe from the pale background.
 
 **States.** Yes always reads "Yes". Through the half-second wait it is a faint wash of its own colour in a faint outline, its words still readable, with a bar along its foot that fills over a rail. A long act scrolls whatever is asked, and a yes needs no scrolling: a 24px fade at each scrolling edge, a line under the head once scrolled, and a 6px thumb in a track.
 
@@ -305,7 +317,7 @@ Fulcrum draws the ask card itself, on the CPU, from root-owned system fonts. Its
 
 **Elevation.** The ask card is the one surface with an authored shadow, a soft drop 24px around it, so it stands above the Agent's own cards.
 
-**The Trusted Rule.** Nothing on the ask card follows the theme, and nothing a Tool draws may take its amber mark, its keyhole or its layout.
+**The Trusted Rule.** Only the canvas tone guides the choice among Fulcrum’s system palettes. Themes supply no ask colors, fonts or artwork. A Tool must never use the amber mark, its keyhole or the card’s layout.
 
 ## Do's and Don'ts
 

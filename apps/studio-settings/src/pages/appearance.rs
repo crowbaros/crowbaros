@@ -25,7 +25,11 @@ use crowbar_theme::{
     personalization::{Accent, Accents, Resolved},
     store::Personalization,
 };
-use crowbar_ui::{divider, toggle_pill};
+use crowbar_ui::{
+    ButtonVariant, action_button,
+    compact::{focus_ring, quiet_action},
+    toggle_pill,
+};
 use gpui::{Context, Div, FocusHandle, FontWeight, Role, Stateful, Window, div, prelude::*, px, rgb};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,6 +37,50 @@ enum ReadState {
     Ready,
     Loading,
     ChangedDuringLoad,
+}
+
+pub(crate) fn short_window(window: &Window) -> bool {
+    window.viewport_size().height < px(704.)
+}
+
+fn narrow_window(window: &Window) -> bool {
+    content_width(window) < 712.
+}
+
+pub(crate) fn content_width(window: &Window) -> f32 {
+    let viewport = window.viewport_size();
+    let limit = (756. + (f32::from(viewport.height) - 720.) * 1.35).clamp(756., 1056.);
+    (f32::from(viewport.width) - crowbar_ui::SIDEBAR_WIDTH - 48.).min(limit)
+}
+
+struct HeaderLayout {
+    narrow: bool,
+    short: bool,
+    stack: bool,
+    width: f32,
+    wallpaper_width: f32,
+}
+
+impl HeaderLayout {
+    fn new(window: &Window) -> Self {
+        let available = content_width(window);
+        let narrow = narrow_window(window);
+        let short = narrow && short_window(window) && available >= 568.;
+        let stack = narrow && !short;
+        let width = if short {
+            212.
+        } else {
+            (available * 0.44).clamp(160., 464.)
+        };
+        let wallpaper_width = if stack { available } else { available - width - 16. };
+        Self {
+            narrow,
+            short,
+            stack,
+            width,
+            wallpaper_width,
+        }
+    }
 }
 
 /// Pure, GPUI-independent state machine for Appearance preferences and live theme previewing.
@@ -47,7 +95,7 @@ pub(crate) struct AppearanceState {
     catalog: Vec<crowbar_theme::Theme>,
     results: Option<Vec<usize>>,
     catalog_draft: Option<catalog::Draft>,
-    trial: Option<appearance::ConnectedTrial>,
+    trial: Option<appearance::TrialWatch>,
     pub(crate) previewing: bool,
     pub(crate) load_error: bool,
     pub(crate) error: Option<String>,
@@ -107,6 +155,55 @@ impl From<appearance::SaveResult> for SavedAppearance {
             theme_sync_warning: saved.theme_sync_warning,
             restart_notice: saved.applications.and_then(appearance::AppReport::restart_notice),
         }
+    }
+}
+
+struct Hint(gpui::SharedString, Palette);
+
+impl gpui::Render for Hint {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
+            .px_3()
+            .py_2()
+            .rounded(px(7.))
+            .bg(gpui::rgb(self.1.surface_elevated))
+            .text_color(gpui::rgb(self.1.text))
+            .text_size(px(13.))
+            .max_w(px(276.))
+            .shadow_md()
+            .child(self.0.clone())
+    }
+}
+
+struct Tools<'a, 'b> {
+    palette: Palette,
+    window: &'a Window,
+    cx: &'a Context<'b, Settings>,
+}
+
+impl Tools<'_, '_> {
+    fn link(
+        &self,
+        id: &'static str,
+        focus: &FocusHandle,
+        title: &'static str,
+        enabled: bool,
+        activate: impl Fn(&mut Settings, &mut Window, &mut Context<Settings>) + 'static,
+    ) -> Stateful<Div> {
+        let view = self.cx.weak_entity();
+        let button = action_button(
+            id,
+            focus,
+            title,
+            self.palette,
+            self.window,
+            ButtonVariant::Ghost,
+            enabled,
+            move |window, cx| {
+                let _ = view.update(cx, |this, cx| activate(this, window, cx));
+            },
+        );
+        quiet_action(button, self.palette).when(focus.is_focused(self.window), |b| focus_ring(b, self.palette))
     }
 }
 
@@ -483,9 +580,15 @@ impl AppearanceState {
                 if let Some(warning) = &self.error {
                     log::warn!("STUDIO event=theme-sync-failed {warning}");
                 }
-                self.status = saved
-                    .restart_notice
-                    .map_or_else(|| "Saved.".into(), |notice| format!("Saved. {notice}."));
+                self.status = saved.restart_notice.map_or_else(
+                    || "Saved.".into(),
+                    |_| {
+                        format!(
+                            "{} saved. Reopen affected apps to see the new colors.",
+                            self.live_theme.name
+                        )
+                    },
+                );
                 if refresh {
                     self.refresh_warning = self.error.clone().map(|warning| (warning, self.status.clone()));
                     SaveOutcome::Refresh
@@ -534,7 +637,7 @@ impl AppearanceState {
         self.catalog_draft = None;
         self.trial = None;
         self.previewing = false;
-        self.status = "Preview reset.".into();
+        self.status.clear();
         if !self.load_error {
             self.error = None;
         }
@@ -718,8 +821,8 @@ impl AppearancePage {
     ) -> Self {
         let state = AppearanceState::new(paths, theme::LiveTheme::initial(), ReadState::Loading);
         Self {
+            gallery: gallery::Gallery::new(&state.paths, window, cx),
             state,
-            gallery: gallery::Gallery::new(window, cx),
             history: None,
             inspector: inspector::Inspector::new(start_app, cx),
             pictures: pictures::Pictures::default(),
@@ -756,7 +859,7 @@ impl AppearancePage {
         let Some(history) = &mut self.history else { return };
         self.scroll.scroll_to_item(0);
         if matches!(command, history::Command::Back) {
-            self.history = None;
+            self.on_leave(cx);
             window.focus(self.inspector.history_handle(), cx);
             cx.notify();
         } else if let Some(request) = history.dispatch(command, self.state.paths.clone(), window, cx) {
@@ -827,12 +930,17 @@ impl AppearancePage {
         }
         .into();
         self.wallpaper.focus(window, cx);
-        self.scroll.scroll_to_item(2);
+        self.scroll.scroll_to_item(0);
         cx.notify();
         wallpaper::save(paths, shown, follow, cx);
     }
 
-    pub(crate) fn finish_open(&mut self, state: AppearanceState) {
+    pub(crate) fn finish_open(
+        &mut self,
+        state: AppearanceState,
+        preview_end: Option<async_channel::Receiver<()>>,
+        cx: &mut Context<Settings>,
+    ) {
         log::info!(
             "STUDIO event=opened theme={:?} studio={} reduced_motion={} wallpaper={:?}",
             state.draft.theme,
@@ -841,6 +949,22 @@ impl AppearancePage {
             state.draft.wallpaper
         );
         self.state = state;
+        if let Some(end) = preview_end {
+            cx.spawn(async move |this, cx| {
+                if end.recv().await.is_ok() {
+                    let _ = this.update(cx, |this, cx| {
+                        let state = &mut this.pages.appearance.state;
+                        if state.trial.take().is_some() {
+                            if !state.in_flight() && state.status.is_empty() && !state.load_error {
+                                state.status = "Desktop preview ended. Your changes are still in Settings.".into();
+                            }
+                            cx.notify();
+                        }
+                    });
+                }
+            })
+            .detach();
+        }
     }
 
     pub(crate) fn initial_focus(&self) -> &FocusHandle {
@@ -849,6 +973,28 @@ impl AppearancePage {
 
     pub(crate) fn active_palette(&self) -> Palette {
         self.state.active_palette()
+    }
+
+    pub(crate) fn frame_palette(&self, preview: Palette) -> Palette {
+        if self.state.trial.is_none() && self.state.has_unsaved_edits() && !self.state.displayed().studio {
+            self.state.live_theme.resolve(None, false)
+        } else {
+            preview
+        }
+    }
+
+    pub(crate) fn status_line(status: String, p: Palette) -> Div {
+        div().flex_shrink_0().flex().items_center().gap_3().child(
+            div()
+                .id("appearance-status")
+                .role(Role::Status)
+                .aria_label(status.clone())
+                .flex_1()
+                .min_w_0()
+                .text_size(px(14.))
+                .text_color(rgb(p.text))
+                .child(status),
+        )
     }
 
     pub(crate) fn observe(
@@ -908,6 +1054,46 @@ impl AppearancePage {
         }
     }
 
+    pub(crate) fn ready_comparison(&self) -> Option<&FocusHandle> {
+        self.history.as_ref()?.ready_comparison()
+    }
+
+    pub(crate) fn history_footer(&self, p: Palette, window: &Window) -> Option<Div> {
+        let history = self.history.as_ref()?;
+        if self.state.busy {
+            return None;
+        }
+        Some(
+            div().flex_shrink_0().flex().items_center().gap_3().child(
+                div().flex_1().min_w_0().flex().flex_wrap().gap_4().children(
+                    history.shortcuts(window).into_iter().map(|(key, action)| {
+                        crowbar_ui::compact::shortcut(key, action, p)
+                            .id(key)
+                            .role(gpui::Role::Group)
+                            .aria_label(format!("{key} {action}"))
+                    }),
+                ),
+            ),
+        )
+    }
+
+    pub(crate) fn needs_footer(&self) -> bool {
+        if self.history.is_some() {
+            return true;
+        }
+        self.state.read != ReadState::Ready
+            || self.state.has_unsaved_edits()
+            || self.state.busy
+            || !self.state.status.is_empty()
+    }
+
+    fn show_switch_descriptions(&self, window: &Window) -> bool {
+        !short_window(window)
+            || window.viewport_size().height >= px(620.)
+                && !self.inspector.expanded
+                && self.state.results.as_ref().is_some_and(|indices| indices.len() <= 3)
+    }
+
     fn toggle_row(
         &self,
         spec: ToggleRowSpec<'_>,
@@ -917,28 +1103,44 @@ impl AppearancePage {
     ) -> Stateful<Div> {
         let focus_click = spec.handle.clone();
         let toggle = spec.toggle;
+        let (name, changed) = match toggle {
+            AppearanceToggle::Studio => ("Studio Mode", self.state.selection.studio),
+            AppearanceToggle::ReducedMotion => ("Reduced motion", self.state.selection.reduced_motion),
+        };
+        let value = if spec.value { "On" } else { "Off" };
+        let scope = if changed {
+            "Unsaved global setting"
+        } else {
+            "Global setting"
+        };
         div()
             .id(spec.id)
             .role(Role::Switch)
             .aria_label(spec.title)
             .aria_description(spec.description)
+            .when(!self.show_switch_descriptions(window), |d| {
+                d.tooltip(move |_, cx| cx.new(|_| Hint(spec.description.into(), p)).into())
+            })
             .aria_disabled(self.state.in_flight())
             .aria_toggled(toggled(spec.value))
             .track_focus(spec.handle)
             .flex()
             .items_center()
-            .gap_5()
+            .gap_2()
+            .flex_1()
+            .min_w_0()
             .py_2()
             .px_3()
-            .rounded(px(10.))
+            .bg(rgb(p.surface))
+            .rounded(px(8.))
             .border_2()
-            .border_color(rgb(if spec.handle.is_focused(window) {
-                p.focus
-            } else {
-                p.canvas
-            }))
+            .border_color(gpui::transparent_black())
+            .when(
+                spec.handle.is_focused(window) && window.last_input_was_keyboard(),
+                |d| focus_ring(d, p),
+            )
             .cursor_pointer()
-            .hover(|s| s.bg(rgb(p.surface)))
+            .hover(|s| s.bg(rgb(p.surface_elevated)))
             .child(
                 div()
                     .flex_1()
@@ -946,24 +1148,28 @@ impl AppearancePage {
                     .flex()
                     .flex_col()
                     .gap_1()
-                    .child(
-                        div()
-                            .text_size(px(14.))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(spec.title),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(12.))
-                            .text_color(rgb(p.muted))
-                            .child(spec.description),
-                    ),
+                    .child(div().text_size(px(14.)).font_weight(FontWeight::SEMIBOLD).child(name))
+                    .when(self.show_switch_descriptions(window), |d| {
+                        d.child(
+                            div()
+                                .text_size(px(12.))
+                                .text_color(rgb(p.muted))
+                                .child(spec.description),
+                        )
+                    }),
             )
             .child(
                 div()
+                    .id((spec.id, 0_usize))
+                    .role(Role::Status)
+                    .aria_label(format!("{name}: {value} · {scope}"))
                     .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child(if spec.value { "On" } else { "Off" }),
+                    .text_color(rgb(if changed {
+                        crowbar_ui::compact::signal(p)
+                    } else {
+                        p.muted
+                    }))
+                    .child(value),
             )
             .child(toggle_pill(spec.value, p))
             .on_click(cx.listener(move |this, _, window, cx| {
@@ -982,8 +1188,10 @@ impl AppearancePage {
 }
 
 impl SettingsPage for AppearancePage {
-    fn on_leave(&mut self, _cx: &mut Context<Settings>) {
-        self.history = None;
+    fn on_leave(&mut self, cx: &mut Context<Settings>) {
+        if let Some(history) = self.history.take() {
+            history.close(cx);
+        }
     }
 
     fn cancel_escape(&mut self, window: &mut Window, cx: &mut Context<Settings>) -> bool {
@@ -1075,6 +1283,9 @@ impl SettingsPage for AppearancePage {
 
     fn undo(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.browsing_history() && self.state.undo() {
+            if !self.state.load_error {
+                self.state.status = format!("Back to {}.", self.state.saved_name());
+            }
             self.inspector.clear_notice();
             log::info!("STUDIO event=undo");
             cx.notify();
@@ -1085,7 +1296,7 @@ impl SettingsPage for AppearancePage {
     }
 
     fn footer_mode(&self) -> FooterMode {
-        if self.browsing_history() {
+        if self.history.as_ref().is_some_and(|history| !history.confirming()) {
             FooterMode::Refresh
         } else {
             FooterMode::SaveUndo
@@ -1113,15 +1324,14 @@ impl SettingsPage for AppearancePage {
     }
 
     fn footer_status(&self) -> String {
-        if self.browsing_history() {
-            if self.state.busy {
-                "Saving…".into()
-            } else {
-                "← → Browse   P Pin   Del Remove   Enter Restore   U Undo   Esc Back".into()
-            }
-        } else {
-            self.state.footer_status()
+        let state = &self.state;
+        if !state.status.is_empty() || state.in_flight() || state.load_error || !state.has_unsaved_edits() {
+            return state.footer_status();
         }
+        if state.trial.is_some() {
+            return format!("Previewing on your desktop. Undo returns to {}.", state.saved_name());
+        }
+        "Preview in Settings. Save to apply it to your desktop.".into()
     }
 
     fn error(&self) -> Option<String> {
@@ -1141,48 +1351,45 @@ impl SettingsPage for AppearancePage {
             return history.render(self.state.busy, p, window, cx);
         }
         let displayed = self.state.displayed();
-        self.gallery(p, window, cx)
+        div()
+            .flex()
+            .flex_col()
+            .gap_3()
+            .when(short_window(window), gpui::Styled::gap_2)
+            .child(self.inspector(p, window, cx).flex_shrink_0())
+            .child(self.themes(p, window, cx).flex_shrink_0())
             .child(
                 div()
                     .flex()
-                    .flex_col()
                     .flex_shrink_0()
-                    .border_t_1()
-                    .border_b_1()
-                    .border_color(rgb(p.line))
+                    .pt(px(if short_window(window) { 12. } else { 8. }))
+                    .gap_4()
                     .child(self.toggle_row(
                         ToggleRowSpec {
                             id: "toggle-studio",
                             handle: &self.studio_handle,
                             toggle: AppearanceToggle::Studio,
                             title: "Studio Mode",
-                            description: "Use neutral grays for visual work. This does not calibrate your display.",
+                            description: "Use neutral grays across the desktop.",
                             value: displayed.studio,
                         },
                         p,
                         window,
                         cx,
                     ))
-                    .child(divider(p))
                     .child(self.toggle_row(
                         ToggleRowSpec {
                             id: "toggle-reduced-motion",
                             handle: &self.reduced_motion_handle,
                             toggle: AppearanceToggle::ReducedMotion,
                             title: "Reduced motion preference",
-                            description: "Skip the fade when switching wallpapers.",
+                            description: "Skip the fade between wallpapers.",
                             value: displayed.reduced_motion,
                         },
                         p,
                         window,
                         cx,
                     )),
-            )
-            .child(
-                div()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child("Some applications need to reopen to use new colors."),
             )
     }
 }
@@ -1298,7 +1505,7 @@ mod tests {
         assert!(!state.undo(), "undo on clean appearance must be a no-op");
         assert_eq!(
             state.footer_status(),
-            "Saved. Reopen running apps for the new colors (Foot, GTK 3, GTK 4)."
+            "Warm Paper saved. Reopen affected apps to see the new colors."
         );
 
         assert!(state.select_theme(Theme::Light));

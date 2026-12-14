@@ -125,9 +125,11 @@ titlebar or no titlebar and release the request to restore Fulcrum's bar.
 An active XDG decoration takes precedence and uses Fulcrum's bar.
 Fullscreen, popups and shell layers have no titlebar. The client geometry,
 input coordinates, window captures and accessibility tree describe the app
-inside the frame. The shell can supply a 16px launcher icon over its control
-channel. Fulcrum decodes a fixed number of pixels and opens no path the app
-or shell names.
+inside the frame. Fulcrum derives the bar, controls and built-in symbols
+from the desktop background in the shell’s `set_theme` request. The shell
+can supply a 16px launcher icon over its control channel. Fulcrum preserves
+the supplied colors, decodes a fixed number of pixels and opens no path
+the app or shell names.
 
 Only the person’s pointer operates the frame. The Agent’s virtual pointer
 and the app’s accessibility tree stop at the client boundary. The person
@@ -470,9 +472,13 @@ in memory. It identifies the owner from the socket peer and reserves a
 sequence before staging pixels. Only that choice can be kept with its
 trial ID. A lock, loss of the shell connection, expiry or loss of a
 connected owner clears the overlay. The shell sends the current frame
-colors to Fulcrum through its existing `set_theme` request. Protected asks
-keep their own palette. The portal and generated app settings follow
-only published revisions.
+colors to Fulcrum through its existing `set_theme` request. When a
+[protected ask](../DESIGN.md#trusted-surfaces) first opens, Fulcrum
+classifies the canvas as light, neutral dark or dark. Only that choice
+reaches the card. The three palettes, authority mark, text, layout and
+input rules belong to Fulcrum. The choice stays with the question through
+a theme change or a return to the queue. The portal and generated app
+settings follow only published revisions.
 
 On an unlocked desktop without a protected ask, Fulcrum sends
 `theme_switcher`, `background_switcher` or `appearance_settings` to the

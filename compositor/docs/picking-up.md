@@ -8,6 +8,9 @@ They are inactive while locked or during a protected ask. Super+W keeps
 its close gesture with or without Shift.
 
 The shell applies frame and background colors through `set_theme`.
+The background sets the tone of the titlebar, controls and built-in icons.
+A protected ask gets only the tone at first activation. Its system
+palette stays with it through redraws and a return to the queue.
 Geometry and lock colors remain fixed. Super+Ctrl+Shift+R restores
 Fulcrum's default colors immediately and asks the shell to recover
 [the saved appearance](../../docs/appearance/architecture.md#apply-preview-and-recovery).

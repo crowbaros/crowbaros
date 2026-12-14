@@ -738,17 +738,22 @@ pub fn prompt_bar(label: impl Into<SharedString>, palette: UiPalette) -> Div {
 /// Pill switch visual matching Studio Settings' toggle rows.
 pub fn toggle_pill(value: bool, palette: UiPalette) -> Div {
     div()
-        .w(px(44.))
-        .h(px(26.))
-        .px(px(3.))
+        .w(px(34.))
+        .h(px(20.))
+        .px(px(2.))
+        .flex_shrink_0()
         .flex()
         .items_center()
         .rounded_full()
-        .bg(rgb(if value { palette.accent } else { palette.line }))
+        .bg(if value {
+            rgb(palette.accent)
+        } else {
+            gpui::rgba((palette.text << 8) | 0x50)
+        })
         .when(value, gpui::Styled::justify_end)
         .child(
             div()
-                .size(px(20.))
+                .size(px(16.))
                 .rounded_full()
                 .bg(rgb(if value { palette.on_accent } else { palette.text })),
         )

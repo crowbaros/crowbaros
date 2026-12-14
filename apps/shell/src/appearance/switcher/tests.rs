@@ -40,6 +40,29 @@ fn open_switcher(
 }
 
 #[gpui::test]
+fn quick_themes_replaces_the_dock_until_dismissal(cx: &mut TestAppContext) {
+    let model = test_model(LauncherClient::default(), cx);
+    let (dock, window) = cx.add_window_view(|_, _| crate::chrome::Dock {
+        model: model.clone(),
+        hovered: Some("Applications".into()),
+        width: crate::ui::DOCK_WIDTH,
+        drawn: false,
+        pulse_redraw: None,
+    });
+    window.run_until_parked();
+    window.update(|w, _| assert!(!w.painted_quads().is_empty()));
+    window.update(|_, cx| toggle(model.clone(), cx));
+    window.run_until_parked();
+    window.update(|w, cx| {
+        assert!(w.painted_quads().is_empty());
+        assert!(dock.read(cx).hovered.is_none());
+    });
+    window.update(|_, cx| toggle(model, cx));
+    window.run_until_parked();
+    window.update(|w, _| assert!(!w.painted_quads().is_empty()));
+}
+
+#[gpui::test]
 fn background_shortcut_focuses_the_saved_picture_or_the_pinned_choice(cx: &mut TestAppContext) {
     use crowbar_theme::wallpaper::Origin;
 
@@ -128,12 +151,10 @@ fn recovery_switcher_only_offers_backgrounds_for_a_verified_design(cx: &mut Test
                             .get(&SwitcherControl::Theme("nullkeel-dark".into()))
                             .is_some()
                     );
-                    for key in [
-                        SwitcherControl::NextBackground,
-                        SwitcherControl::Background("nightwatch.png".into()),
-                    ] {
-                        assert_eq!(view.controls.get(&key).is_some(), verified && !local);
-                    }
+                    assert_eq!(
+                        view.controls.get(&SwitcherControl::Wallpapers).is_some(),
+                        verified && !local
+                    );
                 })
                 .unwrap();
         });
@@ -218,6 +239,14 @@ fn a_palette_only_switch_shows_kept_pixels_on_the_saved_card_without_selecting_c
             .iter()
             .any(|c| c.name.ends_with("· Saved") && c.toggled == Some(gpui::Toggled::True))
     );
+    window.simulate_keystrokes("down");
+    window.run_until_parked();
+    let report = crowbar_ui::assert_window_tree(&mut window);
+    let choices = report
+        .controls
+        .iter()
+        .filter(|c| c.role == gpui::Role::RadioButton)
+        .collect::<Vec<_>>();
     assert!(choices.iter().any(|c| c.name.starts_with("Wallpaper:")));
     assert!(
         choices

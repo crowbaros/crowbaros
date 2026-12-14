@@ -9,7 +9,7 @@ use std::{ops::Range, sync::Arc};
 enum Source {
     Saved(String),
     Builtin(Wallpaper),
-    Catalog(String),
+    Catalog(Box<Design>, String),
 }
 
 impl Source {
@@ -19,14 +19,14 @@ impl Source {
         {
             return Self::Builtin(choice);
         }
-        Self::Catalog(name.into())
+        Self::Catalog(Box::new(design.clone()), name.into())
     }
 
     fn desktop(state: &AppearanceState) -> Option<Self> {
         let latest = state.latest_revision()?;
         if let Some(draft) = &state.catalog_draft {
             if let Some(name) = &draft.background {
-                return Some(Self::Catalog(name.clone()));
+                return Some(Self::catalog(&draft.theme, name));
             }
             if !state.photo_lock() {
                 return Some(Self::Builtin(latest.preferences().wallpaper));
@@ -40,16 +40,26 @@ impl Source {
         Some(Self::Builtin(state.displayed().wallpaper))
     }
 
+    fn gallery(state: &AppearanceState, design: &Design) -> Option<Self> {
+        if state.chosen_design() == Some(design) && !state.photo_lock() {
+            return Self::desktop(state);
+        }
+        let name = state
+            .latest_revision()
+            .and_then(|saved| saved.choice().background_for(design))
+            .or_else(|| design.backgrounds.first().map(String::as_str))?;
+        Some(Self::catalog(design, name))
+    }
+
     fn load(
         &self,
         paths: &appearance::AppearancePaths,
         revision: &appearance::AppearanceRevision,
-        design: Option<&Design>,
     ) -> Option<Thumbnail> {
         let data = match self {
             Self::Saved(_) => appearance::preview_wallpaper(paths, revision, None),
             Self::Builtin(choice) => appearance::preview_wallpaper(paths, revision, Some(*choice)),
-            Self::Catalog(name) => appearance::preview_background(paths, design?, name),
+            Self::Catalog(design, name) => appearance::preview_background(paths, design, name),
         }
         .ok()?;
         Some(Thumbnail {
@@ -69,6 +79,7 @@ pub(super) struct Pictures {
     pub(super) design: Option<Design>,
     desktop: Option<Source>,
     visible: Vec<Source>,
+    themes: Vec<Option<Source>>,
     loaded: Vec<(Source, Option<Thumbnail>)>,
     epoch: u64,
     stale: bool,
@@ -89,6 +100,10 @@ impl Pictures {
         self.lookup(self.visible.get(slot)?)
     }
 
+    pub(super) fn theme(&self, slot: usize) -> Option<&Thumbnail> {
+        self.lookup(self.themes.get(slot)?.as_ref()?)?.as_ref()
+    }
+
     pub(super) fn digest(&self, slot: usize) -> Option<[u8; 32]> {
         self.tile(slot)?.as_ref().map(|tile| tile.digest)
     }
@@ -101,12 +116,12 @@ impl Pictures {
         &mut self,
         state: &mut AppearanceState,
         range: Range<usize>,
+        designs: &[usize],
         window: &mut Window,
         cx: &mut Context<Settings>,
     ) {
         let design = state.chosen_design();
         if self.design.as_ref() != design {
-            self.invalidate();
             self.design = design.cloned();
         }
         let show = state.read == ReadState::Ready && !state.displayed().studio;
@@ -117,10 +132,22 @@ impl Pictures {
                 visible.push(Source::catalog(theme, name));
             }
         }
-        if self.stale || desktop != self.desktop || visible != self.visible {
+        let themes: Vec<_> = if show {
+            designs
+                .iter()
+                .map(|&i| Source::gallery(state, &state.catalog[i]))
+                .collect()
+        } else {
+            Vec::new()
+        };
+        if self.stale || desktop != self.desktop || visible != self.visible || themes != self.themes {
             self.epoch = self.epoch.wrapping_add(1);
             self.loaded.retain(|(source, tile)| {
-                if !self.stale && (Some(source) == desktop.as_ref() || visible.contains(source)) {
+                if !self.stale
+                    && (Some(source) == desktop.as_ref()
+                        || visible.contains(source)
+                        || themes.iter().flatten().any(|s| s == source))
+                {
                     return true;
                 }
                 if let Some(tile) = tile {
@@ -130,9 +157,10 @@ impl Pictures {
             });
             self.desktop = desktop;
             self.visible = visible;
+            self.themes = themes;
             self.stale = false;
         }
-        if let Some(Source::Catalog(name)) = &self.desktop
+        if let Some(Source::Catalog(_, name)) = &self.desktop
             && let Some(draft) = &mut state.catalog_draft
             && draft.background.as_ref() == Some(name)
             && draft.digest.is_none()
@@ -149,6 +177,7 @@ impl Pictures {
             .desktop
             .iter()
             .chain(&self.visible)
+            .chain(self.themes.iter().flatten())
             .find(|source| self.lookup(source).is_none())
             .cloned()
         else {
@@ -160,9 +189,8 @@ impl Pictures {
         self.busy = true;
         let epoch = self.epoch;
         let paths = state.paths.clone();
-        let theme = self.design.clone();
         let task = cx.background_executor().spawn(async move {
-            let tile = source.load(&paths, &revision, theme.as_ref());
+            let tile = source.load(&paths, &revision);
             (source, tile)
         });
         cx.spawn(async move |this, cx| {
@@ -201,7 +229,7 @@ mod tests {
         let check = |state: &AppearanceState, bgra: [u8; 4]| {
             let tile = Source::desktop(state)
                 .unwrap()
-                .load(&state.paths, state.latest_revision().unwrap(), state.chosen_design())
+                .load(&state.paths, state.latest_revision().unwrap())
                 .unwrap();
             assert_eq!(tile.image.as_bytes(0).unwrap(), bgra.repeat(6));
         };

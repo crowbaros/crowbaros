@@ -54,7 +54,9 @@ Constraints from the vision that every interface must meet:
 
 - **Trusted surfaces cannot be themed, rebound, or imitated.** Asks, the confirm
   gesture, previews, and the powerbox are part of Base. Themes apply to Tool
-  surfaces. System chrome must look unlike anything a Tool can draw.
+  surfaces. Fulcrum chooses a system palette for each ask from the
+  desktop tone and keeps it until the question ends. System chrome
+  must look unlike anything a Tool can draw.
 - **A Tool describes its interface, and the shell draws it.** The design system's
   components are the parts every Tool is made from, so every Tool is themed and
   accessible.

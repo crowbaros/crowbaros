@@ -183,6 +183,18 @@ impl Switcher {
         self.window.run_until_parked();
     }
 
+    fn click_button(&mut self, title: &str) {
+        let report = crowbar_ui::assert_window_tree(&mut self.window);
+        let scale = self.window.update(|w, _| w.scale_factor());
+        let at = report
+            .find(gpui::Role::Button, title)
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        self.window.simulate_click(at, gpui::Modifiers::none());
+        self.window.run_until_parked();
+    }
+
     fn prepare_preview(
         &mut self,
     ) -> impl FnOnce() -> anyhow::Result<appearance::ConnectedTrial> + Send + 'static + use<> {
@@ -345,6 +357,50 @@ fn the_existing_create_theme_gesture_still_launches_studio_without_starting_a_tr
 }
 
 #[gpui::test]
+fn a_filtered_theme_only_offers_enter_to_preview_while_it_has_focus(cx: &mut TestAppContext) {
+    use gpui::Role;
+    let mut ui = Switcher::open(true, cx);
+    ui.keys("ctrl-2");
+    let preview = "Press Enter to preview Nord";
+    assert!(
+        crowbar_ui::assert_window_tree(&mut ui.window)
+            .find(Role::Status, preview)
+            .is_some()
+    );
+    ui.keys("down");
+    let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert_eq!(
+        tree.focus,
+        report.find(Role::Button, "Follow theme wallpaper").unwrap().id
+    );
+    assert!(report.find(Role::Status, preview).is_none());
+    assert!(
+        report
+            .find(
+                Role::Status,
+                "Enter unpins your picture and restores the saved theme’s wallpaper."
+            )
+            .is_some()
+    );
+    ui.keys("up");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut ui.window)
+            .find(Role::Status, preview)
+            .is_some()
+    );
+    ui.keys("tab");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut ui.window)
+            .find(Role::Status, preview)
+            .is_none()
+    );
+    ui.keys("escape");
+    assert!(ui.calls("follow_theme_wallpaper").is_empty());
+    assert!(ui.trials().is_empty());
+}
+
+#[gpui::test]
 fn following_a_pin_names_the_picture_that_was_shown(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(true, cx);
     ui.keys("down enter");
@@ -360,6 +416,7 @@ fn following_a_pin_names_the_picture_that_was_shown(cx: &mut TestAppContext) {
 #[gpui::test]
 fn a_named_wallpaper_button_only_requests_a_background_change(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
+    ui.keys("down");
     ui.window.update(|w, cx| {
         let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
         let focus = view
@@ -443,6 +500,12 @@ fn typing_finds_a_theme_and_enter_previews_the_result_before_saving(cx: &mut Tes
     assert_eq!(ui.trials().len(), 1);
     assert_eq!(ui.trials()[0]["id"], "nord");
     ui.observe(1);
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(
+        report
+            .find(gpui::Role::Status, "Cancel returns to Nullkeel Dark")
+            .is_some()
+    );
     ui.keys("enter");
     assert_eq!(ui.trials()[1]["action"], "apply");
     assert_eq!(ui.trials().len(), 2);
@@ -462,8 +525,8 @@ fn returning_to_the_saved_theme_cancels_without_an_apply_or_history_write(cx: &m
 }
 
 #[gpui::test]
-fn centered_gallery_names_both_rows_and_an_outside_click_relinquishes_the_keyboard(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, Role, point, px, size};
+fn the_bottom_gallery_names_each_strip_and_an_outside_click_relinquishes_the_keyboard(cx: &mut TestAppContext) {
+    use gpui::{Role, point, px, size};
 
     let mut ui = Switcher::open(false, cx);
     for (width, height, visible) in [(800., 640., 3), (640., 560., 2), (1440., 900., 3)] {
@@ -478,12 +541,9 @@ fn centered_gallery_names_both_rows_and_an_outside_click_relinquishes_the_keyboa
             .unwrap();
         let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
         assert!((panel.x0 + panel.x1 - f64::from(width) * scale).abs() < 2., "{panel:?}");
-        assert!(
-            (panel.y0 + panel.y1 - f64::from(height) * scale).abs() < 2.,
-            "{panel:?}"
-        );
+        assert!(panel.y0 > 0. && panel.y1 <= f64::from(height) * scale, "{panel:?}");
         assert!(report.find(Role::RadioGroup, "Themes").is_some());
-        assert!(report.find(Role::RadioGroup, "Wallpapers").is_some());
+        assert!(report.find(Role::Tab, "Wallpapers").is_some());
         let mut count = 0;
         for item in report.controls.iter().filter(|c| c.role == Role::RadioButton) {
             let bounds = item.bounds.unwrap();
@@ -495,15 +555,31 @@ fn centered_gallery_names_both_rows_and_an_outside_click_relinquishes_the_keyboa
             }
             count += 1;
         }
-        assert_eq!(count, 2 * visible);
-        assert!(report.find(Role::Button, "Keep").unwrap().disabled);
+        assert_eq!(count, visible);
+        ui.keys("down");
+        let wallpapers = crowbar_ui::assert_window_tree(&mut ui.window);
+        assert!(wallpapers.find(Role::RadioGroup, "Wallpapers").is_some());
+        let pictures = wallpapers
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::RadioButton)
+            .collect::<Vec<_>>();
+        assert_eq!(pictures.len(), visible);
+        for item in pictures {
+            let bounds = item.bounds.unwrap();
+            assert!(bounds.x0 >= panel.x0 && bounds.x1 <= panel.x1, "{item:?} in {panel:?}");
+            assert!(bounds.y0 >= panel.y0 && bounds.y1 <= panel.y1, "{item:?} in {panel:?}");
+            assert!(!item.hidden);
+        }
+        ui.keys("up");
+        assert!(report.find(Role::Button, "Keep").is_none());
     }
     ui.keys("right");
     ui.observe(1);
     let report = crowbar_ui::assert_window_tree(&mut ui.window);
     assert!(!report.find(Role::Button, "Keep").unwrap().disabled);
     ui.window
-        .simulate_mouse_down(point(px(5.), px(5.)), gpui::MouseButton::Left, Modifiers::none());
+        .simulate_mouse_down(point(px(5.), px(5.)), gpui::MouseButton::Left, gpui::Modifiers::none());
     ui.window.run_until_parked();
     assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
     ui.assert_disconnected();
@@ -512,7 +588,7 @@ fn centered_gallery_names_both_rows_and_an_outside_click_relinquishes_the_keyboa
 
 #[gpui::test]
 fn theme_cards_show_the_adjusted_lock_and_compare_author_colors_without_a_trial(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, Role, px, size};
+    use gpui::{Role, px, size};
     let mut ui = Switcher::fixture(false, Reply::LockedAccent, cx);
     ui.window.simulate_resize(size(px(800.), px(640.)));
     ui.window.run_until_parked();
@@ -526,6 +602,8 @@ fn theme_cards_show_the_adjusted_lock_and_compare_author_colors_without_a_trial(
                 .unwrap()
                 .name
         };
+        assert!(card("· nord ·").contains("Favorite"));
+        assert!(!card("nullkeel-dark").contains("Favorite"));
         assert_eq!(
             card("nullkeel-dark").contains("Accent: #ff8c42 · Locked across themes"),
             personal
@@ -544,10 +622,8 @@ fn theme_cards_show_the_adjusted_lock_and_compare_author_colors_without_a_trial(
             assert_eq!(has(0xff9149), personal);
             assert_eq!(has(nord().colors.accent), !personal);
         });
-        let scale = ui.window.update(|w, _| w.scale_factor());
-        let at = report.find(Role::Button, title).unwrap().center_logical(scale).unwrap();
-        ui.window.simulate_click(at, Modifiers::none());
-        ui.window.run_until_parked();
+        ui.click_button("Theme options");
+        ui.click_button(title);
     }
     let report = crowbar_ui::assert_window_tree(&mut ui.window);
     assert_eq!(
@@ -587,6 +663,27 @@ fn theme_cards_show_the_adjusted_lock_and_compare_author_colors_without_a_trial(
 }
 
 #[gpui::test]
+fn a_search_result_never_lends_its_accent_to_the_live_desktop(cx: &mut TestAppContext) {
+    let mut ui = Switcher::fixture(false, Reply::LocalAccent, cx);
+    ui.keys("right");
+    ui.observe(1);
+    ui.keys("d a r k");
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(
+        report
+            .find(gpui::Role::Status, "Accent: #ff8c42 · This theme")
+            .is_none()
+    );
+    assert!(
+        report
+            .find(gpui::Role::Status, "Press Enter to preview Nullkeel Dark")
+            .is_some()
+    );
+    assert!(report.find(gpui::Role::Button, "Keep").is_some());
+    assert_eq!(ui.trials().len(), 1);
+}
+
+#[gpui::test]
 fn a_local_accent_only_changes_its_own_card(cx: &mut TestAppContext) {
     let mut ui = Switcher::fixture(false, Reply::LocalAccent, cx);
     let report = crowbar_ui::assert_window_tree(&mut ui.window);
@@ -608,7 +705,7 @@ fn a_local_accent_only_changes_its_own_card(cx: &mut TestAppContext) {
 
 #[gpui::test]
 fn comparing_the_author_art_does_not_replace_a_pinned_picture_or_the_trial(cx: &mut TestAppContext) {
-    use gpui::{Modifiers, Role, px, size};
+    use gpui::{Role, px, size};
     let mut ui = Switcher::open(true, cx);
     ui.window.simulate_resize(size(px(800.), px(640.)));
     ui.keys("right");
@@ -618,10 +715,8 @@ fn comparing_the_author_art_does_not_replace_a_pinned_picture_or_the_trial(cx: &
         let report = crowbar_ui::assert_window_tree(&mut ui.window);
         assert!(report.find(Role::Button, "Follow theme wallpaper").unwrap().disabled);
         assert!(report.find(Role::RadioGroup, "Wallpapers").is_none());
-        let scale = ui.window.update(|w, _| w.scale_factor());
-        let at = report.find(Role::Button, title).unwrap().center_logical(scale).unwrap();
-        ui.window.simulate_click(at, Modifiers::none());
-        ui.window.run_until_parked();
+        ui.click_button("Theme options");
+        ui.click_button(title);
         ui.window.update(|w, cx| {
             let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
             let state = view.read(cx);
@@ -697,7 +792,7 @@ fn expiring_a_wallpaper_preview_restores_keyboard_focus_and_cannot_keep_the_old_
     ui.window.run_until_parked();
     let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
-    assert!(report.find(gpui::Role::Button, "Keep").unwrap().disabled);
+    assert!(report.find(gpui::Role::Button, "Keep").is_none());
     let wallpaper = report
         .find(gpui::Role::RadioButton, "Wallpaper: Signal Feather")
         .unwrap();
@@ -763,15 +858,8 @@ fn the_saved_choice_uses_its_committed_pixels_until_the_person_compares_author_a
     ui.window.run_until_parked();
     let authored = |request: &Value| request["id"] == "nullkeel-dark" && request["background"] == "signal-feather.png";
     assert!(!ui.calls("theme_thumbnail").iter().any(authored));
-    let report = crowbar_ui::assert_window_tree(&mut ui.window);
-    let scale = ui.window.update(|w, _| w.scale_factor());
-    let at = report
-        .find(gpui::Role::Button, "See theme defaults")
-        .unwrap()
-        .center_logical(scale)
-        .unwrap();
-    ui.window.simulate_click(at, gpui::Modifiers::none());
-    ui.window.run_until_parked();
+    ui.click_button("Theme options");
+    ui.click_button("See theme defaults");
     assert!(ui.calls("theme_thumbnail").iter().any(authored));
     assert!(ui.trials().is_empty());
 }
@@ -883,6 +971,115 @@ fn keep_and_follow_preserve_the_app_warning_when_the_saved_revision_arrives(cx: 
 }
 
 #[gpui::test]
+fn wallpaper_choices_keep_the_theme_search_on_its_own_tab(cx: &mut TestAppContext) {
+    use gpui::Focusable;
+    let mut ui = Switcher::open(false, cx);
+    ui.keys("n o r d enter");
+    ui.observe(1);
+    ui.keys("down");
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(tree.find(gpui::Role::RadioGroup, "Wallpapers").is_some());
+    assert!(tree.find(gpui::Role::TextInput, "Search themes").is_none());
+    ui.keys("ctrl-f");
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(tree.find(gpui::Role::TextInput, "Search themes").is_some());
+    ui.window.update(|w, cx| {
+        let view = w.root::<ThemeSwitcher>().unwrap().unwrap();
+        let state = view.read(cx);
+        assert_eq!(state.browser.query, "nord");
+        assert!(state.input.focus_handle(cx).is_focused(w));
+    });
+    ui.keys("escape");
+}
+
+#[gpui::test]
+fn a_ready_preview_never_puts_keep_under_the_pointer_that_was_over_cancel(cx: &mut TestAppContext) {
+    use gpui::{Role, px, size};
+    let mut ui = Switcher::open(false, cx);
+    ui.window.simulate_resize(size(px(1024.), px(768.)));
+    ui.window.run_until_parked();
+    let before = crowbar_ui::assert_window_tree(&mut ui.window);
+    let cancel = before.find(Role::Button, "Close").unwrap().bounds.unwrap();
+    ui.keys("right");
+    ui.observe(1);
+    let after = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert_eq!(after.find(Role::Button, "Cancel").unwrap().bounds, Some(cancel));
+    assert!(after.find(Role::Button, "Keep").unwrap().bounds.unwrap().x1 < cancel.x0);
+    ui.keys("escape");
+}
+
+#[gpui::test]
+fn trials_keep_navigation_visible_and_only_offer_enter_on_the_previewed_tile(cx: &mut TestAppContext) {
+    use gpui::{Role, px, size};
+    let mut ui = Switcher::open(false, cx);
+    ui.window.simulate_resize(size(px(1440.), px(900.)));
+    ui.window.run_until_parked();
+    ui.keys("right");
+    ui.observe(1);
+    let hints = |ui: &mut Switcher, expected: &str| {
+        let report = crowbar_ui::assert_window_tree(&mut ui.window);
+        let shortcuts = report.find(Role::Status, expected).unwrap().bounds.unwrap();
+        let notice = report
+            .find(Role::Status, "Some apps may need reopening.")
+            .unwrap()
+            .bounds
+            .unwrap();
+        let keep = report.find(Role::Button, "Keep").unwrap().bounds.unwrap();
+        assert!(shortcuts.x1 < notice.x0 && notice.x1 < keep.x0);
+        assert!(notice.y0 >= keep.y0 && notice.y1 <= keep.y1);
+    };
+    hints(&mut ui, "← → Try themes   ↓ Wallpapers   Enter Keep   Esc Cancel");
+    ui.keys("down");
+    hints(&mut ui, "← → Try wallpapers   ↑ Themes   Enter Keep   Esc Cancel");
+    ui.keys("ctrl-f");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut ui.window)
+            .controls
+            .iter()
+            .all(|c| c.role != Role::Status || !c.name.contains("Enter Keep"))
+    );
+    ui.keys("escape");
+    assert!(ui.calls("apply_theme").is_empty());
+}
+
+#[gpui::test]
+fn an_empty_theme_search_offers_recovery_in_place_of_cursor_directions(cx: &mut TestAppContext) {
+    let mut ui = Switcher::open(false, cx);
+    ui.window.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    ui.window.run_until_parked();
+    ui.keys("ctrl-f");
+    let position = crowbar_ui::assert_window_tree(&mut ui.window)
+        .find(gpui::Role::TextInput, "Search themes")
+        .unwrap()
+        .bounds
+        .unwrap();
+    ui.window.simulate_input("zzzz");
+    ui.window.run_until_parked();
+    let tree = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(tree.find(gpui::Role::Status, "No matching themes").is_some());
+    assert!(tree.find(gpui::Role::Status, "Ctrl+L  Show all themes").is_some());
+    assert!(tree.find(gpui::Role::Tab, "Wallpapers").unwrap().disabled);
+    let clear = tree.find(gpui::Role::Button, "Clear search").unwrap().bounds.unwrap();
+    assert!(clear.y0 < position.y1 && clear.x1 <= position.x1);
+    assert_eq!(
+        tree.find(gpui::Role::TextInput, "Search themes")
+            .unwrap()
+            .bounds
+            .unwrap()
+            .x0,
+        position.x0
+    );
+    ui.keys("ctrl-l");
+    assert!(
+        !crowbar_ui::assert_window_tree(&mut ui.window)
+            .controls
+            .iter()
+            .any(|c| c.name == "No matching themes")
+    );
+    assert!(ui.trials().is_empty());
+}
+
+#[gpui::test]
 fn editing_matching_and_empty_search_results_keeps_the_caret_in_search(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(false, cx);
     ui.keys("ctrl-f");
@@ -956,12 +1153,12 @@ fn a_refused_preview_keeps_the_theme_keyboard_reachable_when_its_wallpaper_row_d
         assert_eq!(ui.trials().len(), usize::from(reply == Reply::Refuse));
         let report = crowbar_ui::assert_window_tree(&mut ui.window);
         assert!(report.find(gpui::Role::RadioGroup, "Wallpapers").is_none());
-        assert!(report.find(gpui::Role::Button, "Keep").unwrap().disabled);
-        assert!(
-            report
-                .find(gpui::Role::Status, "Preview this theme to browse its wallpapers.")
-                .is_some()
-        );
+        assert!(report.find(gpui::Role::Button, "Keep").is_none());
+        let reason = match reply {
+            Reply::Refuse => "Could not preview this choice. Check the design and its artwork.",
+            _ => "This design is unavailable. Reopen Themes and try again.",
+        };
+        assert!(report.find(gpui::Role::Status, reason).is_some());
         assert!(focus(&mut ui).is_some_and(|name| name.contains("Nullkeel Light")));
         ui.keys("escape");
         assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
@@ -1186,7 +1383,7 @@ fn a_preview_ending_never_turns_cancel_into_releasing_a_pin(cx: &mut TestAppCont
             assert!(ui.model.read_with(cx, |m, _| m.active_popover.is_none()));
             assert_eq!(ui.trials().len(), 1);
             if on_cancel {
-                assert_eq!(tree.focus, report.find(Role::Button, "Cancel").unwrap().id);
+                assert_eq!(tree.focus, report.find(Role::Button, "Close").unwrap().id);
             } else {
                 assert!(
                     report
@@ -2087,4 +2284,90 @@ fn an_arrow_burst_replacing_a_live_trial_before_its_first_draw_never_paints_its_
     })
     .unwrap();
     assert!(!cx.update(|cx| crate::apply_appearance(&ui.model, earlier, cx)));
+}
+
+#[gpui::test]
+fn scrolling_the_artwork_tries_the_visible_strip_without_saving(cx: &mut TestAppContext) {
+    use gpui::{Role, ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+    let mut ui = Switcher::open(false, cx);
+    ui.window.simulate_resize(gpui::size(gpui::px(1024.), gpui::px(768.)));
+    ui.window.run_until_parked();
+    let scroll = |ui: &mut Switcher, group, delta, control| {
+        let report = crowbar_ui::assert_window_tree(&mut ui.window);
+        let scale = ui.window.update(|w, _| w.scale_factor());
+        assert!(report.find(Role::RadioGroup, group).is_some());
+        let position = report
+            .controls
+            .iter()
+            .find(|c| c.role == Role::RadioButton)
+            .unwrap()
+            .center_logical(scale)
+            .unwrap();
+        ui.window.simulate_event(ScrollEvent {
+            position,
+            delta: ScrollDelta::Lines(point(0., delta)),
+            modifiers: gpui::Modifiers {
+                control,
+                ..Default::default()
+            },
+            touch_phase: TouchPhase::Moved,
+            source: ScrollSource::Pointer,
+        });
+        ui.window.run_until_parked();
+        ui.window.executor().advance_clock(Duration::from_millis(100));
+        ui.window.run_until_parked();
+    };
+    scroll(&mut ui, "Themes", -0.5, false);
+    scroll(&mut ui, "Themes", -1., true);
+    scroll(&mut ui, "Themes", -0.5, false);
+    assert!(ui.trials().is_empty());
+    scroll(&mut ui, "Themes", -0.5, false);
+    assert_eq!(ui.trials().len(), 1);
+    assert_eq!(ui.trials()[0]["id"], "nullkeel-light");
+    ui.observe(1);
+    ui.keys("down");
+    scroll(&mut ui, "Wallpapers", -1., false);
+    assert_eq!(ui.trials().len(), 2);
+    assert_eq!(ui.trials()[1]["background"], nullkeel_light().backgrounds[1]);
+    ui.keys("escape");
+    assert!(ui.calls("apply_theme").is_empty());
+}
+
+#[gpui::test]
+fn the_switcher_leaves_the_desktop_visible_and_only_offers_relevant_actions(cx: &mut TestAppContext) {
+    use gpui::{Role, px, size};
+    let mut ui = Switcher::open(false, cx);
+    ui.window.simulate_resize(size(px(1440.), px(900.)));
+    ui.window.run_until_parked();
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    let panel = report
+        .find(Role::Dialog, "Quick Theme Switcher")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let scale = f64::from(ui.window.update(|w, _| w.scale_factor()));
+    assert!(panel.y0 > 540. * scale, "{panel:?}");
+    assert!(panel.y1 <= 888. * scale, "{panel:?}");
+    let strip = report.find(Role::RadioGroup, "Themes").unwrap().bounds.unwrap();
+    assert!((strip.x0 - panel.x0) < 24. * scale, "{strip:?} {panel:?}");
+    for hidden in ["Keep", "Create theme…", "Favorite", "Next theme", "Next wallpaper"] {
+        assert!(report.find(Role::Button, hidden).is_none(), "{hidden}");
+    }
+    assert!(report.find(Role::RadioGroup, "Wallpapers").is_none());
+    ui.keys("down");
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(report.find(Role::RadioGroup, "Wallpapers").is_some());
+    assert!(report.find(Role::RadioGroup, "Themes").is_none());
+    ui.keys("up");
+    ui.click_button("Theme options");
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(report.find(Role::Button, "Create theme…").is_some());
+    ui.keys("escape");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut ui.window)
+            .find(Role::Button, "Create theme…")
+            .is_none()
+    );
+    ui.keys("escape");
+    assert!(ui.trials().is_empty());
 }

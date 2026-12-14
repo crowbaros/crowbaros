@@ -57,6 +57,7 @@ impl State {
             self.demote_active_thread_ask();
         }
         self.asks.person_ask_waits(PendingAsk {
+            tone: None,
             conn_id: OWN_ASK_CONN,
             id: id.to_string(),
             act,

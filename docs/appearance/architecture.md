@@ -97,7 +97,7 @@ bound the cost of extra displays and failed draws.
 | Studio Settings, Theme Studio, Viewer and other apps | Hold local drafts, call actions, display results and errors. No competing writers |
 | Launcher service | Serve the shell on behalf of the person's account. Send bounded metadata and decoded pixels with no personal paths. Coordinate desktop trials through the same actions |
 | Shell | Draw and inspect shell surfaces, including the Agent drawer. Ask the launcher service for personal state. Forward validated frame settings to Fulcrum |
-| Fulcrum | Own frame rendering, effects support and recovery gesture. Keep asks, the confirm gesture and protected indicators outside theme control |
+| Fulcrum | Own frame rendering, effects support and recovery gesture. Choose a fixed system palette for each ask from the canvas tone. Keep the mark, input and confirm gesture outside theme control |
 | Portal and app integrations | Project committed state into supported preferences and generated files. Report reload limits |
 | Lever | Discover the action catalog through `crowbar describe` as usual. No theme library dependency or separate theme implementation |
 
@@ -228,9 +228,10 @@ filters catalog indices. A query never edits the draft. The local
 draws sample windows using the draft palette. It uses the saved pixels
 until the person chooses another picture or a design with its own art.
 The [picture worker](../../apps/studio-settings/src/pages/appearance/pictures.rs)
-decodes one thumbnail at a time and retains the desktop and up to three
-visible pictures. It drops late results when the page, artwork or design
-changes. Studio Mode clears the pictures and keeps the underlying names.
+decodes one thumbnail at a time. It keeps the desktop, up to three
+wallpapers and the visible rows of designs (at most fifteen). Scrolling
+reuses pictures in overlapping rows and releases textures that leave
+the gallery. A change of artwork or design discards late results. Studio Mode clears the pictures and keeps the underlying names.
 
 Reset theme clears the selected design's accent adjustment and stages
 its default picture while preserving the accent lock, a personal picture
@@ -373,6 +374,11 @@ failures and restart needs. History stays local and includes no
 screenshots. [Studio Settings](../../apps/studio-settings/README.md#appearance-history)
 renders sample windows with the saved palette for the current and selected
 revisions. A worker checks both the original design and the saved picture.
+A sample may show a built-in wallpaper or the verified pixels of a
+bundled wallpaper with the matching installed design, filename and
+picture revision. Decode the saved pixels even when a catalog file of
+the same name has changed. Personal designs, pictures without that
+provenance and Studio Mode use the palette alone.
 A missing catalog entry leaves the stored design available. Restore
 requires a readable picture for both the destination and the desktop that
 Undo would bring back. Settings checks the reviewed revision under the

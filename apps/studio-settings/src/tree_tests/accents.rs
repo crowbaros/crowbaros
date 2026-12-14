@@ -12,11 +12,14 @@ fn focused(cx: &mut VisualTestContext, role: Role, label: &str) {
     let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
     let control = report.find(role, label).unwrap();
     assert_eq!(control.id, tree.focus, "{label}");
-    let save = report.find(Role::Button, "Save changes").unwrap().bounds.unwrap();
+    let bottom = report.find(Role::Button, "Save changes").map_or_else(
+        || cx.update(|w, _| f64::from(f32::from(w.viewport_size().height) * w.scale_factor())),
+        |save| save.bounds.unwrap().y0,
+    );
     let bounds = control.bounds.unwrap();
     let scale = cx.update(|w, _| f64::from(w.scale_factor()));
     assert!(
-        bounds.x0 > 0. && bounds.x1 <= 800. * scale && bounds.y0 > 0. && bounds.y1 < save.y0,
+        bounds.x0 > 0. && bounds.x1 <= 800. * scale && bounds.y0 > 0. && bounds.y1 < bottom,
         "{label} {bounds:?}"
     );
 }
@@ -50,7 +53,7 @@ fn the_accent_inspector_follows_the_draft_and_returns_focus_on_escape(cx: &mut T
     keypress(cx, "right");
     focused(cx, Role::RadioButton, "Accent: Green");
     keypress(cx, "tab");
-    focused(cx, Role::Button, "Use inherited value");
+    focused(cx, Role::Switch, "Lock across themes");
     keypress(cx, "shift-tab");
     focused(cx, Role::RadioButton, "Accent: Green");
     keypress(cx, "left");
@@ -66,8 +69,15 @@ fn the_accent_inspector_follows_the_draft_and_returns_focus_on_escape(cx: &mut T
     assert_eq!(edited.revision, saved.revision() + 1);
     source(cx, &edited.accent.explanation());
     assert_eq!(edited.theme_accent.unwrap().rgb(), 0xff8c42);
-    click_control(cx, Role::Button, "Lock across themes");
-    focused(cx, Role::Button, "Unlock accent");
+    click_control(cx, Role::Switch, "Lock across themes");
+    focused(cx, Role::Switch, "Lock across themes");
+    assert_eq!(
+        assert_window_tree(cx)
+            .find(Role::Switch, "Lock across themes")
+            .unwrap()
+            .toggled,
+        Some(Toggled::True)
+    );
     source(cx, "#ff8c42 · Locked across themes");
     keypress(cx, "alt-r");
     source(cx, "#ff8c42 · Locked across themes");
@@ -77,10 +87,10 @@ fn the_accent_inspector_follows_the_draft_and_returns_focus_on_escape(cx: &mut T
     assert_eq!(locked.revision, edited.revision + 1);
     source(cx, &locked.accent.explanation());
     keypress(cx, "enter");
-    focused(cx, Role::Button, "Lock across themes");
+    focused(cx, Role::Switch, "Lock across themes");
     source(cx, "#49d7e8 · Theme default");
     keypress(cx, "escape");
-    focused(cx, Role::Button, "Inspect");
+    focused(cx, Role::Button, "Accent & details");
     keypress(cx, "ctrl-z");
     assert_eq!(appearance::get(&paths).unwrap(), locked);
 }
@@ -168,11 +178,24 @@ fn an_inherited_accent_clears_one_design_and_preserves_the_other(cx: &mut TestAp
     click_control(cx, Role::RadioButton, "Accent: Blue");
     click_control(cx, Role::RadioButton, "Theme: Nullkeel Dark");
     source(cx, "#ff8c42 · This theme");
-    click_control(cx, Role::Button, "Use inherited value");
-    focused(cx, Role::Button, "Use inherited value");
+    click_control(cx, Role::RadioButton, "Accent: Default");
+    focused(cx, Role::RadioButton, "Accent: Default");
     source(cx, "#49d7e8 · Theme default");
+    keypress(cx, "tab");
+    focused(cx, Role::Switch, "Lock across themes");
     keypress(cx, "shift-tab");
-    focused(cx, Role::RadioButton, "Accent: Blue");
+    focused(cx, Role::RadioButton, "Accent: Default");
+    keypress(cx, "end");
+    focused(cx, Role::RadioButton, "Accent: Rose");
+    keypress(cx, "right");
+    focused(cx, Role::RadioButton, "Accent: Default");
+    assert_eq!(
+        assert_window_tree(cx)
+            .find(Role::RadioButton, "Accent: Default")
+            .unwrap()
+            .toggled,
+        Some(Toggled::True)
+    );
     source(cx, "#49d7e8 · Theme default");
     keypress(cx, "ctrl-s");
     let saved = store.display_appearance().unwrap();
@@ -215,7 +238,7 @@ fn competing_theme_accents_show_both_values_and_keep_the_draft_until_undo(cx: &m
     assert_eq!(appearance::get(&paths).unwrap(), other);
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
     source(cx, "#ff8c42 · This theme");
-    click_control(cx, Role::Button, "Use inherited value");
+    click_control(cx, Role::RadioButton, "Accent: Default");
     source(cx, "#49d7e8 · Theme default");
     let conflict = "Accent for nullkeel-dark · Saved #46c992 · Draft inherited";
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
@@ -246,7 +269,7 @@ fn a_failed_save_shows_both_accents_before_the_watcher_and_preserves_inheritance
     keypress(cx, "ctrl-s");
     let conflict = "Accent for nullkeel-dark · Saved #46c992 · Draft #ff8c42";
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
-    click_control(cx, Role::Button, "Use inherited value");
+    click_control(cx, Role::RadioButton, "Accent: Default");
     let inherited = "Accent for nullkeel-dark · Saved #46c992 · Draft inherited";
     assert!(assert_window_tree(cx).find(Role::Status, inherited).is_some());
     super::tests::notify(cx, &settings, &paths);
@@ -279,7 +302,7 @@ fn a_delayed_empty_account_notice_keeps_the_first_accent_conflict_visible(cx: &m
     let green = publish_accent(&paths, "#46c992");
     assert_eq!(green.revision, 1);
     keypress(cx, "ctrl-s");
-    click_control(cx, Role::Button, "Use inherited value");
+    click_control(cx, Role::RadioButton, "Accent: Default");
     let conflict = "Accent for nullkeel-dark · Saved #46c992 · Draft inherited";
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
     deliver(cx, &settings, &paths, empty);
@@ -365,7 +388,7 @@ fn a_higher_accent_revision_from_the_old_store_cannot_clear_a_contested_draft(cx
     let green = publish_accent(&paths, "#46c992");
     assert_eq!(green.revision, 1);
     keypress(cx, "ctrl-s");
-    click_control(cx, Role::Button, "Use inherited value");
+    click_control(cx, Role::RadioButton, "Accent: Default");
     let conflict = "Accent for nullkeel-dark · Saved #46c992 · Draft inherited";
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
     deliver(cx, &settings, &paths, delayed.clone());
@@ -385,7 +408,7 @@ fn unlocking_a_contested_accent_keeps_the_draft_and_the_saved_lock_visible(cx: &
     cx.simulate_resize(size(px(800.), px(640.)));
     cx.run_until_parked();
     keypress(cx, "ctrl-i");
-    click_control(cx, Role::Button, "Lock across themes");
+    click_control(cx, Role::Switch, "Lock across themes");
     let other = appearance::set(
         &paths,
         &appearance::AppearanceSetArgs {
@@ -397,7 +420,7 @@ fn unlocking_a_contested_accent_keeps_the_draft_and_the_saved_lock_visible(cx: &
     .unwrap();
     keypress(cx, "ctrl-s");
     source(cx, "#49d7e8 · Locked across themes");
-    click_control(cx, Role::Button, "Unlock accent");
+    click_control(cx, Role::Switch, "Lock across themes");
     source(cx, "#ff8c42 · This theme");
     let conflict = "Accent lock · Saved #ff8c42 · Draft unlocked";
     assert!(assert_window_tree(cx).find(Role::Status, conflict).is_some());
@@ -423,7 +446,7 @@ fn the_accent_inspector_shows_both_an_overlapping_lock_and_the_local_color(cx: &
     cx.run_until_parked();
     keypress(cx, "ctrl-i");
     click_control(cx, Role::RadioButton, "Accent: Orange");
-    click_control(cx, Role::Button, "Lock across themes");
+    click_control(cx, Role::Switch, "Lock across themes");
     click_control(cx, Role::RadioButton, "Accent: Blue");
     let other = appearance::set(
         &paths,
@@ -498,7 +521,7 @@ fn studio_masks_the_locked_accent_and_preserves_the_local_choice_through_save(cx
     click_control(cx, Role::Switch, "Studio Mode");
     keypress(cx, "ctrl-i");
     click_control(cx, Role::RadioButton, "Accent: Orange");
-    click_control(cx, Role::Button, "Lock across themes");
+    click_control(cx, Role::Switch, "Lock across themes");
     click_control(cx, Role::RadioButton, "Accent: Green");
     focused(cx, Role::RadioButton, "Accent: Green");
     source(cx, "#e5e5e5 · Studio Mode (keeps #ff8c42 · Locked across themes)");
@@ -520,12 +543,12 @@ fn studio_masks_the_locked_accent_and_preserves_the_local_choice_through_save(cx
     assert_eq!(palette(cx), crate::theme::Palette::studio_neutral());
 
     keypress(cx, "escape");
-    focused(cx, Role::Button, "Inspect");
+    focused(cx, Role::Button, "Accent & details");
     click_control(cx, Role::Switch, "Studio Mode");
     keypress(cx, "ctrl-i");
     source(cx, "#ff8c42 · Locked across themes");
     assert_eq!(palette(cx).accent, 0xff8c42);
-    click_control(cx, Role::Button, "Unlock accent");
+    click_control(cx, Role::Switch, "Lock across themes");
     source(cx, "#46c992 · This theme");
     assert_eq!(palette(cx).accent, 0x46c992);
     keypress(cx, "ctrl-s");

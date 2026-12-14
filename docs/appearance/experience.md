@@ -5,11 +5,14 @@
 ## Choose
 
 Open the palette button in the bar. The **Quick Theme Switcher** opens
-centered over the work in front of you, with the current theme selected.
-A horizontal row shows the desktop in each theme. Favorites and recent
-choices are easy to reach. Type to search. Use Left and Right to try a
-theme, Down to browse its wallpapers and Up to return. **Customize** opens
-Appearance with the current trial intact.
+along the bottom edge with the current theme selected. See up to five
+desktops at once. Select a tile, scroll over the strip or use Left and
+Right to try a theme. Choose **Wallpapers** or press Down to try its
+artwork. Up returns to the designs. Type to search or open **•••** for
+favorites, recent themes and defaults. **Customize** opens Appearance
+with the current trial intact.
+
+![One Light on the desktop with One Dark marked Saved in the switcher](assets/quick-themes.webp)
 
 - Moving through the row changes the shell, frames and participating apps.
   Skip intermediate frames when the person moves quickly. A slow image
@@ -19,9 +22,8 @@ Appearance with the current trial intact.
 - Existing personal locks remain visible. A trial with the person's photo
   pinned shows that photo. **See theme defaults** compares the author's
   version without clearing any locks.
-- Apps that require a config write or restart wait until Apply. Show those
-  limits in the preview. If nothing matches a search, keep the trial and
-  offer **Clear search**.
+- Some apps may need reopening after **Keep**. If nothing matches a
+  search, **Show all themes** clears it without ending the trial.
 
 Use **Super+Shift+T** for themes, **Super+Shift+B** for wallpapers and
 **Super+Shift+A** for Appearance. These shortcuts are unavailable on the
@@ -41,7 +43,23 @@ change together so they stay readable throughout the fade.
 **Studio Settings → Appearance** opens on a large desktop preview, the
 active theme and variant, then the installed gallery. Show the real active
 name even when a personal adjustment or Studio Mode changes what it draws.
-Keep common choices near the preview. Reveal the rest where they apply.
+Browse the installed artwork with the wheel or the page arrows. Keep
+the draft intact until a person chooses a tile. **Accent & details**
+reveals the color, sources, locks and reset action. **History** compares
+saved palettes with sample windows and no personal pictures.
+
+![Ember and Caldera with the accent inspector open during a desktop preview](assets/appearance.webp)
+
+**Desktop preview** follows the live trial. Editing in Settings or reaching
+the trial deadline returns the desktop to its saved appearance. The draft
+stays open as a **Settings preview** inside the window. **Save changes**
+keeps the draft. **Undo** returns to the saved design.
+
+![Trying One Light in a compact Settings window while One Dark stays saved](assets/settings-preview.webp)
+
+The following sections describe the broader customization plan. The
+[Settings guide](../../apps/studio-settings/README.md#appearance) lists the
+controls available in this build.
 
 | Section | Decisions the person can make |
 | --- | --- |
@@ -76,14 +94,14 @@ reachable by keyboard. A trusted ask takes precedence and cannot be inspected.
 
 ### Choose a personal accent
 
-Open **Inspect** in Appearance. Try **Orange** on Nullkeel Dark. The
+Open **Accent & details** in Appearance. Try **Orange** on Nullkeel Dark. The
 **Accent** line gives the color and its source. Choose **Lock across
 themes** and try a light theme. If the color needs more contrast, the
 line shows both the readable color and the orange you chose. Studio Mode
 keeps the choice under its neutral colors.
 
 Choose **Green** on that theme while the lock is on. **This theme**
-shows green. **Unlock accent** reveals it. **Use inherited value**
+shows green. Turn off **Lock across themes** to reveal it. **Default**
 clears just the selected theme's adjustment. **Save changes** keeps
 the draft together. The [inspector guide](../../apps/studio-settings/README.md#personal-accents)
 lists the keyboard controls.
@@ -177,6 +195,8 @@ arrows. **P** pins an entry or asks before releasing a pin. **Delete**
 asks before permanently removing a prior unpinned choice. **Enter**
 on the comparison offers to restore it. **Escape** cancels. **Undo
 restore** reverses the latest restore.
+
+![Reviewing an Ember restore beside One Dark, with Cancel focused](assets/restore.webp)
 
 If the desktop becomes unreadable, press **Super+Ctrl+Shift+R** while
 unlocked and outside a protected ask, or run

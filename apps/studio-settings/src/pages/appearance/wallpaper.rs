@@ -1,10 +1,10 @@
 // SPDX-License-Identifier: MIT
 
+use super::Tools;
 use super::{AppearanceState, Palette, SavedAppearance, Settings, SettingsPage, tab_focus};
-use crate::pages::common::{PageAction, page_action_button};
 use crowbar_actions::appearance;
 use crowbar_theme::wallpaper::Status;
-use gpui::{Context, Div, FocusHandle, PathPromptOptions, Role, Window, div, prelude::*, px, rgb};
+use gpui::{Context, Div, FocusHandle, FontWeight, PathPromptOptions, Role, Window, div, prelude::*, px};
 
 enum Choice {
     Pin(std::path::PathBuf),
@@ -46,49 +46,87 @@ impl Controls {
         window.focus(&self.pin, cx);
     }
 
-    pub(super) fn render(&self, state: &AppearanceState, p: Palette, window: &Window, cx: &Context<Settings>) -> Div {
+    pub(super) fn render(
+        &self,
+        state: &AppearanceState,
+        paged: bool,
+        p: Palette,
+        window: &Window,
+        cx: &Context<Settings>,
+    ) -> Div {
         let source = crowbar_ui::wallpaper_label(state.wallpaper_status());
-        let button = |id: &'static str, label: &'static str, focus, follow| {
-            page_action_button(
-                PageAction {
-                    id: id.into(),
-                    focus,
-                    label: label.into(),
-                    p,
-                    primary: false,
-                    enabled: state.can_change_picture(),
-                },
-                window,
-                cx,
-                move |this, window, cx| this.pages.appearance.change_picture(follow, window, cx),
-            )
-            .px_2()
-            .h(px(30.))
-            .text_size(px(12.))
-        };
-        div()
+        let tools = Tools { palette: p, window, cx };
+        let enabled = state.can_change_picture();
+        let available = super::HeaderLayout::new(window).wallpaper_width;
+        let compact = paged || available < 368.;
+        let required = if state.photo_lock() { 326. } else { 284. };
+        let show_reason = state.has_unsaved_edits() && available >= required + if paged { 120. } else { 0. };
+        let heading = div()
             .flex()
             .items_center()
-            .gap_2()
+            .gap(px(if compact { 8. } else { 12. }))
             .child(
                 div()
                     .id("saved-picture-source")
                     .role(Role::Status)
                     .aria_label(source)
-                    .flex_1()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(px(12.))
-                    .text_color(rgb(p.muted))
-                    .child(source),
-            )
+                    .flex_shrink_0()
+                    .text_size(px(13.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(if state.photo_lock() { "Pinned" } else { "Wallpapers" }),
+            );
+        let hint = if state.has_unsaved_edits() {
+            "Save or undo your changes before choosing an image."
+        } else {
+            "Save a private copy and use it across themes. Ctrl+Shift+W"
+        };
+        heading
             .child(
-                button("pin-wallpaper", "Pin a picture…", &self.pin, false)
-                    .aria_description("Pin a personal picture immediately across themes. Ctrl Shift W"),
+                tools
+                    .link(
+                        "pin-wallpaper",
+                        &self.pin,
+                        if state.photo_lock() {
+                            "Replace…"
+                        } else {
+                            "Choose image…"
+                        },
+                        enabled,
+                        |this, window, cx| this.pages.appearance.change_picture(false, window, cx),
+                    )
+                    .w(px(if state.photo_lock() { 94. } else { 108. }))
+                    .px_0()
+                    .aria_label(if state.photo_lock() {
+                        "Replace pinned picture…"
+                    } else {
+                        "Choose image…"
+                    })
+                    .aria_description(hint)
+                    .tooltip(move |_, cx| cx.new(|_| super::Hint(hint.into(), p)).into()),
             )
+            .when(show_reason, |d| {
+                d.child(
+                    div()
+                        .id("wallpaper-prerequisite")
+                        .role(Role::Status)
+                        .aria_label("Save or undo first")
+                        .text_color(gpui::rgb(p.muted))
+                        .text_size(px(12.))
+                        .whitespace_nowrap()
+                        .child("Save or undo first"),
+                )
+            })
             .when(state.photo_lock(), |d| {
                 d.child(
-                    button("follow-wallpaper", "Follow theme wallpaper", &self.follow, true)
+                    tools
+                        .link(
+                            "follow-wallpaper",
+                            &self.follow,
+                            "Unpin",
+                            enabled,
+                            |this, window, cx| this.pages.appearance.change_picture(true, window, cx),
+                        )
+                        .aria_label("Unpin and follow theme wallpaper")
                         .aria_description("Release the pin and restore the saved theme background. Ctrl Alt W"),
                 )
             })
@@ -101,7 +139,7 @@ pub(super) fn save(paths: appearance::AppearancePaths, shown: Status, follow: bo
             files: true,
             directories: false,
             multiple: false,
-            prompt: Some("Pin as wallpaper".into()),
+            prompt: Some("Use across themes".into()),
         })
     });
     cx.spawn(async move |this, cx| {
