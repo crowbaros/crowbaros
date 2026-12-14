@@ -28,10 +28,10 @@ fn windows(p: Palette, scale: f32) -> Div {
         .size_full()
         .child(
             frame(p.line, p.surface_elevated)
-                .left(s(14.))
-                .bottom(s(33.))
-                .w(s(68.))
-                .h(s(41.))
+                .left(s(10.))
+                .bottom(s(40.))
+                .w(s(56.))
+                .h(s(38.))
                 .child(line(25., p.text))
                 .child(line(35., p.muted))
                 .child(line(23., p.muted))
@@ -39,17 +39,17 @@ fn windows(p: Palette, scale: f32) -> Div {
         )
         .child(
             frame(p.focus, p.canvas)
-                .left(s(50.))
-                .bottom(s(18.))
-                .w(s(84.))
-                .h(s(45.))
+                .left(s(22.))
+                .bottom(s(17.))
+                .w(s(78.))
+                .h(s(42.))
                 .flex_row()
                 .items_center()
                 .justify_around()
                 .child(
                     div()
                         .text_color(rgb(p.text))
-                        .text_size(s(18.))
+                        .text_size(s(16.))
                         .line_height(s(23.))
                         .font_weight(gpui::FontWeight::SEMIBOLD)
                         .child("Aa"),
@@ -189,7 +189,7 @@ mod tests {
             assert!(window.painted_quads().iter().any(|q| {
                 q.background.as_solid() == Some(rgb(palette.canvas).into())
                     && q.bounds.size.width >= px(75.).scale(scale)
-                    && q.bounds.size.width < px(130.).scale(scale)
+                    && q.bounds.right() <= px(103.).scale(scale)
                     && q.bounds.size.height >= px(40.).scale(scale)
             }));
         });
