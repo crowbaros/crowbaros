@@ -579,7 +579,7 @@ fn a_label_being_composed_keeps_focus_until_the_text_is_confirmed(cx: &mut TestA
     win.update(|w, cx| {
         input.update(cx, |field, cx| {
             field.replace_and_mark_text_in_range(None, "Orbit", Some(0..5), w, cx);
-        })
+        });
     });
     win.run_until_parked();
     for control in ["Color and size", "Finish label"] {
@@ -605,5 +605,27 @@ fn a_label_being_composed_keeps_focus_until_the_text_is_confirmed(cx: &mut TestA
         assert!(matches!(&mark.shape,super::Shape::Text {text,..} if text.as_ref()=="Orbit"));
         assert_eq!(mark.color, COLORS[2]);
     });
+    assert!(cx.read_from_clipboard().is_none());
+}
+
+#[gpui::test]
+fn a_second_press_of_a_menu_key_returns_to_the_picture(cx: &mut TestAppContext) {
+    let mut win = open(cx);
+    fit(&mut win, 213., 133.);
+    for (key, menu) in [("m", "Close tools"), ("p", "Close style"), ("o", "Close finish menu")] {
+        win.simulate_keystrokes(key);
+        bounds(&mut win, menu);
+        win.simulate_keystrokes("right");
+        win.simulate_event(gpui::KeyDownEvent {
+            keystroke: gpui::Keystroke::parse(key).unwrap(),
+            is_held: true,
+            prefer_character_input: false,
+        });
+        win.run_until_parked();
+        bounds(&mut win, menu);
+        win.simulate_keystrokes(key);
+        assert!(win.debug_bounds(menu).is_none(), "{key}");
+        bounds(&mut win, "Finish");
+    }
     assert!(cx.read_from_clipboard().is_none());
 }
