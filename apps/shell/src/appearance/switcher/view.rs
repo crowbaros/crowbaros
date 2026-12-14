@@ -54,7 +54,7 @@ impl Layout {
             },
             compact,
             height: if compact {
-                (height * 0.76).floor().clamp(101., 228.).min((height - 4.).max(1.))
+                (height * 0.68).floor().clamp(101., 228.).min((height - 4.).max(1.))
             } else {
                 height - 32.
             },
@@ -78,7 +78,11 @@ impl Layout {
     fn tile_height(&self) -> f32 {
         if self.compact {
             let available = (self.height - 76.).clamp(25., 152.);
-            if available < 70. { available.min(34.) } else { available }
+            if available < 49. || available < 70. && self.tile_width() < 192. {
+                available.min(34.)
+            } else {
+                available
+            }
         } else {
             152.
         }
@@ -86,14 +90,22 @@ impl Layout {
 
     fn tile_width(&self) -> f32 {
         if self.compact {
-            (self.width - 74.).clamp(1., 210.)
+            (self.width - 78.).clamp(1., 210.)
         } else {
             210.
         }
     }
 
+    fn inline(&self) -> bool {
+        self.tile_width() >= 192. && self.tile_height() < 82.
+    }
+
     fn scene_width(&self) -> Option<f32> {
-        let width = ((self.tile_height() - 29.) * 16. / 9.).min(self.tile_width() - 10.);
+        let width = if self.inline() {
+            ((self.tile_height() - 8.) * 16. / 9.).min(self.tile_width() - 120.)
+        } else {
+            ((self.tile_height() - 29.) * 16. / 9.).min(self.tile_width() - 10.)
+        };
         (width >= 72.).then_some(width.min(196.))
     }
 
@@ -103,6 +115,7 @@ impl Layout {
                 .h(px(self.tile_height()))
                 .justify_center()
                 .gap(px(3.))
+                .when(self.inline(), |tile| tile.flex_row().gap(px(7.)))
                 .p(px(2.))
                 .text_size(px(11.5))
                 .rounded(px(7.))
@@ -343,6 +356,7 @@ impl ThemeSwitcher {
             .child(
                 row()
                     .w_full()
+                    .min_w_0()
                     .h(px(21.))
                     .justify_between()
                     .child(
@@ -439,11 +453,14 @@ impl ThemeSwitcher {
             ))
             .aria_description(name)
             .when_some(layout.scene_width(), |tile, width| {
-                tile.child(picture.when(layout.compact, |picture| picture.w(px(width)).h(px(width * 9. / 16.))))
+                tile.child(picture.when(layout.compact, |picture| {
+                    picture.flex_none().w(px(width)).h(px(width * 9. / 16.))
+                }))
             })
             .child(
                 row()
                     .w_full()
+                    .min_w_0()
                     .h(px(21.))
                     .justify_between()
                     .child(label(title).font_weight(FontWeight::SEMIBOLD))
@@ -469,7 +486,7 @@ impl ThemeSwitcher {
         let mut content = row()
             .justify_center()
             .h(px(layout.tile_height()))
-            .when(layout.compact, |row| row.gap(px(5.)))
+            .when(layout.compact, |row| row.gap(px(7.)))
             .flex_shrink_0();
         if layout.compact && self.browser.wallpapers && self.can_follow() {
             return content.child(self.small_action(Control::Follow, "Follow theme wallpaper", true, w, cx));
@@ -524,6 +541,9 @@ impl ThemeSwitcher {
             .id(id)
             .role(Role::RadioGroup)
             .aria_label(title)
+            .when(layout.compact, |strip| {
+                strip.aria_description(format!("{} of {}", layout.position + 1, layout.results))
+            })
             .when(!layout.compact && !arrows && layout.results == layout.limit, |strip| {
                 strip.w_full().justify_between()
             })

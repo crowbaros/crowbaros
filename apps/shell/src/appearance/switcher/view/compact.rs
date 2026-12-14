@@ -16,7 +16,7 @@ impl ThemeSwitcher {
     ) -> Stateful<Div> {
         self.action(control, title, enabled, w, cx)
             .flex_none()
-            .h(px(26.))
+            .h(px(24.))
             .px(px(5.))
             .text_size(px(11.5))
     }
@@ -106,7 +106,9 @@ impl ThemeSwitcher {
             return "Picture pinned".into();
         }
         let count = format!("{}/{}", layout.position + 1, layout.results);
-        if ready {
+        if ready && layout.width < 235. {
+            "Preview".into()
+        } else if ready {
             format!("Preview · {count}")
         } else if self.browser.active.is_some() && self.browser.active == self.browser.index() {
             format!("Saved · {count}")
@@ -149,8 +151,9 @@ impl ThemeSwitcher {
             })
             .child(self.small_action(Control::Cancel, dismiss, true, w, cx).w(px(54.)));
         panel
-            .p(px(6.))
-            .gap(px(4.))
+            .px(px(6.))
+            .py(px(5.))
+            .gap(px(6.))
             .child(self.small_heading(layout, w, cx))
             .child(self.strip(layout, w, cx))
             .child(actions)
