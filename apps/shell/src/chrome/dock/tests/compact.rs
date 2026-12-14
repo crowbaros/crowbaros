@@ -72,7 +72,7 @@ fn the_shortest_app_menu_scrolls_from_a_window_to_its_commands(cx: &mut TestAppC
     let (model, mut win) = open_app_menu(true, cx);
     resize(&mut win, 213., 133.);
     let report = visible(&mut win);
-    let choice = "Terminal · Current window";
+    let choice = "Show window · Terminal · Current window";
     assert_focused(&mut win, choice);
     let at = report
         .find(Role::Button, choice)
@@ -306,7 +306,7 @@ fn the_only_window_keeps_its_workspace_when_minimized_on_another_desktop(cx: &mu
     for (w, h) in [(213., 133.), (320., 200.)] {
         resize(&mut win, w, h);
         let row = visible(&mut win)
-            .find(Role::Button, "Terminal · Workspace 2 · Minimized")
+            .find(Role::Button, "Restore · Terminal · Workspace 2 · Minimized")
             .unwrap()
             .bounds
             .unwrap();
@@ -378,7 +378,14 @@ fn a_second_click_does_not_close_the_next_minimized_window(cx: &mut TestAppConte
 fn the_heading_names_the_app_and_the_row_says_what_happens(cx: &mut TestAppContext) {
     let (model, mut win) = open_app_menu(true, cx);
     resize(&mut win, 213., 133.);
-    for (minimized, caption) in [(false, "Dock item Show window"), (true, "Dock item Restore")] {
+    for (minimized, caption, name) in [
+        (
+            false,
+            "Dock item Show window",
+            "Show window · Terminal · Current window",
+        ),
+        (true, "Dock item Restore", "Restore · Terminal · Minimized"),
+    ] {
         win.update(|_, cx| {
             model.update(cx, |m, _| {
                 m.snapshot.clients[0].minimized = minimized;
@@ -393,6 +400,7 @@ fn the_heading_names_the_app_and_the_row_says_what_happens(cx: &mut TestAppConte
                 .iter()
                 .any(|c| c.role == Role::Heading && c.name.starts_with("Terminal"))
         );
+        assert_focused(&mut win, name);
         assert!(win.debug_bounds(caption).is_some(), "{caption}");
         assert!(win.debug_bounds("Dock item Terminal").is_none());
     }
