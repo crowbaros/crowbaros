@@ -408,3 +408,57 @@ fn the_timer_actions_fit_together_across_a_high_scale_resize(cx: &mut TestAppCon
     win.simulate_keystrokes("up up tab");
     fully_visible(&mut win, Role::Timer, "Quick Timer, 25:00", 50., 28.);
 }
+
+#[gpui::test]
+fn scrolling_back_to_the_month_cannot_start_an_offscreen_timer(cx: &mut TestAppContext) {
+    use gpui::{ScrollDelta, ScrollEvent, ScrollSource, TouchPhase, point};
+    let (model, mut win) = calendar(cx);
+    win.simulate_resize(size(px(213.), px(133.)));
+    win.simulate_keystrokes("shift-tab");
+    focused(&mut win, Role::Button, "Start");
+    let position = point(px(87.), px(91.));
+    win.simulate_mouse_move(position, None, Default::default());
+    win.simulate_event(ScrollEvent {
+        position,
+        delta: ScrollDelta::Lines(point(0., 18.)),
+        modifiers: Default::default(),
+        touch_phase: TouchPhase::Moved,
+        source: ScrollSource::Pointer,
+    });
+    win.run_until_parked();
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    assert!(report.find(Role::Button, "Start").unwrap().hidden);
+    win.simulate_keystrokes("enter");
+    assert_eq!(
+        model.read_with(cx, |m, _| m.timer.phase),
+        crate::quick_timer::Phase::Ready
+    );
+    win.simulate_keystrokes("tab");
+    focused(&mut win, Role::Button, "Previous month");
+}
+
+#[gpui::test]
+fn the_shortest_panel_separates_the_timer_from_the_last_week(cx: &mut TestAppContext) {
+    let (_, mut win) = calendar(cx);
+    win.simulate_resize(size(px(213.), px(133.)));
+    win.simulate_keystrokes("shift-tab");
+    focused(&mut win, Role::Button, "Start");
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    assert!(
+        report
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::Cell)
+            .all(|d| d.hidden)
+    );
+    win.simulate_keystrokes("home");
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    assert_eq!(
+        report
+            .controls
+            .iter()
+            .filter(|c| c.role == Role::Cell && !c.hidden)
+            .count(),
+        7
+    );
+}
