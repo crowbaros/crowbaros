@@ -607,7 +607,7 @@ impl AppearanceState {
         self.catalog_draft = None;
         self.trial = None;
         self.previewing = false;
-        self.status = format!("Back to {}.", self.saved_name());
+        self.status.clear();
         if !self.load_error {
             self.error = None;
         }
@@ -1251,6 +1251,9 @@ impl SettingsPage for AppearancePage {
 
     fn undo(&mut self, cx: &mut Context<Settings>) -> bool {
         if !self.browsing_history() && self.state.undo() {
+            if !self.state.load_error {
+                self.state.status = format!("Back to {}.", self.state.saved_name());
+            }
             self.inspector.clear_notice();
             log::info!("STUDIO event=undo");
             cx.notify();
