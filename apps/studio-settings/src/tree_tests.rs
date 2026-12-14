@@ -558,6 +558,38 @@ mod tests {
     }
 
     #[gpui::test]
+    fn tiled_appearance_keeps_the_title_above_its_tools_and_explains_unavailable_pins(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (_, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(716.), px(808.)));
+        cx.run_until_parked();
+        let report = assert_window_tree(cx);
+        let active = report
+            .find(Role::Status, "Active theme: Nullkeel Dark")
+            .unwrap()
+            .bounds
+            .unwrap();
+        let tools = report.find(Role::Button, "Accent & details").unwrap().bounds.unwrap();
+        assert!(active.y1 < tools.y0, "{active:?} {tools:?}");
+        assert!(report.find(Role::Button, "Pin a picture…").is_some());
+        keypress(cx, "right");
+        let report = assert_window_tree(cx);
+        assert!(report.find(Role::Button, "Pin a picture…").is_none());
+        assert!(report.find(Role::Status, "Save or undo to pin a picture").is_some());
+        let preview = report.find(Role::Status, "Unsaved changes").unwrap().bounds.unwrap();
+        let saved = report
+            .find(Role::Status, "Active theme: Nullkeel Dark")
+            .unwrap()
+            .bounds
+            .unwrap();
+        assert!(preview.y1 <= saved.y0);
+        keypress(cx, "ctrl-z");
+        assert!(assert_window_tree(cx).find(Role::Button, "Pin a picture…").is_some());
+    }
+
+    #[gpui::test]
     fn details_keep_one_full_row_of_desktops_accessible_above_the_save_bar(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);

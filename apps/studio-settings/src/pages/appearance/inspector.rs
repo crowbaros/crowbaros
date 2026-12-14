@@ -403,6 +403,9 @@ impl AppearancePage {
         } else {
             format!("{context}  ·  Active")
         };
+        let available = super::content_width(window);
+        let narrow = available < 712.;
+        let width = (available * 0.44).clamp(160., 464.);
         let summary = div()
             .min_w_0()
             .flex_1()
@@ -423,13 +426,14 @@ impl AppearancePage {
                             .font_weight(FontWeight::BOLD)
                             .child(title.clone()),
                     )
-                    .child(self.inspection_controls(p, window, cx)),
+                    .when(!narrow, |d| d.child(self.inspection_controls(p, window, cx))),
             )
             .child(
                 div()
                     .flex()
                     .items_center()
                     .gap_2()
+                    .when(narrow, |d| d.flex_col().items_start().gap_1())
                     .when(changed, |d| {
                         let scope = if state.trial.is_some() {
                             "Desktop preview"
@@ -449,11 +453,14 @@ impl AppearancePage {
                                 .aria_description(scope),
                         )
                     })
-                    .child(status("active-design", detail, p.muted).aria_label(saved)),
+                    .child(
+                        status("active-design", detail, p.muted)
+                            .text_size(px(13.))
+                            .aria_label(saved),
+                    ),
             )
-            .child(self.wallpapers(p, window, cx));
-        let available = super::content_width(window);
-        let width = (available * 0.44).min(available - 376.).clamp(200., 464.);
+            .when(narrow, |d| d.child(self.inspection_controls(p, window, cx).mt_1()))
+            .when(!narrow, |d| d.child(self.wallpapers(p, window, cx)));
         div()
             .flex()
             .flex_col()
@@ -466,6 +473,7 @@ impl AppearancePage {
                     .child(desktop::preview(&title, &label, image, p, width))
                     .child(summary),
             )
+            .when(narrow, |d| d.child(self.wallpapers(p, window, cx)))
             .when_some(self.inspector.notice, |d, message| {
                 d.child(status("studio-launch", message, p.text))
             })
