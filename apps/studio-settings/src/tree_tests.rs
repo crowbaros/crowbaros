@@ -1278,6 +1278,38 @@ pub(crate) mod tests {
     }
 
     #[gpui::test]
+    fn a_local_preview_keeps_the_saved_frame_until_the_desktop_changes(cx: &mut TestAppContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let (paths, backends) = fake_backends(&dir);
+        cx.update(crate::bind_settings_keys);
+        let (view, cx) = cx.add_window_view(|window, cx| Settings::new(paths, backends, window, cx));
+        cx.simulate_resize(size(px(980.), px(720.)));
+        cx.run_until_parked();
+        let palette = |cx: &VisualTestContext| cx.read(|cx| view.read(cx).pages.appearance.active_palette());
+        let saved = palette(cx);
+        keypress(cx, "right");
+        let draft = palette(cx);
+        assert_ne!(draft.is_dark, saved.is_dark);
+        let painted = |cx: &mut VisualTestContext, color| {
+            cx.update(|w, _| {
+                w.painted_quads().iter().any(|q| {
+                    q.background.as_solid() == Some(gpui::rgb(color).into())
+                        && q.bounds.size.height >= px(500.).scale(w.scale_factor())
+                })
+            })
+        };
+        assert!(painted(cx, saved.surface));
+        assert!(painted(cx, draft.canvas));
+        let preview = view.read_with(cx, |v, _| v.pages.appearance.footer_status());
+        assert!(assert_window_tree(cx).find(Role::Status, &preview).is_some());
+        keypress(cx, "ctrl-s");
+        assert_eq!(palette(cx), draft);
+        assert!(painted(cx, draft.surface));
+        let saved = view.read_with(cx, |v, _| v.pages.appearance.footer_status());
+        assert!(assert_window_tree(cx).find(Role::Status, &saved).is_some());
+    }
+
+    #[gpui::test]
     fn desktop_preview_tracks_the_draft_and_respects_the_neutral_canvas(cx: &mut TestAppContext) {
         let dir = tempfile::tempdir().unwrap();
         let (paths, backends) = fake_backends(&dir);

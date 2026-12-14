@@ -299,8 +299,11 @@ impl Render for Settings {
             }
             page.prepare_gallery(window, cx);
         }
-        let p = self.pages.appearance.active_palette();
-        self.pages.active_mut(self.page).prepare_render(p, cx);
+        let preview = self.pages.appearance.active_palette();
+        let p = self.pages.appearance.frame_palette(preview);
+        let content_palette = if self.page == PageId::Appearance { preview } else { p };
+        let framed = content_palette != p;
+        self.pages.active_mut(self.page).prepare_render(content_palette, cx);
 
         let save_busy = self.pages.any_save_busy();
         let active = self.pages.active(self.page);
@@ -328,7 +331,7 @@ impl Render for Settings {
         } else {
             16.
         };
-        let content = active.render(p, window, cx);
+        let content = active.render(content_palette, window, cx);
         let content = if self.page == PageId::Appearance {
             content
                 .id("appearance-content")
@@ -341,6 +344,14 @@ impl Render for Settings {
             .flex()
             .flex_col()
             .relative()
+            .when(framed, |d| {
+                d.mt_2()
+                    .mr_2()
+                    .rounded(px(12.))
+                    .overflow_hidden()
+                    .bg(rgb(content_palette.canvas))
+                    .text_color(rgb(content_palette.text))
+            })
             .flex_1()
             .min_h_0()
             .child(
@@ -349,10 +360,11 @@ impl Render for Settings {
                     .min_h_0()
                     .overflow_y_scroll()
                     .py(px(vertical_inset))
-                    .px(px(inset)),
+                    .px(px(inset))
+                    .when(framed, |d| d.pt(px(vertical_inset - 8.)).pr(px(inset - 8.))),
             )
             .when(self.page == PageId::Appearance, |d| {
-                d.child(scroll::bar(&self.pages.appearance.scroll, p, window, cx))
+                d.child(scroll::bar(&self.pages.appearance.scroll, content_palette, window, cx))
             });
 
         let mut nav = sidebar(SIDEBAR_WIDTH, p)
@@ -435,7 +447,13 @@ impl Render for Settings {
                 .then(|| self.pages.appearance.history_footer(p))
                 .flatten();
             hints
-                .unwrap_or_else(|| status_footer(status, p))
+                .unwrap_or_else(|| {
+                    if self.page == PageId::Appearance {
+                        pages::appearance::AppearancePage::status_line(status, p)
+                    } else {
+                        status_footer(status, p)
+                    }
+                })
                 .when(footer_mode == FooterMode::Refresh, |d| {
                     d.child(
                         page_action_button(
@@ -573,7 +591,7 @@ impl Render for Settings {
             .size_full()
             .flex()
             .flex_col()
-            .bg(rgb(p.canvas))
+            .bg(rgb(if framed { p.surface } else { p.canvas }))
             .text_color(rgb(p.text))
             .font_family(FONT_UI)
             .child(titlebar(

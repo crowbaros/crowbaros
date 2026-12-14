@@ -928,6 +928,28 @@ impl AppearancePage {
         self.state.active_palette()
     }
 
+    pub(crate) fn frame_palette(&self, preview: Palette) -> Palette {
+        if self.state.trial.is_none() && self.state.has_unsaved_edits() && !self.state.displayed().studio {
+            self.state.live_theme.resolve(None, false)
+        } else {
+            preview
+        }
+    }
+
+    pub(crate) fn status_line(status: String, p: Palette) -> Div {
+        div().flex_shrink_0().flex().items_center().gap_3().child(
+            div()
+                .id("appearance-status")
+                .role(Role::Status)
+                .aria_label(status.clone())
+                .flex_1()
+                .min_w_0()
+                .text_size(px(14.))
+                .text_color(rgb(p.text))
+                .child(status),
+        )
+    }
+
     pub(crate) fn observe(
         &mut self,
         snapshot: crowbar_actions::watch::AppearanceSnapshot,

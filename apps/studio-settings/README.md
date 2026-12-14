@@ -45,7 +45,10 @@ revision, design and artwork before accepting the choice as an unsaved
 draft. **Desktop preview** means the desktop is trying the same choice.
 The preview keeps its original deadline. When the trial ends, Settings
 keeps the draft and labels it **Settings preview**. Editing the draft
-also ends the live preview. Save publishes the draft and Undo returns
+also ends the live preview. When the preview palette differs, the
+Appearance pane shows the local colors inside the saved window colors.
+Studio Mode keeps the whole window neutral during its preview.
+Save publishes the draft and Undo returns
 to the latest saved choice. Closing the editor releases its preview.
 
 Nullkeel Dark, Nullkeel Light and Warm Paper come first. The gallery
