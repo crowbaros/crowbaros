@@ -413,10 +413,9 @@ pub(super) fn render_add_wizard(
     let footer = div()
         .w_full()
         .flex_none()
-        .pt(px(4.0))
+        .pt(px(8.0))
         .flex()
         .items_center()
-        .justify_end()
         .gap(px(8.0))
         .child(ghost_action(
             "add-wizard-cancel",
@@ -428,6 +427,7 @@ pub(super) fn render_add_wizard(
                 this.cancel_wizard(window, cx);
             }),
         ))
+        .child(div().flex_1())
         .when(wizard.step != AddStep::Kind, |d| {
             let back_focus = view.focus_for("add-wizard-back", cx);
             let back_focused = back_focus.is_focused(window);
@@ -465,8 +465,7 @@ pub(super) fn render_add_wizard(
                         || !this.wiz_new_env_secret_input.read(cx).is_empty()
                     {
                         if let Some(wizard) = this.state.add_wizard.as_mut() {
-                            wizard.error =
-                                Some("Choose Add to include the variable, or clear its name and value.".into());
+                            wizard.error = Some("Choose Add variable or clear the name and value.".into());
                         }
                         window.focus(&this.focus_for("wiz-add-env", cx), cx);
                     } else if this.state.finish_add_wizard(this.backend.as_ref()) {

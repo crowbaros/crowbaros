@@ -698,8 +698,19 @@ fn variable_storage_and_actions_stay_with_their_value(cx: &mut TestAppContext) {
         .unwrap()
         .bounds
         .unwrap();
-    let add = tree.find(Role::Button, "Add").unwrap().bounds.unwrap();
-    assert!(choice.y0 >= value.y1 && choice.y0 >= add.y0 && choice.y1 <= add.y1);
+    let saved = tree
+        .find(Role::Button, "Remove environment variable ANTHROPIC_BASE_URL")
+        .unwrap()
+        .bounds
+        .unwrap();
+    let add = tree.find(Role::Button, "Add variable").unwrap().bounds.unwrap();
+    let create = tree.find(Role::Button, "Add harness").unwrap().bounds.unwrap();
+    let cancel = tree.find(Role::Button, "Cancel").unwrap().bounds.unwrap();
+    let back = tree.find(Role::Button, "Back").unwrap().bounds.unwrap();
+    let scale = f64::from(window.update(|w, _| w.scale_factor()));
+    assert!(choice.y0 > saved.y1 && choice.y1 < value.y0 && choice.x1 == add.x1);
+    assert!(value.x1 < add.x0 && value.y0 <= add.y0 && add.y1 <= value.y1);
+    assert!(create.y0 - add.y1 >= 24. * scale && back.x0 - cancel.x1 >= 24. * scale);
     window.update(|w, _| w.remove_window());
 
     let (_, window) = open("sensitive-set", cx);
@@ -806,7 +817,7 @@ fn a_wizard_variable_is_neither_dropped_nor_saved_until_added(cx: &mut TestAppCo
         assert!(wizard.sensitive_env.is_empty());
         assert!(!v.wiz_new_env_secret_input.read(cx).text().is_empty());
     });
-    click(window, Role::Button, "Add");
+    click(window, Role::Button, "Add variable");
     view.read_with(window, |v, cx| {
         let wizard = v.state.add_wizard.as_ref().unwrap();
         assert!(wizard.error.is_none());

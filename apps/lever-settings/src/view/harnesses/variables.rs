@@ -35,7 +35,7 @@ pub(super) fn plain(key: &str, value: &str, palette: UiPalette) -> Div {
                     .flex_none()
                     .text_color(rgb(palette.muted))
                     .text_size(px(TEXT_SUPPORTING))
-                    .child("Plain text"),
+                    .child("Plain text ·"),
             )
             .child(
                 crate::view::widgets::mono_value(
@@ -103,46 +103,35 @@ pub(super) fn entry(
         .gap(px(8.))
         .child(
             div()
-                .text_size(px(crowbar_ui::TEXT_BODY))
-                .font_weight(gpui::FontWeight::SEMIBOLD)
-                .text_color(rgb(palette.text))
-                .child("New variable"),
-        )
-        .child(
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .child(
-                    input_field(key.clone())
-                        .w(gpui::relative(0.36))
-                        .max_w(px(200.))
-                        .min_w(px(124.)),
-                )
-                .child(
-                    input_field(if sensitive { secret.clone() } else { value.clone() })
-                        .flex_1()
-                        .min_w_0(),
-                ),
-        )
-        .child(
-            div()
                 .flex()
                 .items_center()
                 .gap(px(8.))
                 .child(
                     div()
+                        .flex_1()
                         .min_w_0()
                         .flex()
                         .flex_col()
-                        .text_size(px(TEXT_SUPPORTING))
                         .child(
                             div()
+                                .text_size(px(crowbar_ui::TEXT_BODY))
                                 .font_weight(gpui::FontWeight::SEMIBOLD)
                                 .text_color(rgb(palette.text))
-                                .child("Store this value in keyring"),
+                                .child("New variable"),
                         )
-                        .child(div().text_color(rgb(palette.muted)).child(hint)),
+                        .child(
+                            div()
+                                .text_size(px(TEXT_SUPPORTING))
+                                .text_color(rgb(palette.muted))
+                                .child(hint),
+                        ),
+                )
+                .child(
+                    div()
+                        .text_size(px(TEXT_SUPPORTING))
+                        .font_weight(gpui::FontWeight::SEMIBOLD)
+                        .text_color(rgb(palette.text))
+                        .child("Store in keyring"),
                 )
                 .child(switch(
                     toggle_id,
@@ -165,11 +154,27 @@ pub(super) fn entry(
                         }
                         cx.notify();
                     }),
-                ))
-                .child(div().flex_1())
+                )),
+        )
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(
+                    input_field(key.clone())
+                        .w(gpui::relative(0.36))
+                        .max_w(px(200.))
+                        .min_w(px(124.)),
+                )
+                .child(
+                    input_field(if sensitive { secret.clone() } else { value.clone() })
+                        .flex_1()
+                        .min_w_0(),
+                )
                 .child(subtle_button(
                     add_id,
-                    "Add",
+                    "Add variable",
                     false,
                     false,
                     view.state.connected,
