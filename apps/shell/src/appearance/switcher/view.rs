@@ -202,6 +202,17 @@ impl ThemeSwitcher {
         self.link(el, control, true, cx)
     }
 
+    fn enter_previews_theme(&self, index: usize, w: &Window, cx: &App) -> bool {
+        !self.busy
+            && !self.menu_open
+            && self.browser.index() == Some(index)
+            && (self.input.focus_handle(cx).is_focused(w)
+                || self
+                    .controls
+                    .get(&Control::Theme(self.browser.themes[index].id.clone()))
+                    .is_some_and(|focus| focus.is_focused(w)))
+    }
+
     fn theme_card(&mut self, index: usize, w: &Window, cx: &mut Context<Self>) -> Stateful<Div> {
         let m = self.model.read(cx);
         let theme = &self.browser.themes[index];
@@ -263,7 +274,7 @@ impl ThemeSwitcher {
             desc.push_str(" · Accent: ");
             desc.push_str(&accent.explanation());
         }
-        let candidate = !selected && self.browser.index() == Some(index);
+        let candidate = !selected && self.enter_previews_theme(index, w, cx);
         let hover = m.palette().surface;
         let muted = m.palette().muted;
         let ui = m.palette().ui;
@@ -469,10 +480,23 @@ impl ThemeSwitcher {
                 .aria_label("Ctrl+L  Show all themes")
                 .child(shortcut("Ctrl+L", "Show all themes", p));
         }
+        if self.can_follow()
+            && self
+                .controls
+                .get(&Control::Follow)
+                .is_some_and(|handle| handle.is_focused(w))
+        {
+            return message("Enter unpins your picture and restores the saved theme’s wallpaper.".into());
+        }
         if let Some(index) = self.browser.index()
             && self.desktop_index(cx) != Some(index)
         {
-            return message(format!("Press Enter to preview {}", self.browser.themes[index].name));
+            let name = &self.browser.themes[index].name;
+            return message(if self.enter_previews_theme(index, w, cx) {
+                format!("Press Enter to preview {name}")
+            } else {
+                format!("Choose {name} to preview it.")
+            });
         }
         if self.browser.defaults {
             return message("Showing original designs. Your desktop keeps its locks.".into());

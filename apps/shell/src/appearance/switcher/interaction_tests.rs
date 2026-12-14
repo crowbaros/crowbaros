@@ -357,6 +357,50 @@ fn the_existing_create_theme_gesture_still_launches_studio_without_starting_a_tr
 }
 
 #[gpui::test]
+fn a_filtered_theme_only_offers_enter_to_preview_while_it_has_focus(cx: &mut TestAppContext) {
+    use gpui::Role;
+    let mut ui = Switcher::open(true, cx);
+    ui.keys("ctrl-2");
+    let preview = "Press Enter to preview Nord";
+    assert!(
+        crowbar_ui::assert_window_tree(&mut ui.window)
+            .find(Role::Status, preview)
+            .is_some()
+    );
+    ui.keys("down");
+    let tree = crowbar_ui::capture_window_tree(&mut ui.window).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    assert_eq!(
+        tree.focus,
+        report.find(Role::Button, "Follow theme wallpaper").unwrap().id
+    );
+    assert!(report.find(Role::Status, preview).is_none());
+    assert!(
+        report
+            .find(
+                Role::Status,
+                "Enter unpins your picture and restores the saved theme’s wallpaper."
+            )
+            .is_some()
+    );
+    ui.keys("up");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut ui.window)
+            .find(Role::Status, preview)
+            .is_some()
+    );
+    ui.keys("tab");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut ui.window)
+            .find(Role::Status, preview)
+            .is_none()
+    );
+    ui.keys("escape");
+    assert!(ui.calls("follow_theme_wallpaper").is_empty());
+    assert!(ui.trials().is_empty());
+}
+
+#[gpui::test]
 fn following_a_pin_names_the_picture_that_was_shown(cx: &mut TestAppContext) {
     let mut ui = Switcher::open(true, cx);
     ui.keys("down enter");
