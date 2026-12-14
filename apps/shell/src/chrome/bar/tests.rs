@@ -621,3 +621,41 @@ fn a_thread_window_press_cannot_jump_to_its_replacement(cx: &mut TestAppContext)
     actions.run_until_parked();
     assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
 }
+
+#[gpui::test]
+fn the_thread_window_list_scrolls_to_keyboard_focus_and_rechecks_the_action(cx: &mut TestAppContext) {
+    let (model, _) = bar(cx);
+    model.update(cx, |m, _| {
+        m.snapshot.clients.extend((1..=6).map(|i| Client {
+            workspace: Workspace { id: 2 },
+            thread: Some("Notes".into()),
+            address: format!("0x{i}"),
+            title: format!("Draft {i}"),
+            minimized: true,
+            ..Default::default()
+        }));
+    });
+    cx.update(|cx| crate::agent_workspaces::toggle_menu(model.clone(), "Notes".into(), 190., cx));
+    let handle = model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().unwrap());
+    let mut actions = VisualTestContext::from_window(*handle, cx);
+    actions.simulate_resize(size(px(213.), px(133.)));
+    actions.run_until_parked();
+    for (key, label) in [("shift-tab", "Send back Draft 6"), ("shift-tab", "Restore Draft 6")] {
+        actions.simulate_keystrokes(key);
+        let tree = crowbar_ui::capture_window_tree(&mut actions).unwrap();
+        let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+        let item = report.find(Role::Button, label).unwrap();
+        assert_eq!(tree.focus, item.id, "{label}");
+        let scale = f64::from(actions.update(|w, _| w.scale_factor()));
+        assert!(!item.hidden && item.bounds.unwrap().height() / scale >= 20., "{item:?}");
+    }
+    model.update(cx, |m, cx| {
+        m.snapshot.clients.last_mut().unwrap().minimized = false;
+        cx.refresh_windows();
+    });
+    actions.run_until_parked();
+    actions.simulate_keystrokes("enter");
+    assert!(model.read_with(cx, |m, _| m.popover::<crate::agent_workspaces::WindowMenu>().is_some()));
+    actions.simulate_keystrokes("tab enter");
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+}
