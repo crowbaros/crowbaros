@@ -146,6 +146,7 @@ impl LeverSettingsState {
         }
         self.checking = true;
         if !silent {
+            self.notice = None;
             self.refusal_error = None;
         }
         Some(self.snapshot_seq)
@@ -181,17 +182,11 @@ impl LeverSettingsState {
         match res {
             Ok(snapshot) => {
                 // Keep newer Watch/local state if `snapshot_seq` changed while the probe ran.
-                if self.snapshot_seq != start_seq {
-                    if !silent {
-                        self.notice = Some("Checked all harnesses.".into());
-                    }
-                    return None;
-                }
-                let diff = self.replace_instances(snapshot);
-                if !silent {
+                let diff = (self.snapshot_seq == start_seq).then(|| self.replace_instances(snapshot));
+                if !silent && self.notice.is_none() {
                     self.notice = Some("Checked all harnesses.".into());
                 }
-                Some(diff)
+                diff
             }
             Err(BackendError::Disconnected(msg)) => {
                 // Watch stream owns liveness; a probe timeout must not mark Lever disconnected.

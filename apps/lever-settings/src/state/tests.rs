@@ -2456,6 +2456,35 @@ fn unsaved_edits_guard_window_close_harness_switch_and_add_wizard() {
 }
 
 #[test]
+fn a_manual_check_keeps_the_discard_notice_in_either_reply_order() {
+    for watch_first in [false, true] {
+        let backend = FakeBackend::with_defaults();
+        let mut state = LeverSettingsState::new(PageId::Harnesses);
+        state.load_initial(&backend);
+        state.draft.as_mut().unwrap().name = "Unsaved".into();
+        let seq = state.begin_check_again().unwrap();
+        let mut snapshot = backend.instances().unwrap();
+        snapshot.instances.remove(0);
+        if watch_first {
+            state.apply_snapshot(snapshot.clone());
+        }
+        let result = state.apply_check_result(seq, Ok(snapshot.clone()), false);
+        assert_eq!(result.is_some(), !watch_first);
+        if !watch_first {
+            state.apply_snapshot(snapshot.clone());
+        }
+        assert_eq!(
+            state.harness_notice(),
+            Some("Harness removed. Unsaved fields were discarded."),
+            "watch first: {watch_first}"
+        );
+        let seq = state.begin_check_again().unwrap();
+        state.apply_check_result(seq, Ok(snapshot), false).unwrap();
+        assert_eq!(state.harness_notice(), Some("Checked all harnesses."));
+    }
+}
+
+#[test]
 fn stale_or_timed_out_check_again_does_not_roll_back_or_mark_lever_offline() {
     let backend = FakeBackend::with_defaults();
     let mut state = LeverSettingsState::new(PageId::Harnesses);
