@@ -10,7 +10,7 @@ use gpui::{layer_shell::Anchor, layer_shell::*, prelude::*, *};
 use crate::notifications::{Card, Hide, Place};
 use crate::{
     model::Model,
-    ui::{BAR_HEIGHT, layer, with_margin},
+    ui::{icon, layer, with_margin},
 };
 use crowbar_protocol::notifications::{CloseReason, MAX_APP_NAME, ToShell, clean_text};
 
@@ -32,13 +32,14 @@ pub(crate) struct CardsView {
     layout: Layout,
 }
 
-fn source(card: &Card, inline: bool, p: Palette) -> Div {
+fn source(card: &Card, layout: &Layout, p: Palette) -> Div {
     let name = if card.app.trim().is_empty() {
         "Notification"
     } else {
         card.app.as_str()
     };
-    let message = if !inline {
+    let compact = layout.inline || layout.pad_x < PAD_X;
+    let message = if !layout.inline {
         None
     } else if card.summary.is_empty() {
         card.body.lines().next()
@@ -60,7 +61,7 @@ fn source(card: &Card, inline: bool, p: Palette) -> Div {
             .flex()
             .items_center()
             .gap(px(6.))
-            .child(label.flex_none().max_w(relative(0.4)))
+            .child(label.flex_none().max_w(px(74.)))
             .child(
                 div()
                     .debug_selector(|| format!("notification-text-{}", card.id))
@@ -79,17 +80,20 @@ fn source(card: &Card, inline: bool, p: Palette) -> Div {
         .flex_none()
         .flex()
         .items_center()
-        .gap(px(8.))
+        .gap(px(if compact { 4. } else { 8. }))
         .line_height(px(APP_LINE))
         .child(source)
         .when(card.timeout.is_none(), |d| {
-            d.child(
-                div()
-                    .flex_none()
-                    .text_size(px(11.5))
+            let hint = div()
+                .flex_none()
+                .debug_selector(|| format!("notification-dismiss-{}", card.id));
+            d.child(if compact {
+                hint.size(px(14.)).child(icon("close", p.muted, 14.))
+            } else {
+                hint.text_size(px(11.5))
                     .text_color(rgb(p.muted))
-                    .child("Click to dismiss"),
-            )
+                    .child("Click to dismiss")
+            })
         })
 }
 
@@ -116,9 +120,9 @@ impl CardsView {
             .h(px(lines.height(spacing)))
             .flex_none()
             .overflow_hidden()
-            .px(px(PAD_X))
+            .px(px(self.layout.pad_x))
             .py(px(spacing.pad))
-            .rounded(px(10.))
+            .rounded(px(if self.layout.inline { 6. } else { 10. }))
             .bg(rgb(p.canvas))
             .border_1()
             .border_color(rgb(p.line))
@@ -133,7 +137,7 @@ impl CardsView {
                     cx.defer(move |cx| dismiss(&model, id, seq, cx));
                 }
             })
-            .child(source(card, self.layout.inline, p))
+            .child(source(card, &self.layout, p))
             .when(lines.summary > 0, |d| {
                 d.child(
                     div()
@@ -396,7 +400,7 @@ fn sync_with(model: &Entity<Model>, redraw: bool, cx: &mut App) {
                 Some(-1.),
                 KeyboardInteractivity::None,
             ),
-            (px(BAR_HEIGHT + EDGE), px(place.right), px(0.), px(0.)),
+            (px(place.top), px(place.right), px(0.), px(0.)),
         ),
         move |_, cx| {
             cx.new(|_| CardsView {

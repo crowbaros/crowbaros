@@ -17,7 +17,7 @@ fn even_three_persistent_cards_leave_the_dock_clear_at_high_scale(cx: &mut TestA
             cx.run_until_parked();
             let place = model.read_with(cx, |m, _| m.notify_window.unwrap().1);
             assert!(
-                place.height + BAR_HEIGHT + DOCK_HEIGHT + 2. <= height as f32,
+                place.top > BAR_HEIGHT && place.top + place.height + DOCK_HEIGHT < height as f32,
                 "{id} cards at {width}×{height}: {place:?}"
             );
             let mut view = window(&model, cx);
