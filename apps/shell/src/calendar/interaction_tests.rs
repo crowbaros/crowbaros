@@ -1,0 +1,322 @@
+// SPDX-License-Identifier: MIT
+use super::{CalendarMonth, CalendarPopover, toggle};
+use crate::{launcher_client::LauncherClient, model::Model, tests::test_model};
+use gpui::{Entity, Role, TestAppContext, VisualTestContext, px, size};
+
+fn open(model: &Entity<Model>, cx: &mut TestAppContext) -> VisualTestContext {
+    cx.update(|cx| toggle(model.clone(), cx));
+    let handle = model.read_with(cx, |m, _| m.popover::<CalendarPopover>().unwrap());
+    let win = VisualTestContext::from_window(*handle, cx);
+    win.simulate_resize(size(px(800.), px(600.)));
+    win.run_until_parked();
+    win
+}
+
+fn calendar(cx: &mut TestAppContext) -> (Entity<Model>, VisualTestContext) {
+    cx.update(crate::ui::bind_keys);
+    let model = test_model(LauncherClient::default(), cx);
+    let win = open(&model, cx);
+    (model, win)
+}
+
+fn focused(win: &mut VisualTestContext, role: Role, name: &str) {
+    let tree = crowbar_ui::capture_window_tree(win).unwrap();
+    let report = crowbar_ui::audit_tree(Some(&tree)).unwrap();
+    let item = report
+        .find(role, name)
+        .unwrap_or_else(|| panic!("Missing {name} in {report:?}"));
+    assert_eq!(tree.focus, item.id, "{name}");
+    assert!(!item.hidden && !item.disabled && item.bounds.is_some(), "{item:?}");
+}
+
+#[gpui::test]
+fn browsing_months_offers_a_direct_return_to_today(cx: &mut TestAppContext) {
+    let (_, mut win) = calendar(cx);
+    let current = CalendarMonth::current();
+    win.simulate_keystrokes("right");
+    let away = crowbar_ui::assert_window_tree(&mut win);
+    assert!(away.find(Role::Heading, &current.next().title()).is_some());
+    assert!(away.find(Role::Button, "Today").is_some());
+    win.simulate_keystrokes("home");
+    let back = crowbar_ui::assert_window_tree(&mut win);
+    assert!(back.find(Role::Heading, &current.title()).is_some());
+    assert!(back.find(Role::Button, "Today").is_none());
+    win.simulate_keystrokes("tab");
+    focused(&mut win, Role::Button, "Previous month");
+    win.simulate_keystrokes("enter");
+    focused(&mut win, Role::Button, "Previous month");
+    win.simulate_keystrokes("shift-tab");
+    focused(&mut win, Role::Button, "Today");
+    win.simulate_keystrokes("space tab tab");
+    focused(&mut win, Role::Button, "Next month");
+    win.simulate_keystrokes("enter");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut win)
+            .find(Role::Heading, &current.next().title())
+            .is_some()
+    );
+}
+
+#[gpui::test]
+fn choose_start_close_pause_resume_and_reset_from_the_keyboard(cx: &mut TestAppContext) {
+    let (model, mut win) = calendar(cx);
+    win.simulate_keystrokes("tab tab tab");
+    focused(&mut win, Role::RadioButton, "5 minutes");
+    win.simulate_keystrokes("right");
+    focused(&mut win, Role::RadioButton, "10 minutes");
+    assert_eq!(model.read_with(cx, |m, _| m.timer.preset_secs), 600);
+    let month = CalendarMonth::current().title();
+    assert!(
+        crowbar_ui::assert_window_tree(&mut win)
+            .find(Role::Heading, &month)
+            .is_some()
+    );
+    win.simulate_keystrokes("tab");
+    focused(&mut win, Role::Button, "Start");
+    win.simulate_keystrokes("space");
+    focused(&mut win, Role::Button, "Pause");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut win)
+            .find(Role::RadioButton, "5 minutes")
+            .is_none()
+    );
+    win.simulate_keystrokes("escape");
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+    let mut win = open(&model, cx);
+    win.simulate_keystrokes("shift-tab");
+    focused(&mut win, Role::Button, "Pause");
+    win.simulate_keystrokes("enter");
+    focused(&mut win, Role::Button, "Resume");
+    win.simulate_keystrokes("space");
+    focused(&mut win, Role::Button, "Pause");
+    win.simulate_keystrokes("shift-tab");
+    focused(&mut win, Role::Button, "Reset");
+    win.simulate_keystrokes("enter");
+    focused(&mut win, Role::RadioButton, "10 minutes");
+    let idle = crowbar_ui::assert_window_tree(&mut win);
+    assert!(idle.find(Role::Button, "Reset").is_none());
+    assert!(idle.find(Role::Button, "Start").is_some());
+}
+
+#[gpui::test]
+fn the_bar_keeps_the_clock_centered_and_the_running_timer_visible(cx: &mut TestAppContext) {
+    let (model, mut win) = calendar(cx);
+    model.update(cx, |model, _| model.clock = "Mon, Dec 14 · 16:40".into());
+    let (_, bar) = cx.add_window_view(|_, _| crate::chrome::Bar { model: model.clone() });
+    bar.simulate_resize(size(px(800.), px(24.)));
+    let scale = bar.update(|w, _| w.scale_factor());
+    let clock = |bar: &mut VisualTestContext| {
+        let tree = crowbar_ui::assert_window_tree(bar);
+        tree.find(Role::Button, "Calendar, Mon, Dec 14 · 16:40")
+            .unwrap()
+            .center_logical(scale)
+            .unwrap()
+    };
+    let before = clock(bar);
+    assert!((f32::from(before.x) - 400.).abs() < 1., "{before:?}");
+    win.simulate_keystrokes("shift-tab enter escape");
+    assert_eq!(clock(bar), before);
+    let report = crowbar_ui::assert_window_tree(bar);
+    let timer = report.find(Role::Button, "Timer running, 05:00").unwrap();
+    assert!(!timer.hidden);
+    let point = timer.center_logical(scale).unwrap();
+    assert!(point.x > before.x && point.x < px(685.), "{point:?}");
+    bar.simulate_mouse_move(point, None, Default::default());
+    bar.run_until_parked();
+    let hover = bar.update(|w, _| w.painted_quads().len());
+    bar.executor().advance_clock(std::time::Duration::from_secs(2));
+    bar.run_until_parked();
+    assert_eq!(
+        bar.update(|w, _| w.painted_quads().len()),
+        hover,
+        "Hover should leave the live countdown uncovered"
+    );
+    bar.simulate_click(point, Default::default());
+    bar.run_until_parked();
+    assert!(model.read_with(bar, |m, _| m.popover::<CalendarPopover>().is_some()));
+}
+
+fn click(win: &mut VisualTestContext, role: Role, name: &str) {
+    let scale = win.update(|w, _| w.scale_factor());
+    let report = crowbar_ui::assert_window_tree(win);
+    let target = report
+        .find(role, name)
+        .unwrap_or_else(|| panic!("Missing {name} in {report:?}"));
+    assert!(!target.hidden);
+    win.simulate_click(target.center_logical(scale).unwrap(), Default::default());
+    win.run_until_parked();
+}
+
+#[gpui::test]
+fn the_timer_survives_dismissal_and_can_restart_after_finishing(cx: &mut TestAppContext) {
+    use std::time::Duration;
+    let (model, mut win) = calendar(cx);
+    let bar = cx.add_window(|_, _| crate::chrome::Bar { model: model.clone() });
+    let mut strip = VisualTestContext::from_window(*bar, cx);
+    strip.simulate_resize(size(px(640.), px(24.)));
+    click(&mut win, Role::RadioButton, "1 minute");
+    click(&mut win, Role::Button, "Start");
+    cx.executor().advance_clock(Duration::from_millis(3320));
+    cx.update(|cx| crate::tick(&model, bar, cx));
+    assert!(
+        crowbar_ui::assert_window_tree(&mut win)
+            .find(Role::Timer, "Running, 00:57")
+            .is_some()
+    );
+    click(&mut win, Role::Button, "Pause");
+    win.simulate_mouse_down(
+        gpui::point(px(60.), px(60.)),
+        gpui::MouseButton::Left,
+        Default::default(),
+    );
+    win.run_until_parked();
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+    cx.executor().advance_clock(Duration::from_secs(120));
+    cx.update(|cx| crate::tick(&model, bar, cx));
+    click(&mut strip, Role::Button, "Timer paused, 00:57");
+    let current = model.read_with(cx, |m, _| m.popover::<CalendarPopover>().unwrap());
+    let mut win = VisualTestContext::from_window(*current, cx);
+    win.simulate_resize(size(px(640.), px(480.)));
+    click(&mut win, Role::Button, "Resume");
+    win.simulate_keystrokes("escape");
+    cx.executor().advance_clock(Duration::from_secs(57));
+    cx.update(|cx| crate::tick(&model, bar, cx));
+    assert!(model.read_with(cx, |m, _| m.active_popover.is_none()));
+    click(&mut strip, Role::Button, "Timer complete");
+    let handle = model.read_with(cx, |m, _| m.popover::<CalendarPopover>().unwrap());
+    let mut win = VisualTestContext::from_window(*handle, cx);
+    win.simulate_resize(size(px(640.), px(480.)));
+    assert!(
+        crowbar_ui::assert_window_tree(&mut win)
+            .find(Role::Timer, "Timer complete, 00:00")
+            .is_some()
+    );
+    click(&mut win, Role::Button, "Restart");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut win)
+            .find(Role::Timer, "Running, 01:00")
+            .is_some()
+    );
+    click(&mut win, Role::Button, "Reset");
+    win.simulate_keystrokes("escape");
+    assert!(
+        crowbar_ui::assert_window_tree(&mut strip)
+            .controls
+            .iter()
+            .all(|c| !c.name.starts_with("Timer"))
+    );
+}
+
+#[gpui::test]
+fn short_panels_follow_focus_between_timer_and_month_header(cx: &mut TestAppContext) {
+    let (_, mut win) = calendar(cx);
+    win.simulate_keystrokes("shift-tab");
+    win.simulate_resize(size(px(320.), px(196.)));
+    win.run_until_parked();
+    focused(&mut win, Role::Button, "Start");
+    win.simulate_keystrokes("shift-tab left");
+    focused(&mut win, Role::RadioButton, "1 minute");
+    win.simulate_keystrokes("up");
+    focused(&mut win, Role::RadioButton, "25 minutes");
+    win.simulate_keystrokes("tab enter");
+    focused(&mut win, Role::Button, "Pause");
+    win.simulate_keystrokes("tab");
+    focused(&mut win, Role::Button, "Previous month");
+    win.simulate_keystrokes("enter shift-tab");
+    focused(&mut win, Role::Button, "Today");
+    win.simulate_keystrokes("right tab");
+    focused(&mut win, Role::Button, "Previous month");
+    win.simulate_keystrokes("shift-tab");
+    focused(&mut win, Role::Button, "Pause");
+}
+
+#[gpui::test]
+fn calendar_names_the_dates_on_both_sides_of_a_month_boundary(cx: &mut TestAppContext) {
+    let (_, mut win) = calendar(cx);
+    let today = chrono::Local::now().date_naive();
+    let current = crowbar_ui::assert_window_tree(&mut win);
+    assert!(
+        current
+            .find(Role::Cell, &format!("Today, {}", today.format("%A, %B %-d, %Y")))
+            .is_some()
+    );
+    click(&mut win, Role::Button, "Next month");
+    let tree = crowbar_ui::assert_window_tree(&mut win);
+    let next = CalendarMonth::current().next();
+    for month in [next, next.next()] {
+        let date = chrono::NaiveDate::from_ymd_opt(month.year, month.month, 1).unwrap();
+        let name = date.format("%A, %B %-d, %Y").to_string();
+        assert!(tree.find(Role::Cell, &name).is_some(), "{name}");
+    }
+}
+
+#[gpui::test]
+fn compact_bar_reserves_the_timer_and_stop_button_while_working(cx: &mut TestAppContext) {
+    use crate::agent::{AgentEvent, Mark};
+    cx.update(crowbar_ui::load_fonts);
+    let (model, mut win) = calendar(cx);
+    model.update(cx, |m, _| {
+        m.clock = "Wed, Sep 30 · 23:59".into();
+        let _ = m.agent.handle_event(AgentEvent::Activity {
+            working: vec!["notes".into()],
+            waiting: Vec::new(),
+        });
+        assert_eq!(m.agent.state().mark(), Mark::Working);
+        assert!(m.agent.state().mark_shows_stop());
+    });
+    let handle = cx.add_window(|_, _| crate::chrome::Bar { model: model.clone() });
+    let mut bar = VisualTestContext::from_window(*handle, cx);
+    bar.simulate_resize(size(px(640.), px(24.)));
+    win.simulate_keystrokes("shift-tab enter escape");
+    for (label, minimum) in [("Timer running, 05:00", 52.), ("Timer complete", 42.)] {
+        let scale = f64::from(bar.update(|w, _| w.scale_factor()));
+        let report = crowbar_ui::assert_window_tree(&mut bar);
+        let clock = report
+            .find(Role::Button, "Calendar, Wed, Sep 30 · 23:59")
+            .unwrap_or_else(|| panic!("{label} {report:?}"))
+            .bounds
+            .unwrap();
+        assert!((f64::midpoint(clock.x0, clock.x1) / scale - 320.).abs() < 1.);
+        let timer = report.find(Role::Button, label).unwrap();
+        assert!(!timer.hidden, "{timer:?}");
+        let rect = timer.bounds.unwrap();
+        assert!(
+            rect.width() / scale >= minimum,
+            "{label} clipped to {}px",
+            rect.width() / scale
+        );
+        assert!(rect.x1 <= clock.x0 || rect.x0 >= clock.x1);
+        let stop = model
+            .read_with(cx, |m, _| m.agent_view.lock().unwrap().mark_stop.clone())
+            .unwrap();
+        assert!(
+            stop.w >= 35. && f64::from(stop.x) > rect.x1 / scale && stop.x + stop.w <= 640.,
+            "{stop:?}"
+        );
+        model.update(cx, |m, cx| {
+            m.timer
+                .tick(cx.background_executor().now() + std::time::Duration::from_secs(301));
+            cx.refresh_windows();
+        });
+    }
+    click(&mut bar, Role::Button, "Timer complete");
+    assert!(model.read_with(cx, |m, _| m.popover::<CalendarPopover>().is_some()));
+}
+
+#[gpui::test]
+fn a_month_shortcut_shows_the_browsed_month_in_a_short_panel(cx: &mut TestAppContext) {
+    let (_, mut win) = calendar(cx);
+    win.simulate_resize(size(px(320.), px(196.)));
+    win.simulate_keystrokes("shift-tab");
+    focused(&mut win, Role::Button, "Start");
+    win.simulate_keystrokes("right");
+    let report = crowbar_ui::assert_window_tree(&mut win);
+    assert!(
+        !report
+            .find(Role::Heading, &CalendarMonth::current().next().title())
+            .unwrap()
+            .hidden
+    );
+    win.simulate_keystrokes("left tab");
+    focused(&mut win, Role::Button, "Previous month");
+}

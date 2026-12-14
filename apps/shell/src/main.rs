@@ -446,9 +446,9 @@ fn apply_appearance(model: &Entity<Model>, update: theme_catalog::Update, cx: &m
 
 /// Advances the clock, quick timer and dock state.
 /// True if anything changed what the shell shows.
-fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
+fn tick(model: &Entity<Model>, bar: WindowHandle<chrome::Bar>, cx: &mut App) -> bool {
     let now = ClockDisplay::now();
-    let (refresh, timer_changed, calendar_handle) = model.update(cx, |m, _| {
+    let (refresh, timer_changed, calendar_handle) = model.update(cx, |m, cx| {
         let mut refresh = false;
         if !m.dock_launching.is_empty() && model::reconcile_dock(m) {
             refresh = true;
@@ -459,12 +459,16 @@ fn tick(model: &Entity<Model>, cx: &mut App) -> bool {
             m.lock_date = now.lock_date;
             refresh = true;
         }
-        let timer_changed = m.timer.tick_one_second();
+        let timer_changed = m.timer.tick(cx.background_executor().now());
         let calendar_handle = m.popover::<calendar::CalendarPopover>();
         (refresh, timer_changed, calendar_handle)
     });
-    if timer_changed && let Some(w) = calendar_handle {
-        let _ = w.update(cx, |_, _, cx| cx.notify());
+    if timer_changed && !refresh {
+        if let Some(w) = calendar_handle {
+            let _ = w.update(cx, |_, _, cx| cx.notify());
+        } else {
+            let _ = bar.update(cx, |_, _, cx| cx.notify());
+        }
     }
     drawer::spawn_sync_external_drawer_place(model, cx);
     notification_cards::follow_agent(model, cx);
@@ -689,7 +693,7 @@ fn run() -> anyhow::Result<()> {
             loop {
                 cx.background_executor().timer(Duration::from_secs(1)).await;
                 cx.update(|cx| {
-                    if tick(&tick_model, cx) {
+                    if tick(&tick_model, bar, cx) {
                         cx.refresh_windows();
                     }
                 });
@@ -770,15 +774,19 @@ mod tests {
         listener.set_nonblocking(true).unwrap();
 
         let model = test_model(LauncherClient::with_socket(socket), cx);
-        model.update(cx, |m, _| {
-            m.timer.select_preset(10);
-            m.timer.toggle();
+        let bar = cx.add_window(|_, _| crate::chrome::Bar { model: model.clone() });
+        model.update(cx, |m, cx| {
+            m.timer = crate::quick_timer::QuickTimer::with_preset(10);
+            m.timer.toggle(cx.background_executor().now());
         });
 
-        cx.update(|cx| tick(&model, cx));
-        cx.update(|cx| tick(&model, cx));
+        cx.executor().advance_clock(std::time::Duration::from_millis(80));
+        cx.update(|cx| tick(&model, bar, cx));
+        assert_eq!(model.read_with(cx, |m, _| m.timer.formatted()), "00:10");
 
-        assert_eq!(model.read_with(cx, |m, _| m.timer.remaining_secs), 8);
+        cx.executor().advance_clock(std::time::Duration::from_millis(3030));
+        cx.update(|cx| tick(&model, bar, cx));
+        assert_eq!(model.read_with(cx, |m, _| m.timer.formatted()), "00:07");
         assert!(matches!(listener.accept(), Err(err) if err.kind() == ErrorKind::WouldBlock));
     }
 

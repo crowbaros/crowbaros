@@ -7,6 +7,8 @@ use crate::{
     launcher,
     model::Model,
     quick_settings,
+    quick_timer::{Phase, QuickTimer},
+    theme::Palette,
     ui::icon,
     yolo,
 };
@@ -51,6 +53,58 @@ pub(crate) struct Bar {
     pub(crate) model: Entity<Model>,
 }
 
+fn timer_button(timer: QuickTimer, p: Palette) -> Option<Stateful<Div>> {
+    let (label, value) = match timer.phase {
+        Phase::Ready => return None,
+        Phase::Running(_) => ("Timer running", timer.formatted()),
+        Phase::Paused => ("Timer paused", timer.formatted()),
+        Phase::Finished => ("Timer complete", "Timer done".to_owned()),
+    };
+    let finished = timer.phase == Phase::Finished;
+    let color = crowbar_ui::compact::signal(p.ui);
+    let name = if finished {
+        label.to_owned()
+    } else {
+        format!("{label}, {value}")
+    };
+    let button = div()
+        .id("bar-timer")
+        .role(Role::Button)
+        .aria_label(name)
+        .flex()
+        .items_center()
+        .h(px(19.))
+        .gap(px(4.))
+        .px(px(5.))
+        .rounded(px(5.))
+        .cursor_pointer()
+        .text_color(rgb(color))
+        .font_weight(FontWeight::SEMIBOLD)
+        .when(finished, |d| d.bg(rgba((color << 8) | 0x18)))
+        .hover(move |s| s.bg(rgba((color << 8) | 0x25)))
+        .when(timer.phase == Phase::Paused, |d| {
+            d.child(
+                div()
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .w(px(13.))
+                    .gap(px(2.))
+                    .children((0..2).map(|_| div().w(px(2.)).h(px(9.)).rounded(px(1.)).bg(rgb(color)))),
+            )
+        })
+        .when(timer.phase != Phase::Paused, |d| {
+            d.child(icon(if finished { "check" } else { "clock" }, color, 13.))
+        })
+        .child(
+            div()
+                .whitespace_nowrap()
+                .when(!finished, |d| d.font_family(crowbar_ui::FONT_MONO))
+                .child(value),
+        );
+    Some(button)
+}
+
 impl Render for Bar {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
@@ -81,6 +135,13 @@ impl Render for Bar {
             agent_workspaces::agent_chips(&m.snapshot, m.agent.state().threads(), m.agent.state().active_uses());
         let chip_mark = mark.clone();
         let calendar_open = m.popover::<calendar::CalendarPopover>().is_some();
+        let timer = if calendar_open { None } else { timer_button(m.timer, p) }.map(|button| {
+            button
+                .flex_none()
+                .on_click(cx.listener(|this, _, _, cx| calendar::toggle(this.model.clone(), cx)))
+        });
+        let compact = timer.is_some() && (bar_w < 800. || (bar_w < 940. && m.agent.state().mark_shows_stop()));
+        let (before, after) = if compact { (timer, None) } else { (None, timer) };
         let quick_settings_open = m.popover::<quick_settings::QuickSettingsPopover>().is_some();
         let yolo_on = m.agent.state().yolo_mode();
         let yolo_open = m.popover::<yolo::YoloPopover>().is_some();
@@ -104,7 +165,7 @@ impl Render for Bar {
                     .min_w_0()
                     .flex()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(if compact { 4. } else { 8. }))
                     .child(
                         div()
                             .id("applications")
@@ -253,7 +314,7 @@ impl Render for Bar {
                                 })),
                         )
                     })
-                    .when(!title.is_empty(), |d| {
+                    .when(!title.is_empty() && (!compact || bar_w >= 720.), |d| {
                         d.child(div().w(px(1.)).h(px(10.)).bg(rgb(p.line))).child(
                             div()
                                 .flex_1()
@@ -264,6 +325,7 @@ impl Render for Bar {
                                 .child(title),
                         )
                     })
+                    .when_some(before, |d, button| d.child(button.ml_auto()))
                     .child(yolo::switch(yolo_on, yolo_open, p).ml_auto().on_click(cx.listener(
                         |this, event: &ClickEvent, _, cx| {
                             yolo::press_switch(this.model.clone(), f32::from(event.position().x), cx);
@@ -273,6 +335,9 @@ impl Render for Bar {
             .child(
                 div()
                     .id("clock")
+                    .role(Role::Button)
+                    .aria_label(format!("Calendar, {clock}"))
+                    .aria_expanded(calendar_open)
                     .flex_none()
                     .h(px(18.))
                     .px(px(6.))
@@ -296,6 +361,7 @@ impl Render for Bar {
                     .items_center()
                     .justify_end()
                     .gap(px(4.))
+                    .when_some(after, |d, button| d.child(button.mr_auto()))
                     .when_some(
                         m.agent
                             .state()
