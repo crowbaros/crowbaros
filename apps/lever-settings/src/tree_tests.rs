@@ -20,7 +20,7 @@ fn settings_headings_name_the_page_before_its_sections(cx: &mut TestAppContext) 
         ("harnesses", &["Harnesses"][..]),
         ("add-step-3", &["Add harness"][..]),
         ("threads", &["Threads", "New threads", "Delegation", "Titles"][..]),
-        ("general", &["General", "Agent’s surface", "Lever"][..]),
+        ("general", &["General", "Window and drawer", "Lever"][..]),
     ] {
         let (_, window) = open(scene, cx);
         let tree = assert_window_tree(window);
@@ -959,6 +959,12 @@ fn a_wizard_variable_is_neither_dropped_nor_saved_until_added(cx: &mut TestAppCo
     let scale = f64::from(window.update(|w, _| w.scale_factor()));
     let field = tree.find(Role::TextInput, "Config folder").unwrap().bounds.unwrap();
     assert!(field.x1 - field.x0 >= 332. * scale, "{field:?}");
+    let status = tree
+        .controls
+        .iter()
+        .find(|c| c.role == Role::Status && c.name.contains("Claude Work"))
+        .unwrap();
+    assert!(status.bounds.unwrap().y1 <= tree.find(Role::Tab, "Setup").unwrap().bounds.unwrap().y0);
     view.read_with(window, |v, _| {
         let created = v.state.selected_instance().unwrap();
         assert_eq!(created.config.id, "claude-work");

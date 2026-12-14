@@ -767,6 +767,9 @@ impl LeverSettingsView {
             );
         }
 
+        if self.state.harness_notice().is_some() {
+            return None;
+        }
         self.state.notice.as_deref().map(|notice| {
             div()
                 .w_full()

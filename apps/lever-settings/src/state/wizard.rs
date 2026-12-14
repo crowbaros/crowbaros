@@ -250,7 +250,7 @@ impl LeverSettingsState {
                 self.selected_id = Some(id);
                 self.reset_draft_from_selected();
                 self.add_wizard = None;
-                self.notice = Some(format!("Added harness '{name}'."));
+                self.notice = Some(format!("Added {name}."));
                 true
             }
             Err(err) => {

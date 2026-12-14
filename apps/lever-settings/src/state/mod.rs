@@ -449,6 +449,12 @@ impl LeverSettingsState {
         self.dismiss_stale_install();
     }
 
+    pub(crate) fn harness_notice(&self) -> Option<&str> {
+        self.notice.as_deref().filter(|_| {
+            self.page == PageId::Harnesses && self.add_wizard.is_none() && self.confirm.is_none() && self.connected
+        })
+    }
+
     pub(crate) fn toggle_instance_enabled(&mut self, id: &str, enabled: bool, backend: &dyn LeverBackend) -> bool {
         if !self.require_connected() {
             return false;

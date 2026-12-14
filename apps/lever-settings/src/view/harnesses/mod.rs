@@ -76,7 +76,20 @@ pub(crate) fn render_harnesses(
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(crate::view::widgets::page_title("Harnesses", palette).flex_1())
+                .child(crate::view::widgets::page_title("Harnesses", palette).flex_none())
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .px(px(8.))
+                        .when_some(state.harness_notice(), |d, notice| {
+                            d.child(crate::view::widgets::message(
+                                "notice-detail",
+                                notice.to_owned(),
+                                palette.muted,
+                            ))
+                        }),
+                )
                 .child(ghost_action(
                     "harnesses-check-again",
                     if state.checking { "Checking…" } else { "Check again" },

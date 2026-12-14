@@ -192,7 +192,7 @@ pub(crate) fn render_general(
                 .flex()
                 .flex_col()
                 .gap(px(8.0))
-                .child(section_title("Agent’s surface", palette))
+                .child(section_title("Window and drawer", palette))
                 .child(surface_group),
         )
         .child(
