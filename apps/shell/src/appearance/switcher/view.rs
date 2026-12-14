@@ -319,7 +319,9 @@ impl ThemeSwitcher {
         let mut picture = div()
             .w_full()
             .h(px(110.))
-            .rounded(px(6.))
+            .border_1()
+            .border_color(rgba((m.palette().text << 8) | 0x30))
+            .rounded(px(7.))
             .overflow_hidden()
             .bg(rgb(m.palette().canvas))
             .flex()
@@ -329,11 +331,11 @@ impl ThemeSwitcher {
         if m.preferences.studio && !self.browser.defaults {
             picture = picture.child("Studio Mode");
         } else if let Some(image) = self.desktop_picture(index, Some(&name), cx) {
-            picture = picture.child(img(image).rounded(px(7.)).size_full().object_fit(ObjectFit::Cover));
+            picture = picture.child(img(image).rounded(px(6.)).size_full().object_fit(ObjectFit::Cover));
         } else if let Some(tile) = key.as_ref().and_then(|k| self.pictures.get(k)) {
             picture = picture.child(
                 img(tile.image.clone())
-                    .rounded(px(7.))
+                    .rounded(px(6.))
                     .size_full()
                     .object_fit(ObjectFit::Cover),
             );
@@ -482,6 +484,16 @@ impl ThemeSwitcher {
                 return message(note.into());
             }
             let mut keys = Vec::new();
+            if layout.width >= 984. {
+                keys.push((
+                    "← →",
+                    if layout.wallpapers {
+                        "Try wallpapers"
+                    } else {
+                        "Try themes"
+                    },
+                ));
+            }
             if !self.backgrounds().is_empty() && layout.width >= 904. {
                 keys.push(if layout.wallpapers {
                     ("↑", "Themes")
@@ -638,6 +650,20 @@ impl ThemeSwitcher {
                     .text_color(rgb(p.muted))
                     .child(div().size(px(10.)).rounded_full().bg(rgb(accent.value.rgb())))
                     .child(accent_caption(accent)),
+            );
+        }
+        if ready
+            && let Some(saved) = &self.browser.saved_name
+            && !self.browser.active.is_some_and(|index| layout.themes.contains(&index))
+        {
+            let message = format!("Cancel returns to {saved}");
+            heading = heading.child(
+                label(message.clone())
+                    .id("saved-theme-return")
+                    .role(Role::Status)
+                    .aria_label(message)
+                    .text_size(px(12.))
+                    .text_color(rgb(p.muted)),
             );
         }
         let summary = div()

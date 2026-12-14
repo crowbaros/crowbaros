@@ -456,6 +456,12 @@ fn typing_finds_a_theme_and_enter_previews_the_result_before_saving(cx: &mut Tes
     assert_eq!(ui.trials().len(), 1);
     assert_eq!(ui.trials()[0]["id"], "nord");
     ui.observe(1);
+    let report = crowbar_ui::assert_window_tree(&mut ui.window);
+    assert!(
+        report
+            .find(gpui::Role::Status, "Cancel returns to Nullkeel Dark")
+            .is_some()
+    );
     ui.keys("enter");
     assert_eq!(ui.trials()[1]["action"], "apply");
     assert_eq!(ui.trials().len(), 2);
@@ -977,9 +983,9 @@ fn trials_keep_navigation_visible_and_only_offer_enter_on_the_previewed_tile(cx:
         let cancel = report.find(Role::Button, "Cancel").unwrap();
         assert!(status.bounds.unwrap().x1 <= cancel.bounds.unwrap().x0);
     };
-    hints(&mut ui, "↓ Wallpapers   Enter Keep   Esc Cancel");
+    hints(&mut ui, "← → Try themes   ↓ Wallpapers   Enter Keep   Esc Cancel");
     ui.keys("down");
-    hints(&mut ui, "↑ Themes   Enter Keep   Esc Cancel");
+    hints(&mut ui, "← → Try wallpapers   ↑ Themes   Enter Keep   Esc Cancel");
     ui.keys("ctrl-f");
     assert!(
         crowbar_ui::assert_window_tree(&mut ui.window)
